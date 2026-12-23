@@ -1,0 +1,556 @@
+// feather-tool: small jobs that would otherwise need megabytes of other programs.
+//
+//   feather-tool id DISK                       model, serial number and size as JSON fields
+//   feather-tool smart                         writes /run/feather/smart.json for all ATA disks
+//   feather-tool partition DISK S1 N1 S2 N2    writes a partition table (sectors): boot area, data
+//   feather-tool verify KEYFILE IMAGE          checks an update; prints its version
+//   feather-tool header KEYFILE HEAD           the same for the first 512 bytes: version, size, notes
+//   feather-tool payload IMAGE OUT             copies the part that is started out of an update
+//   feather-tool copy FROM TO STATUS           copies a USB stick into a new folder
+//
+// The SMART part uses the field names of "smartctl --json" so that either can feed the web page.
+
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <linux/hdreg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <time.h>
+#include <unistd.h>
+#include "monocypher-ed25519.h"
+
+#define RUN_DIR "/run/feather"
+#define SECTOR 512
+#define FILES_UID 1000 // user and group feather-files, see users.txt
+
+static int die(const char *what)
+{
+	fprintf(stderr, "%s: %s\n", what, errno ? strerror(errno) : "failed");
+	return 1;
+}
+
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+static void put16(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
+static void put64(uint8_t *p, uint64_t v) { put32(p, v); put32(p + 4, v >> 32); }
+
+// --- ATA ---
+
+struct ident { char model[41], serial[21]; };
+
+// ATA strings have their bytes swapped. Anything that could upset JSON becomes a space
+static void ata_string(char *out, const uint8_t *in, int len)
+{
+	int a = 0, n;
+	for (int i = 0; i < len; i++) {
+		char c = in[i ^ 1];
+		out[i] = c >= ' ' && c <= '~' && c != '"' && c != '\\' ? c : ' ';
+	}
+	for (n = len; n && out[n - 1] == ' ';) n--;
+	while (a < n && out[a] == ' ') a++;
+	memmove(out, out + a, n - a);
+	out[n - a] = 0;
+}
+
+static bool ata_read(int fd, uint8_t cmd, uint8_t feature, uint8_t *data)
+{
+	uint8_t b[4 + SECTOR] = { cmd, cmd == 0xb0 ? 0 : 1, feature, 1 };
+	if (ioctl(fd, HDIO_DRIVE_CMD, b) < 0) return false;
+	memcpy(data, b + 4, SECTOR);
+	return true;
+}
+
+static bool identify(int fd, struct ident *id)
+{
+	uint8_t d[SECTOR];
+	if (!ata_read(fd, 0xec, 0, d)) return false;
+	ata_string(id->serial, d + 20, 20);
+	ata_string(id->model, d + 54, 40);
+	return true;
+}
+
+static int open_disk(const char *name)
+{
+	char path[64];
+	snprintf(path, sizeof path, "/dev/%s", name);
+	return open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+}
+
+static uint64_t disk_bytes(int fd)
+{
+	uint64_t n = 0;
+	struct stat st;
+	if (ioctl(fd, BLKGETSIZE64, &n) == 0) return n;
+	return fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? st.st_size : 0; // a file, in tests
+}
+
+static int cmd_id(const char *name)
+{
+	struct ident id = { "", "" };
+	int fd = open_disk(name);
+	if (fd < 0) return die(name);
+	identify(fd, &id);
+	printf("\"name\":\"%s\",\"model\":\"%s\",\"serial\":\"%s\",\"bytes\":%llu", name, id.model, id.serial,
+	       (unsigned long long)disk_bytes(fd));
+	return 0;
+}
+
+// One disk as JSON. Returns the temperature, or -1
+static int smart_disk(FILE *out, const char *name)
+{
+	struct ident id;
+	uint8_t data[SECTOR], limits[SECTOR] = { 0 };
+	int temp = -1, fd = open_disk(name);
+	long long hours = -1;
+	if (fd < 0) return -1;
+	if (!identify(fd, &id)) {
+		close(fd);
+		return -1;
+	}
+	fprintf(out, "{\"device\":{\"name\":\"/dev/%s\"},\"model_name\":\"%s\",\"serial_number\":\"%s\",\"user_capacity\":{\"bytes\":%llu}",
+		name, id.model, id.serial, (unsigned long long)disk_bytes(fd));
+
+	// RETURN STATUS: the disk swaps two bytes of the answer when it expects to fail
+	uint8_t task[7] = { 0xb0, 0xda, 0, 0, 0x4f, 0xc2, 0 };
+	char alert[64];
+	snprintf(alert, sizeof alert, RUN_DIR "/alerts/smart-%s", name);
+	if (ioctl(fd, HDIO_DRIVE_TASK, task) == 0) {
+		bool failing = task[4] == 0xf4 && task[5] == 0x2c;
+		fprintf(out, ",\"smart_status\":{\"passed\":%s}", failing ? "false" : "true");
+		if (failing) {
+			FILE *a = fopen(alert, "we");
+			if (a) {
+				fprintf(a, "Disk %s reports that it is failing. Replace it soon.\n", name);
+				fclose(a);
+			}
+		} else
+			unlink(alert);
+	}
+	if (ata_read(fd, 0xb0, 0xd0, data)) {
+		bool first = true;
+		ata_read(fd, 0xb0, 0xd1, limits);
+		fprintf(out, ",\"ata_smart_attributes\":{\"table\":[");
+		for (int i = 0; i < 30; i++) {
+			const uint8_t *a = data + 2 + i * 12;
+			int thresh = 0;
+			if (!a[0]) continue;
+			for (int j = 0; j < 30; j++)
+				if (limits[2 + j * 12] == a[0]) thresh = limits[3 + j * 12];
+			uint64_t raw = le32(a + 5) | (uint64_t)le16(a + 9) << 32;
+			if (a[0] == 9) hours = raw & 0xffffffff; // some disks keep minutes in the upper bytes
+			if (a[0] == 194 || (a[0] == 190 && temp < 0)) temp = raw & 0xff; // min and max sit above it
+			fprintf(out, "%s{\"id\":%d,\"value\":%d,\"worst\":%d,\"thresh\":%d,\"raw\":{\"value\":%llu}}", first ? "" : ",",
+				a[0], a[3], a[4], thresh, (unsigned long long)raw);
+			first = false;
+		}
+		fprintf(out, "]}");
+	}
+	if (temp < 1 || temp > 90) temp = -1;
+	if (temp > 0) fprintf(out, ",\"temperature\":{\"current\":%d}", temp);
+	if (hours >= 0) fprintf(out, ",\"power_on_time\":{\"hours\":%lld}", hours);
+	fprintf(out, "}");
+	close(fd);
+	return temp;
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(a, b); }
+
+static int cmd_smart(void)
+{
+	char names[16][16];
+	int n = 0, hottest = -1, good = 0;
+	DIR *dir = opendir("/sys/block");
+	struct dirent *e;
+	while (dir && (e = readdir(dir)) && n < 16) {
+		char path[300], vendor[4] = "";
+		if (strncmp(e->d_name, "sd", 2) || strlen(e->d_name) > 8) continue;
+		snprintf(path, sizeof path, "/sys/block/%s/device/vendor", e->d_name);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) continue;
+		if (read(fd, vendor, 3) == 3 && !strcmp(vendor, "ATA")) snprintf(names[n++], 16, "%.8s", e->d_name);
+		close(fd);
+	}
+	if (dir) closedir(dir);
+	qsort(names, n, sizeof *names, by_name);
+
+	FILE *out = fopen(RUN_DIR "/smart.json.new", "we");
+	if (!out) return die(RUN_DIR);
+	fprintf(out, "{\"updated\":%lld,\"disks\":[", (long long)time(NULL));
+	for (int i = 0; i < n; i++) {
+		char *text = NULL;
+		size_t len = 0;
+		FILE *one = open_memstream(&text, &len);
+		if (!one) return die("memory");
+		int t = smart_disk(one, names[i]);
+		fclose(one);
+		if (len) fprintf(out, "%s%s", good++ ? "," : "", text); // no text: no answer from this disk
+		free(text);
+		if (t > hottest) hottest = t;
+	}
+	fprintf(out, "]}\n");
+	if (fclose(out) || rename(RUN_DIR "/smart.json.new", RUN_DIR "/smart.json")) return die(RUN_DIR "/smart.json");
+	if (hottest > 0 && (out = fopen(RUN_DIR "/disk-temp", "we"))) {
+		fprintf(out, "%d\n", hottest);
+		fclose(out);
+	}
+	return 0;
+}
+
+// --- Partition table ---
+
+static uint32_t crc32(const uint8_t *p, size_t n)
+{
+	uint32_t c = ~0u;
+	while (n--) {
+		c ^= *p++;
+		for (int k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xedb88320u : 0);
+	}
+	return ~c;
+}
+
+static bool write_at(int fd, uint64_t sector, const void *p, size_t n)
+{
+	return pwrite(fd, p, n, sector * SECTOR) == (ssize_t)n;
+}
+
+static void mbr_entry(uint8_t *e, bool active, uint8_t type, uint32_t start, uint32_t count)
+{
+	static const uint8_t no_cylinders[3] = { 0xfe, 0xff, 0xff }; // "use the sector numbers"
+	e[0] = active ? 0x80 : 0;
+	memcpy(e + 1, no_cylinders, 3);
+	e[4] = type;
+	memcpy(e + 5, no_cylinders, 3);
+	put32(e + 8, start);
+	put32(e + 12, count);
+}
+
+static bool random_bytes(void *p, size_t n)
+{
+	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	bool ok = fd >= 0 && read(fd, p, n) == (ssize_t)n;
+	if (fd >= 0) close(fd);
+	return ok;
+}
+
+// MBR, because old boot loaders read nothing else. GPT only for disks that need it (over 2 TB)
+static int cmd_partition(char **a)
+{
+	static const uint8_t linux_fs[16] = { 0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4 };
+	static const uint8_t linux_raid[16] = { 0x0f, 0x88, 0x9d, 0xa1, 0xfc, 0x05, 0x3b, 0x4d, 0xa0, 0x06, 0x74, 0x3f, 0x0f, 0x84, 0x91, 0x1e };
+	static uint8_t mbr[SECTOR], head[SECTOR], table[128 * 128], zero[34 * SECTOR], guid[3][16];
+	uint64_t v[4];
+	uint32_t disk_id;
+	int fd = open(a[0], O_RDWR | O_EXCL | O_CLOEXEC); // O_EXCL: refuses a disk that is in use
+	if (fd < 0) return die(a[0]);
+	uint64_t size = disk_bytes(fd) / SECTOR;
+	for (int i = 0; i < 4; i++) v[i] = strtoull(a[1 + i], NULL, 10);
+	uint64_t s1 = v[0], n1 = v[1], s2 = v[2], n2 = v[3];
+	errno = 0;
+	if (s1 < 34 || !n1 || s2 < s1 + n1 || !n2 || s2 + n2 > size - 34 || size < 2048) return die("impossible partition sizes");
+	if (!random_bytes(guid, sizeof guid) || !random_bytes(&disk_id, 4)) return die("/dev/urandom");
+	for (int i = 0; i < 3; i++) {
+		guid[i][7] = (guid[i][7] & 0x0f) | 0x40;
+		guid[i][8] = (guid[i][8] & 0x3f) | 0x80;
+	}
+	mbr[510] = 0x55;
+	mbr[511] = 0xaa;
+
+	// Whatever table was there before must not come back
+	if (!write_at(fd, 1, zero, 33 * SECTOR) || !write_at(fd, size - 34, zero, 34 * SECTOR)) return die(a[0]);
+	if (s2 + n2 <= UINT32_MAX) {
+		put32(mbr + 440, disk_id);
+		mbr_entry(mbr + 446, true, 0xda, s1, n1);
+		mbr_entry(mbr + 462, false, 0xda, s2, n2); // "no file system", so that nothing tries to mount it
+	} else {
+		mbr_entry(mbr + 446, false, 0xee, 1, size - 1 > UINT32_MAX ? UINT32_MAX : size - 1);
+		for (int i = 0; i < 2; i++) {
+			uint8_t *e = table + i * 128;
+			const char *name = i ? "feather-data" : "feather-boot";
+			memcpy(e, i ? linux_raid : linux_fs, 16);
+			memcpy(e + 16, guid[i], 16);
+			put64(e + 32, i ? s2 : s1);
+			put64(e + 40, (i ? s2 + n2 : s1 + n1) - 1);
+			for (int k = 0; name[k]; k++) e[56 + 2 * k] = name[k];
+		}
+		for (int second = 0; second < 2; second++) {
+			memset(head, 0, sizeof head);
+			memcpy(head, "EFI PART\0\0\1", 12);
+			put32(head + 12, 92);
+			put64(head + 24, second ? size - 1 : 1);
+			put64(head + 32, second ? 1 : size - 1);
+			put64(head + 40, 34);
+			put64(head + 48, size - 34);
+			memcpy(head + 56, guid[2], 16);
+			put64(head + 72, second ? size - 33 : 2);
+			put32(head + 80, 128);
+			put32(head + 84, 128);
+			put32(head + 88, crc32(table, sizeof table));
+			put32(head + 16, crc32(head, 92));
+			if (!write_at(fd, second ? size - 33 : 2, table, sizeof table) || !write_at(fd, second ? size - 1 : 1, head, SECTOR))
+				return die(a[0]);
+		}
+	}
+	if (!write_at(fd, 0, mbr, SECTOR) || fsync(fd)) return die(a[0]);
+	for (int i = 0; ioctl(fd, BLKRRPART) < 0; i++) {
+		if (errno == ENOTTY) return 0; // a file, in tests
+		if (errno != EBUSY || i == 10) return die("reading the new table");
+		usleep(300000);
+	}
+	return 0;
+}
+
+// --- Updates ---
+// An update file starts with a 512 byte block of text, filled up with zeros:
+//   FEATHERNAS-IMAGE 1\nversion=...\nbytes=...\nnotes=...\nsha512=<128 hex>\nsignature=<128 hex>\n
+// The Ed25519 signature covers everything in front of the word "signature".
+
+struct update { int fd; char head[SECTOR + 1]; char *version, *notes; long bytes; uint8_t hash[64], sig[64]; size_t signed_len; };
+
+static bool hex(const char *in, uint8_t *out, int n)
+{
+	static const char digits[] = "0123456789abcdef";
+	for (int i = 0; i < 2 * n; i++) {
+		const char *d = in[i] ? strchr(digits, in[i]) : NULL;
+		if (!d) return false;
+		out[i / 2] = i & 1 ? out[i / 2] | (d - digits) : (d - digits) << 4;
+	}
+	return true;
+}
+
+static const char *open_update(struct update *u, const char *path, bool only_head)
+{
+	static const char wrong[] = "this is not a featherNAS update", damaged[] = "the update file is damaged";
+	char *bytes, *notes, *sum, *sig, *end;
+	struct stat st;
+	u->fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (u->fd < 0 || fstat(u->fd, &st) < 0) return strerror(errno);
+	if (read(u->fd, u->head, SECTOR) != SECTOR) return wrong;
+	u->head[SECTOR] = 0;
+	if (strncmp(u->head, "FEATHERNAS-IMAGE 1\nversion=", 27) || !(bytes = strstr(u->head, "\nbytes=")) ||
+	    !(notes = strstr(bytes, "\nnotes=")) || !(sum = strstr(notes, "\nsha512=")) || !(sig = strstr(sum, "\nsignature=")))
+		return wrong;
+	u->signed_len = sig + 1 - u->head;
+	u->version = u->head + 27;
+	u->bytes = strtol(bytes + 7, &end, 10);
+	u->notes = notes + 7;
+	for (char *p = u->notes; p < sum; p++)
+		if (*p < ' ' || *p > '~' || *p == '"' || *p == '\\') return damaged; // goes into JSON as it is
+	if (end != notes || !hex(sum + 8, u->hash, 64) || !hex(sig + 11, u->sig, 64)) return damaged;
+	if (u->version + strspn(u->version, "0123456789abcdefghijklmnopqrstuvwxyz.-") != bytes) return damaged;
+	if (u->bytes < 1 || st.st_size != (only_head ? SECTOR : SECTOR + u->bytes)) return "the update file is incomplete";
+	return NULL;
+}
+
+static int refuse(const char *why)
+{
+	fprintf(stderr, "%s\n", why);
+	return 1;
+}
+
+static int cmd_verify(const char *keyfile, const char *path, bool only_head)
+{
+	static uint8_t buf[65536];
+	struct update u;
+	uint8_t key[32], hash[64];
+	char keyhex[65] = "";
+	crypto_sha512_ctx c;
+	const char *err = open_update(&u, path, only_head);
+	if (err) return refuse(err);
+	int fd = open(keyfile, O_RDONLY | O_CLOEXEC);
+	if (fd < 0 || read(fd, keyhex, 64) != 64 || !hex(keyhex, key, 32)) return die(keyfile);
+	close(fd);
+	if (crypto_ed25519_check(u.sig, key, (uint8_t *)u.head, u.signed_len))
+		return refuse("the signature is wrong: this update does not come from the makers of this system");
+	if (only_head) {
+		printf("%.*s\n%ld\n%.*s\n", (int)strcspn(u.version, "\n"), u.version, u.bytes, (int)strcspn(u.notes, "\n"), u.notes);
+		return 0;
+	}
+	crypto_sha512_init(&c);
+	for (long left = u.bytes; left > 0;) {
+		ssize_t n = read(u.fd, buf, left > (long)sizeof buf ? (long)sizeof buf : left);
+		if (n <= 0) return die(path);
+		crypto_sha512_update(&c, buf, n);
+		left -= n;
+	}
+	crypto_sha512_final(&c, hash);
+	if (memcmp(hash, u.hash, 64)) return refuse("the update file is damaged");
+	printf("%.*s\n", (int)strcspn(u.version, "\n"), u.version);
+	return 0;
+}
+
+static int cmd_payload(const char *path, const char *to)
+{
+	static char buf[65536];
+	struct update u;
+	ssize_t n;
+	const char *err = open_update(&u, path, false);
+	if (err) return refuse(err);
+	int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (out < 0) return die(to);
+	while ((n = read(u.fd, buf, sizeof buf)) > 0)
+		if (write(out, buf, n) != n) return die(to);
+	return n < 0 || close(out) ? die(to) : 0;
+}
+
+// --- USB stick to NAS ---
+// Only files and folders. Links and devices on the stick are skipped, and no link is ever followed,
+// so a prepared stick cannot reach anything else. The target is always a new folder.
+
+static struct {
+	const char *status;
+	unsigned long long total, bytes;
+	unsigned files, skipped;
+	time_t shown;
+	dev_t dev;
+	char error[160];
+	uint8_t buf[256 * 1024];
+} usb;
+
+static void usb_status(const char *state)
+{
+	char path[128];
+	time_t t = time(NULL);
+	if (!strcmp(state, "copying") && t == usb.shown) return;
+	usb.shown = t;
+	snprintf(path, sizeof path, "%s.new", usb.status);
+	FILE *f = fopen(path, "we");
+	if (!f) return;
+	fprintf(f, "{\"state\":\"%s\",\"files\":%u,\"skipped\":%u,\"bytes\":%llu,\"total\":%llu,\"message\":\"%s\"}\n", state,
+		usb.files, usb.skipped, usb.bytes, usb.total, usb.error);
+	if (fclose(f) == 0) rename(path, usb.status);
+}
+
+static bool usb_fail(const char *what)
+{
+	if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "%s: %s.", what, strerror(errno));
+	return false;
+}
+
+static bool usb_file(int from, int to, const char *name, const struct stat *st)
+{
+	int in = openat(from, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (in < 0) return usb_fail("A file on the stick cannot be read");
+	int out = openat(to, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0664);
+	if (out < 0) {
+		close(in);
+		return usb_fail("A file cannot be created on the NAS");
+	}
+	ssize_t n;
+	bool ok = true;
+	off_t done = 0, flushed = 0;
+	while (ok && (n = read(in, usb.buf, sizeof usb.buf)) != 0) {
+		if (n < 0) ok = usb_fail("A file on the stick cannot be read");
+		else if (write(out, usb.buf, n) != n) ok = usb_fail("The NAS cannot store a file");
+		else {
+			done += n;
+			usb.bytes += n;
+			if (done - flushed >= 16 << 20) { // write steadily, do not fill the RAM
+				sync_file_range(out, flushed, done - flushed, SYNC_FILE_RANGE_WRITE);
+				flushed = done;
+			}
+			usb_status("copying");
+		}
+	}
+	struct timespec times[2] = { st->st_mtim, st->st_mtim };
+	futimens(out, times);
+	if (fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 0664) < 0) ok = usb_fail("The NAS cannot store a file");
+	close(in);
+	if (close(out) < 0) ok = usb_fail("The NAS cannot store a file");
+	if (ok) usb.files++;
+	return ok;
+}
+
+static bool usb_dir(int from, int to, int depth)
+{
+	bool ok = true;
+	DIR *dir = fdopendir(from);
+	struct dirent *e;
+	if (!dir) {
+		close(from);
+		return usb_fail("A folder on the stick cannot be read");
+	}
+	while (ok && (errno = 0, e = readdir(dir))) {
+		struct stat st;
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, "System Volume Information") ||
+		    !strcmp(e->d_name, "$RECYCLE.BIN") || !strcmp(e->d_name, "lost+found"))
+			continue;
+		if (fstatat(from, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) ok = usb_fail("A file on the stick cannot be read");
+		else if (S_ISREG(st.st_mode)) ok = usb_file(from, to, e->d_name, &st);
+		else if (S_ISDIR(st.st_mode) && st.st_dev == usb.dev && depth < 64) {
+			int in = openat(from, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), out = -1;
+			if (in < 0) ok = usb_fail("A folder on the stick cannot be read");
+			else if (mkdirat(to, e->d_name, 0775) < 0 || (out = openat(to, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+				close(in);
+				ok = usb_fail("A folder cannot be created on the NAS");
+			} else {
+				ok = usb_dir(in, out, depth + 1);
+				if (fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 02775) < 0) ok = usb_fail("The NAS cannot store a folder");
+				close(out);
+			}
+		} else
+			usb.skipped++;
+	}
+	if (ok && errno) ok = usb_fail("A folder on the stick cannot be read");
+	closedir(dir);
+	return ok;
+}
+
+static bool make_target(char *path)
+{
+	// Folders on the way may exist, the last one must be new
+	for (char *p = path + 1; (p = strchr(p, '/')); p++) {
+		*p = 0;
+		if (mkdir(path, 02775) == 0 && chown(path, FILES_UID, FILES_UID) < 0) return false;
+		*p = '/';
+	}
+	return mkdir(path, 02775) == 0 && chown(path, FILES_UID, FILES_UID) == 0;
+}
+
+static int cmd_copy(const char *from, char *to, const char *status)
+{
+	struct statvfs a, b;
+	struct stat st;
+	bool ok = false;
+	usb.status = status;
+	umask(0);
+	int in = open(from, O_RDONLY | O_DIRECTORY | O_CLOEXEC), out = -1;
+	if (in < 0 || fstat(in, &st) < 0 || fstatvfs(in, &a) < 0) usb_fail("The stick cannot be read");
+	else if (!make_target(to) || (out = open(to, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 || fstatvfs(out, &b) < 0)
+		usb_fail("The new folder cannot be created");
+	else {
+		usb.dev = st.st_dev;
+		usb.total = (unsigned long long)(a.f_blocks - a.f_bfree) * a.f_frsize;
+		if (usb.total > (unsigned long long)b.f_bavail * b.f_frsize)
+			snprintf(usb.error, sizeof usb.error, "There is not enough free space on the NAS.");
+		else ok = usb_dir(in, out, 0);
+		// Only now is everything really on the disks
+		if (syncfs(out) < 0) ok = usb_fail("The NAS cannot store the files");
+	}
+	usb_status(ok ? "done" : "failed");
+	fprintf(stderr, "usb: %u files, %llu bytes%s%s\n", usb.files, usb.bytes, ok ? "" : ", stopped: ", usb.error);
+	return !ok;
+}
+
+int main(int argc, char **argv)
+{
+	const char *c = argc > 1 ? argv[1] : "";
+	if (argc == 3 && !strcmp(c, "id")) return cmd_id(argv[2]);
+	if (argc == 2 && !strcmp(c, "smart")) return cmd_smart();
+	if (argc == 7 && !strcmp(c, "partition")) return cmd_partition(argv + 2);
+	if (argc == 4 && !strcmp(c, "verify")) return cmd_verify(argv[2], argv[3], false);
+	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true);
+	if (argc == 5 && !strcmp(c, "copy")) return cmd_copy(argv[2], argv[3], argv[4]);
+	if (argc == 4 && !strcmp(c, "payload")) return cmd_payload(argv[2], argv[3]);
+	fprintf(stderr, "usage: feather-tool id DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | payload FILE OUT | copy FROM TO STATUS\n");
+	return 2;
+}

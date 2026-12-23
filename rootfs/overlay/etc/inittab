@@ -1,0 +1,4 @@
+::sysinit:/etc/init.d/start
+::respawn:/usr/bin/runsvdir -P /etc/sv
+::shutdown:/etc/init.d/stop
+::ctrlaltdel:/sbin/reboot

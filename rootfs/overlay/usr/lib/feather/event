@@ -1,0 +1,7 @@
+#!/bin/sh
+# Called by feather-board when something was plugged in or out
+exec > /dev/kmsg 2>&1
+case $1 in
+link) sv restart net > /dev/null ;; # maybe another network now
+disks) exec /usr/lib/feather/disks changed ;;
+esac

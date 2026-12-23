@@ -1,0 +1,570 @@
+//! The helper on a made-up system in a temporary folder. Nothing here can reach a real disk: every
+//! path is below that folder, and the programs that would erase something are small shell scripts.
+
+use crate::env::Env;
+use crate::ops::{self, run, CONF, USERS};
+use feather_common::cmd::Cmd;
+use feather_common::json::Json;
+use feather_common::{password, Res};
+use std::fs;
+use std::path::PathBuf;
+
+const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
+
+struct Tree(Env);
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0.root);
+    }
+}
+
+impl Tree {
+    fn new(name: &str) -> Tree {
+        let root: PathBuf = std::env::temp_dir().join(format!("feather-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["etc/ksmbd", "etc/feather", "run/feather", "srv/data", "usr/sbin", "sbin", "usr/lib/feather", "proc/self", "dev"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let t = Tree(Env { root });
+        t.put(CONF, "; made by hand\n[global]\n\tworkgroup = WORKGROUP\n");
+        t.put(USERS, "anna:AAAA==\nmarc:BBBB==\n");
+        let (uid, gid) = ids();
+        t.put("/etc/passwd", &format!("root:x:0:0::/root:/bin/sh\nfeather-files:x:{uid}:{gid}::/:/bin/false\n"));
+        t.put("/etc/group", &format!("root:x:0:\nfeather-files:x:{gid}:\n"));
+        t.put("/etc/hostname", "feathernas\n");
+        t.put("/proc/self/mountinfo", MOUNTED);
+        t.put("/proc/uptime", "1000.5 900.1\n");
+        t
+    }
+
+    fn put(&self, p: &str, text: &str) {
+        let p = self.0.path(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn run(&self, args: &str, stdin: &str) -> Res<String> {
+        let v: Vec<&str> = args.split('|').collect();
+        run(&self.0, &Cmd::parse(&v)?, stdin)
+    }
+
+    fn read(&self, p: &str) -> String {
+        self.0.read(p).unwrap_or_default()
+    }
+
+    fn conf(&self) -> String {
+        self.read(CONF)
+    }
+
+    fn json(&self, f: &str) -> Json {
+        Json::parse(&self.read(&format!("/run/feather/{f}.json"))).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn tool(&self, p: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        self.put(p, &format!("#!/bin/sh\nR='{}'\n{script}\n", self.0.root.display()));
+        fs::set_permissions(self.0.path(p), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn disk(&self, dev: &str, seq: u32) {
+        self.put(&format!("/sys/block/{dev}/size"), "1953525168\n");
+        self.put(&format!("/sys/block/{dev}/diskseq"), &format!("{seq}\n"));
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.read("/calls").lines().map(str::to_string).collect()
+    }
+}
+
+#[cfg(unix)]
+fn ids() -> (u32, u32) {
+    // SAFETY: no preconditions.
+    unsafe { (libc::getuid(), libc::getgid()) }
+}
+
+#[cfg(not(unix))]
+fn ids() -> (u32, u32) {
+    (990, 991)
+}
+
+#[test]
+fn share_life() {
+    let t = Tree::new("share");
+    t.run("share|add|Photos|anna=write|marc=read", "").unwrap();
+    assert!(t.0.path("/srv/data/Photos").is_dir());
+    assert!(t.conf().starts_with("; made by hand\n[global]\n"));
+    assert!(t.conf().contains("\tvalid users = anna marc\n\twrite list = anna\n"));
+    assert!(t.conf().contains("\tforce user = feather-files\n"));
+    assert_eq!(t.json("state").get("shares").items()[0].get("access").get("marc").as_str(), Some("read"));
+
+    t.put("/srv/data/Photos/a.jpg", "x");
+    t.run("share|rename|Photos|Pictures", "").unwrap();
+    assert!(t.run("share|add|Photos", "").unwrap_err().contains("Pictures"));
+    t.run("share|access|Pictures|anna=none|marc=none", "").unwrap();
+    assert!(t.conf().contains("valid users = .no-one"));
+    t.run("share|remove|Pictures", "").unwrap();
+    assert!(!t.conf().contains("Pictures"));
+    assert!(t.0.has("/srv/data/Photos/a.jpg"), "removing a share must keep its files");
+    // Shared again: same files, and the user is told
+    assert!(t.run("share|add|Photos", "").unwrap().contains("already on the disk"));
+    assert!(t.0.has("/srv/data/Photos/a.jpg"));
+}
+
+#[test]
+fn refusals_change_nothing() {
+    let t = Tree::new("refuse");
+    let before = t.conf();
+    assert!(t.run("share|add|Photos|ghost=read", "").is_err());
+    assert!(t.run("share|remove|Photos", "").is_err());
+    assert!(t.run("share|add|Photos", "unexpected stdin").is_err());
+    assert!(t.run("share|add|Photos|on=2", "").unwrap_err().contains("not ready"));
+    t.put("/srv/data/File", "x");
+    assert!(t.run("share|add|File", "").is_err());
+    t.put("/proc/self/mountinfo", "");
+    assert!(t.run("share|add|Photos", "").unwrap_err().contains("not ready"));
+    assert!(!t.0.has("/srv/data/Photos"));
+    t.put("/etc/passwd", "root:x:0:0::/root:/bin/sh\n");
+    assert!(t.run("share|add|Photos", "").unwrap_err().contains("not set up"));
+    assert_eq!(t.conf(), before);
+
+    t.put("/proc/self/mountinfo", MOUNTED);
+    t.put(CONF, "[global]\nbroken line\n");
+    assert!(t.run("share|remove|Photos", "").unwrap_err().contains("Line 2"));
+    assert_eq!(t.json("state").get("bad_line").as_u64(), Some(2));
+}
+
+#[test]
+fn bare_system() {
+    let t = Tree::new("bare");
+    assert!(t.run("user|add|tom", "12345678\n").unwrap_err().contains("not installed"));
+    assert!(t.run("user|remove|anna", "").unwrap_err().contains("not installed"));
+    assert_eq!(t.json("state").get("sharing").as_bool(), Some(false));
+    assert!(t.run("rescue-once", "").unwrap_err().contains("cannot start"));
+    assert!(t.run("updates|check", "").unwrap_err().contains("cannot update"));
+    assert!(t.run("network|auto", "").unwrap_err().contains("cannot change"));
+    assert!(t.run("disks|scan", "").unwrap_err().contains("cannot set up"));
+    assert!(t.run("disks|check", "").unwrap_err().contains("no complete mirror"));
+    assert!(t.run("usb|copy", "").unwrap_err().contains("cannot copy"));
+    fs::remove_file(t.0.path(CONF)).unwrap();
+    fs::remove_file(t.0.path(USERS)).unwrap();
+    ops::publish(&t.0).unwrap();
+    assert!(t.json("state").get("shares").items().is_empty());
+}
+
+#[test]
+fn first_login() {
+    let t = Tree::new("admin");
+    let shown = ops::admin_code(&t.0).unwrap();
+    let code = shown.rsplit(' ').next().unwrap().to_string();
+    assert_eq!(code.len(), 19);
+    assert_eq!(ops::admin_code(&t.0).unwrap(), shown, "the code must stay the same until it is used");
+    assert_eq!(t.json("state").get("owner"), &Json::Null);
+    let setup = "admin|setup|andre";
+    assert!(t.run(setup, "aaaa-bbbb-cccc-dddd\nlong enough\n").is_err());
+    assert!(t.run(setup, "button\nlong enough\n").is_err(), "nobody pressed the button");
+    assert!(t.run(setup, &format!("{code}\nshort\n")).is_err());
+    t.run(setup, &format!("{}\nlong enough\n", code.to_uppercase())).unwrap();
+    assert!(!t.0.has("/etc/feather/setup-code"));
+    assert_eq!(t.json("state").get("owner").as_str(), Some("andre"));
+    assert!(t.run(setup, &format!("{code}\nlong enough\n")).is_err(), "only once");
+    assert!(t.run("admin|passwd", "wrong\nanother long one\n").is_err());
+    t.run("admin|passwd", "long enough\nanother long one\n").unwrap();
+    let stored = t.read("/etc/feather/admin");
+    let (name, hash) = stored.split_once(':').unwrap();
+    assert_eq!((name, password::check("another long one", hash)), ("andre", Some(true)));
+    assert!(ops::admin_code(&t.0).unwrap().contains("already has an owner"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(t.0.path("/etc/feather/admin")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+}
+
+#[test]
+fn front_button() {
+    let t = Tree::new("button");
+    ops::button(&t.0).unwrap();
+    t.put("/proc/uptime", "1301.0 1.0\n");
+    assert!(t.run("admin|setup|andre", "button\nlong enough\n").is_err(), "too late");
+    ops::button(&t.0).unwrap();
+    t.put("/proc/uptime", "1400.0 1.0\n");
+    t.run("admin|setup|andre", "button\nlong enough\n").unwrap();
+    assert!(!t.0.has(ops::CLAIM));
+    // From now on the button copies a USB stick
+    assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
+    assert!(!t.0.has(ops::CLAIM));
+}
+
+#[test]
+fn finishing_needs_login_and_disks() {
+    let t = Tree::new("finish");
+    assert!(t.run("setup|finish", "").unwrap_err().contains("login"));
+    ops::button(&t.0).unwrap();
+    t.run("admin|setup|andre", "button\nlong enough\n").unwrap();
+    t.run("name|my-nas", "").unwrap();
+    t.put("/proc/self/mountinfo", "");
+    assert!(t.run("setup|finish", "").unwrap_err().contains("disks"));
+    t.put("/proc/self/mountinfo", MOUNTED);
+    t.run("setup|finish", "").unwrap();
+    let s = t.json("state");
+    assert_eq!((s.get("ready").as_bool(), s.get("name").as_str()), (Some(true), Some("my-nas")));
+}
+
+#[test]
+fn recycle_bin() {
+    let t = Tree::new("bin");
+    t.run("share|add|A|anna=write", "").unwrap();
+    assert!(t.run("share|bin|A|on", "").unwrap_err().contains("no recycle bin yet"));
+    t.put("/etc/feather/feather.conf", "recycle_bin = yes\n");
+    t.run("share|bin|A|on", "").unwrap();
+    t.run("share|bin|A|on", "").unwrap();
+    assert_eq!(t.json("state").get("shares").items()[0].get("bin").as_bool(), Some(true));
+    t.put("/srv/data/A/keep.txt", "x");
+    t.put("/srv/data/A/Recycle bin/sub/old.txt", "x");
+    assert!(t.run("share|bin|A|off", "").unwrap_err().contains("Empty it"));
+    ops::tidy_bins(&t.0);
+    assert!(t.0.has("/srv/data/A/Recycle bin/sub/old.txt"), "not 30 days old yet");
+    assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 files"));
+    assert!(t.0.has("/srv/data/A/keep.txt") && !t.0.has("/srv/data/A/Recycle bin/sub"));
+    t.run("share|bin|A|off", "").unwrap();
+    assert!(!t.0.has("/srv/data/A/Recycle bin"));
+    // Never outside the shared folders
+    t.put(CONF, "[global]\n[B]\npath = /srv/data/../../etc\n[C]\npath = /srv/data\n[D]\npath = /srv/database\n");
+    for s in ["B", "C", "D"] {
+        assert!(t.run(&format!("share|bin|{s}|on"), "").unwrap_err().contains("by hand"), "{s}");
+    }
+}
+
+#[cfg(unix)]
+mod with_programs {
+    use super::*;
+    use crate::disks;
+
+    const FAKE_ADDUSER: &str = r#"
+        mode=$1; db=$3; name=$6
+        case $mode in
+          -d) grep -v "^$name:" "$db" > "$db.n"; mv "$db.n" "$db"; exit 0;;
+        esac
+        stty -echo; printf 'New password: '; read -r a; printf '\nRetype password: '; read -r b
+        [ "$a" = "$b" ] || exit 1
+        grep -v "^$name:" "$db" > "$db.n"; echo "$name:$(printf %s "$a" | base64)" >> "$db.n"; mv "$db.n" "$db"
+        echo "$@" >> $R/args"#;
+
+    #[test]
+    fn user_life() {
+        let t = Tree::new("user");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.put(CONF, "[global]\n[A]\npath = /srv/data/A\nvalid users = tom\nwrite list = tom\n[Open]\npath = /srv/data/Open\n");
+        t.run("user|add|tom", "p\u{e4}ss w\"$rd;'\\1\n").unwrap();
+        // Rules left over from an earlier person with this name are gone
+        assert!(t.conf().contains("[A]\npath = /srv/data/A\n\tvalid users = .no-one\n"), "{}", t.conf());
+        assert!(!t.conf().contains("tom"));
+        // The others keep the access they had to a folder without rules, the new person starts with none
+        assert!(t.conf().contains("[Open]\npath = /srv/data/Open\n\tread only = yes\n\tvalid users = anna marc\n"), "{}", t.conf());
+        assert!(t.read(USERS).contains("tom:cMOkc3Mgdy"), "{:?}", t.read(USERS));
+        assert!(!t.read("/args").contains("ss"), "the password must not be an argument");
+        assert!(t.run("user|add|tom", "12345678\n").is_err());
+        t.run("user|passwd|tom", "87654321\n").unwrap();
+        assert!(t.read(USERS).contains("tom:ODc2NTQzMjE="));
+        assert!(t.run("user|passwd|ghost", "87654321\n").is_err());
+        t.run("user|access|tom|A=write|Open=read", "").unwrap();
+        assert!(t.conf().contains("write list = tom"));
+        t.run("user|remove|tom", "").unwrap();
+        assert!(!t.conf().contains("tom") && !t.read(USERS).contains("tom"));
+        assert_eq!(t.json("state").get("users").items().len(), 2);
+        t.run("user|add|eva|A=write", "12345678\n").unwrap();
+        assert!(t.conf().contains("write list = eva"));
+        assert!(t.run("user|add|eli|Nope=write", "12345678\n").is_err());
+        assert!(!t.read(USERS).contains("eli"));
+    }
+
+    #[test]
+    fn owner_also_opens_folders() {
+        let t = Tree::new("owner");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        ops::button(&t.0).unwrap();
+        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        assert!(t.read(USERS).contains("andre:MTIzNDU2Nzg5MA=="));
+        t.run("admin|passwd", "1234567890\n0987654321\n").unwrap();
+        assert!(t.read(USERS).contains("andre:MDk4NzY1NDMyMQ=="));
+        assert!(t.run("user|remove|andre", "").unwrap_err().contains("your own"));
+        assert!(t.run("user|passwd|andre", "12345678\n").unwrap_err().contains("your own"));
+    }
+
+    #[test]
+    fn adduser_that_fails() {
+        let t = Tree::new("badtool");
+        t.tool("/usr/sbin/ksmbd.adduser", "echo oops; exit 1");
+        assert!(t.run("user|add|tom", "12345678\n").is_err());
+        t.tool("/usr/sbin/ksmbd.adduser", "printf 'New password: '; read a; printf 'Retype password: '; read b; exit 0");
+        assert!(t.run("user|add|tom", "12345678\n").unwrap_err().contains("did not save"));
+    }
+
+    #[test]
+    fn power_and_rescue() {
+        let t = Tree::new("power");
+        t.tool("/sbin/reboot", "echo reboot >> $R/calls");
+        t.tool("/sbin/poweroff", "echo poweroff >> $R/calls");
+        t.tool("/usr/lib/feather/settings", "echo \"$@\" >> $R/calls");
+        t.run("power|restart", "").unwrap();
+        assert_eq!(t.calls(), ["save", "reboot", "save"], "settings are stored before the restart");
+        t.tool("/usr/lib/feather/settings", "exit 0");
+        t.run("power|off", "").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "poweroff");
+        t.tool("/usr/lib/feather/rescue-once", "echo 'flag not written' >&2; exit 3");
+        assert!(t.run("rescue-once", "").unwrap_err().contains("keeps running"));
+        assert_eq!(t.calls().last().unwrap(), "poweroff", "no restart after a failed hook");
+        t.tool("/usr/lib/feather/rescue-once", "exit 0");
+        t.run("rescue-once", "").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "reboot");
+        let n = t.calls().len();
+        let held = t.0.try_lock("job").unwrap().unwrap();
+        for c in ["power|off", "power|restart", "rescue-once", "updates|undo"] {
+            assert!(t.run(c, "").unwrap_err().contains("busy"), "{c}");
+        }
+        assert_eq!(t.calls().len(), n);
+        drop(held);
+    }
+
+    #[test]
+    fn settings_are_stored() {
+        let t = Tree::new("keep");
+        t.tool("/usr/lib/feather/settings", "exit 1");
+        assert!(t.run("share|add|A", "").unwrap().contains("may be lost"));
+        t.put("/run/feather/settings", "nowhere\n");
+        assert_eq!(t.run("share|add|B", "").unwrap(), "");
+    }
+
+    #[test]
+    fn reload_only_when_running() {
+        let t = Tree::new("reload");
+        t.tool("/usr/sbin/ksmbd.control", "echo \"$@\" >> $R/calls");
+        t.run("share|add|A", "").unwrap();
+        assert!(t.calls().is_empty());
+        t.put("/run/ksmbd.lock", "123\n");
+        t.run("share|add|B", "").unwrap();
+        assert_eq!(t.calls(), ["--reload"]);
+        t.tool("/usr/sbin/ksmbd.control", "exit 1");
+        assert!(t.run("share|remove|B", "").unwrap().contains("restart the NAS"));
+    }
+
+    #[test]
+    fn a_link_is_not_a_folder() {
+        let t = Tree::new("link");
+        std::os::unix::fs::symlink("/etc", t.0.path("/srv/data/Evil")).unwrap();
+        assert!(t.run("share|add|Evil", "").is_err());
+        assert!(!t.conf().contains("Evil"));
+    }
+
+    #[test]
+    fn name_and_address() {
+        let t = Tree::new("net");
+        t.tool("/usr/lib/feather/network", "echo network $1 >> $R/calls");
+        t.tool("/usr/lib/feather/name", "echo name $1 $(cat $R/etc/hostname) >> $R/calls");
+        let fixed = "network|fixed|192.168.1.20/24|192.168.1.1|-";
+        t.run(fixed, "").unwrap();
+        t.run("name|my-nas", "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(t.calls().is_empty(), "during setup, both change only at the end");
+        ops::button(&t.0).unwrap();
+        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        t.run("setup|finish", "").unwrap();
+        assert_eq!(t.calls(), ["name apply my-nas"], "the answer leaves before the address changes");
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert_eq!(t.calls().last().unwrap(), "network apply");
+        assert_eq!(t.json("state").get("network").items()[0].as_str(), Some("192.168.1.20/24"));
+
+        t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls");
+        t.put("/run/feather/network.good", "");
+        t.run("share|add|A", "").unwrap();
+        assert!(!t.calls().contains(&"settings save".into()), "nothing is stored during the trial");
+        t.run("network|keep", "").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "network confirm");
+        t.run("name|other", "").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "name apply other");
+    }
+
+    #[test]
+    fn updates() {
+        let t = Tree::new("updates");
+        t.tool("/sbin/reboot", "echo reboot >> $R/calls");
+        t.tool("/usr/lib/feather/update", "echo '{\"online\":false}'");
+        assert!(t.run("updates|check", "").unwrap_err().contains("internet"));
+        assert_eq!(t.json("job").get("state").as_str(), Some("failed"));
+        t.tool("/usr/lib/feather/update", "case $1 in check) echo '{\"online\":true,\"version\":\"2027.01.03\",\"notes\":\"New kernel\"}';; *) exit 1;; esac");
+        t.run("updates|check", "").unwrap();
+        assert!(t.run("updates|install", "").unwrap_err().contains("keeps its current version"));
+        assert!(t.run("updates|undo", "").unwrap_err().contains("no earlier version"));
+        assert!(t.calls().is_empty());
+        t.tool("/usr/lib/feather/update", "echo The signature is wrong. >&2; exit 1");
+        assert_eq!(t.run("updates|install", "").unwrap_err(), "The signature is wrong.");
+        t.tool("/usr/lib/feather/update", "echo '{\"state\":\"rolled-back\",\"other\":\"2026.11.30\"}'");
+        ops::read_versions(&t.0);
+        ops::publish(&t.0).unwrap();
+        assert_eq!(t.json("state").get("update_state").as_str(), Some("rolled-back"));
+        t.run("updates|install", "").unwrap();
+        assert_eq!(t.calls(), ["reboot"]);
+    }
+
+    const DISKS: &str = r#"case $1 in
+        list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"disks":[
+            {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
+            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":""}]}';;
+        *) echo "$@" >> $R/calls;;
+        esac"#;
+
+    fn with_disks(name: &str) -> Tree {
+        let t = Tree::new(name);
+        t.disk("sda", 1);
+        t.disk("sdb", 2);
+        t.put("/data", "none");
+        t.put("/mode", "");
+        t.put("/serial", "S1");
+        t.put("/sdb", "blank");
+        t.tool("/usr/lib/feather/disks", DISKS);
+        t
+    }
+
+    fn token(t: &Tree, plan: &str) -> String {
+        Json::parse(&t.run(plan, "").unwrap()).unwrap().get("token").as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn erase_only_what_was_shown() {
+        let t = with_disks("plan");
+        let plan = "disks|plan|safe|sda|sdb";
+        let shown = Json::parse(&t.run(plan, "").unwrap()).unwrap();
+        assert_eq!(shown.get("disks").items()[0].get("detail").as_str(), Some("QNAP mirror"));
+        let create = |t: &Tree, token: &str| t.run(&format!("disks|create|{token}|ERASE"), "\n");
+
+        assert!(create(&t, &"0".repeat(32)).unwrap_err().contains("Look at the list"));
+        let k = token(&t, plan);
+        assert!(t.run(&format!("disks|create|{k}|yes"), "\n").unwrap_err().contains("ERASE"));
+        t.put("/serial", "OTHER");
+        assert!(create(&t, &k).unwrap_err().contains("Nothing was erased"));
+        t.put("/serial", "S1");
+        assert!(create(&t, &k).is_err(), "a token works once");
+        let k = token(&t, plan);
+        t.disk("sdb", 3);
+        assert!(create(&t, &k).unwrap_err().contains("changed"), "unplugged and plugged in again");
+        let k = token(&t, plan);
+        t.put("/proc/uptime", "2000.0 1.0\n");
+        assert!(create(&t, &k).is_err(), "too old");
+        assert!(t.calls().is_empty(), "nothing was erased so far: {:?}", t.calls());
+
+        let k = token(&t, plan);
+        create(&t, &k).unwrap();
+        assert_eq!(t.calls(), ["setup mirror sda sdb"]);
+        let k = token(&t, "disks|plan|big|sdb|sda");
+        create(&t, &k).unwrap();
+        let k = token(&t, "disks|plan|single|sdb");
+        create(&t, &k).unwrap();
+        assert_eq!(t.calls()[1..], ["setup stripe sdb sda", "setup single sdb"]);
+    }
+
+    #[test]
+    fn erase_refusals() {
+        let t = with_disks("erase");
+        assert!(t.run("disks|plan|separate|sda|sdb", "").unwrap_err().contains("yet"));
+        assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("complete"));
+        assert!(t.run("disks|plan|safe|sda|sdc", "").unwrap_err().contains("gone"));
+        t.put("/data", "ok");
+        assert!(t.run("disks|plan|safe|sda|sdb", "").unwrap_err().contains("already set up"));
+        t.put("/data", "none");
+        t.put("/etc/feather/feather.conf", "bay_controller = f1080000.sata\n");
+        // sdb hangs on another controller: eSATA
+        fs::remove_dir_all(t.0.path("/sys/block/sdb")).unwrap();
+        let far = "devices/pci0/ata9/host9/block/sdb";
+        t.put(&format!("/sys/{far}/size"), "1953525168\n");
+        std::os::unix::fs::symlink(format!("../{far}"), t.0.path("/sys/block/sdb")).unwrap();
+        assert!(t.run("disks|plan|safe|sda|sdb", "").unwrap_err().contains("inside the NAS"));
+        assert!(t.calls().is_empty());
+    }
+
+    #[test]
+    fn after_setup_the_password_is_needed() {
+        let t = with_disks("repair");
+        ops::button(&t.0).unwrap();
+        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        t.run("setup|finish", "").unwrap();
+        t.put("/data", "degraded");
+        let k = token(&t, "disks|plan|repair|sdb");
+        assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").unwrap_err().contains("password"));
+        assert!(t.run(&format!("disks|create|{k}|ERASE"), "wrong pass\n").unwrap_err().contains("password"));
+        t.run(&format!("disks|create|{k}|ERASE"), "1234567890\n").unwrap();
+        assert_eq!(t.calls(), ["replace sdb"]);
+        t.put("/data", "ok");
+        assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("complete"));
+        t.put("/mode", "single");
+        token(&t, "disks|plan|repair|sdb");
+        t.put("/sdb", "member");
+        assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("in use"));
+    }
+
+    #[test]
+    fn failed_setup_and_adopt() {
+        let t = with_disks("adopt");
+        let k = token(&t, "disks|plan|safe|sda|sdb");
+        t.put("/proc/self/mountinfo", "");
+        assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").unwrap_err().contains("do not open"));
+        assert_eq!(t.json("job").get("state").as_str(), Some("failed"));
+        assert!(t.run("disks|adopt|12ab:34cd", "").unwrap_err().contains("not there"));
+        t.tool("/usr/lib/feather/disks", "case $1 in list) echo '{\"data\":\"none\",\"disks\":[{\"name\":\"sda\",\"state\":\"feather\",\"detail\":\"12ab:34cd\"}]}';; *) echo \"$@\" >> $R/calls;; esac");
+        t.put("/proc/self/mountinfo", MOUNTED);
+        t.run("disks|adopt|12ab:34cd", "").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "adopt 12ab:34cd");
+    }
+
+    #[test]
+    fn mirror_check() {
+        let t = Tree::new("check");
+        t.put("/sys/block/md1/md/sync_action", "idle\n");
+        t.put("/proc/mdstat", "md1 : active raid1 sdb2[1] sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n");
+        assert!(t.run("disks|check", "").is_err(), "not while a disk is missing");
+        t.put("/proc/mdstat", "md1 : active raid1 sdb2[1] sda2[0]\n      9 blocks super 1.2 [2/2] [UU]\n");
+        t.run("disks|check", "").unwrap();
+        assert_eq!(t.read("/sys/block/md1/md/sync_action"), "check\n");
+        assert!(t.json("check").get("at").as_u64().is_some());
+        assert!(!disks::awake(&t.0));
+        t.put("/run/feather/board.json", "{\"disks\":{\"sda\":\"awake\",\"sdb\":\"asleep\"}}");
+        assert!(!disks::awake(&t.0));
+        t.put("/run/feather/board.json", "{\"disks\":{\"sda\":\"awake\"}}");
+        assert!(disks::awake(&t.0));
+    }
+
+    #[test]
+    fn speed_of_a_fake_disk() {
+        let t = Tree::new("speed");
+        t.disk("sda", 5);
+        // The fake disk is smaller than /sys says, so two of the three places read nothing
+        t.put("/dev/sda", &"x".repeat(4 << 20));
+        t.run("disks|speed|sda", "").unwrap();
+        let j = t.json("job");
+        assert_eq!(j.get("state").as_str(), Some("done"));
+        assert_eq!(j.get("result").get("seq").as_str(), Some("5"));
+        assert!(t.run("disks|speed|sdb", "").is_err());
+    }
+
+    #[test]
+    fn usb_stick() {
+        let t = Tree::new("stick");
+        ops::button(&t.0).unwrap();
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
+        let status = |s: &str| format!("echo '{{\"state\":\"{s}\",\"files\":12,\"skipped\":0,\"bytes\":5000,\"total\":9000,\"message\":\"\"}}' > $R/run/feather/usb.json");
+        t.tool("/usr/lib/feather/usb-copy", "echo There is no USB stick. >&2; exit 1");
+        assert_eq!(ops::button(&t.0).unwrap_err(), "There is no USB stick.");
+        t.tool("/usr/lib/feather/usb-copy", &format!("{}; sleep 1; {}", status("copying"), status("done")));
+        let said = ops::button(&t.0).unwrap();
+        assert!(said.contains("12 files") && said.contains("take it out"), "{said}");
+        // Only the owner can open the copies
+        assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = andre\n\twrite list = andre\n"), "{}", t.conf());
+        ops::button(&t.0).unwrap();
+        assert_eq!(t.conf().matches("[USB copies]").count(), 1);
+    }
+}

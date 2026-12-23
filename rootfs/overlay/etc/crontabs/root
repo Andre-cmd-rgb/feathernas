@@ -1,0 +1,4 @@
+# Compare both halves of the mirror on the first Sunday of the month
+30 4 1-7 * * [ $(date +\%u) != 7 ] || /usr/lib/feather/disks check
+# Everything in daily.d. Work there may wake the disks, so it all happens together
+10 4 * * * for f in /usr/lib/feather/daily.d/*; do [ ! -x "$f" ] || "$f"; done

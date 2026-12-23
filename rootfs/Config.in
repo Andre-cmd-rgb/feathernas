@@ -1,0 +1,3 @@
+source "$BR2_EXTERNAL_FEATHER_PATH/package/feather-tools/Config.in"
+source "$BR2_EXTERNAL_FEATHER_PATH/package/ksmbd-tools-feather/Config.in"
+source "$BR2_EXTERNAL_FEATHER_PATH/package/wsdd2/Config.in"

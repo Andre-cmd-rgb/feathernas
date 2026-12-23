@@ -1,0 +1,33 @@
+#!/bin/sh
+# Decides that this start is good: everything needed to reach and use the NAS works for 30 s in a row.
+# Only then the boot tools make this image the one that starts next time as well.
+set -u
+exec > /dev/kmsg 2>&1
+run=/run/feather
+listens() { netstat -ltn | grep -q "[:.]$1 "; }
+good() {
+	why="no network address"
+	ip -4 -o addr show dev eth0 | grep -q inet || return 1
+	why="web page does not answer"
+	[ ! -x /usr/bin/featherd ] || wget -q -T 5 -O /dev/null http://127.0.0.1/ || return 1
+	why="SSH is not running"
+	[ ! -s /root/.ssh/authorized_keys ] || listens 22 || return 1
+	why="file server is not running"
+	! mountpoint -q /srv/data || listens 445 || return 1
+	why=
+}
+trial() { [ -x /usr/lib/feather/boot-ctl ] && /usr/lib/feather/boot-ctl state | grep -q 'trial=1'; }
+ok=0 last=x
+while [ $ok -lt 6 ]; do
+	if good; then ok=$((ok + 1)); else ok=0; fi
+	if [ "$why" != "$last" ]; then [ -z "$why" ] || echo "not ready: $why"; last=$why; fi
+	if [ "$(cut -d. -f1 /proc/uptime)" -gt 600 ] && trial; then
+		echo "the new version does not work, going back to the old one"
+		reboot
+		exit 1
+	fi
+	sleep 5
+done
+[ ! -x /usr/lib/feather/boot-ctl ] || /usr/lib/feather/boot-ctl good || echo "The start could not be confirmed." > $run/alerts/boot
+date +%s > $run/healthy
+echo "ready after $(cut -d. -f1 /proc/uptime) s"

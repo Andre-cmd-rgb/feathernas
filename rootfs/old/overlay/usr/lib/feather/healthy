@@ -1,0 +1,34 @@
+#!/bin/sh
+# Decides that this boot is good: everything needed to reach and use the NAS works, for 30 s in a row.
+# Then /run/feather/healthy appears and the hooks in healthy.d run (boot/ arms the next boot there).
+set -u
+good() {
+	[ -w /etc ] && touch /run/feather/.probe || return 1
+	case $(findmnt -no OPTIONS /) in rw*) ;; *) why="system area is read-only"; return 1;; esac
+	systemctl -q is-active ssh || { why="SSH is not running"; return 1; }
+	why="no network address"
+	ip -4 -o addr show scope global | grep -q . || ip -4 -o addr show scope link | grep -q 169.254 || return 1
+	if mountpoint -q /srv/data; then
+		systemctl -q is-active ksmbd || { why="file server is not running"; return 1; }
+	fi
+	why=
+}
+# Without the data area the box is reachable but not useful: say so with the light
+data() {
+	if mountpoint -q /srv/data; then rm -f /run/feather/alerts/data
+	else echo "The data area is not available. Check the disks." > /run/feather/alerts/data; fi
+}
+ok=0 last=x
+while [ $ok -lt 6 ]; do
+	why=
+	if good; then ok=$((ok + 1)); else ok=0; fi
+	if [ "$why" != "$last" ]; then [ -z "$why" ] || echo "not ready: $why"; last=$why; fi
+	sleep 5
+done
+data
+date +%s > /run/feather/healthy
+echo "ready after $(cut -d. -f1 /proc/uptime) s"
+for h in /usr/lib/feather/healthy.d/*; do
+	[ -x "$h" ] || continue
+	timeout 60 "$h" || echo "${h##*/} failed with $?"
+done

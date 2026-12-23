@@ -1,0 +1,103 @@
+# Shared names and files in the image (version 3, 24 Dec)
+
+The system is one read-only image that is unpacked into RAM at every start. Nothing written to it
+survives a restart, except the files listed under "Settings". Programs: BusyBox (init, `runsv`
+supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
+
+| What | Where |
+|---|---|
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl web cron log` |
+| `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
+| `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
+| Reload the file server after a config change | `/usr/sbin/ksmbd.control --reload` |
+| Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror) |
+| Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
+| Runtime state | `/run/feather/` (0755) |
+| Log | kernel log only: `/bin/dmesg`. After a crash: `/run/feather/last-crash` |
+| Daily job | an executable in `/usr/lib/feather/daily.d/` runs at 04:10 (for example: empty old recycle bins) |
+
+## Settings
+Only these files survive a restart. After changing one, call **`/usr/lib/feather/settings save`** (root;
+returns when it is stored and read back; does nothing if nothing changed). Limit 63 KB compressed.
+- everything in `/etc/feather/` (admin password hash, `board.conf`, `data.conf`, `network`, ...)
+- `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`
+- `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
+
+`/run/feather/settings` says how the start went: `loaded`, `new` (first start) or `nowhere` (no place
+to store them yet: changes are lost at restart until the disks are set up).
+
+In `ksmbd.conf` the `[global]` section is **replaced by the image's own at every start**
+(`/usr/share/feather/ksmbd-global.conf`), so that updates can improve it. Shares are kept as they are.
+`/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
+names of USB copies. None = UTC.
+
+## Network and name
+| Command | Does |
+|---|---|
+| `/usr/lib/feather/network apply` | tries `/etc/feather/network` (`mode = auto`, or `mode = fixed` with `address`, `gateway`, `dns`, `-` = none). **Goes back by itself after 120 s** unless confirmed. Do not call `settings save` in between |
+| `/usr/lib/feather/network confirm` | keeps it and saves the settings. Call it when the page is opened under the new address. `/run/feather/network.good` exists while a trial runs |
+| `/usr/lib/feather/name apply` | reads `/etc/hostname`, tells the file server and the discovery services, saves the settings. Cuts running file copies |
+
+With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight into a PC always works.
+
+## Disks and first setup
+At the first start there may be no disk, blank disks, or disks with other people's data. The page must
+work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `replace` names it.**
+
+| Command | Does |
+|---|---|
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":""}]}` |
+| `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
+| `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
+| `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
+| `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
+| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing |
+| `disks replace sdb` | **ERASES** sdb and makes it the second half |
+| `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0}` |
+
+`data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `failed` (was set up,
+cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
+`recover` (new disk is filled), `check` (monthly comparison).
+Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
+`foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
+A returning disk goes back into the mirror by itself, unless it was used alone in the meantime. Then
+`/run/feather/alerts/mirror` says so and `replace` is the way.
+
+## File sharing
+| What | Where |
+|---|---|
+| Data area (ext4) | `/srv/data`, one folder per share: `/srv/data/<share>` |
+| Owner of all shared files | user and group `feather-files` (1000), set as `force user` / `force group` in `[global]` |
+| Config, accounts | `/etc/ksmbd/ksmbd.conf` (0644), `/etc/ksmbd/ksmbdpwd.db` (0600), tool `/usr/sbin/ksmbd.adduser` (ksmbd-tools 3.5.7) |
+| First share | `Files`, created by `disks setup`, open to every account. No account exists until the page makes one |
+
+## Copy button and USB
+The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call
+**`/usr/lib/feather/usb-copy`** (returns when finished; run it in the background). It copies all sticks to a
+new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=Files/USB` in
+`/etc/feather/board.conf`. Progress in `/run/feather/usb.json`:
+`{"state":"copying","files":12,"skipped":0,"bytes":1048576,"total":2097152,"message":""}`, `state` is
+`copying`, `done` or `failed` (then `message` says why).
+
+## Status files
+| File | Content |
+|---|---|
+| `/run/feather/board.json` | `{"temp_board":38,"temp_cpu":55,"temp_disk":34,"fan":"low","fan_ok":true,"light":"status-green","disks":{"sda":"awake","sdb":"asleep"}}`, -1 = unknown |
+| `/run/feather/smart.json` | `{"updated":<unix time>,"disks":[...]}` with the field names of `smartctl --json`: `device.name`, `model_name`, `serial_number`, `user_capacity.bytes`, `smart_status.passed`, `temperature.current`, `power_on_time.hours`, `ata_smart_attributes.table[]` (`id`, `value`, `worst`, `thresh`, `raw.value`). Refreshed every 30 min, only while a disk is awake. There is no `smartctl` |
+| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red |
+| `/run/feather/healthy` | exists once this start is confirmed good |
+| `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21` |
+
+## Updates: the whole image
+| Command | Does |
+|---|---|
+| `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","bytes":6900000,"notes":"one line"}`; empty version = nothing newer. Also runs once a day |
+| `update install` | downloads that version, then as below |
+| `update install FILE` | checks signature and version, writes the other slot, reads it back, arms one trial start. Then call `/sbin/reboot` |
+| `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
+| `update rollback` | the next start uses the other version |
+
+Upload to a file in `/tmp` (RAM, up to 96 MB). An update that does not become healthy is undone by itself.
+
+## Ports, local network only
+TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.

@@ -1,0 +1,21 @@
+#!/bin/sh
+# The name of the NAS.
+#   name config    writes it into the config files (at start)
+#   name apply     after a change of /etc/hostname: tell everybody
+set -u
+name=$(head -n 1 /etc/hostname | tr -cd 'A-Za-z0-9-' | cut -c1-63)
+name=${name:-feathernas}
+hostname "$name"
+printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$name" > /etc/hosts
+short=$(echo "$name" | tr a-z A-Z | cut -c1-15)
+# [global] always comes from the image, so updates can improve it. The shares are the owner's
+{
+	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/" /usr/share/feather/ksmbd-global.conf
+	awk 'BEGIN{skip = 1} /^\[/{skip = tolower($0) ~ /^\[global\]/} !skip' /etc/ksmbd/ksmbd.conf 2> /dev/null
+} > /etc/ksmbd/ksmbd.conf.new
+chmod 644 /etc/ksmbd/ksmbd.conf.new
+mv /etc/ksmbd/ksmbd.conf.new /etc/ksmbd/ksmbd.conf
+[ "${1:-}" != apply ] || {
+	sv restart ksmbd net mdns discover > /dev/null
+	/usr/lib/feather/settings save
+}

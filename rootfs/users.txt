@@ -1,0 +1,3 @@
+feather 900 feather 900 * - - - web page
+feather-net 901 feather-net 901 * - - - network discovery
+feather-files 1000 feather-files 1000 * - - - owner of shared files

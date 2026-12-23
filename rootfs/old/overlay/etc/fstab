@@ -1,0 +1,7 @@
+# noatime: reading a file must not write to the disk
+LABEL=feather-system / ext4 noatime,commit=30,errors=remount-ro 0 1
+# commit=15: fewer interruptions of a large copy. Data the client has asked to be flushed is on disk at once
+LABEL=feather-data /srv/data ext4 noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec,nofail,x-systemd.device-timeout=30s 0 2
+tmpfs /tmp tmpfs size=64M,mode=1777,nosuid,nodev 0 0
+tmpfs /var/tmp tmpfs size=64M,mode=1777,nosuid,nodev 0 0
+tmpfs /var/log tmpfs size=8M,mode=0755,nosuid,nodev,noexec 0 0

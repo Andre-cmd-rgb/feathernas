@@ -1,0 +1,56 @@
+#!/bin/bash
+# PID 1 of the emulated machine: assemble the mirror, start ksmbd, then run
+# whatever the host puts into /host/cmd and write the output to /host/out.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc; mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts; mount -t devpts pts /dev/pts
+mount -t tmpfs run /run; mount -t tmpfs tmp /tmp
+mount -t debugfs dbg /sys/kernel/debug 2>/dev/null
+mount -o remount,rw /
+mkdir -p /host /srv/data; mount -t 9p -o trans=virtio,version=9p2000.L,msize=131072 host /host
+. /host/env 2>/dev/null
+ip link set lo up
+nic=$(ls /sys/class/net | grep -v lo | grep -v sit | head -1)
+ip link set "$nic" up; ip addr add 10.0.2.15/24 dev "$nic"; ip route add default via 10.0.2.2
+[ -n "${MTU:-}" ] && ip link set "$nic" mtu "$MTU"
+
+if [ -b /dev/vdc ]; then
+  if ! mdadm --assemble /dev/md0 /dev/vdb /dev/vdc 2>/dev/null; then
+    yes | mdadm --create /dev/md0 --level=1 --raid-devices=2 --assume-clean \
+      --bitmap=internal --metadata=1.2 /dev/vdb /dev/vdc
+    mkfs.${FS:-ext4} -q /dev/md0
+  fi
+  mount /dev/md0 /srv/data
+fi
+chmod 777 /srv/data
+mkdir -p /etc/ksmbd /run/lock
+cat > /etc/ksmbd/ksmbd.conf <<E
+[global]
+	netbios name = FEATHER
+	workgroup = WORKGROUP
+	map to guest = never
+	server min protocol = SMB2_10
+	server signing = ${SIGNING:-auto}
+	smb3 encryption = ${ENCRYPTION:-auto}
+	smb2 max read = ${MAXIO:-8MB}
+	smb2 max write = ${MAXIO:-8MB}
+	smb2 max credits = ${CREDITS:-8192}
+	${EXTRA_GLOBAL:-}
+[data]
+	path = /srv/data
+	read only = no
+	guest ok = no
+	vfs objects = streams_xattr
+E
+ksmbd.adduser -a -p test test
+ksmbd.mountd
+echo "GUEST READY $(uname -r) nic=$nic"
+echo ready > /host/ready
+while :; do
+  if [ -f /host/cmd ]; then
+    mv /host/cmd /tmp/cmd
+    bash /tmp/cmd > /host/out.tmp 2>&1; echo $? > /host/rc
+    mv /host/out.tmp /host/out
+  fi
+  sleep 0.2
+done

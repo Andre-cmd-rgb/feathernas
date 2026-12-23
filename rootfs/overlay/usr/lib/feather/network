@@ -1,0 +1,47 @@
+#!/bin/sh
+# The network port.
+#   network apply     try /etc/feather/network for 2 minutes, then go back unless confirmed
+#   network confirm   keep it. Only possible for somebody who still reaches the NAS
+#   network run       the service "net"
+# /etc/feather/network: "mode = auto" or "mode = fixed" with "address = 192.168.1.20/24",
+# "gateway = ...", "dns = ..." ("-" = none).
+# In both modes 169.254.100.100 is there when the NAS is plugged straight into a PC.
+set -u
+run=/run/feather if=eth0
+get() { sed -n "s/^ *$1 *= *\([^ #]*\).*/\1/p" $run/network 2> /dev/null | tail -n 1 | grep -v '^-$'; }
+
+case ${1:-} in
+run)
+	ip link set $if up
+	[ "$(get mode)" = fixed ] || exec udhcpc -f -i $if -s /usr/lib/feather/dhcp -t 3 -T 2 -A 20 -x "hostname:$(hostname)"
+	ip addr flush dev $if
+	ip addr add "$(get address)" broadcast + dev $if || { cp /etc/feather/network.default $run/network; exit 1; }
+	ip addr add 169.254.100.100/16 broadcast + scope link dev $if
+	ip route add 224.0.0.0/4 dev $if
+	gw=$(get gateway)
+	[ -z "$gw" ] || ip route add default via "$gw"
+	for d in $(get dns | tr , ' '); do echo "nameserver $d"; done > /etc/resolv.conf
+	echo "network: fixed address $(get address)"
+	sv restart mdns discover time > /dev/null
+	exec sleep 2147483647
+	;;
+apply)
+	[ -e $run/network.good ] || cp $run/network $run/network.good
+	cp /etc/feather/network $run/network
+	[ ! -s $run/network.timer ] || kill "$(cat $run/network.timer)" 2> /dev/null
+	setsid sh -c 'echo $$ > /run/feather/network.timer
+		sleep 120
+		cp /run/feather/network.good /run/feather/network
+		cp /run/feather/network.good /etc/feather/network
+		rm -f /run/feather/network.good /run/feather/network.timer
+		echo "network: not confirmed, back to the last settings" > /dev/kmsg
+		sv restart net' > /dev/null 2>&1 < /dev/null &
+	sv restart net > /dev/null
+	;;
+confirm)
+	[ ! -s $run/network.timer ] || kill "$(cat $run/network.timer)" 2> /dev/null
+	rm -f /run/feather/network.good /run/feather/network.timer
+	/usr/lib/feather/settings save
+	;;
+*) sed -n '2,9s/^# *//p' "$0" >&2; exit 2 ;;
+esac

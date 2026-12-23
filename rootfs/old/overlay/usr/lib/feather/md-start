@@ -1,0 +1,54 @@
+#!/bin/sh
+# md-start NAME DEVICE SECONDS [UUID]
+# Starts the mirror NAME as DEVICE. Waits up to SECONDS for both halves, then goes on with one.
+# Runs in the initramfs (busybox) and in the full system. Exit code 1: no half found at all.
+set -u
+name=$1 dev=$2 left=$3 uuid=${4:-}
+known=' ' found='' best='' count=0
+case $(cat "/sys/block/${dev##*/}/md/array_state" 2> /dev/null || echo clear) in
+clear) ;;
+inactive) mdadm --stop "$dev" ;;
+*) exit 0 ;;
+esac
+
+# found: one "uuid partition" per line
+scan() {
+	for p in $(sed -nE 's/.* ([sv]d[a-z]+[0-9]+)$/\1/p' /proc/partitions); do
+		case $known in *" $p "*) continue ;; esac
+		known="$known$p "
+		info=$(mdadm --examine --export "/dev/$p" 2> /dev/null) || continue
+		u=$(echo "$info" | sed -n 's/^MD_UUID=//p')
+		n=$(echo "$info" | sed -n 's/^MD_NAME=//p')
+		[ "${n##*:}" = "$name" ] || continue
+		[ -z "$uuid" ] || [ "$u" = "$uuid" ] || continue
+		found="$found$u /dev/$p
+"
+	done
+	# The mirror with the most halves, in case a disk of another featherNAS is plugged in
+	best=$(printf '%s' "$found" | cut -d' ' -f1 | sort | uniq -c | sort -rn | awk 'NR == 1{print $1, $2}')
+	count=${best%% *} best=${best#* }
+}
+
+while scan; [ "${count:-0}" -lt 2 ] && [ "$left" -gt 0 ]; do
+	left=$((left - 1))
+	sleep 1
+done
+[ -n "$best" ] || exit 1
+parts=$(printf '%s' "$found" | sed -n "s/^$best //p")
+
+# Did each half run without the other since they were last together? Then they hold different data
+# and must never be merged. Take the one that was used most and leave the other untouched.
+alone=0 top=-1 newest=
+for p in $parts; do
+	info=$(mdadm --examine "$p")
+	case $(echo "$info" | sed -n 's/^ *Array State : \([^ ]*\).*/\1/p') in *.*) alone=$((alone + 1)) ;; esac
+	e=$(echo "$info" | sed -n 's/^ *Events : //p')
+	[ "${e:-0}" -gt $top ] && top=$e newest=$p
+done
+if [ $alone -ge 2 ]; then
+	echo "$name: the two disks were used separately, starting with $newest only"
+	parts=$newest
+fi
+# shellcheck disable=SC2086
+mdadm --assemble --run "$dev" --uuid="$best" $parts
+case $(cat "/sys/block/${dev##*/}/md/array_state" 2> /dev/null || echo clear) in clear | inactive) exit 1 ;; esac

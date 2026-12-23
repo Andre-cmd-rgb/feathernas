@@ -1,0 +1,45 @@
+#!/bin/sh
+# Things that happen once, in order, before the services start. Nothing here waits for the network,
+# and only the settings wait (at most 15 s) for a disk, if that is where they are kept.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+lib=/usr/lib/feather run=/run/feather
+exec > /dev/kmsg 2>&1
+echo on > /proc/sys/kernel/printk_devkmsg # services may log as much as they need
+dmesg -n 4
+
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,noexec,size=1M shm /dev/shm
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=96M tmp /tmp
+sysctl -q -p /etc/sysctl.conf
+
+# Compressed swap in RAM: half of the memory, at most 256 MB
+modprobe -q zram
+if [ -e /sys/block/zram0 ]; then
+	kb=$(awk '/^MemTotal/{k = int($2 / 2); print k > 262144 ? 262144 : k}' /proc/meminfo)
+	echo "${kb}K" > /sys/block/zram0/disksize && mkswap /dev/zram0 > /dev/null && swapon -p 100 /dev/zram0
+fi
+
+# The firewall is up before the network
+modprobe -q -a nf_tables ksmbd
+nft -f /etc/nftables.conf || echo "The firewall could not be started." > $run/alerts/firewall
+
+# What the kernel said before an unexpected restart
+if mount -t pstore pstore /sys/fs/pstore 2> /dev/null && ls /sys/fs/pstore/* > /dev/null 2>&1; then
+	cat /sys/fs/pstore/* > $run/last-crash
+	rm -f /sys/fs/pstore/*
+fi
+
+$lib/settings load
+if [ ! -s /etc/dropbear/dropbear_ed25519_host_key ]; then
+	dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key > /dev/null
+	$lib/settings save
+fi
+hostname -F /etc/hostname
+$lib/name config
+ip link set lo up
+[ ! -s /etc/feather/timezone ] || cp /etc/feather/timezone /etc/TZ
+cp /etc/feather/network $run/network 2> /dev/null
+
+$lib/disks start &
+$lib/healthy &

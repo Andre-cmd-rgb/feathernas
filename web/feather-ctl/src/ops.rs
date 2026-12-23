@@ -1,0 +1,764 @@
+//! Shares, users, the page's password, name, network and power. Every function checks its own input
+//! again, whatever the web page did.
+
+use crate::env::{failed, now, Env};
+use crate::{disks, job};
+use feather_common::cmd::{secret_lines, Cmd};
+use feather_common::conf::Conf;
+use feather_common::json::Json;
+use feather_common::settings::{Net, Settings};
+use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
+use feather_common::util::{random, same};
+use feather_common::{names, obj, password, Msg, Res};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const CONF: &str = "/etc/ksmbd/ksmbd.conf";
+pub const USERS: &str = "/etc/ksmbd/ksmbdpwd.db";
+const ADMIN: &str = "/etc/feather/admin";
+const CODE: &str = "/etc/feather/setup-code";
+const DONE: &str = "/etc/feather/setup-done";
+const NET: &str = "/etc/feather/network";
+const HOST: &str = "/etc/hostname";
+/// Written when somebody presses the button on the front during setup
+pub const CLAIM: &str = "/run/feather/claim";
+pub const CLAIM_SECONDS: u64 = 300;
+/// Exists while a new address waits for its first visitor
+const TRIAL: &str = "/run/feather/network.good";
+const SHORT: Duration = Duration::from_secs(20);
+
+pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
+    let secrets = secret_lines(stdin, cmd.secrets())?;
+    let _lock = env.lock()?;
+    let r = match cmd {
+        Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
+        Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)),
+        Cmd::ShareRemove { name } => edit(env, |c, _| shares::remove(c, name)),
+        Cmd::ShareAccess { name, access } => {
+            known_users(env, access)?;
+            edit(env, |c, _| shares::set_access(c, name, access))
+        }
+        Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
+        Cmd::ShareEmptyBin { name } => bin_empty(env, name),
+        Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
+        Cmd::UserRemove { name } => user_remove(env, name),
+        Cmd::UserPasswd { name } => user_passwd(env, name, secrets[0]),
+        Cmd::UserAccess { name, access } => {
+            known_users(env, &one(name))?;
+            edit(env, |c, users| shares::set_user_access(c, name, access, users))
+        }
+        Cmd::AdminSetup { name } => admin_setup(env, name, secrets[0], secrets[1]),
+        Cmd::AdminPasswd => admin_passwd(env, secrets[0], secrets[1]),
+        Cmd::HostName { name } => host_name(env, name),
+        Cmd::Network { net } => network(env, net),
+        Cmd::NetworkKeep => match env.run("network", &["confirm"], SHORT) {
+            Some(r) if !r.ok() => Err(r.why("The new address could not be stored.")),
+            _ => Ok(String::new()),
+        },
+        Cmd::DisksScan => disks::scan(env).map(|_| String::new()),
+        Cmd::DisksPlan { mode, disks } => disks::plan(env, *mode, disks),
+        Cmd::DisksCreate { token } => {
+            // After setup, a stolen session must not be enough to erase anything
+            if env.has(DONE) {
+                check_admin(env, secrets[0])?;
+            }
+            disks::create(env, token)
+        }
+        Cmd::DisksAdopt { id } => disks::adopt(env, id),
+        Cmd::DisksSpeed { disk } => disks::speed(env, disk),
+        Cmd::DisksCheck => disks::check(env).map(|()| String::new()),
+        Cmd::SetupFinish => finish(env),
+        Cmd::UpdatesCheck => update_check(env),
+        Cmd::UpdatesInstall => update_install(env),
+        Cmd::UpdatesUndo => update_undo(env),
+        Cmd::UsbCopy => usb_copy(env),
+        Cmd::PowerRestart => power(env, "reboot"),
+        Cmd::PowerOff => power(env, "poweroff"),
+        Cmd::RescueOnce => rescue(env),
+    };
+    // Also after a failure: part of the change may have been made
+    if let Err(e) = publish(env) {
+        eprintln!("feather-ctl: {e}");
+    }
+    match r {
+        Ok(m) if !keep(env) && m.is_empty() => {
+            Ok("Done. But the NAS could not store its settings, so the change may be lost at the next start.".into())
+        }
+        r => r,
+    }
+}
+
+/// The system runs from memory. This stores `/etc/feather` and the other settings for the next start.
+pub fn keep(env: &Env) -> bool {
+    // Before the disks are set up there may be no place to store anything. And while a new address is
+    // on trial nothing may be stored, else a wrong one would survive a restart
+    if env.has(TRIAL) || env.read("/run/feather/settings").is_some_and(|s| s.trim() == "nowhere") {
+        return true;
+    }
+    env.run("settings", &["save"], Duration::from_secs(60)).is_none_or(|r| r.ok())
+}
+
+// --- Shares ---------------------------------------------------------------------------------
+
+fn load(env: &Env) -> Res<Conf> {
+    let text = match fs::read(env.path(CONF)) {
+        Ok(b) => String::from_utf8(b).map_err(|_| Msg::Borrowed("The file-sharing settings are damaged."))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(failed(CONF, &e)),
+    };
+    let c = Conf::parse(&text);
+    if let Some(n) = c.bad_line() {
+        return Err(format!("Line {n} of {CONF} is not valid. Correct it by hand first.").into());
+    }
+    Ok(c)
+}
+
+/// Changes the settings of ksmbd and tells it to read them again.
+fn edit(env: &Env, change: impl FnOnce(&mut Conf, &[String]) -> Res<()>) -> Res<String> {
+    let mut c = load(env)?;
+    let before = c.clone();
+    let users = users(env);
+    change(&mut c, &users)?;
+    // Last safety net: ksmbd would drop every share if one line were wrong
+    if c.bad_line().is_some() {
+        return Err("The NAS could not save the change.".into());
+    }
+    if c != before {
+        env.write(CONF, &c.text(), 0o644, None)?;
+    }
+    Ok(reload(env))
+}
+
+fn reload(env: &Env) -> String {
+    if !env.has("/run/ksmbd.lock") {
+        return String::new();
+    }
+    match env.run("ksmbd.control", &["--reload"], SHORT) {
+        Some(r) if r.ok() => String::new(),
+        _ => "Saved. File sharing did not notice, so restart the NAS to use the change.".into(),
+    }
+}
+
+fn users(env: &Env) -> Vec<String> {
+    shares::users(&env.read(USERS).unwrap_or_default())
+}
+
+fn one(user: &str) -> Access {
+    vec![(user.to_string(), Level::Read)]
+}
+
+fn known_users(env: &Env, access: &Access) -> Res<()> {
+    let all = users(env);
+    match access.iter().find(|(u, _)| !all.contains(u)) {
+        Some((u, _)) => Err(format!("{u} does not exist any more.").into()),
+        None => Ok(()),
+    }
+}
+
+/// User and group that own all shared files. ksmbd refuses to start if they are missing.
+pub fn owner(env: &Env) -> Res<(u32, u32)> {
+    match (env.id("/etc/passwd", FILE_OWNER), env.id("/etc/group", FILE_OWNER)) {
+        (Some(u), Some(g)) => Ok((u, g)),
+        _ => {
+            eprintln!("feather-ctl: the account {FILE_OWNER} is missing");
+            Err("This system is not set up for folders yet.".into())
+        }
+    }
+}
+
+pub fn share_add(env: &Env, name: &str, disk: usize, access: &Access) -> Res<String> {
+    known_users(env, access)?;
+    let (uid, gid) = owner(env)?;
+    // Without this check the folder would end up in memory instead of on the disk
+    if !env.is_mounted(DATA[disk]) {
+        return Err("The disks are not ready yet.".into());
+    }
+    let path = format!("{}/{}", DATA[disk], names::share(name)?);
+    let mut note = String::new();
+    let warn = edit(env, |c, _| {
+        shares::add(c, name, &path, access)?;
+        note = folder(&env.path(&path), uid, gid)?;
+        Ok(())
+    })?;
+    Ok(if warn.is_empty() { note } else { warn })
+}
+
+/// Makes the folder of a new share. A folder that is already there is used as it is.
+fn folder(p: &Path, uid: u32, gid: u32) -> Res<String> {
+    match fs::create_dir(p) {
+        Ok(()) => {
+            if let Err(e) = own(p, uid, gid) {
+                let _ = fs::remove_dir(p);
+                return Err(failed("new folder", &e));
+            }
+            Ok(String::new())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // A link could lead out of the shared folders
+            let m = fs::symlink_metadata(p).map_err(|e| failed("folder", &e))?;
+            if !m.is_dir() {
+                return Err("There is already something else with that name on the disk.".into());
+            }
+            #[cfg(unix)]
+            if std::os::unix::fs::MetadataExt::uid(&m) != uid {
+                return Ok("This folder was already on the disk. Its files belong to another account, so people may not be able to open them.".into());
+            }
+            Ok("This folder was already on the disk, with its files.".into())
+        }
+        Err(e) => Err(failed("new folder", &e)),
+    }
+}
+
+/// Gives a new folder to the account that owns all shared files.
+#[cfg(unix)]
+pub fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{lchown, PermissionsExt};
+    lchown(p, Some(uid), Some(gid))?;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o775))
+}
+
+#[cfg(not(unix))]
+pub fn own(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+// --- Recycle bin ----------------------------------------------------------------------------
+
+/// True once the kernel moves deleted files. Until then nobody is offered a bin that does nothing.
+fn has_bin(env: &Env) -> bool {
+    env.has("/sys/module/ksmbd/parameters/recycle_bin") || Settings::load(&env.root).recycle_bin
+}
+
+fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
+    let c = load(env)?;
+    shares::find(&c, name)?;
+    let path = c.get(name, "path").unwrap_or("");
+    let inside = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/')));
+    if !inside || path.contains("/..") {
+        return Err("This folder was set up by hand and has no recycle bin.".into());
+    }
+    Ok(env.path(path).join(BIN))
+}
+
+fn is_real_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+fn bin_switch(env: &Env, name: &str, on: bool) -> Res<String> {
+    let p = bin_path(env, name)?;
+    if on {
+        if !has_bin(env) {
+            return Err("This system has no recycle bin yet.".into());
+        }
+        let (uid, gid) = owner(env)?;
+        return folder(&p, uid, gid).map(|_| String::new());
+    }
+    match fs::remove_dir(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+            Err("There are still files in the recycle bin. Empty it first.".into())
+        }
+        Err(e) => Err(failed("recycle bin", &e)),
+        Ok(()) => Ok(String::new()),
+    }
+}
+
+fn bin_empty(env: &Env, name: &str) -> Res<String> {
+    let p = bin_path(env, name)?;
+    if !is_real_dir(&p) {
+        return Ok(String::new());
+    }
+    job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
+        let n = empty(&p, None).map_err(|e| failed("recycle bin", &e))?;
+        Ok((format!("The recycle bin is empty. {n} files deleted."), Json::Null))
+    })
+}
+
+/// Deletes what is in the folder. `older` keeps files that were deleted after that time.
+/// Works with folder handles and never follows links, so nothing outside can be hit.
+fn empty(dir: &Path, older: Option<u64>) -> std::io::Result<u64> {
+    let mut n = 0;
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let (p, m) = (e.path(), e.metadata()?);
+        if m.is_dir() {
+            n += empty(&p, older)?;
+            // Fails if something is left inside, which is right
+            let _ = fs::remove_dir(&p);
+            continue;
+        }
+        // Moving a file into the bin sets its change time
+        #[cfg(unix)]
+        let keep = older.is_some_and(|o| std::os::unix::fs::MetadataExt::ctime(&m) as u64 > o);
+        #[cfg(not(unix))]
+        let keep = older.is_some();
+        if !keep {
+            fs::remove_file(&p)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Deletes files that have been in a bin for 30 days.
+pub fn tidy_bins(env: &Env) {
+    let Ok(c) = load(env) else { return };
+    let limit = now().saturating_sub(30 * 86400);
+    for s in shares::list(&c, &[]) {
+        if let Ok(p) = bin_path(env, &s.name) {
+            if is_real_dir(&p) {
+                match empty(&p, Some(limit)) {
+                    Ok(0) => {}
+                    Ok(n) => eprintln!("feather-ctl: {n} old files removed from the recycle bin of {}", s.name),
+                    Err(e) => eprintln!("feather-ctl: recycle bin of {}: {e}", s.name),
+                }
+            }
+        }
+    }
+}
+
+// --- Users ----------------------------------------------------------------------------------
+
+const NO_KSMBD: &str = "File sharing (ksmbd) is not installed.";
+
+#[cfg(unix)]
+fn adduser(env: &Env, flag: &str, name: &str, pw: Option<&str>) -> Res<()> {
+    let (db, conf) = (env.path(USERS), env.path(CONF));
+    let (db, conf) = (db.to_string_lossy(), conf.to_string_lossy());
+    let args = [flag, "-P", &db, "-C", &conf, names::user(name)?];
+    let cmd = env.command("ksmbd.adduser", &args).ok_or(NO_KSMBD)?;
+    match pw {
+        Some(pw) => crate::pty::type_password(cmd, names::password(pw)?),
+        None => match env.run("ksmbd.adduser", &args, SHORT) {
+            Some(r) if r.ok() => Ok(()),
+            _ => Err("File sharing did not accept the change.".into()),
+        },
+    }
+}
+
+#[cfg(not(unix))]
+fn adduser(_: &Env, _: &str, _: &str, _: Option<&str>) -> Res<()> {
+    Err(NO_KSMBD.into())
+}
+
+fn user_add(env: &Env, name: &str, pw: &str, access: &Access) -> Res<String> {
+    names::password(pw)?;
+    let all = users(env);
+    if all.iter().any(|u| u == name) {
+        return Err("There is already a person with that name.".into());
+    }
+    if all.len() >= MAX_USERS {
+        return Err("There are too many people.".into());
+    }
+    let c = load(env)?;
+    for (s, _) in access {
+        shares::find(&c, s)?;
+    }
+    if env.tool("ksmbd.adduser").is_none() {
+        return Err(NO_KSMBD.into());
+    }
+    // Old rules for a removed person with this name must not come back to life
+    edit(env, |c, _| shares::forget_user(c, name))?;
+    adduser(env, "-a", name, Some(pw))?;
+    if !users(env).iter().any(|u| u == name) {
+        return Err("File sharing did not save the person.".into());
+    }
+    // A folder without rules is open to everybody with an account. A new person starts with nothing
+    let all: Vec<String> = shares::list(&load(env)?, &[]).into_iter().filter(|s| s.editable).map(|s| s.name).collect();
+    let access: Access = all
+        .into_iter()
+        .map(|s| {
+            let l = access.iter().find(|(n, _)| n.eq_ignore_ascii_case(&s)).map_or(Level::None, |(_, l)| *l);
+            (s, l)
+        })
+        .collect();
+    edit(env, |c, users| shares::set_user_access(c, name, &access, users))
+}
+
+fn user_passwd(env: &Env, name: &str, pw: &str) -> Res<String> {
+    names::password(pw)?;
+    known_users(env, &one(name))?;
+    if admin(env).is_some_and(|(n, _)| n == name) {
+        return Err("This is your own login. Change its password under Settings.".into());
+    }
+    adduser(env, "-u", name, Some(pw))?;
+    Ok(reload(env))
+}
+
+fn user_remove(env: &Env, name: &str) -> Res<String> {
+    known_users(env, &one(name))?;
+    if admin(env).is_some_and(|(n, _)| n == name) {
+        return Err("This is your own login. It cannot be removed.".into());
+    }
+    if env.tool("ksmbd.adduser").is_none() {
+        return Err(NO_KSMBD.into());
+    }
+    // First out of the shares: ksmbd.adduser keeps a user that a share still names
+    edit(env, |c, _| shares::forget_user(c, name))?;
+    adduser(env, "-d", name, None)?;
+    if users(env).iter().any(|u| u == name) {
+        return Err("File sharing did not remove the person.".into());
+    }
+    Ok(reload(env))
+}
+
+// --- The page's own login --------------------------------------------------------------------
+
+/// Name and stored password
+fn admin(env: &Env) -> Option<(String, String)> {
+    let t = env.read(ADMIN)?;
+    let (n, h) = t.split_once(':')?;
+    Some((n.to_string(), h.to_string()))
+}
+
+fn store_admin(env: &Env, name: &str, pw: &str) -> Res<()> {
+    let h = password::hash(names::admin_password(pw)?).map_err(|e| failed("password", &e))?;
+    env.publish(ADMIN, &format!("{name}:{h}"))
+}
+
+fn check_admin(env: &Env, pw: &str) -> Res<String> {
+    let (name, stored) = admin(env).ok_or("No password is set yet.")?;
+    match password::check(pw, &stored) {
+        Some(true) => Ok(name),
+        Some(false) => {
+            std::thread::sleep(Duration::from_secs(1));
+            Err("The password is not right.".into())
+        }
+        None => Err("The stored password is damaged. Run: feather-ctl admin reset".into()),
+    }
+}
+
+/// The same person also opens the shared folders with the same password.
+fn also_for_files(env: &Env, name: &str, pw: &str) {
+    if env.tool("ksmbd.adduser").is_none() {
+        return;
+    }
+    let flag = if users(env).iter().any(|u| u == name) { "-u" } else { "-a" };
+    if let Err(e) = adduser(env, flag, name, Some(pw)) {
+        eprintln!("feather-ctl: file sharing login for {name}: {e}");
+    }
+    reload(env);
+}
+
+fn admin_setup(env: &Env, name: &str, proof: &str, pw: &str) -> Res<String> {
+    if env.has(ADMIN) {
+        return Err("This NAS already has an owner. Sign in.".into());
+    }
+    names::admin_password(pw)?;
+    if proof == "button" {
+        if !button_pressed(env) {
+            return Err("Press the button on the front of the NAS again.".into());
+        }
+    } else {
+        let want = env.read(CODE).unwrap_or_default();
+        let want = names::setup_code(want.trim()).ok_or("There is no setup code. Run: feather-ctl admin code")?;
+        if !names::setup_code(proof).is_some_and(|c| same(c.as_bytes(), want.as_bytes())) {
+            std::thread::sleep(Duration::from_secs(1));
+            return Err("That setup code is not right.".into());
+        }
+    }
+    also_for_files(env, name, pw);
+    store_admin(env, name, pw)?;
+    for f in [CODE, CLAIM] {
+        let _ = fs::remove_file(env.path(f));
+    }
+    Ok(String::new())
+}
+
+fn button_pressed(env: &Env) -> bool {
+    let at = env.read(CLAIM).and_then(|t| t.trim().parse::<u64>().ok());
+    at.is_some_and(|at| env.uptime().checked_sub(at).is_some_and(|age| age <= CLAIM_SECONDS))
+}
+
+/// The front button. During setup it proves that somebody stands in front of the NAS.
+pub fn button(env: &Env) -> Res<String> {
+    if !env.has(ADMIN) {
+        // Everybody may read it: the page only learns that the button was pressed
+        env.write(CLAIM, &format!("{}\n", env.uptime()), 0o644, None)?;
+        return Ok(String::new());
+    }
+    let _lock = env.lock()?;
+    usb_copy(env)
+}
+
+fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
+    names::admin_password(new)?;
+    let name = check_admin(env, old)?;
+    store_admin(env, &name, new)?;
+    also_for_files(env, &name, new);
+    Ok(String::new())
+}
+
+/// Shows the setup code and makes one if needed. Only for root on the NAS itself.
+pub fn admin_code(env: &Env) -> Res<String> {
+    if env.has(ADMIN) {
+        return Ok("The web page already has an owner. To start over: feather-ctl admin reset".into());
+    }
+    let code = match env.read(CODE).and_then(|c| names::setup_code(c.trim())) {
+        Some(c) => c,
+        None => {
+            let c = new_code().map_err(|e| failed("setup code", &e))?;
+            env.write(CODE, &format!("{c}\n"), 0o600, None)?;
+            keep(env);
+            c
+        }
+    };
+    let groups: Vec<&str> = (0..code.len()).step_by(4).map(|i| &code[i..i + 4]).collect();
+    publish(env)?;
+    Ok(format!("Setup code for the web page: {}", groups.join("-")))
+}
+
+fn new_code() -> std::io::Result<String> {
+    let mut code = String::new();
+    while code.len() < names::CODE_LEN {
+        let mut b = [0; 32];
+        random(&mut b)?;
+        // 31 letters: throw away the value that does not fit, so every letter is equally likely
+        code.extend(b.iter().filter_map(|x| names::CODE_ALPHABET.get((x & 31) as usize)).map(|c| *c as char));
+    }
+    code.truncate(names::CODE_LEN);
+    Ok(code)
+}
+
+pub fn admin_reset(env: &Env) -> Res<String> {
+    let lock = env.lock()?;
+    for f in [ADMIN, CODE] {
+        match fs::remove_file(env.path(f)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(f, &e)),
+            _ => {}
+        }
+    }
+    drop(lock);
+    let m = admin_code(env)?;
+    // Signs everybody out
+    env.run("sv", &["restart", "web"], SHORT);
+    Ok(m)
+}
+
+// --- Name, network, end of setup ---------------------------------------------------------------
+
+fn host_name(env: &Env, name: &str) -> Res<String> {
+    env.write(HOST, &format!("{}\n", names::host(name)?), 0o644, None)?;
+    // During setup the name changes at the very end, else the page would lose its own address
+    if env.has(DONE) {
+        apply_name(env);
+    }
+    Ok(String::new())
+}
+
+fn apply_name(env: &Env) {
+    env.run("name", &["apply"], Duration::from_secs(60));
+}
+
+fn network(env: &Env, net: &Net) -> Res<String> {
+    if env.tool("network").is_none() {
+        return Err("This system cannot change its address.".into());
+    }
+    env.write(NET, &net.text(), 0o644, None)?;
+    if env.has(DONE) {
+        apply_network(env);
+    }
+    Ok(String::new())
+}
+
+/// A wrong address would lock everybody out. So the script goes back to the old one by itself if
+/// nobody opens the page at the new one within two minutes.
+fn apply_network(env: &Env) {
+    let env = env.clone();
+    std::thread::spawn(move || {
+        // The answer to the browser has to leave before the address changes
+        std::thread::sleep(Duration::from_secs(1));
+        env.run("network", &["apply"], Duration::from_secs(60));
+        let _ = publish(&env);
+        while env.has(TRIAL) {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let _ = publish(&env);
+    });
+}
+
+fn finish(env: &Env) -> Res<String> {
+    if !env.has(ADMIN) {
+        return Err("Create your login first.".into());
+    }
+    if !env.is_mounted(DATA[0]) {
+        return Err("Set up the disks first.".into());
+    }
+    env.write(DONE, "", 0o644, None)?;
+    apply_name(env);
+    if Net::parse(&env.read(NET).unwrap_or_default()) != Net::Auto {
+        apply_network(env);
+    }
+    Ok(String::new())
+}
+
+// --- Updates and power --------------------------------------------------------------------------
+
+const NO_UPDATES: &str = "This system cannot update itself yet.";
+
+fn update_check(env: &Env) -> Res<String> {
+    if env.tool("update").is_none() {
+        return Err(NO_UPDATES.into());
+    }
+    job::start(env, "update-check", "Looking for updates", |env, _| {
+        let r = env.run("update", &["check"], Duration::from_secs(120)).ok_or(NO_UPDATES)?;
+        let j = Json::parse(r.out.trim()).filter(|_| r.ok()).ok_or("The NAS could not look for updates.")?;
+        if j.get("online").as_bool() != Some(true) {
+            return Err("The NAS could not reach the internet.".into());
+        }
+        Ok((String::new(), Json::Null))
+    })
+}
+
+fn update_install(env: &Env) -> Res<String> {
+    if env.tool("update").is_none() {
+        return Err(NO_UPDATES.into());
+    }
+    job::start(env, "update", "Downloading and checking the update", |env, _| {
+        let r = env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES)?;
+        if !r.ok() {
+            return Err(r.why("The update was not installed. The NAS keeps its current version."));
+        }
+        reboot_now(env, "reboot")?;
+        Ok(("The update is in place. The NAS restarts now.".into(), Json::Null))
+    })
+}
+
+fn update_undo(env: &Env) -> Res<String> {
+    not_busy(env)?;
+    match env.run("update", &["rollback"], Duration::from_secs(60)) {
+        Some(r) if r.ok() => reboot_now(env, "reboot"),
+        Some(r) => Err(r.why("There is no earlier version to go back to.")),
+        None => Err(NO_UPDATES.into()),
+    }
+}
+
+fn not_busy(env: &Env) -> Res<()> {
+    if job::busy(env) {
+        return Err("The NAS is still busy. Wait until it is done, so that nothing gets lost.".into());
+    }
+    Ok(())
+}
+
+fn power(env: &Env, tool: &str) -> Res<String> {
+    not_busy(env)?;
+    reboot_now(env, tool)
+}
+
+fn reboot_now(env: &Env, tool: &str) -> Res<String> {
+    keep(env);
+    match env.run(tool, &[], SHORT) {
+        Some(r) if r.ok() => Ok(String::new()),
+        _ => Err("The NAS did not accept that. Try again in a minute.".into()),
+    }
+}
+
+/// The hook belongs to the boot part of featherNAS. It prepares one start of the QNAP system and
+/// ends with 0 when that is safely done. Only then the NAS restarts.
+fn rescue(env: &Env) -> Res<String> {
+    not_busy(env)?;
+    match env.run("rescue-once", &[], Duration::from_secs(60)) {
+        None => Err("This system cannot start the QNAP system.".into()),
+        Some(r) if r.ok() => reboot_now(env, "reboot"),
+        Some(r) => Err(r.why("The QNAP system could not be prepared. Nothing was changed, the NAS keeps running.")),
+    }
+}
+
+// --- USB sticks ---------------------------------------------------------------------------------
+
+/// Where the copies of USB sticks go, see `usb_copy_to` in board.conf
+const COPIES: &str = "USB copies";
+
+/// The image's `usb-copy` does the work. We make sure that the copies land in a folder that only the
+/// owner can open, and show the progress.
+fn usb_copy(env: &Env) -> Res<String> {
+    if env.tool("usb-copy").is_none() {
+        return Err("This system cannot copy USB sticks.".into());
+    }
+    if !env.is_mounted(DATA[0]) {
+        return Err("The disks are not ready yet.".into());
+    }
+    if !load(env)?.has(COPIES) {
+        let all = users(env);
+        let owner = admin(env).map(|a| a.0).filter(|n| all.contains(n));
+        share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect())?;
+    }
+    job::start(env, "usb", "Looking at the USB stick", |env, job| {
+        let state = |env: &Env| env.read("/run/feather/usb.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
+        let _ = fs::remove_file(env.path("/run/feather/usb.json"));
+        let worker = {
+            let env = env.clone();
+            std::thread::spawn(move || env.run("usb-copy", &[], Duration::from_secs(24 * 3600)))
+        };
+        while !worker.is_finished() {
+            std::thread::sleep(Duration::from_millis(700));
+            let j = state(env);
+            if let (Some(n), Some(all @ 1..)) = (j.get("bytes").as_u64(), j.get("total").as_u64()) {
+                job.step("Copying the USB stick", Some((n / 1024 * 100 / (all / 1024).max(1)).min(99) as u32));
+            }
+        }
+        let r = worker.join().ok().flatten();
+        let j = state(env);
+        let said = j.get("message").as_str().unwrap_or("");
+        if !r.as_ref().is_some_and(|r| r.ok()) || j.get("state").as_str() == Some("failed") {
+            let why = "The USB stick could not be copied. Plug it in again and press the button once more.";
+            return Err(if said.is_empty() { r.map_or(why.into(), |r| r.why(why)) } else { said.to_string().into() });
+        }
+        let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
+        let text = match n("skipped") {
+            0 => format!("The USB stick is copied: {} files, in the folder {COPIES}. You can take it out.", n("files")),
+            s => format!("{} files are copied to the folder {COPIES}, but {s} could not be read.", n("files")),
+        };
+        Ok((text, Json::Null))
+    })
+}
+
+// --- What the web page may know --------------------------------------------------------------
+
+/// Writes everything the page shows about settings to `/run`. So the page needs no right to read
+/// the settings themselves, and never opens a file on a disk.
+pub fn publish(env: &Env) -> Res<()> {
+    let users = users(env);
+    let c = Conf::parse(&env.read(CONF).unwrap_or_default());
+    let update = env.read("/run/feather/update-status.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
+    let release = env.read("/etc/feather-release").unwrap_or_default();
+    let rel = |k: &str| release.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(|v| v.trim_matches('"'));
+    let net = env.read(NET).unwrap_or_default();
+    let net = Net::parse(&net).words();
+    let list = shares::list(&c, &users).into_iter().map(|s| {
+        let bin = is_real_dir(&env.path(&s.path).join(BIN));
+        let Json::Obj(mut o) = s.json() else { return Json::Null };
+        o.push(("bin".into(), Json::Bool(bin && !s.path.is_empty())));
+        Json::Obj(o)
+    });
+    let state = obj! {
+        "owner": Json::opt_str(admin(env).map(|a| a.0)),
+        "ready": Json::Bool(env.has(DONE)),
+        "name": Json::str(env.read(HOST).unwrap_or_default().trim()),
+        "network": net.map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
+        "sharing": Json::Bool(env.tool("ksmbd.adduser").is_some()),
+        "bad_line": Json::opt(c.bad_line()),
+        "can_rescue": Json::Bool(env.tool("rescue-once").is_some()),
+        "can_update": Json::Bool(env.tool("update").is_some()),
+        "can_bin": Json::Bool(has_bin(env)),
+        "can_address": Json::Bool(env.tool("network").is_some()),
+        // `rolled-back` if the last update did not start properly
+        "update_state": update.get("state").clone(),
+        "other_version": update.get("other").clone(),
+        "version": Json::opt_str(rel("VERSION")),
+        "built": Json::opt(rel("BUILT").and_then(|b| b.parse::<u64>().ok())),
+        "users": Json::Arr(users.iter().map(Json::str).collect()),
+        "shares": Json::Arr(list.collect()),
+    };
+    env.publish("/run/feather/state.json", &state.text())
+}
+
+/// Asks once per start which versions there are. The answer changes only with a restart.
+pub fn read_versions(env: &Env) {
+    if let Some(r) = env.run("update", &["status"], SHORT) {
+        if r.ok() && Json::parse(r.out.trim()).is_some() {
+            let _ = env.write("/run/feather/update-status.json", r.out.trim(), 0o600, None);
+        }
+    }
+}

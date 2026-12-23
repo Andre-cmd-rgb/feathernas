@@ -1,0 +1,27 @@
+#!/bin/bash
+# sign.sh IMAGE OUTPUT [NOTES]     makes the update file: 512 byte signed header, then the image
+# sign.sh --new-key FILE           makes a key pair; prints the public key for rootfs/update.pub
+# The private key (PEM, Ed25519) comes from the environment: FEATHER_SIGNING_KEY. It is never stored.
+set -euo pipefail
+if [ "$1" = --new-key ]; then
+	(umask 077 && openssl genpkey -algorithm ed25519 -out "$2")
+	openssl pkey -in "$2" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'
+	echo
+	exit
+fi
+image=$1 out=$2 notes=${3:-}
+: "${FEATHER_SIGNING_KEY:?is not set}"
+version=$(head -c 64 "$image" | tail -c 32 | tr -d '\0')
+case $version in feathernas-*) ;; *) echo "$image is not made by image.sh" >&2; exit 1 ;; esac
+notes=$(printf %s "$notes" | LC_ALL=C tr -d '"\\' | LC_ALL=C tr -c ' -~' ' ' | cut -c1-130)
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp:?}"' EXIT
+printf 'FEATHERNAS-IMAGE 1\nversion=%s\nbytes=%s\nnotes=%s\nsha512=%s\n' "${version#feathernas-}" "$(stat -c %s "$image")" "$notes" \
+	"$(sha512sum "$image" | cut -d' ' -f1)" > "$tmp/head"
+# The key goes through a pipe, not through a file or the command line
+openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$FEATHER_SIGNING_KEY") -in "$tmp/head" -out "$tmp/sig"
+printf 'signature=%s\n' "$(od -An -v -tx1 "$tmp/sig" | tr -d ' \n')" >> "$tmp/head"
+[ "$(stat -c %s "$tmp/head")" -le 512 ] || { echo "header too long" >&2; exit 1; }
+truncate -s 512 "$tmp/head"
+cat "$tmp/head" "$image" > "$out"
+echo "$out"

@@ -1,0 +1,348 @@
+//! Every change the web page can ask for. The page builds a `Cmd`, the helper builds it again from
+//! the plain arguments, so nothing gets through that does not pass these checks twice.
+
+use crate::settings::Net;
+use crate::shares::{Access, Level, MAX_SHARES, MAX_USERS};
+use crate::{names, Msg, Res};
+
+/// What a person must type before disks are erased.
+pub const ERASE: &str = "ERASE";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Mirror, RAID 1
+    Safe,
+    /// RAID 0
+    Big,
+    Separate,
+    /// Only one disk. A second one can make it a mirror later
+    Single,
+    /// Put a new disk into the mirror
+    Repair,
+}
+
+const MODES: [(&str, Mode); 5] = [
+    ("safe", Mode::Safe),
+    ("big", Mode::Big),
+    ("separate", Mode::Separate),
+    ("single", Mode::Single),
+    ("repair", Mode::Repair),
+];
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        MODES.iter().find(|(n, _)| *n == s).map(|(_, m)| *m)
+    }
+
+    pub fn name(self) -> &'static str {
+        MODES.iter().find(|(_, m)| *m == self).map_or("", |(n, _)| n)
+    }
+
+    /// How many disks it takes
+    pub fn disks(self) -> usize {
+        if matches!(self, Mode::Single | Mode::Repair) { 1 } else { 2 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    /// `second`: on the second disk, when both disks are separate
+    ShareAdd { name: String, second: bool, access: Access },
+    ShareRename { old: String, new: String },
+    ShareRemove { name: String },
+    /// Who may use one share
+    ShareAccess { name: String, access: Access },
+    /// Deleted files go to a folder in the share instead of being gone
+    ShareBin { name: String, on: bool },
+    ShareEmptyBin { name: String },
+    /// Password on stdin. `access` lists shares, not users
+    UserAdd { name: String, access: Access },
+    UserRemove { name: String },
+    /// Password on stdin
+    UserPasswd { name: String },
+    /// Which shares one user may use
+    UserAccess { name: String, access: Access },
+    /// On stdin: setup code (or `button`) and password, one line each
+    AdminSetup { name: String },
+    /// On stdin: current and new password, one line each
+    AdminPasswd,
+    HostName { name: String },
+    Network { net: Net },
+    /// The page was opened at the new fixed address, so it works
+    NetworkKeep,
+    /// Looks at what is on the disks
+    DisksScan,
+    /// Goes on with the data of an earlier featherNAS. Erases nothing
+    DisksAdopt { id: String },
+    /// Says exactly what would be erased and returns a token for that
+    DisksPlan { mode: Mode, disks: Vec<String> },
+    /// Erases. The page's password on stdin once setup is finished, before that an empty line
+    DisksCreate { token: String },
+    DisksSpeed { disk: String },
+    /// Compares both halves of the mirror
+    DisksCheck,
+    SetupFinish,
+    UpdatesCheck,
+    UpdatesInstall,
+    /// Back to the version before the last update
+    UpdatesUndo,
+    /// Same as the button on the front
+    UsbCopy,
+    PowerRestart,
+    PowerOff,
+    RescueOnce,
+}
+
+const BAD: Msg = Msg::Borrowed("The NAS did not understand that request.");
+
+fn access(args: &[&str], max: usize, check: fn(&str) -> Res<&str>) -> Res<Access> {
+    if args.len() > max {
+        return Err("Too many at once.".into());
+    }
+    let mut v: Access = vec![];
+    for a in args {
+        let (n, l) = a.split_once('=').ok_or(BAD)?;
+        let n = check(n)?;
+        if v.iter().any(|(x, _)| x.eq_ignore_ascii_case(n)) {
+            return Err(BAD);
+        }
+        v.push((n.to_string(), Level::parse(l).ok_or(BAD)?));
+    }
+    Ok(v)
+}
+
+fn users(args: &[&str]) -> Res<Access> {
+    access(args, MAX_USERS, names::user)
+}
+
+fn shares(args: &[&str]) -> Res<Access> {
+    access(args, MAX_SHARES, names::share)
+}
+
+impl Cmd {
+    pub fn parse(args: &[&str]) -> Res<Cmd> {
+        let share = |s: &str| names::share(s).map(str::to_string);
+        let user = |s: &str| names::user(s).map(str::to_string);
+        Ok(match args {
+            ["share", "add", name, "on=2", rest @ ..] => {
+                Cmd::ShareAdd { name: share(name)?, second: true, access: users(rest)? }
+            }
+            ["share", "add", name, rest @ ..] => {
+                Cmd::ShareAdd { name: share(name)?, second: false, access: users(rest)? }
+            }
+            ["share", "rename", old, new] => Cmd::ShareRename { old: share(old)?, new: share(new)? },
+            ["share", "remove", name] => Cmd::ShareRemove { name: share(name)? },
+            ["share", "access", name, rest @ ..] => Cmd::ShareAccess { name: share(name)?, access: users(rest)? },
+            ["share", "bin", name, on @ ("on" | "off")] => Cmd::ShareBin { name: share(name)?, on: *on == "on" },
+            ["share", "empty-bin", name] => Cmd::ShareEmptyBin { name: share(name)? },
+            ["user", "add", name, rest @ ..] => Cmd::UserAdd { name: user(name)?, access: shares(rest)? },
+            ["user", "remove", name] => Cmd::UserRemove { name: user(name)? },
+            ["user", "passwd", name] => Cmd::UserPasswd { name: user(name)? },
+            ["user", "access", name, rest @ ..] => Cmd::UserAccess { name: user(name)?, access: shares(rest)? },
+            ["admin", "setup", name] => Cmd::AdminSetup { name: user(name)? },
+            ["admin", "passwd"] => Cmd::AdminPasswd,
+            ["name", name] => Cmd::HostName { name: names::host(name)?.to_string() },
+            ["network", "auto"] => Cmd::Network { net: Net::Auto },
+            ["network", "fixed", a, g, d] => Cmd::Network { net: Net::fixed(a, g, d)? },
+            ["network", "keep"] => Cmd::NetworkKeep,
+            ["disks", "scan"] => Cmd::DisksScan,
+            ["disks", "plan", mode, rest @ ..] if (1..=2).contains(&rest.len()) => {
+                let disks: Vec<String> =
+                    rest.iter().map(|d| names::disk(d).map(str::to_string)).collect::<Res<_>>()?;
+                if disks.len() == 2 && disks[0] == disks[1] {
+                    return Err(BAD);
+                }
+                let mode = Mode::parse(mode).ok_or(BAD)?;
+                if disks.len() != mode.disks() {
+                    return Err(BAD);
+                }
+                Cmd::DisksPlan { mode, disks }
+            }
+            ["disks", "adopt", id] => {
+                let ok = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() || b":-".contains(&b));
+                if !ok || id.starts_with('-') {
+                    return Err(BAD);
+                }
+                Cmd::DisksAdopt { id: id.to_string() }
+            }
+            ["disks", "create", token, word] => {
+                if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(BAD);
+                }
+                if *word != ERASE {
+                    return Err("Type ERASE in capital letters to go on.".into());
+                }
+                Cmd::DisksCreate { token: token.to_string() }
+            }
+            ["disks", "speed", d] => Cmd::DisksSpeed { disk: names::disk(d)?.to_string() },
+            ["disks", "check"] => Cmd::DisksCheck,
+            ["setup", "finish"] => Cmd::SetupFinish,
+            ["updates", "check"] => Cmd::UpdatesCheck,
+            ["updates", "install"] => Cmd::UpdatesInstall,
+            ["updates", "undo"] => Cmd::UpdatesUndo,
+            ["usb", "copy"] => Cmd::UsbCopy,
+            ["power", "restart"] => Cmd::PowerRestart,
+            ["power", "off"] => Cmd::PowerOff,
+            ["rescue-once"] => Cmd::RescueOnce,
+            _ => return Err(BAD),
+        })
+    }
+
+    pub fn args(&self) -> Vec<String> {
+        let own = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        let with = |v: &[&str], access: &Access| -> Vec<String> {
+            let mut v = own(v);
+            v.extend(access.iter().map(|(n, l)| format!("{n}={}", l.name())));
+            v
+        };
+        match self {
+            Cmd::ShareAdd { name, second: true, access } => with(&["share", "add", name, "on=2"], access),
+            Cmd::ShareAdd { name, second: false, access } => with(&["share", "add", name], access),
+            Cmd::ShareRename { old, new } => own(&["share", "rename", old, new]),
+            Cmd::ShareRemove { name } => own(&["share", "remove", name]),
+            Cmd::ShareAccess { name, access } => with(&["share", "access", name], access),
+            Cmd::ShareBin { name, on } => own(&["share", "bin", name, if *on { "on" } else { "off" }]),
+            Cmd::ShareEmptyBin { name } => own(&["share", "empty-bin", name]),
+            Cmd::UserAdd { name, access } => with(&["user", "add", name], access),
+            Cmd::UserRemove { name } => own(&["user", "remove", name]),
+            Cmd::UserPasswd { name } => own(&["user", "passwd", name]),
+            Cmd::UserAccess { name, access } => with(&["user", "access", name], access),
+            Cmd::AdminSetup { name } => own(&["admin", "setup", name]),
+            Cmd::AdminPasswd => own(&["admin", "passwd"]),
+            Cmd::HostName { name } => own(&["name", name]),
+            Cmd::Network { net } => match net.words() {
+                None => own(&["network", "auto"]),
+                Some([a, g, d]) => own(&["network", "fixed", &a, &g, &d]),
+            },
+            Cmd::NetworkKeep => own(&["network", "keep"]),
+            Cmd::DisksScan => own(&["disks", "scan"]),
+            Cmd::DisksAdopt { id } => own(&["disks", "adopt", id]),
+            Cmd::DisksPlan { mode, disks } => {
+                let mut v = own(&["disks", "plan", mode.name()]);
+                v.extend(disks.iter().cloned());
+                v
+            }
+            Cmd::DisksCreate { token } => own(&["disks", "create", token, ERASE]),
+            Cmd::DisksSpeed { disk } => own(&["disks", "speed", disk]),
+            Cmd::DisksCheck => own(&["disks", "check"]),
+            Cmd::SetupFinish => own(&["setup", "finish"]),
+            Cmd::UpdatesCheck => own(&["updates", "check"]),
+            Cmd::UpdatesInstall => own(&["updates", "install"]),
+            Cmd::UpdatesUndo => own(&["updates", "undo"]),
+            Cmd::UsbCopy => own(&["usb", "copy"]),
+            Cmd::PowerRestart => own(&["power", "restart"]),
+            Cmd::PowerOff => own(&["power", "off"]),
+            Cmd::RescueOnce => own(&["rescue-once"]),
+        }
+    }
+
+    /// How many lines of secrets the command expects on stdin.
+    pub fn secrets(&self) -> usize {
+        match self {
+            Cmd::UserAdd { .. } | Cmd::UserPasswd { .. } | Cmd::DisksCreate { .. } => 1,
+            Cmd::AdminSetup { .. } | Cmd::AdminPasswd => 2,
+            _ => 0,
+        }
+    }
+}
+
+/// Splits stdin into exactly `n` lines.
+pub fn secret_lines(stdin: &str, n: usize) -> Res<Vec<&str>> {
+    if n == 0 {
+        return if stdin.is_empty() { Ok(vec![]) } else { Err(BAD) };
+    }
+    let v: Vec<&str> = stdin.strip_suffix('\n').unwrap_or(stdin).split('\n').collect();
+    if v.len() == n {
+        Ok(v)
+    } else {
+        Err(BAD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn arguments_round_trip() {
+        for a in [
+            "share|add|Family videos|anna=write|marc=read",
+            "share|add|x|on=2|anna=read",
+            "share|add|x",
+            "share|rename|a b|c",
+            "share|remove|x",
+            "share|access|x|anna=none",
+            "user|add|anna|Family videos=write",
+            "user|add|anna",
+            "user|remove|anna",
+            "user|passwd|anna",
+            "user|access|anna|Family videos=read|x=none",
+            "admin|setup|andre",
+            "admin|passwd",
+            "name|nas",
+            "network|auto",
+            "network|fixed|192.168.1.20/24|192.168.1.1|-",
+            "network|keep",
+            "disks|scan",
+            "disks|plan|safe|sda|sdb",
+            "disks|plan|repair|sdb",
+            "disks|plan|single|sda",
+            "disks|adopt|1f0c6e0a:4b1d2c3e:9a8b7c6d:5e4f3a2b",
+            "share|bin|x|on",
+            "share|bin|x|off",
+            "share|empty-bin|x",
+            "updates|undo",
+            "usb|copy",
+            "disks|speed|sda",
+            "disks|check",
+            "setup|finish",
+            "updates|check",
+            "updates|install",
+            "power|restart",
+            "power|off",
+            "rescue-once",
+        ] {
+            let v: Vec<&str> = a.split('|').collect();
+            assert_eq!(Cmd::parse(&v).unwrap().args(), v);
+        }
+        let v = ["disks", "create", T, "ERASE"];
+        assert_eq!(Cmd::parse(&v).unwrap().args(), v);
+    }
+
+    #[test]
+    fn refused() {
+        for a in [
+            "", "share", "share|add", "share|add|../x", "share|add|x|anna", "share|add|x|anna=all",
+            "share|add|x|anna=read|anna=write", "share|add|x|--root=read", "share|remove|x|y", "share|add|x|on=3",
+            "share|rename|global|x", "user|add|root", "user|add|-a", "user|add|anna|secret", "user|add|anna|../x=read",
+            "user|access|anna|x=read|X=write", "power", "power|off|now", "rescue-once|x",
+            "--root|/tmp|share|remove|x", "admin|reset", "admin|code", "admin|setup", "admin|setup|root", "listen",
+            "status|publish", "name|NAS", "name|a;b", "network|fixed|1.2.3.4/24|-|-", "network|fixed",
+            "disks|plan|safe", "disks|plan|safe|sda|sda", "disks|plan|safe|sda|sdb|sdc", "disks|plan|x|sda",
+            "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
+            "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",
+            "disks|adopt|../x", "share|bin|x", "share|bin|x|maybe", "disks|speed|sda/../sdb", "smart|sda", "job|disks", "share|add|x\n[y]",
+        ] {
+            let v: Vec<&str> = a.split('|').collect();
+            assert!(Cmd::parse(&v).is_err(), "{a:?} must be refused");
+        }
+        assert!(Cmd::parse(&["disks", "create", T]).is_err());
+        assert!(Cmd::parse(&["disks", "create", T, "erase"]).unwrap_err().contains("ERASE"));
+        let many: Vec<String> = (0..33).map(|i| format!("u{i}=read")).collect();
+        let mut v = vec!["share", "add", "x"];
+        v.extend(many.iter().map(String::as_str));
+        assert!(Cmd::parse(&v).is_err());
+    }
+
+    #[test]
+    fn secrets() {
+        assert_eq!(secret_lines("a\nb\n", 2).unwrap(), ["a", "b"]);
+        assert_eq!(secret_lines("a b", 1).unwrap(), ["a b"]);
+        assert!(secret_lines("", 0).unwrap().is_empty());
+        assert!(secret_lines("a\nb\n", 1).is_err());
+        assert!(secret_lines("a", 2).is_err());
+        assert!(secret_lines("a", 0).is_err());
+    }
+}

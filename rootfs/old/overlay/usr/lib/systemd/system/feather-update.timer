@@ -1,0 +1,10 @@
+[Unit]
+Description=Install security updates every night
+
+[Timer]
+OnCalendar=03:30
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

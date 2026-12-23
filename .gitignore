@@ -1,0 +1,10 @@
+/out/
+/target/
+web/target/
+*.img
+*.dtb
+uImage*
+zImage*
+mtd*.bin
+config.local
+*.key

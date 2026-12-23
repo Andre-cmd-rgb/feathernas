@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fan, light, buttons, disk sleep, watchdog
+exec > /dev/kmsg 2>&1
+killall -q watchdog
+exec /usr/lib/feather/feather-board run

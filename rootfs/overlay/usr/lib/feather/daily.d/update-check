@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/feather/update check > /dev/null

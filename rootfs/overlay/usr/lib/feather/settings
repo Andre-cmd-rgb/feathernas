@@ -1,0 +1,110 @@
+#!/bin/sh
+# The few files that survive a restart. Everything else comes from the image.
+#   settings load     at start
+#   settings save     after a change; returns when it is stored
+# Where: "feather.settings=" on the kernel command line, "disk" (in the boot area of every disk that
+# has one, see boot/layout.conf) or "mtd:NAME" (a flash partition). Two places used in turn, the higher
+# number wins, so a power cut while saving costs at most that one change.
+# Format: 512 bytes "FEATHER1 <number> <bytes> <sha256>", then a gzip tar.
+set -u
+files="etc/feather etc/hostname etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbdpwd.db etc/dropbear root/.ssh/authorized_keys"
+run=/run/feather limit=65024 # with its header, one is 64 KB: one block of the flash
+tmp=$run/settings.tmp
+. /usr/lib/feather/layout.conf
+where=$(sed -n 's/.*feather\.settings=\([^ ]*\).*/\1/p' /proc/cmdline)
+
+places() {
+	case $where in
+	disk)
+		for d in /dev/sd[a-z]; do
+			[ -b "$d" ] || continue
+			case $(dd if="$d" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) echo "disk:$d" ;; esac
+		done ;;
+	mtd:*) sed -n "s/^mtd\([0-9]*\):.*\"${where#mtd:}\"\$/mtd:\1/p" /proc/mtd ;;
+	esac
+}
+mtd_seek() { echo $(($(cat "/sys/class/mtd/mtd$1/size") / 2 / 65536 * $2)); }
+disk_seek() { [ "$1" = 0 ] && echo $((AREA_LBA + SETTINGS_0)) || echo $((AREA_LBA + SETTINGS_1)); }
+read_slot() { # place slot > file. Past the cache, so that "save" checks what is on the disk
+	case $1 in
+	disk:*) dd if="${1#disk:}" bs=512 skip="$(disk_seek "$2")" count=$SETTINGS_SECTORS iflag=direct 2> /dev/null ;;
+	mtd:*) dd if="/dev/mtdblock${1#mtd:}" bs=64k skip="$(mtd_seek "${1#mtd:}" "$2")" count=1 2> /dev/null ;;
+	esac
+}
+write_slot() { # place slot < file
+	case $1 in
+	disk:*) dd of="${1#disk:}" bs=512 seek="$(disk_seek "$2")" conv=notrunc,fsync 2> /dev/null ;;
+	mtd:*) dd of="/dev/mtdblock${1#mtd:}" bs=64k seek="$(mtd_seek "${1#mtd:}" "$2")" conv=fsync 2> /dev/null ;;
+	esac
+}
+# Prints the number of a complete block, 0 for anything else. Leaves the archive in $tmp.tgz
+check() {
+	magic='' number='' bytes='' sum=''
+	read -r magic number bytes sum rest < "$1" 2> /dev/null
+	case $magic:$number:$bytes in
+	FEATHER1:*[!0-9:]* | FEATHER1::* | FEATHER1:*:) echo 0; return ;;
+	FEATHER1:*) ;;
+	*) echo 0; return ;;
+	esac
+	dd if="$1" bs=512 skip=1 2> /dev/null | head -c "$bytes" > $tmp.tgz
+	[ "$(sha256sum < $tmp.tgz | cut -c1-64)" = "$sum" ] && echo "$number" || echo 0
+}
+present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
+fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; places) | sha256sum; }
+
+case ${1:-} in
+load)
+	i=0
+	while [ "$where" = disk ] && [ -z "$(places)" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+	best=0
+	for p in $(places); do
+		for s in 0 1; do
+			read_slot "$p" $s > $tmp
+			n=$(check $tmp)
+			[ "$n" -gt $best ] && best=$n && mv $tmp.tgz $tmp.best
+		done
+	done
+	echo $best > $run/settings.number
+	if [ $best -gt 0 ]; then
+		mkdir -p $tmp.d
+		tar -C $tmp.d -xzf $tmp.best
+		for f in $files; do
+			[ -e "$tmp.d/$f" ] || continue
+			mkdir -p "/$(dirname "$f")"
+			if [ -d "$tmp.d/$f" ]; then cp -a "$tmp.d/$f/." "/$f/"; else cp -a "$tmp.d/$f" "/$f"; fi
+		done
+		fingerprint > $run/settings.sum
+		echo loaded > $run/settings
+	elif [ -n "$(places)" ]; then echo new > $run/settings
+	else echo nowhere > $run/settings; fi
+	echo "settings: $(cat $run/settings), number $best"
+	rm -rf /run/feather/settings.tmp*
+	;;
+save)
+	exec 9> $run/settings.lock
+	flock 9
+	umask 077
+	now=$(fingerprint)
+	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || exit 0
+	all=$(places)
+	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; exit 0; }
+	number=$(($(cat $run/settings.number 2> /dev/null || echo 0) + 1))
+	tar -C / -czf $tmp.new $(present)
+	size=$(stat -c %s $tmp.new)
+	[ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; exit 1; }
+	{ echo "FEATHER1 $number $size $(sha256sum < $tmp.new | cut -c1-64)" | dd bs=512 conv=sync 2> /dev/null; cat $tmp.new; } > $tmp.block
+	good=0 bad=0
+	for p in $all; do
+		write_slot "$p" $((number % 2)) < $tmp.block
+		read_slot "$p" $((number % 2)) > $tmp
+		if [ "$(check $tmp)" = $number ]; then good=$((good + 1)); else bad=$((bad + 1)); echo "settings: $p failed" >&2; fi
+	done
+	rm -rf /run/feather/settings.tmp*
+	[ $good -gt 0 ] || { echo "The settings could not be stored." > $run/alerts/settings; exit 1; }
+	rm -f /run/feather/alerts/settings
+	echo $number > $run/settings.number
+	[ $bad -gt 0 ] || echo "$now" > $run/settings.sum
+	echo loaded > $run/settings
+	;;
+*) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
+esac

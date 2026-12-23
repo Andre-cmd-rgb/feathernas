@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keys only. Without a key nobody could log in, so nothing listens then
+exec > /dev/kmsg 2>&1
+[ -s /root/.ssh/authorized_keys ] || { sleep 5; exit; }
+exec dropbear -F -E -r /etc/dropbear/dropbear_ed25519_host_key -I 3600 -K 60

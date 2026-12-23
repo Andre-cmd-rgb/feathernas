@@ -1,0 +1,16 @@
+#!/bin/sh
+# First program of the system. The kernel has unpacked the image into RAM; nothing here needs a disk.
+# There is no screen and no keyboard: every fault ends in a restart, never in a prompt.
+mount -t devtmpfs dev /dev 2> /dev/null
+exec < /dev/console > /dev/console 2>&1
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t tmpfs -o mode=755,nosuid,nodev,size=32M run /run
+mkdir -p /run/feather/alerts
+
+# Fan first. The board controller also has a watchdog of its own that would cut the power
+timeout 5 /usr/lib/feather/feather-board pic fan-high watchdog-off status-green-2hz
+# The chip's watchdog guards the start. The service "board" takes it over
+[ ! -c /dev/watchdog0 ] || watchdog -T 20 -t 5 /dev/watchdog0
+
+exec /sbin/init

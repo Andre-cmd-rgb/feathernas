@@ -1,0 +1,3 @@
+#!/bin/sh
+ksmbd.control --shutdown > /dev/kmsg 2>&1
+sleep 1

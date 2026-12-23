@@ -1,0 +1,5 @@
+#!/bin/sh
+# Web page. Opens port 80, then becomes the user "feather" by itself
+exec > /dev/kmsg 2>&1
+[ -x /usr/bin/featherd ] || { sleep 3600; exit; }
+exec featherd

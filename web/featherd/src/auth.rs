@@ -1,0 +1,420 @@
+//! Who may talk to us: host names, sessions, slow-down after wrong passwords, and the button on the
+//! front of the NAS during setup. All of it lives in memory only.
+
+use feather_common::settings::Settings;
+use feather_common::util::{hex, random, same, unhex};
+use std::io;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+pub const COOKIE: &str = "feather";
+const MAX_SESSIONS: usize = 8;
+const MAX_AGE: Duration = Duration::from_secs(12 * 3600);
+const MAX_IDLE: Duration = Duration::from_secs(3600);
+
+/// A malicious page can point its own name at our address ("DNS rebinding"). The browser then takes
+/// that page for ours. But it still sends the page's name as `Host`, so only our own names pass.
+/// Names with other endings can be allowed in feather.conf.
+pub fn good_host(host: &str, name: &str, set: &Settings) -> bool {
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        // IPv6: "[::1]:80"
+        let Some((ip, port)) = rest.split_once(']') else { return false };
+        return ip.parse::<std::net::Ipv6Addr>().is_ok() && (port.is_empty() || is_port(port));
+    } else {
+        match host.split_once(':') {
+            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() && p.len() <= 5 => h,
+            Some(_) => return false,
+            None => host,
+        }
+    };
+    let bare = bare.to_ascii_lowercase();
+    // An address cannot be pointed somewhere else
+    if bare.parse::<std::net::Ipv4Addr>().is_ok() || bare == "localhost" {
+        return true;
+    }
+    if set.hosts.contains(&bare) {
+        return true;
+    }
+    // Endings that nobody can register on the internet
+    match bare.strip_prefix(name) {
+        Some("") => !name.is_empty(),
+        Some(end) => [".local", ".lan", ".home", ".internal", ".home.arpa"].contains(&end),
+        None => false,
+    }
+}
+
+fn is_port(s: &str) -> bool {
+    s.strip_prefix(':').is_some_and(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The page is for the home network. This also holds if a router forwards the port by mistake.
+pub fn from_home(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+    }
+}
+
+// --- Sessions ------------------------------------------------------------------------------------
+
+struct Session {
+    id: [u8; 16],
+    token: [u8; 16],
+    since: Instant,
+    used: Instant,
+}
+
+#[derive(Default)]
+pub struct Sessions(Vec<Session>);
+
+fn new_id() -> io::Result<[u8; 16]> {
+    let mut b = [0; 16];
+    random(&mut b)?;
+    Ok(b)
+}
+
+fn read_id(s: &str) -> Option<[u8; 16]> {
+    unhex(s)?.try_into().ok()
+}
+
+impl Sessions {
+    /// Returns the cookie value and the token that every change must carry.
+    pub fn open(&mut self, now: Instant) -> io::Result<(String, String)> {
+        self.tidy(now);
+        if self.0.len() >= MAX_SESSIONS {
+            if let Some(i) = (0..self.0.len()).min_by_key(|i| self.0[*i].used) {
+                self.0.remove(i);
+            }
+        }
+        let s = Session { id: new_id()?, token: new_id()?, since: now, used: now };
+        let r = (hex(&s.id), hex(&s.token));
+        self.0.push(s);
+        Ok(r)
+    }
+
+    fn tidy(&mut self, now: Instant) {
+        self.0.retain(|s| now.duration_since(s.since) < MAX_AGE && now.duration_since(s.used) < MAX_IDLE);
+    }
+
+    /// The token of the session named in the `Cookie` header.
+    pub fn find(&mut self, cookie: Option<&str>, now: Instant) -> Option<String> {
+        self.tidy(now);
+        let id = cookie_id(cookie?)?;
+        let s = self.0.iter_mut().find(|s| same(&s.id, &id))?;
+        s.used = now;
+        Some(hex(&s.token))
+    }
+
+    pub fn close(&mut self, cookie: Option<&str>) {
+        if let Some(id) = cookie.and_then(cookie_id) {
+            self.0.retain(|s| !same(&s.id, &id));
+        }
+    }
+
+    /// After a password change
+    pub fn close_others(&mut self, cookie: Option<&str>) {
+        let id = cookie.and_then(cookie_id).unwrap_or([0; 16]);
+        self.0.retain(|s| same(&s.id, &id));
+    }
+}
+
+fn cookie_id(header: &str) -> Option<[u8; 16]> {
+    let mut hits = header.split(';').filter_map(|p| p.trim().strip_prefix(COOKIE)?.strip_prefix('='));
+    let id = read_id(hits.next()?)?;
+    // Another program on this address may have set a second one with the same name
+    hits.next().is_none().then_some(id)
+}
+
+pub fn good_token(sent: Option<&str>, want: &str) -> bool {
+    sent.is_some_and(|t| same(t.as_bytes(), want.as_bytes()))
+}
+
+// --- Wrong passwords --------------------------------------------------------------------------------
+
+struct Guess {
+    ip: IpAddr,
+    wrong: u32,
+    until: Instant,
+    last: Instant,
+}
+
+/// Three free tries, then every wrong one doubles the wait. A flood from many addresses is slowed
+/// down as a whole, but never for addresses that have signed in before, so an attacker cannot lock
+/// the owner out.
+#[derive(Default)]
+pub struct Throttle {
+    list: Vec<Guess>,
+    good: Vec<IpAddr>,
+    strangers: Vec<Instant>,
+}
+
+const FREE_TRIES: u32 = 3;
+const FORGET: Duration = Duration::from_secs(3600);
+const MAX_GUESSES: usize = 64;
+
+impl Throttle {
+    /// Seconds to wait, or `Ok` if a try is allowed now.
+    pub fn check(&self, ip: IpAddr, now: Instant) -> Result<(), u64> {
+        let wait = |until: Instant| until.saturating_duration_since(now).as_millis().div_ceil(1000) as u64;
+        if let Some(g) = self.list.iter().find(|g| g.ip == ip) {
+            if g.until > now {
+                return Err(wait(g.until));
+            }
+        }
+        if !self.good.contains(&ip) && self.strangers.len() >= 20 {
+            let last = self.strangers[self.strangers.len() - 1];
+            if now.duration_since(last) < Duration::from_secs(5) {
+                return Err(wait(last + Duration::from_secs(5)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn wrong(&mut self, ip: IpAddr, now: Instant) {
+        self.list.retain(|g| now.duration_since(g.last) < FORGET);
+        if !self.good.contains(&ip) {
+            self.strangers.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
+            if self.strangers.len() >= 40 {
+                self.strangers.remove(0);
+            }
+            self.strangers.push(now);
+        }
+        let i = match self.list.iter().position(|g| g.ip == ip) {
+            Some(i) => i,
+            None => {
+                if self.list.len() >= MAX_GUESSES {
+                    if let Some(i) = (0..self.list.len()).min_by_key(|i| self.list[*i].last) {
+                        self.list.remove(i);
+                    }
+                }
+                self.list.push(Guess { ip, wrong: 0, until: now, last: now });
+                self.list.len() - 1
+            }
+        };
+        let g = &mut self.list[i];
+        g.wrong += 1;
+        g.last = now;
+        if g.wrong >= FREE_TRIES {
+            let secs = 2u64 << (g.wrong - FREE_TRIES).min(8);
+            g.until = now + Duration::from_secs(secs.min(300));
+        }
+    }
+
+    pub fn right(&mut self, ip: IpAddr) {
+        self.list.retain(|g| g.ip != ip);
+        if !self.good.contains(&ip) {
+            if self.good.len() >= 16 {
+                self.good.remove(0);
+            }
+            self.good.push(ip);
+        }
+    }
+}
+
+// --- First start ------------------------------------------------------------------------------------
+
+struct Waiting {
+    id: [u8; 16],
+    ip: IpAddr,
+    seen: Instant,
+}
+
+/// Pressing the button proves that somebody stands at the NAS, but not which browser is theirs. So
+/// the press counts only if exactly one device had the setup page open at that moment. A stranger who
+/// waits too can block the button, but never win.
+#[derive(Default)]
+pub struct Claim {
+    waiting: Vec<Waiting>,
+    /// Time stamp of the last press we have judged, and who it belongs to
+    press: Option<(u64, Option<IpAddr>)>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Button {
+    Waiting,
+    Yours,
+    /// More than one device was waiting
+    Crowded,
+}
+
+const STILL_THERE: Duration = Duration::from_secs(8);
+
+impl Claim {
+    /// `press`: time stamp of a press that is still valid.
+    pub fn poll(&mut self, id: Option<&str>, ip: IpAddr, press: Option<u64>, now: Instant) -> io::Result<(String, Button)> {
+        self.waiting.retain(|w| now.duration_since(w.seen) < STILL_THERE);
+        // Judge a new press before the caller is added: who comes after the press has no part in it
+        if let Some(p) = press.filter(|p| self.press.is_none_or(|(old, _)| old != *p)) {
+            let first = self.waiting.first().map(|w| w.ip);
+            let alone = first.is_some() && self.waiting.iter().all(|w| Some(w.ip) == first);
+            self.press = Some((p, first.filter(|_| alone)));
+        }
+        let known = id.and_then(read_id).and_then(|id| self.waiting.iter_mut().find(|w| w.id == id && w.ip == ip));
+        let (id, button) = match known {
+            Some(w) => {
+                w.seen = now;
+                let b = match (press, self.press) {
+                    (Some(_), Some((_, Some(winner)))) if winner == ip => Button::Yours,
+                    (Some(_), Some((_, None))) => Button::Crowded,
+                    _ => Button::Waiting,
+                };
+                (w.id, b)
+            }
+            None => {
+                let id = new_id()?;
+                if self.waiting.len() >= 16 {
+                    self.waiting.remove(0);
+                }
+                self.waiting.push(Waiting { id, ip, seen: now });
+                (id, Button::Waiting)
+            }
+        };
+        Ok((hex(&id), button))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::from([192, 168, 1, n])
+    }
+
+    #[test]
+    fn hosts() {
+        let set = Settings { hosts: vec!["nas.example.org".into()], ..Default::default() };
+        for h in [
+            "nas", "NAS", "nas:8080", "nas.local", "Nas.Local:80", "nas.lan", "nas.home.arpa", "192.168.1.5",
+            "192.168.1.5:80", "127.0.0.1:8080", "localhost:8080", "[fe80::1]", "[::1]:80", "nas.example.org",
+        ] {
+            assert!(good_host(h, "nas", &set), "{h}");
+        }
+        for h in [
+            "", "evil.com", "nas.evil.com", "nas.fritz.box", "nas.com", "xnas", "nas.", "nas.local.", "nas.local.evil.com",
+            "192.168.1.5.evil.com", "192.168.1", "nas:", "nas:x", "nas:80:80", "nas:123456", "[::1", "[::1]x", "[evil.com]",
+            "nas@evil.com", "nas local", "0x7f.1", "localhost.evil.com",
+        ] {
+            assert!(!good_host(h, "nas", &set), "{h}");
+        }
+        assert!(!good_host("", "", &set) && !good_host(".local", "", &Settings::default()));
+    }
+
+    #[test]
+    fn home_only() {
+        for a in ["192.168.1.2", "10.1.1.1", "169.254.7.7", "127.0.0.1", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.2"] {
+            assert!(from_home(a.parse().unwrap()), "{a}");
+        }
+        for a in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!from_home(a.parse().unwrap()), "{a}");
+        }
+    }
+
+    #[test]
+    fn sessions() {
+        let t0 = Instant::now();
+        let mut s = Sessions::default();
+        let (id, token) = s.open(t0).unwrap();
+        let cookie = format!("a=b; feather={id}");
+        assert_eq!(s.find(Some(&cookie), t0), Some(token.clone()));
+        assert!(good_token(Some(&token), &token) && !good_token(None, &token) && !good_token(Some(""), &token));
+        for c in [format!("feather={id}0"), format!("feather={id}; feather={id}"), format!("xfeather={id}"), "feather=".into(), "feather=zz".into()] {
+            assert_eq!(s.find(Some(&c), t0), None, "{c}");
+        }
+        assert_eq!(s.find(None, t0), None);
+        assert_eq!(s.find(Some(&cookie), t0 + MAX_IDLE), None, "too long unused");
+
+        let (id, _) = s.open(t0).unwrap();
+        let cookie = format!("feather={id}");
+        let mut t = t0;
+        for _ in 0..13 {
+            t += Duration::from_secs(3500);
+            s.find(Some(&cookie), t);
+        }
+        assert_eq!(s.find(Some(&cookie), t), None, "12 hours are the limit even in use");
+
+        let ids: Vec<String> = (0..9).map(|i| s.open(t + Duration::from_secs(i)).unwrap().0).collect();
+        let at = t + Duration::from_secs(10);
+        assert_eq!(s.find(Some(&format!("feather={}", ids[0])), at), None, "at most 8, the oldest goes");
+        let mine = format!("feather={}", ids[8]);
+        s.close_others(Some(&mine));
+        assert_eq!(s.find(Some(&format!("feather={}", ids[7])), at), None);
+        assert!(s.find(Some(&mine), at).is_some());
+        s.close(Some(&mine));
+        assert_eq!(s.find(Some(&mine), at), None);
+    }
+
+    #[test]
+    fn slow_down() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut h = Throttle::default();
+        h.wrong(ip(1), t);
+        h.wrong(ip(1), t);
+        assert_eq!(h.check(ip(1), t), Ok(()));
+        h.wrong(ip(1), t);
+        assert_eq!(h.check(ip(1), t), Err(2));
+        assert_eq!(h.check(ip(2), t), Ok(()), "others are not affected");
+        assert_eq!(h.check(ip(1), t + s(2)), Ok(()));
+        h.wrong(ip(1), t + s(2));
+        assert_eq!(h.check(ip(1), t + s(2)), Err(4));
+        for _ in 0..40 {
+            h.wrong(ip(1), t + s(2));
+        }
+        assert_eq!(h.check(ip(1), t + s(2)), Err(300));
+        h.right(ip(1));
+        assert_eq!(h.check(ip(1), t + s(2)), Ok(()));
+    }
+
+    #[test]
+    fn a_flood_does_not_lock_the_owner_out() {
+        let t = Instant::now();
+        let mut h = Throttle::default();
+        h.right(ip(9));
+        for n in 0..200u16 {
+            h.wrong(IpAddr::from([10, 0, 0, n as u8]), t);
+        }
+        assert!(h.list.len() <= MAX_GUESSES && h.strangers.len() <= 40);
+        assert!(h.check(ip(1), t).is_err(), "a new address has to wait");
+        assert!(h.check(ip(1), t + Duration::from_secs(5)).is_ok());
+        assert_eq!(h.check(ip(9), t), Ok(()), "a known one does not");
+    }
+
+    #[test]
+    fn button_for_one() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut c = Claim::default();
+        let (id, b) = c.poll(None, ip(1), None, t).unwrap();
+        assert_eq!(b, Button::Waiting);
+        // A stranger who shows up right after the press gets nothing, even if we hear from them first
+        let (evil, b) = c.poll(None, ip(66), Some(100), t + s(1)).unwrap();
+        assert_eq!(b, Button::Waiting);
+        assert_eq!(c.poll(Some(&evil), ip(66), Some(100), t + s(2)).unwrap().1, Button::Waiting);
+        assert_eq!(c.poll(Some(&id), ip(1), Some(100), t + s(2)).unwrap().1, Button::Yours);
+        assert_eq!(c.poll(Some(&id), ip(66), Some(100), t + s(2)).unwrap().1, Button::Waiting, "stolen id");
+        assert_eq!(c.poll(Some(&id), ip(1), None, t + s(3)).unwrap().1, Button::Waiting, "press is too old");
+    }
+
+    #[test]
+    fn button_with_a_crowd() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut c = Claim::default();
+        let (a, _) = c.poll(None, ip(1), None, t).unwrap();
+        let (b, _) = c.poll(None, ip(2), None, t).unwrap();
+        assert_eq!(c.poll(Some(&a), ip(1), Some(5), t).unwrap().1, Button::Crowded);
+        assert_eq!(c.poll(Some(&b), ip(2), Some(5), t).unwrap().1, Button::Crowded);
+        // The other one leaves, the button is pressed again
+        c.poll(Some(&a), ip(1), Some(5), t + s(6)).unwrap();
+        assert_eq!(c.poll(Some(&a), ip(1), Some(12), t + s(12)).unwrap().1, Button::Yours);
+        // Two tabs of one device are one person. A press while nobody waits belongs to nobody
+        let mut c = Claim::default();
+        let (a, _) = c.poll(None, ip(1), None, t).unwrap();
+        c.poll(None, ip(1), None, t).unwrap();
+        assert_eq!(c.poll(Some(&a), ip(1), Some(5), t).unwrap().1, Button::Yours);
+        let mut c = Claim::default();
+        let (a, _) = c.poll(None, ip(66), Some(5), t).unwrap();
+        assert_ne!(c.poll(Some(&a), ip(66), Some(5), t).unwrap().1, Button::Yours);
+    }
+}

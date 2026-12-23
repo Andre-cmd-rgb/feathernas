@@ -1,0 +1,34 @@
+#!/bin/sh
+# Called by udhcpc with what happened. "leasefail" (nobody answered) comes back every 30 s
+if=$interface
+has() { ip -4 -o addr show dev "$if" | grep -q "inet $1"; }
+use() { # address/bits
+	ip addr flush dev "$if"
+	ip addr add "$1" broadcast + dev "$if"
+	ip route add 224.0.0.0/4 dev "$if" # name discovery also without a router
+	echo "network: address $1"
+}
+case $1 in
+deconfig)
+	ip addr flush dev "$if"
+	ip link set "$if" up
+	;;
+bound | renew)
+	has "$ip/" || { use "$ip/${mask:-24}"; changed=1; }
+	ip route del default 2> /dev/null
+	for r in $router; do ip route add default via "$r" dev "$if" && break; done
+	for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
+	[ -z "${changed:-}" ] || sv restart mdns discover time > /dev/null
+	;;
+leasefail | nak)
+	# No DHCP server: the NAS hangs directly on a PC. A fixed address that the owner knows
+	has "" && exit
+	for a in 169.254.100.100 169.254.100.101 169.254.100.102; do
+		arping -D -q -c 2 -w 2 -I "$if" $a || continue # taken
+		use $a/16
+		sv restart mdns discover > /dev/null
+		break
+	done
+	;;
+esac
+exit 0

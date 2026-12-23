@@ -1,0 +1,4 @@
+#!/bin/sh
+# Answers to feathernas.local for Windows, macOS and phones
+exec > /dev/kmsg 2>&1
+exec chpst -u feather-net mdnsd -n -i eth0 /etc/mdns.d

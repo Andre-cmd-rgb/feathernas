@@ -1,0 +1,25 @@
+[workspace]
+members = ["common", "featherd", "feather-ctl"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+# Exact versions on purpose. See README.md for why each crate is here.
+[workspace.dependencies]
+scrypt = { version = "=0.12.0", default-features = false }
+libc = "=0.2.192"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# scrypt without optimisation makes the tests crawl
+[profile.dev.package."*"]
+opt-level = 2

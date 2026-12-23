@@ -1,0 +1,301 @@
+#!/bin/sh
+# The data disks.
+#   disks list                     what is plugged in, as JSON
+#   disks status                   state of the data area, as JSON
+#   disks setup MODE sda [sdb]     ERASES the disks. MODE: mirror, single, stripe, separate
+#   disks adopt UUID               use an existing data area again, erases nothing
+#   disks replace sdb              ERASES sdb and makes it the second half of the mirror
+#   disks check                    compares both halves of the mirror completely
+#   disks start | stop | changed   for the system itself
+# Rule: a disk is only ever written to when it is named in "setup" or "replace", or when it belongs
+# to the data area in /etc/feather/data.conf.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+lib=/usr/lib/feather run=/run/feather conf=/etc/feather/data.conf
+alerts=$run/alerts
+. $lib/layout.conf
+mode='' uuid='' uuid2=''
+[ ! -s $conf ] || . $conf
+
+fail() { echo "$*" >&2; exit 1; }
+alert() { echo "$2" > "$alerts/$1"; }
+attr() { cat "/sys/block/$1/md/$2" 2> /dev/null; }
+running() { case $(attr "$1" array_state) in '' | clear | inactive) return 1 ;; esac; }
+degraded() { [ "$(attr "$1" degraded || echo 0)" -gt 0 ]; }
+examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : *\([^ ]*\).*/\1/p"; }
+ata_disks() { for d in /sys/block/sd?; do [ "$(cut -c1-3 "$d/device/vendor" 2> /dev/null)" != ATA ] || echo "${d##*/}"; done; }
+parts() { for p in /sys/block/"$1"/"$1"*[0-9]; do [ ! -e "$p" ] || echo "${p##*/}"; done; }
+in_use() { ls /sys/block/"$1"/holders /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md' || grep -q "^/dev/$1" /proc/mounts; }
+halves() { # uuid -> partitions
+	for d in $(ata_disks); do
+		for p in $(parts "$d"); do [ "$(examine "/dev/$p" 'Array UUID')" != "$1" ] || echo "$p"; done
+	done
+}
+
+# --- Starting ---
+
+start_array() { # device uuid seconds
+	running "$1" && return 0
+	left=$3
+	while :; do
+		members=$(halves "$2")
+		want=$(examine "/dev/$(echo "$members" | head -n 1)" 'Raid Devices')
+		[ "$(echo "$members" | grep -c .)" -lt "${want:-1}" ] && [ "$left" -gt 0 ] || break
+		left=$((left - 1))
+		sleep 1
+	done
+	[ -n "$members" ] || return 1
+	# Did both halves run without the other since they were last together? Then they hold different
+	# data and must never be merged. Take the one that was used most, leave the other untouched
+	alone=0 top=-1 newest=''
+	for p in $members; do
+		case $(examine "/dev/$p" 'Array State') in *.*) alone=$((alone + 1)) ;; esac
+		e=$(examine "/dev/$p" Events)
+		[ "${e:-0}" -gt $top ] && top=$e newest=$p
+	done
+	if [ $alone -ge 2 ]; then
+		echo "the two disks were used separately, starting with $newest only"
+		members=$newest
+	fi
+	mdadm --assemble --run "/dev/$1" --uuid="$2" $(for p in $members; do echo "/dev/$p"; done)
+	running "$1"
+}
+
+mount_data() { # device directory
+	mountpoint -q "$2" && return 0
+	e2fsck -p "/dev/$1"
+	if [ $? -ge 4 ]; then
+		echo "$1 needs repair"
+		e2fsck -fy "/dev/$1"
+		[ $? -lt 4 ] || return 1
+		alert repaired "The data area had a fault and was repaired. Look for missing files in the folder lost+found."
+	fi
+	# noatime: reading must not write. commit=15: fewer interruptions of a large copy; what a client
+	# asks to be flushed is on disk at once anyway
+	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2"
+	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
+}
+
+start() {
+	[ -n "$uuid" ] || return 0
+	if start_array md0 "$uuid" 20 && mount_data md0 /srv/data; then rm -f /run/feather/alerts/data
+	else alert data "The data disks cannot be started. Check that they are plugged in."; fi
+	[ -n "$uuid2" ] || return 0
+	if start_array md1 "$uuid2" 2 && mount_data md1 /srv/data2; then rm -f /run/feather/alerts/data2
+	else alert data2 "The second disk cannot be started. Check that it is plugged in."; fi
+}
+
+# A disk came back (cable, tray): put it into the mirror again
+readd() {
+	running md0 && [ "$mode" = mirror ] || return 0
+	mdadm --manage /dev/md0 --remove detached 2> /dev/null
+	mdadm --manage /dev/md0 --remove failed 2> /dev/null
+	degraded md0 || { rm -f /run/feather/alerts/mirror; return 0; }
+	for p in $(halves "$uuid"); do
+		[ ! -e "/sys/block/md0/slaves/$p" ] || continue
+		# "AA": this half never ran alone, so it only misses changes. Anything else means it has
+		# changes of its own: a person must choose, "replace" erases it
+		if [ "$(examine "/dev/$p" 'Array State')" = AA ] && mdadm --manage /dev/md0 --re-add "/dev/$p"; then
+			echo "$p is back in the mirror"
+			rm -f /run/feather/alerts/mirror
+		else
+			alert mirror "Disk ${p%%[0-9]*} holds different data than the disk in use. Add it again as a new disk, or take it out."
+		fi
+	done
+}
+
+# --- Information ---
+
+describe() { # disk -> "state detail"
+	if ls /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md'; then echo member; return; fi
+	kinds='' raid=0
+	for p in $(parts "$1"); do
+		if [ "$(examine "/dev/$p" Name | sed 's/.*://' | cut -c1-12)" = feather-data ]; then echo "feather $(examine "/dev/$p" 'Array UUID')"; return; fi
+		t=$(blkid "/dev/$p" | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+		[ "$t" != linux_raid_member ] || raid=$((raid + 1))
+		case " $kinds " in *" $t "*) ;; *) kinds="$kinds $t" ;; esac
+	done
+	if [ $raid -ge 3 ]; then echo "foreign QNAP system"
+	elif [ -n "${kinds# }" ]; then echo "foreign$(echo "$kinds" | tr -s ' ')"
+	elif [ -n "$(parts "$1")" ]; then echo "foreign unknown partitions"
+	elif blkid "/dev/$1" | grep -q TYPE; then echo "foreign $(blkid "/dev/$1" | sed 's/.* TYPE="\([^"]*\)".*/\1/')"
+	elif [ -n "$(head -c 1048576 "/dev/$1" | tr -d '\0' | head -c 1 | od -An -tx1)" ]; then echo "foreign unknown data"
+	else echo blank; fi
+}
+
+list() {
+	free=0 sep='' out=''
+	for d in $(ata_disks); do
+		set -- $(describe "$d")
+		state=$1; shift
+		[ "$state" = member ] || free=$((free + 1))
+		out="$out$sep{$($lib/feather-tool id "$d"),\"state\":\"$state\",\"detail\":\"$*\"}"
+		sep=,
+	done
+	modes=''
+	if [ "$(state)" = none ] || [ "$(state)" = failed ]; then
+		case $free in 0) ;; 1) modes='"single"' ;; *) modes='"mirror","separate","stripe","single"' ;; esac
+	fi
+	printf '{"data":"%s","mode":"%s","modes":[%s],"disks":[%s]}\n' "$(state)" "$mode" "$modes" "$out"
+}
+
+state() {
+	if [ -z "$uuid" ]; then echo none
+	elif ! running md0 || ! mountpoint -q /srv/data || { [ -n "$uuid2" ] && ! mountpoint -q /srv/data2; }; then echo failed
+	elif degraded md0; then echo degraded
+	else echo ok; fi
+}
+
+status() {
+	done=$(attr md0 sync_completed)
+	percent=$(echo "$done" | awk '$2 == "/" && $3 > 0 {printf "%.1f", $1 * 100 / $3; f = 1} END{if (!f) print 0}')
+	action=$(attr md0 sync_action || echo idle)
+	printf '{"state":"%s","mode":"%s","missing":%s,"action":"%s","percent":%s,"mismatches":%s}\n' "$(state)" "$mode" \
+		"$(attr md0 degraded || echo 0)" "$action" "$percent" "$(attr md0 mismatch_cnt || echo 0)"
+}
+
+# --- Setting up: everything below may erase ---
+
+check_disk() {
+	ata_disks | grep -qx "$1" || fail "$1 is not an internal disk."
+	! in_use "$1" || fail "$1 is in use."
+}
+
+# The boot area has its fixed place and becomes partition 1, untouched if it is there already. What
+# follows, minus 200 MB because a replacement disk may be a little smaller, is for data. Sets s2 n2
+plan() {
+	s2=$((AREA_LBA + AREA_SECTORS))
+	n2=$((($(cat "/sys/block/$1/size") - 409600 - s2) / 2048 * 2048))
+	[ $n2 -gt 1048576 ] || fail "$1 is too small."
+}
+has_area() { case $(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) ;; *) return 1 ;; esac; }
+
+partition() { # disk sectors-for-data
+	plan "$1"
+	$lib/feather-tool partition "/dev/$1" "$AREA_LBA" "$AREA_SECTORS" $s2 "$2" || fail "$1 cannot be partitioned."
+	i=0
+	while [ ! -b "/dev/${1}2" ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	# Traces of whatever was there before
+	dd if=/dev/zero of="/dev/${1}2" bs=1M count=8 conv=fsync 2> /dev/null
+	dd if=/dev/zero of="/dev/${1}2" bs=1M seek=$(($2 / 2048 - 2)) count=2 conv=fsync 2> /dev/null
+	has_area "$1" || [ ! -x $lib/boot-ctl ] || $lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
+}
+
+make_fs() { # device label
+	mb=$(($(cat "/sys/block/$1/size") / 2048))
+	# For large files: one inode per 256 KB still allows 3.6 million files on 1 TB and saves 14 GB of
+	# tables. A big journal keeps large writes sequential. 1 % reserve (not 5) keeps the last bit of
+	# space fast. Nothing "lazy": that would keep the disks awake for hours afterwards
+	mke2fs -q -F -t ext4 -L "$2" -m 1 -i 262144 -J size=$((mb > 100000 ? 256 : 32)) \
+		-E lazy_itable_init=0,lazy_journal_init=0 "/dev/$1" || fail "The disks cannot be formatted."
+}
+
+create() { # device name level disks...
+	dev=$1 name=$2 level=$3; shift 3
+	list=$(for d; do echo "/dev/${d}2"; done)
+	bitmap='' # remembers what was being written, so a power cut needs seconds to check, not hours
+	[ "$level" != 1 ] || bitmap=--bitmap=internal
+	mdadm --create "/dev/$dev" --run --force --metadata=1.2 --homehost=any --name="$name" --level="$level" \
+		--raid-devices=$# $bitmap $list > /dev/null || fail "The disks cannot be joined."
+	mdadm --detail "/dev/$dev" | sed -n 's/^ *UUID : //p'
+}
+
+setup() {
+	new=$1; shift
+	case $new:$# in mirror:2 | stripe:2 | separate:2 | single:1) ;; *) fail "This needs another number of disks." ;; esac
+	! running md0 || fail "The data area is already set up."
+	[ "$1" != "${2:-}" ] || fail "Choose two different disks."
+	for d; do check_disk "$d"; done
+	small=0
+	for d; do
+		plan "$d"
+		[ $small -ne 0 ] && [ $small -le $n2 ] || small=$n2
+	done
+	for d; do
+		plan "$d"
+		[ "$new" != mirror ] || n2=$small
+		partition "$d" $n2
+	done
+	uuid2=''
+	case $new in
+	mirror) uuid=$(create md0 feather-data 1 "$@") || exit 1 ;;
+	stripe) uuid=$(create md0 feather-data 0 "$@") || exit 1 ;;
+	single) uuid=$(create md0 feather-data 1 "$1") || exit 1 ;;
+	separate)
+		uuid=$(create md0 feather-data 1 "$1") || exit 1
+		uuid2=$(create md1 feather-data2 1 "$2") || exit 1
+		make_fs md1 feather-data2 ;;
+	esac
+	make_fs md0 feather-data
+	mode=$new
+	remember
+	start
+	mountpoint -q /srv/data || fail "The new data area cannot be used."
+	mkdir -p /srv/data/Files
+	chown feather-files:feather-files /srv/data/Files
+	chmod 2775 /srv/data/Files
+	grep -qi '^\[Files\]' /etc/ksmbd/ksmbd.conf || printf '\n[Files]\n\tpath = /srv/data/Files\n\tread only = no\n' >> /etc/ksmbd/ksmbd.conf
+	sv restart ksmbd > /dev/null
+	$lib/settings save
+}
+
+remember() { printf 'mode=%s\nuuid=%s\nuuid2=%s\n' "$mode" "$uuid" "$uuid2" > $conf; }
+
+adopt() {
+	! running md0 || fail "The data area is already in use."
+	first=$(halves "$1" | head -n 1)
+	[ -n "$first" ] || fail "No disk has this data area."
+	uuid=$1 uuid2=''
+	case $(examine "/dev/$first" 'Raid Level'):$(examine "/dev/$first" 'Raid Devices') in
+	raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
+	esac
+	remember
+	start
+	mountpoint -q /srv/data || fail "The data area cannot be started."
+	sv restart ksmbd > /dev/null
+	$lib/settings save
+}
+
+replace() {
+	check_disk "$1"
+	case $mode in mirror | single) ;; *) fail "Only a mirror has a second half." ;; esac
+	running md0 || fail "The data area is not running."
+	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
+	need=$(cat "/sys/class/block/$(ls /sys/block/md0/slaves | head -n 1)/size")
+	plan "$1"
+	[ $n2 -ge "$need" ] || n2=$((($(cat "/sys/block/$1/size") - 2048 - s2) / 2048 * 2048))
+	[ $n2 -ge "$need" ] || fail "$1 is smaller than the disk in use."
+	partition "$1" "$need"
+	mdadm --manage /dev/md0 --add "/dev/${1}2" || fail "$1 cannot be added."
+	if [ "$mode" = single ]; then
+		mdadm --grow /dev/md0 --raid-devices=2 --force || fail "$1 cannot be added."
+		mode=mirror
+		remember
+	fi
+	rm -f /run/feather/alerts/mirror
+	$lib/settings save
+}
+
+c=${1:-}
+[ $# -eq 0 ] || shift
+exec 8> $run/disks.lock
+case $c in
+list) list ;;
+status) status ;;
+setup | adopt | replace)
+	flock -n 8 || fail "The disks are busy."
+	[ $# -ge 1 ] || fail "Which disk?"
+	$c "$@" ;;
+start) flock 8; start ;;
+changed) flock 8; start; readd ;;
+stop)
+	for m in /srv/data /srv/data2; do
+		mountpoint -q $m || continue
+		umount $m || { fuser -k -m $m; sleep 1; umount $m; } || mount -o remount,ro $m
+	done
+	for m in md0 md1; do ! running $m || mdadm --stop /dev/$m; done ;;
+check)
+	[ "$mode" = mirror ] && running md0 && ! degraded md0 && [ "$(attr md0 sync_action)" = idle ] || exit 0
+	echo check > /sys/block/md0/md/sync_action ;;
+*) sed -n '3,9s/^# *//p' "$0" >&2; exit 2 ;;
+esac

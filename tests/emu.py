@@ -1,0 +1,505 @@
+"""The emulated NAS: disks, boot loader, board controller, network neighbour and QEMU itself.
+
+Runs without root. Nothing leaves this computer: the emulated network is QEMU's user network plus a
+neighbour made of raw Ethernet frames in this file. In particular the address 169.254.100.100 used by
+the emulated NAS is never contacted through the real network.
+"""
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tarfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def layout():
+    out = {}
+    for line in open(os.path.join(HERE, "..", "boot", "layout.conf"), encoding="ascii"):
+        line = line.split("#")[0].strip()
+        if line:
+            k, v = line.split("=", 1)
+            v = v.strip('"')
+            out[k] = int(v) if v.isdigit() else v
+    return out
+
+
+L = layout()
+SECTOR = 512
+
+
+# --- Images and disks ---
+
+def split_uimage(data):
+    """uImage -> (zImage, dtb): QEMU wants them separately."""
+    magic, _, _, size = struct.unpack(">IIII", data[:16])
+    assert magic == 0x27051956, "not a uImage"
+    body = data[64:64 + size]
+    start, end = struct.unpack("<II", body[0x28:0x30])
+    return body[:end - start], body[end - start:]
+
+
+def settings_block(files, number=1):
+    """files: {path: (content, mode)}"""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as t:
+        for path, (content, mode) in files.items():
+            i = tarfile.TarInfo(path)
+            i.size, i.mode = len(content), mode
+            t.addfile(i, io.BytesIO(content))
+    body = buf.getvalue()
+    head = f"FEATHER1 {number} {len(body)} {hashlib.sha256(body).hexdigest()}\n".encode()
+    return head.ljust(SECTOR, b"\0") + body
+
+
+class Disk:
+    def __init__(self, path, size=3 << 30):
+        self.path = path
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.truncate(size)
+
+    def read(self, lba, count):
+        with open(self.path, "rb") as f:
+            f.seek(lba * SECTOR)
+            return f.read(count * SECTOR)
+
+    def write(self, lba, data):
+        with open(self.path, "r+b") as f:
+            f.seek(lba * SECTOR)
+            f.write(data)
+
+    def digest(self):
+        """Hash of the whole disk. Holes are read as zeros, quickly."""
+        h = hashlib.sha256()
+        with open(self.path, "rb") as f:
+            end = f.seek(0, 2)
+            pos = 0
+            while pos < end:
+                try:
+                    pos = os.lseek(f.fileno(), pos, os.SEEK_DATA)
+                except OSError:
+                    break
+                stop = os.lseek(f.fileno(), pos, os.SEEK_HOLE)
+                f.seek(pos)
+                while pos < stop:
+                    b = f.read(min(1 << 20, stop - pos))
+                    if b.count(0) != len(b):
+                        h.update(struct.pack("<Q", pos) + b)
+                    pos += len(b)
+        return h.hexdigest()
+
+    # Boot area, see boot/layout.conf
+    def make_area(self, image=None, slot="a", settings=None):
+        a = L["AREA_LBA"]
+        self.write(a + L["HEAD"], (L["AREA_MAGIC"] + "\n").encode().ljust(SECTOR, b"\0"))
+        if image:
+            self.write(a + L["SLOT_" + slot], image)
+            self.flag(slot, "FN1+")
+        if settings:
+            self.write(a + L["SETTINGS_1"], settings)
+
+    def has_area(self):
+        return self.read(L["AREA_LBA"] + L["HEAD"], 1).startswith(L["AREA_MAGIC"].encode())
+
+    def flag(self, slot, word=None):
+        lba = L["AREA_LBA"] + L["FLAG_" + slot]
+        if word:
+            self.write(lba, word.encode() * 128)
+        return self.read(lba, 1)[:4].decode("latin1")
+
+    def slot(self, slot):
+        lba = L["AREA_LBA"] + L["SLOT_" + slot]
+        head = self.read(lba, 1)
+        size = struct.unpack(">I", head[12:16])[0] + 64
+        return self.read(lba, (size + SECTOR - 1) // SECTOR)[:size]
+
+
+def boot_loader(disks):
+    """What U-Boot does with the settings of boot/: first choice, second choice, next disk, else QTS.
+    A slot is marked as tried before it is started."""
+    for d in disks:
+        if not d or not d.has_area():
+            continue
+        for armed, tried in (("FN1+", "FN1-"), ("FN2+", "FN2-")):
+            for s in "ab":
+                if d.flag(s) == armed:
+                    d.flag(s, tried)
+                    return s, d.slot(s)
+    return None, None
+
+
+# --- The board controller (PIC) on the second serial port ---
+
+class Pic(threading.Thread):
+    NAMES = {0x30: "fan-stop", 0x31: "fan-silence", 0x32: "fan-low", 0x33: "fan-medium", 0x34: "fan-high", 0x35: "fan-full",
+             0x4d: "power-on", 0x4e: "power-1hz", 0x50: "beep-short", 0x51: "beep-long", 0x54: "status-red-2hz",
+             0x55: "status-green-2hz", 0x56: "status-green", 0x57: "status-red", 0x5b: "status-red-1hz", 0x5c: "status-both-1hz",
+             0x61: "usb-8hz", 0x62: "usb-off", 0x67: "watchdog-off"}
+
+    def __init__(self, path):
+        super().__init__(daemon=True)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(path)
+        self.server.listen(1)
+        self.log = []          # (time, name)
+        self.temp = 38         # None = silent
+        self.conn = None
+        self.start()
+        threading.Thread(target=self.report, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                self.conn, _ = self.server.accept()
+                while data := self.conn.recv(64):
+                    self.log += [(time.time(), self.NAMES.get(b, hex(b))) for b in data]
+            except OSError:
+                return
+
+    def report(self):
+        while True:
+            time.sleep(3)
+            if self.temp is not None:
+                self.send(0x80 + self.temp)
+
+    def send(self, byte):
+        try:
+            self.conn and self.conn.sendall(bytes([byte]))
+        except OSError:
+            pass
+
+    def last(self, kind):
+        return next((n for _, n in reversed(self.log) if n.startswith(kind)), None)
+
+    def since(self, t):
+        return [n for at, n in self.log if at >= t]
+
+
+# --- A neighbour on the same cable, made of raw frames ---
+
+def checksum(b):
+    if len(b) % 2:
+        b += b"\0"
+    s = sum(struct.unpack(f">{len(b) // 2}H", b))
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+
+
+def ip4(a):
+    return socket.inet_aton(a)
+
+
+class Neighbour(threading.Thread):
+    """Answers ARP for the addresses it uses, can be a DHCP server, scans ports from any source."""
+    MAC = b"\x52\x54\x00\xaa\xbb\xcc"
+
+    def __init__(self, path):
+        super().__init__(daemon=True)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(path)
+        self.server.listen(1)
+        self.conn = None
+        self.arp = {}                 # ip -> mac of the NAS
+        self.mine = set()             # addresses we answer for
+        self.lease = None             # address to give out, None = no DHCP server
+        self.syn_ack, self.reset, self.udp = set(), set(), []
+        self.discovers = 0
+        self.lock = threading.Lock()
+        self.start()
+
+    def run(self):
+        while True:
+            try:
+                self.conn, _ = self.server.accept()
+                f = self.conn.makefile("rb")
+                while head := f.read(4):
+                    self.frame(f.read(struct.unpack(">I", head)[0]))
+            except (OSError, struct.error, IndexError, TypeError):
+                if self.server.fileno() < 0:
+                    return
+
+    def out(self, dst, proto, body):
+        f = (dst + self.MAC + struct.pack(">H", proto) + body).ljust(60, b"\0")
+        with self.lock:
+            self.conn.sendall(struct.pack(">I", len(f)) + f)
+
+    def frame(self, f):
+        proto = struct.unpack(">H", f[12:14])[0]
+        if f[6:12] == self.MAC:
+            return
+        if proto == 0x0806:
+            op, smac, sip, tip = struct.unpack(">H", f[20:22])[0], f[22:28], socket.inet_ntoa(f[28:32]), socket.inet_ntoa(f[38:42])
+            if sip != "0.0.0.0":
+                self.arp[sip] = smac
+            if op == 1 and tip in self.mine:
+                self.out(smac, 0x0806, struct.pack(">HHBBH", 1, 0x0800, 6, 4, 2) + self.MAC + ip4(tip) + smac + ip4(sip))
+        elif proto == 0x0800:
+            ihl = (f[14] & 15) * 4
+            total = struct.unpack(">H", f[16:18])[0]
+            src, dst = socket.inet_ntoa(f[26:30]), socket.inet_ntoa(f[30:34])
+            p = f[14 + ihl:14 + total]
+            if f[23] == 6 and dst in self.mine:
+                sport, dport, flags = struct.unpack(">H", p[:2])[0], struct.unpack(">H", p[2:4])[0], p[13]
+                if flags & 0x12 == 0x12:
+                    self.syn_ack.add((dst, sport))
+                elif flags & 4:
+                    self.reset.add((dst, sport))
+            elif f[23] == 17:
+                sport, dport = struct.unpack(">HH", p[:4])
+                if dport == 67:
+                    self.dhcp(f[6:12], p[8:])
+                else:
+                    self.udp.append((src, sport, dst, dport, p[8:]))
+
+    def dhcp(self, mac, m):
+        kind = m[m.index(b"\x63\x82\x53\x63") + 4:]
+        kind = kind[kind.index(b"\x35\x01") + 2]
+        self.discovers += kind == 1
+        if not self.lease:
+            return
+        ip, server = self.lease
+        self.mine.add(server)
+        reply = (b"\x02\x01\x06\x00" + m[4:8] + bytes(8) + ip4(ip) + ip4(server) + bytes(4) + m[28:44] + bytes(192) + b"\x63\x82\x53\x63"
+                 + bytes([53, 1, 2 if kind == 1 else 5]) + b"\x36\x04" + ip4(server) + b"\x33\x04\x00\x00\x0e\x10\x01\x04\xff\xff\xff\x00\x03\x04"
+                 + ip4(server) + b"\x06\x04" + ip4(server) + b"\xff")
+        self.send_ip(b"\xff" * 6, server, "255.255.255.255", 17, struct.pack(">HHHH", 67, 68, 8 + len(reply), 0) + reply)
+
+    def send_ip(self, mac, src, dst, proto, body):
+        h = struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(body), 1, 0, 64, proto, 0) + ip4(src) + ip4(dst)
+        h = h[:10] + struct.pack(">H", checksum(h)) + h[12:]
+        self.out(mac, 0x0800, h + body)
+
+    def who_has(self, ip, src, wait=3):
+        self.mine.add(src)
+        self.arp.pop(ip, None)
+        for _ in range(wait * 2):
+            self.out(b"\xff" * 6, 0x0806, struct.pack(">HHBBH", 1, 0x0800, 6, 4, 1) + self.MAC + ip4(src) + bytes(6) + ip4(ip))
+            time.sleep(0.5)
+            if ip in self.arp:
+                return True
+        return False
+
+    def scan(self, target, src, ports, mac=None):
+        """TCP ports that answer with SYN+ACK, sent from the address src (which may be a foreign one)."""
+        self.mine.add(src)
+        mac = mac or self.arp[target]
+        self.syn_ack = set()
+        for round_ in range(2):
+            for i, port in enumerate(ports):
+                if (src, port) in self.syn_ack:
+                    continue
+                t = struct.pack(">HHIIBBHHH", 40000 + round_, port, 1000 + i, 0, 0x50, 2, 1024, 0, 0)
+                pseudo = ip4(src) + ip4(target) + struct.pack(">BBH", 0, 6, len(t))
+                t = t[:16] + struct.pack(">H", checksum(pseudo + t)) + t[18:]
+                self.send_ip(mac, src, target, 6, t)
+                if i % 64 == 63:
+                    time.sleep(0.02)
+            time.sleep(2)
+        return sorted(p for s, p in self.syn_ack if s == src)
+
+    def ask_udp(self, src, sport, dst, dport, data, match, wait=4, mac=None):
+        """Sends a datagram, returns the first answer that contains match."""
+        self.mine.add(src)
+        first = int(dst.split(".")[0])
+        if 224 <= first < 240:
+            b = ip4(dst)
+            mac = bytes([1, 0, 0x5e, b[1] & 0x7f, b[2], b[3]])
+        for _ in range(3):
+            start = len(self.udp)
+            self.send_ip(mac or self.arp[dst], src, dst, 17, struct.pack(">HHHH", sport, dport, 8 + len(data), 0) + data)
+            end = time.time() + wait
+            while time.time() < end:
+                for a in self.udp[start:]:
+                    if a[1] == dport and match in a[4]:
+                        return a
+                time.sleep(0.1)
+        return None
+
+
+# --- QEMU ---
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Nas:
+    """One emulated NAS. Disks and flash stay between starts, like on the real one."""
+
+    def __init__(self, work, key, memory=256):
+        self.work, self.key, self.memory = work, key, memory
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        self.flash = os.path.join(work, "flash.img")
+        with open(self.flash, "wb") as f:
+            f.truncate(64 << 20)
+        self.proc = None
+        self.starts = 0
+        self.usb = []
+        self.console_path = None
+
+    def seed_flash(self, block):
+        # Partition "settings" of 128 KB in front (64 KB blocks at 0 and at its middle), see cmdline
+        with open(self.flash, "r+b") as f:
+            f.write(b"\xff" * (256 << 10))
+            f.seek(256 << 10)
+            f.write(block)  # number 1 lives in the second half
+
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, extra=""):
+        """image: bytes of a uImage. None = let the boot loader choose from the disks."""
+        self.starts += 1
+        self.disks = list(disks)
+        if image is None:
+            slot, image = boot_loader(self.disks)
+            if image is None:
+                return "QTS"
+        self.slot_started = slot
+        run = os.path.join(self.work, f"run{self.starts}")
+        os.makedirs(run)
+        z, dtb = split_uimage(image)
+        for name, data in (("zImage", z), ("board.dtb", dtb)):
+            with open(os.path.join(run, name), "wb") as f:
+                f.write(data)
+        self.console_path = os.path.join(run, "console.log")
+        self.pic = Pic(os.path.join(run, "pic.sock"))
+        self.near = Neighbour(os.path.join(run, "net.sock")) if neighbour else None
+        self.ports = {p: free_port() for p in (22, 80, 445)}
+        where = "disk" if settings == "disk" else "mtd:settings"
+        cmdline = (f"console=ttyAMA0 panic=10 feather.slot={slot} feather.settings={where} feather.pic=/dev/ttyAMA1 "
+                   f"mtdparts=34000000.flash:512k(settings),-(rest) {extra}").strip()
+        q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", "-no-reboot",
+             "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
+             "-serial", f"file:{self.console_path}", "-serial", f"unix:{run}/pic.sock",
+             "-qmp", f"unix:{run}/qmp.sock,server=on,wait=off",
+             "-drive", f"if=pflash,format=raw,file={self.flash}",
+             "-device", "i6300esb", "-action", "watchdog=reset", "-device", "ich9-ahci,id=ahci"]
+        for i, d in enumerate(self.disks):
+            if d:
+                q += ["-drive", f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap",
+                      "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200"]
+        for i, path in enumerate(self.usb):
+            q += ["-drive", f"if=none,id=u{i},file={path},format=raw,readonly=on", "-device", f"usb-storage,drive=u{i},removable=on"]
+        q += ["-device", "virtio-net-pci,netdev=nic,mac=52:54:00:12:34:56", "-netdev", "hubport,id=nic,hubid=0"]
+        if dhcp:
+            fwd = ",".join(f"hostfwd=tcp:127.0.0.1:{h}-:{g}" for g, h in self.ports.items())
+            q += ["-netdev", f"user,id=user,{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
+        if neighbour:
+            q += ["-netdev", f"stream,id=near,server=off,addr.type=unix,addr.path={run}/net.sock", "-netdev", "hubport,id=hub2,hubid=0,netdev=near"]
+        self.began = time.time()
+        self.events = []
+        self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
+        self.qmp = None
+        threading.Thread(target=self.watch_qmp, args=(f"{run}/qmp.sock", self.proc), daemon=True).start()
+        return slot
+
+    def watch_qmp(self, path, proc):
+        s = socket.socket(socket.AF_UNIX)
+        for _ in range(100):
+            try:
+                s.connect(path)
+                break
+            except OSError:
+                time.sleep(0.1)
+        try:
+            s.sendall(b'{"execute":"qmp_capabilities"}\n')
+            if proc is self.proc:
+                self.qmp = s
+            for line in s.makefile():
+                e = json.loads(line)
+                if "event" in e and proc is self.proc:
+                    self.events.append(e["event"])
+        except (OSError, ValueError):
+            pass
+
+    def command(self, name, **args):
+        self.qmp.sendall((json.dumps({"execute": name, "arguments": args}) + "\n").encode())
+
+    def console(self):
+        with open(self.console_path, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+
+    def alive(self):
+        return self.proc and self.proc.poll() is None
+
+    def wait(self, what, seconds, step=1.0):
+        """what: function. Returns its first true result, None after the time is over or QEMU has ended."""
+        end = time.time() + seconds
+        while time.time() < end:
+            r = what()
+            if r:
+                return r
+            if not self.alive():
+                return what() or None
+            time.sleep(step)
+        return None
+
+    def ssh(self, command, seconds=60, data=None, check=False):
+        r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "root@127.0.0.1", command],
+                           input=data, capture_output=True, timeout=seconds)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if check and r.returncode:
+            raise RuntimeError(f"{command!r} ended with {r.returncode}: {out} {r.stderr.decode('utf-8', 'replace').strip()}")
+        self.code, self.err = r.returncode, r.stderr.decode("utf-8", "replace").strip()
+        return out
+
+    def sh(self, command, **k):
+        return self.ssh(command, check=True, **k)
+
+    def reachable(self, seconds=240):
+        def ok():
+            try:
+                self.ssh("true", seconds=20)
+                return self.code == 0
+            except subprocess.TimeoutExpired:
+                return False
+        return self.wait(ok, seconds, 2)
+
+    def healthy(self, seconds=300):
+        """Seconds of the NAS's own clock from the start of the kernel to "ready"."""
+        if not self.reachable(seconds):
+            return None
+        m = self.wait(lambda: re.search(r"ready after (\d+) s", self.ssh("dmesg | grep 'ready after'")), seconds, 3)
+        return int(m.group(1)) if m else None
+
+    def ended(self, seconds=90):
+        """Waits for a restart or power off. Returns "reset", "off" or None."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if not self.alive():
+                return "reset"
+            if re.search(r"reboot: (Power down|System halted)", self.console()[-3000:]):
+                self.kill()
+                return "off"
+            time.sleep(0.5)
+        return None
+
+    def reboot(self, seconds=90):
+        self.ssh("reboot")
+        return self.ended(seconds)
+
+    def kill(self):
+        """Pulls the plug."""
+        if self.alive():
+            self.proc.kill()
+            self.proc.wait()
+        for x in (getattr(self, "pic", None), getattr(self, "near", None)):
+            if x:
+                x.server.close()
+
+    def smb(self, commands, user="nas%geheim-12345", protection="sign", share="Files", seconds=300, version="SMB3_11"):
+        r = subprocess.run(["smbclient", f"//127.0.0.1/{share}", "-p", str(self.ports[445]), "-U", user, f"--client-protection={protection}",
+                            f"--option=client min protocol={version}", f"--option=client max protocol={version}", "-c", commands],
+                           capture_output=True, timeout=seconds, text=True, cwd=self.work)
+        self.code = r.returncode
+        return (r.stdout + r.stderr).strip()

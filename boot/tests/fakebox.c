@@ -1,0 +1,86 @@
+// Stands in for /bin/busybox in the test chroot. Everything goes to the real one, except:
+//  - "dd of=/dev/sd? or /dev/mtdblock4" is counted and logged, and can lose power at any point
+//  - "swapoff" edits the fake /proc/swaps
+// Files in /ctl: cut "N MODE" (power fails at write N), fault "N" (the next N flash writes flip a bit),
+// n (write counter), log, off (power is off: nothing works any more)
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char buf[64 << 20];
+
+static long num(const char *f, long d)
+{
+	FILE *p = fopen(f, "r");
+	if (p) { if (fscanf(p, "%ld", &d) != 1) {} fclose(p); }
+	return d;
+}
+
+static void setnum(const char *f, long v)
+{
+	FILE *p = fopen(f, "w");
+	if (p) { fprintf(p, "%ld\n", v); fclose(p); }
+}
+
+static void power_off(void)
+{
+	setnum("/ctl/off", 1);
+	kill(getppid(), SIGKILL);
+	_exit(99);
+}
+
+int main(int argc, char **argv)
+{
+	if (access("/ctl/off", F_OK) == 0) { kill(getppid(), SIGKILL); _exit(99); }
+	if (argc > 1 && !strcmp(argv[1], "swapoff")) {
+		FILE *p = fopen("/proc/swaps", "w");
+		fputs("Filename\t\t\t\tType\t\tSize\tUsed\tPriority\n", p);
+		fclose(p);
+		return 0;
+	}
+	const char *in = 0, *out = 0;
+	long bs = 512, seek = 0, count = -1;
+	if (argc > 1 && !strcmp(argv[1], "dd"))
+		for (int i = 2; i < argc; i++) {
+			if (!strncmp(argv[i], "if=", 3)) in = argv[i] + 3;
+			if (!strncmp(argv[i], "of=", 3)) out = argv[i] + 3;
+			if (!strncmp(argv[i], "bs=", 3)) bs = atol(argv[i] + 3);
+			if (!strncmp(argv[i], "seek=", 5)) seek = atol(argv[i] + 5);
+			if (!strncmp(argv[i], "count=", 6)) count = atol(argv[i] + 6);
+		}
+	int flash = out && !strncmp(out, "/dev/mtd", 8);
+	if (!out || (!flash && strncmp(out, "/dev/sd", 7))) {
+		argv[0] = "busybox";
+		execv("/bin/busybox.real", argv);
+		_exit(127);
+	}
+	int fi = open(in, O_RDONLY), fo = open(out, O_WRONLY | O_CLOEXEC);
+	if (fi < 0 || fo < 0) return 1;
+	long want = count < 0 ? (long)sizeof buf : count * bs, len = 0, r;
+	while (len < want && (r = read(fi, buf + len, want - len)) > 0) len += r;
+	long n = num("/ctl/n", 0) + 1, at = 0;
+	char mode[32] = "";
+	setnum("/ctl/n", n);
+	FILE *p = fopen("/ctl/log", "a");
+	fprintf(p, "%ld %s %lld %ld\n", n, out, (long long)seek * bs, len);
+	fclose(p);
+	if ((p = fopen("/ctl/cut", "r"))) { if (fscanf(p, "%ld %31s", &at, mode) != 2) at = 0; fclose(p); }
+	long done = len;
+	if (at == n) {
+		if (!strcmp(mode, "none")) done = 0;
+		else if (!strcmp(mode, "half")) done = len / 1024 * 512;
+		else if (!strcmp(mode, "all")) done = len;
+		else done = atol(mode); // so many bytes
+		if (flash && strcmp(mode, "none")) memset(buf + done, 0xff, len - done), done = len; // erased, rest not programmed
+	}
+	long flips = flash ? num("/ctl/fault", 0) : 0;
+	if (flips > 0) { buf[777] ^= 4; setnum("/ctl/fault", flips - 1); }
+	if (pwrite(fo, buf, done, (off_t)seek * bs) != done) return 1;
+	fsync(fo);
+	if (at == n) power_off();
+	return 0;
+}

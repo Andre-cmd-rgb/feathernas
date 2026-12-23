@@ -1,0 +1,9 @@
+[target.armv5te-unknown-linux-musleabi]
+linker = "rust-lld"
+rustflags = [
+  "-C", "linker-flavor=ld.lld",
+  "-C", "link-self-contained=yes",
+]
+
+[alias]
+arm = "build --release --target armv5te-unknown-linux-musleabi"

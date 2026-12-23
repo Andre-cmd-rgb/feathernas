@@ -1,0 +1,9 @@
+[Unit]
+Description=Compare both halves of the mirrors once a month
+
+[Timer]
+OnCalendar=Sun *-*-01..07 04:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

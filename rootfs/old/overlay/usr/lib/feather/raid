@@ -1,0 +1,91 @@
+#!/bin/sh
+# The two mirrors: feather-system (md0) and feather-data (md1).
+#   raid status            one line per mirror
+#   raid readd             start missing mirrors, put known disks back in (runs by itself)
+#   raid replace /dev/sdX  ERASES sdX and makes it the second half of both mirrors
+#   raid check             compare both halves completely (runs once a month)
+set -eu
+mirrors="feather-system:md0:2 feather-data:md1:3" # name:device:partition
+alerts=/run/feather/alerts
+attr() { cat "/sys/block/$1/md/$2" 2> /dev/null; }
+examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : \([^ ]*\).*/\1/p"; }
+set_vars() { name=${1%%:*} num=${1##*:} md=${1#*:}; md=${md%:*}; }
+clear_alert() { rm -f "${alerts:?}/${name:?}"; }
+
+case ${1:-} in
+status)
+	for m in $mirrors; do
+		set_vars "$m"
+		if state=$(attr "$md" array_state); then
+			echo "$name $md $state missing=$(attr "$md" degraded) action=$(attr "$md" sync_action) done=$(attr "$md" sync_completed | tr -d ' ') mismatches=$(attr "$md" mismatch_cnt)"
+		else
+			echo "$name $md stopped"
+		fi
+	done
+	;;
+readd)
+	udevadm settle -t 10 || true
+	for m in $mirrors; do
+		set_vars "$m"
+		if ! attr "$md" array_state > /dev/null; then
+			/usr/lib/feather/md-start "$name" "/dev/$md" 15 || continue
+			[ "$name" = feather-system ] || systemctl start --no-block srv-data.mount ksmbd.service
+		fi
+		[ "$(attr "$md" degraded)" -gt 0 ] || { clear_alert; continue; }
+		uuid=$(mdadm --detail --export "/dev/$md" | sed -n 's/^MD_UUID=//p')
+		for p in /dev/sd?[0-9]* /dev/vd?[0-9]*; do
+			[ -b "$p" ] && [ ! -e "/sys/block/$md/slaves/${p##*/}" ] || continue
+			[ "$(examine "$p" 'Array UUID')" = "$uuid" ] || continue
+			# "AA": this half never ran alone, so it only misses changes. Anything else means it has
+			# changes of its own: a person must choose, "raid replace" erases it
+			if [ "$(examine "$p" 'Array State')" = AA ] && mdadm --manage "/dev/$md" --re-add "$p"; then
+				echo "$p is back in $name"
+				clear_alert
+			else
+				echo "$p does not fit $name any more, left alone"
+				echo "Disk ${p%%[0-9]*} has different data than the disk in use. Replace it or erase it." > "$alerts/$name"
+			fi
+		done
+	done
+	;;
+replace)
+	new=${2:?which disk?}
+	[ -b "$new" ] && [ -e "/sys/block/${new##*/}" ] || { echo "$new is not a disk" >&2; exit 1; }
+	if grep -q "^$new" /proc/mounts || ls "/sys/block/${new##*/}/"*/holders/* > /dev/null 2>&1; then
+		echo "$new is in use" >&2
+		exit 1
+	fi
+	old=
+	for m in $mirrors; do
+		set_vars "$m"
+		[ "$(attr "$md" degraded || echo 0)" -gt 0 ] || { echo "$name has no free place" >&2; exit 1; }
+		for s in /sys/block/"$md"/slaves/*; do old=/dev/$(basename "$(readlink -f "$s/..")"); done
+	done
+	end=$(sfdisk -d "$old" | sed -n 's/.*start= *\([0-9]*\), size= *\([0-9]*\).*/\1 \2/p' | awk '{e = $1 + $2} END{print e}')
+	[ "$(blockdev --getsz "$new")" -ge "$end" ] || { echo "$new is too small" >&2; exit 1; }
+	wipefs -qa "$new"[0-9]* 2> /dev/null || true
+	wipefs -qa "$new"
+	sfdisk -d "$old" | grep -v '^label-id' | sfdisk -q --wipe always --wipe-partitions always "$new"
+	udevadm settle -t 10 || true
+	for m in $mirrors; do
+		set_vars "$m"
+		mdadm --manage "/dev/$md" --add "$new$num"
+		clear_alert
+	done
+	[ ! -x /usr/lib/feather/boot-install ] || /usr/lib/feather/boot-install "$new"
+	echo "$new is being filled from $old"
+	;;
+check)
+	for m in $mirrors; do
+		set_vars "$m"
+		[ "$(attr "$md" degraded || echo 1)" -eq 0 ] && [ "$(attr "$md" sync_action)" = idle ] || continue
+		echo check > "/sys/block/$md/md/sync_action"
+		while [ "$(attr "$md" sync_action)" = check ]; do sleep 60; done
+		echo "$name compared, $(attr "$md" mismatch_cnt) sectors differ"
+	done
+	;;
+*)
+	sed -n '2,6s/^# //p' "$0" >&2
+	exit 2
+	;;
+esac

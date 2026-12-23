@@ -1,0 +1,297 @@
+//! Live numbers from `/proc`, `/sys` and `/run`. Nothing in here makes a disk move, so they can sleep.
+
+use feather_common::disk::{self, Place};
+use feather_common::json::Json;
+use feather_common::settings::Settings;
+use feather_common::shares::DATA;
+use feather_common::util::read_small;
+use feather_common::{health, md, obj};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+pub struct Sys {
+    pub root: PathBuf,
+    pub set: Settings,
+}
+
+/// `(busy, total)` in clock ticks since the start
+fn cpu(stat: &str) -> Option<(u64, u64)> {
+    let v: Vec<u64> = stat.lines().next()?.strip_prefix("cpu ")?.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    if v.len() < 5 {
+        return None;
+    }
+    // user nice system idle iowait irq softirq steal. The two guest fields are already part of user
+    let total: u64 = v.iter().take(8).sum();
+    // While the processor waits for a disk it is free for others
+    Some((total - v[3] - v[4], total))
+}
+
+/// `(used, total)` in KB
+fn memory(info: &str) -> Option<(u64, u64)> {
+    let get = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<u64>().ok());
+    let (total, free) = (get("MemTotal:")?, get("MemAvailable:")?);
+    Some((total.saturating_sub(free), total))
+}
+
+/// Name, received and sent bytes of the network cable
+fn network(dev: &str) -> Option<(String, u64, u64)> {
+    let all = dev.lines().filter_map(|l| {
+        let (name, rest) = l.split_once(':')?;
+        let v: Vec<u64> = rest.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        Some((name.trim().to_string(), *v.first()?, *v.get(8)?))
+    });
+    let all: Vec<_> = all.filter(|(n, ..)| n != "lo").collect();
+    let wired = all.iter().position(|(n, ..)| n.starts_with("eth") || n.starts_with("en")).unwrap_or(0);
+    all.into_iter().nth(wired)
+}
+
+fn array(a: &md::Array) -> Json {
+    obj! {
+        "name": Json::str(&a.name),
+        "level": Json::str(&a.level),
+        "places": Json::num(a.places),
+        "working": Json::num(a.working),
+        "failed": Json::Arr(a.parts.iter().filter(|p| p.failed).map(|p| Json::str(whole(&p.name))).collect()),
+        "disks": Json::Arr(a.parts.iter().filter(|p| !p.failed).map(|p| Json::str(whole(&p.name))).collect()),
+        "work": a.work.as_ref().map_or(Json::Null, |w| obj! {
+            "kind": Json::str(&w.kind),
+            "done": Json::opt(w.done),
+            "minutes": Json::opt(w.minutes),
+        }),
+    }
+}
+
+/// `sda2` -> `sda`
+fn whole(part: &str) -> &str {
+    if part.starts_with("sd") { part.trim_end_matches(|c: char| c.is_ascii_digit()) } else { part }
+}
+
+#[cfg(unix)]
+fn space(dir: &Path) -> Option<(u64, u64)> {
+    let p = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `p` is a valid C string and `s` is large enough.
+    let s = unsafe {
+        if libc::statvfs(p.as_ptr(), s.as_mut_ptr()) != 0 {
+            return None;
+        }
+        s.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)]
+    let (block, all, free, open) = (s.f_frsize as u64, s.f_blocks as u64, s.f_bfree as u64, s.f_bavail as u64);
+    // As `df` counts: what is kept back for the system is neither used nor free
+    let used = all - free;
+    Some((used * block, (used + open) * block))
+}
+
+#[cfg(not(unix))]
+fn space(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Mixes numbers into one that changes when any of them does (FNV-1a)
+fn mix(h: u64, b: &[u8]) -> u64 {
+    b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Files whose change means that the page should ask for `state` again
+const WATCHED: [&str; 6] = ["state", "disks", "smart", "updates", "check", "network-trial"];
+
+impl Sys {
+    fn read(&self, abs: &str) -> String {
+        read_small(&self.root.join(abs), 256 * 1024).unwrap_or_default()
+    }
+
+    fn run_file(&self, name: &str) -> PathBuf {
+        self.root.join("run/feather").join(if name.contains('-') { name.to_string() } else { format!("{name}.json") })
+    }
+
+    pub fn json(&self, name: &str) -> Json {
+        read_small(&self.run_file(name), 256 * 1024).ok().and_then(|t| Json::parse(&t)).unwrap_or(Json::Null)
+    }
+
+    pub fn uptime(&self) -> u64 {
+        self.read("proc/uptime").split(['.', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    /// Time stamp of a button press that is not older than `limit` seconds
+    pub fn pressed(&self, limit: u64) -> Option<u64> {
+        let at: u64 = self.read("run/feather/claim").trim().parse().ok()?;
+        (self.uptime().checked_sub(at)? <= limit).then_some(at)
+    }
+
+    pub fn trial(&self) -> bool {
+        self.run_file("network-trial").exists()
+    }
+
+    fn revision(&self, md: &str) -> String {
+        let mut h = 0xcbf2_9ce4_8422_2325;
+        for f in WATCHED {
+            let t = fs::metadata(self.run_file(f)).and_then(|m| m.modified()).ok();
+            let t = t.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            h = mix(h, &t.to_le_bytes());
+        }
+        // Disks that come and go
+        let mut names: Vec<_> = fs::read_dir(self.root.join("sys/block")).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        for n in &names {
+            h = mix(h, n.as_encoded_bytes());
+        }
+        h = mix(h, md.lines().filter(|l| l.contains(" : ") || l.contains(" blocks")).collect::<String>().as_bytes());
+        format!("{h:x}")
+    }
+
+    pub fn live(&self, ms: u128) -> Json {
+        let mdstat = self.read("proc/mdstat");
+        let mounts = self.read("proc/self/mountinfo");
+        let volumes = DATA.iter().filter(|d| mounts.lines().any(|l| l.split(' ').nth(4) == Some(d))).filter_map(|d| {
+            let (used, total) = space(&self.root.join(&d[1..]))?;
+            Some(Json::Arr(vec![Json::num(used), Json::num(total)]))
+        });
+        let net = network(&self.read("proc/net/dev")).map_or(Json::Null, |(name, rx, tx)| {
+            let sys = |f: &str| self.read(&format!("sys/class/net/{name}/{f}")).trim().parse::<i64>().ok().filter(|n| *n >= 0);
+            obj! { "rx": Json::num(rx), "tx": Json::num(tx), "link": Json::opt(sys("carrier")), "speed": Json::opt(sys("speed")) }
+        });
+        let pair = |p: Option<(u64, u64)>| p.map_or(Json::Null, |(a, b)| Json::Arr(vec![Json::num(a), Json::num(b)]));
+        let board = self.json("board");
+        let temp = |k: &str| Json::opt(board.get(k).as_i64().filter(|t| *t > 0));
+        let mut alerts: Vec<PathBuf> =
+            fs::read_dir(self.root.join("run/feather/alerts")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        alerts.sort();
+        let alerts = alerts.iter().take(10).filter_map(|p| read_small(p, 1000).ok()).filter_map(|t| {
+            let l = t.lines().next()?.trim();
+            (!l.is_empty()).then(|| Json::str(l))
+        });
+        obj! {
+            "ms": Json::num(ms),
+            "up": Json::num(self.uptime()),
+            "cpu": pair(cpu(&self.read("proc/stat"))),
+            "memory": pair(memory(&self.read("proc/meminfo"))),
+            "net": net,
+            "volumes": Json::Arr(volumes.collect()),
+            "arrays": Json::Arr(md::parse(&mdstat).iter().map(array).collect()),
+            "chip": temp("temp_cpu"),
+            "fan": Json::Bool(board.get("fan_ok").as_bool() != Some(false)),
+            "sleep": board.get("disks").clone(),
+            "alerts": Json::Arr(alerts.collect()),
+            "job": self.json("job"),
+            "rev": Json::Str(self.revision(&mdstat)),
+        }
+    }
+
+    pub fn state(&self) -> Json {
+        let smart = self.json("smart");
+        let disks = disk::list(&self.root, &self.set).into_iter().map(|d| {
+            let info = smart.get("disks").items().iter().find(|j| health::device(j) == Some(&d.dev));
+            // After a swap, the old values belong to another disk
+            let info = info.map(health::summary).filter(|i| {
+                let full = i.get("model").as_str().unwrap_or("");
+                full.is_empty() || d.model.is_empty() || full.contains(d.model.as_str())
+            });
+            obj! {
+                "dev": Json::str(&d.dev),
+                "seq": Json::str(&d.seq),
+                "bytes": Json::num(d.bytes),
+                "model": Json::str(&d.model),
+                "bay": match d.place { Place::Bay(n) => Json::num(n), _ => Json::Null },
+                "usb": Json::Bool(d.place == Place::Usb),
+                "health": info.unwrap_or(Json::Null),
+            }
+        });
+        obj! {
+            "now": Json::num(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())),
+            "conf": self.json("state"),
+            "disks": Json::Arr(disks.collect()),
+            "scan": self.json("disks"),
+            "updates": self.json("updates"),
+            "check": self.json("check").get("at").clone(),
+            "trial": Json::Bool(self.trial()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Captured on Linux 6.18, 24 Dec 2026
+    const STAT: &str = "cpu  2749203 1 761857 1001604 3699 0 18565 0 0 0\ncpu0 155007 0 51350 68238 314 0 9808 0 0 0\n";
+    const NET: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:   18766     204    0    0    0     0          0         0    18766     204    0    0    0     0       0          0\n  eth0: 530766555   29474    0    0    0     0          0       268  1771708   24262    0    0    0     0       0          0\n";
+
+    #[test]
+    fn numbers() {
+        assert_eq!(cpu(STAT), Some((3529626, 4534929)));
+        assert_eq!(cpu(""), None);
+        assert_eq!(cpu("cpu 1 2\n"), None);
+        assert_eq!(network(NET), Some(("eth0".into(), 530766555, 1771708)));
+        assert_eq!(network(""), None);
+        assert_eq!(memory("MemTotal:         515000 kB\nMemFree: 1 kB\nMemAvailable:     400000 kB\n"), Some((115000, 515000)));
+        assert_eq!(memory("MemTotal: x\n"), None);
+        assert_eq!((whole("sda2"), whole("sda"), whole("loop1")), ("sda", "sda", "loop1"));
+    }
+
+    fn tree(name: &str) -> (Sys, PathBuf) {
+        let root = std::env::temp_dir().join(format!("featherd-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        (Sys { root: root.clone(), set: Settings::default() }, root)
+    }
+
+    #[test]
+    fn empty_system() {
+        // No array program, no file server, no board service, nothing at all
+        let (s, _) = tree("empty");
+        let l = s.live(5);
+        assert_eq!(Json::parse(&l.text()), Some(l.clone()));
+        assert_eq!((l.get("cpu"), l.get("net")), (&Json::Null, &Json::Null));
+        assert!(l.get("arrays").items().is_empty() && l.get("volumes").items().is_empty());
+        let t = s.state();
+        assert_eq!(Json::parse(&t.text()), Some(t.clone()));
+        assert!(t.get("disks").items().is_empty());
+        assert_eq!(s.pressed(300), None);
+    }
+
+    #[test]
+    fn whole_system() {
+        let (s, root) = tree("full");
+        let put = |p: &str, t: &str| {
+            let p = root.join(p);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, t).unwrap();
+        };
+        put("proc/uptime", "300.25 100.0\n");
+        put("proc/stat", STAT);
+        put("proc/net/dev", NET);
+        put("sys/class/net/eth0/speed", "1000\n");
+        put("proc/mdstat", "Personalities : [raid1] \nmd1 : active raid1 sdb2[1](F) sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n");
+        put("run/feather/alerts/smart-sda", "Disk 1 is failing.\nmore\n");
+        put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
+        put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");
+        put("run/feather/state.json", "{\"owner\":\"andre\"}");
+        put("run/feather/claim", "250\n");
+        for (d, m) in [("sda", "ST1000VX000-1CU1"), ("sdb", "OTHER")] {
+            put(&format!("sys/block/{d}/size"), "1953525168\n");
+            put(&format!("sys/block/{d}/device/model"), &format!("{m}\n"));
+        }
+        let l = s.live(1);
+        assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing.")]);
+        assert_eq!(l.get("arrays").items()[0].get("failed").items(), [Json::str("sdb")]);
+        assert_eq!((l.get("chip").as_u64(), l.get("fan").as_bool()), (Some(55), Some(false)));
+        assert_eq!(l.get("net").get("speed").as_u64(), Some(1000));
+        assert_eq!(l.get("sleep").get("sda").as_str(), Some("asleep"));
+        let t = s.state();
+        assert_eq!(t.get("disks").items()[0].get("health").get("health").as_str(), Some("good"));
+        assert_eq!(t.get("disks").items()[1].get("health"), &Json::Null);
+        assert_eq!(t.get("conf").get("owner").as_str(), Some("andre"));
+        assert_eq!((s.pressed(300), s.pressed(10)), (Some(250), None));
+
+        let before = l.get("rev").clone();
+        assert_eq!(s.live(2).get("rev"), &before);
+        put("sys/block/sdc/size", "0\n");
+        assert_ne!(s.live(3).get("rev"), &before);
+        // A half-written or broken file is no reason to fail
+        put("run/feather/state.json", "{\"owner\":");
+        assert_eq!(s.state().get("conf"), &Json::Null);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

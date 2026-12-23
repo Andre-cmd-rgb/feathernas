@@ -1,0 +1,160 @@
+//! Our two small settings files, both `name = value` lines where `#` starts a comment.
+//! `/etc/feather/feather.conf` belongs to the image, `/etc/feather/network` to the web page.
+
+use crate::Res;
+use std::net::Ipv4Addr;
+use std::path::Path;
+
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    text.lines().enumerate().filter_map(|(i, l)| {
+        let l = l.split('#').next().unwrap_or("").trim();
+        let (k, v) = l.split_once('=').unwrap_or((l, ""));
+        (!l.is_empty()).then_some((i + 1, k.trim(), v.trim()))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Settings {
+    /// Part of the device path of the controller with the disk bays, such as `f1080000.sata`.
+    /// Disks anywhere else (eSATA, USB) are never used in an array. Empty: every SATA disk is inside.
+    pub bay_controller: String,
+    /// Set if the first port of that controller is bay 2
+    pub swap_bays: bool,
+    /// Set if the kernel moves deleted files to the recycle bin
+    pub recycle_bin: bool,
+    /// More names people use to open the page, such as `nas.example.org`
+    pub hosts: Vec<String>,
+}
+
+impl Settings {
+    /// Unknown or wrong lines are reported and skipped, the default stays in place.
+    pub fn parse(text: &str) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut bad = vec![];
+        for (n, k, v) in lines(text) {
+            match (k, v) {
+                ("bay_controller", v) => s.bay_controller = v.to_string(),
+                ("swap_bays", "yes" | "no") => s.swap_bays = v == "yes",
+                ("recycle_bin", "yes" | "no") => s.recycle_bin = v == "yes",
+                ("hosts", v) => s.hosts = v.split_whitespace().map(str::to_ascii_lowercase).collect(),
+                _ => bad.push(format!("feather.conf line {n}: not understood, ignored")),
+            }
+        }
+        (s, bad)
+    }
+
+    pub fn load(root: &Path) -> Settings {
+        let text = crate::util::read_small(&root.join("etc/feather/feather.conf"), 16 * 1024).unwrap_or_default();
+        let (s, bad) = Settings::parse(&text);
+        for b in bad {
+            eprintln!("{b}");
+        }
+        s
+    }
+}
+
+/// How the network cable gets its address.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Net {
+    #[default]
+    Auto,
+    Fixed { address: Ipv4Addr, prefix: u8, gateway: Option<Ipv4Addr>, dns: Option<Ipv4Addr> },
+}
+
+impl Net {
+    /// `address/prefix`, gateway and name server. `-` stands for none.
+    pub fn fixed(address: &str, gateway: &str, dns: &str) -> Res<Net> {
+        let bad = "That is not a complete address. Example: 192.168.1.20/24";
+        let (a, p) = address.split_once('/').ok_or(bad)?;
+        let address: Ipv4Addr = a.parse().map_err(|_| bad)?;
+        let prefix: u8 = p.parse().ok().filter(|p| (8..=30).contains(p) && *p != 31).ok_or(bad)?;
+        let opt = |s: &str| if s == "-" { Ok(None) } else { s.parse::<Ipv4Addr>().map(Some) };
+        let gateway = opt(gateway).map_err(|_| "The router address is not right.")?;
+        let dns = opt(dns).map_err(|_| "The name server address is not right.")?;
+
+        let mask = u32::MAX << (32 - prefix);
+        let n = u32::from(address);
+        // Home networks only: the page is not made for the open internet
+        if !(address.is_private() || address.is_link_local()) {
+            return Err("Use an address of your home network, such as 192.168.1.20/24.".into());
+        }
+        if n & !mask == 0 || n & !mask == !mask {
+            return Err("That address is reserved in its network. Choose another last number.".into());
+        }
+        if let Some(g) = gateway {
+            if u32::from(g) & mask != n & mask || g == address {
+                return Err("The router must be in the same network as the NAS.".into());
+            }
+        }
+        if dns.is_some_and(|d| d.is_unspecified() || d.is_broadcast() || d.is_multicast()) {
+            return Err("The name server address is not right.".into());
+        }
+        Ok(Net::Fixed { address, prefix, gateway, dns })
+    }
+
+    /// The three words `fixed` takes.
+    pub fn words(&self) -> Option<[String; 3]> {
+        let Net::Fixed { address, prefix, gateway, dns } = self else { return None };
+        let o = |a: &Option<Ipv4Addr>| a.map_or("-".to_string(), |a| a.to_string());
+        Some([format!("{address}/{prefix}"), o(gateway), o(dns)])
+    }
+
+    pub fn text(&self) -> String {
+        match self.words() {
+            None => "mode = auto\n".into(),
+            Some([a, g, d]) => format!("mode = fixed\naddress = {a}\ngateway = {g}\ndns = {d}\n"),
+        }
+    }
+
+    /// Anything that is not a complete fixed address means automatic, so the NAS stays reachable.
+    pub fn parse(text: &str) -> Net {
+        let get = |key: &str| lines(text).find(|(_, k, _)| *k == key).map(|(_, _, v)| v);
+        if get("mode") != Some("fixed") {
+            return Net::Auto;
+        }
+        Net::fixed(get("address").unwrap_or(""), get("gateway").unwrap_or("-"), get("dns").unwrap_or("-"))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings() {
+        let (s, bad) = Settings::parse("# x\nbay_controller = f1080000.sata # bays\nswap_bays = yes\nhosts = NAS.example.org b\n");
+        assert!(bad.is_empty());
+        assert_eq!(s.bay_controller, "f1080000.sata");
+        assert!(s.swap_bays);
+        assert_eq!(s.hosts, ["nas.example.org", "b"]);
+        let (s, bad) = Settings::parse("swap_bays = maybe\nzzz\n");
+        assert_eq!((s, bad.len()), (Settings::default(), 2));
+    }
+
+    #[test]
+    fn network() {
+        let n = Net::fixed("192.168.1.20/24", "192.168.1.1", "-").unwrap();
+        assert_eq!(Net::parse(&n.text()), n);
+        assert_eq!(Net::parse(&Net::Auto.text()), Net::Auto);
+        assert_eq!(Net::parse("mode = fixed\naddress = nonsense\n"), Net::Auto);
+        assert_eq!(Net::parse(""), Net::Auto);
+        for (a, g, d) in [
+            ("192.168.1.20", "-", "-"),
+            ("192.168.1.0/24", "-", "-"),
+            ("192.168.1.255/24", "-", "-"),
+            ("192.168.1.20/31", "-", "-"),
+            ("192.168.1.20/0", "-", "-"),
+            ("8.8.8.8/24", "-", "-"),
+            ("127.0.0.1/8", "-", "-"),
+            ("192.168.1.20/24", "192.168.2.1", "-"),
+            ("192.168.1.20/24", "192.168.1.20", "-"),
+            ("192.168.1.20/24", "x", "-"),
+            ("192.168.1.20/24", "-", "0.0.0.0"),
+            ("192.168.1.20/24\n", "-", "-"),
+            ("192.168.1.020/24", "-", "-"),
+        ] {
+            assert!(Net::fixed(a, g, d).is_err(), "{a} {g} {d}");
+        }
+    }
+}

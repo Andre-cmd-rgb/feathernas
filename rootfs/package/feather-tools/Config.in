@@ -1,0 +1,4 @@
+config BR2_PACKAGE_FEATHER_TOOLS
+	bool "feather-tools"
+	help
+	  Board daemon and small helpers of featherNAS.

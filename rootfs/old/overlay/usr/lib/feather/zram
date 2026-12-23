@@ -1,0 +1,11 @@
+#!/bin/sh
+# Compressed swap in RAM: half of the memory, at most 256 MB
+set -eu
+if [ "$1" = stop ]; then swapoff /dev/zram0; echo 1 > /sys/block/zram0/reset; exit; fi
+modprobe zram 2> /dev/null || true
+[ -e /sys/block/zram0 ] || exit 0
+kb=$(awk '/^MemTotal/{k = int($2 / 2); print k > 262144 ? 262144 : k}' /proc/meminfo)
+echo lzo-rle > /sys/block/zram0/comp_algorithm 2> /dev/null || true
+echo "${kb}K" > /sys/block/zram0/disksize
+mkswap /dev/zram0 > /dev/null
+swapon -p 100 -d /dev/zram0

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Copies every USB stick that is plugged in to a new folder with the date in its name.
+# Progress for the web page: /run/feather/usb.json. The stick is only read and can be pulled out as
+# soon as the light at the USB port stops blinking.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin TZ=$(cat /etc/TZ 2> /dev/null || echo UTC0)
+exec > /dev/kmsg 2>&1
+lib=/usr/lib/feather run=/run/feather
+exec 9> $run/usb.lock
+flock -n 9 || { echo "usb: already copying"; exit 1; }
+pic() { $lib/feather-board pic "$@"; }
+say() { # state message
+	printf '{"state":"%s","message":"%s"}\n' "$1" "$2" > $run/usb.json.new
+	mv $run/usb.json.new $run/usb.json
+	echo "usb: $2"
+}
+stop() { say failed "$1"; pic usb-off beep-long; exit 1; }
+
+mountpoint -q /srv/data || stop "The disks are not set up yet."
+to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
+to=${to:-Files/USB}
+case /$to/ in */../* | *//*) stop "The target folder is not valid." ;; esac
+
+sticks=''
+for d in /sys/block/sd?; do
+	case $(readlink -f "$d/device") in */usb*) ;; *) continue ;; esac
+	p=$(for x in "$d/${d##*/}"[0-9]*; do [ ! -e "$x" ] || echo "${x##*/}"; done)
+	sticks="$sticks ${p:-${d##*/}}"
+done
+[ -n "$sticks" ] || stop "There is no USB stick."
+
+pic usb-8hz
+base=/srv/data/$to/$(date '+%Y-%m-%d %H.%M.%S')
+copied=0 rc=0 in=$run/usbstick
+mkdir -p $in
+for p in $sticks; do
+	for fs in vfat exfat ntfs3 ext4; do
+		o=ro,nosuid,nodev,noexec
+		case $fs in vfat) o=$o,utf8=1 ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload ;; esac
+		mount -t $fs -o $o "/dev/$p" $in 2> /dev/null && break
+	done
+	mountpoint -q $in || { echo "usb: $p has no file system that can be read"; continue; }
+	target=$base
+	[ $copied -eq 0 ] || target="$base $p"
+	$lib/feather-tool copy $in "$target" $run/usb.json || rc=1
+	umount $in
+	copied=$((copied + 1))
+done
+[ $copied -gt 0 ] || stop "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work."
+[ $rc -eq 0 ] || { pic usb-off beep-long; exit 1; } # feather-tool has written the reason
+pic usb-off beep-short
+echo "usb: done, the stick can be pulled out"

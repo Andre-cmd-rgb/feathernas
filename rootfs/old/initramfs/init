@@ -1,0 +1,78 @@
+#!/bin/sh
+# featherNAS initramfs: start the mirrors, check and mount the system, hand over to systemd.
+# There is no screen and no keyboard, so every problem ends in a restart, never in a prompt.
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev 2> /dev/null
+mount -t tmpfs -o mode=755,nosuid,nodev,size=20% run /run
+mkdir -p /run/initramfs /run/feather
+export MDADM_NO_UDEV=1
+
+system= wait=20 onfail=reboot install= erase=no
+for w in $(cat /proc/cmdline); do
+	case $w in
+	feather.system=*) system=${w#*=} ;;
+	feather.wait=*) wait=${w#*=} ;;
+	feather.onfail=*) onfail=${w#*=} ;;
+	feather.install=*) install=${w#*=} ;;
+	feather.erase=*) erase=${w#*=} ;;
+	esac
+done
+
+say() { echo "feather: $*" > /dev/kmsg; }
+pic() { timeout 5 feather-board pic "$@" 2> /dev/null; }
+run() { "$@" 2>&1 | while read -r l; do say "$l"; done; }
+fail() {
+	say "FAILED: $*"
+	pic fan-high status-red beep-long
+	[ "$onfail" = shell ] && exec setsid sh -c 'exec sh < /dev/console > /dev/console 2>&1'
+	sync
+	sleep 5
+	reboot -f
+	echo b > /proc/sysrq-trigger
+}
+
+# Fan first. The board controller also has a watchdog of its own that would cut the power
+pic fan-high watchdog-off status-green-2hz
+
+# Two ways out of a hang: the chip's watchdog and a plain time limit
+[ -c /dev/watchdog0 ] && watchdog -T 20 -t 5 /dev/watchdog0
+if [ -z "$install" ]; then
+	(sleep 180; fail "not started after 180 s") &
+	limit=$!
+fi
+
+if [ -n "$install" ]; then
+	[ -x /bin/install-feather ] || fail "this is not the installer image"
+	say "installing from $install"
+	# The exit code has to survive the pipe
+	{ install-feather "$install" "$erase" 2>&1; echo $? > /run/rc; } | while read -r l; do say "$l"; done
+	[ "$(cat /run/rc)" = 0 ] || fail "installation stopped"
+	say "INSTALLED"
+	pic status-green beep-short
+	sync
+	sleep 2
+	reboot -f
+fi
+
+run md-start feather-system /dev/md0 "$wait" $system
+[ -b /dev/md0 ] && [ "$(cat /sys/block/md0/size)" -gt 0 ] || fail "no disk with the system found"
+run md-start feather-data /dev/md1 2 # both disks are known by now, or will not come
+
+e2fsck -p /dev/md0 > /run/initramfs/fsck.log 2>&1
+rc=$?
+if [ $rc -ge 4 ]; then
+	say "the system area needs repair (e2fsck: $rc)"
+	e2fsck -fy /dev/md0 >> /run/initramfs/fsck.log 2>&1
+fi
+touch /run/initramfs/fsck-root # tells systemd that this is done
+mkdir -p /new
+mount -t ext4 -o noatime,errors=remount-ro /dev/md0 /new || fail "the system area cannot be mounted"
+[ -x /new/usr/lib/systemd/systemd ] || fail "the system area is empty"
+
+kill $limit 2> /dev/null
+killall watchdog 2> /dev/null
+for d in proc sys dev run; do mount --move /$d /new/$d; done
+exec switch_root /new /usr/lib/systemd/systemd
+fail "switch_root" # not reached

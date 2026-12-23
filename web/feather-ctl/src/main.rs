@@ -1,0 +1,115 @@
+//! feather-ctl: the only part of featherNAS's web page that runs as root.
+
+mod disks;
+mod env;
+mod job;
+mod ops;
+#[cfg(unix)]
+mod pty;
+#[cfg(unix)]
+mod serve;
+#[cfg(test)]
+mod tests;
+
+use env::Env;
+use feather_common::cmd::Cmd;
+use feather_common::Res;
+use std::io::Read;
+use std::process::ExitCode;
+
+const HELP: &str = "feather-ctl [--root DIR] COMMAND
+
+Shared folders
+  share add NAME [on=2] [USER=none|read|write ...]
+  share rename OLD NEW
+  share remove NAME                      keeps the files
+  share access NAME [USER=none|read|write ...]
+  share bin NAME on|off                  recycle bin
+  share empty-bin NAME
+People
+  user add NAME [SHARE=none|read|write ...]      password on stdin
+  user access NAME [SHARE=none|read|write ...]
+  user passwd NAME                       password on stdin
+  user remove NAME
+Disks
+  disks scan
+  disks plan safe|big|separate DISK DISK
+  disks plan single|repair DISK
+  disks create TOKEN ERASE               erases; password on stdin after setup
+  disks adopt ID                         goes on with an existing featherNAS mirror
+  disks speed DISK
+  disks check                            compares both halves of the mirror
+System
+  name NAME
+  network auto | fixed ADDRESS/PREFIX ROUTER DNS | keep       - stands for none
+  updates check|install|undo
+  usb copy                               copies a USB stick to the NAS
+  power restart|off
+  rescue-once                            restarts into the QNAP system, one time
+Login for the web page
+  admin code                             shows the setup code
+  admin reset                            forgets the login, makes a new setup code
+  admin setup NAME                       setup code and password on stdin, one line each
+  admin passwd                           old and new password on stdin, one line each
+  setup finish
+
+  --root DIR works on a copy of the system in DIR, for tests
+
+For the image: serve (service), button copy (front button), status publish";
+
+fn main() -> ExitCode {
+    // New files are for root only until they get their real mode
+    #[cfg(unix)]
+    // SAFETY: umask has no preconditions.
+    unsafe {
+        libc::umask(0o077);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut env = Env { root: "/".into() };
+    if let ["--root", dir, ..] = args[..] {
+        env.root = dir.into();
+        args.drain(..2);
+    }
+    let res = match args[..] {
+        [] | ["help" | "--help" | "-h"] => Ok(HELP.to_string()),
+        #[cfg(unix)]
+        ["serve"] => serve::run(&env),
+        ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
+        ["admin", "code"] => ops::admin_code(&env),
+        ["admin", "reset"] => ops::admin_reset(&env),
+        ["button", "copy"] => button(&env),
+        _ => from_shell(&env, &args),
+    };
+    match res {
+        Ok(m) => {
+            if !m.is_empty() {
+                println!("{m}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(m) => {
+            eprintln!("{m}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The page shows progress of the service's jobs, so let the service do it if it runs.
+fn button(env: &Env) -> Res<String> {
+    #[cfg(unix)]
+    if let Some(r) = serve::ask_button(env) {
+        return r;
+    }
+    ops::button(env)
+}
+
+fn from_shell(env: &Env, args: &[&str]) -> Res<String> {
+    let cmd = Cmd::parse(args).map_err(|e| format!("{e}\nRun feather-ctl --help for the commands."))?;
+    let mut stdin = String::new();
+    if cmd.secrets() > 0 {
+        let r = std::io::stdin().take(1024).read_to_string(&mut stdin);
+        r.map_err(|_| "Could not read stdin.")?;
+    }
+    ops::run(env, &cmd, &stdin)
+}

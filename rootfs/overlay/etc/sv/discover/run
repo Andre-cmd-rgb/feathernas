@@ -1,0 +1,4 @@
+#!/bin/sh
+# Shows the NAS under "Network" in Windows and answers to its bare name
+exec > /dev/kmsg 2>&1
+exec chpst -u feather-net wsdd2 -4 -i eth0
