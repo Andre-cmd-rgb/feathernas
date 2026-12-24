@@ -315,6 +315,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .file:hover { background: var(--fill); }
 .file[aria-selected=true] { background: var(--pick); }
 .file[aria-selected=true] small { color: var(--text); }
+.file[data-new] { box-shadow: inset 3px 0 var(--main); }
 .list:focus-visible .file[data-at] { box-shadow: inset 0 0 0 2px var(--main); }
 .dots { display: none; }
 .fold { fill: var(--down); stroke: var(--down); }

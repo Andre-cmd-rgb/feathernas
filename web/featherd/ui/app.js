@@ -310,6 +310,7 @@ function lift(d, from = document.activeElement) {
     gone = true;
     if (d.open) d.close();
     d.remove();
+    d.answer?.();
     if (from?.hasAttribute('aria-expanded')) from.setAttribute('aria-expanded', 'false');
     // The page may have been drawn again in the meantime
     const to = from?.isConnected ? from : [from?.id, 'files', 'main'].map(i => i && document.getElementById(i)).find(Boolean);
@@ -563,7 +564,8 @@ function brand(name) {
   return h('strong', { class: 'brand' }, logo, name, me.demo && h('span', { class: 'tag' }, 'Demo'));
 }
 function setTitle(t) { document.title = (t ? t + ' · ' : '') + host(); }
-const closeAll = () => document.querySelectorAll('dialog').forEach(d => d.remove());
+// Properly, so that whoever waits for an answer hears that there is none
+const closeAll = () => [...document.querySelectorAll('dialog')].reverse().forEach(d => d.shut());
 
 function show(...kids) {
   closeAll();
@@ -1050,13 +1052,26 @@ async function talk(word, path, more = {}, each, signal) {
       if (done) break;
     }
   } catch (e) {
-    if (e.name === 'AbortError') return { ok: false, stopped: true };
-    return { ok: false, text: SILENT };
+    return { ...end, ok: false, text: SILENT, lost: true, stopped: e.name === 'AbortError' };
   }
-  return 'ok' in end ? end : { ok: false, text: SILENT };
+  return 'ok' in end ? end : { ...end, ok: false, text: SILENT, lost: true };
 }
+// The NAS takes 128 KB and 4096 names in one request
+const parts = names => {
+  const all = [];
+  let size = 1e9;
+  for (const n of names) {
+    const more = code(n).length + 6;
+    if (size + more > 12e4 || all.at(-1).length > 3999) { all.push([]); size = 0; }
+    all.at(-1).push(n);
+    size += more;
+  }
+  return all;
+};
 
-const F = { path: null, rows: [], head: {}, by: store.get('sort') || [1, 1], pick: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
+// `pick`: the names that are selected. Always a new set, never changed, so one can see whether somebody chose
+// something else in the meantime. `at`: the row with the frame. `fresh`: what has just been uploaded
+const F = { path: null, rows: [], head: {}, by: store.get('sort') || [1, 1], pick: new Set(), fresh: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
 const isBin = r => r[0] === 'd' && r[1] === BIN && F.path.length === 1;
 const inBin = () => F.path[1] === BIN;
 const canWrite = () => F.path.length > 0 && F.head.can === 'write';
@@ -1082,7 +1097,8 @@ function folders() {
     return filesView;
   }
   F.path = path;
-  F.pick.clear();
+  F.pick = new Set();
+  F.fresh = new Set();
   F.at = F.from = 0;
   F.head = {};
   F.rows = [];
@@ -1091,24 +1107,29 @@ function folders() {
   loadFiles(was && was.length > path.length ? [was[path.length]] : []);
   return filesView;
 }
+// The name with the frame, if one has moved it or selected something
+const framed = () => F.pick.size || F.at ? F.rows[F.at]?.[1] : undefined;
 function shareRows() {
+  const at = framed();
   F.rows = shares().map(f => ['s', f.name, 0, 0, f]);
-  sortFiles();
+  sortFiles(at);
 }
 
 let stopList = null;
-async function loadFiles(select = [...F.pick]) {
+// Reads the list again. `select`: names that are new, they get selected. But only if nobody has selected something
+// else since `was`: a key that is pressed next must mean what the person has chosen
+async function loadFiles(select, was = F.pick) {
   stopList?.abort();
-  const stop = stopList = new AbortController(), path = F.path, got = [], was = F.pick, size = was.size;
+  const stop = stopList = new AbortController(), path = F.path, got = [];
   const done = () => {
-    // What was selected while the list was on its way stays selected
-    const mine = F.pick !== was || F.pick.size !== size, at = F.rows[F.at]?.[1], names = new Set(got.map(r => r[1]));
+    const names = new Set(got.map(r => r[1])), mine = !select || F.pick !== was, next = (mine ? [...F.pick] : select).filter(n => names.has(n));
+    const at = framed();
     F.rows = got;
-    sortFiles();
-    F.pick = new Set((mine ? [...F.pick] : select).filter(n => names.has(n)));
-    if (!F.pick.size) return;
-    F.at = F.from = Math.max(0, got.findIndex(r => mine ? r[1] === at : F.pick.has(r[1])));
-    if (!mine) toRow(F.at);
+    if (!mine || next.length < F.pick.size) F.pick = new Set(next);
+    sortFiles(at);
+    if (mine || !next.length) return;
+    F.at = F.from = got.findIndex(r => F.pick.has(r[1]));
+    toRow(F.at);
   };
   F.wait = true;
   F.wrong = '';
@@ -1122,29 +1143,36 @@ async function loadFiles(select = [...F.pick]) {
       F.head = head;
       // The first part of a large folder is shown while the rest is on its way
       if (!F.rows.length || (F.part && Date.now() > next)) {
+        const at = framed();
         F.part = true;
         F.rows = got.slice();
-        sortFiles();
+        sortFiles(at);
         drawFiles();
         next = Date.now() + 700;
       }
     }, stop.signal);
     if (r.stopped || F.path !== path) return;
     if (!r.ok) F.wrong = r.text;
+    if (F.wrong && got.length) say('This list is not complete. ' + F.wrong, 'bad');
   }
   F.wait = F.part = false;
   done();
   drawFiles();
 }
-function sortFiles() {
-  const [by, way] = F.by, rank = r => r[0] === 'f' ? 1 : isBin(r) ? 2 : 0, at = F.pick.size ? F.rows[F.at]?.[1] : undefined;
+// The frame stays with its name
+function sortFiles(at = framed()) {
+  const [by, way] = F.by, rank = r => r[0] === 'f' ? 1 : isBin(r) ? 2 : 0;
   F.rows.sort((a, b) => rank(a) - rank(b) || (by > 1 ? way * (a[by] - b[by]) : 0) || (by > 1 ? 1 : way) * order(a[1], b[1]));
   if (at !== undefined) F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === at));
 }
 
 const fileIcon = r => {
+  // Whoever cannot see it hears what it is
   const p = pic(r[0] === 'f' ? 'file' : isBin(r) ? 'bin' : 'folders');
   if (r[0] !== 'f' && !isBin(r)) p.classList.add('fold');
+  p.removeAttribute('aria-hidden');
+  p.setAttribute('role', 'img');
+  p.setAttribute('aria-label', kindOf(r));
   return p;
 };
 // Who can use something, in one line. A folder without rules of its own has those of the nearest folder above that has some
@@ -1159,10 +1187,12 @@ function drawFiles() {
   setTitle(top ? 'Folders' : safe(here()));
   fill(tools, top ? button('Add a folder', () => { addFolder(); }, 'main', { id: 'add-folder' })
     : write && !bin && [button('New folder', () => { newFolder(); }, '', { id: 'new' }), button('Upload', chooseFiles, 'main', { id: 'upload' })]);
-  const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase(), onclick: () => {
+  const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
+  const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
     store.set('sort', F.by);
     listBox.scrollTop = 0;
+    if (!F.pick.size) F.at = 0;
     sortFiles();
     drawFiles();
   } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
@@ -1182,7 +1212,7 @@ function drawRows() {
   const n = F.rows.length, a = Math.max(0, Math.floor(listBox.scrollTop / F.H) - 6), b = Math.min(n, a + Math.ceil((listBox.clientHeight || 800) / F.H) + 12);
   rowsBox.style.height = n * F.H + 'px';
   rowsBox.style.paddingTop = a * F.H + 'px';
-  fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at },
+  fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(r[1])), h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
   const real = rowsBox.firstChild?.offsetHeight;
@@ -1202,12 +1232,18 @@ function toRow(i) {
 function select(i, how) {
   if (!F.rows[i]) return;
   const name = F.rows[i][1];
-  if (how === 'add') F.pick.has(name) ? F.pick.delete(name) : F.pick.add(name);
+  if (how === 'add') F.pick = new Set(F.pick.has(name) ? [...F.pick].filter(x => x !== name) : [...F.pick, name]);
   else if (how === 'to') F.pick = new Set(F.rows.slice(Math.min(F.from, i), Math.max(F.from, i) + 1).map(r => r[1]));
   else F.pick = new Set([name]);
+  F.fresh = new Set();
   F.at = i;
   if (how !== 'to') F.from = i;
   toRow(i);
+  drawRows();
+  drawSide();
+}
+function selectNone() {
+  F.pick = new Set();
   drawRows();
   drawSide();
 }
@@ -1235,12 +1271,12 @@ for (const t of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) listBox
 listBox.addEventListener('click', e => {
   if (held === -1) return void (held = 0);
   const i = rowAt(e), r = F.rows[i];
-  if (!r) { F.pick.clear(); drawRows(); return drawSide(); }
+  if (!r) return selectNone();
   if (e.target.closest('.dots')) return rowMenu(i, e);
   if (finger) {
     if (r[0] !== 'f') return openRow(r);
     select(i);
-    return small() && properties();
+    return small() && properties([r]);
   }
   select(i, e.ctrlKey || e.metaKey ? 'add' : e.shiftKey ? 'to' : '');
   // The second click of a double click
@@ -1254,19 +1290,24 @@ listBox.addEventListener('scroll', () => {
   if (Math.abs(Math.floor(listBox.scrollTop / F.H) - 6 - F.drawn) > 3 || F.drawn === 0) requestAnimationFrame(drawRows);
 });
 let looking = '', lookedAt = 0;
+// A held key moves on, but it does things only once
+const ONCE = ['Enter', ' ', 'Delete', 'Backspace', 'F2', 'Escape'];
+addEventListener('keydown', e => { if (e.repeat && ONCE.includes(e.key) && !e.target.matches?.('input')) { e.preventDefault(); e.stopPropagation(); } }, true);
 const listKeys = e => {
   const n = F.rows.length, page = Math.floor(listBox.clientHeight / F.H) - 1, ctrl = e.ctrlKey || e.metaKey;
   const to = { ArrowDown: F.pick.size ? F.at + 1 : F.at, ArrowUp: F.at - 1, Home: 0, End: n - 1, PageDown: F.at + page, PageUp: F.at - page }[e.key];
-  const r = F.rows[F.at], change = canWrite() && F.pick.size > 0;
+  // The frame may be on another row than the only one that is selected
+  const all = picked(), r = all.length === 1 ? all[0] : all.find(x => x === F.rows[F.at]), i = Math.max(0, Math.min(n - 1, to));
   if (e.altKey && e.key === 'ArrowUp') goUp();
-  else if (to !== undefined) select(Math.max(0, Math.min(n - 1, to)), e.shiftKey ? 'to' : '');
-  else if (e.key === 'Enter' && F.pick.size) openRow(r);
+  else if (to !== undefined && ctrl && !e.shiftKey) { F.at = i; toRow(i); drawRows(); }
+  else if (to !== undefined) select(i, e.shiftKey ? 'to' : '');
+  else if (e.key === 'Enter' && r) openRow(r);
   else if (e.key === 'Backspace') goUp();
-  else if (e.key === 'Escape') { F.pick.clear(); drawRows(); drawSide(); }
+  else if (e.key === 'Escape') selectNone();
   else if (e.key === ' ' && Date.now() - lookedAt > 700) select(F.at, ctrl ? 'add' : '');
   else if (ctrl && e.key.toLowerCase() === 'a') { F.pick = new Set(F.rows.map(x => x[1])); drawRows(); drawSide(); }
-  else if (e.key === 'F2' && F.pick.size === 1) renameRow(r);
-  else if (e.key === 'Delete' && (change || !F.path.length) && F.pick.size) removeRows();
+  else if (e.key === 'F2' && all.length === 1) renameRow(r);
+  else if (e.key === 'Delete' && all.length && (canWrite() || !F.path.length)) removeRows(all);
   else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) rowMenu(F.at, document.getElementById('file-' + F.at)?.getBoundingClientRect());
   else if (e.key.length === 1 && !ctrl && !e.altKey) {
     const k = e.key.toLowerCase(), find = (word, from) => {
@@ -1290,24 +1331,24 @@ addEventListener('keydown', e => {
 
 // --- What one can do with them ---
 
-// [text, what it does, key]
-function deeds() {
-  const all = picked(), r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite(), bin = all.some(isBin);
+// [text, what it does, key]. All of it is for `all`, the rows that were on the screen, whatever is selected later
+function deeds(all) {
+  const r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite(), bin = all.some(isBin);
   if (!all.length) return write && !inBin() ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? [] : [['Add a folder', addFolder]];
-  if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', removeRows, 'Del']] : [])].filter(Boolean) : [];
+  if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', () => removeRows(all), 'Del']] : [])].filter(Boolean) : [];
   return [
     one && r[0] !== 'f' && ['Open', () => openRow(r), 'Enter'],
     ['Download', () => download(all)],
     write && inBin() && ['Put back', () => putBack(all)],
     one && write && !bin && !inBin() && ['Rename', () => renameRow(r), 'F2'],
-    write && !bin && ['Delete', removeRows, 'Del'],
+    write && !bin && ['Delete', () => removeRows(all), 'Del'],
     one && ruled(r) && ['Who can use it', () => whoWindow(r)],
   ].filter(Boolean);
 }
 function rowMenu(i, at) {
-  if (i < 0) { F.pick.clear(); drawRows(); drawSide(); } else if (!F.pick.has(F.rows[i][1])) select(i);
-  const list = deeds(), all = picked();
-  if (all.length && small()) list.push(['Properties', properties]);
+  if (i < 0) selectNone(); else if (!F.pick.has(F.rows[i][1])) select(i);
+  const all = picked(), list = deeds(all);
+  if (all.length && small()) list.push(['Properties', () => properties(all)]);
   if (!list.length || !at) return;
   const x = at.clientX ?? at.left + 40, y = at.clientY ?? at.bottom;
   const items = list.map(([t, go, key]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, t, key && h('small', {}, key)));
@@ -1333,8 +1374,9 @@ function chooseFiles() {
   input.click();
 }
 
-// Signs that Windows cannot use in a name. A file with one of them could not be opened there
-const goodName = v => /[\\/:*?"<>|]/.test(v) ? 'These signs do not work in Windows: \\ / : * ? " < > |' : /[. ]$/.test(v.trim()) ? 'A name cannot end with a dot.' : new TextEncoder().encode(v).length > 240 && 'This name is too long.';
+// Names that Windows cannot use. A file with one of them could not be opened there
+const badName = v => /[\\/:*?"<>|]/.test(v) ? 'These signs do not work in Windows: \\ / : * ? " < > |' : /[. ]$/.test(v) ? 'A name cannot end with a dot or a space.'
+  : /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(v) ? 'Windows keeps this name for itself.' : new TextEncoder().encode(v).length > 240 && 'This name is too long.';
 // After a change: news at once, then the new list
 async function after(r, shut, text, select) {
   if (!r.ok) return r.text;
@@ -1343,20 +1385,20 @@ async function after(r, shut, text, select) {
   if (text) say(text);
 }
 const newFolder = () => dialog('New folder', shut => {
-  const name = field('Name', { maxlength: 200, required: true, autocapitalize: 'words' }, '', goodName);
+  const name = field('Name', { maxlength: 200, required: true, autocapitalize: 'words' }, '', v => badName(v.trim()));
   return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Make it')), async () => after(await talk('new', F.path, { name: name.text() }), shut, '', [name.text()]));
 }, TYPE);
 
 function renameRow(r) {
-  const share = r[0] === 's';
+  const share = r[0] === 's', path = F.path;
   if (share ? !r[4].editable : isBin(r) || inBin() || !canWrite()) return;
   const d = dialog('Rename', shut => {
-    const name = field('Name', { value: r[1], maxlength: share ? 32 : 200, required: true }, '', v => v !== shown && goodName(v)), shown = name.input.value;
+    const name = field('Name', { value: r[1], maxlength: share ? 32 : 200, required: true }, '', v => v !== shown && badName(v.trim())), shown = name.input.value;
     return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Rename')), async () => {
       const to = name.text();
       if (name.input.value === shown) return shut();
       if (share) return apply(() => { F.pick = new Set([to]); shut(); }, 'Renamed.', [['share', 'rename', r[1], to]]);
-      const done = await talk('name', F.path, { name: r[1], to });
+      const done = await talk('name', path, { name: r[1], to });
       // The next key must not mean the old name while the list is read again
       if (done.ok) { r[1] = to; F.pick = new Set([to]); }
       return after(done, shut, '', [to]);
@@ -1377,51 +1419,86 @@ function busy(text, stop) {
 const count = (n, one) => num(n, 0) + ' ' + (n === 1 ? one : one + 's');
 const what = all => all.length === 1 ? safe(all[0][1]) : count(all.length, 'thing');
 
-function removeRows() {
-  const all = picked().filter(r => !isBin(r)), f = all[0]?.[4];
+// Deleting (`del`), putting back (`back`) and taking a deletion back (`undo`). Long lists go in several requests, but
+// with one `id`, so one Undo is for all of it. The NAS may ask something, and may have to leave some things where they are
+async function moving(word, path, names, more, show, signal) {
+  const all = { ok: true, undo: '', text: '', stopped: false, lost: false };
+  let before = 0;
+  for (const name of names ? parts(names) : [[]]) {
+    const go = extra => talk(word, path, { ...more, name, ...extra }, (_, now) => show(before + (now.n || 0)), signal);
+    let r = await go();
+    if (r.ask) {
+      if (!await really(word === 'del' ? 'Delete for good?' : 'Put it back?', r.ask)) return { ...all, ok: false, text: word !== 'del' ? 'The rest stays in the recycle bin.' : before ? 'The rest was not deleted.' : 'Nothing was deleted.' };
+      r = await go({ sure: 1 });
+    }
+    before += name.length;
+    all.undo = r.undo || all.undo;
+    if (r.ok) continue;
+    all.ok = false;
+    all.text ||= r.text || '';
+    all.stopped ||= !!r.stopped;
+    all.lost ||= !!r.lost;
+    // What could not be moved is named, the rest goes on. Everything else is a reason to stop
+    if (r.lost || !r.left) break;
+  }
+  return all;
+}
+const really = (title, text) => new Promise(done => {
+  sure(title, text, 'Yes', shut => { done(true); shut(); }, true).answer = () => done(false);
+});
+
+function removeRows(all) {
+  all = all.filter(r => !isBin(r));
+  const f = all[0]?.[4];
   if (!all.length) return;
   if (!F.path.length) {
     if (all.length > 1 || !f.editable) return;
     return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
       apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
   }
-  const names = all.map(r => r[1]), path = F.path;
+  const names = all.map(r => r[1]), path = F.path, same = () => F.path.join('/') === path.join('/');
   const go = async how => {
-    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), next = F.rows[F.rows.findLastIndex(r => F.pick.has(r[1]) && !isBin(r)) + 1]?.[1];
-    // They are gone from the list at once. If something goes wrong, the list is read again
-    F.rows = F.rows.filter(r => !F.pick.has(r[1]));
-    F.pick = new Set(next === undefined ? [] : [next]);
-    F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === next));
+    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
+    const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
+    // They are gone from the list at once. If something goes wrong, the list is read again.
+    // Only the frame goes to the next one: a second press by mistake must not delete that too
+    F.rows = F.rows.filter(r => !gone.has(r[1]));
+    F.pick = new Set([...F.pick].filter(n => !gone.has(n)));
+    F.at = F.from = Math.max(0, next ? F.rows.indexOf(next) : F.rows.length - 1);
     drawFiles();
-    const undo = [];
-    let r = { ok: true };
-    for (let i = 0; i < names.length && r.ok; i += 1000) {
-      r = await talk('del', path, { how, name: names.slice(i, i + 1000) }, (_, now) => b.set(null, 'Deleting', now.n && count(now.n, 'file')), stop.signal);
-      if (r.undo) undo.push(r.undo);
-    }
+    // One number for all of it, made here: so it can also be taken back after Cancel
+    const id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
+    const r = await moving('del', path, names, how === 'bin' ? { how, id } : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
     b.end();
-    if (!r.ok && !r.stopped) say(r.text, 'bad');
-    else say(how === 'bin' ? what(all) + (r.ok ? ' moved to the recycle bin.' : ': stopped.') : 'Deleted.', 'good', false, undo.length && ['Undo', async () => {
+    const back = async () => {
+      const was = F.pick, b = busy('Putting back');
       listBox.focus();
-      for (const id of undo.reverse()) r = await talk('undo', null, { id });
-      say(r.ok ? 'Everything is back.' : r.text, r.ok ? 'good' : 'warn');
-      if (F.path.join('/') === path.join('/')) loadFiles(names);
-    }]);
+      const r = await moving('undo', null, null, { id }, n => b.set(null, 'Putting back', n && count(n, 'file')));
+      b.end();
+      r.ok ? say('Everything is back.') : say(r.text || 'Not everything is back.', 'warn', true, r.undo && ['Try again', back]);
+      if (same()) loadFiles(names, was);
+    };
+    const undo = how === 'bin' && (r.undo || r.lost) && ['Undo', back];
+    if (r.ok) say(how === 'bin' ? what(all) + ' moved to the recycle bin.' : 'Deleted.', 'good', false, undo);
+    else if (r.stopped) say(how === 'bin' ? 'Stopped. Some of it may be in the recycle bin.' : 'Stopped. Some of it may be deleted.', 'info', true, undo);
+    else say(r.text, 'bad', true, undo);
     if (F.path === path && (!r.ok || F.path.length === 1)) loadFiles();
   };
   if (F.head.bin && !inBin()) return go('bin');
   return void sure('Delete ' + what(all) + ' for good?', inBin() ? 'This cannot be undone.' : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go('gone'); }, true);
 }
 async function putBack(all) {
-  const r = await talk('back', F.path, { name: all.map(x => x[1]) });
-  say(r.ok ? what(all) + (all.length === 1 ? ' is back where it was.' : ' are back where they were.') : r.text, r.ok ? 'good' : 'bad');
-  loadFiles([]);
+  const path = F.path, b = busy('Putting back');
+  const r = await moving('back', path, all.map(x => x[1]), {}, n => b.set(null, 'Putting back', n && count(n, 'file')));
+  b.end();
+  r.ok ? say(what(all) + (all.length === 1 ? ' is back where it was.' : ' are back where they were.')) : say(r.text || 'Not everything is back.', 'warn');
+  if (F.path === path) loadFiles();
 }
 
 async function download(all) {
   // Everything that is selected: the folder itself is a shorter way to say that
-  const some = all.length < F.rows.length || !F.path.length ? all.map(r => r[1]) : [];
-  if (some.length > 4000) return say('That is too much to choose one by one. Download the whole folder instead.', 'warn');
+  const some = all.length < F.rows.length || !F.rows.includes(all[0]) || !F.path.length ? all.map(r => r[1]) : [];
+  if (parts(some).length > 1) return say('That is too much to choose one by one. Download the whole folder instead.', 'warn');
   const r = F.path.length ? await talk('get', F.path, { name: some }) : await talk('get', [all[0][1]]);
   if (!r.ok) return say(r.text, 'bad');
   h('a', { href: '/get/' + r.id, download: true }).click();
@@ -1431,15 +1508,16 @@ async function download(all) {
 
 let stopCount = null;
 function drawSide() {
-  if (!small()) fill(side, about());
+  if (!small()) fill(side, about(picked()));
+  else if (side.firstChild) { stopCount?.abort(); fill(side, null); }
 }
-function properties() {
-  const all = picked();
-  dialog(all.length === 1 ? safe(all[0][1]) : what(all), () => h('div', { class: 'body side' }, about(true)));
-}
-function about(sheet) {
+// A tablet that is turned: there must never be a panel for something else than what is selected
+let thin = small();
+addEventListener('resize', () => { if (thin !== (thin = small()) && F.path) drawSide(); });
+const properties = all => dialog(all.length === 1 ? safe(all[0][1]) : what(all), () => h('div', { class: 'body side' }, about(all, true)));
+function about(all, sheet) {
   stopCount?.abort();
-  const all = picked(), r = all[0], one = all.length === 1, top = !F.path.length;
+  const r = all[0], one = all.length === 1, top = !F.path.length;
   const big = (row, name, kind) => [fileIcon(row), !sheet && h('h2', {}, name), h('small', {}, kind)];
   const list = l => h('dl', {}, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   if (!all.length) {
@@ -1451,7 +1529,7 @@ function about(sheet) {
   }
   // The panel is drawn again after every change. With a name, a button gets the focus back
   const named = t => sheet ? {} : { id: 'side ' + t };
-  const buttons = deeds().filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
+  const buttons = deeds(all).filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
     .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'bad' : '') : 'main', named(t)));
   if (!one) {
     const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
@@ -1488,7 +1566,9 @@ function measure(path, show) {
 
 // --- Who can use it ---
 
-const whoWindow = r => r[0] === 's' ? shareWho(r[4]) : folderWho(r);
+const whoWindow = r => r[0] === 's' ? shareWho(r[4])
+  // A name goes another way there, as text. Half characters would arrive as another name, and that may exist too
+  : /[\0-\x1f\x7f]|[\ud800-\udfff]/u.test([...F.path, r[1]].join('/')) ? say('Give this folder a name without strange signs first.', 'warn') : folderWho(r);
 const shareWho = f => dialog('Who can use ' + f.name + '?', shut => {
   const [picks, rows] = accessRows(people(), u => f.access[u] || 'none'), before = words(picks).join();
   return form(h('div', { class: 'body' }, f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'), rows,
@@ -1502,20 +1582,24 @@ function folderWho(r) {
   const closed = { ...(F.head.can && Object.fromEntries(Object.entries(F.head.rights.access).filter(e => e[1] === 'none').map(([u]) => [u, F.head.rights.from]))), ...now.shut };
   let own = now.own;
   return dialog('Who can use ' + safe(r[1]) + '?', shut => {
-    const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, before = own && people().map(u => u + '=' + start(u)).join();
-    const rows = people().map(u => {
-      picks[u] = pick('Access for ' + u, LEVELS, start(u));
-      return h('div', { class: 'row' }, h('span', {}, u, u in closed && h('small', {}, placeOf(closed[u]) + ' is closed for ' + u)), u in closed ? h('span', { class: 'soft' }, 'No access') : picks[u]);
-    });
+    const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, notes = {}, before = own && people().map(u => u + '=' + start(u)).join();
+    const rows = h('div', {}, people().map(u => h('div', { class: 'row' }, h('span', {}, u, notes[u] = u in closed && h('small')), picks[u] = pick('Access for ' + u, LEVELS, start(u)))));
     const mine = toggle('Own rules', 'Else the same as ' + above, own), more = h('small');
+    const guests = (now.own ? F.head.rights : now)?.guest && h('p', {}, 'Everybody can open it, without a password.');
     const set = () => {
-      for (const u of people()) { picks[u].disabled = !own; if (!own) picks[u].set((now.own ? F.head.rights.access : now.access)[u] || 'none'); }
+      for (const u of people()) {
+        picks[u].disabled = !own;
+        if (!own) picks[u].set((now.own ? F.head.rights.access : now.access)[u] || 'none');
+        // What is stored here can be seen, also if it does not count now
+        if (notes[u]) notes[u].textContent = 'No access, because ' + placeOf(closed[u]) + ' is closed.' + (own ? ' Here:' : '');
+      }
+      if (guests) { rows.hidden = !own; guests.hidden = own; }
       more.textContent = own ? 'Rules count at once, for everything inside. A copy of this folder gets the rules of its new place.' : '';
     };
     mine.input.addEventListener('change', () => { own = mine.input.checked; set(); });
     set();
     return form(h('div', { class: 'body' }, h('div', { class: 'own' }, mine),
-      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), rows, more), windowFoot(shut, submit('Save')), async () => {
+      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), guests, rows, more), windowFoot(shut, submit('Save')), async () => {
       const list = words(picks);
       if (own ? now.own && list.join() === before : !now.own) return shut();
       return after(await change(['folder', own ? 'access' : 'same', F.path[0], path, ...(own ? list : [])]), shut, 'Saved.');
@@ -1550,44 +1634,57 @@ const up = { list: [], xhr: null };
 addEventListener('beforeunload', e => { if (up.xhr) e.preventDefault(); });
 
 // What to do with a name that is taken. Closing the window means: leave all of it
-const askTaken = (item, more) => new Promise(done => {
-  let same = false;
+const askTaken = (item, more, bin) => new Promise(done => {
   const d = dialog('There is already ' + safe(item.name), shut => {
     const all = more > 0 && toggle('The same for the other ' + more, 'Everything that is there already');
-    const go = (text, how, cls) => button(text, () => { same = !!all && all.input.checked; done([how, same]); shut(); }, cls);
-    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).toLowerCase() + '.'), all),
-      h('div', { class: 'foot' }, go('Skip', 'skip'), go('Keep both', 'both'), go('Replace', 'replace', 'main'))];
+    const go = (text, how, cls) => button(text, () => { done([how, !!all && all.input.checked]); shut(); }, cls);
+    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).toLowerCase() + '.'),
+      h('p', { class: 'soft' }, item.folder ? 'The other one is a folder, so it cannot be replaced.' : bin ? 'If you replace it, the old one goes to the recycle bin.' : 'If you replace it, the old one is gone for good. This folder has no recycle bin.'), all),
+      h('div', { class: 'foot' }, go('Skip', 'skip'), !item.folder && go('Replace', 'replace', bin ? '' : 'bad'), go('Keep both', 'both', 'main'))];
   });
-  d.addEventListener('close', () => done(['stop']));
+  d.answer = () => done(['stop']);
 });
 
 async function upload(items) {
+  // The others go on. A whole folder may be the reason
+  const why = x => [...x.dir.slice(F.path.length), x.name].map(badName).find(Boolean), odd = items.filter(why);
+  if (odd.length) {
+    say((odd.length === 1 ? safe(odd[0].name) + ' was' : count(odd.length, 'file') + ' were') + ' not uploaded. ' + (odd.length > 1 ? safe(odd[0].name) + ': ' : '') + why(odd[0]), 'warn');
+    items = items.filter(x => !why(x));
+  }
   if (!items.length) return;
-  const path = F.path, dirs = new Map();
-  for (const x of items) dirs.set(x.dir.join('/'), [...(dirs.get(x.dir.join('/')) || []), x]);
+  const path = F.path, bin = F.head.bin, dirs = new Map();
+  for (const x of items) {
+    const k = x.dir.join('/');
+    if (!dirs.has(k)) dirs.set(k, []);
+    dirs.get(k).push(x);
+  }
   let how = '', left = 0, free = Infinity;
   const taken = [];
   for (const group of dirs.values()) {
-    for (let i = 0; i < group.length; i += 1000) {
-      const part = group.slice(i, i + 1000), r = await talk('check', group[0].dir, { name: part.map(x => x.name) });
+    const old = new Set(), folders = new Set();
+    for (const name of parts(group.map(x => x.name))) {
+      const r = await talk('check', group[0].dir, { name });
       if (!r.ok) return say(r.text, 'bad');
       free = r.free ?? free;
-      taken.push(...part.filter(x => r.taken.includes(x.name)));
+      r.taken.forEach(n => old.add(n));
+      r.folders?.forEach(n => folders.add(n));
     }
+    for (const x of group) if (old.has(x.name)) { x.folder = folders.has(x.name); taken.push(x); }
   }
   const need = items.reduce((a, x) => a + x.file.size, 0);
   if (need > free) return say('There is not enough space: ' + space(need) + ' are needed, ' + space(free) + ' are free.', 'bad');
   left = taken.length;
   for (const x of taken) {
     left--;
-    if (!how) {
-      const [now, same] = await askTaken(x, left);
-      if (now === 'stop') return;
+    if (!how || (how === 'replace' && x.folder)) {
+      const [now, same] = await askTaken(x, left, bin);
+      if (now === 'stop') return say('Nothing was uploaded.', 'info');
       x.how = now;
       if (same) how = now;
     } else x.how = how;
   }
-  up.list.push(...items.filter(x => x.how !== 'skip'));
+  for (const x of items) if (x.how !== 'skip') up.list.push(x);
   if (up.xhr || !up.list.length) return;
 
   let done = 0, n = 0, stopped = false, wrong = '';
@@ -1609,7 +1706,11 @@ async function upload(items) {
   if (stopped) say('Stopped. What was complete is on the NAS.', 'info');
   else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'file') + ' were not uploaded.' : ''), 'bad');
   else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
-  if (F.path === path) loadFiles(names.length ? names.slice(0, 500) : undefined);
+  if (F.path !== path) return;
+  // They are marked, but not selected: who has selected something in the meantime wants to go on with that
+  F.fresh = new Set(names);
+  await loadFiles();
+  if (!F.pick.size && names.length) { toRow(F.rows.findIndex(r => F.fresh.has(r[1]))); drawRows(); }
 }
 const timeLeft = sec => sec < 60 ? 'less than a minute left' : 'about ' + span(sec) + ' left';
 // The only thing here that is not `fetch`: only this way a browser tells how much was sent
@@ -1639,7 +1740,7 @@ async function dropped(data) {
   // Both have to be asked for at once, later the browser has forgotten them
   const all = [...data.items].filter(i => i.kind === 'file').map(i => [i.webkitGetAsEntry?.(), i.getAsFile()]);
   try { for (const [e, file] of all) if (e?.isDirectory) await look(e, path); else if (file) items.push({ dir: path, name: file.name, file }); } catch { return say('The browser could not read these files.', 'bad'); }
-  for (const d of dirs) await talk('new', d.slice(0, -1), { name: d[d.length - 1] });
+  for (const d of dirs) if (!d.slice(path.length).some(badName)) await talk('new', d.slice(0, -1), { name: d[d.length - 1] });
   if (dirs.length && !items.length) return loadFiles();
   upload(items);
 }
