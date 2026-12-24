@@ -174,6 +174,8 @@ t_memory() {
 }
 
 g 'dmesg -c > /dev/null; dmesg -n 4'
+# The words of the default are meant to be split
+# shellcheck disable=SC2068
 for t in ${@:-parallel truncate overwrite cut stall chop full ioerror mirror memory}; do "t_$t"; done
 [ $fail = 0 ] && echo "PASS" || echo "FAIL"
 exit $fail
