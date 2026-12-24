@@ -237,7 +237,7 @@ spots() {
 	elif [ -n "$alone" ]; then tell spots "Some spots on the disk cannot be used any more. Files on them are damaged. Copy what is important to another computer and replace the disk soon."
 	elif [ -n "$damaged" ]; then tell spots "Some spots could not be copied to the new disk. Files on them are damaged. Do not throw the old disk away yet."
 	elif [ -n "$many" ]; then tell spots "$single have spots that they cannot store any more. What belongs there is only on the other disk. Replace them soon, one after the other."
-	elif [ -n "$single" ]; then tell spots "$single has spots that it cannot store any more. What belongs there is only on the other disk. Replace $single soon."
+	elif [ -n "$single" ]; then tell spots "$single has spots that it cannot store any more. What belongs there is only on the other disk. Replace ${single%% (*} soon."
 	else tell spots ""; fi
 }
 
