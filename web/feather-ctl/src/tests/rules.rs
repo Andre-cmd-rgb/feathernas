@@ -87,6 +87,24 @@ fn a_name_that_comes_back() {
     assert!(number(&t, "robin").is_some());
 }
 
+/// The message says that the NAS should be restarted. The person must not be back after that
+#[cfg(unix)]
+#[test]
+fn removed_for_good_before_the_connections_end() {
+    let t = Tree::new("gone");
+    t.tool("/usr/sbin/ksmbd.adduser", with_programs::FAKE_ADDUSER);
+    t.tool("/usr/lib/feather/settings", "cat $R/etc/ksmbd/ksmbdpwd.db $R/etc/ksmbd/ksmbd.conf $R/etc/feather/people > $R/stored");
+    t.put("/run/ksmbd.lock", "1");
+    t.put(KNOWS, "Y\n");
+    t.put(CONF, "[global]\n[A]\npath = /srv/data/A\nvalid users = anna\nwrite list = anna\n");
+    t.run("user|add|tom|A=write", "12345678\n").unwrap();
+    assert_eq!(t.read("/stored").matches("tom").count(), 4, "account, two lists, number: {}", t.read("/stored"));
+    t.tool("/usr/bin/sv", "grep -c tom $R/stored > $R/when; exit 1");
+    assert!(t.run("user|remove|tom", "").unwrap_err().contains("may still be connected"));
+    assert_eq!(t.read("/when"), "0\n");
+    assert!(!t.read("/stored").contains("tom"));
+}
+
 /// On a real file system. Only root can give folders away
 #[cfg(target_os = "linux")]
 #[test]
