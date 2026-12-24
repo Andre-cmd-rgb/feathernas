@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Can a setting of recv_batch stall a connection? Large requests over a slow, lossy or narrow line, with and without a
 # signature. For a machine that is running and has an address of its own (tap device), so that the line can be spoilt.
 #   batch.sh ADDRESS TAP 'command that runs its arguments on the server'

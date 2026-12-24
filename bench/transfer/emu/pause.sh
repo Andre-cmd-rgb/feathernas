@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Flow control of the network driver, on the chip model with a PHY. Needs root, the QEMU of nic/build-qemu.sh and
 # a kernel with the network driver, the PHY driver (MARVELL_PHY, MVMDIO) and ksmbd.
 #   pause.sh [test ...]     default: offer loss storm quiet change away stuck down refuse

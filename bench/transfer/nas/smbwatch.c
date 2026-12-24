@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* smbwatch - why is a copy not faster? One line per interval while something copies.
  *
  *   smbwatch [-i MILLISECONDS] [-n LINES] [-d eth0]     default: 500 ms, until Ctrl+C
