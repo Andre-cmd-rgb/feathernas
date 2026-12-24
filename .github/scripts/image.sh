@@ -26,6 +26,9 @@ board)
 	size=$(stat -c %s "$image")
 	slot=$(($(sed -n 's/^SLOT_SECTORS=//p' boot/layout.conf) * 512))
 	[ "$size" -le "$slot" ] || failed "Image for the NAS" "$size bytes, but a slot holds only $slot"
+	# What the emulator tests is this very system
+	python3 .github/scripts/system-of.py "$image" "$OUT/inside.cpio" && cmp "$OUT/inside.cpio" "$OUT/rootfs.cpio" || failed "Image for the NAS" "there is another system in it than the one that was built"
+	rm "$OUT/inside.cpio"
 	passed "Image for the NAS" "$size bytes, a slot holds $slot"
 	[ "$size" -le 6900000 ] || note "Size" "$size bytes is over the 6,900,000 that it should stay below. There is room, but was that intended?"
 	;;

@@ -12,39 +12,51 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 TESTS = os.path.join(REPO, "tests", "tests.py")
-# Function names, up to about 15 minutes each and each on a runner of its own, so that results come early. A test that
-# is not named here, for example a new one, is in the first group. Three cannot be shorter, they wait in real time:
-# fifteen_minutes 17 minutes, way_back 34, idle 7 and twice IDLE_MINUTES.
+# Function names, up to about 15 minutes each and each on a runner of its own, so that results come early. Three cannot be
+# shorter, they wait in real time: way_back 34 minutes, idle 7 and twice IDLE_MINUTES, fifteen_minutes 17.
+# The longest first: GitHub runs 20 jobs at a time, the others begin when the first ones have finished.
 # Tests of one group follow each other on the same emulated NAS where they can, which saves its setup
 GROUPS = {
-    "start": {"no_disks", "built_in_key", "no_secrets", "no_example", "no_dhcp", "foreign_disks", "boot_tools"},
-    "sharing": {"setup", "smb", "small_files", "ports", "names", "restart", "power_cut", "full", "hostile"},
-    "mirror": {"degraded", "split"},
-    "disks": {"replace", "late_disk", "extra_disk"},
-    "many": {"many_files"},
-    "web": {"web_blank", "web_qnap", "late_settings"},
-    "usb": {"usb", "fixed", "folder_rules"},
-    "foreign": {"foreign_settings"},
-    "moved": {"moved_disks", "no_address"},
-    "update": {"update", "update_server"},
-    "from-older": {"from_four", "update_between"},
-    "faults": {"watchdog", "crash", "supervise", "no_programs", "smart", "board", "buttons"},
-    "quiet": {"silent_disk", "sleep"},
-    "first-start": {"unconfirmed"},
-    "restarts": {"restart_twice"},
-    "fifteen": {"fifteen_minutes"},
-    "failing": {"good_disk_pulled", "failed_alone", "failed_disk"},
-    "refusing": {"refusing_disk", "unreadable_spot", "refusing_stripe", "bad_spots"},
-    "helpers": {"hung_server", "dead_services", "vanished", "separate_pulled", "watch_logic", "same_on_both"},
-    "first": {"first_button", "second_copy", "crash_report", "accounts", "mute_from_start"},
     "way-back": {"way_back"},
     "idle": {"idle"},
+    "disks": {"replace", "late_disk", "extra_disk"},
+    "refusing": {"refusing_disk", "refusing_journal"},
+    "spots": {"unreadable_spot", "refusing_stripe"},
+    "differences": {"bad_spots"},
+    "pulled": {"good_disk_pulled", "failed_alone"},
+    "failed": {"failed_disk", "separate_pulled"},
+    "fifteen": {"fifteen_minutes"},
+    "quiet": {"silent_disk", "sleep"},
+    "mute": {"mute_from_start"},
+    "first": {"first_button", "second_copy", "accounts"},
+    "usb": {"usb", "folder_rules"},
+    "helpers": {"hung_server", "dead_services", "vanished", "watch_logic", "same_on_both"},
+    "start": {"no_disks", "built_in_key", "no_secrets", "no_example", "no_dhcp", "foreign_disks", "boot_tools"},
+    "web": {"web_blank", "web_qnap", "late_settings"},
+    "mirror": {"degraded", "split"},
+    "many": {"many_files"},
+    "from-older": {"from_four", "update_between"},
+    "faults": {"watchdog", "crash", "supervise", "no_programs", "smart", "board", "buttons"},
+    "foreign": {"foreign_settings"},
+    "moved": {"moved_disks", "no_address"},
+    "sharing": {"setup", "smb", "small_files", "ports", "names", "restart", "power_cut", "full", "hostile"},
+    "update": {"update", "update_server"},
+    "first-start": {"unconfirmed"},
+    "restarts": {"restart_twice", "crash_report"},
+    "network": {"flicker", "fixed"},
 }
+# Where a test goes that is not named above, for example a new one
+REST = "network"
+# This one waits for the older versions, so it is a job of its own in image.yml
+APART = "from-older"
+# A group that takes longer hangs. It is stopped, so that its log comes soon
+LIMIT = 50  # minutes, and for idle also its waiting
 
 
 def all_tests():
@@ -62,11 +74,19 @@ def all_tests():
 
 def run(group, image, work, report):
     named = set().union(*GROUPS.values())
-    tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == next(iter(GROUPS)) and k not in named)}
+    tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == REST and k not in named)}
     names = [k for k, (_, need) in tests.items() if not need]
     with open(os.path.join(os.path.dirname(report), "not-tested.txt"), "w", encoding="utf-8") as f:
         f.writelines(f"| {title} | **not tested**, needs a second image ({need}) | |\n" for title, need in tests.values() if need)
-    sys.exit(subprocess.run([sys.executable, "-u", TESTS, image, "--work", work, "--report", report, "--only", f"^({'|'.join(names)})$"]).returncode)
+    p = subprocess.Popen([sys.executable, "-u", "-X", "faulthandler", TESTS, image, "--work", work, "--report", report, "--only", f"^({'|'.join(names)})$"])
+    minutes = LIMIT + ("idle" in tests and 2 * int(os.environ.get("IDLE_MINUTES", 0)))
+    try:
+        sys.exit(p.wait(minutes * 60))
+    except subprocess.TimeoutExpired:
+        print(f"FAILED {group}: stopped after {minutes} minutes. This is where it was:", flush=True)
+        p.send_signal(signal.SIGABRT)  # faulthandler prints the lines of the program
+        p.wait()
+        sys.exit(1)
 
 
 def section(text, title):
@@ -106,7 +126,7 @@ def merge(folder, report):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["groups"]:
-        print(json.dumps(list(GROUPS)))
+        print(json.dumps([g for g in GROUPS if g != APART]))
         sys.exit()
     if len(sys.argv) == 6 and sys.argv[1] == "run" and sys.argv[2] in GROUPS:
         run(*sys.argv[2:])
