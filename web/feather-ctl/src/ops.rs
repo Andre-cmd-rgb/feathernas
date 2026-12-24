@@ -8,7 +8,7 @@ use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::{Net, Settings};
 use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
-use feather_common::util::{random, same};
+use feather_common::util::{files, random, same};
 use feather_common::{names, obj, password, Msg, Res};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -325,12 +325,12 @@ fn bin_empty(env: &Env, name: &str, sure: bool) -> Res<String> {
         let (n, left) = (done.files, fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some()));
         if !done.with_rules.is_empty() {
             let (which, ask) = done.question();
-            return Ok((format!("{n} files deleted from the recycle bin. {which}"), obj! { "ask": Json::str(ask) }));
+            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask) }));
         }
         let text = if left {
-            format!("{n} files deleted from the recycle bin. The rest could not be deleted.")
+            format!("{} deleted from the recycle bin. The rest could not be deleted.", files(n))
         } else {
-            format!("The recycle bin is empty. {n} files deleted.")
+            format!("The recycle bin is empty. {} deleted.", files(n))
         };
         Ok((text, Json::Null))
     })
@@ -953,8 +953,8 @@ fn usb_copy(env: &Env) -> Res<String> {
         }
         let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
         let text = match n("skipped") {
-            0 => format!("The USB stick is copied: {} files, in the folder {COPIES}. You can take it out.", n("files")),
-            s => format!("{} files are copied to the folder {COPIES}, but {s} could not be read.", n("files")),
+            0 => format!("The USB stick is copied: {}, in the folder {COPIES}. You can take it out.", files(n("files"))),
+            s => format!("{} copied to the folder {COPIES}, but {s} could not be read.", files(n("files"))),
         };
         Ok((text, Json::Null))
     })

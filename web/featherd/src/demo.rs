@@ -7,7 +7,7 @@ use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::Net;
 use feather_common::shares::{self, Level, DATA};
-use feather_common::util::{hex, random};
+use feather_common::util::{files, hex, random};
 use feather_common::{names, obj, password, Res};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -316,6 +316,7 @@ impl Demo {
             _ => {}
         }
         let (gone, stay) = if let Cmd::ShareEmptyBin { name, sure } = cmd { self.files.empty_bin(name, *sure)? } else { (0, vec![]) };
+        let gone = files(gone);
         let mut i = self.lock();
         i.rev += 1;
         let i = &mut *i;
@@ -358,13 +359,13 @@ impl Demo {
             }
             Cmd::ShareEmptyBin { .. } => {
                 let (said, result) = match &stay[..] {
-                    [] => (format!("The recycle bin is empty. {gone} files deleted."), Json::Null),
+                    [] => (format!("The recycle bin is empty. {gone} deleted."), Json::Null),
                     [one] => (
-                        format!("{gone} files deleted from the recycle bin. {one} has rules of its own and is still there."),
+                        format!("{gone} deleted from the recycle bin. {one} has rules of its own and is still there."),
                         obj! { "ask": Json::Str(format!("{one} has rules of its own for who can use it. Delete it for good as well?")) },
                     ),
                     all => (
-                        format!("{gone} files deleted from the recycle bin. These folders have rules of their own and are still there: {}.", all.join(", ")),
+                        format!("{gone} deleted from the recycle bin. These folders have rules of their own and are still there: {}.", all.join(", ")),
                         obj! { "ask": Json::Str(format!("These folders have rules of their own for who can use them: {}. Delete them for good as well?", all.join(", "))) },
                     ),
                 };

@@ -159,10 +159,10 @@ fn folders_on_the_disk() {
     fs::write(top.join("Recycle bin/Private/old"), "x").unwrap();
     fs::write(top.join("Recycle bin/old"), "x").unwrap();
     let said = t.run("share|empty-bin|A", "").unwrap();
-    assert!(said.starts_with("1 files deleted from the recycle bin. These folders have rules of their own and are still there: "), "{said}");
+    assert!(said.starts_with("1 file deleted from the recycle bin. These folders have rules of their own and are still there: "), "{said}");
     assert!(top.join("Recycle bin/Private/old").exists() && !top.join("Recycle bin/old").exists());
     assert!(t.json("job").get("result").get("ask").as_str().unwrap().ends_with("Delete them for good as well?"));
-    assert_eq!(t.run("share|empty-bin|A|sure", "").unwrap(), "The recycle bin is empty. 1 files deleted.");
+    assert_eq!(t.run("share|empty-bin|A|sure", "").unwrap(), "The recycle bin is empty. 1 file deleted.");
     assert_eq!(fs::read_dir(top.join(bin)).unwrap().count(), 0);
 }
 

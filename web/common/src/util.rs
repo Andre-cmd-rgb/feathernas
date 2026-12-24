@@ -122,6 +122,11 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32, group: Option<u32>) -> 
     res
 }
 
+/// `1 file`, `2 files`
+pub fn files(n: u64) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

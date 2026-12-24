@@ -230,7 +230,7 @@ fn recycle_bin() {
     assert!(t.run("share|bin|A|off", "").unwrap_err().contains("Empty it"));
     ops::tidy_bins(&t.0);
     assert!(t.0.has("/srv/data/A/Recycle bin/sub/old.txt"), "not 30 days old yet");
-    assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 files"));
+    assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 file deleted"));
     assert!(t.0.has("/srv/data/A/keep.txt") && !t.0.has("/srv/data/A/Recycle bin/sub"));
     t.run("share|bin|A|off", "").unwrap();
     assert!(!t.0.has("/srv/data/A/Recycle bin"));
