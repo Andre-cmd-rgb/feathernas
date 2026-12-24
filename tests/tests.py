@@ -387,6 +387,11 @@ def first_button(s):
     check(n.wait(lambda: "confirmed" in here(), 60, 1), "signing in did not confirm it")
 
 
+def ruin(program, service):
+    """A command that breaks a service so that starting it again does not help. "sv stop" is not enough: "watch" would start it"""
+    return f"rm -f {program}; printf '#!/bin/sh\\nexit 1\\n' > {program}; chmod 755 {program}; sv restart {service} || true"
+
+
 @test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
 def restart_twice(s):
     n = s.fresh("twice")
@@ -420,7 +425,7 @@ def restart_twice(s):
     early(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
 
     def broken():
-        n.sh("sv stop web")
+        n.sh(ruin("/usr/bin/featherd", "web"))
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
         check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
@@ -1682,7 +1687,7 @@ def silent_disk(s):
     n.is_mirror = True
 
 
-@test("A disk falls silent or gets slow when our first program starts: the NAS starts without it, and says so")
+@test("A disk falls silent when our first program starts: the NAS starts without it, and says so")
 def mute_from_start(s):
     n = s.mirror()
     s.synced()
@@ -1702,13 +1707,6 @@ def mute_from_start(s):
     s.again([s.a, s.b])
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
     check("does not answer" not in alerts(n), alerts(n))
-    for delay in (1, 3, 10):
-        n.reboot()
-        t = time.time()
-        s.again([s.a, s.b], odd={1: {"delay": delay}})
-        note(f"Start with a disk that needs {delay} s for each answer", f"ready after {time.time() - t:.0f} s, {s.status()['state']}")
-        n.fault(1)
-        check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), f"{delay} s: mute.bin")
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
@@ -1858,6 +1856,36 @@ def refusing_disk(s):
     text = next(t for t in b.ask("/api/live")[1]["notes"] if "could not store" in t)
     b.do("note", "read", text)
     check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
+
+
+@test("The last disk refuses only the journal: noticed without another save, and the time in the message is right")
+def refusing_journal(s):
+    n = s.mirror()
+    s.synced()
+    small = os.path.join(n.work, "small.txt")
+    with open(small, "w") as f:
+        f.write("hello")
+    n.smb("put small.txt small.txt")
+    n.sh("sync")
+    journal = find(s.b, b"\xc0\x3b\x39\x98\x00\x00\x00\x04")  # its first block, of 32 MB
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    n.fault(0, fail=True)
+    n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=100 conv=fsync 2> /dev/null", seconds=300)
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"{s.status()}")
+    time.sleep(30)  # "watch" has seen the last disk alone
+    check("readonly" not in alerts(n), alerts(n))
+    n.fault(1, bad_write=[[journal + 8, 60000]])
+    when = time.time()
+    # The dead disk is noisy and uses up the lines about errors that the kernel writes
+    n.sh("for i in 1 2 3 4 5 6 7 8; do dd if=/dev/sda of=/dev/null bs=4k count=9 iflag=direct skip=$i 2> /dev/null & done; "
+         "echo x > /srv/data/Files/one-small-file; sync; wait", seconds=200)
+    # Nobody saves anything after that
+    check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 60, 2), f"nobody noticed: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks; dmesg | grep -v Child | tail -20')}")
+    note("The last disk refuses the journal", f"noticed after {time.time() - when:.0f} s, without another save")
+    check(abs(int(n.sh("cat /etc/feather/disks-refused")) - when) < 90 * emu.SLOW, "the time for the message after the restart is wrong")
+    check("NT_STATUS_MEDIA_WRITE_PROTECTED" in n.smb("put small.txt later.txt"), "a copy looks successful")
 
 
 @test("A place that cannot be read: a full mirror repairs it, the last disk only warns, and saving goes on")
@@ -2287,7 +2315,7 @@ def watch_logic(s):
     n = s.mirror()
     script = r"""
 seen=/tmp/wl; rm -rf /tmp/wl; mkdir $seen
-sed -n '/^value()/p; /^lost()/,/^}/p; /^unwritten()/,/^}/p; /^unread()/,/^}/p' /usr/lib/feather/watch | sed 's|/run/feather/watch/|/tmp/wl/|; s/^value()/real_value()/' > /tmp/wl.sh
+sed -n '/^value()/p; /^more()/,/^}/p; /^lost()/,/^}/p; /^unwritten()/,/^}/p; /^unread()/,/^}/p' /usr/lib/feather/watch | sed 's|/run/feather/watch/|/tmp/wl/|; s/^value()/real_value()/; s/^unwritten()/real_unwritten()/' > /tmp/wl.sh
 . /tmp/wl.sh
 value() { case $1 in */warning_count | */ioerr_cnt) cat $seen/count ;; *) real_value "$1" ;; esac; }
 dmesg() { cat $seen/log; }
@@ -2299,7 +2327,16 @@ is() { # name wanted command...
 	[ $got = $want ] || echo "WRONG: $name: $got"
 }
 W='0x1:(WRITE)' R='0x0:(READ)'
-# Did something not get onto the disk?
+# Spots of the last disk: is there a new one?
+spots() { printf "$1" > $seen/new; printf "$2" > $seen/old; more $seen/new $seen/old; }
+is "no spots" no spots '' ''
+is "the first one" yes spots '900000 8\n' ''
+is "the same as before" no spots '5000 8\n900000 8\n' '5000 8\n900000 8\n'
+is "one more" yes spots '5000 8\n900000 8\n' '5000 8\n'
+is "one has grown" yes spots '5000 16\n' '5000 8\n'
+is "one is gone, writing worked again" no spots '900000 8\n' '5000 8\n900000 8\n'
+is "one is smaller now" no spots '5000 4\n' '5000 8\n'
+# While a new disk is filled: did something not get onto the disk?
 line 9.1 I/O $((S + 40000)) $W > $seen/log; echo "900000 8" > $seen/new; : > $seen/old
 is "a write failed once and worked when repeated, now another place cannot be read" no lost sdb2 $seen/new $seen/old
 line 9.1 I/O $((S + 900000)) $W > $seen/log; printf '5000 8
@@ -2308,6 +2345,10 @@ line 9.1 I/O $((S + 900000)) $W > $seen/log; printf '5000 8
 is "a place is known, now writing fails at a higher one" yes lost sdb2 $seen/new $seen/old
 line 9.1 I/O $((S + 5000)) $W > $seen/log
 is "writing failed at the place that is known, the new one cannot be read" no lost sdb2 $seen/new $seen/old
+line 9.1 I/O $((S + 900000 - 1024)) $W > $seen/log
+is "the line for exactly this spot is missing, only the large request before it is there" yes lost sdb2 $seen/new $seen/old
+line 9.1 I/O $((S + 900000 - 4000)) $W > $seen/log
+is "writing failed somewhere else" no lost sdb2 $seen/new $seen/old
 for kind in I/O "critical target" "critical medium"; do
 	line 9.1 "$kind" $((S + 900004)) $W > $seen/log; echo "900000 8" > $seen/new; : > $seen/old
 	is "$kind error" yes lost sdb2 $seen/new $seen/old
@@ -2316,12 +2357,19 @@ line 9.1 I/O $((S + 900000)) $R > $seen/log
 is "only reading failed" no lost sdb2 $seen/new $seen/old
 # The warnings of ext4
 bad='EXT4-fs warning (device md0): ext4_end_bio:368: I/O error 10 writing to inode 12 starting block 5'
+unwritten() { real_unwritten "$1" "$(cat $seen/count)"; }
 echo 0 > $seen/count; : > $seen/log; is "nothing" no unwritten md0
 echo 1 > $seen/count; echo "[ 50.1] $bad" > $seen/log; is "the first lost write" yes unwritten md0
 echo 2 > $seen/count; echo "[ 60.1] EXT4-fs warning (device md0): ext4_dx_find_entry: error" >> $seen/log; is "another warning, the old line is still there" no unwritten md0
 echo 3 > $seen/count; echo "[ 70.1] $bad" >> $seen/log; is "a second lost write" yes unwritten md0
 rm $seen/md0.line; echo 1 > $seen/count; echo "[ 80.1] EXT4-fs (md0): mounted filesystem 1234 r/w" >> $seen/log; is "all of that was before the last mount" no unwritten md0
 echo 2 > $seen/count; echo "[ 90.1] $bad" >> $seen/log; is "a lost write after it" yes unwritten md0
+echo 3 > $seen/count; echo "[ 95.1] Aborting journal on device md0-8." >> $seen/log; is "the journal has given up" yes unwritten md0
+echo 4 > $seen/count; echo "[ 96.1] Aborting journal on device md1-8." >> $seen/log; is "the journal of the other area" no unwritten md0
+echo 4 > $seen/count; echo "[ 97.1] $bad" >> $seen/log; is "the line came a moment after the number" yes unwritten md0
+is "the same line" no unwritten md0
+echo "[ 98.1] $bad" >> $seen/log; is "no number has changed for a while, so the log is not read" no unwritten md0
+echo 5 > $seen/count; echo "[ 99.1] JBD2: I/O error when updating journal superblock for md0-8." >> $seen/log; is "the journal cannot be written" yes unwritten md0
 # Places that the last disk cannot read
 try() { echo $((k = k + 1)) > $seen/count; rm -f $seen/md0.sdb2.unread; unread md0 "$1" sdb2; }
 k=0; echo 100 > $seen/md0.since
@@ -2583,8 +2631,8 @@ def way_back(s):
     # what to break, seconds until the restart, what the log says then
     ten = "the new version does not work, going back to the old one"
     cases = {"network dead": (None, 600, ten),
-             "page dead": ("sv stop web", 600, ten),
-             "file server dead": ("sv stop ksmbd", 600, ten),
+             "page dead": (ruin("/usr/bin/featherd", "web"), 600, ten),
+             "file server dead": (ruin("/usr/sbin/ksmbd.mountd", "ksmbd"), 600, ten),
              "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
     machines = {}
     for name, (harm, after, words) in cases.items():

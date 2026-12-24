@@ -33,36 +33,66 @@ mounted() { grep -q " - ext4 /dev/$1 " /proc/self/mountinfo; }
 refuses() { # md: did something just not get onto the disks? An old file that cannot be read any more is no reason to stop
 	m=/sys/block/$1/md
 	[ "$(value "$m/array_state")" != broken ] || return 0 # the kernel itself refuses every write then
-	left='' n=0
+	left='' n=0 filling='' errors=''
 	for d in "$m"/dev-*; do
-		case ",$(value "$d/state")," in *,faulty,*) ;; *,in_sync,*) left="$left $d" n=$((n + 1)) ;; esac
+		p=${d##*dev-}
+		errors="$errors $(value "/sys/block/${p%%[0-9]*}/device/ioerr_cnt")"
+		case ",$(value "$d/state")," in *,in_sync,*) left="$left $d" n=$((n + 1)) ;; *,spare,*) filling=1 ;; esac
 	done
 	for d in $left; do
 		old=$seen/$1.${d##*dev-}
 		cat "$d/bad_blocks" > $seen/new 2> /dev/null
+		# "write_error": md sets it at the first refused write, never for a spot that only cannot be read, and it stays
+		error=''
+		case ",$(value "$d/state")," in *,write_error,*) error=1 ;; esac
 		# With two disks no spot is a reason to stop. And what this one had given up before the other one was gone says
-		# nothing about now
-		[ $n -gt 1 ] || [ ! -e "$old" ] || cmp -s $seen/new "$old" || ! lost "${d##*dev-}" $seen/new "$old" || return 0
+		# nothing about now. None of this needs the lines of the kernel about I/O errors: it writes at most 10 of them in 5
+		# seconds for all disks together, and the other disk, which has just died, may have used them up
+		if [ $n -eq 1 ] && [ -e "$old" ]; then
+			[ -z "$error" ] || [ -e "$old.error" ] || return 0
+			# The last disk gives up spots only where it could not write: what it cannot read, md does not note then. While
+			# a new disk is filled it does, for both of them. In doubt stop
+			if more $seen/new "$old"; then
+				if [ -z "$filling" ] || [ -n "$error" ] || lost "${d##*dev-}" $seen/new "$old"; then return 0; fi
+			fi
+		fi
 		cp $seen/new "$old"
+		if [ -n "$error" ]; then : > "$old.error"; else rm -f "/run/feather/watch/$1.${d##*dev-}.error"; fi
 	done
-	unwritten "$1"
+	unwritten "$1" "$errors"
 }
-# The other sign works for every kind of array, but only after the disk was asked again and again: ext4 counts its warnings,
-# and one of them says that the data of a file could not be written. Only a new one counts, and only since the last mount: after
-# both disks were gone for a moment, the old ones are still in the log
-unwritten() { # md
-	now=$(value "/sys/fs/ext4/$1/warning_count")
-	[ "$now" != "$(value "$seen/$1.warnings")" ] || return 1
+more() { # file-with-the-spots file-with-the-old-spots: is there a new one? Some may also be gone, because writing worked again
+	{ sed 's/^/old /' "$2"; sed 's/^/new /' "$1"; } | awk '
+		BEGIN { n = 0 }
+		$1 == "old" { a[n] = $2; b[n++] = $2 + $3 }
+		$1 == "new" {
+			hit = 0
+			for (i = 0; i < n; i++) if ($2 >= a[i] && $2 + $3 <= b[i]) hit = 1
+			if (!hit) found = 1
+		}
+		END { exit !found }'
+}
+# The other signs work for every kind of array. The data of a file could not be written: only seen after the disk was asked again
+# and again. Or the journal has given up: then the file system stops by itself, but not before somebody saves something again. Only a
+# new line counts, and only since the last mount: after both disks were gone for a moment, the old ones are still in the log
+unwritten() { # md errors-of-its-disks. The log is only read when a number has changed, and at the two looks after that
+	now="$(value "/sys/fs/ext4/$1/warning_count") $2"
+	again=$(value "$seen/$1.again")
+	if [ "$now" != "$(cat "$seen/$1.warnings" 2> /dev/null)" ]; then again=3; fi
+	[ "${again:-0}" -gt 0 ] || return 1
+	echo $((again - 1)) > "$seen/$1.again"
 	echo "$now" > "$seen/$1.warnings"
 	line=$(dmesg | awk -v fs="$1" '
 		index($0, "EXT4-fs (" fs "): mounted") { found = "" }
 		index($0, "EXT4-fs warning (device " fs "): ext4_end_bio") && index($0, "I/O error") && index($0, "writing to inode") { found = $0 }
+		index($0, "Aborting journal on device " fs "-") { found = $0 }
+		index($0, "JBD2: I/O error when updating journal superblock for " fs "-") { found = $0 }
 		END { print found }')
 	[ -n "$line" ] && [ "$line" != "$(cat "$seen/$1.line" 2> /dev/null)" ] || return 1
 	echo "$line" > "$seen/$1.line"
 }
-# The first sign, within seconds: the last working disk gives up spots. But md does that for a sector that cannot be
-# read, too. So look for the line of the kernel that says that writing failed, in one of the new spots
+# While a new disk is filled: was writing the reason for a new spot? The kernel writes at most 10 such lines in 5 seconds, so the one
+# for exactly this spot may be missing. But the request that failed first began at most 1280 KB before it
 lost() { # sda2 file-with-the-spots file-with-the-old-spots
 	disk=${1%%[0-9]*}
 	{
@@ -73,13 +103,14 @@ lost() { # sda2 file-with-the-spots file-with-the-old-spots
 	} | awk -v base="$(value "/sys/block/$disk/$1/start")" '
 		BEGIN { no = nn = 0 } # the spots are counted from the start of the partition
 		$1 == "old" { a[no] = $2; b[no++] = $2 + $3 }
-		$1 == "new" { c[nn] = $2; d[nn++] = $2 + $3 }
+		$1 == "new" {
+			known = 0
+			for (i = 0; i < no; i++) if ($2 >= a[i] && $2 + $3 <= b[i]) known = 1
+			if (!known) { c[nn] = $2; d[nn++] = $2 + $3 }
+		}
 		$1 == "try" {
 			at = $2 - base
-			hit = 0
-			for (i = 0; i < nn; i++) if (at >= c[i] && at < d[i]) hit = 1
-			for (i = 0; i < no; i++) if (at >= a[i] && at < b[i]) hit = 0
-			if (hit) found = 1
+			for (i = 0; i < nn; i++) if (at > c[i] - 2560 && at < d[i]) found = 1
 		}
 		END { exit !found }'
 }
