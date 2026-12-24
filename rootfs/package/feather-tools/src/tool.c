@@ -10,6 +10,7 @@
 //                                              name of the release (empty = none), one per line
 //   feather-tool unpack KEYFILE IMAGE OUT      checks an update and writes the part that is started to a
 //                                              new file OUT. What is checked is what was written
+//   feather-tool part KEYFILE KIND FILE [OUT]  the same two for a part of the system, such as KIND torrents-1
 //   feather-tool copy FROM TO STATUS           copies a USB stick into a new folder
 //
 // KEYFILE holds public keys, one per line, 64 hex digits each. A signature from any of them is good.
@@ -377,6 +378,10 @@ static int cmd_partition(char **a)
 //   FEATHERNAS-IMAGE 1\nversion=...\nbytes=...\nnotes=...\nsha512=<128 hex>\nsignature=<128 hex>\n
 // The Ed25519 signature covers everything in front of the word "signature".
 
+//
+// A part of the system begins with "FEATHERNAS-PART 1 KIND" instead, so neither can ever be taken for the other.
+static const char *first_line = "FEATHERNAS-IMAGE 1"; // what is expected
+
 struct update { int fd; char head[SECTOR + 1]; char *version, *notes, *release; long bytes; uint8_t hash[64], sig[64]; size_t signed_len; };
 
 static bool hex(const char *in, uint8_t *out, int n)
@@ -393,17 +398,20 @@ static bool hex(const char *in, uint8_t *out, int n)
 static const char *open_update(struct update *u, const char *path, bool only_head)
 {
 	static const char wrong[] = "this is not a featherNAS update", damaged[] = "the update file is damaged";
+	size_t first = strlen(first_line);
 	char *bytes, *notes, *sum, *sig, *end;
 	struct stat st;
 	u->fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (u->fd < 0 || fstat(u->fd, &st) < 0) return strerror(errno);
 	if (read(u->fd, u->head, SECTOR) != SECTOR) return wrong;
 	u->head[SECTOR] = 0;
-	if (strncmp(u->head, "FEATHERNAS-IMAGE 1\nversion=", 27) || !(bytes = strstr(u->head, "\nbytes=")) ||
+	if (strncmp(u->head, first_line, first) || strncmp(u->head + first, "\nversion=", 9))
+		return strncmp(u->head, "FEATHERNAS-PART ", 16) ? wrong : "this is another part";
+	if (!(bytes = strstr(u->head, "\nbytes=")) ||
 	    !(notes = strstr(bytes, "\nnotes=")) || !(sum = strstr(notes, "\nsha512=")) || !(sig = strstr(sum, "\nsignature=")))
 		return wrong;
 	u->signed_len = sig + 1 - u->head;
-	u->version = u->head + 27;
+	u->version = u->head + first + 9;
 	u->bytes = strtol(bytes + 7, &end, 10);
 	u->notes = notes + 7;
 	for (char *p = u->notes; p < sum; p++)
@@ -691,6 +699,12 @@ int main(int argc, char **argv)
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
 	if (argc == 5 && !strcmp(c, "copy")) return cmd_copy(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
-	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy FROM TO STATUS\n");
+	if ((argc == 5 || argc == 6) && !strcmp(c, "part")) {
+		static char line[64];
+		snprintf(line, sizeof line, "FEATHERNAS-PART 1 %s", argv[3]);
+		first_line = line;
+		return cmd_verify(argv[2], argv[4], false, argc == 6 ? argv[5] : NULL);
+	}
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | part KEY KIND FILE [OUT] | copy FROM TO STATUS\n");
 	return 2;
 }
