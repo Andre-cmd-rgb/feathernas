@@ -10,7 +10,7 @@ async function test() {
 	};
 	const did = [], rights = {};
 	nas.state.conf.can_rules = true;
-	let gone = null, can = 'write', bin = true, taken = [], stopped = 0;
+	let gone = null, can = 'write', bin = true, taken = [], stopped = 0, slow = 0;
 	nas.state.conf.shares = [nas.state.conf.shares[0], { ...nas.state.conf.shares[0], name: 'Large', path: '/srv/data/Large', bin: false }];
 	nas.live.rev = 'more';
 	nas.files = async (body, signal) => {
@@ -18,6 +18,7 @@ async function test() {
 		const raw = body.split('&').map(p => p.split('=')), q = k => raw.filter(p => p[0] === k).map(p => decode(p[1]));
 		const path = q('path')[0], word = q('do')[0];
 		did.push([word, path, ...raw.filter(p => !['do', 'path'].includes(p[0])).map(p => p.join('='))].filter(x => x !== undefined).join(' '));
+		if (word === 'list' && slow) await wait(slow);
 		if (word === 'list') return [{ can, bin, free: 5e11, rights: rights[path] || { own: false, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...(tree[path] || []), tree[path] ? { ok: true } : { ok: false, text: 'It is not there any more.' }];
 		if (word === 'count') {
 			await wait(300);
@@ -26,7 +27,7 @@ async function test() {
 		}
 		if (word === 'check') return [{ ok: true, taken, free: 5e11 }];
 		if (word === 'get') return [{ ok: true, id: 'abc' }];
-		if (word === 'del') { gone = tree[path]; tree[path] = gone.filter(r => !q('name').includes(r[1])); }
+		if (word === 'del') { const all = new Set(q('name')); gone = tree[path]; tree[path] = gone.filter(r => !all.has(r[1])); }
 		if (word === 'undo' && gone) tree.Photos = gone;
 		if (word === 'del') return [{ n: 1 }, { undo: 'u1', ok: true }];
 		return [{ ok: true }];
@@ -136,6 +137,14 @@ async function test() {
 	taken = []; sends.length = 0; upload([file('x', 5), file('y', 5)]); await wait(550); by('Cancel').click(); await wait(200);
 	ok(sends.length === 1 && /Stopped/.test($('#toasts').textContent), 'Cancel stops the rest as well', sends); all('#toasts button').forEach(b => b.click());
 
+	// Dropped files. Safari can say that a file is one and then not read it that way
+	sends.length = 0; dropped({ items: [{ kind: 'string' }, { kind: 'file', webkitGetAsEntry: () => ({ isFile: true, file: (_, j) => j() }), getAsFile: () => new File(['abc'], 'dropped.txt', { lastModified: 1798000000000 }) }] }); await wait(1000);
+	ok(sends.join() === '/api/put path=Photos/dropped.txt&how=new&time=1798000000 t 3', 'a dropped file is taken as it is', sends);
+
+	// A list that is read again while somebody goes on
+	press('b.jpg'); slow = 400; loadFiles(['a9.jpg']); await wait(100); press('2026'); await wait(600);
+	ok(picked() === '2026', 'what is selected while the list is on its way stays selected', picked()); loadFiles(['a9.jpg']); await wait(600); ok(picked() === 'a9.jpg', 'else what is new gets selected', picked()); slow = 0;
+
 	// Only looking
 	can = 'read'; await go('folders'); await go('folders/Photos/2026'); await wait(200);
 	ok(!$('#upload') && !$('#new'), 'without the right to change there are no buttons for it'); press('one.txt'); key('Delete'); await wait(50); ok(at('one.txt') && !$('dialog'), 'and Del does nothing'); can = 'write';
@@ -150,6 +159,8 @@ async function test() {
 	const t0 = performance.now(); await go('folders/Large'); for (let i = 0; i < 100 && F.wait; i++) await wait(100);
 	ok(F.rows.length === 100000 && all('*').length < 900, 'a folder with 100,000 files: only what one can see is on the page', [F.rows.length, all('*').length]);
 	key('End'); await wait(100); ok(names().includes('IMG_99999.jpg') && inWindow(at('IMG_99999.jpg')), 'End goes to the last one'); key('Home'); await wait(100); ok(names()[0] === 'IMG_0.jpg', 'Home to the first one');
+	F.pick = new Set(F.rows.map(r => r[1])); const t1 = Date.now(); await loadFiles(); ok(F.pick.size === 100000 && Date.now() - t1 < 3000, 'read again with everything selected', Date.now() - t1);
+	const t2 = Date.now(); key('Delete'); ok(!F.rows.length && Date.now() - t2 < 3000, 'and everything deleted, without a long wait', Date.now() - t2); await wait(500);
 	key('Backspace'); await wait(100); ok(location.hash === '#folders' && picked() === 'Large', 'Backspace goes up, and the folder one comes from is selected', [location.hash, picked()]);
 	if (phone) { press('Photos', { touch: true }); await wait(300); ok($('h1').textContent === 'Photos', 'one tap opens a folder on a phone'); press('b.jpg', { touch: true }); await wait(100); ok($('dialog') && /Picture/.test($('dialog').textContent), 'and shows the properties of a file'); key('Escape'); }
 	const W = document.documentElement; ok(W.scrollWidth <= W.clientWidth && W.scrollHeight <= innerHeight + 1, 'the list scrolls, the page does not', [W.scrollWidth, W.scrollHeight, innerHeight]);

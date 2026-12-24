@@ -1099,12 +1099,16 @@ function shareRows() {
 let stopList = null;
 async function loadFiles(select = [...F.pick]) {
   stopList?.abort();
-  const stop = stopList = new AbortController(), path = F.path, got = [];
+  const stop = stopList = new AbortController(), path = F.path, got = [], was = F.pick, size = was.size;
   const done = () => {
+    // What was selected while the list was on its way stays selected
+    const mine = F.pick !== was || F.pick.size !== size, at = F.rows[F.at]?.[1], names = new Set(got.map(r => r[1]));
     F.rows = got;
     sortFiles();
-    F.pick = new Set(select.filter(n => got.some(r => r[1] === n)));
-    if (F.pick.size) { F.at = F.from = got.findIndex(r => F.pick.has(r[1])); toRow(F.at); }
+    F.pick = new Set((mine ? [...F.pick] : select).filter(n => names.has(n)));
+    if (!F.pick.size) return;
+    F.at = F.from = Math.max(0, got.findIndex(r => mine ? r[1] === at : F.pick.has(r[1])));
+    if (!mine) toRow(F.at);
   };
   F.wait = true;
   F.wrong = '';
@@ -1383,7 +1387,7 @@ function removeRows() {
   }
   const names = all.map(r => r[1]), path = F.path;
   const go = async how => {
-    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), next = F.rows[Math.max(...all.map(r => F.rows.indexOf(r))) + 1]?.[1];
+    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), next = F.rows[F.rows.findLastIndex(r => F.pick.has(r[1]) && !isBin(r)) + 1]?.[1];
     // They are gone from the list at once. If something goes wrong, the list is read again
     F.rows = F.rows.filter(r => !F.pick.has(r[1]));
     F.pick = new Set(next === undefined ? [] : [next]);
@@ -1632,9 +1636,9 @@ async function dropped(data) {
       for (let part; (part = await new Promise((r, j) => reader.readEntries(r, j))).length;) for (const e of part) await look(e, below);
     }
   };
-  const entries = [...data.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
-  if (!entries.length) return upload([...data.files].map(file => ({ dir: path, name: file.name, file })));
-  try { for (const e of entries) await look(e, path); } catch { return say('The browser could not read these files.', 'bad'); }
+  // Both have to be asked for at once, later the browser has forgotten them
+  const all = [...data.items].filter(i => i.kind === 'file').map(i => [i.webkitGetAsEntry?.(), i.getAsFile()]);
+  try { for (const [e, file] of all) if (e?.isDirectory) await look(e, path); else if (file) items.push({ dir: path, name: file.name, file }); } catch { return say('The browser could not read these files.', 'bad'); }
   for (const d of dirs) await talk('new', d.slice(0, -1), { name: d[d.length - 1] });
   if (dirs.length && !items.length) return loadFiles();
   upload(items);
