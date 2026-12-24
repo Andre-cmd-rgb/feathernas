@@ -1,0 +1,21 @@
+e2fsck -y: never write over a block that it cannot read
+
+With -y, e2fsck answers "Ignore error?" and "Force rewrite?" with yes after a
+read error, and writes zeros over the block. Its content may be readable the
+next time, or it may only be on md's list of bad blocks after a refused
+write. One block of the inode table is 16 files, the first one all names.
+
+End there, like -p does. "disks" then opens the data area for reading only.
+
+--- a/e2fsck/ehandler.c
++++ b/e2fsck/ehandler.c
+@@ -58,6 +58,9 @@
+ 	else
+ 		printf(_("Error reading block %lu (%s).  "), block,
+ 		       error_message(error));
++	/* "Yes" to everything does not mean to lose what is still there */
++	if (ctx->options & E2F_OPT_YES)
++		ctx->options |= E2F_OPT_PREEN;
+ 	preenhalt(ctx);
+
+ 	/* Don't rewrite a block past the end of the FS. */
