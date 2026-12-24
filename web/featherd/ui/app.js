@@ -1410,7 +1410,9 @@ const eraser = (mode, devs, done) => dialog(devs.length > 1 ? 'Erase both disks?
     if (!d.isConnected) return;
     if (!r.ok) return fill(box, h('p', { class: 'error', role: 'alert' }, r.text));
     const plan = JSON.parse(r.text);
-    const word = field('Type ERASE to go on', { maxlength: 5, required: true, autocapitalize: 'characters' }, '', v => v.trim() !== 'ERASE' && 'Type the word ERASE in capital letters.');
+    // The helper wants the longer words if only the settings of this NAS are lost, and these disks have its files
+    const say = me.lost && plan.disks.some(d => d.state === 'feather') ? 'ERASE MY FILES' : 'ERASE';
+    const word = field('Type ' + say + ' to go on', { maxlength: say.length, required: true, autocapitalize: 'characters' }, '', v => v.trim() !== say && 'Type ' + say + ' in capital letters.');
     const pw = me.phase === 'ready' && password('Your password', 'current-password');
     box.replaceWith(form(h('div', { class: 'body' }, h('div', { class: 'warned' },
       h('b', {}, 'Everything on ' + (plan.disks.length > 1 ? 'these disks' : 'this disk') + ' will be gone for good:'),
@@ -2654,7 +2656,7 @@ function stepYou() {
       err, withCode, h('div', { class: 'foot' }, button('Back', () => { waiting = null; code = null; draw(); }), other));
     if (pressed === 'yours') listen();
   };
-  const draw = () => wizard(0, 'input', stepForm([h('h1', {}, 'Create your login'), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', prove));
+  const draw = () => wizard(0, 'input', stepForm([h('h1', {}, me.lost ? 'Create a new login' : 'Create your login'), me.lost && warning('The settings of this NAS cannot be read. Your files are still on the disks, and nothing is erased. With a new login you can use them again.'), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', prove));
   draw();
 }
 
@@ -2728,6 +2730,7 @@ function stepDisks(looked) {
 
   const earlier = found.find(d => d.state === 'feather' && d.detail);
   const why = failed && h('p', { class: 'error', role: 'alert' }, failed.text);
+  const over = () => button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); });
   if (earlier && !draft.erase) {
     return wizard(2, '', title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
       h('div', { class: 'acts' }, button('Keep my files', async () => {
@@ -2735,7 +2738,7 @@ function stepDisks(looked) {
         if (!r.ok) return say(r.text, 'bad');
         await poll();
         working();
-      }, 'main'), button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
+      }, 'main'), !me.lost && over()), me.lost && h('details', { class: 'slim gap' }, h('summary', {}, 'I do not need my files any more', pic('down')), h('div', { class: 'acts' }, over())), foot(1));
   }
 
   const [a, b] = found, min = b && Math.min(a.bytes, b.bytes);

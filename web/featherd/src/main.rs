@@ -32,10 +32,11 @@ const MAX_CONNECTIONS: usize = 32;
 const MAX_PER_DEVICE: usize = 12;
 const STACK: usize = 128 * 1024;
 
-const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|copy|trouble|failed|readonly]]
+const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|lost|copy|trouble|failed|readonly]]
 
   --demo          made-up data, changes only in memory, listens on 127.0.0.1:8080
   --demo=setup    a NAS that starts for the first time
+  --demo=lost     a NAS whose settings cannot be read. Its files are still on the disks
   --demo=first    the same, freshly installed: 15 minutes for the button
   --demo=copy     the first copy of a new mirror is still running
   --demo=trouble  a NAS that needs attention

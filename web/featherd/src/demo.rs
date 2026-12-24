@@ -100,7 +100,7 @@ const HOURS: [u64; 24] = [100, 70, 5, 60, 90, 30, 0, 0, 0, 0, 0, 0, 0, 0, 4, 40,
 
 impl Demo {
     pub fn new(kind: &str) -> Demo {
-        let fresh = kind == "setup" || kind == "first";
+        let fresh = matches!(kind, "setup" | "first" | "lost");
         let mut conf = Conf::parse("[global]\n\tforce user = feather-files\n");
         let user = |n: &str, l| (n.to_string(), l);
         if !fresh {
@@ -112,6 +112,7 @@ impl Demo {
         let inner = Arc::new(Mutex::new(Inner {
                 trouble: kind == "trouble",
                 first: kind == "first",
+                lost: kind == "lost",
                 failed: kind == "failed",
                 healing: None,
                 readonly: kind == "readonly",
@@ -171,6 +172,10 @@ impl Demo {
     pub fn first_start(&self) -> bool {
         let i = self.lock();
         i.first && i.login.is_none()
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lock().lost
     }
 
     pub fn stored_login(&self) -> Option<String> {
@@ -298,6 +303,7 @@ impl Demo {
 
     fn scan(i: &Inner) -> Json {
         let state = |bay: u64| match i.mode {
+            "" if i.lost => ("feather", "0123abcd:4567cdef:89ab0123:cdef4567"),
             "" => ("foreign", if bay == 1 { "QNAP system" } else { "ntfs" }),
             "single" if bay == 2 => ("blank", ""),
             _ if i.trouble && bay == 2 => ("blank", ""),
@@ -511,7 +517,7 @@ impl Demo {
                 let picked = all.get("disks").items().iter().filter(hit).cloned().collect();
                 Ok(obj! { "token": Json::Str(hex(&t)), "disks": Json::Arr(picked) }.text())
             }
-            Cmd::DisksCreate { token } => {
+            Cmd::DisksCreate { token, .. } => {
                 if i.ready {
                     check(i, secrets[0])?;
                 }
@@ -567,7 +573,8 @@ impl Demo {
                 i.notes.retain(|n| n != text);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
+            Cmd::DisksAdopt { .. } => work(i, "disks", "Opening your data", 2, false, "", Json::Null, |i| i.mode = "mirror"),
+            Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
         }
     }
 }
@@ -578,7 +585,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
+        for kind in ["", "setup", "first", "lost", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
                 assert_eq!(Json::parse(&j.text()), Some(j));

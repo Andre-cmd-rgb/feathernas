@@ -7,6 +7,8 @@ use crate::{names, Msg, Res};
 
 /// What a person must type before disks are erased.
 pub const ERASE: &str = "ERASE";
+/// The same if only the settings of the NAS are lost, and the disks still have its files.
+pub const ERASE_FILES: &str = "ERASE MY FILES";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -93,7 +95,8 @@ pub enum Cmd {
     /// Says exactly what would be erased and returns a token for that
     DisksPlan { mode: Mode, disks: Vec<String> },
     /// Erases. The page's password on stdin once setup is finished, before that an empty line
-    DisksCreate { token: String },
+    /// `files`: somebody has typed that the files of this NAS shall go too
+    DisksCreate { token: String, files: bool },
     DisksSpeed { disk: String },
     /// Compares both halves of the mirror
     DisksCheck,
@@ -212,10 +215,10 @@ impl Cmd {
                 if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(BAD);
                 }
-                if *word != ERASE {
+                if *word != ERASE && *word != ERASE_FILES {
                     return Err("Type ERASE in capital letters to go on.".into());
                 }
-                Cmd::DisksCreate { token: token.to_string() }
+                Cmd::DisksCreate { token: token.to_string(), files: *word == ERASE_FILES }
             }
             ["disks", "speed", d] => Cmd::DisksSpeed { disk: names::disk(d)?.to_string() },
             ["disks", "check"] => Cmd::DisksCheck,
@@ -273,7 +276,7 @@ impl Cmd {
                 v.extend(disks.iter().cloned());
                 v
             }
-            Cmd::DisksCreate { token } => own(&["disks", "create", token, ERASE]),
+            Cmd::DisksCreate { token, files } => own(&["disks", "create", token, if *files { ERASE_FILES } else { ERASE }]),
             Cmd::DisksSpeed { disk } => own(&["disks", "speed", disk]),
             Cmd::DisksCheck => own(&["disks", "check"]),
             Cmd::SetupFinish => own(&["setup", "finish"]),
@@ -376,8 +379,10 @@ mod tests {
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Cmd::parse(&v).unwrap().args(), v);
         }
-        let v = ["disks", "create", T, "ERASE"];
-        assert_eq!(Cmd::parse(&v).unwrap().args(), v);
+        for word in ["ERASE", "ERASE MY FILES"] {
+            let v = ["disks", "create", T, word];
+            assert_eq!(Cmd::parse(&v).unwrap().args(), v);
+        }
     }
 
     #[test]
@@ -398,7 +403,9 @@ mod tests {
             assert!(Cmd::parse(&v).is_err(), "{a:?} must be refused");
         }
         assert!(Cmd::parse(&["disks", "create", T]).is_err());
-        assert!(Cmd::parse(&["disks", "create", T, "erase"]).unwrap_err().contains("ERASE"));
+        for word in ["erase", "ERASE MY", "ERASE  MY FILES", ""] {
+            assert!(Cmd::parse(&["disks", "create", T, word]).unwrap_err().contains("ERASE"));
+        }
         let many: Vec<String> = (0..33).map(|i| format!("u{i}=read")).collect();
         let mut v = vec!["share", "add", "x"];
         v.extend(many.iter().map(String::as_str));

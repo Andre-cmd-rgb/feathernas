@@ -275,11 +275,18 @@ impl App {
             #[cfg(any(test, not(target_arch = "arm")))]
             Source::Demo(d) => d.first_start(),
         };
+        let lost = match &self.source {
+            Source::System(s) => s.lost(),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.lost(),
+        };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
             // The page can say that there are 15 minutes for the button
             "first_start": Json::Bool(first),
+            // This is no new NAS: its settings cannot be read, but the files are still there
+            "lost": Json::Bool(lost),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "look": Json::str(settings::look(conf.get("look").as_str())),
             "address": Json::str(local.to_string()),
@@ -699,6 +706,13 @@ mod tests {
             let s = b.post("/api/do", body).0;
             assert!(s == 400 || s == 403, "{body} {s}");
         }
+    }
+
+    #[test]
+    fn lost_settings() {
+        assert_eq!(Browser::new("setup").get("/api/hello").1.get("lost").as_bool(), Some(false));
+        let hello = Browser::new("lost").get("/api/hello").1;
+        assert_eq!((hello.get("phase").as_str(), hello.get("lost").as_bool()), (Some("claim"), Some(true)));
     }
 
     #[test]

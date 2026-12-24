@@ -73,12 +73,12 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::DisksRetry => disks::retry(env),
         Cmd::DisksScan => disks::scan(env).map(|_| String::new()),
         Cmd::DisksPlan { mode, disks } => disks::plan(env, *mode, disks),
-        Cmd::DisksCreate { token } => {
+        Cmd::DisksCreate { token, files } => {
             // After setup, a stolen session must not be enough to erase anything
             if env.has(DONE) {
                 check_admin(env, secrets[0])?;
             }
-            disks::create(env, token)
+            disks::create(env, token, *files)
         }
         Cmd::DisksAdopt { id } => disks::adopt(env, id),
         Cmd::DisksSpeed { disk } => disks::speed(env, disk),

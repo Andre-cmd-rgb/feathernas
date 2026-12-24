@@ -1376,6 +1376,26 @@ mod with_programs {
     }
 
     #[test]
+    fn lost_settings_are_no_reason_to_erase_files() {
+        let t = with_disks("lost");
+        let plan = "disks|plan|safe|sda|sdb";
+        let create = |t: &Tree, word: &str| t.run(&format!("disks|create|{}|{word}", token(t, plan)), "\n");
+        t.put("/sdb", "feather");
+        t.put("/run/feather/settings.lost", "");
+        let said = create(&t, "ERASE").unwrap_err();
+        assert!(said.contains("files are still on these disks") && t.calls().is_empty(), "{said} {:?}", t.calls());
+        create(&t, "ERASE MY FILES").unwrap();
+        assert_eq!(t.calls(), ["setup mirror sda sdb"]);
+        // Other disks, or a NAS that knows its settings: one word is enough
+        t.put("/sdb", "foreign");
+        create(&t, "ERASE").unwrap();
+        t.put("/sdb", "feather");
+        std::fs::remove_file(t.0.path("/run/feather/settings.lost")).unwrap();
+        create(&t, "ERASE").unwrap();
+        assert_eq!(t.calls().len(), 3);
+    }
+
+    #[test]
     fn erase_only_what_was_shown() {
         let t = with_disks("plan");
         let plan = "disks|plan|safe|sda|sdb";
