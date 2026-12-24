@@ -612,8 +612,13 @@ function strip() {
     job?.el.remove();
     job = null;
     if (none) return;
+    // Folders with rules of their own are not deleted from the recycle bin without a yes. The question waits until somebody has time for it
+    const ask = j.name === 'bin' && j.result?.ask, more = ask && emptying && ['Delete as well', () => {
+      store.set('seen', j.at);
+      sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, 'sure'), true);
+    }];
     const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
-      : say(j.text, j.state === 'failed' ? 'bad' : 'good', true);
+      : say(j.text, j.state === 'failed' ? 'bad' : ask ? 'info' : 'good', true, more);
     if (on) { toasts.append(el); speak(j.text); }
     else el.lastChild.addEventListener('click', () => store.set('seen', j.at));
     job = { at: j.at, on, el };
@@ -647,6 +652,7 @@ async function poll() {
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
       if (!conf || over || (old && old.rev !== live.rev)) await refresh();
+      if (over && live.job?.name === 'bin' && page === 'folders' && inBin()) loadFiles();
       if (over && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
       strip();
     }
@@ -1620,14 +1626,19 @@ function folderWho(r) {
     });
   });
 }
+// The shared folder whose recycle bin was emptied last
+let emptying = '';
+async function emptyBin(shut, ...sure) {
+  const r = await change(['share', 'empty-bin', emptying, ...sure]);
+  if (!r.ok) return r.text;
+  shut();
+  poll();
+}
 const binWindow = f => dialog('Recycle bin of ' + f.name, shut => {
-  const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the folder “Recycle bin”.', f.bin);
-  const gone = () => { sure('Empty the recycle bin?', 'The deleted files of ' + f.name + ' will be gone for good.', 'Empty it', async close => {
-    const r = await change(['share', 'empty-bin', f.name]);
-    if (!r.ok) return r.text;
-    close();
-    shut();
-    poll();
+  const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the folder “Recycle bin”.' + (conf.conf.can_rules ? ' Folders with rules of their own wait until you empty it.' : ''), f.bin);
+  const gone = () => { sure('Empty the recycle bin?', 'The deleted files of ' + f.name + ' will be gone for good.', 'Empty it', close => {
+    emptying = f.name;
+    return emptyBin(() => { close(); shut(); });
   }, true); };
   return form(h('div', { class: 'body' }, bin, f.bin && button('Empty it now', gone)), windowFoot(shut, submit('Save')), () =>
     apply(shut, 'Saved.', ...(bin.input.checked !== f.bin ? [[['share', 'bin', f.name, bin.input.checked ? 'on' : 'off']]] : [])));

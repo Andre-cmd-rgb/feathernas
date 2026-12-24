@@ -315,6 +315,7 @@ impl Demo {
             Cmd::FolderSame { share, path } => self.files.set_rules(share, path, None)?,
             _ => {}
         }
+        let gone = if let Cmd::ShareEmptyBin { name } = cmd { self.files.empty_bin(name, true)?.0 } else { 0 };
         let mut i = self.lock();
         i.rev += 1;
         let i = &mut *i;
@@ -356,7 +357,7 @@ impl Demo {
                 ok
             }
             Cmd::ShareEmptyBin { .. } => {
-                work(i, "bin", "Emptying the recycle bin", 3, false, "The recycle bin is empty. 12 files deleted.", Json::Null, |_| ())
+                work(i, "bin", "Emptying the recycle bin", 3, false, &format!("The recycle bin is empty. {gone} files deleted."), Json::Null, |_| ())
             }
             Cmd::UserAdd { name, access } => {
                 names::password(secrets[0])?;

@@ -216,6 +216,30 @@ impl DemoFiles {
         })
     }
 
+    /// `share empty-bin`. Returns how many files are gone, and which folders with rules of their own are still there
+    pub fn empty_bin(&self, share: &str, sure: bool) -> Res<(u64, Vec<String>)> {
+        fn clean(n: &mut Node, sure: bool, done: &mut (u64, Vec<String>)) {
+            n.kids.retain_mut(|k| {
+                if !k.e.dir {
+                    done.0 += 1;
+                    return false;
+                }
+                if k.rules.is_some() && !sure {
+                    done.1.push(String::from_utf8_lossy(&k.e.name).into_owned());
+                    return true;
+                }
+                clean(k, sure, done);
+                !k.kids.is_empty()
+            });
+        }
+        let mut done = (0, vec![]);
+        self.with(&Spot { share: share.into(), path: vec![BIN.into()] }, |n| {
+            clean(n, sure, &mut done);
+            Ok(())
+        })?;
+        Ok(done)
+    }
+
     fn parent(at: &Spot) -> (Spot, &[u8]) {
         let (last, up) = at.path.split_last().expect("never the share itself");
         (Spot { share: at.share.clone(), path: up.to_vec() }, last)
@@ -602,6 +626,16 @@ mod tests {
         d.set_rules("Photos", "2025", Some(vec![("robin".into(), Level::Read)])).unwrap();
         assert_eq!(back(&d, &m).left.len(), 1);
         assert_eq!(names(&d, "Photos/Recycle bin/2025/Garden").len(), 1, "it stays in the bin");
+    }
+
+    #[test]
+    fn emptying_the_bin_leaves_folders_with_rules() {
+        let d = demo();
+        assert!(delete(&d, "Films", &["Private", "notes.txt", "To sort"], true).0.is_ok());
+        assert_eq!(d.empty_bin("Films", false).unwrap(), (58, vec!["Private".to_string()]));
+        assert_eq!(names(&d, "Films/Recycle bin"), ["Private"]);
+        assert_eq!(d.empty_bin("Films", true).unwrap(), (18, vec![]));
+        assert!(names(&d, "Films/Recycle bin").is_empty());
     }
 
     #[test]
