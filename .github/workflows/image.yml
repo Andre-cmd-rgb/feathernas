@@ -3,7 +3,7 @@
 name: Image
 on:
   push:
-    branches: [main, ci]
+    branches: [main, 'try/**']
     paths: &paths
       - 'boot/**'
       - 'kernel/**'
@@ -50,6 +50,8 @@ defaults:
 jobs:
   build:
     name: Build
+    # A pull request from a try/ branch was tested by the push already
+    if: ${{ !startsWith(github.head_ref, 'try/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -63,6 +65,7 @@ jobs:
         - /opt/hostedtoolcache:/runner/tools
     outputs:
       version: ${{ steps.version.outputs.version }}
+      groups: ${{ steps.version.outputs.groups }}
     env:
       BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
       CACHES: ${{ inputs.clean && 'none, built from the sources' || 'may contain parts of earlier runs' }}
@@ -92,6 +95,7 @@ jobs:
           [[ $version =~ ^20[0-9]{2}\.[0-9]{2}\.[0-9]{2}([.][0-9]+)?$ ]] || { echo "::error::$version is not a version like 2026.12.24"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "groups=$(python3 .github/scripts/emulator-tests.py groups)" >> "$GITHUB_OUTPUT"
           mkdir -p "$OUT"
           df -h /root; nproc; free -m
 
@@ -145,7 +149,7 @@ jobs:
         if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
         run: bash .github/scripts/buildroot.sh trim
       - name: Keep the compiler
-        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/br
@@ -156,7 +160,7 @@ jobs:
         if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' }}
         run: bash .github/scripts/buildroot.sh trim
       - name: Keep the packages
-        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -164,7 +168,7 @@ jobs:
             /root/feathernas/tree
           key: packages-${{ steps.keys.outputs.packages }}
       - name: Keep the downloads
-        if: ${{ !inputs.clean && steps.downloads.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.clean && steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/dl
@@ -182,7 +186,7 @@ jobs:
       - name: Image for the emulator
         run: bash .github/scripts/image.sh emulator && ccache -s
       - name: Keep compiled kernel files
-        if: ${{ !inputs.clean && !cancelled() }}
+        if: ${{ !inputs.clean && !cancelled() && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/ccache
@@ -219,6 +223,8 @@ jobs:
   # What runs on NASes out there, for the test of the way from there to here. Its system is built once and kept
   older:
     name: Older version
+    # A pull request from a try/ branch was tested by the push already
+    if: ${{ !startsWith(github.head_ref, 'try/') }}
     outputs:
       there: ${{ steps.there.outputs.there }}
     runs-on: ubuntu-24.04
@@ -263,7 +269,7 @@ jobs:
         if: ${{ steps.system.outputs.cache-hit != 'true' }}
         run: bash .github/scripts/older.sh system "$PWD/older"
       - name: Keep its system
-        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.system.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: older
@@ -300,11 +306,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The groups of .github/scripts/emulator-tests.py. The report fails if a test is in none of them
-        group: [base, disks, setup, foreign, update, faults, first-start, way-back, idle]
+        # From .github/scripts/emulator-tests.py. The report fails if a test is in none of them
+        group: ${{ fromJSON(needs.build.outputs.groups) }}
     container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     env:
       GROUP: ${{ matrix.group }}
+      IDLE_MINUTES: ${{ inputs.clean && 30 || 10 }} # a release waits longer
     steps:
       - name: git for the checkout
         run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
