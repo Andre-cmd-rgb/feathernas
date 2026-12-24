@@ -1,11 +1,11 @@
-# A version tag such as v2026.12.24.5 makes a DRAFT of a release: everything is built again from the sources,
+# A tag such as v0.7 makes a DRAFT of a release: everything is built again from the sources,
 # tested, and put on GitHub with the source of all parts, but not signed and not visible. The owner compares it
 # with a build of their own, signs and publishes with scripts/release-sign.sh. No workflow ever has the key.
 # Started by hand ("Run workflow") it does the same for the current day and makes no draft. See docs/releases.md
 name: Release
 on:
   push:
-    tags: ['v20[0-9][0-9].[0-9][0-9].[0-9][0-9]', 'v20[0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]+']
+    tags: ['v[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions: {}
@@ -27,6 +27,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      release: ${{ steps.check.outputs.release }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/image.yml
     with:
+      release: ${{ needs.check.outputs.release }}
       version: ${{ needs.check.outputs.version }}
       clean: true
 
@@ -82,5 +84,6 @@ jobs:
       - name: Draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.check.outputs.release }}
           VERSION: ${{ needs.check.outputs.version }}
-        run: bash .github/scripts/release-draft.sh "$RUNNER_TEMP/image" "$VERSION"
+        run: bash .github/scripts/release-draft.sh "$RUNNER_TEMP/image" "$RELEASE" "$VERSION"

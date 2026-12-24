@@ -6,6 +6,7 @@
 #   buildroot/       Buildroot itself, and "make legal-info": sources, patches and licences of every package
 #   rust-crates/     the crates in the web programs, complete
 #   rust/            licences of Rust's standard library
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 # shellcheck source=../../rootfs/versions.sh
@@ -28,7 +29,7 @@ env -u CC -u CFLAGS BR2_DL_DIR="$WORK/dl" FORCE_UNSAFE_CONFIGURE=1 PATH=/usr/loc
 # The tools that only ran on the build computer (compiler, Python, ...) are not in the image
 rm -rf "$WORK/br/legal-info"/host-{sources,licenses}
 cp -R "$WORK/br/legal-info" "$d/buildroot/"
-unknown=$(awk -F'","' 'NR > 1 && ($3 == "unknown" || $4 == "not saved") {print $1}' "$d/buildroot/legal-info/manifest.csv" | tr -d '"' | tr '\n' ' ')
+unknown=$(awk -F'","' 'NR > 1 && ($3 == "unknown" || $4 == "" || $4 == "not saved") {print $1}' "$d/buildroot/legal-info/manifest.csv" | tr -d '"' | tr '\n' ' ')
 [ -z "$unknown" ] || note "Licences" "Buildroot knows no licence text for: $unknown"
 
 (cd "$repo/web" && cargo vendor --locked --quiet "$d/rust-crates" > /dev/null)

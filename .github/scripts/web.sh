@@ -1,8 +1,8 @@
 #!/bin/bash
-# web.sh test         unit tests of the web page and its helper on this computer
 # web.sh arm [DIR]    the programs for the NAS, with their size limit; everything the image needs goes to DIR
 # web.sh together     both ARM programs together in a made-up system (web/tests/e2e.sh). Needs root by sudo,
 #                     and the page in a browser (web/tests/ui_*.sh)
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 what=$1 dist=${2:-}
@@ -13,13 +13,6 @@ fi
 cd "$repo/web" || exit
 target=armv5te-unknown-linux-musleabi
 case $what in
-test)
-	# One after the other: tests that start programs disturb each other on a busy computer
-	cargo test --locked --workspace -- --test-threads=1 2>&1 | tee /tmp/web-test.log || failed "Web tests" "see the log"
-	n=$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' /tmp/web-test.log | awk '{s += $1} END {print s + 0}')
-	[ "$n" -gt 0 ] || failed "Web tests" "no test was run"
-	passed "Web tests" "$n tests"
-	;;
 arm)
 	if [ -s build.sh ]; then
 		sh build.sh || failed "Web programs for the NAS" "does not compile"
@@ -61,5 +54,5 @@ together)
 		if why=$(grep -m 1 '^SKIPPED' /tmp/ui.log); then not_tested "Web page in a browser" "${why#SKIPPED: }"; else passed "Web page in a browser" "web/$t"; fi
 	done
 	;;
-*) sed -n '2,5s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,4s/^# *//p' "$0"; exit 2 ;;
 esac

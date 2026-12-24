@@ -1,5 +1,6 @@
 #!/bin/bash
 # The exact Rust version from tools.env, with the target of the NAS. rustup checks what it downloads
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 if ! command -v rustup > /dev/null; then

@@ -1,5 +1,6 @@
 #!/bin/bash
-# The workflows (actionlint) and every shell script of the project (shellcheck)
+# The workflows (actionlint), then what needs no compiler, with the shellcheck of .github/tools.env
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 bin=$(mktemp -d)
@@ -17,12 +18,6 @@ loose=$(grep -nE '^\s*(- )?uses:' .github/workflows/*.yml | grep -vE 'uses: (\./
 actionlint || failed "Workflows" "see the log"
 passed "Workflows" "actionlint, all actions pinned to a commit"
 
-mapfile -t files < <(shell_files)
-shellcheck -S error "${files[@]}" || failed "Shell scripts" "shellcheck found errors, see the log"
-shellcheck -S warning .github/scripts/*.sh || failed "Shell scripts" "warnings in .github/scripts"
-warnings=$(shellcheck -S warning -f gcc "${files[@]}" || true)
-if [ -n "$warnings" ]; then
-	echo "Warnings, for information (they do not stop the run):"
-	echo "$warnings"
-fi
-passed "Shell scripts" "${#files[@]} files without errors, $(grep -c . <<< "$warnings" || true) warnings in the log"
+# Licence lines, links, generated files, shellcheck, pyflakes
+sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pyflakes3 > /dev/null
+bash .github/scripts/checks.sh "Files, shell and Python" files shell python

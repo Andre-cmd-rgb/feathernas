@@ -10,9 +10,9 @@ What people who use or build featherNAS notice. The newest release is at the top
 - One command each to check, build and test: `make check`, `make image`, `make test`.
 - The kernel scripts build in `~/.cache/feathernas`, like everything else.
 
-## v0.7
-The first release, for the QNAP TS-219P+ only. The [README](README.md#what-works) says what has run on a real NAS and what only
-in the emulator.
+## v0.7, not published
+The first version that ran on a real NAS, for the QNAP TS-219P+ only. The [README](README.md#what-works) says what has run
+there and what only in the emulator.
 
 - **Start** from a small area on the disks. QNAP's system stays in the flash memory as the way back. Every start has one try,
   a watchdog, and somewhere to go if it fails.

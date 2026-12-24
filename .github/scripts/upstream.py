@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Looks for new versions of everything the image is made of and writes them into the working tree.
 
   upstream.py OUTDIR      OUTDIR/upstream.patch (empty = nothing new), OUTDIR/body.md, OUTDIR/title

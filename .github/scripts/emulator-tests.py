@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """tests/tests.py in groups, each on a computer of its own, and one report of all.
 
   emulator-tests.py run GROUP IMAGE WORK REPORT     runs the tests of one group
@@ -47,8 +48,9 @@ def run(group, image, work, report):
     named = set().union(*GROUPS.values())
     tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == "base" and k not in named)}
     names = [k for k, (_, need) in tests.items() if not need]
-    code = subprocess.run([sys.executable, "-u", TESTS, image, "--work", work, "--report", report, "--only", f"^({'|'.join(names)})$"]).returncode
-    sys.exit(code)
+    with open(os.path.join(os.path.dirname(report), "not-tested.txt"), "w", encoding="utf-8") as f:
+        f.writelines(f"| {title} | **not tested**, needs a second image ({need}) | |\n" for title, need in tests.values() if need)
+    sys.exit(subprocess.run([sys.executable, "-u", TESTS, image, "--work", work, "--report", report, "--only", f"^({'|'.join(names)})$"]).returncode)
 
 
 def section(text, title):
@@ -62,8 +64,8 @@ def merge(folder, report):
     texts = [open(r, encoding="utf-8").read() for r in sorted(glob.glob(os.path.join(folder, "*", "report.md")))]
     if not texts:
         sys.exit("no group has a report")
-    tests = all_tests().values()
-    skipped = [f"| {title} | **not tested**, needs a second image ({need}) | |" for title, need in tests if need]
+    tests = all_tests()
+    skipped = [row for p in sorted(glob.glob(os.path.join(folder, "*", "not-tested.txt"))) for row in open(p, encoding="utf-8").read().splitlines()]
     want = len(tests) - len(skipped)
     results = [row for x in texts for row in section(x, None)]
     failed = [row for row in results if "| ok |" not in row]

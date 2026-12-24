@@ -1,6 +1,7 @@
 #!/bin/bash
 # upstream-propose.sh DIR     puts what upstream.py found on the branch upstream/update, starts the tests
 # there and opens a pull request, or updates the open one. Needs GH_TOKEN. Never touches another branch
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 dir=$1 branch=upstream/update base=${GITHUB_REF_NAME:?}

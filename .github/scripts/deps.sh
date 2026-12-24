@@ -1,5 +1,6 @@
 #!/bin/bash
 # deps.sh kernel|image|test     Debian packages for a job that runs in the Debian 13 container
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 kernel="bc bison build-essential ca-certificates ccache cpio curl flex gcc-arm-linux-gnueabi git kmod lz4

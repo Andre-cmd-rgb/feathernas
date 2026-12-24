@@ -24,6 +24,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      release:
+        description: Name of the release, for example v0.7. Empty = none
+        type: string
+        default: ''
       version:
         description: Version of the image, for example 2026.12.24
         type: string
@@ -62,6 +66,7 @@ jobs:
     env:
       BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
       CACHES: ${{ inputs.clean && 'none, built from the sources' || 'may contain parts of earlier runs' }}
+      RELEASE: ${{ inputs.release }}
       CCACHE_DIR: /root/ccache
       CCACHE_MAXSIZE: 1200M
     steps:
@@ -211,9 +216,83 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # What runs on NASes out there, for the test of the way from there to here. Its system is built once and kept
+  older:
+    name: Older version
+    outputs:
+      there: ${{ steps.there.outputs.there }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
+      CCACHE_DIR: /root/ccache
+    steps:
+      - name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Folders and settings
+        run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - name: Compiler and tools
+        run: bash .github/scripts/deps.sh image
+      - id: keys
+        run: |
+          bash .github/scripts/older.sh key >> "$GITHUB_OUTPUT"
+          bash .github/scripts/buildroot.sh keys >> "$GITHUB_OUTPUT"
+      - name: Its system from last time
+        id: system
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: older
+          key: older-${{ steps.keys.outputs.older }}
+      - name: Compiler for the NAS
+        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br
+          key: toolchain-${{ steps.keys.outputs.toolchain }}
+      - name: Rust
+        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/rust.sh
+      - name: Build its system
+        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/older.sh system "$PWD/older"
+      - name: Keep its system
+        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: older
+          key: older-${{ steps.keys.outputs.older }}
+      - name: Compiled kernel files from last time
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/ccache
+          key: ccache-image-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-image-
+            ccache-board-
+      - name: With the emulator's kernel
+        run: |
+          bash .github/scripts/kernel-source.sh "$KERNEL_SRC" "$KERNEL_SERIES"
+          bash .github/scripts/image.sh emulator-kernel
+          bash .github/scripts/older.sh emulator "$PWD/older"
+      - id: there
+        run: '[ ! -s older/older.uimg ] || echo there=true >> "$GITHUB_OUTPUT"'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: older
+          path: older/older.uimg
+          retention-days: 3
+
   test:
     name: Emulator
-    needs: build
+    needs: [build, older]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -240,15 +319,21 @@ jobs:
         with:
           name: for-tests
           path: for-tests
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.older.outputs.there == 'true' }}
+        with:
+          name: older
+          path: older
       - name: Tests
         run: |
           mkdir -p "$WORK"
+          [ ! -s older/older.uimg ] || export OLD_IMAGE=$PWD/older/older.uimg
           bash .github/scripts/image.sh test "$GROUP" for-tests
       - name: Collect
         if: ${{ !cancelled() }}
         run: |
           mkdir -p "result/$GROUP"
-          cp "$OUT/report.md" "result/$GROUP/" || true
+          cp "$OUT"/{report.md,not-tested.txt} "result/$GROUP/" || true
           (cd "$WORK/tests" && find . -name '*.log' -size -4M -exec cp --parents {} "$GITHUB_WORKSPACE/result/$GROUP/" \;) || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -269,6 +354,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # for the checkers of older versions
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built

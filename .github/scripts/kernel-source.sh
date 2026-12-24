@@ -2,6 +2,7 @@
 # kernel-source.sh DIR [SERIES...]     the kernel source of the image, made by rootfs/kernel-tree.sh: official
 # Linux with the checksum of rootfs/versions.sh, plus kernel/patches/fixes, plus the optional SERIES
 # kernel-source.sh DIR all             with every optional series that has patches
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 # shellcheck source=../../rootfs/versions.sh

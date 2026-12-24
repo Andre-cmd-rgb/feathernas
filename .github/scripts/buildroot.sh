@@ -4,6 +4,7 @@
 # buildroot.sh restored     after a cache came back: removes what is no longer in rootfs/overlay
 # buildroot.sh trim         deletes the unpacked sources of finished packages (about 90 % of the size)
 # Buildroot does not notice changed settings by itself, so a cache is only used for exactly the same input.
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 WORK=${WORK:?build directory}

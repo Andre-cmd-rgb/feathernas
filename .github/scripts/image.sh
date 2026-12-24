@@ -2,10 +2,12 @@
 # image.sh system                the root file system (rootfs/build.sh), with the web programs from $WEB_DIST
 # image.sh board                 the image for the NAS, with its size limit
 # image.sh emulator              the same system with the emulator's kernel
+# image.sh emulator-kernel       only that kernel
 # image.sh pack DIR              what the test jobs need
 # image.sh test GROUP DIR        runs one group of the emulator tests on it (emulator-tests.py)
 # image.sh report DIR REPORT     one report of all groups
 # Env: WORK, OUT, VERSION as for rootfs/build.sh; KERNEL_SRC, KERNEL_BUILD, KERNEL_QEMU for the images
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 cd "$repo" || exit
@@ -25,7 +27,12 @@ board)
 	slot=$(($(sed -n 's/^SLOT_SECTORS=//p' boot/layout.conf) * 512))
 	[ "$size" -le "$slot" ] || failed "Image for the NAS" "$size bytes, but a slot holds only $slot"
 	passed "Image for the NAS" "$size bytes, a slot holds $slot"
-	[ "$size" -le 6900000 ] || note "Size goal" "$size bytes is over the goal of 6,900,000 (two copies in flash, rootfs/BOOT-NEEDS.md)"
+	[ "$size" -le 6900000 ] || note "Size" "$size bytes is over the 6,900,000 that it should stay below. There is room, but was that intended?"
+	;;
+emulator-kernel)
+	extra=tests/qemu-extra.config
+	[ -s $extra ] || extra=
+	OUT=$KERNEL_QEMU EXTRA=${extra:+$repo/$extra} JOBS=$(nproc) bash scripts/build-kernel-qemu.sh "$KERNEL_SRC" || failed "Emulator kernel" "does not build"
 	;;
 emulator)
 	# The tests log in with a throwaway key. It is put behind the finished system as a second archive, so
@@ -40,9 +47,7 @@ emulator)
 	# One of the tests looks at the unpacked system
 	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/$key"
 	export OUT=$OUT/test
-	extra=tests/qemu-extra.config
-	[ -s $extra ] || extra=
-	OUT=$KERNEL_QEMU EXTRA=${extra:+$repo/$extra} JOBS=$(nproc) bash scripts/build-kernel-qemu.sh "$KERNEL_SRC" || failed "Emulator kernel" "does not build"
+	bash "$0" emulator-kernel
 	bash rootfs/image.sh "$KERNEL_SRC" "$KERNEL_QEMU" arm/versatile-pb.dtb "$OUT/emulator.uimg" || failed "Emulator image" "does not build"
 	passed "Image for the emulator" "$(stat -c %s "$OUT/emulator.uimg") bytes"
 	;;
@@ -72,5 +77,5 @@ report)
 	[ $r = 0 ] || failed "Emulator tests" "$result"
 	passed "Emulator tests" "$result"
 	;;
-*) sed -n '2,8s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,9s/^# *//p' "$0"; exit 2 ;;
 esac

@@ -1,5 +1,6 @@
 #!/bin/bash
 # kernel.sh config|build SOURCE     checks the settings of the NAS's kernel, or builds it
+# SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 what=$1 src=$2
