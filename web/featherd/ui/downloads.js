@@ -3,7 +3,7 @@
 {
   Object.assign(LINES, {
     in: 'M10 3.5v12M5 10.5l5 5 5-5', pause: 'M7 5v10M13 5v10', play: 'M7 4.5v11l8.5-5.5z',
-    magnet: 'M4 4h3.5v6a2.5 2.5 0 0 0 5 0V4H16v6a6 6 0 0 1-12 0zM4 7h3.5M12.5 7H16', cable: 'M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0zM10 15v2.5',
+    again: 'M15.8 8.5A6 6 0 1 0 16 11.5M16.5 4v4.5H12', magnet: 'M4 4h3.5v6a2.5 2.5 0 0 0 5 0V4H16v6a6 6 0 0 1-12 0zM4 7h3.5M12.5 7H16', cable: 'M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0zM10 15v2.5',
   });
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(SECOND);
@@ -152,8 +152,8 @@
     return el;
   };
 
-  // Without its program the NAS cannot take anything. In all other states it keeps what somebody adds
-  const takes = () => !['getting', 'failed', 'nodisk'].includes(loads.state);
+  // The list is on the disks, so without them nothing works. Without its program the NAS keeps links for later, and can do no more
+  const takes = () => loads.state !== 'nodisk', works = () => !['getting', 'failed', 'nodisk'].includes(loads.state);
   const on = () => {
     const plus = button([pic('plus'), 'Add'], () => { add(); }, 'main', { id: 'add' }), drops = h('span', {}, pic('magnet'), 'Drop a magnet link or a .torrent file anywhere on this page');
     const sub = h('span'), line = h('section', { class: 'vpn', role: 'status' }), list = h('div', { class: 'rows' }), rows = new Map();
@@ -164,7 +164,7 @@
     let was = '';
     tick.push(() => {
       if (kind() !== 'on') return;
-      const now = state(), key = JSON.stringify([now.slice(0, 4), loads.network]), l = loads.list, works = loads.state === 'on', some = (...of) => l.filter(d => of.includes(d.state)).length, busy = some('loading'), next = some('looking', 'waiting');
+      const now = state(), key = JSON.stringify([now.slice(0, 4), loads.network]), l = loads.list, runs = loads.state === 'on', some = (...of) => l.filter(d => of.includes(d.state)).length, busy = some('loading'), next = some('looking', 'waiting');
       plus.hidden = !takes();
       drops.style.visibility = takes() && l.length ? '' : 'hidden';
       if (key !== was) {
@@ -174,7 +174,7 @@
         fill(line, now[1] === 'spin' ? h('i', { class: 'spin' }) : pic(now[1]), h('div', {}, h('b', {}, now[2]), now[3] && h('small', {}, now[3])), now[4]);
         if (had) (document.getElementById('line') || main).focus();
       }
-      const words = !takes() ? loads.state === 'getting' ? 'One moment.' : '' : !works ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + speed(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') + '. ' : '') + 'Your PC can be off.';
+      const words = !takes() ? '' : !runs ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + speed(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') + '. ' : '') + 'Your PC can be off.';
       if (sub.textContent !== words) sub.textContent = words;
       // Rows stay the same ones, so that nothing is lost while somebody uses them
       for (const [id, r] of rows) if (!l.some(d => d.id === id)) { const had = r.contains(document.activeElement); rows.delete(id); r.remove(); if (had) main.focus(); }
@@ -182,13 +182,14 @@
         if (!rows.has(d.id)) rows.set(d.id, row(d.id));
         const r = rows.get(d.id);
         if (list.children[i] !== r) list.insertBefore(r, list.children[i] || null);
-        r.show(d, works);
+        r.show(d, runs);
       });
       none.hidden = l.length > 0;
       none.lastChild.textContent = takes() ? 'Drop a magnet link or a .torrent file on this page, or press “Add”.' : '';
       clear.hidden = !some('ready');
       const going = some('looking', 'loading', 'waiting', 'checking') > 0;
-      all.hidden = !takes() || (!going && !some('paused'));
+      all.hidden = !works() || (!going && !some('paused'));
+      for (const e of [where.querySelector('button'), document.getElementById('set-after')]) e.disabled = !takes();
       all.go = !going;
       all.textContent = going ? 'Pause all' : 'Go on with all';
       where.show();
@@ -215,33 +216,36 @@
     const sign = h('span', { class: 'dir' }), name = h('b'), text = h('small'), fast = h('p', { class: 'speed' }), bar = meter(''), folder = h('span');
     let d, was = '';
     const finished = () => ['ready', 'shared'].includes(d.state);
-    const stop = button('', () => just(d.state === 'paused' ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
+    const stop = button('', () => just(['paused', 'problem'].includes(d.state) ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
     const place = button([pic('folders', 'fold'), folder], () => { finished() ? visit([d.share, ...split(d.path)]) : picker([d.share, d.path], async ([share, ...path]) => { const r = await order('folder', { id, share, path: path.join('/') }); return r.ok ? '' : r.text; }); }, '', { id: 'place-' + id });
     const el = h('div', { class: 'load' }, sign, h('div', { class: 'grow' }, name, bar, text), fast, place, h('div', { class: 'near' }, stop, gone));
-    el.show = (now, works) => {
+    el.show = (now, runs) => {
       d = now;
-      const waits = !works && ['looking', 'loading', 'waiting'].includes(d.state), bad = d.state === 'problem', title = safe(d.name);
+      // Complete, but it cannot go into its folder: only then another one helps
+      const waits = !runs && ['looking', 'loading', 'waiting'].includes(d.state), bad = d.state === 'problem', stuck = bad && d.size > 0 && d.have >= d.size, title = safe(d.name);
       const [p, t, still] = waits ? ['before', 'Waits' + (d.have ? ' at ' + part(d.have, d.size) : ''), true] : (SAYS[d.state] || SAYS.problem)(d);
-      const key = [d.state, p, title, d.share, d.path, takes()].join('\n');
+      const key = [d.state, p, title, d.share, d.path, stuck, takes(), works()].join('\n');
       if (key !== was) {
         was = key;
         fill(sign, pic(p));
         name.textContent = title;
         bar.setAttribute('aria-label', title);
         el.className = 'load' + (finished() ? ' done' : '') + (still ? ' still' : '') + (bad ? ' trouble' : '');
-        stop.hidden = !takes() || !['looking', 'loading', 'waiting', 'paused'].includes(d.state);
-        fill(stop, pic(d.state === 'paused' ? 'play' : 'pause'));
-        stop.setAttribute('aria-label', (d.state === 'paused' ? 'Go on with ' : 'Pause ') + title);
+        const [act, says] = { paused: ['play', 'Go on with '], problem: ['again', 'Try again with '] }[d.state] || ['pause', 'Pause '];
+        stop.hidden = !works() || !['looking', 'loading', 'waiting', 'paused', 'problem'].includes(d.state);
+        fill(stop, pic(act));
+        stop.setAttribute('aria-label', says + title);
         gone.setAttribute('aria-label', 'Remove ' + title);
-        place.className = bad ? 'btn small' : 'chip';
+        gone.hidden = !takes();
+        place.className = stuck ? 'btn small' : 'chip';
         place.disabled = d.state === 'moving' || (!takes() && !finished());
-        folder.textContent = bad ? 'Choose a folder' : safe(last(d.share, d.path));
-        place.setAttribute('aria-label', bad ? 'Choose a folder for ' + title : (finished() ? 'Open ' : 'Goes to ') + safe([d.share, d.path].filter(Boolean).join('/')) + (finished() ? '' : '. Change'));
+        folder.textContent = stuck ? 'Choose a folder' : safe(last(d.share, d.path));
+        place.setAttribute('aria-label', stuck ? 'Choose a folder for ' + title : (finished() ? 'Open ' : 'Goes to ') + safe([d.share, d.path].filter(Boolean).join('/')) + (finished() ? '' : '. Change'));
       }
       if (text.textContent !== t) fill(text, finished() ? icon('good', '1rem') : bad && icon('bad', '1rem'), h('span', {}, t));
       bar.hidden = finished() || bad;
       bar.set(d.percent || 0);
-      const v = d.state === 'loading' && works ? speed(d.down) : '';
+      const v = d.state === 'loading' && runs ? speed(d.down) : '';
       if (fast.textContent !== v) fill(fast, v && [v.split(' ')[0], h('small', {}, ' MB/s')]);
     };
     return el;
@@ -292,9 +296,9 @@
     link.querySelector('.input').prepend(pic('magnet'));
     const file = button('Choose a file', () => chooser('.torrent', files => press(file, async () => { const bad = await sendAll(files, to); if (!bad) return shut(); wrong(err, bad); })));
     const where = folderButton('Folder', () => to, ([share, ...path]) => { to = [share, path.join('/')]; where.show(); }, loads.free == null ? '' : bytes(loads.free) + ' free');
-    return form(h('div', { class: 'body' }, link, h('div', { class: 'or' }, 'or'), h('div', { class: 'dash' }, pic('file'), h('div', {}, h('b', {}, 'A .torrent file'), h('small', {}, 'Or drop it anywhere on the page')), file), err, where), windowFoot(shut, submit('Add')), async () => {
+    return form(h('div', { class: 'body' }, link, works() && h('div', { class: 'or' }, 'or'), works() && h('div', { class: 'dash' }, pic('file'), h('div', {}, h('b', {}, 'A .torrent file'), h('small', {}, 'Or drop it anywhere on the page')), file), err, where), windowFoot(shut, submit('Add')), async () => {
       const t = magnet(link.text());
-      if (!t) { link.input.focus(); return link.text() ? 'A magnet link begins with “magnet:?”.' : 'Paste a magnet link, or choose a file.'; }
+      if (!t) { link.input.focus(); return link.text() ? 'A magnet link begins with “magnet:?”.' : 'Paste a magnet link' + (works() ? ', or choose a file.' : '.'); }
       const bad = await addLink(t, to);
       if (bad) return bad;
       shut();
