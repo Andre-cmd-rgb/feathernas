@@ -3,7 +3,7 @@
 ui_real.py BROWSER URL NAME PASSWORD FOLDER      FOLDER is the shared folder "Pictures" on the disk
 
 What is tested here is that page and NAS mean the same thing. The details of each side have tests of their own."""
-import hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import io, json, os, shutil, subprocess, sys, tempfile, time, zipfile
 
 browser, url, name, password, folder = sys.argv[1:6]
 bad = 0
@@ -84,11 +84,14 @@ class Page:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-HELP = """
-window.T = {
+HELP = """window.T = {
   rows: () => F.rows.map(r => r[1]),
   at: n => [...document.querySelectorAll('.file[role=option]')].find(r => r.querySelector('b').textContent === safe(n)),
   by: t => [...(([...document.querySelectorAll('dialog')].pop()) || document).querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent).trim() === t),
+  // The bytes of a name, as the page would send them
+  hex: n => code(n).replace(/%([0-9a-f]{2})|(.)/gis, (_, h, c) => h ? h.toLowerCase() : c.charCodeAt(0).toString(16).padStart(2, '0')),
+  clear: () => document.querySelectorAll("#toasts .toast").forEach(t => t.remove()),
+  undo: () => { const b = T.by("Undo"); T.clear(); b.click(); },
   toast: () => document.querySelector('#toasts').innerText,
   pick: (n, more = {}) => {
     const el = T.at(n), r = el.getBoundingClientRect(), o = { clientX: r.left + 80, clientY: r.top + r.height / 2, bubbles: true, cancelable: true, detail: 1, ...more };
@@ -97,8 +100,7 @@ window.T = {
   key: (k, more = {}) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more })),
   type: t => { const i = [...document.querySelectorAll('dialog input')].pop(); i.focus(); i.value = t; i.dispatchEvent(new Event('input', { bubbles: true })); },
   file: (n, bytes, dir = F.path) => ({ dir, name: n, file: new File([bytes], n, { lastModified: 1700000000000 }) }),
-}; true
-"""
+}; return true"""
 
 
 def disk(*p):
@@ -168,9 +170,9 @@ try:
     # Strange names, there and back
     ok(go("Pictures/Strange", len(odd)), "a folder with strange names", p.js("T.rows()"))
     ok(p.js("[...document.querySelectorAll('.list b b')].length") == 0, "they are only text")
-    for i, n in enumerate(odd):
-        p.js(f"const r = F.rows.find(r => encodeURIComponent(code(r[1])) === {json.dumps(__import__('urllib.parse').parse.quote(''.join(chr(c) if chr(c).isalnum() and c < 128 or chr(c) in '-_.!~*()' + chr(39) else f'%{c:02X}' for c in os.fsencode(n)), safe='-_.!~*()' + chr(39)))}) || F.rows.find(r => decode(code(r[1])) === r[1] && code(r[1]).toLowerCase() === {json.dumps(''.join(chr(c) if chr(c).isalnum() and c < 128 or chr(c) in '-_.!~*()' + chr(39) else f'%{c:02x}' for c in os.fsencode(n)).lower())}); if (!r) throw new Error('not in the list'); download([r]); return true")
-        got, data = downloaded(lambda f: True)
+    for n in odd:
+        there = p.js(f"const r = F.rows.find(r => T.hex(r[1]) === '{os.fsencode(n).hex()}'); if (r) download([r]); return !!r")
+        got, data = downloaded(lambda f: True) if there else (None, "not in the list")
         if data != os.fsencode(n):
             ok(False, f"download of {n!r}", (got, data))
     ok(True, "and each of them can be downloaded")
@@ -185,8 +187,6 @@ try:
     ok(p.until("/3 files/.test(document.querySelector('.side')?.innerText || '')"), "how much is in a folder", p.js("document.querySelector('.side')?.innerText"))
     p.js("download(F.rows.filter(r => r[1] === '2026')); return 1")
     got, data = downloaded(lambda f: f.endswith(".zip"))
-    import io
-    import zipfile
     ok(got == "2026.zip" and zipfile.ZipFile(io.BytesIO(data)).read("2026/a/b/c.txt") == b"deep", "a folder as a zip", got)
 
     # New folder, another name
@@ -220,16 +220,16 @@ try:
     # Deleting and Undo
     go("Pictures/2026")
     before = ls("2026")
-    p.js("T.pick('film.mp4'); T.pick('a', { ctrlKey: true }); document.querySelector('#files').focus(); T.key('Delete'); return 1")
+    p.js("T.pick('film.mp4'); T.pick('a', { ctrlKey: true }); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     ok(p.until("/moved to the recycle bin/.test(T.toast())") and not os.path.exists(disk("2026", "a")) and open(disk("Recycle bin", "2026", "a", "b", "c.txt"), "rb").read() == b"deep", "Del moves to the recycle bin", (p.js("T.toast()"), ls("2026")))
-    p.js("T.by('Undo').click(); return 1")
+    p.js("T.undo(); return 1")
     ok(p.until("/Everything is back/.test(T.toast())") and ls("2026") == before, "and Undo", (p.js("T.toast()"), ls("2026")))
 
     # More files than fit into one request, and one Undo for all of them
     ok(go("Pictures/Many", 2500), "2500 files", p.js("F.rows.length"))
-    p.js("document.querySelector('#files').focus(); T.key('a', { ctrlKey: true }); T.key('Delete'); return 1")
+    p.js("document.querySelector('#files').focus(); T.key('a', { ctrlKey: true }); T.clear(); T.key('Delete'); return 1")
     ok(p.until("/2,?500 things moved/.test(T.toast())", 60) and ls("Many") == [], "2500 selected files deleted", (p.js("T.toast()"), len(ls("Many"))))
-    p.js("T.by('Undo').click(); return 1")
+    p.js("T.undo(); return 1")
     ok(p.until("/Everything is back/.test(T.toast())", 60) and len(ls("Many")) == 2500, "and all of them back", (p.js("T.toast()"), len(ls("Many"))))
 
     # Cancel in the middle of a long one
@@ -240,26 +240,27 @@ try:
         open(disk("Long", str(i)), "w").close()
     ours()
     go("Pictures"), p.js("loadFiles()"), p.until("T.rows().includes('Long')")
-    p.js("T.pick('Long'); document.querySelector('#files').focus(); T.key('Delete'); return 1")
+    p.js("T.pick('Long'); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     stopped = p.until("!!T.by('Cancel')", 5)
     p.js("T.by('Cancel')?.click(); return 1")
     p.until("!!T.by('Undo')", 20)
     here = len(ls("Long")) if os.path.exists(disk("Long")) else 0
+    ok(0 < here < 40000, "it was stopped in the middle", here)
     print(f"     Cancel left {here} of 40,000 where they were")
-    p.js("T.by('Undo').click(); return 1")
+    p.js("T.undo(); return 1")
     ok(stopped and p.until("/Everything is back/.test(T.toast())", 60) and len(ls("Long")) == 40000, "Cancel, and Undo for what was moved until then", (stopped, p.js("T.toast()"), len(ls("Long"))))
 
     # Back from the bin, and gone for good
     go("Pictures/2026")
-    p.js("T.pick('film.mp4'); document.querySelector('#files').focus(); T.key('Delete'); return 1")
+    p.js("T.pick('film.mp4'); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     p.until("/moved to the recycle bin/.test(T.toast())")
     go("Pictures/Recycle bin/2026")
-    p.js("putBack(F.rows.filter(r => r[1] === 'film.mp4')); return 1")
+    p.js("T.clear(); putBack(F.rows.filter(r => r[1] === 'film.mp4')); return 1")
     ok(p.until("/is back where it was/.test(T.toast())") and open(disk("2026", "film.mp4"), "rb").read() == big, "Put back", p.js("T.toast()"))
     go("Pictures/Recycle bin")
-    p.js("T.pick('2026'); document.querySelector('#files').focus(); T.key('Delete'); return 1")
+    p.js("T.pick('2026'); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     ok(p.until("!!T.by('Delete')") and os.path.exists(disk("Recycle bin", "2026")), "for good only after a question")
-    p.js("T.by('Delete').click(); return 1")
+    p.js("T.clear(); T.by('Delete').click(); return 1")
     ok(p.until("/Deleted/.test(T.toast())") and not os.path.exists(disk("Recycle bin", "2026")), "gone for good", (p.js("T.toast()"), ls("Recycle bin")))
     ok(go("Pictures/Nothing") and p.js("/not there any more/.test(document.querySelector('main').innerText)"), "a folder that is gone says so")
     wrong = [w for w in p.wrong if "favicon" not in w and "status of 400" not in w and "status of 401" not in w]
