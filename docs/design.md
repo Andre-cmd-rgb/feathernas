@@ -18,6 +18,21 @@ Modern Linux for the QNAP TS-219P+ (Marvell 88F6282, ARMv5TE 1.6 GHz, 512 MB RAM
 | Raw TCP, PC to NAS | 102 MB/s, 3 % CPU idle |
 | AES-128-CBC and SHA-256, stock OpenSSL | about 8 MB/s |
 
+
+## Measured on featherNAS, 24 Dec 2026, on the real NAS
+First image (Linux 6.18.71 plus the two patches in `kernel/patches/fixes/`), PC connected by cable:
+
+| What | QTS 4.1.3 | featherNAS |
+|---|---|---|
+| Restart until it answers | more than 3 minutes | 28 s |
+| Memory in use, before setup | 137 MB (503 total, 366 free) | 16 MB |
+| Raw TCP, NAS to PC, 600 MB (QTS: 300 MB) | 113 MB/s, 47 % idle | 118.5 MB/s, 44 % idle |
+| Raw TCP, PC to NAS | 107 MB/s, 5 % idle | 111.7 MB/s, 1 % idle |
+| Sending without copying (sendfile) | 106.5 MB/s, 62 % idle | 118.0 MB/s, 81 % idle |
+| Setup page, first byte to last | - | 17 ms, 21.8 KB |
+
+File copies have not been measured yet.
+
 ## Parts
 - Kernel: mainline 6.18 LTS, config in `kernel/`, patches in `kernel/patches/`.
 - Userland: Debian 13 armel, minimal.
