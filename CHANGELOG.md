@@ -4,6 +4,9 @@ What people who use or build featherNAS notice. The newest release is at the top
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
 ## Next
+- **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
+  is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
+  everybody until you update again.
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
   longer needed for it.
 - An [installation guide](docs/install.md) from the backup of the flash memory to the setup in the browser.

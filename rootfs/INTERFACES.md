@@ -107,6 +107,12 @@ A returning disk goes back into the mirror by itself, unless it was used alone i
 | Owner of all shared files | user and group `feather-files` (1000), set as `force user` / `force group` in `[global]` |
 | Config, accounts | `/etc/ksmbd/ksmbd.conf` (0644), `/etc/ksmbd/ksmbdpwd.db` (0600), tool `/usr/sbin/ksmbd.adduser` (ksmbd-tools 3.5.7) |
 | Shares and accounts | none until the page makes them. A share without a user list is open to every account |
+| Rules of a single folder | on the folder: owner and group `root`, access list (`system.posix_acl_access`) with `group:<number>` for each person and `group:feather-owner`. Made by `feather-ctl folder access`, read by `web/common/src/rules.rs`. How it works: [rules.md](../kernel/patches/shares/rules.md) |
+| Numbers of the people | `/etc/feather/people`, one line `name number`. A setting. Random, made with the person and removed with the person. `feather-ctl people apply` puts them into `/etc/passwd` and `/etc/group` at each start, but only if the kernel knows such rules (`/sys/module/ksmbd/parameters/folder_rules`) |
+| Group `feather-owner` (1001) | may do everything in folders with rules. Only the file helper of the page has it, never the file server |
+
+Whoever makes folders in the data area as root: a folder that does not belong to `feather-files` counts as a folder with rules.
+Without an access list everybody can open it and nobody can change it, or nobody gets in, as its mode says.
 
 ## Copy button and USB
 The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call

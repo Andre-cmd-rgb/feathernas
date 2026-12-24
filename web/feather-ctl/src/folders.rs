@@ -6,7 +6,7 @@ use feather_common::rules::{self, People, FIRST_NUMBER, LAST_NUMBER};
 use feather_common::shares::Access;
 use feather_common::util::random;
 use feather_common::Res;
-use std::path::Path;
+use std::path::PathBuf;
 
 const PEOPLE: &str = "/etc/feather/people";
 /// Exists if the kernel's file server listens to rules of single folders
@@ -80,8 +80,15 @@ fn accounts(env: &Env, people: &People) -> Res<bool> {
     }
     Ok(changed)
 }
-
 // --- Folders ----------------------------------------------------------------------------------
+
+/// A share, and who may do what in all of it
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Place {
+    top: PathBuf,
+    share: Access,
+    people: People,
+}
 
 /// `None` takes the rules away: from now on the same as the folder above.
 pub fn set(env: &Env, share: &str, path: &str, access: Option<&Access>) -> Res<String> {
@@ -89,48 +96,88 @@ pub fn set(env: &Env, share: &str, path: &str, access: Option<&Access>) -> Res<S
         return Err("This system has no rules for single folders yet.".into());
     }
     let top = ops::share_folder(env, share)?;
-    let list = match access {
-        Some(a) => {
-            ops::known_users(env, a)?;
-            Some(rules::encode(a, &people(env))?)
-        }
-        None => None,
-    };
-    apply(&top, path, list.as_deref())
+    if let Some(a) = access {
+        ops::known_users(env, a)?;
+    }
+    apply(&Place { top, share: ops::share_access(env, share)?, people: people(env) }, path, access)
 }
 
 #[cfg(target_os = "linux")]
-fn apply(top: &Path, path: &str, list: Option<&[u8]>) -> Res<String> {
+fn apply(at: &Place, path: &str, access: Option<&Access>) -> Res<String> {
     let why = |e: std::io::Error| match e.raw_os_error() {
         Some(libc::ENOENT) => "That folder does not exist any more.".into(),
         Some(libc::ENOTDIR | libc::ELOOP) => "Only a folder can have rules of its own.".into(),
         _ => failed("rules", &e),
     };
-    let (dir, now) = rules::walk(top, path).map_err(why)?.pop().ok_or("That folder does not exist any more.")?;
-    let Some(list) = list else {
+    let (dir, now) = rules::walk(&at.top, path).map_err(why)?.pop().ok_or("That folder does not exist any more.")?;
+    let Some(access) = access else {
         if now.has_rules() {
             rules::unset(&dir).map_err(why)?;
         }
         return Ok(String::new());
     };
-    rules::set(&dir, list).map_err(why)?;
-    // What was deleted from this folder before has the old rules, or none
-    let mut open = false;
-    for d in in_bin(top, path) {
-        if let Err(e) = rules::set(&d, list) {
-            feather_common::log!("feather-ctl: rules in the recycle bin: {e}");
-            open = true;
-        }
-    }
-    if open {
+    rules::set(&dir, &rules::encode(access, &at.people)?).map_err(why)?;
+    if let Err(e) = close_in_bin(at, path, access) {
+        feather_common::log!("feather-ctl: rules in the recycle bin: {e}");
         return Err("The folder has its new rules, but its deleted files in the recycle bin still have the old ones. Empty the recycle bin.".into());
     }
     Ok(String::new())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn apply(_: &Path, _: &str, _: Option<&[u8]>) -> Res<String> {
+fn apply(_: &Place, _: &str, _: Option<&Access>) -> Res<String> {
     Err("This system has no rules for single folders yet.".into())
+}
+
+/// What was deleted from this folder before has the old rules, or none. This closes it for those who are shut out now.
+///
+/// It never opens anything. The names in the bin do not say for certain where something comes from: the kernel adds " (2)"
+/// if the rules were different at that time, and `Docs (2)` may as well be the place of a folder that really has this name.
+/// So who could not get at something in there before cannot do it now either, whatever the new rules say.
+#[cfg(target_os = "linux")]
+fn close_in_bin(at: &Place, path: &str, new: &Access) -> std::io::Result<()> {
+    use feather_common::rules::Rights;
+    use feather_common::shares::{Level, BIN};
+    use std::io::{Error, ErrorKind};
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    let mut steps = match rules::walk(&at.top, BIN) {
+        // No bin, or a link in its place, which the kernel does not use either
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => return Ok(()),
+        s => s?,
+    };
+    let (Some((bin, b)), Some((_, top))) = (steps.pop(), steps.pop()) else { return Ok(()) };
+    let r = Rights::share(&top, &at.share, &at.people).enter(BIN.as_bytes(), &b, &at.people);
+    let mut found = vec![(bin, b, r)];
+    for name in path.split('/') {
+        let mut next = vec![];
+        for (dir, _, r) in &found {
+            for e in std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
+                let e = e?.file_name();
+                if !e.to_str().is_some_and(|e| stands_for(e, name)) {
+                    continue;
+                }
+                let (fd, f) = match rules::child(dir, &e) {
+                    // A file or a link, or somebody has just moved it
+                    Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => continue,
+                    c => c?,
+                };
+                let r = r.enter(e.as_bytes(), &f, &at.people);
+                next.push((fd, f, r));
+            }
+        }
+        found = next;
+    }
+    for (dir, f, r) in found {
+        // With rules of its own, what they say. Without, what everybody can do there now
+        let had = if r.own { &r.rules } else { &r.access };
+        let new = |p: &str| new.iter().find(|(n, _)| n == p).map_or(Level::None, |(_, l)| *l);
+        let less: Access = had.iter().map(|(p, l)| (p.clone(), new(p).min(*l))).collect();
+        let list = rules::encode(&less, &at.people).map_err(|m| Error::new(ErrorKind::InvalidData, m.into_owned()))?;
+        if !f.has_rules() || f.acl != list {
+            rules::set(&dir, &list)?;
+        }
+    }
+    Ok(())
 }
 
 /// The file helper of the page can move files into the recycle bin, but it cannot make a folder there that is closed to
@@ -143,30 +190,6 @@ pub fn prepare_bin(env: &Env, share: &str, path: &str) -> Res<String> {
 #[cfg(not(target_os = "linux"))]
 pub fn prepare_bin(_: &Env, _: &str, _: &str) -> Res<String> {
     Err("This system has no recycle bin yet.".into())
-}
-
-/// The folders in the recycle bin that stand for this one. The kernel adds " (2)" to a name if the rules were
-/// different at that time, and takes "Docs" and "docs" for the same.
-#[cfg(target_os = "linux")]
-fn in_bin(top: &Path, path: &str) -> Vec<std::os::fd::OwnedFd> {
-    use feather_common::shares::BIN;
-    use std::os::fd::AsRawFd;
-    let Some((bin, _)) = rules::walk(top, BIN).ok().and_then(|mut v| v.pop()) else { return vec![] };
-    let mut found = vec![bin];
-    for name in path.split('/') {
-        let mut next = vec![];
-        for dir in &found {
-            let Ok(all) = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())) else { continue };
-            for e in all.flatten() {
-                let e = e.file_name();
-                if e.to_str().is_some_and(|e| stands_for(e, name)) {
-                    next.extend(rules::child(dir, &e).ok().map(|(fd, _)| fd));
-                }
-            }
-        }
-        found = next;
-    }
-    found
 }
 
 #[cfg(any(target_os = "linux", test))]

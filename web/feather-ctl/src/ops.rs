@@ -280,6 +280,12 @@ pub fn share_folder(env: &Env, name: &str) -> Res<PathBuf> {
     Ok(env.path(path))
 }
 
+/// Who may do what in a whole share
+pub fn share_access(env: &Env, name: &str) -> Res<Access> {
+    let all = shares::list(&load(env)?, &users(env));
+    all.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)).map(|s| s.access).ok_or("That folder does not exist any more.".into())
+}
+
 fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
     share_folder(env, name).map(|p| p.join(BIN))
 }

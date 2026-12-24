@@ -21,7 +21,8 @@ pub const BIN: &str = "Recycle bin";
 pub const MAX_USERS: usize = 32;
 pub const MAX_SHARES: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// From the least to the most
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     None,
     Read,

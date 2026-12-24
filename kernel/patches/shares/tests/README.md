@@ -1,6 +1,6 @@
-# Tests for the recycle bin
+# Tests for the recycle bin and for rules of folders
 
-The test machine is a Debian in the emulator with two people (anna, marc), ten shares with different rights and four data
+The test machine is a Debian in the emulator with three people (anna, marc, tv), sixteen shares with different rights and four data
 disks (ext4, a tiny ext4, XFS, FAT). It listens on 127.0.0.1 only. On Debian 13, besides the packages for the kernel
 ([README](../../../../README.md#build-it)):
 
@@ -25,6 +25,8 @@ OUT=$W/x86 ./build-x86.sh $W/linux
 | File | What |
 |---|---|
 | `test_recycle.py` | every way to delete, names, rights, full disk, who gets into which folder |
+| `test_rules.py` | folders with rules of their own: every way in, out and to write, with raw requests (`TESTS=rules`) |
+| `stress_rules.py` | does anybody see a byte of a closed folder while folders, files and rules change all the time? (`TESTS=rules-stress`) |
 | `stress_recycle.py` | many clients on the same few names, then looks for every file that was ever made |
 | `Test-Windows.ps1` | a real Windows 11 on the same PC: Explorer, saving like Office, restoring, two people (`TESTS=shell`, then see its first lines) |
 | `power_cut.py` | kills the machine while files are deleted and replaced (`TESTS=power`) |
