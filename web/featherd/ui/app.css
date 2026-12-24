@@ -190,8 +190,10 @@ main { display: block; min-width: 0; transition: opacity .2s; }
 .btn.copy { min-width: 0; max-width: calc(100% + .5rem); }
 .btn.copy code { overflow: hidden; text-overflow: ellipsis; }
 /* The name gives way first, but not more than this. Only then the address gets shorter */
-.row > .btn.copy { flex: 0 1 auto; }
-.row > :has(+ .copy) { flex: 0 1000 auto; min-width: 30%; }
+/* The address beside the name, or below it if there is not enough room: it is there to be read */
+.row:has(> .copy) { flex-wrap: wrap; row-gap: .1rem; }
+.row > .btn.copy { flex: 0 1 auto; margin-left: -.5rem; }
+.row > :has(+ .copy) { flex: 1 1 7rem; }
 .copy .pic { width: 1.1rem; height: 1.1rem; }
 .btn.copy.done { color: var(--good); }
 
@@ -467,6 +469,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
   .legend b { min-width: 4.4em; }
   #net, .work:not([hidden]) ~ .cols #net { min-height: 12rem; }
   .row .copy code { display: none; }
+  .row:has(> .copy) { flex-wrap: nowrap; }
   .toast.work small:not(:empty) { min-height: 2lh; white-space: normal; }
   /* A long message with a button: the button gets a line of its own */
   .toast.long { flex-wrap: wrap; }

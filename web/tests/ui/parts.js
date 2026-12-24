@@ -88,8 +88,10 @@ async function test() {
 	last.focus(); ok(key('Tab') && document.activeElement === first, 'Tab goes round inside the window');
 	document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
 	ok(document.activeElement === last, 'and back');
-	const dad = by('Access for dad: Can open'), top = d.getBoundingClientRect().top;
-	dad.focus(); key('ArrowDown'); await wait(300);
+	// A slow computer may still be moving things after a fixed time
+	const still = () => Promise.all(all('dialog').flatMap(x => x.getAnimations()).map(a => a.finished));
+	await still(); const dad = by('Access for dad: Can open'), top = d.getBoundingClientRect().top;
+	dad.focus(); key('ArrowDown'); await wait(300); await still();
 	const menu = $('.menu'), at = () => document.activeElement.querySelector('span')?.firstChild.textContent;
 	ok(dad.getAttribute('aria-expanded') === 'true' && document.activeElement.getAttribute('role') === 'option' && document.activeElement.getAttribute('aria-selected') === 'true' && at() === 'Can open', 'the dropdown opens at the present choice');
 	ok(getComputedStyle(menu, '::backdrop').backgroundColor.endsWith(', 0)') === !phone, 'on a big screen it does not darken what is behind it');
@@ -172,7 +174,13 @@ async function test() {
 	ok(!cut.length, 'a dropdown is never cut off', cut);
 	const photos = nas.state.conf.shares[0];
 	nas.state.conf.shares = [{ ...photos, name: 'Documents' }]; nas.live.rev = '5b'; await go('home'); await wait(1500);
-	ok(phone || !/Win/.test(navigator.userAgent) || $('.copy code').scrollWidth <= $('.copy code').clientWidth, 'a normal address is shown in full');
+	// Also the longer one for a Mac, and with a wider font
+	const cutOff = () => all('.copy code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
+	for (const who of ['Windows NT 10.0', 'Macintosh']) for (const more of ['0', '1px']) {
+		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('home'); await wait(200); all('.copy code').forEach(c => { c.style.letterSpacing = more; });
+		ok(phone || (all('.copy code').length > 0 && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
+	}
+	delete navigator.userAgent; await go('people'); await go('home'); await wait(200);
 	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
 	nas.state.conf.shares = Array.from({ length: 8 }, (_, i) => ({ ...photos, name: 'Holiday pictures from Norway ' + i, access: { 'maximilian-alexander-the-great1': 'read', robin: 'write' } }));
 	nas.live.rev = '6'; await wait(2500);
