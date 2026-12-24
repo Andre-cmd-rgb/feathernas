@@ -47,6 +47,10 @@ fn text(all: &[Entry]) -> Json {
 }
 
 pub fn publish(env: &Env) -> Res<()> {
+    if !crate::world::CHOICE && way(env).is_none() {
+        // For the page this is a system without downloads
+        return env.publish(PUBLIC, "null");
+    }
     let s = set(env);
     let j = obj! {
         "on": Json::Bool(s.on),

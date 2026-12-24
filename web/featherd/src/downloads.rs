@@ -21,6 +21,8 @@ const MAX_FILE: u64 = 4 << 20;
 /// With less than this nothing is loaded any more, so that other people can still save their files
 pub const RESERVE: u64 = 5_000_000_000;
 const OLD_PAGE: &str = "Load the page again.";
+/// A system without downloads, or one where nobody can choose a way for them yet
+const NOTHING: &str = "There is nothing here.";
 const OFFLINE: &str = "The NAS has no way to the internet. If its cable goes to a PC, plug it into your router instead.";
 const FULL: &str = "The disk is nearly full. Everything goes on when there are 5 GB free again.";
 pub const NO_ROOM: &str = "There is no room for it on the disk. It goes on by itself when there is.";
@@ -125,21 +127,29 @@ pub fn words(at: &Spot) -> Res<(String, String)> {
 }
 
 impl App {
+    fn see_downloads(&self) -> Res<Json> {
+        self.loads().and_then(|l| l.view(self)).ok_or(NOTHING.into())
+    }
+
     pub fn downloads(&self) -> Response {
-        match self.loads().and_then(|l| l.view(self)) {
-            Some(j) => Response::json(200, j.text()),
-            None => no(404, "There is nothing here."),
+        match self.see_downloads() {
+            Ok(j) => Response::json(200, j.text()),
+            Err(t) => no(404, &t),
         }
     }
 
     pub fn change_downloads(&self, me: &str, body: &[u8]) -> Response {
-        match act(body) {
-            Some(a) => self.do_download(me, a),
-            None => no(400, OLD_PAGE),
+        match (self.see_downloads(), act(body)) {
+            (Err(t), _) => no(404, &t),
+            (_, Some(a)) => self.do_download(me, a),
+            (_, None) => no(400, OLD_PAGE),
         }
     }
 
     pub fn torrent_file(&self, me: &str, r: &Request, c: &mut Conn) -> Response {
+        if let Err(t) = self.see_downloads() {
+            return no(404, &t);
+        }
         if r.length > MAX_FILE {
             return no(413, "This file is too large for a .torrent file.");
         }
@@ -181,7 +191,7 @@ impl App {
                     return Err("That folder does not exist any more.".into());
                 }
             }
-            self.loads().ok_or("There is nothing here.")?.act(self, me, a)
+            self.loads().ok_or(NOTHING)?.act(self, me, a)
         };
         match go() {
             Ok((text, id)) => {
