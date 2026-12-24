@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 23:30:00 +0100
+Subject: [PATCH] md/raid1: do not make the only copy unreadable
+
+When a device refuses a write, raid1 notes the place as a bad block, and
+nobody reads it from this device any more. That is right if another
+device has the new content. If this is the last device, nobody has it:
+the writer gets an error, and what the device still holds is the only
+copy, older but valid. The entry makes that unreadable, also after a
+restart and when the device is well again.
+
+It hits the worst places. A file system that stops because of the error
+writes that into its superblock. The device refuses that as well, and
+then the superblock is on the list and the file system cannot be opened
+any more, neither for a check nor for reading only. A place in the
+journal stops the check in the same way.
+
+So do not note it if no device has taken the write and this is the last
+one in sync, but report the error. The array is broken then, as it is
+when the last device refuses too much: it can be read, and every write
+gets an error. After the next start the journal is replayed over the old
+content, as after a power cut.
+
+Entries from the time when there was a second device stay.
+
+Found and suggested by the stability audit.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
+--- a/drivers/md/raid1.c
++++ b/drivers/md/raid1.c
+@@ -2487,6 +2487,17 @@
+ 	if (rdev->badblocks.shift < 0)
+ 		return false;
+ 
++	/* No device has taken this write, and this is the last one. What it
++	 * has here is older, but it is the only copy, and valid. An entry in
++	 * the list of bad blocks would make that unreadable for good. So
++	 * report the error, the array does not take writes any more then.
++	 * If another device has taken it, the entry is right: this is outdated.
++	 */
++	if (!test_bit(R1BIO_Uptodate, &r1_bio->state) &&
++	    test_bit(In_sync, &rdev->flags) &&
++	    conf->raid_disks - mddev->degraded == 1)
++		return false;
++
+ 	/* At least 4 KB. Most disks that offer 512 bytes have 4 KB inside,
+ 	 * so one bad spot would refuse eight blocks, one after the other.
+ 	 */

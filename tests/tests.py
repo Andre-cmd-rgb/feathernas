@@ -4617,6 +4617,58 @@ def unreadable_alone(s):
     check("lost+found of the data area" in notes(n), f"nobody says that there are parts of files: {notes(n)}")
 
 
+@test("The last disk refuses a write and is well again after the restart: what it still has can be read, in a file, the journal and the superblock")
+def refused_once(s):
+    """kernel/patches/fixes/0013. md noted each refused place and never read it again. ext4 writes into its superblock when it stops, the disk refused that as well, and
+    then nothing could be opened any more. What was refused while there were two disks stays noted: the other one has taken it, so it is outdated here"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    one, two = find(s.a, b"MARK00000500"), find(s.a, b"MARK00000900")
+    at = AREA_END + int(n.sh("mdadm --examine /dev/sda2 | sed -n 's/^ *Data Offset : *\\([0-9]*\\).*/\\1/p'"))
+    n.reboot()
+    journal = fs_block(s.a, at, "bmap <8> 1")
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.is_mirror = False
+    spots = lambda: n.sh("cat /sys/block/md0/md/dev-sda2/bad_blocks")
+    mark = lambda i: n.ssh(f"echo 3 > /proc/sys/vm/drop_caches; dd if=/srv/data/Files/marked.bin bs=4k skip={i} count=1 2> /dev/null | head -c 12")
+    why = lambda: f"{alerts(n)} {n.sh('grep srv /proc/mounts; cat /sys/block/md0/md/array_state /sys/block/md0/md/dev-*/bad_blocks; dmesg | grep -v Child | tail -15')}"
+
+    # Two disks, and this one refuses a place. The other one has the new content
+    n.fault(0, bad_write=[[one, 8]])
+    n.sh(f"{OVER} seek=500; sync", seconds=300)
+    check(n.wait(lambda: spots() != "", 60, 3) and s.status()["missing"] == 0, f"nothing was refused: {why()}")
+    n.fault(0)
+    n.reboot()
+    check(s.a.read(one, 1)[:12] == b"MARK00000500", "the old content is not there, this proves nothing")
+    s.boot([s.a, None], odd=True)
+    s.up()
+    noted = spots()
+    check(noted != "" and mark(500) == "", f"outdated content is given out as the file: {mark(500)!r} {why()}")
+
+    def refuse(what, places, write):
+        """It refuses these places once, and works again after the restart"""
+        time.sleep(25)  # "watch" has seen the disk alone
+        n.fault(0, bad_write=places)
+        n.ssh(write, seconds=300)
+        check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {why()}")
+        check(n.sh("cat /sys/block/md0/md/array_state") == "broken" and spots() == noted, f"{what}: noted as bad, or not stopped: {why()}")
+        n.fault(0)
+        n.ssh("reboot")
+        check(n.ended(300), "no restart")
+        s.boot([s.a, None], odd=True)
+        s.up()
+        check(n.wait(lambda: " /srv/data ext4 rw," in n.ssh("cat /proc/mounts"), 60, 3) and "readonly:" not in alerts(n) and "data:" not in alerts(n), f"{what}: not opened normally: {why()}")
+        check(re.search(r"The disks could not store everything on \d+ \w+ at \d\d:\d\d", notes(n)), f"{what}: nobody says that files may be missing: {notes(n)!r}")
+        check(mark(900) == "MARK00000900" and spots() == noted, f"{what}: the old content is gone: {mark(900)!r} {why()}")
+        out = n.smb("mkdir after; rmdir after")
+        check(n.code == 0 and "NT_STATUS" not in out, f"{what}: nothing can be saved: {out} {why()}")
+        n.sh("rm -f /etc/feather/notes/*")
+    refuse("a file", [[two, 8]], f"{OVER} seek=900; sync -f /srv/data")
+    refuse("the journal and the superblock", [[journal, 60000], [at, 8]], "echo x > /srv/data/Files/one-small-file; sync")
+
+
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
 def refusing_stripe(s):
     n = s.fresh("stripe")
