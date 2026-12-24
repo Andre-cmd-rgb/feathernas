@@ -44,7 +44,7 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.9 MB together | 0.88 + 0.94 MB |
+| `featherd` + `feather-ctl` | under 2.0 MB together | 0.82 + 0.86 MB |
 | Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
 | Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
@@ -143,19 +143,12 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `new` | `path` `name` | makes a folder. If the name is taken by a folder: `{"ok":false,"text":"...","folder":"House"}`, with the name as it is on the disk. The page goes on with that one when somebody uploads a folder `HOUSE`. Without `folder` something else has the name |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
 | `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. Before an upload |
-| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400` |
+| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400`. In the recycle bin everything is for good |
 | `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped |
-| `bin` | `who` | what is in the recycle bins of all shared folders: `{"n":120}` while they are read, then the newest 1000 things, the newest first, `["f","Photos/2026/a.jpg",TIME,SIZE]`: the place where it was, when it was deleted (0: nobody knows), and for a folder the size of all that is in it. A fifth value is the name of the person who has deleted it. It is missing if nobody knows it, or if several people have deleted what is in a folder. With `who`: only what this person has deleted. Then `{"all":2300,"now":"1798200000123-1798100000456"}`, how many there are, when the reading began (in milliseconds since 1970, and when `featherd` has begun by the same clock), and the last line. A folder that is not in the share any more is one thing. Of a folder that is still there, each deleted file is one |
-| `gone` | `thing`... `seen` | deletes these things from the recycle bin for good. `thing` is a place as in `bin`. `seen` is the `now` of the list that somebody has chosen from: what has come or changed since then stays, and is named in `left`. Nothing is deleted without `seen`, or if the clock was set since then. May ask as below |
-| `back` | `thing`... | from the recycle bin back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
+| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 
-The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
-cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once. If
-folders with rules of their own are left, the result of the job is `{"ask":"...?","bins":["Films"],"question":"1798200000123456789"}`: the question, the
-shared folders that it is about, and its number. After a yes the page sends `bin empty sure 1798200000123456789 Films`. That deletes only the folders with rules that the last question was about, and only
-there: the question may be answered hours later, or on another page. If such a folder came later, if it or a folder around it has changed since, if there was another
-question, or if somebody has set the clock, it stays and there is another question. Without `bins` or `question` there is no button.
+The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed, deleted or replaced.
 
 ### Deleting, and taking it back
 **One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits
@@ -289,9 +282,6 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 | Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
 | Upload | Into a file without a name (`O_TMPFILE`) that gets one when all of it is on the disk. If the connection or the power is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
 | Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
-| 30 days | The daily tidying (`tidy_bins` in `ops.rs`) deletes a file 30 days after its note says that it came into the bin. The same for a link and for an empty folder. What is unsure stays: a thing without a note, and everything in a folder that the tidying sees for the first time, waits 30 days from then on. For that it writes the same note, without a name if nobody knows it. If it cannot, nothing is deleted. And only if the clock can be trusted, see `clock.rs`. Until then the tidying writes notes and deletes nothing |
-| Hiding the bin | `feather-ctl` gives the bin of each share on a data disk the attribute `trusted.feather-hidden` when it writes `state.json`, see `kernel/patches/shares`. `bin` in `state.json` is only true for those |
-| Who deletes something | `feather-ctl marks`, started by the helper before it gives its rights away, writes it on the thing, see `feather-ctl/src/marks.rs`. It keeps one right of root for that (`CAP_SYS_ADMIN`) and seccomp leaves it 26 calls: talk to the helper, attributes, memory. If it does not answer, things are deleted without a name. If it is gone, the helper starts again as soon as nobody needs it |
 | Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
 | Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
