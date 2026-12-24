@@ -49,6 +49,8 @@ emu/mkrootfs.sh                                    # once, Debian armel with ksm
 emu/run-emu.sh start
 ./integrity.sh -s //127.0.0.1/data -p 10445 -U test%test -r "bash emu/run-emu.sh do" -R /srv/data
 emu/stress.sh                                      # truncation, overwriting, disconnects, disk errors ...
+emu/stress.sh reread                               # one file, 1000 downloads, while the page cache is dropped all the time
+emu/pause.sh                                       # flow control and changes of the network driver during copies
 emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ...
 emu/hostile.py keep; kill -9 $(cat $W/qemu.pid); emu/run-emu.sh start; emu/hostile.py kept    # power cut
 emu/run-emu.sh stop
@@ -56,6 +58,10 @@ emu/run-emu.sh stop
 
 `emu/nic/build-qemu.sh` builds a QEMU with a model of the network chip, so that the real driver and the real
 Feroceon CPU code run. `emu/jumbo.sh` uses it for large frames. With `CRYPTO=1` it has the crypto engine as well.
+
+With a kernel that checks memory and locks, start the tests with `SLOW=8`. Otherwise smbclient gives up requests that are
+only slow, and that looks like a fault of the server. smbclient says nothing at all if a download ends too early, so
+`stress.sh` compares the content of every copy. `emu/wherewrong.py` says what is wrong with one: where, and whose data it is.
 
 QEMU has no caches, so a forgotten flush goes unnoticed. `emu/cachealias.c` is a plugin for it that follows every
 access to memory with two addresses and reports stale data. Compile it with the command below, use the CPU "feroceon",

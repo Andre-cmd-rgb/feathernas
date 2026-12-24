@@ -5,35 +5,98 @@
 #   parallel truncate overwrite cut stall chop full ioerror mirror memory
 # Rule: a transfer may fail with an error, but must never deliver wrong data
 # without one, and the kernel log has to stay clean.
+# SLOW=8: a kernel with checkers, wait eight times as long. smbclient drops a request that takes too long, but not the
+# connection. The late answer then breaks the next copy with INVALID_NETWORK_RESPONSE, which looks like a fault here
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 port=${PORT:-10445}; modes=${MODES:-off sign encrypt}
 tmp=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
-fail=0; M=1048576
-g() { bash "$here/run-emu.sh" do "$*"; }
-smb() { local mode=$1 p=$2; shift 2; timeout ${LIMIT:-300} smbclient //127.0.0.1/data -p "$p" -U test%test -m SMB3_11 --client-protection="$mode" -t 120 -c "$*" 2>&1; }
+fail=0; M=1048576; keep=${KEEP:-/tmp/stress-keep} hostdir=${WORK:-$HOME/.cache/feathernas/transfer}/host
+# One command at a time, the machine has only one mailbox
+g() { flock "$tmp/lock" bash "$here/run-emu.sh" do "$*"; }
+smb() { local mode=$1 p=$2; shift 2; timeout $((${LIMIT:-300} * ${SLOW:-1})) smbclient //127.0.0.1/data -p "$p" -U test%test -m SMB3_11 --client-protection="$mode" -t $((120 * ${SLOW:-1})) -c "$*" 2>&1; }
 sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 bad() { echo "  FAILED: $*"; fail=1; }
 proxy() { python3 -I "$here/stallproxy.py" "$1" "$port" "$2" "$3" & proxypid=$!; sleep 0.5; }
 clean() {
   g 'dmesg -c' > "$tmp/dmesg"
-  if grep -E "BUG|WARNING|KASAN|Oops|Internal error|Unable to handle|possible .* (deadlock|recursion)|DMA-API|hung task|refcount|Out of memory|use-after|list_(add|del) corruption" "$tmp/dmesg" > "$tmp/bugs"; then
+  if grep -E "BUG|WARNING|KASAN|Oops|Internal error|Unable to handle|possible .* (deadlock|recursion)|DMA-API|blocked for more than|refcount|Out of memory|use-after|list_(add|del) corruption" "$tmp/dmesg" > "$tmp/bugs"; then
     bad "kernel log"; head -40 "$tmp/bugs"; cp "$tmp/dmesg" /tmp/stress-dmesg.$$; echo "  full log: /tmp/stress-dmesg.$$"
   fi
 }
 say() { echo "== $*"; }
 
+# What is wrong with the download $2, wanted $1, and is the file $3 on the server wrong, too? $4 is a name for this copy,
+# the others are files that could have been mixed up with it
+wrong_copy() {
+  local want=$1 got=$2 file=$3 name=$4 h; shift 4; h=$(sum "$want")
+  mkdir -p "$keep"; cp "$want" "$keep/$name-sent"; [ ! -e "$got" ] || cp "$got" "$keep/$name-got"
+  echo "  the download:"
+  if [ -e "$got" ]; then python3 -I "$here/wherewrong.py" "$got" "$want" "$@"; else echo "    there is none"; fi
+  # Kept under another name, so that it can be read again after the next start of the machine
+  g "cd /srv/data; mv $file bad-$name; s=\$(sha256sum < bad-$name); sync; echo 3 > /proc/sys/vm/drop_caches; d=\$(sha256sum < bad-$name); o=\$(dd if=bad-$name bs=1M iflag=direct 2> /dev/null | sha256sum); cp bad-$name /host/; echo \$s \$d \$o" > "$tmp/$name.server"
+  # shellcheck disable=SC2046
+  set -- "$h" "$want" $(tr -d ' -' < /dev/null; sed 's/ - */ /g; s/ -$//' "$tmp/$name.server") -- "$@"
+  echo "  on the server, sent $h:"
+  echo "    from the page cache $([ "$3" = "$h" ] && echo right || echo "WRONG $3"), after drop_caches $([ "$4" = "$h" ] && echo right || echo "WRONG $4"), past the cache $([ "$5" = "$h" ] && echo right || echo "WRONG $5")"
+  cp "$hostdir/bad-$name" "$keep/$name-server" && rm -f "$hostdir/bad-$name"
+  [ "$(sum "$keep/$name-server")" = "$h" ] || { shift 6; python3 -I "$here/wherewrong.py" "$keep/$name-server" "$want" "$@"; }
+}
+# One client of t_parallel. A copy may end with an error, but one without an error has to be right. smbclient says nothing
+# if a download ends too early, so the content decides, not its messages. Every round has new content
+par_client() {
+  local i=$1 m=$2 r rc err o
+  for r in $(seq "${ROUNDS:-3}"); do
+    [ ! -e "$tmp/p$i" ] || mv "$tmp/p$i" "$tmp/old$i"
+    head -c $((i * 5 * M + i * 1234)) /dev/urandom > "$tmp/p$i"; rm -f "$tmp/r$i"
+    smb "$m" "$port" "put $tmp/p$i par$i; get par$i $tmp/r$i" > "$tmp/log$i"; rc=$?
+    { echo "$(date +%T) client $i ($m) round $r, exit code $rc"; cat "$tmp/log$i"; echo; } >> "$tmp/all"
+    cmp -s "$tmp/p$i" "$tmp/r$i" && { echo right >> "$tmp/ok"; continue; }
+    err=$(grep -vE "^(putting|getting) file" "$tmp/log$i" | grep -v '^ *$' | tr '\n' ';' | cut -c1-300)
+    if [ $rc != 0 ] && [ -n "$err" ]; then echo "  client $i ($m) round $r ended with an error: $err"; echo "$err" >> "$tmp/errors"; continue; fi
+    { echo "client $i ($m) round $r: WRONG WITHOUT AN ERROR, smbclient returned $rc"; sed 's/^/    /' "$tmp/log$i"
+      o=(); for x in "$tmp"/old? "$tmp"/p?; do [ "$x" = "$tmp/p$i" ] || o+=("$x"); done
+      wrong_copy "$tmp/p$i" "$tmp/r$i" "par$i" "$i-$r-$(date +%H%M%S)" "${o[@]}"; } >> "$tmp/perr" 2>&1
+  done
+}
 t_parallel() {
   say "four clients at the same time, both ways, while the page cache is dropped"
-  for i in 1 2 3 4; do head -c $((i * 5 * M + i * 1234)) /dev/urandom > "$tmp/p$i"; done
+  rm -f "$tmp"/{perr,ok,errors,all,old?,p?}
   g '(for i in $(seq 60); do echo 3 > /proc/sys/vm/drop_caches; sync; sleep 0.5; done) > /dev/null 2>&1 &'
   for i in 1 2 3 4; do
+    # shellcheck disable=SC2086
     set -- $modes; local m; eval "m=\${$(( (i - 1) % $# + 1 ))}"
-    ( for r in 1 2 3; do smb "$m" "$port" "put $tmp/p$i par$i; get par$i $tmp/r$i.$r" > "$tmp/log$i.$r"
-        [ "$(sum "$tmp/p$i")" = "$(sum "$tmp/r$i.$r")" ] || echo "client $i ($m) round $r differs: $(tail -1 "$tmp/log$i.$r")" >> "$tmp/perr"; done ) &
-    pids[$i]=$!
+    par_client "$i" "$m" & pids[$i]=$!
   done; wait "${pids[@]}"
-  [ -s "$tmp/perr" ] && bad "$(cat "$tmp/perr")"; g 'rm -f /srv/data/par?'; clean
+  [ -z "${KEEP:-}" ] || { mkdir -p "$keep"; cat "$tmp/all" >> "$keep/smbclient.log"; }
+  echo "  $(cat "$tmp/ok" 2> /dev/null | wc -l) copies right, $(cat "$tmp/errors" 2> /dev/null | wc -l) ended with an error"
+  [ -s "$tmp/ok" ] || bad "not one copy came through"
+  # A normal machine has no reason for errors. One with SLOW can be too late for a login, see ksmbd.mountd
+  [ "${SLOW:-1}" != 1 ] || [ ! -s "$tmp/errors" ] || bad "errors on a machine that is not slow"
+  [ ! -s "$tmp/perr" ] || bad "$(cat "$tmp/perr")"; g 'rm -f /srv/data/par?'; clean
+}
+
+# Not part of the default. Only downloads, by one client, while the pages of the file are thrown away all the time.
+# MORE='command' runs in the machine meanwhile
+t_reread() {
+  local m n=0 e=0 w=0 rc size=${SIZE:-12}
+  head -c $((size * M + 777)) /dev/urandom > "$tmp/one"
+  for m in $modes; do
+    say "one client ($m) loads one file of $size MB ${ROUNDS:-1000} times while the page cache is dropped"
+    smb "$m" "$port" "put $tmp/one one" > "$tmp/log" || { bad "the upload: $(tail -1 "$tmp/log")"; return; }
+    n=0 e=0 w=0
+    g "touch /tmp/go; (while [ -e /tmp/go ]; do echo 3 > /proc/sys/vm/drop_caches; sleep 0.0\$((RANDOM % 10)); done) > /dev/null 2>&1 & ${MORE:-true}"
+    for r in $(seq "${ROUNDS:-1000}"); do
+      rm -f "$tmp/two"; smb "$m" "$port" "get one $tmp/two" > "$tmp/log"; rc=$?
+      if cmp -s "$tmp/one" "$tmp/two"; then n=$((n + 1)); continue; fi
+      if [ $rc != 0 ]; then e=$((e + 1)); echo "  $r ended with an error: $(tail -1 "$tmp/log")"; continue; fi
+      w=$((w + 1)); { echo "round $r: WRONG WITHOUT AN ERROR"; sed 's/^/    /' "$tmp/log"; wrong_copy "$tmp/one" "$tmp/two" one "one-$m-$r"; } 2>&1
+      g "cp /srv/data/bad-one-$m-$r /srv/data/one"; [ $w -lt 10 ] || break
+    done
+    g 'rm -f /tmp/go'; echo "  $m: $n right, $e ended with an error, $w WRONG"; [ $w = 0 ] || bad "wrong data"
+    [ $n != 0 ] || bad "not one download came through"
+  done
+  g 'rm -f /srv/data/one'; clean
 }
 
 t_truncate() {
