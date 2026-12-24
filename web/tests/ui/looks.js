@@ -52,7 +52,7 @@ async function pages(look, dark, [w, h]) {
 	const rows = ['Holidays', 'Letters from the insurance about the car'].map(x => ['d', x, 1798106400, 0]).concat([['f', 'beach.jpg', 1798106400, 5e6], ['f', 'A film with a rather long name that somebody has made.mp4', 1798106400, 5e9]]);
 	n.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: true, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...rows, { ok: true }];
 	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], job: { name: 'usb', state: 'run', percent: 40, text: 'Copying the USB stick', at: 5 } }); n.live.arrays[0].work = null; n.out = false;
-	run('start()'); await until('nav'); await wait(1200); await look2('home at work'); n.live.job = null; await wait(1200);
+	n.loads = LOADS(); n.live.loading = 4; run('start()'); await until('nav'); await wait(1200); await look2('home at work'); n.live.job = null; await wait(1200);
 	const tall = () => W.document.documentElement.scrollHeight;
 	n.live.volumes = [[2e11, 9e11]]; n.live.rev = 'a'; await wait(1200); await look2('home');
 	if (w > 1000) ok(tall() <= h, name + 'Home fits', [tall(), h]);
@@ -64,6 +64,8 @@ async function pages(look, dark, [w, h]) {
 	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], fan: false, chip: 85, alerts: ['The fan is slower than it should be. Clean it.', note], notes: [note], rev: 'b' }); n.live.arrays[0].working = 1; await wait(1300); await look2('home with warnings');
 	ok(/^4 things/.test(W.document.querySelector('h1').textContent), name + 'four warnings', W.document.querySelector('h1').textContent);
 	for (const p of ['disks', 'folders', 'people', 'settings']) { await open(p); await look2(p); }
+	await open('downloads'); await until('.load'); await look2('downloads'); n.loads.state = 'waiting'; n.loads.vpn.state = 'down'; await wait(2300); await look2('downloads that wait'); n.loads.network = 'open'; n.loads.state = 'offline'; await wait(2300); await look2('downloads without internet');
+	W.document.getElementById('add').click(); await wait(200); await look2('a new download'); W.document.querySelector('dialog .input.to').click(); await wait(300); await look2('where it goes'); run('closeAll()'); n.loads.state = 'off'; n.loads.network = 'none'; await until('#set-up'); await look2('downloads are off'); W.document.getElementById('set-up').click(); await until('.route'); await look2('downloads, setting up'); n.loads = null;
 	await open('folders/Photos'); W.document.getElementById('files').dispatchEvent(new W.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); await wait(300); await look2('files');
 	ok(W.document.querySelector('.file[aria-selected=true]'), name + 'a file is selected', W.document.getElementById('files').innerText.slice(0, 200));
 	await open('people'); run("addPerson(['Photos']); say('The NAS could not store that.', 'bad')"); await wait(300); await look2('a window'); W.document.querySelector('dialog .pick')?.click(); await wait(200); await look2('a list'); run('closeAll()');
