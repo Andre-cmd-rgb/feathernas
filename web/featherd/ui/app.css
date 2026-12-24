@@ -220,6 +220,7 @@ body > .sr { top: 0; }
 .rail nav a:hover { color: var(--text); background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .rail nav a[aria-current] { color: var(--text); font-weight: 600; background: var(--open); box-shadow: var(--rim); }
 .rail nav a[aria-current] .pic { color: var(--main); fill: color-mix(in srgb, var(--main) 22%, transparent); }
+.rail nav i { margin-left: auto; min-width: 1.35rem; padding: 0 .4rem; border-radius: 99px; background: var(--fill); color: var(--text); font: 600 .8rem/1.35rem var(--display); text-align: center; }
 .rail nav a[aria-current]::before { content: ""; position: absolute; left: -.05rem; top: .75rem; bottom: .75rem; width: 3px; border-radius: 3px; background: linear-gradient(var(--g1), var(--g2)); }
 .you { display: flex; align-items: center; gap: .7rem; margin-top: auto; padding: .45rem .5rem; border-radius: var(--r); width: 100%; transition: background var(--fast); }
 .you:hover, .you[aria-expanded=true] { background: color-mix(in srgb, var(--fill) 60%, transparent); }
@@ -855,8 +856,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .brand { padding: 0; }
   .you { width: auto; margin: 0; padding: 0; }
   .you > span:nth-child(2), .you .pic { display: none; }
-  .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; margin: 0; padding: .3rem; border-radius: 1.4rem; background: var(--card); box-shadow: var(--float); }
-  .rail nav a { flex-direction: column; justify-content: center; gap: .15rem; height: 3.3rem; padding: 0; border-radius: 1.1rem; font-size: .76rem; }
+  .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 0; margin: 0; padding: .3rem; border-radius: 1.4rem; background: var(--card); box-shadow: var(--float); }
+  .rail nav a { flex-direction: column; justify-content: center; gap: .15rem; height: 3.3rem; padding: 0 .3rem; border-radius: 1.1rem; font-size: .74rem; }
+  .rail nav i { position: absolute; top: .15rem; left: calc(50% + .3rem); min-width: 1.05rem; padding: 0 .25rem; font-size: .7rem; line-height: 1.05rem; background: var(--main); color: var(--on-main); }
   .rail nav a[aria-current]::before { display: none; }
   .rail nav a[aria-current] { color: var(--main); }
   .top { flex-wrap: wrap; margin-bottom: .9rem; padding: 0 .2rem; }

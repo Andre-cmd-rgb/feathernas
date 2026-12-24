@@ -24,10 +24,10 @@ async function look([w, h], zoom) {
 			else if (e === box) scrolls.push(page);
 		}
 	};
-	nas.live.arrays[0].work = null; seen('sign-in'); nas.out = false; run('start()'); await wait(700);
+	nas.loads = LOADS(); nas.loads.list.length = 3; nas.live.arrays[0].work = null; seen('sign-in'); nas.out = false; run('start()'); await wait(700);
 	const few = ['Photos', 'Films', 'Documents'].map(n => ({ ...nas.state.conf.shares[0], name: n })); nas.state.conf.shares = few; nas.live.rev = 'a'; await wait(1300);
 	nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ['d', 'Holidays', 1798106400, 0], ['f', 'beach.jpg', 1798106400, 5e6], { ok: true }];
-	for (const p of ['home', 'disks', 'folders', 'folders/Photos', 'people', 'settings']) { await open(p); seen(p); }
+	for (const p of ['home', 'disks', 'folders', 'folders/Photos', 'downloads', 'people', 'settings']) { await open(p); if (p === 'downloads') await wait(500); seen(p); }
 	await open('people'); run("addPerson(['Photos', 'Films', 'Documents'])"); await wait(200); seen('a window'); D.querySelector('dialog .pick')?.click(); await wait(200); seen('a list'); run('closeAll()');
 	run("me.phase = 'setup'; stepName()"); await wait(200); seen('setup');
 	ok(!bad.length, name + 'no scroll bar without a reason', bad.slice(0, 5));
