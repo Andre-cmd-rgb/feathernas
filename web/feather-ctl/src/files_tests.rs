@@ -535,14 +535,14 @@ fn cancel_forgets_nothing() {
         fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
     }
     let mut t = n.start(&Ask { flag: 1, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
-    let (mut told, mut stopped) = (0, false);
+    // Nobody reads for a moment. What is told about 20,000 files does not fit into the socket, so however quick the computer
+    // is, the helper has to wait in the middle of it, and then finds the stop
+    t.stop();
+    std::thread::sleep(Duration::from_millis(500));
+    let mut told = 0;
     let end = loop {
         match t.said().unwrap() {
             Say::Moved(..) => told += 1,
-            Say::Sum(_) if !stopped => {
-                t.stop();
-                stopped = true;
-            }
             Say::Yes(_) => break "yes".to_string(),
             Say::No(m) => break m,
             _ => {}
@@ -551,7 +551,7 @@ fn cancel_forgets_nothing() {
     let (here, there) = (n.tree("Photos/many").len(), n.tree("Photos/Recycle bin/many").len() - 1);
     println!("{told} of {all} moved, then: {end}");
     assert_eq!((told, here + there), (there, all));
-    assert!(stopped && end == "Stopped." && here > 0, "{end}");
+    assert!(end == "Stopped." && here > 0 && told > 0, "{end}, {here} left");
 }
 
 #[test]
