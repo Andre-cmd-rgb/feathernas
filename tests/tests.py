@@ -4220,6 +4220,150 @@ def unreadable_spot(s):
     note("The last disk cannot read a place", alerts(n).replace("\n", "; "))
 
 
+def fs_block(disk, at, what):
+    """Asks debugfs on this computer, while the NAS is off. at: the sector where the file system begins. Returns the sector of the block"""
+    out = subprocess.run(["debugfs", "-R", what, f"{disk.path}?offset={at * 512}"], capture_output=True, text=True)
+    m = re.search(r"located at block (\d+)|^(\d+)", out.stdout, re.M)
+    check(m, f"debugfs {what}: {out.stdout} {out.stderr}")
+    return at + int(m[1] or m[2]) * 8
+
+
+@test("Only one disk, and a place that cannot be read: nothing is written over it, the rest can be copied off, and nothing is lost")
+def unreadable_alone(s):
+    """e2fsck -fy writes zeros over a block that it cannot read. Up to v17 a block of the inodes cost 16 files, the one of the uppermost folder all names"""
+    n = s.mirror()
+    s.synced()
+    n.sh("cd /srv/data/Files; mkdir many d0 d1 d2 d3 d4; for i in $(seq 60); do head -c 9000 /dev/urandom > many/f$i; done; "
+         "for d in d0 d1 d2 d3 d4; do for i in 1 2; do head -c 9000 /dev/urandom > $d/b$i; done; done; sync", seconds=200)
+
+    def sums():
+        """name -> hash of each file that can be read"""
+        out = n.ssh("cd /srv/data/Files/many && sha256sum f* 2> /dev/null", seconds=300)
+        return {name: h for h, name in (x.split("  ") for x in out.split("\n") if x)}
+    want = sums()
+    check(len(want) == 60, f"{want}")
+    folders = {f"d{i}": n.sh(f"cd /srv/data/Files/d{i}; sha256sum *") for i in range(5)}
+    at = AREA_END + int(n.sh("mdadm --examine /dev/sda2 | sed -n 's/^ *Data Offset : *\\([0-9]*\\).*/\\1/p'"))
+    n.reboot()
+    n.is_mirror = False
+
+    def start(*bad):
+        s.boot([s.a, None], odd={0: {"bad_read": [[x, 8] for x in bad]}} if bad else True)
+        s.up(600)
+
+    def off(fault=False):
+        """fault: the file system has noted an error, so the next start looks at everything"""
+        if fault:
+            n.sh("echo test > /sys/fs/ext4/md0/trigger_fs_error; sync")
+        n.ssh("reboot")
+        check(n.ended(300), "no restart")
+
+    def why():
+        return f"{alerts(n)} {n.sh('grep srv /proc/mounts; cat /run/feather/e2fsck.out; dmesg | grep -v Child | tail -12')}"
+
+    def whole(what):
+        check(n.wait(lambda: " /srv/data ext4 rw," in n.ssh("cat /proc/mounts"), 60, 3) and "readonly:" not in alerts(n) and "data:" not in alerts(n), f"{what}: not opened normally: {why()}")
+        got = sums()
+        check(got == want, f"{what}: not right any more: {sorted(x for x in want if got.get(x) != want[x])} {why()}")
+
+    def only_reading(what):
+        check(n.wait(lambda: "readonly: Some places on the disk with your files cannot be read" in alerts(n), 120, 3) and " /srv/data ext4 ro," in n.sh("cat /proc/mounts"), f"{what}: {why()}")
+        out = n.smb("mkdir new")
+        check("WRITE_PROTECTED" in out, f"{what}: {out}")
+        out = n.smb("cd many; get f1 back.bin")
+        check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want["f1"], f"{what}: over SMB: {out}")
+        got = sums()
+        check(all(got[x] == want[x] for x in got), f"{what}: a file with a wrong content")
+        return sorted(set(want) - set(got))
+    start()
+    whole("one disk")
+
+    # A block of inodes, and the file system wants to be checked
+    off(fault=True)
+    place = fs_block(s.a, at, "imap /Files/many/f30")
+    old = s.a.read(place, 8)
+    start(place)
+    lost = only_reading("inodes")
+    check("f30" in lost and len(lost) <= 16, f"inodes: these cannot be read: {lost}")
+    note("A block of inodes cannot be read", f"{len(lost)} of 60 files give an error, and after it can be read again, all are there")
+    off()
+    check(s.a.read(place, 8) == old, "the block of the inodes was written over")
+    start()
+    whole("the inodes can be read again")
+
+    # The uppermost folder. Without it no file can be found, so nothing is opened, but nothing is written over it either
+    off(fault=True)
+    place = fs_block(s.a, at, "blocks <2>")
+    old = s.a.read(place, 8)
+    start(place)
+    check(n.wait(lambda: "data: The disk with your files is there, but it is damaged or cannot be read" in alerts(n), 120, 3) and " /srv/data " not in n.sh("cat /proc/mounts"), f"uppermost folder: {why()}")
+    off()
+    check(s.a.read(place, 8) == old, "the uppermost folder was written over")
+    start()
+    whole("the uppermost folder can be read again")
+
+    # The superblock: ext4 has a copy
+    off()
+    old = s.a.read(at, 8)
+    start(at)
+    lost = only_reading("superblock")
+    check(not lost, f"superblock: these cannot be read: {lost}")
+    off()
+    check(s.a.read(at, 8) == old, "the superblock was written over")
+    start()
+    whole("the superblock can be read again")
+
+    # The journal, after a power cut
+    n.sh("echo new > /srv/data/Files/new; sync")
+    n.kill()
+    first = int.from_bytes(s.a.read(fs_block(s.a, at, "bmap <8> 0"), 1)[28:32], "big")
+    check(first > 0, "the journal is empty, this proves nothing")
+    place = fs_block(s.a, at, f"bmap <8> {first}")
+    old = s.a.read(place, 8)
+    start(place)
+    lost = only_reading("journal")
+    check(not lost, f"journal: these cannot be read: {lost}")
+    off()
+    check(s.a.read(place, 8) == old, "the journal was written over")
+    start()
+    whole("the journal can be read again")
+    check(n.sh("cat /srv/data/Files/new") == "new", "what was only in the journal is lost")
+
+    # In a file: only this one gives an error, everything else goes on
+    off()
+    place = fs_block(s.a, at, "blocks /Files/many/f40")
+    start(place)
+    got = sums()
+    check(sorted(set(want) - set(got)) == ["f40"] and all(got[x] == want[x] for x in got), f"a file: {sorted(set(want) - set(got))}")
+    out = n.smb("mkdir saved")
+    check(n.code == 0 and "NT_STATUS" not in out and "readonly:" not in alerts(n) and "data:" not in alerts(n), f"a file: saving must go on: {out} {why()}")
+
+    # A folder is damaged, and one that is checked after it cannot be read. "-p" ends at the first one, and "-fn" gives up there. So the repair
+    # meets the place that cannot be read: it must end there and not write over it (rootfs/patches/e2fsprogs)
+    off(fault=True)
+    blocks = sorted((fs_block(s.a, at, f"blocks /Files/{d}"), d) for d in folders)
+    damaged, place = blocks[0][1], blocks[-1][0]
+    s.a.write(blocks[0][0], bytes(4096))
+    old = s.a.read(place, 8)
+    start(place)
+    lost = only_reading("damaged, and a folder cannot be read")
+    check(not lost, f"these cannot be read: {lost}")
+    said = n.sh("cat /run/feather/e2fsck.out")
+    check("Salvage? yes" in said and "Error reading block" in said and "Force rewrite" not in said, f"the repair did not meet it, this proves nothing: {said}")
+    off()
+    check(s.a.read(place, 8) == old, "the repair has written over the folder that cannot be read")
+
+    # When it can be read again, the damage is repaired as always
+    start()
+    whole("a folder was damaged")
+    for d, inside in folders.items():
+        if d != damaged:
+            check(n.sh(f"cd /srv/data/Files/{d}; sha256sum *") == inside, f"the folder {d}")
+    found = {x.split()[0] for x in n.ssh("find '/srv/data/lost+found' -type f -exec sha256sum {} +", seconds=200).split("\n") if x}
+    check(found == {x.split()[0] for x in folders[damaged].split("\n")}, f"the files of the damaged folder were not found again: {found} {why()}")
+    check("lost+found of the data area" in notes(n), f"nobody says that there are parts of files: {notes(n)}")
+
+
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
 def refusing_stripe(s):
     n = s.fresh("stripe")
@@ -4853,6 +4997,9 @@ cat >> /tmp/wl-all.sh <<-'END'
 	rm -f /tmp/wl/refused $run/disks-refused; : > $run/only-read-md0; look; look
 	grep -q "^The disk with your files does not accept anything new" $alerts/readonly || echo "WRONG: nobody says that it can only be read"
 	[ ! -e /tmp/wl/refused ] && [ -z "$(ls $seen | grep '^busy-')" ] || echo "WRONG: a new mark, or stopped again: $(ls /tmp/wl $seen)"
+	for i in refused:"The disk with your files does not accept anything new" unread:"Some places on the disk with your files cannot be read" damaged:"The disk with your files is damaged"; do
+		echo ${i%%:*} > $run/only-read-md0; look; grep -q "^${i#*:}" $alerts/readonly || echo "WRONG: $i: $(said)"
+	done
 	rm $run/only-read-md0; look; [ -z "$(said)" ] || echo "WRONG: opened normally, and still: $(said)"
 	# A look that hangs all the same
 	up > $seen/looked; guard & sleep 7

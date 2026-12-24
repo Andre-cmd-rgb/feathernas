@@ -234,6 +234,13 @@ that was there can be read, every other request gets "write protected", and `/ru
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
 of the mirror is never taken or filled by itself. Until somebody has copied the files off, the disk does not go to sleep: it may never start again.
 
+**The same if a block cannot be read** that `e2fsck` needs, and there is no other disk that has it. `e2fsck -fy` answers "Force rewrite?" with yes and writes zeros over such
+a block, although it may be readable the next time, or md has only noted it after a refused write. One block of inodes is 16 files, the first one is all names. So: `-p`, which
+ends at a read error without writing. Then `-fn`, which only looks. Then `-fy`, and our patch `patches/e2fsprogs/0100` ends that at a read error as well, because `-fn` may give up
+before it has seen everything. `only-read-md0` contains the reason: `refused`, `unread`, or `damaged` if the repair did not help. For a superblock that cannot be read, the copy of ext4 is used (`sb=131072`). If it cannot even be mounted, or the uppermost
+folder cannot be read, nothing is opened and nothing is changed. A block in the content of a file does not count: only that file gives an error.
+Idea for later: "Replace" as the way out. Copy what can be read to a new disk, and list the files that are damaged.
+
 **Which disk is taken back by itself:** only one that belongs to the disk in use, and that is what both disks say themselves, in 4 KB at `PARTNER` in the boot area:
 `partner MIRROR OWN OTHER TIME CHECKSUM`, one line, then zeros. `MIRROR` and `OWN`/`OTHER` are md's `Array UUID` and `Device UUID`, `OTHER` is `-` if it belongs to
 nobody any more, `TIME` is unix time, `CHECKSUM` the first 16 digits of the SHA-256 of the five words before it with a line feed. "Replace" writes `-` to the disk in use
