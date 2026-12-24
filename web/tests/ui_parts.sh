@@ -2,7 +2,7 @@
 # The page in a real browser. Its own code and style run against a made-up NAS (tests/ui/nas.js), in a wide window,
 # as on a phone and on a large screen. Nothing is shown and nothing leaves this computer: the page is a local file.
 #   tests/ui_parts.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
-#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders)
+#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there)
 #   PAGE=FILE TEST=files tests/ui_parts.sh     only writes the test page. Open it in any browser, the result is at the bottom
 set -eu
 cd "$(dirname "$0")/.."
@@ -27,7 +27,7 @@ t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 win() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 bad=0
-for test in ${TEST:-parts files}; do
+for test in ${TEST:-parts files careful}; do
 	page "$test" hidden > "$t/$test.html"
 	url=$(win "$t/$test.html")
 	for size in 1280,800 500,740 2560,1440; do

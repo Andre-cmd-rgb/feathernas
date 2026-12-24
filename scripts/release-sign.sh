@@ -2,7 +2,7 @@
 # Signs and publishes a release. For the owner's PC, in Git Bash. The key never leaves this computer.
 #
 #   scripts/release-sign.sh RELEASE KEYFILE [IMAGE]
-#       RELEASE   the tag of the draft that the workflow "Release" made, for example v0.7
+#       RELEASE   the tag of the draft that the workflow "Release" made, for example v0.9.0
 #       KEYFILE   the private key, for example on a USB stick
 #       IMAGE     the same release built on this PC (scripts/release-build.sh). Without it, it is built now
 #                 in WSL "nas-build", which takes about an hour
@@ -90,18 +90,35 @@ done
 
 distro=${FEATHER_WSL:-nas-build}
 in_wsl() { MSYS_NO_PATHCONV=1 wsl.exe -d "$distro" -u root -e "$@"; }
-# C:\... as WSL sees it. Without /dev/null, wsl.exe swallows what is typed for the question below
-linux() { in_wsl wslpath -a "$(cygpath -w "$1")" < /dev/null | tr -d '\r'; }
+# C:\... as WSL sees it. A busy WSL sometimes does not answer at first. Without /dev/null, wsl.exe swallows what is
+# typed for the question below
+linux() {
+	local p
+	for _ in 1 2 3 4 5 6; do
+		p=$(in_wsl wslpath -a "$(cygpath -w "$1")" < /dev/null 2> /dev/null | tr -d '\r\0') || true
+		case $p in /*) echo "$p"; return ;; esac
+		sleep 5
+	done
+	stop "WSL \"$distro\" does not answer"
+}
+project=$(linux "$here") draft=$(linux "$work/draft") built=$(linux "$work/own")
 if [ -z "$own" ]; then
 	echo "Building the same release here, about an hour ..."
-	in_wsl bash "$(linux "$here")/scripts/release-build.sh" "$release" "$(linux "$work/own")" < /dev/null
+	in_wsl bash "$project/scripts/release-build.sh" "$release" "$built" < /dev/null
 	own=$work/own/feathernas-$version.uimg
 fi
 cmp "$own" "$work/draft/$image" || stop "GitHub's image and the one built here are different. Do not publish. Compare the two build-info.txt first: other package versions can be the reason"
 echo "GitHub's image is byte for byte the one built here."
 
 # The key goes through a pipe into WSL, not into a file there
-in_wsl env EXPECT_PUBLIC="$keys" bash "$(linux "$here")/scripts/release-sign.sh" --files "$(linux "$work/draft")" "$image" "$release" "$version" /dev/stdin "$news" < "$key"
+for _ in 1 2 3 4; do
+	r=0
+	in_wsl env EXPECT_PUBLIC="$keys" bash "$project/scripts/release-sign.sh" --files "$draft" "$image" "$release" "$version" /dev/stdin "$news" < "$key" || r=$?
+	[ $r != 0 ] || break
+	[ $r != 1 ] || exit 1 # a real reason, it was said above. Anything else is WSL itself
+	sleep 5
+done
+[ -s "$work/draft/feathernas.img" ] && [ -s "$work/draft/SHA256SUMS.sig" ] || stop "it was not signed"
 echo
 echo "Release  $release, version $version, commit ${commit:0:12}"
 echo "News     $news"

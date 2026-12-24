@@ -3,7 +3,7 @@
 name: CI
 on:
   push:
-    branches: [main, ci]
+    branches: [main, 'try/**']
     paths-ignore: ['docs/**', '**.md']
   pull_request:
     paths-ignore: ['docs/**', '**.md']
@@ -28,6 +28,8 @@ defaults:
 jobs:
   quick:
     name: Scripts, boot, web
+    # A pull request from a try/ branch was tested by the push already
+    if: ${{ !startsWith(github.head_ref, 'try/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -124,7 +126,7 @@ jobs:
           bash .github/scripts/kernel-source.sh "$KERNEL_SRC" all
           bash .github/scripts/kernel.sh build "$KERNEL_SRC" && ccache -s
       - name: Keep compiled files
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/ccache

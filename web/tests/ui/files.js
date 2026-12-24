@@ -10,7 +10,7 @@ async function test() {
 	};
 	const did = [], rights = {};
 	nas.state.conf.can_rules = true;
-	let gone = null, can = 'write', bin = true, taken = [], stopped = 0;
+	let gone = null, can = 'write', bin = true, taken = [], stopped = 0, slow = 0;
 	nas.state.conf.shares = [nas.state.conf.shares[0], { ...nas.state.conf.shares[0], name: 'Large', path: '/srv/data/Large', bin: false }];
 	nas.live.rev = 'more';
 	nas.files = async (body, signal) => {
@@ -18,6 +18,7 @@ async function test() {
 		const raw = body.split('&').map(p => p.split('=')), q = k => raw.filter(p => p[0] === k).map(p => decode(p[1]));
 		const path = q('path')[0], word = q('do')[0];
 		did.push([word, path, ...raw.filter(p => !['do', 'path'].includes(p[0])).map(p => p.join('='))].filter(x => x !== undefined).join(' '));
+		if (word === 'list' && slow) await wait(slow);
 		if (word === 'list') return [{ can, bin, free: 5e11, rights: rights[path] || { own: false, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...(tree[path] || []), tree[path] ? { ok: true } : { ok: false, text: 'It is not there any more.' }];
 		if (word === 'count') {
 			await wait(300);
@@ -26,7 +27,7 @@ async function test() {
 		}
 		if (word === 'check') return [{ ok: true, taken, free: 5e11 }];
 		if (word === 'get') return [{ ok: true, id: 'abc' }];
-		if (word === 'del') { gone = tree[path]; tree[path] = gone.filter(r => !q('name').includes(r[1])); }
+		if (word === 'del') { const all = new Set(q('name')); gone = tree[path]; tree[path] = gone.filter(r => !all.has(r[1])); }
 		if (word === 'undo' && gone) tree.Photos = gone;
 		if (word === 'del') return [{ n: 1 }, { undo: 'u1', ok: true }];
 		return [{ ok: true }];
@@ -63,8 +64,8 @@ async function test() {
 	ok(names().join() === '2026,Private,a9.jpg,a10.jpg,b.jpg,Recycle bin', 'folders first, numbers in their order, the bin last', names());
 	if (!small) ok(/Same as Photos/.test(at('2026').textContent) && /Only robin/.test(at('Private').textContent), 'who can use a folder');
 	if (!phone) {
-		by('Sort by size').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
-		by('Sort by size').click(); ok(names().slice(2, 5).join() === 'a9.jpg,b.jpg,a10.jpg', 'and the other way round'); by('Sort by name').click();
+		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
+		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a9.jpg,b.jpg,a10.jpg', 'and the other way round'); $('[aria-label^="Sort by name"]').click();
 	}
 
 	// Selecting
@@ -91,8 +92,8 @@ async function test() {
 	ok(did[0] === 'name Photos name=b.jpg to=b%20%26%20c.jpg', 'the new name is sent', did);
 	did.length = 0; $('#files').focus(); press('a9.jpg'); press('a10.jpg', { ctrlKey: true }); key('Delete'); await wait(50);
 	ok(!at('a9.jpg') && !$('dialog'), 'with a recycle bin, things are gone from the list at once'); await wait(150);
-	ok(did[0] === 'del Photos how=bin name=a9.jpg name=a10.jpg' && /2 things moved to the recycle bin/.test($('#toasts').textContent), 'moved to the bin', [did, $('#toasts').textContent]);
-	by('Undo').click(); await wait(200); ok(did.some(d => d === 'undo id=u1'), 'and Undo', did);
+	ok(/^del Photos how=bin id=[0-9a-f]{32} name=a9.jpg name=a10.jpg$/.test(did[0]) && /2 things moved to the recycle bin/.test($('#toasts').textContent), 'moved to the bin', [did, $('#toasts').textContent]);
+	by('Undo').click(); await wait(200); ok(did.some(d => d === 'undo ' + did[0].split(' ')[3]), 'and Undo, with the same number', did);
 	bin = false; did.length = 0; F.path = null; folders(); await wait(200); press('b.jpg'); key('Delete'); await wait(100);
 	ok($('dialog') && !did.some(d => d.startsWith('del')) && document.activeElement.textContent === 'Cancel', 'without a bin it asks first, with Cancel at hand'); key('Escape'); bin = true;
 	F.path = null; folders(); await wait(200);
@@ -115,10 +116,10 @@ async function test() {
 	sent.length = 0; await go('folders/Photos/2026'); await wait(200);
 	if (!small) ok(/Same as 2026/.test(at('Plain').textContent) && /Nobody/.test(at('Old').textContent), 'the line says whose rules count', [at('Plain').textContent, at('Old').textContent]);
 	press('For dad'); await menu('For dad', 'Who can use it');
-	ok(/2026 is closed for dad/.test($('dialog').textContent) && all('dialog .pick').length === 1, 'closed above is closed below, and the window says which folder', $('dialog').textContent);
-	all('dialog .pick')[0].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
+	ok(/No access, because 2026 is closed\. Here:Can change/.test($('dialog').textContent), 'closed above is closed below. The window says why, and what is stored here', $('dialog').textContent);
+	all('dialog .pick')[1].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
 	press('Old'); await menu('Old', 'Who can use it'); ok(/Nobody\. Choose again who may use it/.test($('dialog').textContent), 'rules for people who are gone'); key('Escape'); await wait(50);
-	press('Plain'); await menu('Plain', 'Who can use it'); ok(/2026 is closed for dad/.test($('dialog').textContent), 'also without rules of its own'); key('Escape'); await wait(50);
+	press('Plain'); await menu('Plain', 'Who can use it'); ok(/No access, because 2026 is closed\.No access/.test($('dialog').textContent), 'also without rules of its own', $('dialog').textContent); key('Escape'); await wait(50);
 	nas.state.conf.can_rules = false; nas.live.rev += 'x'; await wait(2500); press('Plain'); await menu('Plain'); ok(!by('Who can use it') && !/Same as/.test($('.list').textContent), 'a system without such rules does not offer them'); key('Escape');
 	nas.state.conf.can_rules = true; nas.live.rev += 'x'; await wait(2500); await go('folders/Photos'); await wait(200);
 
@@ -136,6 +137,14 @@ async function test() {
 	taken = []; sends.length = 0; upload([file('x', 5), file('y', 5)]); await wait(550); by('Cancel').click(); await wait(200);
 	ok(sends.length === 1 && /Stopped/.test($('#toasts').textContent), 'Cancel stops the rest as well', sends); all('#toasts button').forEach(b => b.click());
 
+	// Dropped files. Safari can say that a file is one and then not read it that way
+	sends.length = 0; dropped({ items: [{ kind: 'string' }, { kind: 'file', webkitGetAsEntry: () => ({ isFile: true, file: (_, j) => j() }), getAsFile: () => new File(['abc'], 'dropped.txt', { lastModified: 1798000000000 }) }] }); await wait(1000);
+	ok(sends.join() === '/api/put path=Photos/dropped.txt&how=new&time=1798000000 t 3', 'a dropped file is taken as it is', sends);
+
+	// A list that is read again while somebody goes on
+	press('b.jpg'); slow = 400; loadFiles(['a9.jpg']); await wait(100); press('2026'); await wait(600);
+	ok(picked() === '2026', 'what is selected while the list is on its way stays selected', picked()); loadFiles(['a9.jpg']); await wait(600); ok(picked() === 'a9.jpg', 'else what is new gets selected', picked()); slow = 0;
+
 	// Only looking
 	can = 'read'; await go('folders'); await go('folders/Photos/2026'); await wait(200);
 	ok(!$('#upload') && !$('#new'), 'without the right to change there are no buttons for it'); press('one.txt'); key('Delete'); await wait(50); ok(at('one.txt') && !$('dialog'), 'and Del does nothing'); can = 'write';
@@ -150,6 +159,8 @@ async function test() {
 	const t0 = performance.now(); await go('folders/Large'); for (let i = 0; i < 100 && F.wait; i++) await wait(100);
 	ok(F.rows.length === 100000 && all('*').length < 900, 'a folder with 100,000 files: only what one can see is on the page', [F.rows.length, all('*').length]);
 	key('End'); await wait(100); ok(names().includes('IMG_99999.jpg') && inWindow(at('IMG_99999.jpg')), 'End goes to the last one'); key('Home'); await wait(100); ok(names()[0] === 'IMG_0.jpg', 'Home to the first one');
+	F.pick = new Set(F.rows.map(r => r[1])); const t1 = Date.now(); await loadFiles(); ok(F.pick.size === 100000 && Date.now() - t1 < 3000, 'read again with everything selected', Date.now() - t1);
+	const t2 = Date.now(); key('Delete'); ok(!F.rows.length && Date.now() - t2 < 3000, 'and everything deleted, without a long wait', Date.now() - t2); await wait(500);
 	key('Backspace'); await wait(100); ok(location.hash === '#folders' && picked() === 'Large', 'Backspace goes up, and the folder one comes from is selected', [location.hash, picked()]);
 	if (phone) { press('Photos', { touch: true }); await wait(300); ok($('h1').textContent === 'Photos', 'one tap opens a folder on a phone'); press('b.jpg', { touch: true }); await wait(100); ok($('dialog') && /Picture/.test($('dialog').textContent), 'and shows the properties of a file'); key('Escape'); }
 	const W = document.documentElement; ok(W.scrollWidth <= W.clientWidth && W.scrollHeight <= innerHeight + 1, 'the list scrolls, the page does not', [W.scrollWidth, W.scrollHeight, innerHeight]);

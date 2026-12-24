@@ -315,6 +315,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .file:hover { background: var(--fill); }
 .file[aria-selected=true] { background: var(--pick); }
 .file[aria-selected=true] small { color: var(--text); }
+.file[data-new] { box-shadow: inset 3px 0 var(--main); }
 .list:focus-visible .file[data-at] { box-shadow: inset 0 0 0 2px var(--main); }
 .dots { display: none; }
 .fold { fill: var(--down); stroke: var(--down); }
@@ -347,6 +348,9 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .own { border-bottom: 1px solid var(--line); margin-bottom: .5rem; padding-bottom: .5rem; }
 .plainly { color: inherit; text-decoration: none; }
 .plainly:hover { text-decoration: underline; }
+/* A thumb may also press the line below the name */
+:has(> .plainly) { position: relative; }
+.plainly::after { content: ""; position: absolute; inset: -.3rem 0; }
 .toast small { display: block; min-height: 1.3em; }
 
 /* --- Signing in and setup --- */

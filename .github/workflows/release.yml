@@ -1,4 +1,4 @@
-# A tag such as v0.7 makes a DRAFT of a release: everything is built again from the sources,
+# A tag such as v0.9.0 makes a DRAFT of a release: everything is built again from the sources,
 # tested, and put on GitHub with the source of all parts, but not signed and not visible. The owner compares it
 # with a build of their own, signs and publishes with scripts/release-sign.sh. No workflow ever has the key.
 # Started by hand ("Run workflow") it does the same for the current day and makes no draft. See docs/releases.md

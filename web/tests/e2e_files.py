@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
-e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
+e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
+import hashlib, io, json, os, socket, struct, sys, time, zipfile
 
-port, cookie, token, folder, helper = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
 HOST = f"127.0.0.1:{port}"
 bad = 0
@@ -37,32 +37,37 @@ class Answer:
         lines = top.decode("latin-1").split("\r\n")
         self.status = int(lines[0].split()[1])
         self.headers = {k.lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:])}
-        self.rest, self.body = b, b""
+        self.rest, self.body = bytearray(b), b""
         if head:
             self.whole = True
         elif self.headers.get("transfer-encoding") == "chunked":
-            while True:
-                while b"\r\n" not in self.rest and self.more():
-                    pass
-                if b"\r\n" not in self.rest:
-                    return
-                n, self.rest = self.rest.split(b"\r\n", 1)
-                n = int(n, 16)
-                while len(self.rest) < n + 2 and self.more():
-                    pass
-                if len(self.rest) < n + 2:
-                    return
-                self.body += self.rest[:n]
-                self.rest = self.rest[n + 2:]
-                if n == 0:
-                    self.whole = True
-                    return
+            parts = []
+            self.whole = self.chunks(parts)
+            self.body = b"".join(parts)
         else:
             n = int(self.headers.get("content-length", 0))
             while len(self.rest) < n and self.more():
                 pass
-            self.body = self.rest[:n]
+            self.body = bytes(self.rest[:n])
             self.whole = len(self.body) == n
+
+    def chunks(self, parts):
+        while True:
+            while b"\r\n" not in self.rest and self.more():
+                pass
+            if b"\r\n" not in self.rest:
+                return False
+            end = self.rest.index(b"\r\n")
+            n = int(self.rest[:end], 16)
+            del self.rest[:end + 2]
+            while len(self.rest) < n + 2 and self.more():
+                pass
+            if len(self.rest) < n + 2:
+                return False
+            parts.append(bytes(self.rest[:n]))
+            del self.rest[:n + 2]
+            if n == 0:
+                return True
 
     def more(self):
         x = self.s.recv(1 << 18)
@@ -73,8 +78,10 @@ class Answer:
         return [json.loads(l) for l in self.body.decode("utf-8", "surrogatepass").split("\n") if l]
 
 
-def connect(small=False):
+def connect(small=False, source=None):
     s = socket.socket()
+    if source:
+        s.bind((source, 0))
     if small:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     s.settimeout(60)
@@ -85,7 +92,7 @@ def connect(small=False):
 def head(method, target, length=None, who=cookie, **more):
     h = {"Host": HOST, "Cookie": who}
     if method == "POST":
-        h |= {"Origin": f"http://{HOST}", "X-Feather-Token": token, "Content-Length": str(length)}
+        h |= {"Origin": f"http://{HOST}", "X-Feather-Token": token, "Content-Length": None if length is None else str(length)}
     h |= {k.replace("_", "-"): v for k, v in more.items()}
     return (f"{method} {target} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in h.items() if v is not None) + "\r\n").encode()
 
@@ -138,12 +145,23 @@ def tree():
     return sorted(os.path.relpath(os.path.join(d, x), os.fsencode(folder)) for d, a, b in os.walk(os.fsencode(folder)) for x in a + b)
 
 
+def priorities():
+    """Of the threads of the web server. 0 is normal, 19 lets everybody else go first"""
+    all_ = []
+    for t in os.listdir(f"/proc/{web}/task"):
+        try:
+            all_.append(int(open(f"/proc/{web}/task/{t}/stat").read().rsplit(")", 1)[1].split()[16]))
+        except OSError:
+            pass  # has just ended
+    return sorted(all_)
+
+
 def files_open():
     return [l for l in (os.readlink(f"/proc/{helper}/fd/{f}") for f in os.listdir(f"/proc/{helper}/fd")) if folder in l]
 
 
 big = b"".join(struct.pack("<I", i) for i in range(1_500_000))
-odd = [b"caf\xe9", b"two\nlines", b"<b>bold<b>", "x‮gpj.exe".encode(), b"..\\up", b'a"; b=c', "ä \U0001f600 %41&=+".encode()]
+odd = [b"Content-Length: 5", b"caf\xe9", b"two\nlines", b"<b>bold<b>", "x‮gpj.exe".encode(), b"..\\up", b'a"; b=c', "ä \U0001f600 %41&=+".encode()]
 os.makedirs(on_disk("Recycle bin"), exist_ok=True)
 put(big, "big.bin")
 put(b"one", "2026", "a.txt")
@@ -157,7 +175,7 @@ ours()
 st = dict(l.split(":\t", 1) for l in open(f"/proc/{helper}/status").read().splitlines() if ":\t" in l)
 ok(st["Uid"].split() == ["1000"] * 4 and st["Gid"].split() == ["1000"] * 4, "the helper runs as feather-files", st["Uid"])
 ok(int(st["CapEff"], 16) == int(st["CapPrm"], 16) == 0 and st["NoNewPrivs"].strip() == "1", "without any rights, and cannot get them again", st)
-ok(set(st["Groups"].split()) <= {"1000", "1001"}, "in no other group", st["Groups"])
+ok(set(st["Groups"].split()) == {"1000", "1001"}, "in no other group than the one for private folders", st["Groups"])
 
 # --- Lists ---
 a = ask("list")
@@ -234,6 +252,15 @@ z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026", "big.bin"])).bo
 ok(sorted(i.filename for i in z.infolist()) == ["2026/", "2026/a.txt", "2026/deep/", "2026/deep/b.txt", "big.bin"] and z.testzip() is None, "only what was selected", z.namelist())
 r = send("GET", ticket("2026", names=["a.txt", "gone"]))
 ok(not r.whole, "something that is missing breaks the zip", r.status)
+os.makedirs(on_disk("Content-Length: 5"))
+put(b"x" * 100, "Content-Length: 5", "x")
+ours()
+r = send("GET", ticket(names=["Content-Length: 5"]))
+ok(r.whole and r.headers.get("transfer-encoding") == "chunked" and "content-length" not in r.headers and zipfile.ZipFile(io.BytesIO(r.body)).testzip() is None,
+   "a folder whose name looks like a header", r.headers)
+r = send("GET", ticket(names=["Content-Length: 5", "gone"]))
+ok(r.status == 200 and not r.whole, "and one that was cut off does not look complete", (r.whole, len(r.body)))
+ask("del", names=["Content-Length: 5"], how="gone")
 
 # --- Uploads ---
 r = upload(big, "2026", "new.bin")
@@ -245,6 +272,12 @@ ok(r.status == 409 and os.path.getsize(on_disk("2026", "new.bin")) == len(big), 
 ok(json.loads(upload(b"other", "2026", "NEW.bin", how="both").body)["name"] == "NEW (2).bin", "keep both")
 ok(upload(b"other", "2026", "new.bin", how="replace").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"other"
    and open(on_disk("Recycle bin", "2026", "new.bin"), "rb").read() == big, "replace, the old one is in the recycle bin", tree())
+os.rename(on_disk("Recycle bin"), on_disk("..", "bin of a moment ago"))
+r = upload(b"third", "2026", "new.bin", how="replace")
+ok(r.status == 400 and "no recycle bin any more" in r.body.decode() and open(on_disk("2026", "new.bin"), "rb").read() == b"other", "replace keeps its promise when the bin was switched off meanwhile", r.body)
+ok(upload(b"third", "2026", "new.bin", how="gone").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"third", "gone does it without a bin")
+os.rename(on_disk("..", "bin of a moment ago"), on_disk("Recycle bin"))
+ok(upload(b"x", "2026", "new.bin", how="somehow").status == 400, "nothing without a clear word")
 ok(upload(b"", "2026", "empty").status == 200 and os.path.getsize(on_disk("2026", "empty")) == 0, "an empty file")
 for n in odd:
     r = upload(n, "2026", n)
@@ -258,6 +291,33 @@ ok(tree() == before, "a file that is on its way cannot be seen")
 s.close()
 time.sleep(0.5)
 ok(tree() == before and not files_open(), "a connection that is cut leaves nothing behind", files_open())
+# Strangers open one connection after the other, from three devices
+s, crowd = connect(), []
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:3_000_000])
+time.sleep(0.3)
+for i in range(36):
+    crowd.append(connect(source=f"127.0.0.{2 + i % 3}"))
+time.sleep(0.3)
+try:
+    s.sendall(big[3_000_000:])
+    r = Answer(s)
+except OSError as e:
+    r = Answer.__new__(Answer)
+    r.status, r.body = 0, str(e)
+ok(r.status == 200 and os.path.getsize(on_disk("2026", "steady")) == 6_000_000, "a crowd without a login does not push out an upload", (r.status, r.body))
+for c in crowd:
+    c.close()
+s = connect()
+s.sendall(head("POST", "/api/files", 100_000, who=None) + b"x" * 1000)
+start, r = time.time(), Answer(s)
+ok(r.status == 401 and time.time() - start < 3, "a stranger cannot send long lists", (r.status, time.time() - start))
+s = connect()
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:1_000_000])
+time.sleep(0.5)
+s.sendall(big[1_000_000:])
+r = Answer(s)
+ok(r.status == 409 and json.loads(r.body)["text"], "who sends too much still gets the reason", (r.status, r.body))
+os.remove(on_disk("2026", "steady"))
 for where, more in ((["2026", "x", "y"], "not there"), (["Recycle bin"], ""), (["2026", "link", "x"], "")):
     r = upload(b"x", *where)
     ok(r.status in (400, 409) and json.loads(r.body)["ok"] is False, f"no upload to {where}", r.body)
@@ -267,14 +327,40 @@ r = Answer(s)
 ok(r.status == 400 and "not enough space" in r.body.decode() and s.recv(1) == b"", "more than there is room for is refused before it is sent", r.body)
 
 # --- Changes ---
-ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"]))["ok"] is False, "a new folder")
+ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"])).get("folder") == "Trip" and "folder" not in last(ask("new", names=["big.bin"])), "a new folder, or the name of the one that is there")
 ok(last(ask("name", names=["Trip"], to="Voyage"))["ok"] and last(ask("name", names=["Voyage"], to="2026"))["ok"] is False and os.path.isdir(on_disk("Voyage")), "another name, but never one that is taken")
-ok(last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT"])) .get("taken", []).sort() is None and sorted(last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT"]))["taken"]) == ["A.TXT", "a.txt"], "which names are taken")
+r = last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT", "Deep"]))
+ok(sorted(r["taken"]) == ["A.TXT", "Deep", "a.txt"] and r["folders"] == ["Deep"] and r["free"] > 0, "which names are taken, and by a folder", r)
 r = last(ask("del", "2026", names=["a.txt", "deep"], how="bin"))
 ok(r["ok"] and not os.path.exists(on_disk("2026", "deep")) and open(on_disk("Recycle bin", "2026", "deep", "b.txt"), "rb").read() == b"two", "into the recycle bin", r)
 r = last(ask("undo", id=r["undo"]))
 ok(r["ok"] and open(on_disk("2026", "deep", "b.txt"), "rb").read() == b"two" and not os.path.exists(on_disk("Recycle bin", "2026", "deep")), "and back", (r, tree()))
-ok(last(ask("undo", id="0" * 32))["ok"] is False, "nothing to undo")
+ok(last(ask("undo", id="0" * 32))["ok"] is False and ask("undo", id="x").status == 400, "nothing to undo")
+ok(ask("del", names=["2026"], how="no").status == 400 and ask("del", names=["2026"]).status == 400 and os.path.isdir(on_disk("2026")), "nothing is deleted without a clear word")
+mine = "ab" * 16
+for i in range(3):
+    put(b"x", "three", str(i))
+ours()
+for i in range(3):
+    r = last(ask("del", "three", names=[str(i), f"gone {i}"], how="bin", id=mine))
+    ok(r["ok"] is False and r["undo"] == mine and r["left"] == [f"gone {i}"] and f"gone {i}" in r["text"], f"part {i + 1} of one deletion, and what did not work", r)
+r = last(ask("undo", id=mine))
+ok(r["ok"] and sorted(os.listdir(on_disk("three"))) == [b"0", b"1", b"2"], "one Undo for all of them", r)
+# Cancel: the page hangs up, and then wants everything back
+os.makedirs(on_disk("Recycle bin", "lots"))
+for i in range(30000):
+    os.makedirs(on_disk("lots"), exist_ok=True) if i == 0 else None
+    open(on_disk("lots", str(i)), "w").close()
+ours()
+s, mine = connect(), "cd" * 16
+body = f"do=del&path={path()}&name=lots&how=bin&id={mine}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+time.sleep(0.7)
+s.close()
+r = last(ask("undo", id=mine))
+n = len(os.listdir(on_disk("lots")))
+ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
+ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
 ok(last(ask("back", "Recycle bin", "2026", names=["a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
 ask("del", "2026", names=["deep"], how="gone")
@@ -282,6 +368,80 @@ ok(not any(b"deep" in p for p in tree()), "for good")
 ok(last(ask("del", names=["Recycle bin"], how="gone"))["ok"] is False and os.path.isdir(on_disk("Recycle bin")), "the bin itself stays")
 r = last(ask("count"))
 ok(r["ok"] and r["bytes"] > 6_000_000 and r["folders"] == 3, "how much is in a folder", r)
+
+s = connect()
+s.sendall(head("POST", "/api/put", None, X_Feather_File=f"path={path('2026', 'NEW (2).bin')}&how=replace"))
+r = Answer(s)
+ok(r.status == 411 and os.path.getsize(on_disk("2026", "NEW (2).bin")) == 5, "an upload without a length is not an empty file", r.status)
+put(b"secret of root", "2026", "root only")
+os.chown(on_disk("2026", "root only"), 0, 0), os.chmod(on_disk("2026", "root only"), 0o600)
+z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026"])).body))
+ok("2026/root only" not in z.namelist() and "2026/root only: " in z.read("NOT IN THIS ZIP.txt").decode() and "2026/a.txt" in z.namelist(), "a zip says what is not in it", z.namelist())
+os.remove(on_disk("2026", "root only"))
+put(b"A" * 60_000_000, "changing")
+ours()
+s = connect(small=True)
+s.sendall(head("GET", ticket(names=["changing"])))
+time.sleep(0.5)
+with open(on_disk("changing"), "r+b") as f:
+    f.write(b"B" * 60_000_000)
+r = Answer(s)
+ok(r.status == 200 and not r.whole, "a file that somebody writes to meanwhile is not a complete download", (r.whole, len(r.body), r.body.count(b"B")))
+ask("del", names=["changing"], how="gone")
+
+# --- A folder with rules of its own: the helper may do everything in it, but only root can make one like it ---
+def do(*words):
+    return json.loads(send("POST", "/api/do", "&".join(f"a={code(w)}" for w in words).encode()).body)
+
+
+os.makedirs(on_disk("Private", "sub"))
+for n in "abc":
+    put(n.encode(), "Private", n)
+put(b"deep", "Private", "sub", "deep")
+ours()
+r = do("folder", "access", SHARE, "Private", "robin=write", "dad=none")
+ok(r["ok"] and os.stat(on_disk("Private")).st_uid == 0, "a folder gets rules of its own", r)
+r = ls()["Private"]
+ok(len(r) == 5 and r[4]["own"] is True and r[4]["access"] == {"dad": "none", "robin": "write"} and len(ls()["2026"]) == 4, "the list says so", r)
+r = ask("list", "Private", "sub").lines()[0]["rights"]
+ok(r["own"] is False and r["from"] == "Private" and r["access"]["dad"] == "none", "also below it", r)
+acl = lambda *p: (os.stat(on_disk(*p)).st_uid, os.getxattr(on_disk(*p), "system.posix_acl_access"))
+r = upload(b"new", "Private", "a", how="replace")
+ok(r.status == 200 and open(on_disk("Recycle bin", "Private", "a"), "rb").read() == b"a" and acl("Recycle bin", "Private") == acl("Private"), "replace works at once, the old one is as private as before", (r.body, tree()))
+r = last(ask("del", "Private", names=["b"], how="bin"))
+ok(r["ok"] and open(on_disk("Recycle bin", "Private", "b"), "rb").read() == b"b" and not os.path.exists(on_disk("Recycle bin", "Private (2)")), "so is a deleted one", (r, tree()))
+ok(last(ask("undo", id=r["undo"]))["ok"] and os.path.exists(on_disk("Private", "b")), "Undo in a private folder")
+ask("del", "Private", names=["b", "sub"], how="bin")
+ok(do("folder", "same", SHARE, "Private")["ok"] and os.stat(on_disk("Private")).st_uid == 1000, "without rules again")
+r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"]))
+if os.stat(on_disk("Recycle bin", "Private")).st_uid == 0:
+    ok(r["ok"] is False and r["ask"].endswith("?") and r["left"] == ["b", "sub"] and not os.path.exists(on_disk("Private", "b")), "back to a place that is open to others: a question", r)
+    r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"], sure="1"))
+ok(r["ok"] and open(on_disk("Private", "sub", "deep"), "rb").read() == b"deep", "and after a yes it is done", r)
+# "Can open" counts for the owner as well, wherever it is in a folder
+do("folder", "access", SHARE, "Private/sub", "robin=read")
+for how in ("bin", "gone"):
+    r = last(ask("del", names=["Private", "big.bin"], how=how))
+    ok(r["ok"] is False and "You can only open Private/sub" in r["text"] and "ask" not in r and os.path.exists(on_disk("big.bin")), f"nothing is deleted ({how}) if I can only open a part of it", r)
+r = last(ask("del", "Private", "sub", names=["deep"], how="bin"))
+ok(r["ok"] is False and "You can only open this folder" in r["text"], "nor in that part", r)
+do("folder", "access", SHARE, "Private/sub", "robin=write")
+undo = last(ask("del", "Private", "sub", names=["deep"], how="bin"))["undo"]
+do("folder", "access", SHARE, "Private/sub", "robin=read")
+r = last(ask("undo", id=undo))
+ok(r["ok"] is False and "You can only open this folder" in r["text"] and r["left"] == ["deep"] and r["undo"] == undo and not os.path.exists(on_disk("Private", "sub", "deep")), "nothing goes back into it", r)
+r = last(ask("back", "Recycle bin", names=["Private"]))
+ok(r["ok"] is False and not os.path.exists(on_disk("Private", "sub", "deep")), "also not as a part of a folder", r)
+do("folder", "access", SHARE, "Private/sub", "robin=none")
+ok(ask("list", "Private", "sub").lines()[0]["can"] == "read", "the owner sees everything")
+do("folder", "access", SHARE, "Private/sub", "robin=write")
+r = last(ask("undo", id=undo))
+ok(r["ok"] is False and r["ask"] and r["undo"] == undo, "what was closed in the bin stays closed there, so there is a question", r)
+r = last(ask("undo", id=undo, sure="1"))
+ok(r["ok"] and os.path.exists(on_disk("Private", "sub", "deep")), "with the right to change and a yes, the same Undo works", r)
+r = last(ask("del", names=["Private"], how="gone"))
+ok(r["ok"] is False and "sub" in r["ask"] and os.path.exists(on_disk("Private", "sub", "deep")), "rules in a folder that would be gone for good: a question", r)
+ok(last(ask("del", names=["Private"], how="gone", sure="1"))["ok"] and not os.path.exists(on_disk("Private")), "and after a yes it is gone")
 
 # --- Slow and greedy ---
 os.makedirs(on_disk("many"))
@@ -309,6 +469,7 @@ ok(r.status == 503 and "retry-after" in r.headers and upload(b"x", "2026", "wait
 start = time.time()
 ok(send("GET", "/api/live").status == 200 and last(ask("list", "2026"))["ok"] and time.time() - start < 5, "the page works meanwhile", time.time() - start)
 ok(not files_open(), "the helper holds nothing open for them", files_open())
+ok(priorities().count(19) == 4, "sending lets everybody else go first", priorities())
 for s in slow:
     s.close()
 time.sleep(0.5)
@@ -317,6 +478,7 @@ s = connect()
 s.sendall(head("GET", t) + head("GET", "/api/live"))
 r = Answer(s)
 ok(r.whole and len(r.body) == 60_000_000 and r.rest[60_000_000:].startswith(b"HTTP/1.1 200") or Answer(s).status == 200, "the connection can be used again after a file")
+ok(19 not in priorities() and len(priorities()) > 1, "with normal priority again", priorities())
 start = time.time()
 ok(last(ask("del", names=["many", "film"], how="gone"))["ok"] and not any(p.startswith(b"many") for p in tree()), "18,000 files deleted for good")
 print(f"     in {time.time() - start:.1f} s, in the emulator")

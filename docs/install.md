@@ -104,12 +104,12 @@ your NAS and its network address. Never send it to anybody, also not with a bug 
 There are two ways. Both end with the file that `$IMAGE` names, and both get later updates from the releases.
 
 ### A published release
-Take this one, unless you want to change something or to log in to the NAS by SSH. It must be **v0.8 or newer**: older ones
+Take this one, unless you want to change something or to log in to the NAS by SSH. It must be **v0.9.0 or newer**: older ones
 cannot be confirmed without SSH in step 10. The name of the newest one is on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
 ```sh
-R=v0.8
+R=v0.9.0
 git clone --branch $R https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas
 mkdir ~/feathernas-$R
 cd ~/feathernas-$R

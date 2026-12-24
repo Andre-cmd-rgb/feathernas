@@ -6,7 +6,7 @@
 //!
 //! Names are bytes. An open file travels beside the first byte of a question or piece.
 
-use crate::kernel::{receive, send_with};
+use crate::kernel::{is_over, receive, send_with};
 use crate::rules::Folder;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -19,10 +19,10 @@ pub type Name = Vec<u8>;
 /// Sentences for the page that both sides know
 pub const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
 pub const TAKEN: &str = "There is already something with that name.";
+/// Only root can make a folder in the recycle bin that is open to exactly these people. `featherd` asks for it then
+pub const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
 
 const MAGIC: &[u8; 5] = b"FTHF1";
-/// More moves than this are not told, so one deletion with more of them cannot be undone
-pub const MAX_MOVES: usize = 5000;
 /// The page sends at most 128 KB, and a name does not get longer on the way
 const MAX_ASK: usize = 256 * 1024;
 const PIECE: usize = 16 * 1024;
@@ -41,36 +41,46 @@ pub enum Word {
     Taken,
     /// Free bytes, and how many of them an upload may use
     Free,
-    /// Makes a folder
+    /// Makes a folder. `Entry`: there is something with this name, and this is how it is written
     Folder,
     /// Gives something the path in the first name. Never replaces anything
     Rename,
-    /// Deletes the names in this folder. With the flag into the recycle bin: `Moved` for each thing. `Sum` now and then
+    /// Deletes the names in this folder, with the flag into the recycle bin. `Moved` for each thing that is in the recycle bin now,
+    /// `Left` for each one that could not be deleted, `Sum` now and then
     Delete,
-    /// From the recycle bin to the path in the first name, or beside it. The answer is where it is now
+    /// From this folder in the recycle bin to the one in the first name. Then three for each thing: how it is called here,
+    /// and there, empty if that is the same, and its number on the disk in decimal, empty if nobody knows it. `Left` for each one that could not be moved, `Ask` if some wait for the flag:
+    /// then they may become visible to other people
     Restore,
     /// The entry, together with the open file
     Open,
-    /// Everything below, files with their open file. One byte back asks for the next file
+    /// Everything below, files with their open file. One byte back asks for the next file. `Left`: cannot be read
     Walk,
-    /// A new file without a name in this folder, for an upload with so many bytes
+    /// A new file without a name in this folder, for an upload with so many bytes. The answer is the mark of what has the
+    /// first name now, or nothing
     New,
-    /// Gives such a file its name. The flag is a `How`, the number its time. The answer is the name
+    /// Gives such a file its name. The flag is a `How`, the number its time, the first name the mark. The answer is the name
     Finish,
     /// Owner and access list of each folder on the way, the shared folder first: `Step`
     Steps,
+    /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
+    /// `Sum` now and then
+    Rules,
 }
 
-const WORDS: [Word; 14] = [
+const WORDS: [Word; 15] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
-    Word::Walk, Word::New, Word::Finish, Word::Steps,
+    Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
 ];
 
 /// What `Finish` does if the name is taken
 pub mod how {
     pub const NEW: u8 = 0;
+    /// The old one goes into the recycle bin. Without one, nothing is done
     pub const REPLACE: u8 = 1;
     pub const BOTH: u8 = 2;
+    /// The old one is gone for good, unless there is a recycle bin after all
+    pub const GONE: u8 = 3;
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -105,9 +115,13 @@ pub struct Sum {
 pub enum Say {
     Entry(Found),
     Sum(Sum),
-    /// Where something is now, and where it was
-    Moved(Name, Name),
+    /// Where something is now, where it was, and its number on the disk
+    Moved(Name, Name, u64),
     Step(Folder),
+    /// What was not done, and why
+    Left(Name, String),
+    /// A question for the page. With a yes, the same thing is asked again with a flag
+    Ask(String),
     Yes(Vec<u8>),
     No(String),
 }
@@ -274,14 +288,24 @@ impl Talk {
                 }
                 b's'
             }
-            Say::Moved(now, before) => {
+            Say::Moved(now, before, ino) => {
                 put(o, now)?;
                 put(o, before)?;
+                o.extend(ino.to_be_bytes());
                 b'm'
             }
             Say::Step(f) => {
                 put_folder(o, f);
                 b'f'
+            }
+            Say::Left(name, why) => {
+                put(o, name)?;
+                put(o, why.as_bytes())?;
+                b'l'
+            }
+            Say::Ask(t) => {
+                o.extend(t.as_bytes());
+                b'a'
             }
             Say::Yes(b) => {
                 o.extend(b);
@@ -317,12 +341,23 @@ impl Talk {
                 Say::Entry(e)
             }
             b's' => Say::Sum(Sum { files: t.u64()?, folders: t.u64()?, bytes: t.u64()? }),
-            b'm' => Say::Moved(t.text()?, t.text()?),
+            b'm' => Say::Moved(t.text()?, t.text()?, t.u64()?),
             b'f' => Say::Step(take_folder(&mut t)?),
+            b'l' => Say::Left(t.text()?, String::from_utf8_lossy(&t.text()?).into_owned()),
             b'Y' => Say::Yes(b),
+            b'a' => Say::Ask(String::from_utf8_lossy(&b).into_owned()),
             b'N' => Say::No(String::from_utf8_lossy(&b).into_owned()),
             _ => return Err(bad("not an answer")),
         })
+    }
+
+    /// Asks the other side to stop. It still says what it has done until then
+    pub fn stop(&self) {
+        let _ = self.s.shutdown(std::net::Shutdown::Write);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.at == self.buf.len() && is_over(&self.s)
     }
 
     /// `Walk`: asks for the next file, or waits until the other side does
@@ -330,7 +365,9 @@ impl Talk {
         (&self.s).write_all(&[1])
     }
 
+    /// As long as it takes: this file may be on its way for hours. If the other side gives up, it hangs up
     pub fn wait_for_next(&mut self) -> io::Result<()> {
+        self.s.set_read_timeout(None)?;
         self.read_exact(&mut [0])
     }
 }
@@ -377,8 +414,10 @@ mod tests {
             Say::Entry(Found { dir: true, time: -5, size: 7, name: b"\xff\0".into(), folder: Some(Box::new(f.clone())) }),
             Say::Entry(Found::default()),
             Say::Sum(Sum { files: 1, folders: 2, bytes: u64::MAX }),
-            Say::Moved(b"now".into(), b"".into()),
+            Say::Moved(b"now".into(), b"".into(), u64::MAX),
             Say::Step(f),
+            Say::Left(b"\xff".into(), "Why.".into()),
+            Say::Ask("Really?".into()),
             Say::No("No.".into()),
         ];
         for s in &all {
@@ -387,6 +426,9 @@ mod tests {
         for s in &all {
             assert_eq!(a.said().unwrap(), *s);
         }
+        assert!(!b.is_stopped());
+        a.stop();
+        assert!(b.is_stopped() && b.say(&Say::Yes(vec![]), None).is_ok() && a.said().is_ok(), "can still answer");
     }
 
     #[test]
@@ -403,6 +445,23 @@ mod tests {
         a.ask(&Ask::default(), Some(&f)).unwrap();
         b.asked().unwrap();
         assert!(b.file().is_some());
+    }
+
+    /// A film can be on its way for hours, and the next file still has to come after it
+    #[test]
+    fn waits_for_a_slow_browser() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (mut a, mut b) = (Talk::new(a, Duration::from_millis(200)).unwrap(), Talk::new(b, Duration::from_millis(200)).unwrap());
+        let t = std::thread::spawn(move || {
+            b.wait_for_next()?;
+            b.wait_for_next()
+        });
+        std::thread::sleep(Duration::from_millis(700));
+        a.next().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished());
+        drop(a);
+        assert!(t.join().unwrap().is_err(), "ends when the other side is gone");
     }
 
     #[test]

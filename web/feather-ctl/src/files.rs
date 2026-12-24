@@ -9,13 +9,13 @@
 use crate::env::Env;
 use crate::ops::CONF;
 use feather_common::conf::Conf;
-use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, MAX_MOVES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
-use feather_common::rules::{good_path, look, Folder, FILES, MAX_PATH};
+use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::util::{hex, random};
 use feather_common::{log, Msg, Res};
-use std::fs::{FileTimes, Permissions};
+use std::fs::{File, FileTimes, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -41,9 +41,11 @@ const SEARCH: u64 = 128 * 1024;
 
 const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
+const BIN_GONE: &str = "This folder has no recycle bin any more, so the old file would be gone for good. Nothing was changed.";
+const NO_FILE: &str = "There is a folder with that name.";
+const CHANGED: &str = "Somebody has changed this file while the new one was on its way. Look at it before you replace it.";
 const DAMAGED: &str = "The NAS could not do that.";
-const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
-const BACK_AS_ONE: &str = "This was in a folder with rules of its own. Put back the whole folder.";
+const MORE_OPEN: &str = "This comes from a folder with rules of its own, and other people can use the place where it was. Put it back all the same?";
 
 pub fn run(env: &Env) -> Res<String> {
     let path = env.root.join(SOCKET);
@@ -59,6 +61,10 @@ pub fn run(env: &Env) -> Res<String> {
     let limits = Limits { files: Some(256), memory: Some(64 << 20) };
     kernel::become_user(&env.root, FILE_OWNER, HELPER_GROUP, &limits).map_err(|e| format!("feather-ctl files: {e}"))?;
     kernel::no_umask();
+    // One barrier of several, so a system without it still works
+    if let Err(e) = kernel::refuse_the_rest() {
+        log!("feather-ctl files: runs without seccomp: {e}");
+    }
 
     // A thread for each question, up to a limit. Without questions nothing runs
     let busy = Arc::new((Mutex::new(0), Condvar::new()));
@@ -104,30 +110,46 @@ pub fn answer(env: &Env, s: UnixStream) {
         Err(e) => return log!("feather-ctl files: bad request: {e}"),
     };
     // Nobody has to wait for these, and they can keep a disk busy for a long time
-    if matches!(ask.word, Word::Count | Word::Walk | Word::Delete) {
+    if matches!(ask.word, Word::Count | Word::Walk | Word::Delete | Word::Rules) {
         kernel::step_back(true);
     }
     let r = work(env, &ask, &mut t);
     // Fails if the page does not want to know it any more
     let _ = match r {
         Ok(b) => t.say(&Say::Yes(b), None),
-        Err(Fail(m)) => t.say(&Say::No(m.into_owned()), None),
+        Err(e) => t.say(&Say::No(e.text().into_owned()), None),
     };
 }
 
-/// Why something was not done, as a sentence for the page
-struct Fail(Msg);
+/// Why something was not done
+enum Fail {
+    /// A sentence for the page
+    No(Msg),
+    /// A question. It will be done after a yes
+    Ask(Msg),
+    /// Nobody wants it any more
+    Stopped,
+}
 type Do<T> = Result<T, Fail>;
+
+impl Fail {
+    fn text(self) -> Msg {
+        match self {
+            Fail::No(m) | Fail::Ask(m) => m,
+            Fail::Stopped => "Stopped.".into(),
+        }
+    }
+}
 
 impl From<&'static str> for Fail {
     fn from(m: &'static str) -> Fail {
-        Fail(m.into())
+        Fail::No(m.into())
     }
 }
 
 impl From<io::Error> for Fail {
     fn from(e: io::Error) -> Fail {
-        Fail(Msg::Borrowed(match e.raw_os_error() {
+        Fail::No(Msg::Borrowed(match e.raw_os_error() {
             Some(libc::ENOENT | libc::ENOTDIR) => GONE,
             Some(libc::EEXIST) => TAKEN,
             Some(libc::ENOSPC | libc::EDQUOT) => NO_SPACE,
@@ -142,7 +164,7 @@ impl From<io::Error> for Fail {
             }
             Some(libc::EINVAL) => "A folder cannot be moved into itself.",
             // The page has gone away
-            Some(libc::EPIPE | libc::ECONNRESET | libc::EAGAIN) => "Stopped.",
+            Some(libc::EPIPE | libc::ECONNRESET | libc::EAGAIN) => return Fail::Stopped,
             _ => {
                 if !matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::InvalidInput) {
                     log!("feather-ctl files: {e}");
@@ -189,6 +211,11 @@ fn ends(p: &[u8]) -> Vec<usize> {
 
 fn join(path: &[u8], name: &[u8]) -> Name {
     if path.is_empty() { name.to_vec() } else { [path, b"/", name].concat() }
+}
+
+/// The same for a name that somebody has sent: one step, never a path
+fn single(path: &[u8], name: &[u8]) -> Do<Name> {
+    if good_name(name) { Ok(join(path, name)) } else { Err(GONE.into()) }
 }
 
 fn first(path: &[u8]) -> &[u8] {
@@ -278,38 +305,30 @@ struct Used {
 
 impl Used {
     fn new(d: &Dir) -> io::Result<Used> {
-        let mut u = Used { names: None };
-        if stat_open(d)?.size <= SEARCH {
-            u.read(d)?;
+        if stat_open(d)?.size > SEARCH {
+            return Ok(Used { names: None });
         }
-        Ok(u)
-    }
-
-    fn read(&mut self, d: &Dir) -> io::Result<()> {
         let mut v = vec![];
         names(d, |_, n| {
             v.push(fold(n));
             true
         })?;
         v.sort_unstable();
-        self.names = Some(v);
-        Ok(())
+        Ok(Used { names: Some(v) })
     }
 
     /// Calls `take` with free names until it does not say that somebody else was quicker
-    fn free(&mut self, d: &Dir, name: &[u8], folder: bool, mut take: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<Name> {
-        if self.names.is_none() {
-            match take(name) {
-                Err(e) if is(&e, libc::EEXIST) => self.read(d)?,
-                r => return r.map(|()| name.to_vec()),
+    fn free(&mut self, name: &[u8], mut take: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<Name> {
+        let mut n = 1;
+        while n < u32::MAX / 2 {
+            let try_ = numbered(name, n, false);
+            // Without the names, the numbers grow quickly, so that the thousandth one is found soon
+            n = if self.names.is_none() && n > 9 { n * 2 } else { n + 1 };
+            if let Some(all) = &mut self.names {
+                let small = fold(&try_);
+                let Err(i) = all.binary_search(&small) else { continue };
+                all.insert(i, small);
             }
-        }
-        let all = self.names.get_or_insert_default();
-        for n in 1.. {
-            let try_ = numbered(name, n, folder);
-            let small = fold(&try_);
-            let Err(i) = all.binary_search(&small) else { continue };
-            all.insert(i, small);
             match take(&try_) {
                 Err(e) if is(&e, libc::EEXIST) => {}
                 r => return r.map(|()| try_),
@@ -322,6 +341,34 @@ impl Used {
 // --- Questions --------------------------------------------------------------------------------
 
 struct News(Instant);
+
+/// Tells how far the work is, now and then, and ends it if nobody waits any more
+fn tell(t: &mut Talk, news: &mut News, sum: Sum) -> Do<()> {
+    if !news.due() {
+        return Ok(());
+    }
+    if t.is_stopped() {
+        return Err(Fail::Stopped);
+    }
+    t.say(&Say::Sum(sum), None)?;
+    Ok(t.flush()?)
+}
+
+/// Something that goes wrong with one thing does not stop the others. It is told instead
+fn left(t: &mut Talk, asked: &mut bool, name: &[u8], r: Do<()>) -> Do<()> {
+    let why = match r {
+        Ok(()) => return Ok(()),
+        Err(Fail::Stopped) => return Err(Fail::Stopped),
+        Err(Fail::No(m)) => m,
+        Err(Fail::Ask(m)) => {
+            if !std::mem::replace(asked, true) {
+                t.say(&Say::Ask(m.to_string()), None)?;
+            }
+            m
+        }
+    };
+    Ok(t.say(&Say::Left(name.to_vec(), why.into_owned()), None)?)
+}
 
 impl News {
     fn due(&mut self) -> bool {
@@ -370,14 +417,15 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             let mut want: Vec<(Name, &Name)> = a.names.iter().map(|n| (fold(n), n)).collect();
             want.sort_unstable();
             let mut found = vec![];
-            names(&root.dir(path)?, |_, n| {
+            let d = root.dir(path)?;
+            names(&d, |kind, n| {
                 let small = fold(n);
                 let from = want.partition_point(|w| w.0 < small);
-                found.extend(want[from..].iter().take_while(|w| w.0 == small).map(|w| w.1));
+                found.extend(want[from..].iter().take_while(|w| w.0 == small).map(|w| (w.1, is_folder(&d, kind, n))));
                 true
             })?;
-            for n in found {
-                t.say(&Say::Entry(Found { name: n.clone(), ..Default::default() }), None)?;
+            for (n, dir) in found {
+                t.say(&Say::Entry(Found { name: n.clone(), dir, ..Default::default() }), None)?;
             }
             nothing
         }
@@ -388,7 +436,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::Folder => {
             changeable(path)?;
             let d = root.dir(up)?;
-            if spelled(&d, name, false)?.is_some() {
+            if let Some(name) = spelled(&d, name, false)? {
+                t.say(&Say::Entry(Found { dir: d.stat(&name)?.is_dir(), name, ..Default::default() }), None)?;
                 return Err(TAKEN.into());
             }
             d.mkdir(name, NEW_FOLDER)?;
@@ -403,37 +452,42 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             if spelled(&into, new, false)?.is_some_and(|n| up != new_up || n != name || n == new) {
                 return Err(TAKEN.into());
             }
-            d.rename(name, &into, new, false)?;
+            d.rename(name, &into, new)?;
             nothing
         }
         Word::Delete => {
             for n in &a.names {
-                changeable(&join(path, n))?;
+                changeable(&single(path, n)?)?;
             }
-            if a.flag == 0 || in_bin(path) {
-                let (d, mut c) = (root.dir(path)?, Cleaner { t, sum: Sum::default(), news: News(Instant::now()) });
-                for n in &a.names {
-                    c.gone(&d, n)?;
-                }
-                return nothing;
+            if a.flag != 0 && !in_bin(path) {
+                return into_bin(&root, path, &a.names, t);
             }
-            into_bin(&root, path, &a.names, t)
+            let d = root.dir(path)?;
+            let mut c = Cleaner { t, sum: Sum::default(), news: News(Instant::now()) };
+            for n in &a.names {
+                let r = c.gone(&d, n);
+                left(c.t, &mut false, n, r)?;
+            }
+            nothing
         }
         Word::Restore => {
-            changeable(path)?;
-            changeable(to)?;
-            if !in_bin(path) || in_bin(to) {
+            let all = a.names.get(1..).unwrap_or(&[]);
+            if !in_bin(path) || in_bin(to) || all.len() % 3 != 0 {
                 return Err(DAMAGED.into());
             }
-            restore(&root, path, to, t)
+            reachable(to)?;
+            for p in all.chunks(3) {
+                reachable(&single(path, &p[0])?)?;
+                changeable(&single(to, if p[1].is_empty() { &p[0] } else { &p[1] })?)?;
+            }
+            restore(&root, path, to, all, a.flag != 0, t)
         }
         Word::Open => {
             let f = root.file(path)?;
             let s = stat_open(&f)?;
             let e = entry(name, &s).filter(|e| !e.dir).ok_or(GONE)?;
             t.say(&Say::Entry(e), Some(&f))?;
-            // Together with size and time, this is a mark for exactly this content
-            Ok([&s.ino.to_be_bytes()[..], &s.time.1.to_be_bytes()].concat())
+            Ok(s.mark())
         }
         Word::Walk => {
             let mut p = Packer { t, top: path.is_empty() };
@@ -450,11 +504,23 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return Err(NO_SPACE.into());
             }
             t.say(&Say::Sum(Sum::default()), Some(&d.unnamed(NEW_FILE)?))?;
-            nothing
+            Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, false)?.as_deref().unwrap_or(to)) })
         }
         Word::Finish => {
             changeable(path)?;
             finish(&root, path, a, t)
+        }
+        Word::Rules => {
+            let d = root.dir(path)?;
+            let mut f = Finder { t, news: News(Instant::now()), top: vec![] };
+            for n in &a.names {
+                changeable(&single(path, n)?)?;
+                if d.stat(n).is_ok_and(|s| s.is_dir()) {
+                    f.top = n.clone();
+                    tour(&d.dir(n)?, &mut f)?;
+                }
+            }
+            nothing
         }
         Word::Steps => {
             t.say(&Say::Step(rules_of(&root)), None)?;
@@ -469,6 +535,11 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             nothing
         }
     }
+}
+
+/// Nothing has no mark
+fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
+    d.stat(name).map_or(vec![], |s| s.mark())
 }
 
 /// Damaged means closed, as for the kernel
@@ -586,11 +657,7 @@ impl Visitor for Counter<'_> {
                     self.sum.files += s.is_file() as u64;
                     self.sum.bytes += if s.is_file() { s.size } else { 0 };
                 }
-                if self.news.due() {
-                    self.t.say(&Say::Sum(self.sum), None)?;
-                    // Fails when nobody is waiting any more
-                    self.t.flush()?;
-                }
+                tell(self.t, &mut self.news, self.sum)?;
             }
         }
         Ok(())
@@ -617,11 +684,7 @@ impl Cleaner<'_> {
 
     fn one(&mut self) -> Do<()> {
         self.sum.files += 1;
-        if self.news.due() {
-            self.t.say(&Say::Sum(self.sum), None)?;
-            self.t.flush()?;
-        }
-        Ok(())
+        tell(self.t, &mut self.news, self.sum)
     }
 }
 
@@ -652,6 +715,28 @@ impl Visitor for Cleaner<'_> {
     }
 }
 
+/// Looks for folders with rules of their own. Somebody has once decided who may use them
+struct Finder<'a> {
+    t: &'a mut Talk,
+    news: News,
+    top: Name,
+}
+
+impl Visitor for Finder<'_> {
+    fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
+        if stat_open(d)?.uid != FILES {
+            let name = if path.is_empty() { self.top.clone() } else { join(&self.top, path) };
+            self.t.say(&Say::Entry(Found { dir: true, name, folder: Some(Box::new(rules_of(d))), ..Default::default() }), None)?;
+        }
+        let mut buf = vec![0; PORTION];
+        while let Some(v) = d.next(&mut buf)? {
+            v.iter().filter(|(_, kind, n)| is_folder(d, *kind, n)).for_each(|(_, _, n)| below.push(n));
+            tell(self.t, &mut self.news, Sum::default())?;
+        }
+        Ok(())
+    }
+}
+
 /// Hands over one file after the other, for a zip
 struct Packer<'a> {
     t: &'a mut Talk,
@@ -663,7 +748,9 @@ impl Packer<'_> {
         let f = match d.file(name) {
             // Gone meanwhile, or a link
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ELOOP | libc::ENXIO)) => return Ok(()),
-            r => r?,
+            // One that nobody can read is no reason to do without all the others
+            Err(e) => return left(self.t, &mut false, as_, Err(e.into())),
+            Ok(f) => f,
         };
         if let Some(e) = entry(as_, &stat_open(&f)?).filter(|e| !e.dir) {
             self.t.say(&Say::Entry(e), Some(&f))?;
@@ -717,8 +804,8 @@ fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>) -> io::Result<(Name,
 
 /// Makes the folders in the bin for things from `path`, as root and so with every owner. For `feather-ctl serve`
 pub fn prepare_bin(env: &Env, name: &str, path: &str) -> Res<()> {
-    let root = share(env, name.as_bytes()).map_err(|Fail(m)| m)?;
-    place_in_bin(&root, path.as_bytes()).map(drop).map_err(|Fail(m)| m)
+    let root = share(env, name.as_bytes()).map_err(Fail::text)?;
+    place_in_bin(&root, path.as_bytes()).map(drop).map_err(Fail::text)
 }
 
 /// The folder in the bin for things from the folder `path`, and its path. Made if it is missing.
@@ -752,6 +839,16 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
                         r => r?,
                     }
                     let d = at.dir(&name)?;
+                    // It is the one that we have made, not something that somebody has just put there
+                    let s = stat_open(&d)?;
+                    let mut empty = true;
+                    names(&d, |_, _| {
+                        empty = false;
+                        false
+                    })?;
+                    if s.uid != kernel::my_uid() || s.mode & 0o777 != 0o700 || !empty {
+                        return Err(DAMAGED.into());
+                    }
                     let r = d.set_access(&like).and_then(|()| if root { d.give(&like) } else { Ok(()) });
                     // Somebody may have changed the rules just now
                     if let Err(e) = r.and_then(|()| if d.access()? == like { Ok(()) } else { Err(ErrorKind::Other.into()) }) {
@@ -780,35 +877,36 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
 struct Mover<'a> {
     t: &'a mut Talk,
     news: News,
-    moves: usize,
+    moves: u64,
     /// Only folders that are open to the same people are taken for the same
     strict: bool,
+    /// Things may become visible to other people
+    sure: bool,
 }
 
 impl Mover<'_> {
-    fn told(&mut self, now: Name, before: Name) -> Do<()> {
+    fn told(&mut self, now: Name, before: Name, ino: u64) -> Do<()> {
         self.moves += 1;
-        if self.moves <= MAX_MOVES {
-            self.t.say(&Say::Moved(now, before), None)?;
-        }
-        if self.news.due() {
-            self.t.say(&Say::Sum(Sum { files: self.moves as u64, ..Default::default() }), None)?;
-            self.t.flush()?;
-        }
-        Ok(())
+        self.t.say(&Say::Moved(now, before, ino), None)?;
+        tell(self.t, &mut self.news, Sum { files: self.moves, ..Default::default() })
     }
 
     /// Moves one thing. If there is such a folder already, nothing is done and its name comes back
     fn one(&mut self, from: (&Dir, &[u8]), name: &[u8], to: (&Dir, &[u8]), new: &[u8], used: &mut Used) -> Do<(Name, bool)> {
-        let is_dir = from.0.stat(name)?.is_dir();
+        let s = from.0.stat(name)?;
         let now = loop {
-            if !is_dir {
-                break used.free(to.0, new, false, |n| from.0.rename(name, to.0, n, false))?;
+            if !s.is_dir() {
+                break used.free(new, |n| from.0.rename(name, to.0, n))?;
             }
             let like = from.0.dir(name)?.access()?;
             match same_folder(to.0, new, Some(&like).filter(|_| self.strict))? {
-                (n, Some(_)) => return Ok((n, true)),
-                (n, None) => match from.0.rename(name, to.0, &n, false) {
+                (n, Some(d)) => {
+                    if !self.strict && !self.sure && like.uid != kernel::my_uid() && d.access()? != like {
+                        return Err(Fail::Ask(MORE_OPEN.into()));
+                    }
+                    return Ok((n, true));
+                }
+                (n, None) => match from.0.rename(name, to.0, &n) {
                     Err(e) if is(&e, libc::EEXIST) => {}
                     r => {
                         r?;
@@ -817,7 +915,7 @@ impl Mover<'_> {
                 },
             }
         };
-        self.told(join(to.1, &now), join(from.1, name))?;
+        self.told(join(to.1, &now), join(from.1, name), s.ino)?;
         Ok((now, false))
     }
 
@@ -855,45 +953,60 @@ impl Mover<'_> {
     }
 }
 
-/// The answer says with one byte whether every move was told
 fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>> {
     let (to, there) = place_in_bin(root, path)?;
     let (from, mut used) = (root.dir(path)?, Used::new(&to)?);
-    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true };
+    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false };
     for n in names {
-        m.all((&from, path), n, (&to, &there), n, &mut used)?;
+        let r = m.all((&from, path), n, (&to, &there), n, &mut used).map(drop);
+        left(m.t, &mut false, n, r)?;
     }
-    Ok(vec![(m.moves <= MAX_MOVES) as u8])
+    Ok(vec![])
 }
 
-fn restore(root: &Dir, path: &[u8], to: &[u8], t: &mut Talk) -> Do<Vec<u8>> {
-    let ((up, name), (home, new)) = (split(path), split(to));
-    let from = root.dir(up)?;
-    from.stat(name)?;
-    // Folders that are gone are made again, but never one that is open to more people than the one it stands for
-    let there = ends(up);
-    for (i, end) in ends(home).into_iter().enumerate() {
-        match root.dir(&home[..end]) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            r => {
-                r?;
-                continue;
-            }
+/// The folders on the way that decide who can use what is below them
+fn rules_above(root: &Dir, path: &[u8]) -> Do<Vec<Access>> {
+    let mut v = vec![];
+    for end in ends(path) {
+        match root.dir(&path[..end]) {
+            // It will be made, and then it has the rules of the folder above
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            r => v.push(r?.access()?),
         }
-        let twin = there.get(i + 1).filter(|_| there.len() == ends(home).len() + 1).map(|e| root.dir(&up[..*e]));
-        if let Some(twin) = twin {
-            if stat_open(&twin?)?.uid != kernel::my_uid() {
-                return Err(BACK_AS_ONE.into());
-            }
+    }
+    v.retain(|a| a.uid != kernel::my_uid());
+    Ok(v)
+}
+
+/// `all`: name in the bin, the one it had before, if that was another one, and its number, if that is known
+fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &mut Talk) -> Do<Vec<u8>> {
+    let (from, mut asked) = (root.dir(path)?, false);
+    let private = rules_above(root, path)?;
+    if !sure && !private.is_empty() && private != rules_above(root, home)? {
+        for p in all.chunks(3) {
+            left(t, &mut asked, &p[0], Err(Fail::Ask(MORE_OPEN.into())))?;
         }
+        return Ok(vec![]);
+    }
+    for end in ends(home) {
         let (above, n) = split(&home[..end]);
-        root.dir(above)?.mkdir(n, NEW_FOLDER)?;
+        match root.dir(&home[..end]) {
+            Err(e) if e.kind() == ErrorKind::NotFound => root.dir(above)?.mkdir(n, NEW_FOLDER)?,
+            r => drop(r?),
+        }
     }
     let into = root.dir(home)?;
-    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: false };
-    let now = m.all((&from, up), name, (&into, home), new, &mut Used::new(&into)?)?;
+    let mut used = Used::new(&into)?;
+    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: false, sure };
+    for p in all.chunks(3) {
+        let new = if p[1].is_empty() { &p[0] } else { &p[1] };
+        // Something else may have this name by now
+        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.ino.to_string().as_bytes() == p[2]);
+        let r = if same { m.all((&from, path), &p[0], (&into, home), new, &mut used).map(drop) } else { Err(GONE.into()) };
+        left(m.t, &mut asked, &p[0], r)?;
+    }
     // Empty folders in the bin are of no use to anybody
-    let mut p = up;
+    let mut p = path;
     while p != BIN.as_bytes() {
         let (above, n) = split(p);
         if !root.dir(above).is_ok_and(|d| d.remove(n, true).is_ok()) {
@@ -901,61 +1014,85 @@ fn restore(root: &Dir, path: &[u8], to: &[u8], t: &mut Talk) -> Do<Vec<u8>> {
         }
         p = above;
     }
-    Ok(join(home, &now))
+    Ok(vec![])
 }
 
 // --- Uploads ----------------------------------------------------------------------------------
 
-/// Gives a complete file its name. Until here nobody could see it
+/// Gives a complete file its name. Until here nobody could see it. Returns when all of it is on the disk, because then
+/// somebody may delete the original
 fn finish(root: &Dir, path: &[u8], a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
-    let (up, name) = split(path);
     let f = t.file().ok_or(DAMAGED)?;
-    let (s, d) = (stat_open(&f)?, root.dir(up)?);
+    let d = root.dir(split(path).0)?;
+    // Before it takes the place of another one, which would be lost if the power failed right after that
+    if matches!(a.flag, how::REPLACE | how::GONE) {
+        f.sync_all()?;
+    }
+    let name = arrive(root, &d, path, a, &f)?;
+    // With the journal of ext4, the first one writes the name as well
+    f.sync_all().and_then(|()| d.sync())?;
+    Ok(name)
+}
+
+fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
+    let (up, name) = split(path);
+    let s = stat_open(f)?;
     // Only a file that we have made for this
-    if !s.is_file() || s.links != 0 || s.uid != kernel::my_uid() || s.dev != stat_open(&d)?.dev {
+    if !s.is_file() || s.links != 0 || s.uid != kernel::my_uid() || s.dev != stat_open(d)?.dev {
         return Err(DAMAGED.into());
     }
     if let Ok(time @ 0..=0x7fff_ffff) = i64::try_from(a.number) {
         f.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(time as u64)))?;
     }
     let old = match a.flag {
-        how::BOTH => return Ok(Used::new(&d)?.free(&d, name, false, |n| d.name(&f, n))?),
-        _ => spelled(&d, name, false)?,
+        how::BOTH => return Ok(Used::new(d)?.free(name, |n| d.name(f, n))?),
+        _ => spelled(d, name, false)?,
     };
     let Some(old) = old else {
-        d.name(&f, name)?;
+        d.name(f, name)?;
         return Ok(name.to_vec());
     };
-    if a.flag != how::REPLACE {
+    if !matches!(a.flag, how::REPLACE | how::GONE) {
         return Err(TAKEN.into());
     }
     if !d.stat(&old)?.is_file() {
-        return Err("There is a folder with that name.".into());
+        return Err(NO_FILE.into());
     }
-    // As the file server does it: the old file gets a second name in the bin, then the new one takes its place in one
-    // step. So there is a complete file under this name at any time, also in a power cut
+    // Before the file gets a name, because one that has lost its name can never get another
+    let place = if in_bin(path) { Err(NO_BIN.into()) } else { place_in_bin(root, up) };
+    let place = match place {
+        Err(Fail::No(m)) if m == NO_BIN && a.flag == how::GONE => None,
+        // The person was told that the old one goes there
+        Err(Fail::No(m)) if m == NO_BIN => return Err(BIN_GONE.into()),
+        r => Some(r?.0),
+    };
     let mut b = [0; 6];
     random(&mut b)?;
     let part = format!(".feather-{}", hex(&b)).into_bytes();
-    let mut kept = None;
-    d.name(&f, &part)?;
-    let mut swap = || -> Do<()> {
-        if !in_bin(path) {
-            match place_in_bin(root, up) {
-                Err(Fail(m)) if m == NO_BIN => {}
-                r => {
-                    let to = r?.0;
-                    let n = Used::new(&to)?.free(&to, &old, false, |n| d.second_name(&old, &to, n))?;
-                    kept = Some((to, n));
-                }
-            }
+    d.name(f, &part)?;
+    // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
+    // and what we have then is exactly what was there, whatever somebody has saved a moment before
+    let go = || -> Do<()> {
+        match d.swap(&part, &old) {
+            Err(e) if is(&e, libc::ENOENT) => return Ok(d.rename(&part, d, &old)?),
+            r => r?,
         }
-        Ok(d.rename(&part, &d, &old, true)?)
+        let r = match &place {
+            _ if !d.stat(&part)?.is_file() => Err(NO_FILE.into()),
+            Some(to) => Used::new(to)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from),
+            // Gone for good only if it is the one that the person was asked about
+            None if a.names.first().is_some_and(|m| *m != mark_of(d, &part)) => Err(CHANGED.into()),
+            None => d.remove(&part, false).map_err(Fail::from),
+        };
+        if r.is_err() {
+            d.swap(&part, &old)?;
+        }
+        r
     };
-    if let Err(e) = swap() {
-        let _ = d.remove(&part, false);
-        if let Some((to, n)) = kept {
-            let _ = to.remove(&n, false);
+    if let Err(e) = go() {
+        // Only our own, never what somebody else has
+        if d.stat(&part).is_ok_and(|s| stat_open(f).is_ok_and(|mine| mine.ino == s.ino)) {
+            let _ = d.remove(&part, false);
         }
         return Err(e);
     }

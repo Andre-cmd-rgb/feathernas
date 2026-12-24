@@ -2,11 +2,12 @@
 
 Two small programs without any runtime:
 
-- **`featherd`** serves the page. It has no rights: it can read `/proc`, `/sys` and `/run`, and nothing else
-  that matters. Folders in the shares are closed to it (0770).
+- **`featherd`** serves the page. It runs as `feather` and can open nothing in the shared folders itself (0770).
 - **`feather-ctl`** runs as root and makes the changes. It also works as a command: `feather-ctl --help`.
+- **`feather-ctl files`**, the file helper, is the same program once more, but as `feather-files` and without other rights. It
+  opens, moves and deletes files for `featherd`. See [The file helper](#the-file-helper).
 
-`featherd` sends every change to `feather-ctl serve` over a Unix socket, as a list of words. Both check it with
+`featherd` sends every change of the settings to `feather-ctl serve` over a Unix socket, as a list of words. Both check it with
 the same code (`common/`), so a mistake in one does not open the other. No shell is involved anywhere.
 
 ## Try it
@@ -22,12 +23,13 @@ button on the front presses itself after 12 seconds; the setup code is `abcd-efg
 ## Build and test
     ./build.sh                                 for the NAS, into dist/ (what the image needs: dist/INSTALL.md)
     cargo test                                 on any computer
-    tests/e2e.sh                               both ARM programs together, needs Linux and qemu-user-static
+    tests/e2e.sh                               both ARM programs together, needs Linux, python3 and qemu-user-static 9.2;
+                                               with a Chromium also the real page in it, against the real servers
     MEASURE=1 tests/e2e.sh                     also size, memory and time per request
     tests/ui_looking.sh                        the setup step "disks" in a real browser, with a slow disk
     tests/ui_parts.sh                          everything else of the page in a real browser, see tests/ui
 
-The last two need Chrome or Chromium and nothing else. For other browsers, `PAGE=FILE tests/ui_parts.sh` writes a page
+The last two run against a made-up NAS. They need Chrome or Chromium and nothing else. For other browsers, `PAGE=FILE tests/ui_parts.sh` writes a page
 that tests itself.
 
 To run the unit tests as ARM code, build them with `cargo test --target armv5te-unknown-linux-musleabi
@@ -40,11 +42,12 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.5 MB together | 0.65 + 0.71 MB, together 0.41 MB compressed with xz |
-| Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
-| Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
+| `featherd` + `feather-ctl` | under 1.8 MB together | 0.77 + 0.83 MB, together 0.49 MB compressed with xz |
+| Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
+| Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
+| Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 40 KB | 39 KB |
+| Whole page, one request | under 48 KB | 40 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -82,9 +85,8 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
 
 ## Files: what the page and the server say to each other
 The page Folders is a list of files. `featherd/src/files.rs` takes every request apart, checks it and sends the
-answer. Where the files really are is behind the trait `Store` in the same file. **So far only the demo has one**
-(`demo_files.rs`); `App::store()` in `api.rs` says "none" for a real NAS, and the page then says "The files are not
-available."
+answer. Where the files really are is behind the trait `Store` in the same file: `nas_files.rs` for the NAS, which asks the
+file helper for everything, and `demo_files.rs` for the demo.
 
 ### Who may ask
 As for every other change: signed in, our own origin, the token in `X-Feather-Token`. `401` without a login (the page
@@ -100,14 +102,19 @@ shows the login), `403` for another origin or a wrong token. A download needs th
 - To the page: JSON. A byte that is not UTF-8 is `\udc80` to `\udcff` (half a character that UTF-8 cannot have), so nothing
   gets lost and the page can send the same name again. `quote_name` does this.
 - The page shows control characters and marks for the direction of writing as visible signs. Every name can be opened,
-  renamed, downloaded and deleted. New names must also work in Windows: the page refuses `\ / : * ? " < > |`, a dot at
-  the end and more than 240 bytes. The server does not need to.
+  renamed, downloaded and deleted. New names must also work in Windows: the page refuses `\ / : * ? " < > |`, a dot or a
+  space at the end, `CON`, `NUL` and the like, and more than 240 bytes. Of an upload, only such files are left out, and it says so. The server
+  does not check this.
 
 ### `POST /api/files`
 The body is a form, at most 128 KB, with `do=` and the fields below. `name=` may come many times (at most 4096).
 The answer is lines of JSON (`application/json`, one line is one value), sent while the work goes on (`Transfer-Encoding:
 chunked`). Hanging up stops the work. **The last line has `ok`.** `{"ok":false,"text":"One plain sentence."}` is
 shown as it is. An answer without a line with `ok` was cut off. Refused before anything began: the same line with status `400`.
+The page cuts long lists of names into several requests, each under 120 KB.
+
+- **Names that differ only in upper and lower case are the same**, as in Windows. The same file may get other capital letters.
+- **Links** are not followed, listed, counted or downloaded. There are only files and folders.
 
 | `do=` | With | Lines of the answer |
 |---|---|---|
@@ -115,13 +122,29 @@ shown as it is. An answer without a line with `ok` was cut off. Refused before a
 | `count` | `path` | every quarter of a second `{"files":3,"folders":0,"bytes":10}`, at the end the same with `"ok":true`. After 60 s it ends with `"more":true` as well: "more than ..." |
 | `new` | `path` `name` | makes a folder. Fails if the name is taken |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
-| `check` | `path` `name`... | `{"ok":true,"taken":["a.txt"],"free":5000}`: which of these names exist. Asked before an upload |
-| `del` | `path` `name`... `how=bin` or `gone` | `{"n":120}` while it works, then `{"ok":true,"undo":"ID"}`. `bin`: into the recycle bin as the file server does it (kernel series `shares`), `gone`: for good. In the recycle bin everything is for good. If it stops half way, `undo` is there as well, for what was moved |
-| `undo` | `id` | takes back what one `del` has moved. `{"n":5}` while it works. The last 16 deletions are kept, in memory |
-| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made, a name that is taken gets a number |
+| `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. Before an upload |
+| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400`. In the recycle bin everything is for good |
+| `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped |
+| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 
-The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed or deleted.
+The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed, deleted or replaced.
+
+### Deleting, and taking it back
+**One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits
+from `crypto.getRandomValues`, once per deletion. The last 16 deletions are kept, in memory.
+
+The last line of `del`, `undo` and `back`:
+
+| | Means | The page |
+|---|---|---|
+| `"undo":"ID"` | there is something to take back. After an `undo`: something is still in the bin and can be tried again | offers Undo, or "Try again". Without it only after Cancel or a lost connection, when there was no last line |
+| `"left":["a.jpg"]` | these are still in their old place (at most 20 names), everything else is done. `text` says how many and why | shows `text` and reads the list again |
+| `"ask":"One question?"` | needs a yes. Asked before folders with rules of their own are deleted for good (nothing is touched yet), and before something from such a folder is put where more people can use it (the rest is done, `left` waits) | shows it. After a yes, the same request again with `sure=1` |
+
+Deleting and putting back ask for the rights of everything they touch, not only of the folder one is in: if somewhere in it is a folder
+that I may not change, **nothing** is deleted. Nothing goes back into a folder that I may only look at; if it is gone, the next one above counts.
+Folders are never skipped without a word.
 
 ### Who can use a folder
 `rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
@@ -135,10 +158,15 @@ The recycle bin itself (`Recycle bin` in the first level of a share) cannot be r
 | `shut` | for whom a folder above is closed, and which one. Closed above is closed below, whatever the rules here say |
 | `rules` | only with `own`, else `null`: what is stored, also for people in `shut` |
 | `unknown` | entries for people who do not exist any more |
+| `guest` | `true`: everybody can open this folder without a password. Never with `own`, rules of its own shut guests out |
+
+The window shows what is stored **and** what counts: "No access, because Films is closed. Here: Can change". So nothing is stored that
+one does not see.
 
 Changes go through `feather-ctl` like every other one, with `POST /api/do`: `folder access SHARE PATH anna=write tv=none` and `folder same
 SHARE PATH` (back to those of the folder above). `state.conf.can_rules` says whether this system can do it; without it the page
-does not offer it. A folder whose name has control characters or is not UTF-8 needs another name first.
+does not offer it. A folder whose path has control characters or is not UTF-8 needs another name first: this request has text, not bytes, so
+the page must not even send it. It could hit another folder with a similar name.
 
 ### `GET /get/ID`
 One file as it is, anything else as a zip (`zip.rs`: written while it is sent, no compression, zip64, without the recycle
@@ -155,26 +183,29 @@ The body is the file, any size (up to 15 digits), with `Content-Length`. Everyth
 | `how=` | If the name is taken |
 |---|---|
 | `new` | `409`, and nothing changes. The page then asks |
-| `replace` | the old file goes to the recycle bin, if there is one |
+| `replace` | the old file goes to the recycle bin. Without one it is gone for good, and the page says so before. Only a file is replaced: `400` if there is a folder, or for the recycle bin |
 | `both` | the new one becomes `name (2).ext` |
 
-Answer: `{"ok":true,"name":"the name it has now"}`. `400` with a sentence: no right, no space, the disk refuses. After an answer that
-comes before the whole body was read, the server closes the connection. The file has no name until it is complete, so a
-connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before.
+Answer: `{"ok":true,"name":"the name it has now"}`, **only after `fsync` of the file and its folder**: somebody may delete the original next.
+`400` with a sentence: no right, no space, the disk refuses. After an answer that comes before the whole body was read, the server
+reads on for up to 5 s, so that the browser sees the reason, and closes the connection. The file has no name until it is complete, so a
+connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before. An upload counts as use of
+the session, so that a long film does not end it.
 
-### What the server side has to bring
-`Store` with `rights`, `free`, `look`, `list`, `count`, `mkdir`, `rename`, `delete`, `restore`, `open`, `walk` and `create`
-(an `Arriving` that is dropped before `finish` must leave nothing). `me` is the person who is signed in: `count`, `walk` and
-`delete` skip folders that this person may not open. Known gaps that only a real `Store` shows:
-- `delete` returns one pair per thing that was moved. For a folder with very many files it should remember less.
-- `Undo` does not ask for the rights again.
-- The list at the end of a zip stays in memory, at most 24 MB.
+### What stays of all this in the page
+- An action works on exactly the things that were on the screen when its menu, its question or the properties opened.
+- An upload marks what is new, but never changes what is selected. A held key does things once. After Del nothing is selected.
+- `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
+
+`me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
+The list at the end of a zip stays in memory, at most 24 MB.
 
 ### What the demo pretends
 Three shared folders with believable files in memory, `Photos` and `Films` with a recycle bin, `Documents` without one.
 `Photos/Old camera, 100,000 photos` is as large as it says. `Documents/Strange names` has names with HTML, a line break, no UTF-8, a mark
 that turns the direction of writing, and so on. `Films/Private` has rules of its own. Uploads take as long as with 60 MB/s; up to 4 MB of a
-file is kept and comes back, of a larger one only name and size. A download of a made-up file has at most 1 MB. Counting more than 1000 files
+file is kept and comes back, of a larger one only name and size. It asks before folders with rules of their own are deleted for good, but not
+when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Counting more than 1000 files
 takes a second. Everything is as before after a restart of the demo.
 
 ## How it stays quiet
@@ -182,6 +213,24 @@ Everything the page shows comes from memory. Disk health is read by the image's 
 awake anyway, `drivetemp` is not used because it can keep a disk from sleeping, and folder sizes are not shown
 because counting them would wake the disks. The page asks once per second on Home, every two seconds
 elsewhere, and not at all in a hidden tab. Without a visitor both programs only wait.
+
+## The file helper
+`feather-ctl files` (`feather-ctl/src/files.rs`) is the only part of the page that gets at files. It starts as root, makes the socket
+`/run/feather/files.sock` (0660 root:feather), becomes `feather-files` for good and answers one question per connection. The questions are in
+`common/src/files.rs`, all calls to the kernel in `common/src/kernel.rs`.
+
+| | How |
+|---|---|
+| Paths | Only shared folders of `ksmbd.conf` that are on a data disk. Below them the kernel resolves every path itself (`openat2` with `BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`, `NO_XDEV`), all other calls take one name in an open folder. So nobody can swap in a link between a check and its use |
+| Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
+| Upload | Into a file without a name (`O_TMPFILE`) that gets one when it is complete. If the connection is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
+| Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
+| Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
+| Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
+| Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
+
+New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
+Known limit: folders whose path has more than 4096 bytes can be moved into the bin, but not opened, counted or deleted for good.
 
 ## Security
 **The page uses plain HTTP and is meant for the home network only.** Someone who can listen in on the network,
@@ -215,7 +264,10 @@ What is done against the two attackers we planned for:
 
 **If `featherd` itself has a hole**
 - It runs as user `feather` without any capability and cannot gain rights again. It can ask `feather-ctl` for the
-  same things a signed-in person can, and nothing more. It cannot read the files in the shares.
+  same things a signed-in person can, and nothing more.
+- **That includes the files.** Whoever takes over `featherd` can read, change and delete everything in the shared folders through
+  the file helper, also in folders with rules of their own: the owner may do all this on the page, and the helper cannot know who asks.
+  What they cannot do that way: get out of the shared folders, read passwords or settings, or start programs.
 - An update is kept in files that only root can open while it is checked and stored.
 - Disks can only be erased with a token for exactly the disks that were shown, once, within 15 minutes, with the
   word ERASE, and after the setup with the password.

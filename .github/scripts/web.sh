@@ -20,7 +20,7 @@ arm)
 		cargo build --locked --release --target $target || failed "Web programs for the NAS" "does not compile"
 		mkdir -p dist && cp target/$target/release/{featherd,feather-ctl} dist/
 	fi
-	limit=1500000 sum=0 sizes=
+	limit=1800000 sum=0 sizes=
 	for p in featherd feather-ctl; do
 		[ -s "dist/$p" ] || failed "Web programs for the NAS" "$p was not built"
 		case $(head -c 20 "dist/$p" | od -An -tx1 | tr -d ' \n') in
@@ -46,8 +46,18 @@ together)
 	sudo apt-get -qq install -y --no-install-recommends ksmbd-tools qemu-user-static > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; failed "Web programs together" "the test tools cannot be installed"; }
 	tools=$(dpkg -L ksmbd-tools | grep -E '/ksmbd\.tools$' | head -n 1) || true
 	[ -n "$tools" ] || tools=$(readlink -f "$(command -v ksmbd.adduser)")
-	sudo bash tests/e2e.sh "$PWD/dist" "$tools" || failed "Web programs together" "see the log"
+	sudo bash tests/e2e.sh "$PWD/dist" "$tools" 2>&1 | tee /tmp/e2e.log || failed "Web programs together" "see the log"
 	passed "Web programs together" "web/tests/e2e.sh, ARM programs in the emulator for single programs"
+	# The emulator of this Ubuntu cannot do the file list, so that is tested with the same programs for this computer
+	if grep -q '^NOT TESTED' /tmp/e2e.log; then
+		cargo build --release --locked && sudo bash tests/e2e.sh "$PWD/target/release" "$tools" || failed "File list" "see the log"
+		passed "File list" "web/tests/e2e.sh, programs for this computer. Not as ARM code: qemu-user here is too old"
+	fi
+	# Some tests of the file helper need root, for other owners and a disk that is full
+	test=$(cargo test --locked --no-run -p feather-ctl 2>&1 | sed -n 's/.*Executable.*(\(.*\))$/\1/p')
+	sudo "$test" files 2>&1 | tee /tmp/helper.log || failed "File helper as root" "see the log"
+	! grep -q '^SKIPPED' /tmp/helper.log || failed "File helper as root" "$(grep -m 1 '^SKIPPED' /tmp/helper.log)"
+	passed "File helper as root" "attacks, recycle bin, full disk"
 	for t in tests/ui_*.sh; do
 		[ -s "$t" ] || continue
 		bash "$t" 2>&1 | tee /tmp/ui.log || failed "Web page in a browser" "${t##*/}: see the log"

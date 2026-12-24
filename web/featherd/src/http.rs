@@ -140,12 +140,16 @@ pub fn parse(buf: &[u8]) -> Result<Option<(Request, usize)>, Refuse> {
         }
     }
     r.host = host.filter(|h| !h.is_empty()).ok_or(Refuse(400))?;
-    if let Some(l) = length {
+    if let Some(l) = &length {
         // 15 digits are 900 TB
         if l.is_empty() || l.len() > 15 || !l.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Refuse(if l.len() > 15 { 413 } else { 400 }));
         }
         r.length = l.parse().map_err(|_| Refuse(400))?;
+    }
+    // Without a length we would take it for an empty file, and an empty file could replace another one
+    if r.path == PUT && r.method == Some(Method::Post) && length.is_none() {
+        return Err(Refuse(411));
     }
     let most = if r.path == FILES { MAX_LIST } else { MAX_BODY };
     if r.length > most as u64 && r.path != PUT {
@@ -209,6 +213,19 @@ impl<'a> Conn<'a> {
         self.rest > 0
     }
 
+    /// After an answer that came before the end of an upload. If we closed the connection now, the browser would say that
+    /// it was cut off, instead of showing the answer. So the rest is read and thrown away for a moment
+    pub fn linger(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        let (until, mut b, mut s) = (Instant::now() + ARRIVE, vec![0; PIECE], self.stream);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || s.set_read_timeout(Some(left)).is_err() || !matches!(s.read(&mut b), Ok(1..)) {
+                return;
+            }
+        }
+    }
+
     /// The other side has closed the connection or sent something we did not ask for
     pub fn is_gone(&self) -> bool {
         let _ = self.stream.set_nonblocking(true);
@@ -236,7 +253,8 @@ impl<'a> Conn<'a> {
         }
     }
 
-    pub fn next(&mut self) -> Next {
+    /// `known` is asked as soon as the head is there, before much is read for a stranger
+    pub fn next(&mut self, known: &dyn Fn(&Request) -> bool) -> Next {
         if self.buf.is_empty() && !self.more(Instant::now() + IDLE) {
             return Next::Gone;
         }
@@ -252,6 +270,9 @@ impl<'a> Conn<'a> {
                 Err(e) => return Next::Refuse(e),
             }
         };
+        if !known(&r) && r.length > MAX_BODY as u64 && r.path != PUT {
+            return Next::Refuse(Refuse(401));
+        }
         if r.path == PUT {
             self.buf.drain(..head);
             self.rest = r.length;
@@ -297,6 +318,8 @@ pub struct Response {
     /// Complete lines, each with `\r\n`
     pub headers: String,
     pub body: std::borrow::Cow<'static, [u8]>,
+    /// How long the result of `job` will be, if that is known
+    pub length: Option<u64>,
     /// Work whose result is sent while it is done. Then `body` is empty
     pub job: Option<Box<crate::files::Job>>,
 }
@@ -344,14 +367,20 @@ impl<'a, 'b> Out<'a, 'b> {
     pub fn content(&mut self, c: &mut Content, from: u64, len: u64) -> io::Result<()> {
         match c {
             #[cfg(target_os = "linux")]
-            Content::File(f) if !self.chunks => {
+            Content::File(f, _) if !self.chunks => {
                 use feather_common::kernel::{reads_on, send_file};
                 self.flush()?;
                 self.conn.stream.set_write_timeout(Some(STALL))?;
                 reads_on(f);
                 let (mut at, end) = (from, from + len);
                 while at < end {
-                    let left = end - at;
+                    // The last piece leaves only if everything before it belongs together
+                    let last = end - at <= PIECE as u64;
+                    let left = if last { end - at } else { end - at - PIECE as u64 };
+                    if last {
+                        c.check()?;
+                    }
+                    let Content::File(f, _) = c else { break };
                     match send_file(self.conn.stream, f, &mut at, left) {
                         Ok(0) => {
                             feather_common::log!("featherd: a file got shorter while it was sent");
@@ -363,9 +392,10 @@ impl<'a, 'b> Out<'a, 'b> {
                 }
                 Ok(())
             }
-            Content::File(f) => {
+            Content::File(f, _) => {
                 f.seek(SeekFrom::Start(from))?;
-                copy(f, self, len, |_| ())
+                copy(f, self, len, |_| ())?;
+                c.check()
             }
             Content::Memory(c) => {
                 c.set_position(from);
@@ -414,6 +444,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        411 => "Length Required",
         413 => "Content Too Large",
         414 => "URI Too Long",
         416 => "Range Not Satisfiable",
@@ -432,9 +463,8 @@ impl Response {
         Response {
             status,
             kind: "text/plain; charset=utf-8",
-            headers: String::new(),
             body: body.into().into_bytes().into(),
-            job: None,
+            ..Default::default()
         }
     }
 
@@ -445,20 +475,22 @@ impl Response {
     /// Head and body in one piece, so that a small answer fits into one packet.
     pub fn bytes(&self, head_only: bool, close: bool) -> Vec<u8> {
         let mut h = format!("HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
-        if self.job.is_none() {
-            h += &format!("Content-Length: {}\r\n", self.body.len());
-        } else if !self.headers.contains("Content-Length:") {
-            h += "Transfer-Encoding: chunked\r\n";
+        match (&self.job, self.length) {
+            (None, _) => h += &format!("Content-Length: {}\r\n", self.body.len()),
+            (_, Some(n)) => h += &format!("Content-Length: {n}\r\n"),
+            _ => h += "Transfer-Encoding: chunked\r\n",
         }
         if self.status != 304 {
             h += &format!("Content-Type: {}\r\n", self.kind);
         }
         h += "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n\
               Cross-Origin-Resource-Policy: same-origin\r\n";
-        if !self.headers.contains("Cache-Control:") {
+        // Only at the beginning of a line, because the name of a file can be anything
+        let has = |name: &str| self.headers.lines().any(|l| l.starts_with(name));
+        if !has("Cache-Control:") {
             h += "Cache-Control: no-store\r\n";
         }
-        if !self.headers.contains("Content-Security-Policy:") {
+        if !has("Content-Security-Policy:") {
             h += "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n";
         }
         if close {
@@ -578,6 +610,8 @@ mod tests {
         assert_eq!(refused("POST /api/putt HTTP/1.1\r\nHost: a\r\nContent-Length: 8193"), 413);
         assert_eq!(refused("POST /api/files HTTP/1.1\r\nHost: a\r\nContent-Length: 131073"), 413);
         assert_eq!(refused("POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000000"), 413);
+        assert_eq!(refused("POST /api/put HTTP/1.1\r\nHost: a"), 411);
+        assert!(parse(b"POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n").is_ok());
         let big = parse(b"POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 5000000000\r\n\r\n").unwrap().unwrap();
         assert_eq!(big.0.length, 5_000_000_000);
         assert_eq!(refused(&format!("GET /{} HTTP/1.1\r\nHost: a", "a".repeat(100))), 414);
@@ -645,6 +679,11 @@ mod tests {
         assert!(s.starts_with("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n") && s.ends_with("\r\n\r\n{}"));
         for h in ["nosniff", "X-Frame-Options: DENY", "no-store", "default-src 'none'", "Connection: close"] {
             assert!(s.contains(h), "{h}");
+        }
+        let headers = "Content-Disposition: attachment; filename=\"Content-Length: 5 Cache-Control: x Content-Security-Policy:\"\r\n".into();
+        let s = String::from_utf8(Response { headers, ..Response::text(200, "abc") }.bytes(false, false)).unwrap();
+        for h in ["\r\nContent-Length: 3\r\n", "\r\nCache-Control: no-store\r\n", "\r\nContent-Security-Policy: default-src 'none'"] {
+            assert!(s.contains(h), "the name of a file hides {h}");
         }
         let s = String::from_utf8(Response::text(200, "abc").bytes(true, false)).unwrap();
         assert!(s.contains("Content-Length: 3") && s.ends_with("\r\n\r\n"));

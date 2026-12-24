@@ -9,6 +9,7 @@
 Side by side on one small computer the emulated NAS gets too slow for the times that some tests expect.
 """
 import glob
+import json
 import os
 import re
 import subprocess
@@ -16,16 +17,26 @@ import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 TESTS = os.path.join(REPO, "tests", "tests.py")
-# Function names. Up to about 45 minutes each. "base" gets whatever is not named here, for example new tests.
-# image.yml has the list of the groups
+# Function names, up to about 15 minutes each and each on a runner of its own, so that results come early. A test that
+# is not named here, for example a new one, is in the first group. Three cannot be shorter, they wait in real time:
+# fifteen_minutes 17 minutes, way_back 34, idle 7 and twice IDLE_MINUTES.
+# Tests of one group follow each other on the same emulated NAS where they can, which saves its setup
 GROUPS = {
-    "base": {"no_disks", "built_in_key", "no_secrets", "no_example", "usb"},
-    "disks": {"setup", "smb", "small_files", "ports", "names", "restart", "degraded", "split", "replace", "power_cut", "full"},
-    "setup": {"foreign_disks", "boot_tools", "web_blank", "web_qnap", "extra_disk", "late_disk", "no_dhcp", "fixed"},
-    "foreign": {"foreign_settings", "moved_disks", "no_address", "late_settings"},
-    "update": {"update", "update_between", "from_four", "update_server", "board", "buttons"},
-    "faults": {"watchdog", "crash", "supervise", "no_programs", "silent_disk", "hostile", "sleep", "smart", "unconfirmed"},
-    "first-start": {"fifteen_minutes", "restart_twice"},
+    "start": {"no_disks", "built_in_key", "no_secrets", "no_example", "no_dhcp", "foreign_disks", "boot_tools"},
+    "sharing": {"setup", "smb", "small_files", "ports", "names", "restart", "power_cut", "full", "hostile"},
+    "mirror": {"degraded", "split"},
+    "disks": {"replace", "late_disk", "extra_disk"},
+    "web": {"web_blank", "web_qnap", "late_settings"},
+    "usb": {"usb", "fixed"},
+    "foreign": {"foreign_settings"},
+    "moved": {"moved_disks", "no_address"},
+    "update": {"update", "update_server"},
+    "from-older": {"from_four", "update_between"},
+    "faults": {"watchdog", "crash", "supervise", "no_programs", "smart", "board", "buttons"},
+    "quiet": {"silent_disk", "sleep"},
+    "first-start": {"unconfirmed"},
+    "restarts": {"restart_twice"},
+    "fifteen": {"fifteen_minutes"},
     "way-back": {"way_back"},
     "idle": {"idle"},
 }
@@ -46,7 +57,7 @@ def all_tests():
 
 def run(group, image, work, report):
     named = set().union(*GROUPS.values())
-    tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == "base" and k not in named)}
+    tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == next(iter(GROUPS)) and k not in named)}
     names = [k for k, (_, need) in tests.items() if not need]
     with open(os.path.join(os.path.dirname(report), "not-tested.txt"), "w", encoding="utf-8") as f:
         f.writelines(f"| {title} | **not tested**, needs a second image ({need}) | |\n" for title, need in tests.values() if need)
@@ -89,6 +100,9 @@ def merge(folder, report):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["groups"]:
+        print(json.dumps(list(GROUPS)))
+        sys.exit()
     if len(sys.argv) == 6 and sys.argv[1] == "run" and sys.argv[2] in GROUPS:
         run(*sys.argv[2:])
     if len(sys.argv) == 4 and sys.argv[1] == "merge":

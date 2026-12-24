@@ -1,6 +1,6 @@
 #!/bin/bash
 # release-version.sh TAG     what a release is called, and which version it has. Prints two lines:
-#   release=v0.7                 the tag, the name that people see
+#   release=v0.9.0               the tag, the name that people see
 #   version=2026.12.24.1432      when the tag was made, date and time in UTC: what a NAS compares. So a later
 #                                release is always newer, also than the images 2026.12.24.x made by hand
 # GitHub and the owner's PC both ask this script, so they build the same bytes.
@@ -10,7 +10,7 @@ stop() { echo "$*" >&2; exit 1; }
 [ $# = 1 ] || { sed -n '2,6s/^# *//p' "$0" >&2; exit 2; }
 tag=$1
 cd "$(dirname "$0")/.."
-[[ $tag =~ ^v(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){1,2}$ ]] || stop "the tag $tag is not like v0.7 or v0.7.1"
+[[ $tag =~ ^v(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){1,2}$ ]] || stop "the tag $tag is not like v0.9.0"
 [ "$(git cat-file -t "refs/tags/$tag" 2> /dev/null)" = tag ] || stop "there is no tag $tag with a text. Make it with: git tag -a $tag -m \"What is new\""
 when=$(git for-each-ref --format='%(taggerdate:raw)' "refs/tags/$tag" | cut -d ' ' -f 1)
 clock=$((10#$(date -u -d "@$when" +%H%M))) # no zeros in front: the NAS's "sort -V" takes 0905 for less than 7

@@ -41,6 +41,12 @@ pub struct Stat {
 }
 
 impl Stat {
+    /// Different as soon as somebody has written to the file, or put another one in its place
+    pub fn mark(&self) -> Vec<u8> {
+        let (sec, nsec) = self.time;
+        [&self.ino.to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
+    }
+
     pub fn is_dir(&self) -> bool {
         self.mode & 0o170_000 == 0o040_000
     }
@@ -145,10 +151,18 @@ impl Dir {
         ret(unsafe { libc::unlinkat(self.as_raw_fd(), name.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) }.into()).map(drop)
     }
 
-    /// Gives something another name, also in another folder. `replace` allows that a file takes the place of another.
-    pub fn rename(&self, name: &[u8], to: &Dir, new: &[u8], replace: bool) -> io::Result<()> {
+    /// Gives something another name, also in another folder. Never replaces anything.
+    pub fn rename(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        self.move_to(name, to, new, libc::RENAME_NOREPLACE)
+    }
+
+    /// Swaps two things in this folder in one step.
+    pub fn swap(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+        self.move_to(a, self, b, libc::RENAME_EXCHANGE)
+    }
+
+    fn move_to(&self, name: &[u8], to: &Dir, new: &[u8], flags: libc::c_uint) -> io::Result<()> {
         let (name, new) = (one(name)?, one(new)?);
-        let flags: libc::c_uint = if replace { 0 } else { libc::RENAME_NOREPLACE };
         // SAFETY: both names end with a zero byte.
         let r = unsafe { libc::syscall(libc::SYS_renameat2, self.as_raw_fd(), name.as_ptr(), to.as_raw_fd(), new.as_ptr(), flags) };
         ret(r).map(drop)
@@ -156,19 +170,9 @@ impl Dir {
 
     /// Gives a file from `unnamed` its name. Never replaces anything.
     pub fn name(&self, f: &File, name: &[u8]) -> io::Result<()> {
-        let from = text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?;
-        self.link(libc::AT_FDCWD, &from, name, libc::AT_SYMLINK_FOLLOW)
-    }
-
-    /// A second name for a file of this folder.
-    pub fn second_name(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
-        to.link(self.as_raw_fd(), &one(name)?, new, 0)
-    }
-
-    fn link(&self, dir: RawFd, from: &CStr, name: &[u8], flags: i32) -> io::Result<()> {
-        let name = one(name)?;
+        let (from, name) = (text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?, one(name)?);
         // SAFETY: both names end with a zero byte.
-        ret(unsafe { libc::linkat(dir, from.as_ptr(), self.as_raw_fd(), name.as_ptr(), flags) }.into()).map(drop)
+        ret(unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), self.as_raw_fd(), name.as_ptr(), libc::AT_SYMLINK_FOLLOW) }.into()).map(drop)
     }
 
     /// The next portion of what is in the folder, `None` at the end. In the order of their numbers, so that a disk
@@ -197,6 +201,12 @@ impl Dir {
     pub fn rewind(&self) -> io::Result<()> {
         // SAFETY: no pointers.
         ret(unsafe { libc::lseek(self.as_raw_fd(), 0, libc::SEEK_SET) } as libc::c_long).map(drop)
+    }
+
+    /// Returns when the names in this folder are on the disk
+    pub fn sync(&self) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fsync(self.as_raw_fd()) }.into()).map(drop)
     }
 
     /// Bytes that are free for everybody, and size of the disk
@@ -232,9 +242,20 @@ impl Dir {
 
     /// Gives a folder that we have just made the mode and the access lists of another one.
     pub fn set_access(&self, a: &Access) -> io::Result<()> {
-        for (name, l) in LISTS.iter().zip(&a.lists).filter(|(_, l)| !l.is_empty()) {
+        for (name, l) in LISTS.iter().zip(&a.lists) {
             // SAFETY: `name` ends with a zero byte, pointer and length describe `l`.
-            ret(unsafe { libc::fsetxattr(self.as_raw_fd(), name.as_ptr(), l.as_ptr().cast(), l.len(), 0) }.into())?;
+            let r = ret(unsafe {
+                if l.is_empty() {
+                    // A new folder gets lists from the one it is in
+                    libc::fremovexattr(self.as_raw_fd(), name.as_ptr())
+                } else {
+                    libc::fsetxattr(self.as_raw_fd(), name.as_ptr(), l.as_ptr().cast(), l.len(), 0)
+                }
+            }.into());
+            match r {
+                Err(e) if l.is_empty() && matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) => {}
+                r => drop(r?),
+            }
         }
         // SAFETY: no pointers.
         ret(unsafe { libc::fchmod(self.as_raw_fd(), a.mode as libc::mode_t) }.into()).map(drop)
@@ -334,6 +355,13 @@ pub fn receive(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Option<File
     }
 }
 
+/// The other side has said that it will not ask for anything more, or is gone.
+pub fn is_over(s: &UnixStream) -> bool {
+    let mut b = [0u8];
+    // SAFETY: pointer and length describe `b`.
+    unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
+}
+
 /// The user at the other end of a connection
 pub fn peer(s: &UnixStream) -> Option<u32> {
     let mut p = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
@@ -408,6 +436,30 @@ pub fn become_user(root: &Path, user: &str, also: &str, limits: &Limits) -> Resu
     Ok(())
 }
 
+/// Calls that a program for files never needs. Who takes it over cannot start another program, reach the network or look
+/// into other processes, and has less of the kernel to attack
+const REFUSED: [libc::c_long; 22] = [
+    libc::SYS_execve, libc::SYS_execveat, libc::SYS_socket, libc::SYS_connect, libc::SYS_ptrace, libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd, libc::SYS_mount, libc::SYS_umount2, libc::SYS_fsopen,
+    libc::SYS_chroot, libc::SYS_unshare, libc::SYS_bpf, libc::SYS_perf_event_open, libc::SYS_userfaultfd, libc::SYS_io_uring_setup,
+    libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_init_module, libc::SYS_finit_module,
+];
+
+/// From here on the kernel refuses these calls, for this program and all of its threads.
+pub fn refuse_the_rest() -> io::Result<()> {
+    let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
+    // Reads the number of the call and compares it with one after the other. The last two lines are the answers
+    let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+    for (i, n) in REFUSED.iter().enumerate() {
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (REFUSED.len() - i) as u8, *n as u32));
+    }
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW));
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
+    // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
+    ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
+}
+
 /// Files get exactly the mode that is asked for, however the process was started.
 pub fn no_umask() {
     // SAFETY: no preconditions.
@@ -469,7 +521,7 @@ mod tests {
         assert!(top.file(b"/proc/self/exe").is_err());
         for n in [&b".."[..], b"a/file", b"", b".", b"a\0"] {
             assert!(top.stat(n).is_err() && top.mkdir(n, 0o775).is_err() && top.remove(n, true).is_err());
-            assert!(top.rename(b"a", &top, n, true).is_err() && top.rename(n, &top, b"x", true).is_err());
+            assert!(top.rename(b"a", &top, n).is_err() && top.rename(n, &top, b"x").is_err() && top.swap(b"a", n).is_err());
         }
         assert!(!top.stat(b"up").unwrap().is_dir(), "a link is a link");
         assert!(Dir::top(&t.0.join("share/up")).is_err());
@@ -488,12 +540,17 @@ mod tests {
         assert_eq!(d.name(&f, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         let s = d.stat(b"x\xff").unwrap();
         assert_eq!((s.size, s.mode & 0o7777, s.links, s.is_file()), (3, 0o664, 1, true));
-        d.second_name(b"x\xff", &d, b"y").unwrap();
-        assert_eq!(d.stat(b"y").unwrap().links, 2);
+        let mut f = d.unnamed(0o664).unwrap();
+        f.write_all(b"other").unwrap();
+        d.name(&f, b"y").unwrap();
+        d.swap(b"x\xff", b"y").unwrap();
+        assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
+        assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
+        assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
         d.mkdir(b"dir", 0o775).unwrap();
-        assert_eq!(d.rename(b"y", &d, b"dir", false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(d.rename(b"y", &d, b"x\xff", false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        d.rename(b"y", &d.dir(b"dir").unwrap(), b"z", false).unwrap();
+        assert_eq!(d.rename(b"y", &d, b"dir").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(d.rename(b"y", &d, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        d.rename(b"y", &d.dir(b"dir").unwrap(), b"z").unwrap();
         assert!(d.remove(b"dir", true).is_err(), "not empty");
         assert!(d.space().unwrap().1 > 0);
     }
@@ -566,8 +623,36 @@ mod tests {
         assert_eq!(reader.join().unwrap(), &data[5..]);
     }
 
+    /// In a process of its own, because nothing can take this back
+    #[test]
+    fn the_kernel_refuses_the_rest() {
+        let mut status = 0;
+        // SAFETY: the child only makes system calls and ends. It has no other threads.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                if refuse_the_rest().is_err() {
+                    libc::_exit(3);
+                }
+                let refused = |r: i64| r == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                let a = refused(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0).into());
+                let b = refused(libc::execve(c"/bin/true".as_ptr(), [std::ptr::null()].as_ptr(), [std::ptr::null()].as_ptr()).into());
+                let c = refused(libc::syscall(libc::SYS_finit_module, -1, c"".as_ptr(), 0) as i64);
+                let d = libc::getpid() > 0 && libc::access(c"/".as_ptr(), 0) == 0;
+                libc::_exit(if a && b && c && d { 0 } else { 1 });
+            }
+            libc::waitpid(pid, &mut status, 0);
+        }
+        match libc::WEXITSTATUS(status) {
+            3 => println!("SKIPPED: this kernel or emulator has no seccomp"),
+            s => assert_eq!(s, 0),
+        }
+    }
+
     #[test]
     fn copies_who_can_use_a_folder() {
+
         let t = Temp::new("access");
         for d in ["a", "b"] {
             fs::create_dir(t.0.join(d)).unwrap();
@@ -590,5 +675,11 @@ mod tests {
         assert_ne!(a.access().unwrap(), b.access().unwrap());
         b.set_access(&a.access().unwrap()).unwrap();
         assert_eq!(a.access().unwrap(), b.access().unwrap());
+        // And the other way round: a folder without lists, copied into one that gives its lists to everything new
+        fs::create_dir(t.0.join("plain")).unwrap();
+        fs::create_dir(t.0.join("a/new")).unwrap();
+        let (plain, new) = (top.dir(b"plain").unwrap(), a.dir(b"new").unwrap());
+        new.set_access(&plain.access().unwrap()).unwrap();
+        assert_eq!(Access { mode: 0, ..plain.access().unwrap() }, Access { mode: 0, ..new.access().unwrap() });
     }
 }

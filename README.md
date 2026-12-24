@@ -11,7 +11,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 *The page with made-up demo data. The speeds in the picture are not measurements.*
 
 > **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
-> Do not give it the only copy of your files. **There is no published version yet**, the first one will be v0.8.
+> Do not give it the only copy of your files. **There is no published version yet**, the first one will be v0.9.0.
 
 ## Is it for you?
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
@@ -141,7 +141,7 @@ The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. Everything th
 
 **For your own NAS** set `FEATHER_SSH_KEY` to your public key if you want to log in by SSH. The
 [installation guide](docs/install.md#your-own-build) has the exact commands. You do not have to build anything to install
-featherNAS: a published release does it as well, from v0.8 on.
+featherNAS: a published release does it as well, from v0.9.0 on.
 
 ## What is where
 | Folder | What is in it |
