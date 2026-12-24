@@ -9,6 +9,7 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 | `crypto/` | Signs large SMB3 messages with the chip's crypto engine instead of the CPU. More in [bench/crypto](../../bench/crypto/README.md) | reviewed, runs on the NAS |
 | [`dataplane/`](dataplane/README.md) | Fewer memory copies when reading and writing files, network driver and cache fixes. Encrypted SMB needs it on this CPU | reviewed, runs on the NAS |
 | [`shares/`](shares/README.md) | Recycle bin for deleted files, [rules for single folders](shares/rules.md), and fixes for deleting and renaming | reviewed and loaded on the NAS up to patch 13, bin not tried there. The rules have only run in the emulator |
+| `vpn/` | The encryption of the torrents' tunnel can get a low priority, so that file copies go first | only in the emulator |
 
 ## Corrections of ksmbd from newer Linux
 6.18.71 is the newest 6.18, but its file server lacks some corrections that Linux itself (mainline) has. These are in `fixes/`, each with
@@ -28,7 +29,7 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 | 24 | in a compound, each request has its own signature | 5d59dbe0a9 |
 | 25 | a connection without a login ends after 20 s, and makes room if all places are taken | ours |
 
-`crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
+`crypto`, `dataplane`, `shares` and `vpn` are independent of each other and can be left out one by one.
 
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured
 numbers are in [docs/measurements.md](../../docs/measurements.md).
