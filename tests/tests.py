@@ -534,7 +534,6 @@ def files_on_the_page(s, n, b):
 
 
 @test("Setup in the browser with two blank disks")
-
 def web_blank(s):
     n = s.fresh("webblank")
     n.seed_flash(s.seed())
