@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Boot a kernel and run the tests. Usage: run.sh arm|x86 KERNEL ROOT.img DIR [DTB]
-# Env: PORT, TESTS="recycle stress power samba race shell" (default: recycle stress), ONLY=part of a test name,
+# Env: PORT, TESTS="recycle stress rules rules-stress power samba race shell" (default: recycle stress), ONLY=part of a test name,
 #      SECONDS_STRESS=60, WORKERS=12, SHARE=Files|Small|Xfs, ROUNDS=5 (power cuts)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +29,8 @@ start
 for t in ${TESTS:-recycle stress}; do
 	case $t in
 	recycle) python3 "$here/test_recycle.py" ${ONLY:-} || bad=1 ;;
+	rules) python3 -u "$here/test_rules.py" ${ONLY:-} || bad=1 ;;
+	rules-stress) python3 -u "$here/stress_rules.py" "${SECONDS_STRESS:-60}" || bad=1 ;;
 	stress) python3 "$here/stress_recycle.py" "${SECONDS_STRESS:-60}" "${WORKERS:-12}" ${SHARE:-} || bad=1 ;;
 	power) for _ in $(seq "${ROUNDS:-5}"); do
 			rm -f /tmp/power-cut-$PORT

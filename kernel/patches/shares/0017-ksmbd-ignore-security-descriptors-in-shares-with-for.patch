@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 14:43:30 +0100
+Subject: [PATCH] ksmbd: ignore security descriptors in shares with "force
+ user"
+
+With "force user" every file belongs to the same account, whoever has
+made it. If a client sets a security descriptor, ksmbd makes a mode and
+a POSIX ACL out of it. They cannot say what the client means, because
+all users come with the same uid. They can only take the file away from
+everybody, and that is what happened to a file whose descriptor did not
+mention the account.
+
+Do nothing instead. Do not return an error: programs set the old
+descriptor again when they replace a file, and would fail to save.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  2 ++
+ fs/smb/server/smb2pdu.c                 | 13 ++++++++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index e437bb5..48855e8 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -125,6 +125,8 @@ in it still belong to the account of the share and need no ACL.
+ New rules hold at once.  A file that is open is looked at again after a second
+ when it is used, and is closed if its user may not use it any more.
+ 
++A client cannot set an owner or an ACL in a share with ``force user``.  This is
++ignored without an error.
+ 
+ 
+ KSMBD Feature Status
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 1b90811..908cf92 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -2757,7 +2757,9 @@ static int smb2_create_sd_buffer(struct ksmbd_work *work,
+ 	struct create_context *context;
+ 	struct create_sd_buf_req *sd_buf;
+ 
+-	if (!req->CreateContextsOffset)
++	/* See smb2_set_info_sec() */
++	if (!req->CreateContextsOffset ||
++	    ksmbd_share_has_rules(work->tcon->share_conf))
+ 		return -ENOENT;
+ 
+ 	/* Parse SD BUFFER create contexts */
+@@ -7072,6 +7074,15 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
+ 	if (!(fp->daccess & (FILE_WRITE_DAC_LE | FILE_WRITE_OWNER_LE)))
+ 		return -EACCES;
+ 
++	/*
++	 * With "force user" all files belong to one account, so a mode or an ACL
++	 * cannot say what the client means.  It could only close a file to
++	 * everybody.  Do nothing, but do not fail: programs set the old rights
++	 * again when they save.
++	 */
++	if (ksmbd_share_has_rules(fp->tcon->share_conf))
++		return 0;
++
+ 	return set_info_sec(fp->conn, fp->tcon, &fp->filp->f_path, pntsd,
+ 			buf_len, false, true);
+ }
