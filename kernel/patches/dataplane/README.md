@@ -1,7 +1,7 @@
 # Dataplane patches
 
 Faster SMB3 copies on the TS-219P+ (88F6282, one ARMv5 core, two disks in RAID1).
-25 commits for Linux 6.18.71, for `git am` on `v6.18.71` after `kernel/patches/fixes`. `crypto` and `shares` can
+27 commits for Linux 6.18.71, for `git am` on `v6.18.71` after `kernel/patches/fixes`. `crypto` and `shares` can
 be added in any order: eight combinations were tried, and the order makes no difference to the source.
 
 **Always use it together with `kernel/patches/fixes/`.** Without those patches Windows 11 cannot copy files
@@ -48,6 +48,7 @@ In percent of the CPU's whole time at 100 MB/s, assuming it copies 400 to 700 MB
 | 8 | 0010 and 0020 fewer wake-ups of the receiver | WRITE | 1 to 3 % | `ksmbd.recv_batch` (bytes, e.g. 65536) | **off** |
 | 9 | 0017 receive buffers from the NAPI cache | WRITE | 1 to 3 % | `mv643xx_eth.rx_napi_skb` | **off** |
 | ? | 0024 the PC may pause the NAS, instead of losing packets | READ | no waiting after losses | `ethtool -A eth0 rx on`, boot: `mv643xx_eth.rx_flow_control=1` | **off** |
+| ? | 0026 smaller bursts, for a PC that cannot ask for a pause | READ | the same as 0024 | `ksmbd.send_window` (KB on the way), `ksmbd.send_rate` (MB/s), 0 = off | **off** |
 | ? | 0025 1024 receive buffers instead of 128 | WRITE | full speed from the start, measured | `ethtool -G eth0 rx N` | on |
 | ? | 0018 L2 cache write-through | either way | unknown, measure | boot: `cache_feroceon_l2.writethrough=1` | off |
 
@@ -60,7 +61,8 @@ These matter more than speed. 0007, 0008 and 0013 are still open in the tree for
 24 Dec 2026). 0004 is solved there by a rewrite of the send path that is too large to take over.
 
 - **0004** A client that does not read for five seconds got the start of one response followed by the next
-  one. Without signing, a copied file could be silently wrong.
+  one. Without signing, a copied file could be silently wrong. On a very slow emulated NAS with the `fixes` only, 7 of 288
+  copies broke off with a wrong signature, as this fault would do it. With this series none of 240 did.
 - **0007** `flush_kernel_vmap_range()` flushed only the first 4 KiB on this CPU. XFS relies on it for its
   metadata. The crypto series works around the same bug.
 - **0008** Encrypted SMB on a CPU with a virtual cache: data could be encrypted before it was complete, or
@@ -79,6 +81,8 @@ These matter more than speed. 0007, 0008 and 0013 are still open in the tree for
 - **0022** Waiting for the DMA of the network chip to stop had no limit. With flow control, a PC that has crashed could
   have frozen the NAS that way. If it does not stop at all, its memory is never given to anybody else.
 - **0023** Packets that were waiting when the link was away stayed where they were until the next one was sent.
+- **0027** Nothing was wrong, but it looked like it: "page allocation failure" in the kernel log during large copies. The
+  driver asks again a moment later, and up to 1023 other buffers are waiting. Seen on the real NAS.
 
 QEMU has no caches, so an ordinary test does not notice a mistake in 0007 to 0009. Two tools do:
 `bench/transfer/emu/cachealias.c` follows every access in the emulator and reports stale data, and
@@ -107,7 +111,8 @@ NAS and such a PC 1 to 3 % were lost. With flow control the adapter asks for a p
   resets its port and does without flow control, until the cable has been out or the PC has been off.
 - It is agreed on when the link comes up, so switching it takes the link down for some seconds. Copies wait and go on.
 - `bench/transfer/emu/pause.sh` tests all of that. In the emulator 972 of 34993 segments had to be sent again without flow
-  control and none with it. The NAS has not been measured yet.
+  control and none with it. Not measured on the NAS: the
+  USB adapter of the PC there offers no pause frames. For such an adapter there is 0026.
 
 ## Settings wanted in kernel/ts219p.config
 
