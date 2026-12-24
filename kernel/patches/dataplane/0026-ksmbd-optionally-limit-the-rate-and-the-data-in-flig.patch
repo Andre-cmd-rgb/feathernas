@@ -1,0 +1,135 @@
+From f3cf0de1e894d91fe88af67f43764bfafba9703f Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 10:48:47 +0100
+Subject: [PATCH 26/27] ksmbd: optionally limit the rate and the data in flight
+
+Two more ways to keep a receiver with a small buffer from losing packets, for
+the case that it cannot or may not send pause frames. Both are off by default
+and can be changed at any time.
+
+send_rate limits what is sent to one client, in megabytes per second. TCP
+then paces its packets instead of sending them back to back, in bursts of a
+quarter of a millisecond. On a network with a short round trip, TCP otherwise
+builds packets of 64 KiB no matter how fast it may send.
+
+send_window limits the data that is on the way without an acknowledgment, in
+kilobytes. If that is less than the buffer of the receiver, no burst can be too
+large for it. It is the same as "cwnd N lock" in a route.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/transport_tcp.c | 71 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 71 insertions(+)
+
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index 5f655cf74..ca273b416 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -37,12 +37,26 @@ MODULE_PARM_DESC(recv_batch,
+ /* The longest time to wait for more data than has arrived already */
+ #define KSMBD_TCP_COLLECT_TIME	msecs_to_jiffies(20)
+ 
++static unsigned int send_rate;
++module_param(send_rate, uint, 0644);
++MODULE_PARM_DESC(send_rate,
++		 "Send at most this many megabytes (10^6) per second to one client, evenly spaced (default: 0, no limit)");
++
++static unsigned int send_window;
++module_param(send_window, uint, 0644);
++MODULE_PARM_DESC(send_window,
++		 "Kilobytes that can be on the way to one client without an acknowledgment (default: 0, no limit)");
++
+ /* Requests below this size are received as they come in */
+ #define KSMBD_TCP_LARGE_PDU	SZ_64K
+ 
+ struct tcp_transport {
+ 	struct ksmbd_transport		transport;
+ 	struct socket			*sock;
++	/* What ksmbd_tcp_shape() has set, protected by the socket lock */
++	unsigned int			send_rate;
++	unsigned int			send_window;
++	unsigned int			gso_max_size;
+ 	struct kvec			*iov;
+ 	unsigned int			nr_iov;
+ };
+@@ -771,6 +785,61 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 	return ret;
+ }
+ 
++/*
++ * TCP sends as much at once as its congestion window allows, at the speed of the
++ * wire. A receiver with a small buffer loses a part of that, and TCP has no way
++ * to learn about the buffer but to lose packets again and again. These limits
++ * can keep the bursts below its size. They are read again for every response.
++ */
++static void ksmbd_tcp_shape(struct tcp_transport *t)
++{
++	unsigned int rate = min(READ_ONCE(send_rate), 4000U);
++	unsigned int window = min_t(unsigned int, READ_ONCE(send_window),
++				    SZ_1M);
++	struct sock *sk = t->sock->sk;
++	struct tcp_sock *tp = tcp_sk(sk);
++
++	/* Only one response is sent at a time, so nobody else changes *t */
++	if (likely(rate == t->send_rate && !window && !t->send_window))
++		return;
++
++	lock_sock(sk);
++	if (rate) {
++		/* As SO_MAX_PACING_RATE, and at most 1/4 ms per burst */
++		unsigned long bytes = rate * 1000000UL;
++
++		if (!t->send_rate)
++			t->gso_max_size = sk->sk_gso_max_size;
++		if (rate != t->send_rate) {
++			cmpxchg(&sk->sk_pacing_status, SK_PACING_NONE,
++				SK_PACING_NEEDED);
++			WRITE_ONCE(sk->sk_max_pacing_rate, bytes);
++			WRITE_ONCE(sk->sk_pacing_rate,
++				   min(sk->sk_pacing_rate, bytes));
++			sk->sk_gso_max_size = min(t->gso_max_size,
++						  max(bytes >> 12, SZ_4K));
++		}
++	} else if (t->send_rate) {
++		WRITE_ONCE(sk->sk_max_pacing_rate, ~0UL);
++		sk->sk_gso_max_size = t->gso_max_size;
++		/* Only congestion control like BBR needs it on its own */
++		if (!inet_csk(sk)->icsk_ca_ops->cong_control)
++			cmpxchg(&sk->sk_pacing_status, SK_PACING_NEEDED,
++				SK_PACING_NONE);
++	}
++	t->send_rate = rate;
++
++	if (window) {
++		tp->snd_cwnd_clamp = max(window * SZ_1K / tp->mss_cache, 4U);
++		if (tcp_snd_cwnd(tp) > tp->snd_cwnd_clamp)
++			tcp_snd_cwnd_set(tp, tp->snd_cwnd_clamp);
++	} else if (t->send_window) {
++		tp->snd_cwnd_clamp = TCP_MAX_SND_CWND;
++	}
++	t->send_window = window;
++	release_sock(sk);
++}
++
+ static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
+ 			       unsigned int flags)
+ {
+@@ -798,6 +867,7 @@ static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
+ 	struct iov_iter iter;
+ 	int ret;
+ 
++	ksmbd_tcp_shape(TCP_TRANS(t));
+ 	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, size);
+ 	ret = ksmbd_tcp_send_iter(TCP_TRANS(t)->sock, &iter, 0);
+ 	/* See ksmbd_tcp_write_read_payload() */
+@@ -829,6 +899,7 @@ static int ksmbd_tcp_write_read_payload(struct ksmbd_transport *t,
+ 	struct iov_iter iter;
+ 	int ret;
+ 
++	ksmbd_tcp_shape(tcp);
+ 	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, head_len);
+ 	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_MORE);
+ 	if (ret < 0)
+-- 
+2.47.3
+
