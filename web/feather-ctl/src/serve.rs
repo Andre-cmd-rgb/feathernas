@@ -87,7 +87,9 @@ fn answer(env: &Env, mut s: UnixStream) {
         Cmd::parse(&args).and_then(|c| {
             // Secrets are never part of the arguments
             if !matches!(c, Cmd::DisksCreate { .. }) {
-                let line = c.args().join(" ").replace(char::is_control, "?");
+                // What somebody loads is nobody's business, also not in the log
+                let words = if matches!(c, Cmd::Torrents(_)) { 2 } else { usize::MAX };
+                let line = c.args().into_iter().take(words).collect::<Vec<_>>().join(" ").replace(char::is_control, "?");
                 feather_common::log!("feather-ctl: {line}");
             }
             ops::run(env, &c, &stdin)
