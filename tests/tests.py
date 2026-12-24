@@ -1076,7 +1076,7 @@ def rules_cut(s):
     n.sh(ctl + "share add Rules " + " ".join(p + "=write" for p in people))
     n.sh(f"mkdir {top}/Both {top}/Turn; echo x | tee {top}/Both/f.txt > {top}/Turn/f.txt; chown -R feather-files:feather-files {top}/*")
     # "Both" changes between two lists, tv is in neither. "Turn" has rules or none. In each round, one more folder is closed
-    # to marc and tv. It has deleted files in many places in the bin, so that a cut often comes while they are closed
+    # to marc and tv. It has deleted files in 12 places in the bin. Every second cut comes by itself when half of them are closed
     steps = ["Both anna=write marc=read", "$c-$r anna=write", "Both anna=read", "Turn anna=write", "Turn"]
     lines = " ".join(f"{ctl} folder {'access' if '=' in x else 'same'} Rules {x} || exit; echo {i};" for i, x in enumerate(steps))
     levels = {"Both": [{"anna": "rw", "marc": "r", "tv": ""}, {"anna": "r", "marc": "", "tv": ""}],
@@ -1106,11 +1106,16 @@ def rules_cut(s):
         bins = " ".join(f"'Recycle bin/{c}-'$r'{x}'" for x in places)
         n.sh(f"cd {top}; for r in $(seq 0 {rounds - 1}); do for d in {c}-$r {bins}; do mkdir \"$d\"; echo x > \"$d/f.txt\"; done; done; "
              f"chown -R feather-files:feather-files {c}-* 'Recycle bin'/{c}-*; sync", seconds=200)
+        # "b" restarts at once and writes nothing any more, like a power cut. "find" has the same order as feather-ctl
+        aimed = f"w=$(find 'Recycle bin' -maxdepth 1 | grep -E '/{c}-1( |$)' | sed -n {len(places) // 2}p); (until [ -O \"$w\" ]; do :; done; echo b > /proc/sysrq-trigger) & "
         # Something else writes all the time, so that the disk has more to do
-        p = begin(f"cd {top}; (while :; do dd if=/dev/urandom of=load bs=64k count=32 conv=fsync 2> /dev/null; done) & "
+        p = begin(f"cd {top}; {aimed if c % 2 else ''}(while :; do dd if=/dev/urandom of=load bs=64k count=32 conv=fsync 2> /dev/null; done) & "
                   f"c={c}; for r in $(seq 0 {rounds - 1}); do {lines} done")
         said = [p.stdout.readline().strip() for _ in steps]
-        time.sleep(r.uniform(0.5, 12))
+        if c % 2:
+            check(n.ended(120) == "reset", f"cut {c} did not come: {said}")
+        else:
+            time.sleep(r.uniform(0.5, 12))
         n.kill()
         said += [x for x in p.stdout.read().split("\n") if x.isdigit()]
         p.wait()
@@ -1167,6 +1172,7 @@ def rules_cut(s):
     n.is_mirror = True
     note("Power cuts while a person is removed", f"{(cuts + 1) // 2}, gone after {gone} of them, emulator")
     check(not wrong, "; ".join(wrong))
+    check(half >= cuts // 2, "the cuts did not come between the recycle bin and the folder")
     n.sh(f"{ctl} share remove Rules; rm -rf {top}; " + "; ".join(f"{ctl} user remove {p}" for p in people), seconds=200)
 
 
