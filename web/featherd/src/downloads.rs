@@ -23,6 +23,10 @@ pub const RESERVE: u64 = 5_000_000_000;
 const OLD_PAGE: &str = "Load the page again.";
 const OFFLINE: &str = "The NAS has no way to the internet. If its cable goes to a PC, plug it into your router instead.";
 const FULL: &str = "The disk is nearly full. Everything goes on when there are 5 GB free again.";
+pub const NO_ROOM: &str = "There is no room for it on the disk. It goes on by itself when there is.";
+pub const OFF: &str = "Switch the downloads on first.";
+/// Only links wait in our list. A file can have 4 MB
+pub const NOT_NOW: &str = "The program for the downloads is not running yet, and a file cannot wait for it. Add it again later, or use a magnet link.";
 
 /// What the page can do
 #[derive(Debug, PartialEq)]
@@ -231,6 +235,43 @@ pub fn is_complete(t: &Json) -> bool {
     number(t, "size_when_done") > 0 && number(t, "left_until_done") == 0 && !matches!(number(t, "status"), 1 | 2)
 }
 
+/// Why Transmission has stopped one, for the log. It says "Couldn't get 'NAME': REASON (NUMBER)" or only REASON, and names of
+/// torrents never get into the log
+pub fn reason(t: &Json) -> String {
+    let all = t.get("error_string").as_str().unwrap_or("");
+    let Some((what, rest)) = all.split_once(" '") else { return all.into() };
+    let n = rest.rsplit_once('(').and_then(|(_, n)| n.strip_suffix(')')).and_then(|n| n.parse::<u32>().ok());
+    n.map_or(what.into(), |n| format!("{what}: error {n}"))
+}
+
+/// The same for people, with what they can do about it
+pub fn fault(t: &Json) -> &'static str {
+    let why = t.get("error_string").as_str().and_then(|w| w.rsplit("': ").next()).unwrap_or("");
+    let one_of = |all: &[&str]| all.iter().any(|w| why.contains(w));
+    if one_of(&["No space", "Quota"]) {
+        NO_ROOM
+    } else if one_of(&["I/O error", "Input/output", "Read-only"]) {
+        "The disk did not take it. Look at the page Disks."
+    } else if one_of(&["name too long"]) {
+        "One of its files has a name that is too long for the NAS."
+    } else if one_of(&["No data", "no data", "No such file"]) {
+        "What it had loaded already is gone from the disk. Try again, and the NAS loads it once more."
+    } else {
+        "Something went wrong with it on the NAS. Try again, and it goes on from there."
+    }
+}
+
+/// How it is called as long as Transmission does not say it
+pub fn name(e: &Entry) -> String {
+    if !e.place.is_empty() {
+        return e.place.clone();
+    }
+    let Some((_, form)) = e.link.split_once('?') else { return "From a .torrent file".into() };
+    let dn = raw_form(form.as_bytes(), 1000).into_iter().flatten().find(|(k, _)| k == "dn");
+    let dn: String = dn.map_or(String::new(), |(_, v)| String::from_utf8_lossy(&v).trim().chars().take(200).collect());
+    if dn.is_empty() { "From a magnet link".into() } else { dn }
+}
+
 /// When it is no longer shared: as much was given back, or the time is over
 pub fn has_given(t: &Json, e: &Entry, after: After, now: u64) -> bool {
     after == After::None || number(t, "uploaded_ever") >= number(t, "size_when_done") || now > e.finished + after.seconds()
@@ -279,10 +320,10 @@ impl Moment {
         let mut error = self.trouble.iter().find(|t| t.0 == e.id).map_or(String::new(), |t| t.1.clone());
         // 3: something on this NAS. The others are about trackers, and there are other ways to find partners
         if error.is_empty() && number(v, "error") == 3 && !ready {
-            let why = v.get("error_string").as_str().unwrap_or("");
-            error = if why.contains("No space") { "There is no room for it on the disk.".into() } else { format!("The NAS could not go on with it: {why}") };
+            error = fault(v).into();
         }
-        if t.is_none() && !ready && self.torrents.is_some() && error.is_empty() {
+        // With a link, the NAS adds it again by itself
+        if t.is_none() && !ready && !e.can_wait() && self.torrents.is_some() && error.is_empty() {
             error = "The NAS does not have this download any more. Remove it, and add it again.".into();
         }
         let state = match e.stage {
@@ -311,7 +352,7 @@ impl Moment {
         let time = |n: u64| if n == 0 { Json::Null } else { Json::num(n) };
         obj! {
             "id": Json::str(&e.id),
-            "name": Json::str(v.get("name").as_str().unwrap_or(&e.place)),
+            "name": v.get("name").as_str().map_or_else(|| Json::Str(name(e)), Json::str),
             "state": Json::str(state),
             "percent": Json::Num(format!("{}.{}", part / 10, part % 10)),
             "size": Json::num(size),
@@ -461,6 +502,40 @@ mod tests {
         assert!(s[0].1.contains("add it again"));
         let l = m.json().unwrap().get("list").items()[1].clone();
         assert_eq!((l.get("percent"), l.get("size").as_u64(), l.get("name").as_str()), (&Json::Num("100.0".into()), Some(9), Some("Name")));
+    }
+
+    #[test]
+    fn a_link_waits() {
+        // Transmission has nothing, or is not there at all: with a link it is no problem, and it has its name already
+        for (end, want) in [("&dn=Big+Buck%20Bunny&tr=x", "Big Buck Bunny"), ("&dn=100%", "From a magnet link"), ("", "From a magnet link")] {
+            for there in [true, false] {
+                let mut m = moment("getting", &format!(r#"[{{"id":"{A}","stage":"loading","link":"magnet:?xt=urn:btih:{A}{end}"}}]"#), "[]");
+                m.torrents = m.torrents.filter(|_| there);
+                assert_eq!(states(&m), [("waiting".into(), String::new())]);
+                assert_eq!(m.json().unwrap().get("list").items()[0].get("name").as_str(), Some(want));
+            }
+        }
+    }
+
+    #[test]
+    fn words_of_transmission() {
+        for (text, log, page) in [
+            ("No space left on device", "No space left on device", "no room"),
+            ("Couldn't get 'It's a [film] (2026)/a.mkv': No space left on device (28)", "Couldn't get: error 28", "no room"),
+            ("Couldn't get 'I/O error/x': Permission denied (13)", "Couldn't get: error 13", "Try again, and it goes on"),
+            ("Couldn't use metainfo from '/x' for 'magnet:?x': duplicate path [a': b] (22)", "Couldn't use metainfo from: error 22", "Try again, and it goes on"),
+            ("Couldn't get 'a film (5)", "Couldn't get: error 5", "Try again, and it goes on"),
+            ("Couldn't get 'a film", "Couldn't get", "Try again, and it goes on"),
+            ("I/O error", "I/O error", "page Disks"),
+            ("Couldn't get 'x': Filename too long (36)", "Couldn't get: error 36", "too long"),
+            ("No data found! Ensure your drives", "No data found! Ensure your drives", "loads it once more"),
+            ("Paused torrent as no data was found! Ensure", "Paused torrent as no data was found! Ensure", "loads it once more"),
+            ("", "", "Try again, and it goes on"),
+        ] {
+            let t = obj! { "error_string": Json::str(text) };
+            assert_eq!(reason(&t), log);
+            assert!(fault(&t).contains(page), "{text}: {}", fault(&t));
+        }
     }
 
     #[test]
