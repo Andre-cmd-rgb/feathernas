@@ -21,8 +21,8 @@ what, and which test depends on what.
 - **On `try/`** a test is left out only if an earlier run has passed it with exactly the same input: its own code, and every file
   that it depends on. The report then says "not tested, unchanged since run NUMBER", with a link. Four tests run every time.
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
-- **On `main`** every test must have passed with exactly these files (documents do not count). If a `try/` run had the same files,
-  its results count, with a link.
+- **On `main`** every test must have passed with exactly this image. If a `try/` run has done that, its result counts, with a link. Only
+  documents and other tests may have changed since.
 - **A release** believes nothing: everything is built from the sources, and every test runs.
 
 **A new test** needs one line in the table `TESTS`: how many seconds it takes, and what it depends on besides the base system, in the

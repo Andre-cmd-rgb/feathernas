@@ -201,7 +201,7 @@ def kind(path):
 
 
 def keys():
-    """test -> hash of everything that its result can depend on. The tests. And a hash of all files that any test can depend on"""
+    """test -> hash of everything that its result can depend on. And the tests"""
     parts, tests, rest = functions()
     files = {}
     for line in git("ls-tree", "-r", "HEAD").splitlines():
@@ -221,8 +221,20 @@ def keys():
             h.update("\n".join(files.get(k, [])).encode())
         h.update(" ".join(boxes).encode())
         out[name] = h.hexdigest()[:20]
-    everything = hashlib.sha256(" ".join(boxes + [line for k in sorted(files) if k != "none" for line in files[k]]).encode()).hexdigest()[:20]
-    return out, tests, everything
+    return out, tests
+
+
+def same_image(commit, answers={}):
+    """Does this commit make exactly the image that we make now, tested the same way? Only documents and single tests may be different"""
+    if commit not in answers:
+        try:
+            if subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
+                git("fetch", "-q", "--depth=1", "origin", commit)  # its branch is gone, GitHub still has it for a while
+            changed = git("diff", "--name-only", "--no-renames", commit, "HEAD").splitlines()
+            answers[commit] = all(kind(path) in ("none", "tests.py") for path in changed)
+        except subprocess.CalledProcessError:
+            answers[commit] = False
+    return answers[commit]
 
 
 # --- Which tests run, and where ---
@@ -233,8 +245,8 @@ def seconds(name, known):
 
 
 def plan(out, sources):
-    want, tests, files = keys()
-    known = {}  # test -> [{"key", "run", "commit", "files", "seconds"}], all passed, the newest first
+    want, tests = keys()
+    known = {}  # test -> [{"key", "run", "commit", "seconds"}], all passed, the newest first
     for path in sources:
         with open(path, encoding="utf-8") as f:
             for name, rows in json.load(f)["passed"].items():
@@ -242,15 +254,15 @@ def plan(out, sources):
     for rows in known.values():
         rows.sort(key=lambda r: -int(r["run"]))
     everything = os.environ.get("EVERYTHING", "")
-    p = {"files": files, "commit": git("rev-parse", "HEAD").strip(), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
+    p = {"commit": git("rev-parse", "HEAD").strip(), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
          "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}}
     chosen = []
     for name in tests:
         rows = known.get(name, [])
-        same = next((r for r in rows if r.get("files") == files), None)
         before = next((r for r in rows if r["key"] == want[name]), None)
+        same = next((r for r in rows if r["key"] == want[name] and same_image(r["commit"])), None)
         if everything != "release" and same:
-            p["same"][name] = same  # exactly these files have passed it: that counts
+            p["same"][name] = same  # this image has passed exactly this test: that counts
         elif not everything and before and name not in CORE:
             p["unchanged"][name] = before
         else:
@@ -269,7 +281,7 @@ def plan(out, sources):
     p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same files, {len(p['unchanged'])} unchanged")
+    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged")
     for name in chosen:
         print(f"  run        {name}")
     for name, r in p["unchanged"].items():
@@ -419,10 +431,10 @@ def report(plan_file, folder, report_file, results_file):
                 untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
             else:
                 ok.append(f"| {t} | ok | {r['seconds']} s |")
-                passed[name] = [{"key": p["keys"][name], "run": p["run"], "commit": p["commit"], "files": p["files"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
+                passed[name] = [{"key": p["keys"][name], "run": p["run"], "commit": p["commit"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
         elif name in p["same"]:
             s = p["same"][name]
-            ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same files | {s['seconds']} s |")
+            ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same image | {s['seconds']} s |")
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
             unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
@@ -446,7 +458,7 @@ def report(plan_file, folder, report_file, results_file):
     with open(report_file, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out) + "\n")
     with open(results_file, "w", encoding="utf-8") as f:
-        json.dump({"files": p["files"], "commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
+        json.dump({"commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
     print(result)
     sys.exit(bool(failed))
 
