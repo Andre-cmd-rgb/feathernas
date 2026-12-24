@@ -96,6 +96,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - If a disk is exchanged while the NAS writes a copy of its system, the new disk gets nothing of it. Before, files on it could be damaged.
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
   same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
+- **If the last disk does not take anything new any more,** everything on it can still be read and copied off, also after a restart.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
