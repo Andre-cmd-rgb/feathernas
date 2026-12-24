@@ -284,6 +284,7 @@ impl Demo {
                 "can_rescue": Json::Bool(true),
                 "can_update": Json::Bool(true),
                 "can_bin": Json::Bool(true),
+                "can_rules": Json::Bool(true),
                 "can_address": Json::Bool(true),
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
@@ -308,6 +309,12 @@ impl Demo {
 
     pub fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
         let secrets = secret_lines(stdin, cmd.secrets())?;
+        // The files look up the shares by themselves, so not while we hold them
+        match cmd {
+            Cmd::FolderAccess { share, path, access } => self.files.set_rules(share, path, Some(access.clone()))?,
+            Cmd::FolderSame { share, path } => self.files.set_rules(share, path, None)?,
+            _ => {}
+        }
         let mut i = self.lock();
         i.rev += 1;
         let i = &mut *i;
@@ -338,6 +345,8 @@ impl Demo {
             Cmd::ShareRename { old, new } => shares::rename(&mut i.conf, old, new).and(ok),
             Cmd::ShareRemove { name } => shares::remove(&mut i.conf, name).and(ok),
             Cmd::ShareAccess { name, access } => shares::set_access(&mut i.conf, name, access).and(ok),
+            // The page of the demo asks for these before it holds the lock
+            Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } => ok,
             Cmd::ShareBin { name, on } => {
                 shares::find(&i.conf, name)?;
                 i.bins.retain(|b| b != name);

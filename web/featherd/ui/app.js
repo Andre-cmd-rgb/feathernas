@@ -1142,7 +1142,10 @@ const fileIcon = r => {
   if (r[0] !== 'f' && !isBin(r)) p.classList.add('fold');
   return p;
 };
-const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : r[0] === 'f' || isBin(r) || inBin() ? '' : r[4] ? 'Only ' + (whoCan(r[4]) || 'nobody') : 'Same as ' + safe(here());
+// Who can use something, in one line. A folder without rules of its own has those of the nearest folder above that has some
+const ruled = r => r[0] === 'd' && !isBin(r) && !inBin() && conf?.conf?.can_rules;
+const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
+const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoCan(r[4].access) ? 'Only ' + whoCan(r[4].access) : 'Nobody') : 'Same as ' + placeOf(F.head.rights?.from);
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
@@ -1154,6 +1157,7 @@ function drawFiles() {
   const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase(), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
     store.set('sort', F.by);
+    listBox.scrollTop = 0;
     sortFiles();
     drawFiles();
   } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
@@ -1292,7 +1296,7 @@ function deeds() {
     write && inBin() && ['Put back', () => putBack(all)],
     one && write && !bin && !inBin() && ['Rename', () => renameRow(r), 'F2'],
     write && !bin && ['Delete', removeRows, 'Del'],
-    one && r[0] === 'd' && !bin && !inBin() && ['Who can use it', () => whoWindow(r)],
+    one && ruled(r) && ['Who can use it', () => whoWindow(r)],
   ].filter(Boolean);
 }
 function rowMenu(i, at) {
@@ -1347,7 +1351,10 @@ function renameRow(r) {
       const to = name.text();
       if (name.input.value === shown) return shut();
       if (share) return apply(() => { F.pick = new Set([to]); shut(); }, 'Renamed.', [['share', 'rename', r[1], to]]);
-      return after(await talk('name', F.path, { name: r[1], to }), shut, '', [to]);
+      const done = await talk('name', F.path, { name: r[1], to });
+      // The next key must not mean the old name while the list is read again
+      if (done.ok) { r[1] = to; F.pick = new Set([to]); }
+      return after(done, shut, '', [to]);
     });
   }, 'input');
   // The end of the name stays unless one wants to change it
@@ -1454,7 +1461,7 @@ function about(sheet) {
   return [big(r, safe(r[1]), kindOf(r)),
     list([['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]]),
     copyCode(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')), 'the address of ' + safe(r[1])),
-    dir && !isBin(r) && !inBin() && (!share || r[4].editable) && link('Who can use it', whoIn(r), () => whoWindow(r)),
+    (share ? r[4].editable : ruled(r)) && link('Who can use it', whoIn(r), () => whoWindow(r)),
     share && r[4].editable && conf.conf.can_bin && link('Recycle bin', r[4].bin ? 'Keeps deleted files for 30 days' : 'Off', () => binWindow(r[4])),
     h('div', { class: 'deeds' }, buttons)];
 }
@@ -1474,19 +1481,37 @@ function measure(path, show) {
 
 // --- Who can use it ---
 
-function whoWindow(r) {
-  const share = r[0] === 's', f = r[4], from = share ? f.access : F.head.who, path = [...F.path, r[1]];
-  let own = share || !!r[4];
-  const now = u => (own ? (share ? f.access : r[4]) : from)?.[u] || 'none';
+const whoWindow = r => r[0] === 's' ? shareWho(r[4]) : folderWho(r);
+const shareWho = f => dialog('Who can use ' + f.name + '?', shut => {
+  const [picks, rows] = accessRows(people(), u => f.access[u] || 'none'), before = words(picks).join();
+  return form(h('div', { class: 'body' }, f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'), rows,
+    h('small', {}, 'Counts from the next time somebody connects.')), windowFoot(shut, submit('Save')), () =>
+    apply(shut, 'Saved.', ...(f.custom || words(picks).join() !== before ? [[['share', 'access', f.name, ...words(picks)]]] : [])));
+});
+// The fields of `now` are explained in web/README.md
+function folderWho(r) {
+  const now = r[4] || { ...F.head.rights, own: false }, path = [...F.path.slice(1), r[1]].join('/'), above = placeOf(r[4] ? F.head.rights?.from : now.from);
+  // Closed above is closed below, whatever the rules here say
+  const closed = { ...(F.head.can && Object.fromEntries(Object.entries(F.head.rights.access).filter(e => e[1] === 'none').map(([u]) => [u, F.head.rights.from]))), ...now.shut };
+  let own = now.own;
   return dialog('Who can use ' + safe(r[1]) + '?', shut => {
-    const [picks, rows] = accessRows(people(), now), before = words(picks).join();
-    const set = () => { for (const [u, p] of Object.entries(picks)) { p.disabled = !own; p.set((own && r[4] && !share ? r[4] : from)[u] || 'none'); } };
-    const mine = !share && toggle('Own rules', 'Else the same as ' + safe(here()), own);
-    if (mine) { mine.input.addEventListener('change', () => { own = mine.input.checked; set(); }); set(); }
-    return form(h('div', { class: 'body' }, mine && h('div', { class: 'own' }, mine), share && f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'), rows,
-      h('small', {}, 'Counts from the next time somebody connects.')), windowFoot(shut, submit('Save')), async () => {
-      if (share) return apply(shut, 'Saved.', ...(f.custom || words(picks).join() !== before ? [[['share', 'access', f.name, ...words(picks)]]] : []));
-      return after(await talk('rules', path, { own: own ? 1 : 0, who: own ? words(picks) : [] }), shut, 'Saved.');
+    const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, before = own && people().map(u => u + '=' + start(u)).join();
+    const rows = people().map(u => {
+      picks[u] = pick('Access for ' + u, LEVELS, start(u));
+      return h('div', { class: 'row' }, h('span', {}, u, u in closed && h('small', {}, placeOf(closed[u]) + ' is closed for ' + u)), u in closed ? h('span', { class: 'soft' }, 'No access') : picks[u]);
+    });
+    const mine = toggle('Own rules', 'Else the same as ' + above, own), more = h('small');
+    const set = () => {
+      for (const u of people()) { picks[u].disabled = !own; if (!own) picks[u].set((now.own ? F.head.rights.access : now.access)[u] || 'none'); }
+      more.textContent = own ? 'They count at once, for everything in this folder. A copy of it gets the rules of its new place.' : '';
+    };
+    mine.input.addEventListener('change', () => { own = mine.input.checked; set(); });
+    set();
+    return form(h('div', { class: 'body' }, h('div', { class: 'own' }, mine),
+      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), rows, more), windowFoot(shut, submit('Save')), async () => {
+      const list = words(picks);
+      if (own ? now.own && list.join() === before : !now.own) return shut();
+      return after(await change(['folder', own ? 'access' : 'same', F.path[0], path, ...(own ? list : [])]), shut, 'Saved.');
     });
   });
 }
@@ -1648,7 +1673,7 @@ const editPerson = (u, own, level) => dialog(u, shut => {
     const pw = password('Password', 'new-password', 8);
     return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
   }, 'input'); };
-  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more.', 'No files are deleted.'], 'Remove', close =>
+  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'Copies that are running stop for a moment, also those of other people.'], 'Remove', close =>
     apply(() => { close(); shut(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
   return form(h('div', { class: 'body' }, h('b', { class: 'label' }, own.length ? 'What can ' + u + ' open?' : 'There are no folders yet.'), rows,
     own.length > 0 && h('small', {}, 'Counts from the next time ' + (self ? 'you connect.' : u + ' connects.')),

@@ -42,6 +42,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
             known_users(env, access)?;
             edit(env, |c, _| shares::set_access(c, name, access))
         }
+        Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } => Err("This system has no rules for single folders yet.".into()),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
         Cmd::ShareEmptyBin { name } => bin_empty(env, name),
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
