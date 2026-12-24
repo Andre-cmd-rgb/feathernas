@@ -32,6 +32,8 @@ struct Work {
 
 struct Inner {
     trouble: bool,
+    /// Freshly installed: goes back to QNAP's system if nobody presses the button
+    first: bool,
     conf: Conf,
     users: Vec<String>,
     login: Option<String>,
@@ -69,7 +71,7 @@ fn sine(ms: u128, period: u64) -> u64 {
 
 impl Demo {
     pub fn new(kind: &str) -> Demo {
-        let fresh = kind == "setup";
+        let fresh = kind == "setup" || kind == "first";
         let mut conf = Conf::parse("[global]\n\tforce user = feather-files\n");
         let user = |n: &str, l| (n.to_string(), l);
         if !fresh {
@@ -82,6 +84,7 @@ impl Demo {
             start: Instant::now(),
             inner: Mutex::new(Inner {
                 trouble: kind == "trouble",
+                first: kind == "first",
                 conf,
                 users: if fresh { vec![] } else { vec!["dad".into(), NAME.into(), "sam".into()] },
                 login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
@@ -118,6 +121,11 @@ impl Demo {
             i.rev += 1;
         }
         i
+    }
+
+    pub fn first_start(&self) -> bool {
+        let i = self.lock();
+        i.first && i.login.is_none()
     }
 
     pub fn stored_login(&self) -> Option<String> {
@@ -178,7 +186,8 @@ impl Demo {
             "single" | "separate" => array("raid1", 1, 1, &["sda"], Json::Null),
             _ => Json::Arr(vec![]),
         };
-        let alerts = if i.trouble { vec![Json::str("The fan is slower than it should be. Clean it.")] } else { vec![] };
+        let alerts = ["The fan is slower than it should be. Clean it.", "The NAS restarted by itself on 24 December at 11:23, because the system had crashed."];
+        let alerts = if i.trouble { alerts.map(Json::str).into() } else { vec![] };
         let job = i.work.as_ref().map_or(Json::Null, |w| {
             let p = (w.start.elapsed().as_millis() * 100 / w.takes.as_millis().max(1)).min(99);
             obj! {
@@ -450,7 +459,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "copy", "trouble"] {
+        for kind in ["", "setup", "first", "copy", "trouble"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));

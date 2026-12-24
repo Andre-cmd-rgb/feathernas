@@ -25,6 +25,7 @@ window.T = { sent, asked, log };
 const disk = n => ({ dev: 'sd' + 'ab'[n - 1], seq: String(n), bytes: 1e12, model: 'ST1000VX000', bay: n, usb: false, health: { health: 'good', hours: 100, temp: 30, moved: 0, waiting: 0 } });
 const nas = {
 	slow: 0, says: () => ({ ok: true, text: '' }),
+	hello: { ok: true, phase: 'ready', first_start: false, name: 'nas', address: '10.0.0.5', user: 'robin', token: 't' },
 	live: { up: 9e5, cpu: [10, 100], memory: [63488, 507904, 399000], net: { rx: 0, tx: 0, link: 1, speed: 1000 }, volumes: [[2e11, 9e11]], chip: 50, fan: true,
 		arrays: [{ name: 'md0', level: 'raid1', places: 2, working: 2, failed: [], disks: ['sda', 'sdb'], work: { kind: 'resync', done: 315, minutes: 122 } }],
 		sleep: {}, alerts: [], job: null, rev: '1' },
@@ -41,7 +42,8 @@ window.fetch = async (url, o) => {
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
 	const copy = x => JSON.parse(JSON.stringify(x));
 	return { status: 200, ok: true, json: async () => {
-		if (path === 'hello') return { ok: true, phase: 'ready', name: 'nas', address: '10.0.0.5', user: 'robin', token: 't' };
+		if (path === 'hello') return copy(nas.hello);
+		if (path === 'button') return { ok: true, id: 'me', button: 'waiting' };
 		if (path === 'live') { ms += 1000; return { ms, ...copy(nas.live) }; }
 		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + ms };
 		const f = new URLSearchParams(o.body), a = f.getAll('a').join(' ');
@@ -96,6 +98,20 @@ async function test() {
 	Object.assign(nas.live, { alerts: [], rev: '3' });
 	Object.assign(nas.live.arrays[0], { working: 2, disks: ['sda', 'sdb'] });
 	await wait(1500);
+
+	// Notes about something that is over
+	const crash = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.', power = 'The NAS had lost its power or was switched off hard. It started again on 25 December at 08:01.';
+	nas.live.alerts = [crash]; await wait(1500);
+	ok($('h1').textContent === 'Everything is fine' && $('main').innerText.includes(crash) && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note', $('.top').innerText);
+	nas.live.alerts = ['The fan is slow. Clean it.', crash, power]; await wait(1500);
+	ok($('h1').textContent === 'One thing needs your attention' && all('.worry').length === 3, 'notes do not count as worries', $('h1').textContent);
+	all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && b.closest('.row').innerText.includes('crashed')).click(); await wait(100);
+	ok(all('.worry').length === 2 && document.activeElement === $('main'), 'OK puts a note away at once');
+	nas.live.alerts = [crash, power]; await wait(1500);
+	ok(!$('main').innerText.includes('crashed') && $('main').innerText.includes('lost its power'), 'it stays away, the other one does not');
+	all('main button').find(b => /^OK/.test(b.getAttribute('aria-label'))).click(); await wait(100);
+	ok($('h1').textContent === 'Everything is fine' && /has been on for/.test($('main').innerText), 'and then nothing is left');
+	nas.live.alerts = []; await wait(1500);
 
 	// Window and dropdown
 	await go('folders');
@@ -193,6 +209,17 @@ async function test() {
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
 	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 200), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
+
+	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
+	for (const first of [true, false]) {
+		Object.assign(nas.hello, { phase: 'claim', first_start: first, user: null, token: null });
+		await start(); await wait(100);
+		const [name, secret] = all('input');
+		type(name, 'robin'); type(secret, 'long-enough'); by('Next').click(); await wait(100);
+		const said = $('main').innerText;
+		ok($('h1').textContent === 'Press the button on the NAS' && first === /for the first time\. If nobody presses the button within 15 minutes, it goes back to QNAP’s system\. Nothing is lost then: restart the NAS to try again\./.test(said), first ? 'the very first start says how long there is' : 'a later start does not', said);
+		ok(W.scrollWidth <= W.clientWidth, 'and it fits');
+	}
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }

@@ -497,9 +497,13 @@ function worries() {
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
   if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
   // Messages of the NAS itself, but nothing twice
-  for (const t of live.alerts) if (!/^Disk \d.* failing/.test(t) || !bad.some(b => b[0].startsWith(t.slice(0, 6)))) warn.push([t]);
+  for (const t of live.alerts) if (!OVER.test(t) && (!/^Disk \d.* failing/.test(t) || !bad.some(b => b[0].startsWith(t.slice(0, 6))))) warn.push([t]);
   return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
+// Notes of the NAS about something that is over, see rootfs/overlay/usr/lib/feather/last-end. Nothing is wrong now,
+// so they are not worries. This browser remembers which ones were read
+const OVER = /^The NAS (restarted by itself|had lost its power)/;
+const notes = () => (live?.alerts || []).filter(t => OVER.test(t) && !(store.get('read') || []).includes(t));
 const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
 // --- Frame ------------------------------------------------------------------------------------------------
@@ -701,19 +705,26 @@ function home() {
   const few = shares().length > 6 ? 5 : undefined;
   let first;
   tick.push(() => {
-    const w = worries(), n = w.length, news = conf?.update?.version && 'An update is ready. ' + called(conf.update);
-    if (news) w.push(['info', news, 'settings']);
+    const w = worries(), n = w.length;
+    for (const t of notes()) w.push(['info', t, 'read']);
+    if (conf?.update?.version) w.push(['info', 'An update is ready. ' + called(conf.update), 'settings']);
     const key = JSON.stringify(w), up = 'The NAS has been on for ' + span(live?.up || 0) + '.';
     if (key + up === first) return;
     first = key + up;
-    const go = p => p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
-    const [title, text] = n ? halves(w[0][1]) : ['Everything is fine', news || up], sign = icon(n ? w[0][0] : 'good', '1.7rem');
-    // One thing is said in the title, more get a list
+    // What helps: another page, or for a note that it was read
+    const go = (p, t) => p === 'read' ? button('OK', () => {
+      store.set('read', [...(store.get('read') || []).filter(x => live.alerts.includes(x)), t]);
+      run();
+      main.focus();
+    }, '', { 'aria-label': 'OK, do not show this again' }) : p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
+    const sign = icon(n ? w[0][0] : 'good', '1.7rem'), fine = 'Everything is fine';
+    // One thing is said at the top, more get a list
     list.hidden = w.length < 2;
-    fill(top, list.hidden ? head(title, text, w[0] && go(w[0][2]), sign) : head(n > 1 ? n + ' things need your attention' : 'One thing needs your attention', up, null, sign));
+    const [title, text] = !list.hidden ? [n > 1 ? n + ' things need your attention' : n ? 'One thing needs your attention' : fine, up] : n ? halves(w[0][1]) : [fine, w[0]?.[1] || up];
+    fill(top, head(title, text, list.hidden && w[0] && go(w[0][2], w[0][1]), sign));
     fill(list, !list.hidden && w.map(([kind, t, p]) => {
       const [title, text] = halves(t);
-      return h('div', { class: 'row' }, h('div', { class: 'worry' }, icon(kind, '1.25rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text))), go(p));
+      return h('div', { class: 'row' }, h('div', { class: 'worry' }, icon(kind, '1.25rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text))), go(p, t));
     }));
   });
   return [top, list, progress('card work'),
@@ -1225,6 +1236,7 @@ function stepYou() {
     }, 'quiet');
     const box = [[2, 2, 60, 80, 6], [20, 10, 16, 64, 2], [40, 10, 16, 64, 2]].map(([x, y, width, height, rx]) => s('rect', { x, y, width, height, rx, class: 'box' }));
     wizard(0, '', h('h1', {}, 'Press the button on the NAS'), h('p', {}, 'This shows that the NAS is yours and not somebody else’s on the network.'),
+      me.first_start && h('p', { class: 'note' }, icon('info', '1.25rem'), h('span', {}, 'This NAS runs featherNAS for the first time. If nobody presses the button within 15 minutes, it goes back to QNAP’s system. Nothing is lost then: restart the NAS to try again.')),
       h('div', { class: 'press' }, s('svg', { width: 64, height: 84, viewBox: '0 0 64 84', 'aria-hidden': 'true' }, box, s('circle', { cx: 11, cy: 62, r: 5, class: 'dot' })),
         h('div', {}, h('b', {}, 'The copy button on the front, at the USB port'), h('p', { class: 'soft' }, 'Then this goes on by itself.'))),
       err, withCode, h('div', { class: 'foot' }, button('Back', () => { waiting = null; code = null; draw(); }), other));

@@ -209,9 +209,16 @@ impl App {
             (_, false) => "setup",
             _ => "ready",
         };
+        let first = match &self.source {
+            Source::System(_) => false,
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.first_start(),
+        };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
+            // The page can say that there are 15 minutes for the button
+            "first_start": Json::Bool(first),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "address": Json::str(local.to_string()),
             "demo": Json::Bool(self.is_demo()),
@@ -574,8 +581,10 @@ mod tests {
 
     #[test]
     fn first_start() {
-        let mut b = Browser::new("setup");
-        assert_eq!(b.get("/api/hello").1.get("phase").as_str(), Some("claim"));
+        assert_eq!(Browser::new("setup").get("/api/hello").1.get("first_start").as_bool(), Some(false));
+        let mut b = Browser::new("first");
+        let hello = b.get("/api/hello").1;
+        assert_eq!((hello.get("phase").as_str(), hello.get("first_start").as_bool()), (Some("claim"), Some(true)));
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890").0, 403, "no proof");
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890&code=aaaa").0, 400);
         // Another device looks at the page and closes it again
@@ -594,7 +603,7 @@ mod tests {
         assert_eq!(b.post("/api/claim", &claim).0, 403, "somebody else with a stolen id");
         b.ip = [192, 168, 1, 7].into();
         let (s, j, _) = b.send(b.request(Method::Post, "/api/claim", &claim));
-        assert_eq!((s, j.get("phase").as_str()), (200, Some("setup")));
+        assert_eq!((s, j.get("phase").as_str(), j.get("first_start").as_bool()), (200, Some("setup"), Some(false)));
         assert!(j.get("token").as_str().is_some());
         assert_eq!(b.post("/api/claim", &claim).0, 403, "only once");
         assert_eq!(b.post("/api/button", "").0, 403);

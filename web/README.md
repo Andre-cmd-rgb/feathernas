@@ -12,6 +12,7 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
 ## Try it
     cargo run -p featherd -- --demo            http://127.0.0.1:8080, name robin, password feather-demo
     cargo run -p featherd -- --demo=setup      a NAS that starts for the first time
+    cargo run -p featherd -- --demo=first      the same, freshly installed: there are 15 minutes for the button
     cargo run -p featherd -- --demo=copy       a new mirror, the first copy of the disks still runs
     cargo run -p featherd -- --demo=trouble    a NAS that needs attention
 
