@@ -27,6 +27,11 @@ what, and which test depends on what.
   documents and other tests may have changed since.
 - **A release** believes nothing: everything is built from the sources, and every test runs.
 
+**A red test shows at once,** long before the report: as the status `red/TEST` on the commit, with the reason
+(`.github/scripts/status.py`). The page's tests are called `red/page-BROWSER-TEST`. If a later run of the same commit passes it, the
+status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
+the longest.
+
 **A new test** needs one line in the table `TESTS`: how many seconds it takes, and what it depends on besides the base system, in the
 words of `KINDS` just above. Without a line it still runs, after every change of anything, and **Plan** shows a warning. A new
 file that fits no line of `KINDS` counts for every test.

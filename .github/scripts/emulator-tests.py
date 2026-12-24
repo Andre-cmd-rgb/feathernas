@@ -28,6 +28,8 @@ import sys
 import threading
 import time
 
+import status
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 CODE = os.path.join(REPO, "tests", "tests.py")
 
@@ -37,7 +39,7 @@ KINDS = [
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
-    ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
+    ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
     ("page", r"web/featherd/(ui/|build\.rs$)"),
@@ -163,9 +165,9 @@ def git(*args):
 
 # --- What a test depends on ---
 
-def functions():
-    """tests.py taken apart: name of a function, class, constant or import -> its text and the names that it uses. And the tests: name -> (title, image that it needs)"""
-    text = open(CODE, encoding="utf-8").read()
+def functions(text=None):
+    """tests.py (or an older text of it) taken apart: name of a function, class, constant or import -> its text and the names that it uses. And the tests: name -> (title, image that it needs)"""
+    text = text or open(CODE, encoding="utf-8").read()
     parts, tests, rest = {}, {}, []
     for node in ast.parse(text).body:
         uses = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
@@ -257,6 +259,17 @@ def seconds(name, known):
     return t[0] if t else TESTS.get(name, (400, ""))[0]
 
 
+def ranks(names):
+    """Which come first, so that what is red shows early: 0 what was red the last time on this branch, 1 what has other code than on main, 2 the rest"""
+    red = set(os.environ.get("RED_BEFORE", "").split())
+    now, old = functions()[0], None
+    try:
+        old = functions(git("show", "origin/main:tests/tests.py"))[0]
+    except (subprocess.CalledProcessError, SyntaxError, SystemExit) as e:
+        print(f"      what main has cannot be read: {e}", file=sys.stderr)
+    return {n: 0 if n in red else 1 if old and code_of(n, now) != code_of(n, old) else 2 for n in names}
+
+
 def plan(out, sources):
     want, tests = keys()
     known = {}  # test -> [{"key", "run", "commit", "seconds"}], all passed, the newest first
@@ -281,9 +294,10 @@ def plan(out, sources):
         else:
             chosen.append(name)
     p["apart"] = [n for n in chosen if n in APART]
-    mine = sorted((n for n in chosen if n not in APART), key=lambda n: -seconds(n, known))
     p["seconds"] = {n: seconds(n, known) for n in chosen}
-    # The longest first, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
+    p["rank"] = ranks(chosen)
+    mine = sorted((n for n in chosen if n not in APART), key=lambda n: (p["rank"][n], -p["seconds"][n]))
+    # What may be red first (see ranks), then the longest, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
     total = sum(p["seconds"][n] for n in mine)
     count = max(1, min(MOST, -(-total // (AIM * LANES)))) if mine else 0
     load = [[150.0, []] for _ in range(count)]
@@ -296,7 +310,7 @@ def plan(out, sources):
         json.dump(p, f, indent=1)
     print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged")
     for name in chosen:
-        print(f"  run        {name}")
+        print(f"  run        {name}" + (", first: " + ("red the last time", "other code than on main")[p["rank"][name]] if p["rank"][name] < 2 else ""))
     for name, r in p["unchanged"].items():
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
@@ -391,18 +405,23 @@ def run(p, job, image, work, out):
                 os.makedirs(os.path.dirname(to), exist_ok=True)
                 shutil.copy(path, to)
         shutil.rmtree(d, ignore_errors=True)
-        ok = json.load(open(result, encoding="utf-8"))[0]["ok"]
+        r = json.load(open(result, encoding="utf-8"))[0]
         say(text.rstrip())
-        return ok
+        if r["ok"]:
+            status.passed(name)
+        else:
+            status.red(name, r["why"])
+        return r["ok"]
 
     missing = [n for n in names if p["needs"].get(n) and not os.environ.get(p["needs"][n])]
     names = [n for n in names if n not in missing]
+    names.sort(key=lambda n: (p.get("rank", {}).get(n, 2), -p["seconds"][n]))
     first = [n for n in names if n not in from_mirror]
-    # The prepared NAS and what needs none begin at once. The long ones that wait for it come next, the short ones last
+    # The prepared NAS and what needs none begin at once. Then what may be red, the long ones, the short ones last
     with concurrent.futures.ThreadPoolExecutor(width) as pool:
         making = pool.submit(prepare)
         early = [pool.submit(one, n) for n in first[:width - 1]]
-        late = [pool.submit(one, n) for n in sorted(from_mirror + first[width - 1:], key=lambda n: -p["seconds"][n])]
+        late = [pool.submit(one, n) for n in names if n not in first[:width - 1]]
         making.result()
         good = [f.result() for f in early + late]
     print(f"Result: **{sum(good)} of {len(good)} passed**" + (f", {len(missing)} not tested" if missing else ""))
@@ -442,7 +461,7 @@ def report(plan_file, folder, report_file, results_file):
                 if "NOT HIT" in str(v):  # needs luck, and that is no fault of the image
                     print(f"::warning title=Not hit: {title}::{k}: {v}")
             if not r["ok"]:
-                failed.append(f"| {t} | **FAILED** {cell(r['why'])[:600]} | {r['seconds']} s |")
+                failed.append(f"| {t} | **FAILED** {cell(r['why'])[:600]} | {r['seconds']} s |")  # its status came from the computer that ran it
             elif skipped:  # a test that skips something says so in its notes. That is no pass either
                 untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
             else:
@@ -450,6 +469,7 @@ def report(plan_file, folder, report_file, results_file):
                 passed[name] = [{"key": p["keys"][name], "run": p["run"], "commit": p["commit"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
         elif name in p["same"]:
             s = p["same"][name]
+            status.passed(name)
             ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same image | {s['seconds']} s |")
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
@@ -458,6 +478,7 @@ def report(plan_file, folder, report_file, results_file):
             untested.append(f"| {t} | **not tested**, needs a second image ({p['needs'][name]}) | |")
         else:
             failed.append(f"| {t} | **FAILED** did not finish, no result came | |")
+            status.red(name, "did not finish, no result came")
     result = f"**{len(ok)} of {len(p['titles'])} passed**"
     result += f", {len(failed)} failed" if failed else ""
     result += f", {len(untested)} not tested" if untested else ""

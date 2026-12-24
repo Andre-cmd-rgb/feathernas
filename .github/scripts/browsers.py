@@ -16,6 +16,8 @@ import time
 
 from playwright.sync_api import Error, sync_playwright
 
+import status
+
 web = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../web")
 summary = os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)
 
@@ -76,6 +78,7 @@ def main():
             count = wrong = 0
             start = time.time()
             for test, url in urls.items():
+                red = []
                 # The tests compare dates, so the time zone is fixed (one hour ahead of UTC). Without movement, because they
                 # measure after a fixed time, and a slow computer may still be moving things then
                 pages = [b.new_context(viewport={"width": w, "height": h}, timezone_id="Etc/GMT-1", reduced_motion="reduce").new_page() for b, (w, h) in zip(browsers, sizes)]
@@ -89,7 +92,12 @@ def main():
                         print(f"::error title=Page in {name}::{where}: {x[:300]}")
                     count += good
                     wrong += len(fails)
+                    red += [f"window of {w} x {h}: {x}" for x in fails]
                     page.context.close()
+                if red:
+                    status.red(f"page-{name}-{test}", red[0] + (f" (and {len(red) - 1} more)" if red[1:] else ""))
+                else:
+                    status.passed(f"page-{name}-{test}")
             what = f"Page in {name} {version}"
             took = f"{count} checks passed, {wrong} failed, {len(tests)} tests in {len(sizes)} window sizes, {time.time() - start:.0f} s"
             say(f"- {'❌' if wrong else '✅'} **{what}**: {took}", f"{'FAILED' if wrong else 'PASSED'}: {what} ({took})")

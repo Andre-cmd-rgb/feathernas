@@ -98,6 +98,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      statuses: write # each red test at once, see status.py
     # Brings the browsers in the versions of .github/browsers.txt
     container: mcr.microsoft.com/playwright/python:v1.66.1-noble@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2
     steps:
@@ -109,6 +110,8 @@ jobs:
           pip install --quiet --root-user-action ignore --break-system-packages --no-deps --only-binary :all: \
             --require-hashes -r .github/browsers.txt
       - name: Tests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/browsers.py chromium
 
   kernel:

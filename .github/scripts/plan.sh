@@ -32,6 +32,8 @@ export EVERYTHING
 tmp=$(mktemp -d)
 [ "$EVERYTHING" = release ] || python3 .github/scripts/artifacts.py get results "$tmp" 12 > /dev/null
 wrong=$(python3 .github/scripts/emulator-tests.py check) || echo "::warning title=Table of the tests::They need a place in .github/scripts/emulator-tests.py. Until then a new test runs after every change: ${wrong//$'\n'/, }"
+RED_BEFORE=$(python3 .github/scripts/status.py before "$branch")
+export RED_BEFORE
 # shellcheck disable=SC2046 # names without spaces
 python3 .github/scripts/emulator-tests.py plan "$out/plan.json" $(find "$tmp" -name results.json) | tee "$tmp/said"
 note "Emulator tests${EVERYTHING:+, all of them ($EVERYTHING)}" "$(head -n 1 "$tmp/said")"

@@ -45,6 +45,7 @@ jobs:
     needs: check
     permissions:
       contents: read
+      statuses: write # each red test at once
     uses: ./.github/workflows/ci.yml
     with:
       kernel: false
@@ -55,6 +56,7 @@ jobs:
     permissions:
       contents: read
       actions: write # image.yml ends older runs of the same work with it, on try/ branches
+      statuses: write
     uses: ./.github/workflows/image.yml
     with:
       release: ${{ needs.check.outputs.release }}
