@@ -140,6 +140,7 @@ TESTS = {
     "smb": (231, "shares"),
     "small_files": (15, "shares"),
     "server_limits": (44, "shares"),
+    "speed_switches": (90, "shares"),
     "ports": (76, "network shares web"),
     "names": (5, "network web"),
     "hostile": (81, "network shares web"),

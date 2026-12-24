@@ -2970,6 +2970,39 @@ def small_files(s):
     check(mine == theirs, "content differs")
 
 
+@test("Speed switches of the kernel: off after a start, and every copy is right with each one and with all of them")
+def speed_switches(s):
+    n = s.mirror()
+    p = "/sys/module/ksmbd/parameters/"
+    wish = {"direct_write_signed": "Y", "verify_early": "Y", "recv_batch": "65536", "send_window": "64", "send_rate": "40"}
+    there = [k for k in wish if n.ssh(f"[ -e {p}{k} ] && echo yes") == "yes"]
+    note("Speed switches in this kernel", ", ".join(there) or "none")
+    off = {k: "N" if wish[k] == "Y" else "0" for k in there}
+    for k in there:
+        check(n.sh(f"cat {p}{k}") == off[k], f"{k} is on after a start, but no NAS has shown yet that it is right and faster")
+    src, back = os.path.join(n.work, "src.bin"), os.path.join(n.work, "back.bin")
+    # Not a multiple of anything: the last piece of a file takes other ways than the rest
+    want = rnd_file(src, (20 << 20) + 777, 11)
+    try:
+        for on in [[k] for k in there] + [there]:
+            for k in there:
+                n.sh(f"echo {wish[k] if k in on else off[k]} > {p}{k}")
+            for prot in ("sign", "off"):
+                what = f"{' and '.join(on)}, {prot}"
+                if os.path.exists(back):
+                    os.remove(back)
+                out = n.smb("put src.bin fast.bin; get fast.bin back.bin", protection=prot)
+                check(n.code == 0, f"{what}: {out}")
+                # smbclient says nothing if a download ends too early
+                check(sha(back) == want, f"{what}: the download differs, {os.path.getsize(back)} bytes")
+                n.sh("echo 3 > /proc/sys/vm/drop_caches")
+                check(n.sh("sha256sum /srv/data/Files/fast.bin").startswith(want), f"{what}: content on the disk differs")
+    finally:
+        for k in there:
+            n.ssh(f"echo {off[k]} > {p}{k}")
+    check(n.sh("dmesg | grep -ciE 'bad smb2 signature|wrong signature' || true") == "0", "signatures that do not fit, see dmesg")
+
+
 @test("Ports from outside: local network and foreign addresses")
 def ports(s):
     n = s.mirror()
