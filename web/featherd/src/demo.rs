@@ -45,6 +45,8 @@ struct Inner {
     bins: Vec<String>,
     update: bool,
     checking: Option<Instant>,
+    /// The first copy of a new mirror: since when, and how far it was then in tenths of a percent
+    copying: Option<(Instant, u64)>,
     waiting: Option<Instant>,
     /// First look at the disks during the setup. The second disk of the demo starts slowly
     looked: Option<Instant>,
@@ -92,8 +94,9 @@ impl Demo {
                 bins: vec!["Photos".into()],
                 update: kind == "trouble",
                 checking: None,
+                copying: (kind == "copy").then(|| (Instant::now(), 310)),
                 waiting: None,
-            looked: None,
+                looked: None,
                 pressed: false,
                 rev: 1,
             }),
@@ -162,10 +165,11 @@ impl Demo {
         let arrays = match i.mode {
             "mirror" if i.trouble => array("raid1", 2, 1, &["sda"], Json::Null),
             "mirror" => {
-                let w = match i.checking {
-                    Some(t) => work("check", t.elapsed().as_secs().min(990), 141),
-                    None if !i.ready => work("resync", 4, 163),
-                    None => Json::Null,
+                let copied = i.copying.map(|(t, from)| from + t.elapsed().as_secs() / 4).filter(|d| *d < 1000);
+                let w = match (i.checking, copied) {
+                    (Some(t), _) => work("check", t.elapsed().as_secs().min(990), 141),
+                    (None, Some(d)) => work("resync", d, (1000 - d) * 18 / 100),
+                    _ => Json::Null,
                 };
                 array("raid1", 2, 2, &["sda", "sdb"], w)
             }
@@ -190,7 +194,7 @@ impl Demo {
             "ms": Json::num(ms),
             "up": Json::num(1_153_260 + s),
             "cpu": Json::Arr(vec![Json::num(busy), Json::num((s + 1) * 100)]),
-            "memory": Json::Arr(vec![Json::num(96_000 + sine(ms, 40_000) * 6), Json::num(515_000)]),
+            "memory": Json::Arr([96_000 + sine(ms, 40_000) * 6, 515_000, 371_000 + sine(ms, 90_000) * 30].map(Json::num).into()),
             "net": obj! { "rx": Json::num(sum(&up)), "tx": Json::num(sum(&down)), "link": Json::num(1), "speed": Json::num(1000) },
             "volumes": Json::Arr(volumes),
             "arrays": arrays,
@@ -280,7 +284,7 @@ impl Demo {
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
             },
-            "check": Json::num(now - 23 * 86400),
+            "check": if i.copying.is_some() { Json::Null } else { Json::num(now - 23 * 86400) },
             "trial": Json::Bool(false),
         }
     }
@@ -394,7 +398,7 @@ impl Demo {
                     return Err("Look at the list of disks again.".into());
                 }
                 let done: fn(&mut Inner) = match mode {
-                    Mode::Safe => |i| i.mode = "mirror",
+                    Mode::Safe => |i| (i.mode, i.copying) = ("mirror", Some((Instant::now(), 4))),
                     Mode::Big => |i| i.mode = "stripe",
                     Mode::Separate => |i| i.mode = "separate",
                     Mode::Single => |i| i.mode = "single",
@@ -444,7 +448,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "trouble"] {
+        for kind in ["", "setup", "copy", "trouble"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
