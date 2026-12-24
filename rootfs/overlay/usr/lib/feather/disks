@@ -62,6 +62,8 @@ note_failed() { # and out of the mirror with it, or it could neither be tried ag
 		[ -n "$sn" ] || continue
 		echo "$d with the serial number $sn has stopped working"
 		echo "$sn $(date +%s)" >> $failed
+		# At once: storing it waits for the disks, and "say_failed" reads them
+		alert "failed-$d" "$($lib/disk-name "$d") stopped working on $(stamp "$(date +%s)" '%e %B'). Replace it, or try it again."
 		$lib/settings save # the page says so if this does not work
 	done
 	mdadm --manage /dev/md0 --remove failed 2> /dev/null
@@ -191,6 +193,7 @@ mount_data() { # device directory
 	# While a page is on its way to both disks, nobody may change it. Otherwise each disk may get another version of it, and the
 	# monthly comparison finds "differences" on healthy disks. Has to be set before the mount
 	echo 1 > "/sys/block/$1/queue/stable_writes"
+	rm -f "/run/feather/watch/$1.refused" # "watch" has stopped it because something was lost. This is a new beginning
 	# noatime: reading must not write. commit=15: fewer interruptions of a large copy; what a client
 	# asks to be flushed is on disk at once anyway
 	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2"
@@ -203,7 +206,7 @@ say_repaired() { # directory
 	if [ -n "$when" ]; then text="The disks could not store everything on $(stamp "$when"). Files that were saved shortly before may be missing, although the PC has shown no error."
 	else text="The data area had a fault and was repaired on $(stamp "$(date +%s)"). Files that were saved shortly before may be missing."; fi
 	[ -z "$(ls -A "$1/lost+found" 2> /dev/null)" ] || text="$text Parts of files were found, they are in the folder lost+found of the data area."
-	rm -f /etc/feather/disks-refused
+	rm -f /etc/feather/disks-refused /run/feather/disks-refused # the next time counts again
 	mkdir -p /etc/feather/notes
 	echo "$text" > /etc/feather/notes/repaired
 	$lib/settings save

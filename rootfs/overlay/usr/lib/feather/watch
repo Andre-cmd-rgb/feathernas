@@ -6,6 +6,8 @@
 #
 # Asks only the kernel's memory and our own programs, never a disk: a disk that does not answer would hold it up, and
 # reading would wake one that sleeps. It is a service of its own, so nothing else waits for it (see the rule in board.c).
+# One look that hangs silences all alerts. So first the sentence, and whatever may wait for a disk goes to "later": storing the
+# settings, stopping a file system, a word to md. And "guard" says so if a look hangs nevertheless
 # The idea and the first draft came from the stability audit of 24 Dec 2026.
 set -u
 exec > /dev/kmsg 2>&1
@@ -13,6 +15,7 @@ run=/run/feather alerts=/run/feather/alerts
 every=${WATCH_EVERY:-20} # seconds
 seen=$run/watch # what we saw when we looked the last time
 mkdir -p $seen
+rm -f /run/feather/watch/busy-*
 
 # What the loop keeps from one look to the next. Everything else is local in its function: two of them once used the same name,
 # and a number stood on the page as a note
@@ -35,6 +38,21 @@ tell() { # name text. No text: it is over
 	fi
 }
 value() { v=''; [ ! -e "$1" ] || read -r v < "$1"; echo "$v"; } 2> /dev/null
+up() { cut -d. -f1 /proc/uptime; }
+later() { # name command...: in the background. Each name only once at a time, or a disk that hangs would collect them
+	local busy
+	busy=$seen/busy-$1
+	shift
+	[ ! -e "$busy" ] || return 0
+	: > "$busy"
+	("$@"; rm -f "$busy") &
+}
+guard() { # as long as this service lives, also when it hangs
+	while sleep 30 && kill -0 $$ 2> /dev/null; do
+		[ $(($(up) - $(value $seen/looked))) -gt 180 ] || continue
+		tell watch "The NAS cannot check itself at the moment, probably because a disk does not answer. Copy what is important to another computer, then restart the NAS."
+	done
+}
 # "ro" from the start, or "emergency_ro" after an error: ext4 then still says "rw" as well
 read_only() { grep -qE " - ext4 /dev/$1 (ro|([^ ]*,)?emergency_ro)(,|\$)" /proc/self/mountinfo; }
 mounted() { grep -q " - ext4 /dev/$1 " /proc/self/mountinfo; }
@@ -130,23 +148,30 @@ lost() { # sda2 file-with-the-spots file-with-the-old-spots
 		}
 		END { exit !found }'
 }
+stop_writing() { echo "the disks refuse to be written" > "/sys/fs/ext4/$1/trigger_fs_error"; }
 stored() {
 	local md
 	stuck=''
 	for md in md0 md1; do
 		mounted $md || continue
-		if ! read_only $md && refuses $md; then
+		# Once is enough, until "disks" mounts it again. The file system itself says "read-only" only when the disk has answered: md
+		# tries what was refused again, each 512 bytes alone, and meanwhile nobody else gets an answer. That can take an hour
+		if ! read_only $md && [ ! -e $seen/$md.refused ] && refuses $md; then
 			echo "watch: files could not be written to $md, the file system is stopped"
-			echo "the disks refuse to be written" > /sys/fs/ext4/$md/trigger_fs_error
+			: > $seen/$md.refused
 		fi
-		! read_only $md || stuck=1
+		if read_only $md || [ -e $seen/$md.refused ]; then stuck=1; fi
 	done
-	if [ -n "$stuck" ] && [ ! -e $run/disks-refused ]; then
+	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS. If this message comes back, the disk has to be replaced."
+	tell readonly "$stuck"
+	[ -n "$stuck" ] || return 0
+	if [ ! -e $run/disks-refused ]; then
 		date +%s | tee $run/disks-refused > /etc/feather/disks-refused
 		/usr/lib/feather/settings save & # may work, the settings have a place of their own. "disks" tells the time after a repair
 	fi
-	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS. If this message comes back, the disk has to be replaced."
-	tell readonly "$stuck"
+	for md in md0 md1; do
+		[ ! -e $seen/$md.refused ] || read_only $md || later "$md" stop_writing $md
+	done
 }
 
 # --- 2. Spots that md has given up ---
@@ -199,7 +224,7 @@ spots() {
 		else
 			for d in $disks; do
 				[ -z "$single" ] || many=1
-				single="$single${single:+ and }$(/usr/lib/feather/disk-name "${d%%[0-9]*}")"
+				single="$single${single:+ and }$(/usr/lib/feather/disk-name known "${d%%[0-9]*}")"
 			done
 		fi
 	done
@@ -222,7 +247,11 @@ checked=/etc/feather/mirror-check
 stage_is() { # STAGE PLACES
 	echo "watch: comparison of the two disks: $1, $2 places"
 	echo "$1 $2 $(date +%s)" > $checked
+	/usr/lib/feather/settings save &
+}
+go_on() { # repair|check. Stored first, so that a restart in between does not forget the stage
 	/usr/lib/feather/settings save
+	echo "$1" > /sys/block/md0/md/sync_action
 }
 compared() {
 	local m stage places rest found last
@@ -239,17 +268,17 @@ compared() {
 		check: | check:done)
 			if [ $found -gt 0 ]; then
 				stage_is evening $found
-				echo repair > $m/sync_action
+				later compare go_on repair
 			fi ;;
 		repair:evening)
 			stage_is again "$places"
-			echo check > $m/sync_action ;;
+			later compare go_on check ;;
 		recover:evening | recover:again | recover:bad) # a new disk, filled from the other one
 			rm -f /etc/feather/mirror-check
-			/usr/lib/feather/settings save ;;
+			/usr/lib/feather/settings save & ;;
 		*:evening | *:again) # there was a restart. Not in its first minutes, there is enough to do
-			if [ "$(cut -d. -f1 /proc/uptime)" -gt 300 ]; then
-				if [ "$stage" = evening ]; then echo repair; else echo check; fi > $m/sync_action
+			if [ "$(up)" -gt 300 ]; then
+				if [ "$stage" = evening ]; then later compare go_on repair; else later compare go_on check; fi
 			fi ;;
 		esac
 		[ ! -e $checked ] || read -r stage places rest < $checked
@@ -273,7 +302,7 @@ sharing() {
 		tell sharing ""
 		return
 	fi
-	[ "$(cut -d. -f1 /proc/uptime)" -ge $share_grace ] || return 0 # it has just been started again: give it time
+	[ "$(up)" -ge $share_grace ] || return 0 # it has just been started again: give it time
 	share_down=$(longer $share_down)
 	[ "$share_down" -ge 15 ] || return 0
 	share_down=0
@@ -283,7 +312,7 @@ sharing() {
 	echo "watch: starting the file server again, $share_tries of 3"
 	share_note="File sharing had stopped answering on $(clock). It was started again."
 	sv -w 5 force-restart ksmbd > /dev/null
-	share_grace=$(($(cut -d. -f1 /proc/uptime) + 45))
+	share_grace=$(($(up) + 45))
 }
 
 # --- 5. A disk that the kernel has thrown out although it is still there ---
@@ -330,6 +359,8 @@ files() {
 	echo "The list of files on this page had stopped answering on $(clock). It was started again." > $run/notes/files
 }
 
+up > $seen/looked
+guard &
 while :; do
 	stored
 	spots
@@ -338,6 +369,8 @@ while :; do
 	thrown_out
 	page
 	files
+	up > $seen/looked
+	tell watch ""
 	# With one disk of a mirror gone, every second counts
 	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
 	sleep "$pause"

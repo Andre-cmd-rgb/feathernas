@@ -1,11 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # disk-name sda            "Disk 1", as on the page and on the case
+# disk-name known sda      the same, but only from what is known already. For "watch": a disk that has just come is asked for up to
+#                          20 s otherwise
 # disk-name serial sda     its serial number, from the kernel's memory: does not ask the disk
 if [ "$1" = serial ]; then
 	tail -c +5 "/sys/block/$2/device/vpd_pg80" 2> /dev/null | tr -cd 'A-Za-z0-9_-'
 	exit
 fi
-port=$(/usr/lib/feather/bays all | sed -n "s/ $1\$//p")
+if [ "$1" = known ]; then
+	shift
+	port=$(sed -n "2,\$ s/ $1\$//p" /run/feather/bays 2> /dev/null)
+else port=$(/usr/lib/feather/bays all | sed -n "s/ $1\$//p"); fi
 case $port in [01]) ;; *) echo "Disk $1"; exit ;; esac
 if grep -q '^ *swap_bays *= *yes' /etc/feather/board.conf 2> /dev/null; then echo "Disk $((2 - port))"; else echo "Disk $((port + 1))"; fi

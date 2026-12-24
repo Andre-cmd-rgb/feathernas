@@ -2219,7 +2219,9 @@ def refusing_disk(s):
     n.sh(f"{OVER} seek=500; sync", seconds=300)
     check(n.wait(lambda: "spots: Disk 2 has spots" in alerts(n), 90, 3), f"no message about the spots: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks /sys/block/md0/md/dev-*/state')}")
     note("One of two disks refuses a place", alerts(n))
-    # Now the good one dies. The other one goes on, although it has given up some spots earlier
+    # Now the good one dies. The other one goes on, although it has given up some spots earlier. "watch" has to look once in between:
+    # it cannot know whether what it sees for the first time then is older, and in doubt it stops everything
+    time.sleep(25)
     n.fault(0, fail=True)
     out = n.smb("put src.bin x.bin")
     n.sh("sync", seconds=300)
@@ -2284,6 +2286,52 @@ def refusing_disk(s):
     text = next(t for t in b.ask("/api/live")[1]["notes"] if "could not store" in t)
     b.do("note", "read", text)
     check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
+
+
+@test("One disk is dead, and the other one refuses a long stretch: everybody is told while it still hangs, also after a power cut")
+def refusing_stretch(s):
+    """md tries a refused request again, each sector alone. Meanwhile nobody else gets an answer, also not whoever wants to stop the
+    file system. In v12 the service "watch" hung there: no message, no red light, and nothing after the restart"""
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 48 << 20, 1)
+    n.smb("put src.bin before.bin")
+    n.sh("sync")
+    journal = find(s.b, b"\xc0\x3b\x39\x98\x00\x00\x00\x04")  # its first block, of 32 MB
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    n.fault(0, fail=True)
+    out = n.smb("put src.bin one.bin")
+    check(n.code == 0 and "NT_STATUS" not in out, f"one disk is enough: {out}")
+    n.sh("sync -f /srv/data", seconds=200)
+    check(n.wait(lambda: s.status()["missing"] == 1 and "failed-sda" in alerts(n), 120, 3), f"{s.status()} {alerts(n)}")
+    time.sleep(25)
+    # Only files, not the journal: without it the file system would stop by itself, and nobody would have to
+    begin = AREA_END + 300_000
+    check(begin < journal, f"the journal is at {journal}, this test proves nothing")
+    # A dying disk takes its time. Without the delay a request of 1 MB is over after 10 to 100 s, and the test would depend on chance
+    n.fault(1, bad_write=[[begin, journal - 8 - begin], [journal + 65536 + 8, 6_000_000]], delay=0.3)
+    t = time.time()
+    first = n.smb("put src.bin two.bin; put src.bin three.bin")
+    told = n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 120, 2)
+    check(told, f"files are lost, and nobody says so: {first} {alerts(n)} {n.ssh('dmesg | grep -v Child | tail -15; ps | grep watch')}")
+    note("The last disk refuses a long stretch", f"told {time.time() - t:.0f} s after the copy began; the file system {'is stopped already' if n.sh('grep -c emergency_ro /proc/mounts || true') != '0' else 'still waits for the disk'}")
+    check(n.wait(lambda: "status-red" in n.pic.since(t) and "beep-long" in n.pic.since(t), 30), f"light and sound: {n.pic.since(t)}")
+    # On the disk itself. The log of the kernel is full of errors, older lines are gone
+    stored = lambda: any("etc/feather/disks-refused" in x[2] for x in s.b.settings())
+    check(n.wait(stored, 240, 3), f"not stored for after the restart: {n.ssh('ls /etc/feather | xargs; cat /run/feather/settings.number')} {[x[0] for x in s.b.settings()]}")
+    note("The mark for after the restart", f"on the disk {time.time() - t:.0f} s after the copy began")
+    time.sleep(45)
+    check("readonly:" in alerts(n) and "watch:" not in alerts(n), f"the message must stay, and the looks go on: {alerts(n)}")
+    n.kill()  # no power: the worst moment
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(re.search(r"The disks could not store everything on \d+ \w+ at \d\d:\d\d\. Files that were saved shortly before may be missing", notes(n)), f"nobody says that files may be missing: {notes(n)!r}")
+    check("readonly" not in alerts(n) and n.sh("sha256sum /srv/data/Files/before.bin").startswith(want), f"after the restart: {alerts(n)}")
+    out = n.smb("put src.bin after.bin")
+    check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
 
 
 @test("The last disk refuses only the journal: noticed without another save, and the time in the message is right")
@@ -2823,7 +2871,9 @@ line 120.5 I/O $((S + 77)) $W > $seen/log; is "writing" no try 1
 # All looks one after the other, as the loop does it, in a shell of its own. The file server stops answering for a while: what the page
 # says then must not be mixed up with what the other looks keep in mind
 mkdir -p /tmp/wl/run/alerts; : > $seen/log
-sed 's|/run/feather|/tmp/wl/run|g; /^exec >/d; s|/usr/lib/feather/sharing;|[ ! -e /tmp/wl/hangs ];|; s/^while :; do$/look() {/; s/^done$/}/; /^\tsleep /d' /usr/lib/feather/watch > /tmp/wl-all.sh
+sed 's|/run/feather|/tmp/wl/run|g; /^exec >/d; s|/usr/lib/feather/sharing;|[ ! -e /tmp/wl/hangs ];|; s/^while :; do$/look() {/; s/^done$/}/; /^\tsleep /d; /^guard &$/d
+	s|/usr/lib/feather/settings |settings |; s|/etc/feather/disks-refused|/tmp/wl/refused|; s|"/sys/fs/ext4/$1/trigger_fs_error"|/tmp/wl/trigger|
+	s/sleep 30/sleep 1/; s/-gt 180/-gt 3/' /usr/lib/feather/watch > /tmp/wl-all.sh
 cat >> /tmp/wl-all.sh <<-'END'
 	sv() { echo "sv $*" >> /tmp/wl/sv; }
 	dmesg() { cat /tmp/wl/log; }
@@ -2841,6 +2891,25 @@ cat >> /tmp/wl-all.sh <<-'END'
 	look; look; look; look
 	grep -qx "File sharing had stopped answering on .* at [0-9:]*\. It was started again\." $run/notes/sharing || echo "WRONG: the note is: $(cat $run/notes/sharing)"
 	[ "$(said | wc -l)" -eq 1 ] || echo "WRONG: also there: $(said)"
+	# The disk refuses something, and then it does not answer for a long time: neither whoever stops the file system nor whoever
+	# stores the settings. A pipe that nobody reads behaves the same. The loop must go on, say it, and not take it back
+	rm $run/notes/sharing; mkfifo /tmp/wl/trigger /tmp/wl/store
+	refuses() { [ -e /tmp/wl/refuses ]; }
+	settings() { echo "$*" >> /tmp/wl/stored; echo x > /tmp/wl/store; }
+	: > /tmp/wl/refuses
+	look; grep -q "^Nothing is saved any more" $alerts/readonly || echo "WRONG: nobody says that nothing is saved"
+	rm /tmp/wl/refuses
+	look; look; grep -q "^Nothing is saved any more" $alerts/readonly || echo "WRONG: taken back, although the file system still waits for the disk"
+	sleep 1; [ "$(cat /tmp/wl/stored)" = save ] || echo "WRONG: stored: $(cat /tmp/wl/stored)"
+	[ "$(ls $seen | grep -c '^busy-')" -eq 1 ] || echo "WRONG: more than one waits: $(ls $seen)"
+	grep -qx "[0-9]*" /tmp/wl/refused || echo "WRONG: no time for the message after the restart"
+	cat /tmp/wl/trigger > /dev/null; cat /tmp/wl/store > /dev/null; sleep 1
+	[ -z "$(ls $seen | grep '^busy-')" ] || echo "WRONG: the disk answers, and it still counts as busy"
+	rm $seen/md0.refused; look; [ -z "$(said)" ] || echo "WRONG: mounted again, and still: $(said)"
+	# A look that hangs all the same
+	up > $seen/looked; guard & sleep 7
+	grep -q "^The NAS cannot check itself" $alerts/watch || echo "WRONG: nobody says that a look hangs"
+	kill $!; look; [ -z "$(said)" ] || echo "WRONG: it goes on, and still: $(said)"
 	echo looked
 END
 sh -u /tmp/wl-all.sh 2>&1 | grep -v '^watch: ' > /tmp/wl/out

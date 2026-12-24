@@ -187,7 +187,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 |---|---|
 | `/run/feather/board.json` | `{"temp_board":38,"temp_cpu":55,"temp_disk":34,"fan":"low","fan_ok":true,"light":"status-green","disks":{"sda":"awake","sdb":"asleep"}}`, -1 = unknown |
 | `/run/feather/smart.json` | `{"updated":<unix time>,"disks":[...]}` with the field names of `smartctl --json`: `device.name`, `model_name`, `serial_number`, `user_capacity.bytes`, `smart_status.passed`, `temperature.current`, `power_on_time.hours`, `ata_smart_attributes.table[]` (`id`, `value`, `worst`, `thresh`, `raw.value`). Refreshed every 30 min, only while a disk is awake. There is no `smartctl` |
-| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red, and each new one is one long beep. The service `watch` looks every 20 s and makes and removes `readonly`, `spots`, `mismatch`, `sharing` (asked with the script `sharing`) and `page` (the web page does not answer: then only the light can say it) |
+| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red, and each new one is one long beep. The service `watch` looks every 20 s and makes and removes `readonly`, `spots`, `mismatch`, `sharing` (asked with the script `sharing`) `page` (the web page does not answer: then only the light can say it) and `watch` (one of its own looks hangs for more than 3 minutes) |
 | `/run/feather/notes/<name>` | like an alert, but without the red light: good to know, nothing is wrong now. `last-end`: "The NAS restarted by itself on 24 December at 11:23, because the system had crashed." Gone after the next normal restart |
 | `/etc/feather/notes/<name>` | the same, but a setting: it stays, also over restarts, until somebody has read it (`feather-ctl note read TEXT`). `repaired`: files may be missing after a repair of the data area |
 | `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
@@ -214,7 +214,8 @@ TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
 A PC hears "done" as soon as a file is in the memory of the NAS. When no disk takes it then (the last one of a mirror, or one of a
 RAID 0), `watch` stops the file system within 20 s (`trigger_fs_error` of ext4): from then on every copy fails at once with "write protected",
 and everything on the disk can still be read. Files of the last seconds before that may be lost although the PC has shown no error;
-the message says so. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
+the message says so. It comes first, because stopping can take long: md tries what was refused again, each 512 bytes alone, and until then nobody else
+gets an answer from the disk. For the message after the restart, `/etc/feather/disks-refused` is stored at once. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
 warning (`spots`), and saving goes on. After a restart it works again, until something is lost again; then the disk has to be replaced.
 
 **The monthly comparison** of the two disks: if it finds places that are not the same, `watch` evens them out once (`repair` of md) and
