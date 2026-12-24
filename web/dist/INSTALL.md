@@ -30,10 +30,12 @@ Start order does not matter. Without `ctl` the page says that the NAS is startin
 | `/etc/feather/setup-code` | only until the first login exists |
 | `/etc/feather/setup-done` | empty, exists once the setup is finished |
 | `/etc/feather/network`, `/etc/hostname` | as in INTERFACES.md |
+| `/etc/feather/network.wanted` | an address that was chosen but not tried yet. `/etc/feather/network` changes only when the trial starts |
 | `/etc/feather/mirror-check` | time of the last mirror comparison |
 | `/etc/ksmbd/ksmbd.conf` | the shares |
 | `/run/feather/state.json`, `disks.json`, `job.json`, `check.json` | what the page may know (0640 root:feather) |
 | `/run/feather/plan.json`, `update-status.json`, `*.lock` | for `feather-ctl` only (0600) |
+| `/tmp/update.img`, `/tmp/update.payload` | made empty (0600) before `update install`, so that no other account can own them |
 | `/run/feather/claim` | time of the last button press during setup |
 
 ## Scripts it calls, all in `/usr/lib/feather/` (see `rootfs/INTERFACES.md`)

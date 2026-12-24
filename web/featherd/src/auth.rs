@@ -8,6 +8,8 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "feather";
+/// Stays in a browser that has signed in before, see `password::mark`
+pub const KNOWN: &str = "feather-known";
 const MAX_SESSIONS: usize = 8;
 const MAX_AGE: Duration = Duration::from_secs(12 * 3600);
 const MAX_IDLE: Duration = Duration::from_secs(3600);
@@ -128,6 +130,13 @@ fn cookie_id(header: &str) -> Option<[u8; 16]> {
     hits.next().is_none().then_some(id)
 }
 
+/// Whether the browser brings the mark of an earlier login.
+pub fn is_known(header: Option<&str>, mark: Option<&str>) -> bool {
+    let Some((header, mark)) = header.zip(mark) else { return false };
+    let mut all = header.split(';').filter_map(|p| p.trim().strip_prefix(KNOWN)?.strip_prefix('='));
+    all.any(|m| same(m.as_bytes(), mark.as_bytes()))
+}
+
 pub fn good_token(sent: Option<&str>, want: &str) -> bool {
     sent.is_some_and(|t| same(t.as_bytes(), want.as_bytes()))
 }
@@ -142,12 +151,11 @@ struct Guess {
 }
 
 /// Three free tries, then every wrong one doubles the wait. A flood from many addresses is slowed
-/// down as a whole, but never for addresses that have signed in before, so an attacker cannot lock
-/// the owner out.
+/// down as a whole, but never for a `known` browser that has signed in before, so an attacker cannot
+/// lock the owner out.
 #[derive(Default)]
 pub struct Throttle {
     list: Vec<Guess>,
-    good: Vec<IpAddr>,
     strangers: Vec<Instant>,
 }
 
@@ -157,14 +165,14 @@ const MAX_GUESSES: usize = 64;
 
 impl Throttle {
     /// Seconds to wait, or `Ok` if a try is allowed now.
-    pub fn check(&self, ip: IpAddr, now: Instant) -> Result<(), u64> {
+    pub fn check(&self, ip: IpAddr, known: bool, now: Instant) -> Result<(), u64> {
         let wait = |until: Instant| until.saturating_duration_since(now).as_millis().div_ceil(1000) as u64;
         if let Some(g) = self.list.iter().find(|g| g.ip == ip) {
             if g.until > now {
                 return Err(wait(g.until));
             }
         }
-        if !self.good.contains(&ip) && self.strangers.len() >= 20 {
+        if !known && self.strangers.len() >= 20 {
             let last = self.strangers[self.strangers.len() - 1];
             if now.duration_since(last) < Duration::from_secs(5) {
                 return Err(wait(last + Duration::from_secs(5)));
@@ -173,9 +181,9 @@ impl Throttle {
         Ok(())
     }
 
-    pub fn wrong(&mut self, ip: IpAddr, now: Instant) {
+    pub fn wrong(&mut self, ip: IpAddr, known: bool, now: Instant) {
         self.list.retain(|g| now.duration_since(g.last) < FORGET);
-        if !self.good.contains(&ip) {
+        if !known {
             self.strangers.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
             if self.strangers.len() >= 40 {
                 self.strangers.remove(0);
@@ -205,12 +213,6 @@ impl Throttle {
 
     pub fn right(&mut self, ip: IpAddr) {
         self.list.retain(|g| g.ip != ip);
-        if !self.good.contains(&ip) {
-            if self.good.len() >= 16 {
-                self.good.remove(0);
-            }
-            self.good.push(ip);
-        }
     }
 }
 
@@ -223,8 +225,8 @@ struct Waiting {
 }
 
 /// Pressing the button proves that somebody stands at the NAS, but not which browser is theirs. So
-/// the press counts only if exactly one device had the setup page open at that moment. A stranger who
-/// waits too can block the button, but never win.
+/// the press counts only if exactly one device has had the setup page open during the last minutes. A
+/// stranger who waits too can block the button, but never win.
 #[derive(Default)]
 pub struct Claim {
     waiting: Vec<Waiting>,
@@ -242,7 +244,9 @@ pub enum Button {
     Crowded,
 }
 
-const STILL_THERE: Duration = Duration::from_secs(8);
+/// How long we remember a device that has gone quiet. A phone locks itself while its owner walks to the
+/// NAS. If we forgot it, a stranger would be the only one waiting when the button is pressed
+const REMEMBER: Duration = Duration::from_secs(300);
 const MAX_WAITING: usize = 16;
 /// Tabs of one device
 const MAX_TABS: usize = 3;
@@ -250,11 +254,11 @@ const MAX_TABS: usize = 3;
 impl Claim {
     /// `press`: time stamp of a press that is still valid.
     pub fn poll(&mut self, id: Option<&str>, ip: IpAddr, press: Option<u64>, now: Instant) -> io::Result<(String, Button)> {
-        self.waiting.retain(|w| now.duration_since(w.seen) < STILL_THERE);
+        self.waiting.retain(|w| now.duration_since(w.seen) < REMEMBER);
         // Judge a new press before the caller is added: who comes after the press has no part in it
         if let Some(p) = press.filter(|p| self.press.is_none_or(|(old, _)| old != *p)) {
             let first = self.waiting.first().map(|w| w.ip);
-            let quiet = self.overrun.is_none_or(|t| now.duration_since(t) >= STILL_THERE);
+            let quiet = self.overrun.is_none_or(|t| now.duration_since(t) >= REMEMBER);
             let alone = first.is_some() && quiet && self.waiting.iter().all(|w| Some(w.ip) == first);
             self.press = Some((p, first.filter(|_| alone)));
         }
@@ -287,6 +291,13 @@ impl Claim {
             }
         };
         Ok((hex(&id), button))
+    }
+
+    /// The page says that it is being closed
+    pub fn leave(&mut self, id: &str, ip: IpAddr) {
+        if let Some(id) = read_id(id) {
+            self.waiting.retain(|w| w.id != id || w.ip != ip);
+        }
     }
 }
 
@@ -366,35 +377,44 @@ mod tests {
         let t = Instant::now();
         let s = Duration::from_secs;
         let mut h = Throttle::default();
-        h.wrong(ip(1), t);
-        h.wrong(ip(1), t);
-        assert_eq!(h.check(ip(1), t), Ok(()));
-        h.wrong(ip(1), t);
-        assert_eq!(h.check(ip(1), t), Err(2));
-        assert_eq!(h.check(ip(2), t), Ok(()), "others are not affected");
-        assert_eq!(h.check(ip(1), t + s(2)), Ok(()));
-        h.wrong(ip(1), t + s(2));
-        assert_eq!(h.check(ip(1), t + s(2)), Err(4));
+        h.wrong(ip(1), false, t);
+        h.wrong(ip(1), false, t);
+        assert_eq!(h.check(ip(1), false, t), Ok(()));
+        h.wrong(ip(1), false, t);
+        assert_eq!(h.check(ip(1), false, t), Err(2));
+        assert_eq!(h.check(ip(2), false, t), Ok(()), "others are not affected");
+        assert_eq!(h.check(ip(1), false, t + s(2)), Ok(()));
+        h.wrong(ip(1), false, t + s(2));
+        assert_eq!(h.check(ip(1), false, t + s(2)), Err(4));
         for _ in 0..40 {
-            h.wrong(ip(1), t + s(2));
+            h.wrong(ip(1), false, t + s(2));
         }
-        assert_eq!(h.check(ip(1), t + s(2)), Err(300));
+        assert_eq!(h.check(ip(1), false, t + s(2)), Err(300));
         h.right(ip(1));
-        assert_eq!(h.check(ip(1), t + s(2)), Ok(()));
+        assert_eq!(h.check(ip(1), true, t + s(2)), Ok(()));
     }
 
     #[test]
     fn a_flood_does_not_lock_the_owner_out() {
         let t = Instant::now();
         let mut h = Throttle::default();
-        h.right(ip(9));
         for n in 0..200u16 {
-            h.wrong(IpAddr::from([10, 0, 0, n as u8]), t);
+            h.wrong(IpAddr::from([10, 0, 0, n as u8]), false, t);
         }
         assert!(h.list.len() <= MAX_GUESSES && h.strangers.len() <= 40);
-        assert!(h.check(ip(1), t).is_err(), "a new address has to wait");
-        assert!(h.check(ip(1), t + Duration::from_secs(5)).is_ok());
-        assert_eq!(h.check(ip(9), t), Ok(()), "a known one does not");
+        assert!(h.check(ip(1), false, t).is_err(), "a new browser has to wait");
+        assert!(h.check(ip(1), false, t + Duration::from_secs(5)).is_ok());
+        assert_eq!(h.check(ip(1), true, t), Ok(()), "a known one does not");
+        for _ in 0..3 {
+            h.wrong(ip(1), true, t);
+        }
+        assert_eq!(h.check(ip(1), true, t), Err(2), "but it cannot guess for ever");
+
+        assert!(is_known(Some("feather=ab; feather-known=cd"), Some("cd")));
+        for c in [None, Some(""), Some("feather=cd"), Some("feather-known="), Some("feather-known=c"), Some("xfeather-known=cd")] {
+            assert!(!is_known(c, Some("cd")), "{c:?}");
+        }
+        assert!(!is_known(Some("feather-known="), None));
     }
 
     #[test]
@@ -411,6 +431,25 @@ mod tests {
         assert_eq!(c.poll(Some(&id), ip(1), Some(100), t + s(2)).unwrap().1, Button::Yours);
         assert_eq!(c.poll(Some(&id), ip(66), Some(100), t + s(2)).unwrap().1, Button::Waiting, "stolen id");
         assert_eq!(c.poll(Some(&id), ip(1), None, t + s(3)).unwrap().1, Button::Waiting, "press is too old");
+    }
+
+    /// The phone locks itself on the way to the NAS, so the page goes quiet before the button is pressed
+    #[test]
+    fn a_stranger_does_not_win_while_the_owner_walks() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut c = Claim::default();
+        let (id, _) = c.poll(None, ip(1), None, t).unwrap();
+        let (evil, _) = c.poll(None, ip(66), None, t).unwrap();
+        for n in 1..60 {
+            c.poll(Some(&evil), ip(66), None, t + s(2 * n)).unwrap();
+        }
+        assert_ne!(c.poll(Some(&evil), ip(66), Some(120), t + s(121)).unwrap().1, Button::Yours);
+        assert_eq!(c.poll(Some(&id), ip(1), Some(120), t + s(130)).unwrap().1, Button::Crowded);
+        // Without the stranger, the press counts once the phone wakes up again
+        let mut c = Claim::default();
+        let (id, _) = c.poll(None, ip(1), None, t).unwrap();
+        assert_eq!(c.poll(Some(&id), ip(1), Some(120), t + s(130)).unwrap().1, Button::Yours);
     }
 
     #[test]
@@ -430,12 +469,13 @@ mod tests {
             c.poll(None, ip(n), None, t).unwrap();
         }
         let (id, _) = c.poll(None, ip(1), None, t).unwrap();
-        let late = t + Duration::from_secs(7);
+        let late = t + REMEMBER - Duration::from_secs(1);
         let (evil, _) = c.poll(None, ip(100), None, late).unwrap();
         // All but one stranger have gone quiet, but the owner was never on the list
-        let (_, b) = c.poll(Some(&evil), ip(100), Some(5), t + Duration::from_secs(9)).unwrap();
+        let after = t + REMEMBER + Duration::from_secs(1);
+        let (_, b) = c.poll(Some(&evil), ip(100), Some(5), after).unwrap();
         assert_ne!(b, Button::Yours);
-        assert_ne!(c.poll(Some(&id), ip(1), Some(5), t + Duration::from_secs(9)).unwrap().1, Button::Yours);
+        assert_ne!(c.poll(Some(&id), ip(1), Some(5), after).unwrap().1, Button::Yours);
     }
 
     #[test]
@@ -447,9 +487,19 @@ mod tests {
         let (b, _) = c.poll(None, ip(2), None, t).unwrap();
         assert_eq!(c.poll(Some(&a), ip(1), Some(5), t).unwrap().1, Button::Crowded);
         assert_eq!(c.poll(Some(&b), ip(2), Some(5), t).unwrap().1, Button::Crowded);
-        // The other one leaves, the button is pressed again
-        c.poll(Some(&a), ip(1), Some(5), t + s(6)).unwrap();
+        // Nobody can send somebody else away
+        c.leave(&b, ip(1));
+        c.leave(&a, ip(2));
+        assert_eq!(c.poll(Some(&a), ip(1), Some(6), t + s(1)).unwrap().1, Button::Crowded);
+        // The other one closes the page, the button is pressed again
+        c.leave(&b, ip(2));
         assert_eq!(c.poll(Some(&a), ip(1), Some(12), t + s(12)).unwrap().1, Button::Yours);
+        // The other one is gone without a word
+        let mut c = Claim::default();
+        c.poll(None, ip(2), None, t).unwrap();
+        let (a, _) = c.poll(None, ip(1), None, t + s(100)).unwrap();
+        assert_eq!(c.poll(Some(&a), ip(1), Some(5), t + s(200)).unwrap().1, Button::Crowded);
+        assert_eq!(c.poll(Some(&a), ip(1), Some(300), t + s(301)).unwrap().1, Button::Yours);
         // Two tabs of one device are one person. A press while nobody waits belongs to nobody
         let mut c = Claim::default();
         let (a, _) = c.poll(None, ip(1), None, t).unwrap();

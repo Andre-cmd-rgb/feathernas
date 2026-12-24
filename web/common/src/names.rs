@@ -189,13 +189,11 @@ mod tests {
         for s in ["nas", "my-nas2", "a"] {
             assert_eq!(host(s), Ok(s));
         }
-        for s in ["", "NAS", "-a", "a-", "1a", "a.b", "a b", "a_b", "sixteen-letters-", "localhost", "n{430}s", "a
-"] {
+        for s in ["", "NAS", "-a", "a-", "1a", "a.b", "a b", "a_b", "sixteen-letters-", "localhost", "n\u{430}s", "a\n"] {
             assert!(host(s).is_err(), "{s:?}");
         }
         assert!(disk("sda").is_ok() && disk("sdz").is_ok());
-        for s in ["", "sd", "sda1", "sdaa", "../", "SDA", "hda", "md0", "sd
-", "s{434}"] {
+        for s in ["", "sd", "sda1", "sdaa", "../", "SDA", "hda", "md0", "sd\n", "s\u{434}"] {
             assert!(disk(s).is_err(), "{s:?}");
         }
     }

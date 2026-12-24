@@ -45,6 +45,13 @@ pub fn hash_with(password: &str, log_n: u8) -> std::io::Result<String> {
     Ok(format!("scrypt${log_n}${R}${P}${}${}\n", hex(&salt), hex(&h)))
 }
 
+/// What a browser keeps after signing in, to show later that it has done so with the current password. It
+/// opens nothing and cannot be turned back into the password: `stored` has a random salt in it.
+pub fn mark(stored: &str) -> Option<String> {
+    // At the lowest cost, scrypt is simply a hash
+    derive(stored.trim_end(), b"signed in before", 1, R, P).map(|m| hex(&m))
+}
+
 /// `None` if the stored text is damaged.
 pub fn check(password: &str, stored: &str) -> Option<bool> {
     let f: Vec<&str> = stored.trim_end().split('$').collect();
@@ -83,7 +90,10 @@ mod tests {
         assert_eq!(check("correct horse", &a), Some(true));
         assert_eq!(check("correct horsf", &a), Some(false));
         assert_eq!(check("", &a), Some(false));
-        assert_ne!(a, hash_with("correct horse", 10).unwrap(), "salt must differ");
+        let b = hash_with("correct horse", 10).unwrap();
+        assert_ne!(a, b, "salt must differ");
+        assert_eq!(mark(&a), mark(a.trim_end()));
+        assert_ne!(mark(&a), mark(&b), "a new password ends all marks");
     }
 
     #[test]

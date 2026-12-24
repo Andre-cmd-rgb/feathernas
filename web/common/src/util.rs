@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Like `eprintln!`, but in one single write. The log of the NAS is `/dev/kmsg`, which makes an entry
 /// of its own out of every write.
@@ -87,8 +88,9 @@ pub fn read_small(path: &Path, max: u64) -> io::Result<String> {
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32, group: Option<u32>) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| io::Error::other("no name"))?;
-    let tmp: PathBuf = dir.join(format!(".{name}.new"));
-    let _ = fs::remove_file(&tmp);
+    // A name of its own for every write, as a job of the service may write the same file right now
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let tmp = dir.join(format!(".{name}.{}-{}.new", std::process::id(), COUNT.fetch_add(1, Relaxed)));
     let res = (|| {
         let mut o = OpenOptions::new();
         o.write(true).create_new(true);
@@ -155,6 +157,28 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The service and its jobs may write the same file at the same time
+    #[cfg(unix)]
+    #[test]
+    fn two_writers() {
+        let dir = std::env::temp_dir().join(format!("feather-writers-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("x");
+        write_atomic(&f, &[b'0'; 50_000], 0o640, None).unwrap();
+        std::thread::scope(|s| {
+            for c in *b"ab" {
+                let f = &f;
+                s.spawn(move || (0..100).for_each(|_| write_atomic(f, &[c; 50_000], 0o640, None).unwrap()));
+            }
+            for _ in 0..300 {
+                let t = read_small(&f, 60_000).unwrap();
+                assert!(t.len() == 50_000 && t.bytes().all(|b| b == t.as_bytes()[0]), "half a file");
+            }
+        });
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -91,6 +91,10 @@ is '"ok":true' "$(post /api/do a=share a=add 'a=Our photos' a=robin=write a=dad=
 is '"ok":true' "$(post /api/do a=setup a=finish)" "end of setup"
 is 'name apply' "$(cat "$R/calls")" "name is applied"
 is 'settings save' "$(cat "$R/calls")" "settings are stored"
+is '"ok":true' "$(post /api/do a=network a=fixed a=192.168.7.7/24 a=- a=-)" "fixed address"
+sleep 2
+is 'network apply' "$(cat "$R/calls")" "the address changes after the answer"
+is '192.168.7.7' "$(cat "$R/etc/feather/network")" "the script gets the new address"
 is 'out of date' "$(token=0 post /api/do a=power a=off)" "no change without the token"
 is 'another page' "$(curl -s -b "$jar" -H 'Origin: http://evil.example' -H "X-Feather-Token: $token" -d a=power -d a=off $url/api/do)" "no change from another page"
 is 'name or the address' "$(curl -s -H 'Host: evil.example' $url/)" "no page under a foreign name"
@@ -98,6 +102,8 @@ is '"ok":true' "$(post /api/do a=user a=remove a=dad)" "remove a person"
 grep -q dad "$R/etc/ksmbd/ksmbdpwd.db" "$R/etc/ksmbd/ksmbd.conf" && fail "dad is still there"
 is '"ok":true' "$(post /api/do a=power a=restart)" "restart"
 is 'reboot' "$(cat "$R/calls")" "restart reached the system"
+is '"ok":true' "$(post /api/login name=robin 'password=pä$$ w"ord 1')" "sign in with the password"
+is 'feather-known' "$(cat "$jar")" "the browser is known from now on"
 if grep -rq 'long enough\|w"ord\|12345678' "$R"/*.log; then fail "a password is in a log"; fi
 echo "ok   no password in a log"
 

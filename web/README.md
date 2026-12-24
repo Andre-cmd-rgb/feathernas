@@ -33,11 +33,11 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.5 MB together | 0.62 + 0.68 MB, together 0.37 MB compressed with xz |
+| `featherd` + `feather-ctl` | under 1.5 MB together | 0.63 + 0.70 MB, together 0.38 MB compressed with xz |
 | Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
 | Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 40 KB | 21 KB |
+| Whole page, one request | under 40 KB | 22 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -72,9 +72,12 @@ What is done against the two attackers we planned for:
 
 **Someone hostile on the home network**
 - No default password. The first login needs the button on the front or the setup code. The button counts only if
-  exactly one device had the setup page open when it was pressed. A stranger can block that, but not win it.
+  exactly one device had the setup page open during the last five minutes. A stranger can block that, but not win
+  it, also not while the owner's phone locks itself on the way. Closing the page counts as leaving at once.
 - Wrong passwords: three free tries, then the wait doubles up to 5 minutes, per address. Many addresses together
-  are slowed down as a whole, but an address that has signed in before is not affected.
+  are slowed down as a whole, but a browser that has signed in before is not affected. It keeps a mark that proves
+  this, also after a restart of the NAS, until the password changes. During such a flood, a new browser may have to wait
+  until it ends.
 - Passwords are stored with scrypt, at a cost measured on the machine itself. The check is refused before any
   work is done if it is too early, so it cannot be used to keep the processor busy.
 - Limits: 8 KB per head and body, 5 seconds for each, 32 connections, 12 per device. When all are taken, the
@@ -90,6 +93,7 @@ What is done against the two attackers we planned for:
 **If `featherd` itself has a hole**
 - It runs as user `feather` without any capability and cannot gain rights again. It can ask `feather-ctl` for the
   same things a signed-in person can, and nothing more. It cannot read the files in the shares.
+- An update is kept in files that only root can open while it is checked and stored.
 - Disks can only be erased with a token for exactly the disks that were shown, once, within 15 minutes, with the
   word ERASE, and after the setup with the password.
 

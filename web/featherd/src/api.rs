@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `GET /` | | the page |
 //! | `GET /api/hello` | | first start, setup or ready; signed in or not |
-//! | `POST /api/button` | same origin | waits for the button on the front (first start only) |
+//! | `POST /api/button` | same origin | waits for the button on the front, or stops waiting (first start only) |
 //! | `POST /api/claim` | same origin | creates the login (first start only) |
 //! | `POST /api/login` | same origin | signs in |
 //! | `GET /api/live`, `/api/state` | session | numbers and settings |
@@ -191,7 +191,7 @@ impl App {
             ("/api/logout", false, _) => {
                 lock(&self.sessions).close(r.cookie.as_deref());
                 let mut a = say(200, "");
-                a.headers = cookie("", 0);
+                a.headers = cookie(auth::COOKIE, "", 0);
                 a
             }
             _ => say(404, "There is nothing here."),
@@ -236,7 +236,11 @@ impl App {
         if conf.get("owner") != &Json::Null {
             return say(403, "This NAS already has an owner. Sign in.");
         }
-        let Some([id]) = fields(&r.body, ["id"]) else { return say(400, "Load the page again.") };
+        let Some([id, bye]) = fields(&r.body, ["id", "bye"]) else { return say(400, "Load the page again.") };
+        if !bye.is_empty() {
+            lock(&self.claim).leave(&id, ip);
+            return say(200, "");
+        }
         let id = Some(id).filter(|i| !i.is_empty());
         match lock(&self.claim).poll(id.as_deref(), ip, self.pressed(), Instant::now()) {
             Err(_) => say(500, "The NAS has a problem. Restart it."),
@@ -261,9 +265,8 @@ impl App {
         if let Err(e) = names::user(&name).and_then(|_| names::admin_password(&password)) {
             return say(400, &e);
         }
-        if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
-            return wait(s);
-        }
+        // The button cannot be guessed. So only the code has to wait, and strangers who try codes cannot hold
+        // up the person who has pressed it
         let proof = if code.is_empty() {
             let b = lock(&self.claim).poll(Some(&id), ip, self.pressed(), Instant::now());
             if !matches!(b, Ok((_, Button::Yours))) {
@@ -271,6 +274,9 @@ impl App {
             }
             "button".to_string()
         } else {
+            if let Err(s) = lock(&self.throttle).check(ip, false, Instant::now()) {
+                return wait(s);
+            }
             match names::setup_code(&code) {
                 Some(c) => c,
                 None => return say(400, "A setup code has 16 letters and numbers."),
@@ -282,7 +288,7 @@ impl App {
         wipe(stdin);
         match done {
             Err(e) => {
-                lock(&self.throttle).wrong(ip, Instant::now());
+                lock(&self.throttle).wrong(ip, false, Instant::now());
                 say(400, &e)
             }
             Ok(_) => {
@@ -296,14 +302,15 @@ impl App {
         let Some([name, password]) = fields(&r.body, ["name", "password"]) else {
             return say(400, "Load the page again.");
         };
+        let stored = self.stored_login().unwrap_or_default();
+        let known = auth::is_known(r.cookie.as_deref(), password::mark(&stored).as_deref());
         // Refuse before any hard work, so that nobody can keep the processor busy with wrong tries
-        if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
+        if let Err(s) = lock(&self.throttle).check(ip, known, Instant::now()) {
             return wait(s);
         }
         let Ok(_one) = self.checking.try_lock() else {
             return say(429, "Somebody else is signing in right now. Try again.");
         };
-        let stored = self.stored_login().unwrap_or_default();
         let (owner, hash) = stored.split_once(':').unwrap_or(("", ""));
         if owner.is_empty() || conf.get("owner") == &Json::Null {
             return say(400, "This NAS is not set up yet. Load the page again.");
@@ -315,7 +322,7 @@ impl App {
             None => say(500, "The stored password is damaged. On the NAS, run: feather-ctl admin reset"),
             Some(true) if name.trim().to_ascii_lowercase() == owner => self.welcome(ip, local),
             Some(_) => {
-                lock(&self.throttle).wrong(ip, Instant::now());
+                lock(&self.throttle).wrong(ip, known, Instant::now());
                 feather_common::log!("featherd: wrong password from {ip}");
                 say(403, "Name or password is wrong.")
             }
@@ -328,10 +335,16 @@ impl App {
             Err(_) => say(500, "The NAS has a problem. Restart it."),
             Ok((id, token)) => {
                 let mut a = Response::json(200, self.hello(&self.conf(), Some(&token), local));
-                a.headers = cookie(&id, 12 * 3600);
+                a.headers = cookie(auth::COOKIE, &id, 12 * 3600) + &self.remember();
                 a
             }
         }
+    }
+
+    /// Marks this browser as one that knows the current password.
+    fn remember(&self) -> String {
+        let mark = self.stored_login().and_then(|s| password::mark(&s));
+        mark.map_or(String::new(), |m| cookie(auth::KNOWN, &m, 400 * 86400))
     }
 
     fn change(&self, r: &Request, ip: IpAddr) -> Response {
@@ -359,7 +372,7 @@ impl App {
         // These check the password of the page once more
         let guess = matches!(cmd, Cmd::AdminPasswd | Cmd::DisksCreate { .. });
         if guess {
-            if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
+            if let Err(s) = lock(&self.throttle).check(ip, true, Instant::now()) {
                 return wait(s);
             }
         }
@@ -367,14 +380,16 @@ impl App {
         wipe(secrets);
         match done {
             Ok(t) => {
+                let mut a = say(200, &t);
                 if cmd == Cmd::AdminPasswd {
                     lock(&self.sessions).close_others(r.cookie.as_deref());
+                    a.headers = self.remember();
                 }
-                say(200, &t)
+                a
             }
             Err(e) => {
                 if guess {
-                    lock(&self.throttle).wrong(ip, Instant::now());
+                    lock(&self.throttle).wrong(ip, true, Instant::now());
                 }
                 say(400, &e)
             }
@@ -382,8 +397,8 @@ impl App {
     }
 }
 
-fn cookie(id: &str, age: u32) -> String {
-    format!("Set-Cookie: {}={id}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict\r\n", auth::COOKIE)
+fn cookie(name: &str, value: &str, age: u32) -> String {
+    format!("Set-Cookie: {name}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict\r\n")
 }
 
 #[cfg(test)]
@@ -525,6 +540,24 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_does_not_lock_out_a_known_browser() {
+        let mut b = Browser::new("");
+        let right = format!("name={}&password={}", demo::NAME, demo::PASSWORD);
+        let (_, _, h) = b.send(b.request(Method::Post, "/api/login", &right));
+        let known = h.split("feather-known=").nth(1).unwrap().split(';').next().unwrap();
+        let known = Some(format!("feather-known={known}"));
+        for n in 0..20 {
+            b.ip = [10, 0, 0, n].into();
+            assert_eq!(b.post("/api/login", "name=robin&password=wrong").0, 403);
+        }
+        // The router has given the owner a new address
+        b.ip = [192, 168, 1, 200].into();
+        assert_eq!(b.post("/api/login", &right).0, 429);
+        b.cookie = known;
+        assert_eq!(b.post("/api/login", &right).0, 200);
+    }
+
+    #[test]
     fn odd_forms() {
         let mut b = Browser::new("");
         for body in ["", "name=a", "password=a&password=b", "name=a&password=b&x=c", "%", "name"] {
@@ -545,6 +578,11 @@ mod tests {
         assert_eq!(b.get("/api/hello").1.get("phase").as_str(), Some("claim"));
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890").0, 403, "no proof");
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890&code=aaaa").0, 400);
+        // Another device looks at the page and closes it again
+        b.ip = [192, 168, 1, 8].into();
+        let id = b.post("/api/button", "").1.get("id").as_str().unwrap().to_string();
+        assert_eq!(b.post("/api/button", &format!("id={id}&bye=1")).0, 200);
+        b.ip = [192, 168, 1, 7].into();
         assert_eq!(b.post("/api/claim", "name=robin&password=short&code=aaaa").0, 400);
         let id = b.post("/api/button", "").1.get("id").as_str().unwrap().to_string();
         let Source::Demo(d) = &b.app.source else { panic!() };

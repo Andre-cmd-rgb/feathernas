@@ -41,9 +41,8 @@ where
     };
     let job = Job { env: env.clone(), name };
     job.step(first, None);
-    let env = env.clone();
     let run = move || {
-        let r = work(&env, &job);
+        let r = work(&job.env, &job);
         match &r {
             Ok((text, data)) => job.write("done", text, None, data.clone()),
             Err(e) => {
@@ -54,11 +53,11 @@ where
         drop(lock);
         r
     };
-    if BACKGROUND.load(Relaxed) {
-        std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || drop(run()))
-            .map_err(|_| "The NAS has too little memory for this right now.")?;
+    if in_service() {
+        if std::thread::Builder::new().name(name.into()).spawn(move || drop(run())).is_err() {
+            settle(env);
+            return Err("The NAS has too little memory for this right now.".into());
+        }
         return Ok(String::new());
     }
     run().map(|(text, _)| text)
@@ -69,6 +68,10 @@ static BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 pub fn use_background() {
     BACKGROUND.store(true, Relaxed);
+}
+
+pub fn in_service() -> bool {
+    BACKGROUND.load(Relaxed)
 }
 
 pub fn busy(env: &Env) -> bool {

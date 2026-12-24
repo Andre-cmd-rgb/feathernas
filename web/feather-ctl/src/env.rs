@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -39,8 +40,6 @@ impl Env {
         self.root.join(abs.trim_start_matches('/'))
     }
 
-    /// The running system, not a copy for tests
-
     pub fn has(&self, abs: &str) -> bool {
         self.path(abs).exists()
     }
@@ -73,24 +72,9 @@ impl Env {
             Ok(c) => c,
             Err(e) => return Some(Ran { code: None, out: String::new(), err: e.to_string() }),
         };
-        let drain = |r: Option<Box<dyn Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut keep = vec![];
-                let mut buf = [0; 4096];
-                if let Some(mut r) = r {
-                    while let Ok(n @ 1..) = r.read(&mut buf) {
-                        if keep.len() < KEEP {
-                            keep.extend(&buf[..n]);
-                        }
-                    }
-                }
-                String::from_utf8_lossy(&keep).into_owned()
-            })
-        };
-        let out = drain(child.stdout.take().map(|r| Box::new(r) as _));
-        let err = drain(child.stderr.take().map(|r| Box::new(r) as _));
+        let (out, err) = (child.stdout.take().map(collect), child.stderr.take().map(collect));
         let code = wait(&mut child, limit);
-        let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+        let (out, err) = (out.map_or(String::new(), |f| f()), err.map_or(String::new(), |f| f()));
         if code != Some(0) {
             feather_common::log!("feather-ctl: {tool} {}: ended with {code:?}: {}", args.join(" "), last_line(&err));
         }
@@ -147,6 +131,29 @@ impl Env {
     pub fn is_mounted(&self, dir: &str) -> bool {
         self.read("/proc/self/mountinfo")
             .is_some_and(|t| t.lines().any(|l| l.split(' ').nth(4) == Some(dir)))
+    }
+}
+
+/// Reads what a program prints while it runs. Call the result once the program has ended.
+fn collect(mut from: impl Read + Send + 'static) -> impl FnOnce() -> String {
+    let text = Arc::new(Mutex::new(vec![]));
+    let (keep, (busy, end)) = (text.clone(), mpsc::channel::<()>());
+    std::thread::spawn(move || {
+        let _busy = busy;
+        let mut buf = [0; 4096];
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            let mut keep = keep.lock().unwrap();
+            if keep.len() < KEEP {
+                keep.extend(&buf[..n]);
+            }
+        }
+    });
+    move || {
+        // Normally over at once. But something that the program has started and left running holds the
+        // other end open, maybe for ever
+        let _ = end.recv_timeout(Duration::from_secs(1));
+        let text = text.lock().unwrap();
+        String::from_utf8_lossy(&text).into_owned()
     }
 }
 

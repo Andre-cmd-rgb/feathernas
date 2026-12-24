@@ -23,7 +23,7 @@ impl Tree {
     fn new(name: &str) -> Tree {
         let root: PathBuf = std::env::temp_dir().join(format!("feather-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for d in ["etc/ksmbd", "etc/feather", "run/feather", "srv/data", "usr/sbin", "sbin", "usr/lib/feather", "proc/self", "dev"] {
+        for d in ["etc/ksmbd", "etc/feather", "run/feather", "srv/data", "usr/sbin", "sbin", "usr/lib/feather", "proc/self", "dev", "tmp"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
         let t = Tree(Env { root });
@@ -368,14 +368,11 @@ mod with_programs {
         let fixed = "network|fixed|192.168.1.20/24|192.168.1.1|-";
         t.run(fixed, "").unwrap();
         t.run("name|my-nas", "").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(t.calls().is_empty(), "during setup, both change only at the end");
         ops::button(&t.0).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
-        assert_eq!(t.calls(), ["name apply my-nas"], "the answer leaves before the address changes");
-        std::thread::sleep(std::time::Duration::from_millis(2500));
-        assert_eq!(t.calls().last().unwrap(), "network apply");
+        assert_eq!(t.calls(), ["name apply my-nas", "network apply"]);
         assert_eq!(t.json("state").get("network").items()[0].as_str(), Some("192.168.1.20/24"));
 
         t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls");
@@ -572,5 +569,125 @@ mod with_programs {
         assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
         ops::button(&t.0).unwrap();
         assert_eq!(t.conf().matches("[USB copies]").count(), 1);
+        // The folder may get another name, the copies still belong into it
+        t.run("share|rename|USB copies|Sticks", "").unwrap();
+        ops::button(&t.0).unwrap();
+        assert_eq!(t.conf().matches("path = /srv/data/USB copies\n").count(), 1);
+    }
+
+    /// A web server that was taken over could otherwise change the update after its signature was checked
+    #[test]
+    fn nobody_else_can_touch_a_download() {
+        let t = Tree::new("download");
+        t.tool("/sbin/reboot", "exit 0");
+        // The web server's account has made the files first, so they would stay its own
+        t.put("/tmp/update.img", "planted");
+        t.put("/tmp/update.payload", "planted");
+        fs::hard_link(t.0.path("/tmp/update.img"), t.0.path("/still-open")).unwrap();
+        t.tool("/usr/lib/feather/update", "stat -c '%a %s' $R/tmp/update.img $R/tmp/update.payload > $R/calls; echo signed > $R/tmp/update.img");
+        t.run("updates|install", "").unwrap();
+        assert_eq!(t.calls(), ["600 0", "600 0"]);
+        assert_eq!(t.read("/still-open"), "planted", "the download must be a new file");
+        assert!(!t.0.has("/tmp/update.img") && !t.0.has("/tmp/update.payload"));
+    }
+
+    #[test]
+    fn an_untested_address_is_never_stored() {
+        let t = Tree::new("trial");
+        t.tool("/usr/lib/feather/settings", "cat $R/etc/feather/network >> $R/calls");
+        t.tool("/usr/lib/feather/network", "[ $1 != apply ] || touch $R/run/feather/network.good");
+        t.put("/etc/feather/network", "mode = auto\n");
+        t.run("network|fixed|192.168.1.20/24|-|-", "").unwrap();
+        t.run("share|add|A", "").unwrap();
+        assert!(!t.calls().contains(&"mode = fixed".into()), "during setup: {:?}", t.calls());
+        assert_eq!(t.json("state").get("network").items()[0].as_str(), Some("192.168.1.20/24"), "but the page shows it");
+        t.put("/etc/feather/setup-done", "");
+        t.run("network|fixed|192.168.1.21/24|-|-", "").unwrap();
+        assert!(!t.calls().contains(&"mode = fixed".into()), "after setup: {:?}", t.calls());
+        assert!(t.read("/etc/feather/network").contains("192.168.1.21"));
+    }
+
+    #[test]
+    fn an_automatic_address_needs_no_visitor() {
+        let t = Tree::new("auto");
+        t.tool("/usr/lib/feather/network", "echo network $1 >> $R/calls");
+        t.put("/etc/feather/network", "mode = fixed\naddress = 192.168.1.20/24\n");
+        t.put("/etc/feather/setup-done", "");
+        t.run("network|auto", "").unwrap();
+        assert_eq!(t.calls(), ["network apply", "network confirm"]);
+        t.run("network|auto", "").unwrap();
+        assert_eq!(t.calls().len(), 2, "nothing to change");
+        // Chosen, but the NAS went off before it was tried
+        t.put("/etc/feather/network.wanted", "mode = fixed\naddress = 192.168.1.9/24\n");
+        ops::forget_wanted(&t.0);
+        ops::publish(&t.0).unwrap();
+        assert_eq!(t.json("state").get("network"), &Json::Null);
+    }
+
+    #[test]
+    fn a_program_that_leaves_something_running() {
+        let t = Tree::new("daemon");
+        t.tool("/usr/lib/feather/disks", "echo started; sleep 8 & exit 0");
+        let start = std::time::Instant::now();
+        let r = t.0.run("disks", &["list"], std::time::Duration::from_secs(20)).unwrap();
+        assert!(r.ok() && r.out == "started\n", "{:?}", r.out);
+        assert!(start.elapsed().as_secs() < 6, "waited {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn the_password_is_never_echoed() {
+        let t = Tree::new("echo");
+        t.tool("/usr/sbin/ksmbd.adduser", "stty -a > $R/tty; exit 1");
+        assert!(t.run("user|add|tom", "12345678\n").is_err());
+        assert!(t.read("/tty").contains("-echo "), "{}", t.read("/tty"));
+    }
+
+    #[test]
+    fn a_strange_bin() {
+        let t = Tree::new("strange");
+        t.run("share|add|A", "").unwrap();
+        let bin = t.0.path("/srv/data/A/Recycle bin");
+        t.put("/outside/keep.txt", "x");
+        t.put("/srv/data/A/Recycle bin/z/last.txt", "x");
+        std::os::unix::fs::symlink(t.0.path("/outside"), bin.join("link")).unwrap();
+        // More folders in folders than we follow
+        let mut deep = bin.join("deep");
+        deep.extend(["d"; 200]);
+        fs::create_dir_all(&deep).unwrap();
+        let said = t.run("share|empty-bin|A", "").unwrap();
+        assert!(said.contains("2 files") && said.contains("could not"), "{said}");
+        assert!(!bin.join("z").exists() && !bin.join("link").exists());
+        assert!(t.0.has("/outside/keep.txt"));
+    }
+
+    /// Somebody swaps a folder for a link while the bin is being emptied
+    #[test]
+    fn a_link_that_appears_at_the_wrong_moment() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let t = Tree::new("race");
+        let (bin, outside, away) = (t.0.path("/bin"), t.0.path("/outside"), t.0.path("/away"));
+        let dir = bin.join("x");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep"), "x").unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !stop.load(Relaxed) {
+                    let _ = fs::create_dir(&dir);
+                    let _ = fs::rename(&dir, &away);
+                    let _ = std::os::unix::fs::symlink(&outside, &dir);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    let _ = fs::remove_file(&dir);
+                    let _ = fs::remove_dir(&away);
+                }
+            });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < end && outside.join("keep").exists() {
+                let _ = ops::empty(&bin, None, ops::MAX_DEPTH);
+            }
+            stop.store(true, Relaxed);
+        });
+        assert!(outside.join("keep").exists(), "a file outside the bin was deleted");
     }
 }

@@ -17,7 +17,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 pub fn type_password(mut cmd: Command, password: &str) -> Res<()> {
     let io = |e: std::io::Error| crate::env::failed("ksmbd.adduser", &e);
     let (mut master, mut slave) = (-1, -1);
-    // SAFETY: openpty fills in two descriptors that we own from here on.
+    // SAFETY: openpty fills in two descriptors that we own from here on. All zeros is a valid termios.
     let (mut tty, slave) = unsafe {
         let (name, term, size) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         if libc::openpty(&mut master, &mut slave, name, term, size) != 0 {
@@ -25,6 +25,11 @@ pub fn type_password(mut cmd: Command, password: &str) -> Res<()> {
         }
         libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
         libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+        // ksmbd.adduser does this too. But what we read back can end up in the log, so do not rely on it
+        let mut t: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(slave, &mut t);
+        t.c_lflag &= !libc::ECHO;
+        libc::tcsetattr(slave, libc::TCSANOW, &t);
         (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
     };
     cmd.stdin(slave.try_clone().map_err(io)?).stdout(slave.try_clone().map_err(io)?).stderr(slave);

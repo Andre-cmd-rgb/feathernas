@@ -281,7 +281,7 @@ function show(...kids) {
 }
 
 function frame() {
-  const now = PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'home';
+  const now = Object.hasOwn(PAGES, location.hash.slice(1)) ? location.hash.slice(1) : 'home';
   const moved = now !== page;
   page = now;
   const focus = document.activeElement?.id;
@@ -916,12 +916,14 @@ function stepYou() {
       const r = await ask('button', { id });
       if (r.ok) { id = r.id; button = r.button; }
       if (waiting && button === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
-      else if (waiting) waiting(button === 'crowded' ? 'Another device has this page open too. Close it there and press the button again, or use the setup code.' : '');
-    } catch { /* try again */ }
+      else if (waiting) waiting(button === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
+    } catch { waiting?.('The NAS does not answer. Wait with the button.'); }
     timer2 = setTimeout(listen, 2000);
   };
   // Say that we are here from the start, so that an early press of the button counts too
   listen();
+  // And say when we go, so that this device does not count as a second one afterwards
+  onpagehide = () => { if (id && !me.user) navigator.sendBeacon('/api/button', new URLSearchParams({ id, bye: 1 })); };
 
   const prove = () => {
     const err = alertLine();

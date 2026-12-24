@@ -20,6 +20,9 @@ const ADMIN: &str = "/etc/feather/admin";
 const CODE: &str = "/etc/feather/setup-code";
 const DONE: &str = "/etc/feather/setup-done";
 const NET: &str = "/etc/feather/network";
+/// An address that somebody has chosen but that was not tried yet. A file of its own, so that a wrong one
+/// can never be what the NAS starts with
+const WANTED: &str = "/etc/feather/network.wanted";
 const HOST: &str = "/etc/hostname";
 /// Written when somebody presses the button on the front during setup
 pub const CLAIM: &str = "/run/feather/claim";
@@ -213,14 +216,15 @@ fn folder(p: &Path, uid: u32, gid: u32) -> Res<String> {
 /// Gives a new folder to the account that owns all shared files. Nobody else can look inside, also not
 /// the web page.
 #[cfg(unix)]
-pub fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{lchown, PermissionsExt};
-    lchown(p, Some(uid), Some(gid))?;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o770))
+fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{fchown, PermissionsExt};
+    let (f, _) = hold(p)?;
+    fchown(&f, Some(uid), Some(gid))?;
+    f.set_permissions(fs::Permissions::from_mode(0o770))
 }
 
 #[cfg(not(unix))]
-pub fn own(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
+fn own(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -271,20 +275,48 @@ fn bin_empty(env: &Env, name: &str) -> Res<String> {
         return Ok(String::new());
     }
     job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
-        let n = empty(&p, None).map_err(|e| failed("recycle bin", &e))?;
-        Ok((format!("The recycle bin is empty. {n} files deleted."), Json::Null))
+        let n = empty(&p, None, MAX_DEPTH).map_err(|e| failed("recycle bin", &e))?;
+        let left = fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some());
+        let text = if left {
+            format!("{n} files deleted from the recycle bin. The rest could not be deleted.")
+        } else {
+            format!("The recycle bin is empty. {n} files deleted.")
+        };
+        Ok((text, Json::Null))
     })
 }
 
-/// Deletes what is in the folder. `older` keeps files that were deleted after that time.
-/// Works with folder handles and never follows links, so nothing outside can be hit.
-fn empty(dir: &Path, older: Option<u64>) -> std::io::Result<u64> {
+/// Opens a folder, but not a link to one. The path that comes back leads to exactly this folder, also when
+/// somebody moves it or puts something else in its place.
+#[cfg(unix)]
+fn hold(dir: &Path) -> std::io::Result<(fs::File, PathBuf)> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)?;
+    let here = format!("/proc/self/fd/{}", f.as_raw_fd());
+    Ok((f, here.into()))
+}
+
+#[cfg(not(unix))]
+fn hold(dir: &Path) -> std::io::Result<((), PathBuf)> {
+    Ok(((), dir.into()))
+}
+
+/// Folders inside folders. Each level keeps two files open, and nobody has that many
+pub const MAX_DEPTH: u32 = 100;
+
+/// Deletes what is in the folder and counts the files. `older` keeps files that were deleted after that
+/// time. People can change the folder meanwhile, so this follows no links and nothing outside can be hit.
+/// What cannot be deleted stays, and does not stop the rest.
+pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64> {
+    let (_held, here) = hold(dir)?;
     let mut n = 0;
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let (p, m) = (e.path(), e.metadata()?);
+    for e in fs::read_dir(&here)?.flatten() {
+        let p = here.join(e.file_name());
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
-            n += empty(&p, older)?;
+            if depth > 0 {
+                n += empty(&p, older, depth - 1).unwrap_or(0);
+            }
             // Fails if something is left inside, which is right
             let _ = fs::remove_dir(&p);
             continue;
@@ -294,8 +326,7 @@ fn empty(dir: &Path, older: Option<u64>) -> std::io::Result<u64> {
         let keep = older.is_some_and(|o| std::os::unix::fs::MetadataExt::ctime(&m) as u64 > o);
         #[cfg(not(unix))]
         let keep = older.is_some();
-        if !keep {
-            fs::remove_file(&p)?;
+        if !keep && fs::remove_file(&p).is_ok() {
             n += 1;
         }
     }
@@ -309,7 +340,7 @@ pub fn tidy_bins(env: &Env) {
     for s in shares::list(&c, &[]) {
         if let Ok(p) = bin_path(env, &s.name) {
             if is_real_dir(&p) {
-                match empty(&p, Some(limit)) {
+                match empty(&p, Some(limit), MAX_DEPTH) {
                     Ok(0) => {}
                     Ok(n) => feather_common::log!("feather-ctl: {n} old files removed from the recycle bin of {}", s.name),
                     Err(e) => feather_common::log!("feather-ctl: recycle bin of {}: {e}", s.name),
@@ -555,27 +586,58 @@ fn network(env: &Env, net: &Net) -> Res<String> {
     if env.tool("network").is_none() {
         return Err("This system cannot change its address.".into());
     }
-    env.write(NET, &net.text(), 0o644, None)?;
+    env.write(WANTED, &net.text(), 0o644, None)?;
     if env.has(DONE) {
         apply_network(env);
     }
     Ok(String::new())
 }
 
-/// A wrong address would lock everybody out. So the script goes back to the old one by itself if
-/// nobody opens the page at the new one within two minutes.
+/// The answer to the browser has to leave before the address changes, so the service does it a second
+/// later. Commands typed at a console do it at once.
 fn apply_network(env: &Env) {
+    if !job::in_service() {
+        return switch_address(env);
+    }
     let env = env.clone();
     std::thread::spawn(move || {
-        // The answer to the browser has to leave before the address changes
         std::thread::sleep(Duration::from_secs(1));
-        env.run("network", &["apply"], Duration::from_secs(60));
+        // Nothing may store the settings between the new file and the start of the trial
+        let lock = env.lock();
+        switch_address(&env);
+        drop(lock);
         let _ = publish(&env);
         while env.has(TRIAL) {
             std::thread::sleep(Duration::from_secs(3));
         }
+        // Other changes had to wait for the end of the trial
+        keep(&env);
         let _ = publish(&env);
     });
+}
+
+/// A wrong address would lock everybody out. So the script goes back to the old one by itself if
+/// nobody opens the page at the new one within two minutes.
+fn switch_address(env: &Env) {
+    let Some(wanted) = env.read(WANTED) else { return };
+    let _ = fs::remove_file(env.path(WANTED));
+    let net = Net::parse(&wanted);
+    if net == Net::parse(&env.read(NET).unwrap_or_default()) || env.write(NET, &wanted, 0o644, None).is_err() {
+        return;
+    }
+    env.run("network", &["apply"], Duration::from_secs(60));
+    if net == Net::Auto {
+        // Always works, so nobody has to prove it
+        env.run("network", &["confirm"], SHORT);
+    }
+}
+
+/// An address that was still waiting when the NAS went off was never tried. Without this the page would
+/// show it for ever.
+pub fn forget_wanted(env: &Env) {
+    if env.has(DONE) {
+        let _ = fs::remove_file(env.path(WANTED));
+    }
 }
 
 fn finish(env: &Env) -> Res<String> {
@@ -587,9 +649,7 @@ fn finish(env: &Env) -> Res<String> {
     }
     env.write(DONE, "", 0o644, None)?;
     apply_name(env);
-    if Net::parse(&env.read(NET).unwrap_or_default()) != Net::Auto {
-        apply_network(env);
-    }
+    apply_network(env);
     Ok(String::new())
 }
 
@@ -616,13 +676,36 @@ fn update_install(env: &Env) -> Res<String> {
         return Err(NO_UPDATES.into());
     }
     job::start(env, "update", "Downloading and checking the update", |env, _| {
+        own_downloads(env)?;
         let r = env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES)?;
+        for f in DOWNLOADS {
+            let _ = fs::remove_file(env.path(f));
+        }
         if !r.ok() {
             return Err(r.why("The update was not installed. The NAS keeps its current version."));
         }
         reboot_now(env, "reboot")?;
         Ok(("The update is in place. The NAS restarts now.".into(), Json::Null))
     })
+}
+
+/// Where the script keeps the update while it checks and stores it
+const DOWNLOADS: [&str; 2] = ["/tmp/update.img", "/tmp/update.payload"];
+
+/// Everybody may make files in `/tmp`, also a web server that was taken over. A file that is already there
+/// keeps its owner, who could change the update after its signature was checked. So we make both files
+/// first, and only root can open them.
+fn own_downloads(env: &Env) -> Res<()> {
+    for f in DOWNLOADS {
+        let p = env.path(f);
+        let _ = fs::remove_file(&p);
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        o.open(&p).map_err(|e| failed(f, &e))?;
+    }
+    Ok(())
 }
 
 fn update_undo(env: &Env) -> Res<String> {
@@ -679,7 +762,9 @@ fn usb_copy(env: &Env) -> Res<String> {
     if !env.is_mounted(DATA[0]) {
         return Err("The disks are not ready yet.".into());
     }
-    if !load(env)?.has(COPIES) {
+    let copies = format!("{}/{COPIES}", DATA[0]);
+    // By its place on the disk: the folder may have got another name
+    if !shares::list(&load(env)?, &[]).iter().any(|s| s.path == copies) {
         let all = users(env);
         let owner = admin(env).map(|a| a.0).filter(|n| all.contains(n));
         share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect())?;
@@ -724,7 +809,7 @@ pub fn publish(env: &Env) -> Res<()> {
     let update = env.read("/run/feather/update-status.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
     let release = env.read("/etc/feather-release").unwrap_or_default();
     let rel = |k: &str| release.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(|v| v.trim_matches('"'));
-    let net = env.read(NET).unwrap_or_default();
+    let net = env.read(WANTED).or_else(|| env.read(NET)).unwrap_or_default();
     let net = Net::parse(&net).words();
     let list = shares::list(&c, &users).into_iter().map(|s| {
         let bin = is_real_dir(&env.path(&s.path).join(BIN));

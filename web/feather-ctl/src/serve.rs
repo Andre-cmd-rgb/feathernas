@@ -16,6 +16,7 @@ const BUTTON: &str = "button";
 pub fn run(env: &Env) -> Res<String> {
     job::use_background();
     job::settle(env);
+    ops::forget_wanted(env);
     let path = env.path(SOCKET);
     let _ = std::fs::remove_file(&path);
     // Connecting needs the right to write, which only root has until the next step
@@ -114,7 +115,8 @@ pub fn ask_button(env: &Env) -> Option<Res<String>> {
 /// Empties old files from the recycle bins once a day, but only in an hour in which the disks are
 /// awake anyway.
 fn chores(env: &Env) {
-    let mut hours = 0;
+    // The first time one hour after the start, so that a NAS that is switched off every night gets its turn
+    let mut hours = 23;
     loop {
         std::thread::sleep(Duration::from_secs(3600));
         hours += 1;
