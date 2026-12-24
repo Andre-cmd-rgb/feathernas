@@ -2582,10 +2582,13 @@ def downloads(s):
     # An owner who is also a person with an account for the folders
     c, j = b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
     check(c == 200, f"login: {c} {j}")
+    # As long as nobody can choose a way, there are no downloads at all. Later nothing starts before somebody has chosen
+    c, j = b.ask("/api/downloads")
+    check(c == 404 or (j["state"], j["network"], j["list"]) == ("off", "none", []), f"before: {c} {j}")
+    check(not ask(do="on")[0], "switched on before the owner has chosen a way")
+    n.sh("echo open > /etc/feather/torrents.network; " + CTL + "torrents publish")
     v = view()
-    check(v["state"] == "off" and v["list"] == [] and v["network"] == "none", f"before: {v}")
-    check("Choose first" in ask(do="on")[1], "switched on before the owner has chosen a way")
-    n.sh("echo open > /etc/feather/torrents.network")
+    check((v["state"], v["network"], v["list"]) == ("off", "open", []), f"with a way: {v}")
     # Signed by somebody else, then an update in place of a part, then the real one
     n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
     offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
