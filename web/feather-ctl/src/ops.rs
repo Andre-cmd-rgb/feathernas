@@ -42,6 +42,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
             known_users(env, access)?;
             edit(env, |c, _| shares::set_access(c, name, access))
         }
+        Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } => Err("This system has no rules for single folders yet.".into()),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
         Cmd::ShareEmptyBin { name } => bin_empty(env, name),
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
@@ -893,6 +894,8 @@ pub fn publish(env: &Env) -> Res<()> {
         "update_state": update.get("state").clone(),
         "other_version": update.get("other").clone(),
         "version": Json::opt_str(rel("VERSION")),
+        // The name of a release, such as `v0.9.0`. Empty for test versions
+        "release": Json::str(rel("RELEASE").unwrap_or("")),
         "built": Json::opt(rel("BUILT").and_then(|b| b.parse::<u64>().ok())),
         "users": Json::Arr(users.iter().map(Json::str).collect()),
         "shares": Json::Arr(list.collect()),

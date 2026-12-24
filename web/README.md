@@ -12,6 +12,8 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
 ## Try it
     cargo run -p featherd -- --demo            http://127.0.0.1:8080, name robin, password feather-demo
     cargo run -p featherd -- --demo=setup      a NAS that starts for the first time
+    cargo run -p featherd -- --demo=first      the same, freshly installed: there are 15 minutes for the button
+    cargo run -p featherd -- --demo=copy       a new mirror, the first copy of the disks still runs
     cargo run -p featherd -- --demo=trouble    a NAS that needs attention
 
 The demo invents its data, says so on the page and works on Windows, macOS and Linux. In the setup demo the
@@ -22,6 +24,11 @@ button on the front presses itself after 12 seconds; the setup code is `abcd-efg
     cargo test                                 on any computer
     tests/e2e.sh                               both ARM programs together, needs Linux and qemu-user-static
     MEASURE=1 tests/e2e.sh                     also size, memory and time per request
+    tests/ui_looking.sh                        the setup step "disks" in a real browser, with a slow disk
+    tests/ui_parts.sh                          everything else of the page in a real browser, see tests/ui
+
+The last two need Chrome or Chromium and nothing else. For other browsers, `PAGE=FILE tests/ui_parts.sh` writes a page
+that tests itself.
 
 To run the unit tests as ARM code, build them with `cargo test --target armv5te-unknown-linux-musleabi
 --no-run` and start them with `qemu-arm-static`. The front end has no build tools: `featherd/build.rs` puts
@@ -33,11 +40,11 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.5 MB together | 0.63 + 0.70 MB, together 0.38 MB compressed with xz |
+| `featherd` + `feather-ctl` | under 1.5 MB together | 0.65 + 0.71 MB, together 0.41 MB compressed with xz |
 | Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
 | Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 40 KB | 22 KB |
+| Whole page, one request | under 40 KB | 39 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -50,9 +57,125 @@ Versions are exact and `Cargo.lock` is part of the repo.
 |---|---|
 | `scrypt` (with `sha2`, `hmac`, `pbkdf2`, `salsa20` from the same RustCrypto project) | Stores the password. Pure Rust, tested against RFC 7914. Not something to write by hand |
 | `libc` | Structures of Linux calls such as `statvfs` that the standard library does not offer. Only declarations |
-| `miniz_oxide`, `sha2` in `build.rs` | Compress the page and make the hashes for its security policy. Not part of the programs |
+| `zopfli`, `sha2` in `build.rs` | Compress the page and make the hashes for its security policy. Not part of the programs |
 
 HTTP, JSON, the ksmbd.conf editor and the parsers are our own, each a few hundred lines with their tests.
+
+## The parts of the page
+`ui/app.css` begins with the sizes, distances, corners and colours. Each part exists once, and pages only put them
+together. Nothing of the browser's own is used for dropdowns, ticks, questions or mistakes in a form.
+
+| Part | In `ui/app.js` |
+|---|---|
+| Button that shows that it works, address to copy | `button`, `copyable`, `copyCode` |
+| Text and password field, form | `field`, `password`, `form` |
+| Switch, cards to choose from, dropdown | `toggle`, `choices`, `pick` |
+| Window over the page, question before a change | `dialog`, `sure` |
+| Message at the bottom, progress, empty page | `say`, `meter`, `empty` |
+
+- Windows and dropdowns are `<dialog>` elements, so the browser itself keeps everything behind them out of reach. On
+  phones they come up from below. All of them work with the keyboard alone, and the focus goes back afterwards.
+- Text has a contrast of at least 4.5 to 1, borders and signs of 3 to 1, in both themes. A test in `page.rs` checks it.
+- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, everything
+  grows with the window, and Home fills it.
+- `state` is asked for only when something changed, and the page is drawn again only if the answer is different.
+
+## Files: what the page and the server say to each other
+The page Folders is a list of files. `featherd/src/files.rs` takes every request apart, checks it and sends the
+answer. Where the files really are is behind the trait `Store` in the same file. **So far only the demo has one**
+(`demo_files.rs`); `App::store()` in `api.rs` says "none" for a real NAS, and the page then says "The files are not
+available."
+
+### Who may ask
+As for every other change: signed in, our own origin, the token in `X-Feather-Token`. `401` without a login (the page
+shows the login), `403` for another origin or a wrong token. A download needs the login and the random number that
+`do=get` has given out. What the person who is signed in may do in a folder is decided by the rules of that folder:
+"no access" refuses everything, "can open" refuses every change. The page hides what is not allowed, the server refuses it.
+
+### Names and paths
+- A name is **bytes**, 1 to 255 of them, without `/` and NUL, and not `.` or `..`. Anything else is a good name.
+- A path is `SHARE/folder/folder`. `SHARE` is the name of the shared folder as in `state`, not its place on the disk. The
+  whole path has less than 4000 bytes. The server never joins it to a string: it goes down name by name.
+- To the server: percent signs, as in a form. A byte that is not UTF-8 is `%80` to `%ff`.
+- To the page: JSON. A byte that is not UTF-8 is `\udc80` to `\udcff` (half a character that UTF-8 cannot have), so nothing
+  gets lost and the page can send the same name again. `quote_name` does this.
+- The page shows control characters and marks for the direction of writing as visible signs. Every name can be opened,
+  renamed, downloaded and deleted. New names must also work in Windows: the page refuses `\ / : * ? " < > |`, a dot at
+  the end and more than 240 bytes. The server does not need to.
+
+### `POST /api/files`
+The body is a form, at most 128 KB, with `do=` and the fields below. `name=` may come many times (at most 4096).
+The answer is lines of JSON (`application/json`, one line is one value), sent while the work goes on (`Transfer-Encoding:
+chunked`). Hanging up stops the work. **The last line has `ok`.** `{"ok":false,"text":"One plain sentence."}` is
+shown as it is. An answer without a line with `ok` was cut off. Refused before anything began: the same line with status `400`.
+
+| `do=` | With | Lines of the answer |
+|---|---|---|
+| `list` | `path` | first `{"can":"write","bin":true,"free":727400000000,"rights":{...}}`, then one line per entry, in any order: `["d","Name",TIME,SIZE]` or `["f",...]`, then `{"ok":true}`. `can`: what I may do here (`none`, `read`, `write`). `bin`: the shared folder has a recycle bin. `free`: bytes, or `null`. `rights`: who can use this folder, see below. A folder **with rules of its own** has its `rights` as a fifth value; every other one has those of the folder that is listed. The first 100 entries are sent at once |
+| `count` | `path` | every quarter of a second `{"files":3,"folders":0,"bytes":10}`, at the end the same with `"ok":true`. After 60 s it ends with `"more":true` as well: "more than ..." |
+| `new` | `path` `name` | makes a folder. Fails if the name is taken |
+| `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
+| `check` | `path` `name`... | `{"ok":true,"taken":["a.txt"],"free":5000}`: which of these names exist. Asked before an upload |
+| `del` | `path` `name`... `how=bin` or `gone` | `{"n":120}` while it works, then `{"ok":true,"undo":"ID"}`. `bin`: into the recycle bin as the file server does it (kernel series `shares`), `gone`: for good. In the recycle bin everything is for good. If it stops half way, `undo` is there as well, for what was moved |
+| `undo` | `id` | takes back what one `del` has moved. `{"n":5}` while it works. The last 16 deletions are kept, in memory |
+| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made, a name that is taken gets a number |
+| `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
+
+The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed or deleted.
+
+### Who can use a folder
+`rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
+`{"own":true,"from":"Private","access":{"anna":"write","tv":"none"},"shut":{"tv":""},"rules":{"anna":"write","tv":"read"},"unknown":0}`
+
+| Field | Means |
+|---|---|
+| `own` | this folder has rules of its own |
+| `from` | the folder whose rules count here, as a path in the share. Empty: the shared folder itself |
+| `access` | what each person really can do here: `write`, `read`, `none` |
+| `shut` | for whom a folder above is closed, and which one. Closed above is closed below, whatever the rules here say |
+| `rules` | only with `own`, else `null`: what is stored, also for people in `shut` |
+| `unknown` | entries for people who do not exist any more |
+
+Changes go through `feather-ctl` like every other one, with `POST /api/do`: `folder access SHARE PATH anna=write tv=none` and `folder same
+SHARE PATH` (back to those of the folder above). `state.conf.can_rules` says whether this system can do it; without it the page
+does not offer it. A folder whose name has control characters or is not UTF-8 needs another name first.
+
+### `GET /get/ID`
+One file as it is, anything else as a zip (`zip.rs`: written while it is sent, no compression, zip64, without the recycle
+bin). Always `Content-Disposition: attachment`, `application/octet-stream`, nosniff and
+`Content-Security-Policy: sandbox; default-src 'none'`. One file also has `Accept-Ranges`, `ETag` (size and time) and answers
+`Range` (one range, else the whole file) and `If-Range` with `206` or `416`. `404` with a sentence as text: the file or the
+ID is gone. IDs work until 16 newer ones exist, so a broken download can go on.
+A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file.
+
+### `POST /api/put`
+The body is the file, any size (up to 15 digits), with `Content-Length`. Everything else is in one header, again as a form:
+`X-Feather-File: path=Photos/2026/a%20b.jpg&how=new&time=1798110000`. It has to fit into the 8 KB of the head.
+
+| `how=` | If the name is taken |
+|---|---|
+| `new` | `409`, and nothing changes. The page then asks |
+| `replace` | the old file goes to the recycle bin, if there is one |
+| `both` | the new one becomes `name (2).ext` |
+
+Answer: `{"ok":true,"name":"the name it has now"}`. `400` with a sentence: no right, no space, the disk refuses. After an answer that
+comes before the whole body was read, the server closes the connection. The file has no name until it is complete, so a
+connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before.
+
+### What the server side has to bring
+`Store` with `rights`, `free`, `look`, `list`, `count`, `mkdir`, `rename`, `delete`, `restore`, `open`, `walk` and `create`
+(an `Arriving` that is dropped before `finish` must leave nothing). `me` is the person who is signed in: `count`, `walk` and
+`delete` skip folders that this person may not open. Known gaps that only a real `Store` shows:
+- `delete` returns one pair per thing that was moved. For a folder with very many files it should remember less.
+- `Undo` does not ask for the rights again.
+- The list at the end of a zip stays in memory, at most 24 MB.
+
+### What the demo pretends
+Three shared folders with believable files in memory, `Photos` and `Films` with a recycle bin, `Documents` without one.
+`Photos/Old camera, 100,000 photos` is as large as it says. `Documents/Strange names` has names with HTML, a line break, no UTF-8, a mark
+that turns the direction of writing, and so on. `Films/Private` has rules of its own. Uploads take as long as with 60 MB/s; up to 4 MB of a
+file is kept and comes back, of a larger one only name and size. A download of a made-up file has at most 1 MB. Counting more than 1000 files
+takes a second. Everything is as before after a restart of the demo.
 
 ## How it stays quiet
 Everything the page shows comes from memory. Disk health is read by the image's board service while a disk is

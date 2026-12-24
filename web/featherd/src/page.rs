@@ -14,9 +14,9 @@ pub fn answer(r: &Request) -> Response {
     );
     if r.known.as_deref() == Some(ETAG) {
         let headers = headers.replace("Content-Encoding: gzip\r\n", "");
-        return Response { status: 304, kind: "", headers, body: Default::default() };
+        return Response { status: 304, headers, ..Default::default() };
     }
-    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into() }
+    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into(), job: None }
 }
 
 #[cfg(test)]
@@ -50,8 +50,9 @@ mod tests {
                 ("text", "card"), ("text", "page"), ("text", "fill"), ("text", "bad-fill"), ("soft", "card"),
                 ("soft", "fill"), ("soft", "page"), ("main", "card"), ("main", "fill"), ("on-main", "main"),
                 ("card", "bad"), ("card", "text"), ("bad", "card"), ("bad", "fill"), ("bad", "bad-fill"), ("warn", "card"),
+                ("warn", "page"), ("main", "page"), ("good", "card"), ("soft", "bad-fill"),
             ];
-            let marks = [("edge", "card"), ("edge", "fill"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
+            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
             for (want, pairs) in [(4.5, &text[..]), (3.0, &marks[..])] {
                 for (x, y) in pairs {
                     let k = contrast(&c(x), &c(y));

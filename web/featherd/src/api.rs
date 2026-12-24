@@ -9,11 +9,14 @@
 //! | `POST /api/login` | same origin | signs in |
 //! | `GET /api/live`, `/api/state` | session | numbers and settings |
 //! | `POST /api/do`, `/api/logout` | same origin, session, token | one change |
+//! | `POST /api/files`, `/api/put` | same origin, session, token | files in the shared folders, see `files.rs` |
+//! | `GET /get/ID` | session | a download that was prepared with `/api/files` |
 
 use crate::auth::{self, Button, Claim, Sessions, Throttle};
 #[cfg(any(test, not(target_arch = "arm")))]
 use crate::demo::Demo;
-use crate::http::{form, Method, Request, Response};
+use crate::files::{Kept, Store};
+use crate::http::{form, Conn, Method, Request, Response, FILES, PUT};
 use crate::sys::Sys;
 use crate::{os, page};
 use feather_common::cmd::Cmd;
@@ -32,7 +35,7 @@ const PRESS_SECONDS: u64 = 300;
 pub enum Source {
     System(Sys),
     #[cfg(any(test, not(target_arch = "arm")))]
-    Demo(Demo),
+    Demo(Box<Demo>),
 }
 
 pub struct App {
@@ -45,6 +48,8 @@ pub struct App {
     /// Checking a password takes all of the processor and 32 MB, so only one at a time
     checking: Mutex<()>,
     keeping: AtomicBool,
+    /// Downloads that were prepared, and deletions that can be taken back
+    pub kept: Kept,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,7 +93,21 @@ impl App {
             claim: Default::default(),
             checking: Default::default(),
             keeping: Default::default(),
+            kept: Default::default(),
         }
+    }
+
+    pub fn store(&self) -> Option<&dyn Store> {
+        match &self.source {
+            Source::System(_) => None,
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => Some(&d.files),
+        }
+    }
+
+    /// Who the login of the page belongs to
+    pub fn me(&self) -> String {
+        self.conf().get("owner").as_str().unwrap_or("").to_string()
     }
 
     // --- Where data comes from -------------------------------------------------------------------
@@ -152,9 +171,10 @@ impl App {
 
     // --- Requests --------------------------------------------------------------------------------
 
-    /// The answer, and whether it went to somebody who is signed in.
-    pub fn answer(&self, r: &Request, ip: IpAddr, local: IpAddr) -> (Response, bool) {
+    /// The answer, and whether it went to somebody who is signed in. An upload is read from `conn`.
+    pub fn answer(&self, r: &Request, ip: IpAddr, local: IpAddr, conn: Option<&mut Conn>) -> (Response, bool) {
         let conf = self.conf();
+        let me = conf.get("owner").as_str().unwrap_or("");
         let name = conf.get("name").as_str().unwrap_or("");
         if !auth::good_host(&r.host, name, &self.set) {
             let t = "Open this page with the name or the address of the NAS.\n";
@@ -178,15 +198,18 @@ impl App {
             ("/api/button", false, _) => self.button(r, ip, &conf),
             ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
             ("/api/login", false, _) => self.login(r, ip, local, &conf),
-            ("/api/live" | "/api/state" | "/api/do" | "/api/logout", _, None) => say(401, "Sign in first."),
+            ("/api/live" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
             ("/api/live", true, _) => {
                 self.keep_address(&conf, local);
                 Response::json(200, self.live().text())
             }
             ("/api/state", true, _) => Response::json(200, self.state().text()),
-            ("/api/do" | "/api/logout", false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
+            ("/api/do" | "/api/logout" | FILES | PUT, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
             }
+            (FILES, false, _) => self.files(me, &r.body),
+            (PUT, false, _) => conn.map_or_else(|| say(400, "Load the page again."), |c| self.upload(me, r, c)),
+            (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, &p[5..], r),
             ("/api/do", false, _) => self.change(r, ip),
             ("/api/logout", false, _) => {
                 lock(&self.sessions).close(r.cookie.as_deref());
@@ -209,9 +232,16 @@ impl App {
             (_, false) => "setup",
             _ => "ready",
         };
+        let first = match &self.source {
+            Source::System(_) => false,
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.first_start(),
+        };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
+            // The page can say that there are 15 minutes for the button
+            "first_start": Json::Bool(first),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "address": Json::str(local.to_string()),
             "demo": Json::Bool(self.is_demo()),
@@ -415,7 +445,7 @@ mod tests {
 
     impl Browser {
         fn new(kind: &str) -> Browser {
-            let app = App::new(Source::Demo(Demo::new(kind)), Settings::default());
+            let app = App::new(Source::Demo(Demo::new(kind).into()), Settings::default());
             Browser { app, cookie: None, token: None, ip: [192, 168, 1, 7].into() }
         }
 
@@ -434,7 +464,7 @@ mod tests {
         }
 
         fn send(&self, r: Request) -> (u16, Json, String) {
-            let (a, _) = self.app.answer(&r, self.ip, [192, 168, 1, 5].into());
+            let (a, _) = self.app.answer(&r, self.ip, [192, 168, 1, 5].into(), None);
             let j = Json::parse(std::str::from_utf8(&a.body).unwrap_or("")).unwrap_or(Json::Null);
             (a.status, j, a.headers)
         }
@@ -509,7 +539,7 @@ mod tests {
             }),
             421
         );
-        assert_eq!(b.app.answer(&Request { host: "evil.com".into(), ..b.request(Method::Get, "/", "") }, b.ip, b.ip).0.status, 421);
+        assert_eq!(b.app.answer(&Request { host: "evil.com".into(), ..b.request(Method::Get, "/", "") }, b.ip, b.ip, None).0.status, 421);
         assert!(!b.get("/api/state").1.text().contains("Evil"));
         assert_eq!(with(&|_| ()), 200);
         assert!(b.get("/api/state").1.text().contains("Evil"));
@@ -574,8 +604,10 @@ mod tests {
 
     #[test]
     fn first_start() {
-        let mut b = Browser::new("setup");
-        assert_eq!(b.get("/api/hello").1.get("phase").as_str(), Some("claim"));
+        assert_eq!(Browser::new("setup").get("/api/hello").1.get("first_start").as_bool(), Some(false));
+        let mut b = Browser::new("first");
+        let hello = b.get("/api/hello").1;
+        assert_eq!((hello.get("phase").as_str(), hello.get("first_start").as_bool()), (Some("claim"), Some(true)));
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890").0, 403, "no proof");
         assert_eq!(b.post("/api/claim", "name=robin&password=1234567890&code=aaaa").0, 400);
         // Another device looks at the page and closes it again
@@ -594,7 +626,7 @@ mod tests {
         assert_eq!(b.post("/api/claim", &claim).0, 403, "somebody else with a stolen id");
         b.ip = [192, 168, 1, 7].into();
         let (s, j, _) = b.send(b.request(Method::Post, "/api/claim", &claim));
-        assert_eq!((s, j.get("phase").as_str()), (200, Some("setup")));
+        assert_eq!((s, j.get("phase").as_str(), j.get("first_start").as_bool()), (200, Some("setup"), Some(false)));
         assert!(j.get("token").as_str().is_some());
         assert_eq!(b.post("/api/claim", &claim).0, 403, "only once");
         assert_eq!(b.post("/api/button", "").0, 403);

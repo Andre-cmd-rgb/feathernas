@@ -52,6 +52,10 @@ pub enum Cmd {
     ShareRemove { name: String },
     /// Who may use one share
     ShareAccess { name: String, access: Access },
+    /// Rules of its own for a folder in a share
+    FolderAccess { share: String, path: String, access: Access },
+    /// Takes them away: from now on the same as the folder above
+    FolderSame { share: String, path: String },
     /// Deleted files go to a folder in the share instead of being gone
     ShareBin { name: String, on: bool },
     ShareEmptyBin { name: String },
@@ -111,6 +115,21 @@ fn access(args: &[&str], max: usize, check: fn(&str) -> Res<&str>) -> Res<Access
     Ok(v)
 }
 
+/// A path in a share that only leads down. The kernel checks it again when it is opened.
+fn below(path: &str) -> Res<String> {
+    let good = |p: &str| (1..=255).contains(&p.len()) && p != "." && p != "..";
+    if path.len() > 3900 || !path.split('/').all(good) {
+        return Err(BAD);
+    }
+    if path.contains(char::is_control) {
+        return Err("Give this folder a name without strange signs first.".into());
+    }
+    if path.split('/').next().is_some_and(|p| p.eq_ignore_ascii_case(crate::shares::BIN)) {
+        return Err("The recycle bin has the rules of the folders its files come from.".into());
+    }
+    Ok(path.to_string())
+}
+
 fn users(args: &[&str]) -> Res<Access> {
     access(args, MAX_USERS, names::user)
 }
@@ -133,6 +152,10 @@ impl Cmd {
             ["share", "rename", old, new] => Cmd::ShareRename { old: share(old)?, new: share(new)? },
             ["share", "remove", name] => Cmd::ShareRemove { name: share(name)? },
             ["share", "access", name, rest @ ..] => Cmd::ShareAccess { name: share(name)?, access: users(rest)? },
+            ["folder", "access", name, path, rest @ ..] => {
+                Cmd::FolderAccess { share: share(name)?, path: below(path)?, access: users(rest)? }
+            }
+            ["folder", "same", name, path] => Cmd::FolderSame { share: share(name)?, path: below(path)? },
             ["share", "bin", name, on @ ("on" | "off")] => Cmd::ShareBin { name: share(name)?, on: *on == "on" },
             ["share", "empty-bin", name] => Cmd::ShareEmptyBin { name: share(name)? },
             ["user", "add", name, rest @ ..] => Cmd::UserAdd { name: user(name)?, access: shares(rest)? },
@@ -201,6 +224,8 @@ impl Cmd {
             Cmd::ShareRename { old, new } => own(&["share", "rename", old, new]),
             Cmd::ShareRemove { name } => own(&["share", "remove", name]),
             Cmd::ShareAccess { name, access } => with(&["share", "access", name], access),
+            Cmd::FolderAccess { share, path, access } => with(&["folder", "access", share, path], access),
+            Cmd::FolderSame { share, path } => own(&["folder", "same", share, path]),
             Cmd::ShareBin { name, on } => own(&["share", "bin", name, if *on { "on" } else { "off" }]),
             Cmd::ShareEmptyBin { name } => own(&["share", "empty-bin", name]),
             Cmd::UserAdd { name, access } => with(&["user", "add", name], access),

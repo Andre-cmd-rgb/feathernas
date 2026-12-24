@@ -20,6 +20,12 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Compressing the page as small as possible takes a while
+[profile.dev.build-override]
+opt-level = 2
+[profile.release.build-override]
+opt-level = 2
+
 # scrypt without optimisation makes the tests crawl
 [profile.dev.package."*"]
 opt-level = 2

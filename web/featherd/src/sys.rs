@@ -28,11 +28,13 @@ fn cpu(stat: &str) -> Option<(u64, u64)> {
     Some((total - v[3] - v[4], total))
 }
 
-/// `(used, total)` in KB
-fn memory(info: &str) -> Option<(u64, u64)> {
+/// `(programs, total, files)` in KB. `files` is what Linux keeps in memory to answer faster and gives back at once.
+/// `Cached` would be the wrong number here: it also counts our system, which lives in memory and cannot go.
+fn memory(info: &str) -> Option<(u64, u64, u64)> {
     let get = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<u64>().ok());
     let (total, free) = (get("MemTotal:")?, get("MemAvailable:")?);
-    Some((total.saturating_sub(free), total))
+    let files: u64 = ["Active(file):", "Inactive(file):", "SReclaimable:"].iter().filter_map(|k| get(k)).sum();
+    Some((total.saturating_sub(free), total, files.min(free)))
 }
 
 /// Name, received and sent bytes of the network cable
@@ -171,7 +173,7 @@ impl Sys {
             "ms": Json::num(ms),
             "up": Json::num(self.uptime()),
             "cpu": pair(cpu(&self.read("proc/stat"))),
-            "memory": pair(memory(&self.read("proc/meminfo"))),
+            "memory": memory(&self.read("proc/meminfo")).map_or(Json::Null, |(a, b, c)| Json::Arr([a, b, c].map(Json::num).into())),
             "net": net,
             "volumes": Json::Arr(volumes.collect()),
             "arrays": Json::Arr(arrays.iter().map(array).collect()),
@@ -230,7 +232,13 @@ mod tests {
         assert_eq!(cpu("cpu 1 2\n"), None);
         assert_eq!(network(NET), Some(("eth0".into(), 530766555, 1771708)));
         assert_eq!(network(""), None);
-        assert_eq!(memory("MemTotal:         515000 kB\nMemFree: 1 kB\nMemAvailable:     400000 kB\n"), Some((115000, 515000)));
+        assert_eq!(memory("MemTotal:         515000 kB\nMemFree: 1 kB\nMemAvailable:     400000 kB\n"), Some((115000, 515000, 0)));
+        let info = "MemTotal: 507904 kB\nMemFree: 9000 kB\nMemAvailable: 444416 kB\nBuffers: 20000 kB\nCached: 430000 kB\n\
+                    Active(file): 180000 kB\nInactive(file): 210000 kB\nShmem: 30000 kB\nSReclaimable: 9000 kB\n";
+        assert_eq!(memory(info), Some((63488, 507904, 399000)));
+        // Never more than there is
+        let info = info.replace("210000", "290000");
+        assert_eq!(memory(&info).map(|(a, b, c)| (a + c, b)), Some((507904, 507904)));
         assert_eq!(memory("MemTotal: x\n"), None);
         assert_eq!((whole("sda2"), whole("sda"), whole("loop1")), ("sda", "sda", "loop1"));
     }
@@ -274,6 +282,7 @@ mod tests {
         put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
         put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");
         put("run/feather/state.json", "{\"owner\":\"robin\"}");
+        put("run/feather/update.json", "{\"online\":true,\"version\":\"2027.01.03\",\"release\":\"v0.9.1\"}");
         put("run/feather/claim", "250\n");
         for (d, m) in [("sda", "ST1000VX000-1CU1"), ("sdb", "OTHER")] {
             put(&format!("sys/block/{d}/size"), "1953525168\n");
@@ -289,6 +298,7 @@ mod tests {
         assert_eq!(t.get("disks").items()[0].get("health").get("health").as_str(), Some("good"));
         assert_eq!(t.get("disks").items()[1].get("health"), &Json::Null);
         assert_eq!(t.get("conf").get("owner").as_str(), Some("robin"));
+        assert_eq!(t.get("update").get("release").as_str(), Some("v0.9.1"));
         assert_eq!((s.pressed(300), s.pressed(10)), (Some(250), None));
 
         let before = l.get("rev").clone();

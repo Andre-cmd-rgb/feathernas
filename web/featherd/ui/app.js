@@ -18,30 +18,55 @@ function put(el, props, kids) {
 }
 const h = (tag, props, ...kids) => put(document.createElement(tag), props, kids);
 const s = (tag, props, ...kids) => put(document.createElementNS('http://www.w3.org/2000/svg', tag), props, kids);
+const fill = (el, ...kids) => { el.replaceChildren(); return put(el, null, kids); };
+const wide = q => matchMedia(q).matches;
 
-function icon(kind, size = 16) {
-  const mark = {
-    good: s('path', { d: 'M4.5 8.2l2.4 2.4 4.6-5', class: 'k2', 'stroke-width': 1.8 }),
-    bad: s('path', { d: 'M8 4v5M8 11v1.4', class: 'k2', 'stroke-width': 1.8 }),
-    off: s('path', { d: 'M5 8h6', class: 'k2', 'stroke-width': 1.8 }),
-    warn: s('path', { d: 'M8 5.8v4.1M8 11.6v1.3', class: 'k2', 'stroke-width': 1.6 }),
-  }[kind];
-  const shape = kind === 'warn' ? s('path', { d: 'M8 .9L15.6 15H.4z', class: 'warn' }) : s('circle', { cx: 8, cy: 8, r: 8, class: kind });
-  return s('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true' }, shape, mark);
+// Signs with a meaning: always with a word next to them, never only a colour
+const MARKS = { good: 'M4.5 8.2l2.4 2.4 4.6-5', bad: 'M8 4v5M8 11v1.4', off: 'M5 8h6', warn: 'M8 5.8v4.1M8 11.6v1.3', info: 'M8 7v5M8 3.8v1.4' };
+const TONES = { good: 'good', bad: 'bad', off: 'edge', warn: 'warn', info: 'down' };
+function icon(kind, size = '1.1rem') {
+  const paint = 'fill:var(--' + TONES[kind] + ')';
+  const shape = kind === 'warn' ? s('path', { d: 'M8 .9L15.6 15H.4z' }) : s('circle', { cx: 8, cy: 8, r: 8 });
+  shape.style.cssText = paint;
+  const mark = s('path', { d: MARKS[kind], fill: 'none', 'stroke-width': 1.8 });
+  mark.style.stroke = 'var(--card)';
+  const el = s('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, shape, mark);
+  el.style.width = el.style.height = size;
+  return el;
 }
 const state = (kind, text) => h('span', { class: 'state' }, icon(kind), text);
+
+// Line drawings on a grid of 20
+const LINES = {
+  home: 'M3 9.2L10 3.3l7 5.9M5 7.8v8.7h10V7.8M8.5 16.5v-4.5h3v4.5',
+  disks: 'M4.5 3h11A1.5 1.5 0 0 1 17 4.5v11a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-11A1.5 1.5 0 0 1 4.5 3zM3 12h14M13.5 14.5h.01',
+  folders: 'M2.5 15V5A1.5 1.5 0 0 1 4 3.5h3.5l2 2.5H16A1.5 1.5 0 0 1 17.5 7.5V15a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15z',
+  people: 'M10 9.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.8 16.5c.4-3 2.7-4.5 6.2-4.5s5.8 1.5 6.2 4.5',
+  settings: 'M3 6h7M14 6h3M3 14h3M10 14h7M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 16a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  close: 'M5 5l10 10M15 5L5 15',
+  next: 'M7.5 4.5l5.5 5.5-5.5 5.5',
+  up: 'M4.5 12.5l5.5-5.5 5.5 5.5',
+  more: 'M10 4.5h.01M10 10h.01M10 15.5h.01',
+  file: 'M5 2.7h6.5L15 6.2v11.1H5zM11.3 2.9v3.5H15',
+  bin: 'M4 5.5h12M8 5.5v-2h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5l.3 5M11.5 8.5l-.3 5',
+  down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
+  check: 'M4 10.5l4 4 8-9',
+  copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
+};
+const pic = name => s('svg', { class: 'pic', viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
 
 const num = (n, d) => n.toLocaleString('en', { maximumFractionDigits: d });
 // Disks are sold in units of 1000, but Windows counts free space in units of 1024. Follow both, so
 // that the numbers match the label on the disk and the window in Explorer.
-function units(b, step) {
+function units(b, step, fine) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (b >= step * 0.9995 && i < 4) { b /= step; i++; }
-  return num(b, i > 3 && b < 100 ? 1 : 0) + ' ' + u[i];
+  return num(b, (i > 3 && b < 100) || (fine && i > 1 && b < 10) ? 1 : 0) + '\u00a0' + u[i];
 }
 const label = b => units(b, 1000);
 const space = b => units(b, 1024);
+const bytes = b => units(b, 1024, true);
 const many = (n, one, more) => n + ' ' + (n === 1 ? one : more || one + 's');
 function span(sec) {
   const m = sec / 60, hr = m / 60, d = hr / 24;
@@ -52,12 +77,23 @@ function span(sec) {
   if (!y) return many(months, 'month');
   return many(y, 'year') + (months % 12 ? ', ' + many(months % 12, 'month') : '');
 }
+// The kernel's guess jumps up and down. Follow it only when it is really different
+let guess = 0;
+function left(min) {
+  if (Math.abs(min - guess) > guess * .06) guess = min;
+  const m = guess < 10 ? guess : Math.round(guess / 5) * 5;
+  return (m < 55 ? many(Math.max(1, m), 'minute') : many(Math.round(guess / 60), 'hour')) + ' left';
+}
 const day = t => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+// A release has a name, a test version only its number. The number begins with the day it was built
+const built = v => { const [y, m, d] = v.split('.'); return 'built ' + day(new Date(y, m - 1, d) / 1000); };
+const called = x => x.release ? x.release + ', ' + built(x.version) : 'Test version ' + x.version;
 const and = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 
 const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+  now: {},
+  get(k) { try { return store.now[k] ?? JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
 };
 
 // --- Talking to the NAS ----------------------------------------------------------------------------
@@ -65,6 +101,7 @@ const store = {
 let me = {};       // answer of /api/hello
 let live = null, last = null, conf = null;
 class Gone extends Error {}
+const SILENT = 'The NAS does not answer. Try again.';
 
 async function ask(path, data) {
   const o = { cache: 'no-store', credentials: 'same-origin' };
@@ -89,129 +126,333 @@ async function change(args, ...secrets) {
   try {
     return await ask('do', [...args.map(a => ['a', a]), ...secrets.map(x => ['s', x])]);
   } catch {
-    return { ok: false, text: 'The NAS does not answer. Try again.' };
+    return { ok: false, text: SILENT };
   }
 }
 
-// --- Forms --------------------------------------------------------------------------------------------
+// --- Parts: buttons -----------------------------------------------------------------------------------
 
-const alertLine = () => h('p', { class: 'error', role: 'alert' });
+// One press, one run. If the answer takes a moment, the button shows that it works
+async function press(b, go) {
+  if (b.busy) return;
+  b.busy = true;
+  const t = setTimeout(() => b.setAttribute('aria-busy', 'true'), 150);
+  try { return await go(b); } finally {
+    clearTimeout(t);
+    b.busy = false;
+    b.removeAttribute('aria-busy');
+    b.sync?.();
+  }
+}
+const button = (text, go, cls = '', props) => {
+  // Safari does not give a pressed button the focus, so it could not come back later
+  const b = h('button', { type: 'button', class: 'btn ' + cls, onclick: () => { b.focus({ preventScroll: true }); press(b, go); }, ...props }, text);
+  return b;
+};
 
-function announce(text) {
-  const el = document.getElementById('say');
-  if (el) { el.textContent = ''; setTimeout(() => { el.textContent = text; }, 50); }
+async function copy(text, near) {
+  if (window.isSecureContext) try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
+  // The modern way needs HTTPS, this one works everywhere
+  const t = h('textarea', { class: 'sr', readonly: true, value: text });
+  near.after(t);
+  t.select();
+  t.setSelectionRange(0, 999);
+  const ok = document.execCommand('copy');
+  t.remove();
+  near.focus();
+  return ok;
+}
+// An address in a field, with a button that copies it
+function copyable(text, what) {
+  const input = h('input', { readonly: true, value: text, 'aria-label': what, onfocus: e => e.target.select() });
+  let t;
+  const b = button('Copy', async () => {
+    const ok = await copy(text, b);
+    if (!ok) input.focus();
+    b.textContent = ok ? 'Copied' : 'Ctrl+C';
+    speak(ok ? 'Copied' : 'Press Ctrl+C');
+    clearTimeout(t);
+    t = setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  }, 'quiet', { 'aria-label': 'Copy ' + what });
+  return h('div', { class: 'input' }, input, b);
+}
+// The same in a row: the address itself is the button
+function copyCode(text, what, id) {
+  let t;
+  const b = button([h('code', {}, text), pic('copy')], async () => {
+    const ok = await copy(text, b);
+    if (!ok) return say('Copying did not work. The address is ' + text, 'warn', true);
+    speak('Copied');
+    b.classList.add('done');
+    b.lastChild.replaceWith(pic('check'));
+    clearTimeout(t);
+    t = setTimeout(() => { b.classList.remove('done'); b.lastChild.replaceWith(pic('copy')); }, 1500);
+  }, 'quiet copy', { id, 'aria-label': 'Copy ' + what });
+  return b;
 }
 
-function field(text, props, hint) {
-  const input = h('input', { autocapitalize: 'none', spellcheck: 'false', autocomplete: 'off', ...props });
-  const el = h('label', { class: 'field' }, h('span', {}, text), input, hint && h('small', {}, hint));
+// --- Parts: messages and progress ----------------------------------------------------------------------
+
+const toasts = h('div', { id: 'toasts', popover: 'manual' }), voice = h('div', { class: 'sr', role: 'status' });
+document.body.append(toasts, voice);
+function speak(text) {
+  voice.textContent = '';
+  setTimeout(() => { voice.textContent = text; }, 50);
+}
+// A short message at the bottom. Good news goes away by itself, the rest stays until it is closed
+// `act` is [text, what it does], for example to undo what was just done
+function say(text, kind = 'good', stay = kind !== 'good', act) {
+  const el = h('div', { class: 'toast' }, icon(kind), h('div', {}, text), act && button(act[0], () => { el.remove(); act[1](); }, 'quiet'), closer(() => el.remove()));
+  const go = () => { el.matches(':hover,:focus-within') ? setTimeout(go, 1000) : el.remove(); };
+  // Only one piece of good news at a time, and nothing twice
+  [...toasts.children].forEach(t => { if ((!stay && t.classList.contains('brief')) || t.textContent === text) t.remove(); });
+  el.classList.toggle('brief', !stay);
+  overAll(el);
+  speak(text);
+  if (!stay) setTimeout(go, act ? 12000 : 3500);
+  return el;
+}
+// Also visible over a window that is still open
+function overAll(el) {
+  toasts.append(el);
+  if (!toasts.showPopover) return;
+  if (toasts.matches(':popover-open')) toasts.hidePopover();
+  toasts.showPopover();
+}
+const closer = go => button(pic('close'), go, 'quiet round', { 'aria-label': 'Close' });
+
+function meter(what) {
+  const i = h('i'), el = h('div', { class: 'meter', role: 'progressbar', 'aria-label': what, 'aria-valuemin': 0, 'aria-valuemax': 100 }, i);
+  el.set = p => {
+    el.classList.toggle('wait', p == null);
+    i.style.width = p == null ? '' : p + '%';
+    p == null ? el.removeAttribute('aria-valuenow') : el.setAttribute('aria-valuenow', Math.round(p));
+    return el;
+  };
+  return el;
+}
+const empty = (kind, title, text, action, small) => h('div', { class: 'card empty' + (small ? '' : ' all') }, pic(kind), h('b', {}, title), text, action && h('div', {}, action));
+
+// --- Parts: fields and forms ------------------------------------------------------------------------------
+
+let ids = 0;
+// `wrong` looks at the text and returns what is wrong with it, or nothing
+function field(text, props, hint, wrong) {
+  const id = 'f' + ++ids;
+  const input = h('input', { id, autocapitalize: 'none', spellcheck: 'false', autocomplete: 'off', 'aria-describedby': id + 'h', ...props });
+  const note = h('small', { id: id + 'h' }, hint);
+  const el = h('div', { class: 'field' }, h('label', { for: id }, text), h('div', { class: 'input' }, input), note);
   el.input = input;
+  el.text = () => input.value.trim();
+  const mark = bad => {
+    note.textContent = bad || hint || '';
+    note.className = bad ? 'error' : '';
+    bad ? input.setAttribute('aria-invalid', 'true') : input.removeAttribute('aria-invalid');
+    return !bad;
+  };
+  el.check = () => mark(input.value ? wrong?.(input.value) : input.required && 'Fill this in.');
+  input.addEventListener('input', () => { if (input.hasAttribute('aria-invalid')) mark(); });
   return el;
 }
 
-function password(text, auto, hint) {
-  const f = field(text, { type: 'password', autocomplete: auto, maxlength: 64, required: true }, hint);
-  const eye = h('button', { type: 'button', class: 'btn', 'aria-pressed': 'false', onclick() {
+function password(text, auto, least) {
+  const f = field(text, { type: 'password', autocomplete: auto, maxlength: 64, required: true }, least && 'At least ' + least + ' characters',
+    v => v.length < (least || 0) && 'Too short. Use at least ' + least + ' characters.');
+  const eye = button('Show', () => {
     const show = f.input.type === 'password';
     f.input.type = show ? 'text' : 'password';
     eye.setAttribute('aria-pressed', show);
     eye.textContent = show ? 'Hide' : 'Show';
-  } }, 'Show');
-  const wrap = h('span', { class: 'with' });
-  f.input.replaceWith(wrap);
-  wrap.append(f.input, eye);
+  }, 'quiet', { 'aria-pressed': 'false', 'aria-label': 'Show the password' });
+  f.input.after(eye);
   return f;
 }
+// Tells the password manager of the browser whose password it is
+const owner = name => h('input', { class: 'sr', name: 'username', autocomplete: 'username', value: name, readonly: true, tabindex: -1, 'aria-hidden': 'true' });
+const loginName = v => !/^[a-z][a-z0-9_-]*$/.test(v.trim()) && 'Use small letters and numbers, and start with a letter.';
 
-// A form that runs `go` once per press. `go` returns an error text, or nothing.
-function form(kids, submit, go, cancel, danger) {
-  const err = alertLine();
-  const ok = h('button', { class: 'btn ' + (danger ? 'danger' : 'main') }, submit);
-  const f = h('form', { onsubmit: async e => {
+// Runs `go` once per press of `ok`, after all fields were checked. `go` returns an error text, or nothing
+function form(kids, foot, go, cls) {
+  const err = h('p', { class: 'error', role: 'alert' });
+  const ok = foot.querySelector('[type=submit]');
+  const el = h('form', { novalidate: true, class: cls, onsubmit: e => {
     e.preventDefault();
-    if (ok.disabled) return;
-    ok.disabled = true;
-    err.textContent = '';
-    const text = await go();
-    ok.disabled = false;
-    if (text) err.textContent = text;
-  } }, kids, err, h('div', { class: 'acts' }, ok, cancel && h('button', { type: 'button', class: 'btn', onclick: cancel }, 'Cancel')));
-  f.ok = ok;
-  return f;
+    press(ok, async () => {
+      err.textContent = '';
+      const bad = [...el.querySelectorAll('.field')].filter(f => f.check && !f.closest('[hidden]') && !f.check());
+      if (bad.length) return bad[0].input.focus();
+      const text = await go();
+      if (text) { err.textContent = text; err.scrollIntoView({ block: 'nearest' }); }
+    });
+  } }, kids, err, foot);
+  return el;
+}
+const submit = (text, cls = 'main') => h('button', { type: 'submit', class: 'btn ' + cls }, text);
+
+function toggle(text, hint, on) {
+  const input = h('input', { type: 'checkbox', role: 'switch', checked: on });
+  const el = h('label', { class: 'row' }, h('span', {}, h('b', {}, text), h('small', {}, hint)), input);
+  el.input = input;
+  return el;
 }
 
-// Opens a panel under a row. Only one is open at a time, Escape closes it.
-let panel = null;
-function toggle(button, item, build) {
-  const again = panel && panel.button === button;
-  closePanel();
-  if (again) return;
-  const box = h('div', { class: 'box', role: 'group', 'aria-label': button.dataset.label || button.textContent });
-  panel = { button, box };
-  put(box, {}, [build(closePanel)]);
-  box.addEventListener('keydown', e => { if (e.key === 'Escape') closePanel(); });
-  item.append(box);
-  button.setAttribute('aria-expanded', 'true');
-  (box.querySelector('input:not([type=radio]),select,button') || box).focus();
-}
-function closePanel(focus = true) {
-  if (!panel) return;
-  const { button, box } = panel;
-  panel = null;
-  box.remove();
-  button.setAttribute('aria-expanded', 'false');
-  if (focus) button.focus();
-  if (stale) refresh();
-}
-const opener = (id, text, item, build, cls = 'btn small', label) =>
-  h('button', { id, type: 'button', class: cls, 'aria-expanded': 'false', 'aria-label': label, 'data-label': label,
-    onclick: e => toggle(e.currentTarget, item(), build) }, text);
+// Cards to choose from: [value, ...content]
+const choices = (name, title, options, value, change) => h('fieldset', { class: 'choices' }, h('legend', { class: 'sr' }, title), options.map(([v, ...kids]) =>
+  h('label', { class: 'choice' }, h('input', { type: 'radio', name, value: v, checked: v === value, onchange: () => change(v) }), kids)));
 
-// Asks before something that cannot be undone or that interrupts others.
-function sure(text, yes, go, danger = true) {
-  return close => {
-    if (danger) panel.box.classList.add('danger');
-    return form(h('p', {}, text), yes, go, close, danger);
+// --- Parts: windows and dropdowns ----------------------------------------------------------------------------
+
+// A window over the page. The browser keeps everything behind it out of reach, focus goes back afterwards
+function lift(d, from = document.activeElement) {
+  let gone = false, down = false;
+  d.shut = () => {
+    if (gone) return;
+    gone = true;
+    if (d.open) d.close();
+    d.remove();
+    if (from?.hasAttribute('aria-expanded')) from.setAttribute('aria-expanded', 'false');
+    // The page may have been drawn again in the meantime
+    const to = from?.isConnected ? from : document.getElementById(from?.id) || document.getElementById('main');
+    to?.focus();
+    // Safari sometimes needs a moment until the page behind the window can have the focus again
+    if (to && document.activeElement !== to) requestAnimationFrame(() => to.focus());
   };
+  // The back button of a phone closes it too
+  d.addEventListener('close', d.shut);
+  d.addEventListener('pointerdown', e => { down = e.target === d; });
+  // A press beside the window closes it, unless something was typed
+  d.addEventListener('click', e => { if (down && e.target === d && !d.touched) d.shut(); });
+  d.addEventListener('input', () => { d.touched = true; });
+  d.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); d.shut(); }
+    if (e.key !== 'Tab' || d.classList.contains('menu')) return;
+    const all = [...d.querySelectorAll('button,input,a,summary')].filter(x => x.tabIndex >= 0 && x.checkVisibility?.() !== false);
+    const [a, z] = [all[0], all[all.length - 1]], at = document.activeElement;
+    if (e.shiftKey ? at === a || !all.includes(at) : at === z) { e.preventDefault(); (e.shiftKey ? z : a).focus(); }
+  });
+  document.body.append(d);
+  d.showModal();
+  return d;
 }
 
-// Runs a change, then shows the new state. The NAS may add a remark.
-async function apply(args, secrets = [], done = 'Saved.') {
-  const r = await change(args, ...secrets);
-  if (!r.ok) return r.text;
-  notice = r.text || '';
-  const from = panel?.button.id;
-  panel = null;
+// `build` gets a function that closes the window. `first` finds what has the focus at the start
+function dialog(title, build, first) {
+  const id = 'd' + ++ids;
+  const d = h('dialog', { 'aria-labelledby': id });
+  const top = h('h2', { id, tabindex: -1 }, title);
+  const shut = () => d.shut();
+  put(d, null, [h('div', { class: 'head' }, top, closer(shut)), build(shut, d)]);
+  lift(d);
+  focusFirst(d, first, top);
+  return d;
+}
+// On a phone, a field with the focus would bring up the keyboard at once
+const focusFirst = (d, first, top) => ((first && (first !== 'input' || wide('(hover: hover)')) && d.querySelector(first + ':not(.sr)')) || top).focus();
+const windowFoot = (shut, ok, ...more) => h('div', { class: 'foot' }, more, button('Cancel', shut), ok);
+
+// Asks before something that cannot be undone or that interrupts others
+const sure = (title, text, yes, go, danger) => dialog(title, shut =>
+  form(h('div', { class: 'body' }, [text].flat().map(t => h('p', {}, t))), windowFoot(shut, submit(yes, danger ? 'danger' : 'main')), () => go(shut)), danger ? '.foot .btn' : '[type=submit]');
+
+// Runs changes one after the other: [[words], ...passwords]. Then shows the new state and closes the window
+async function apply(shut, done, ...steps) {
+  let said = '';
+  for (const [args, ...secrets] of steps) {
+    const r = await change(args, ...secrets);
+    if (!r.ok) { refresh(); return r.text; }
+    said = r.text || said;
+  }
   await refresh();
-  if (from) document.getElementById(from)?.focus();
-  announce(r.text || done);
+  shut();
+  // The NAS may add a remark
+  said ? say(said, 'info') : say(done);
 }
-let notice = '';
 
-function copyable(text, what) {
-  const input = h('input', { readonly: true, value: text, 'aria-label': what, onfocus: e => e.target.select() });
-  const b = h('button', { type: 'button', class: 'btn', onclick() {
-    // The modern way needs HTTPS, this one works everywhere
-    input.focus();
-    input.select();
-    const ok = document.execCommand('copy');
-    b.textContent = ok ? 'Copied' : 'Press Ctrl+C';
-    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
-  } }, 'Copy');
-  return h('span', { class: 'with' }, input, b);
+// The dropdown: a button and a list that lies over everything, on phones a sheet from below.
+// `options` are [value, text, explanation]
+function pick(title, options, value) {
+  const text = h('span'), b = h('button', { type: 'button', class: 'input pick', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' }, text, pic('down'));
+  const set = v => {
+    b.value = v;
+    text.textContent = options.find(o => o[0] === v)[1];
+    b.setAttribute('aria-label', title + ': ' + text.textContent);
+  };
+  set(value);
+  b.set = set;
+  const show = key => {
+    let typed = '', stamp = 0;
+    const typing = () => Date.now() - stamp < 700;
+    const items = options.map(([v, t, more]) => h('div', { role: 'option', tabindex: -1, 'aria-selected': String(v === b.value), onclick: () => take(v),
+      onpointermove: e => { if (e.pointerType === 'mouse' && document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true }); } },
+      pic('check'), h('span', {}, t, more && h('small', {}, more))));
+    const find = k => {
+      const at = items.indexOf(document.activeElement);
+      typed = typing() ? typed + k : k;
+      stamp = Date.now();
+      // The same letter again goes to the next one that starts with it
+      const word = [...typed].every(c => c === typed[0]) ? typed[0] : typed, from = at + (word.length < 2);
+      for (let i = 0; i < items.length; i++) {
+        const n = (from + i) % items.length;
+        if (options[n][1].toLowerCase().startsWith(word)) return items[n].focus();
+      }
+    };
+    const list = h('div', { role: 'listbox', 'aria-label': title, onkeydown: e => {
+      const at = items.indexOf(document.activeElement), end = items.length - 1;
+      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, PageUp: 0, End: end, PageDown: end }[e.key];
+      if (to != null) items[Math.min(end, Math.max(0, to))].focus();
+      // After Tab, the browser goes on from the button
+      else if (e.key === 'Tab') return take(options[at][0]);
+      else if (e.key === 'Enter' || (e.key === ' ' && !typing())) take(options[at][0]);
+      else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) find(e.key.toLowerCase());
+      else return;
+      e.preventDefault();
+    } }, items);
+    const d = h('dialog', { class: 'menu', 'aria-label': title }, h('b', {}, title), list);
+    const take = v => {
+      const old = b.value;
+      set(v);
+      d.shut();
+      if (v !== old) b.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    b.setAttribute('aria-expanded', 'true');
+    lift(d, b);
+    if (wide('(min-width: 700px)')) place(d, b.getBoundingClientRect());
+    items[options.findIndex(o => o[0] === b.value)].focus();
+    if (key) find(key);
+  };
+  b.addEventListener('click', () => { b.focus({ preventScroll: true }); show(); });
+  b.addEventListener('keydown', e => {
+    const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!letter && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    show(letter && e.key.toLowerCase());
+  });
+  return b;
 }
+// Under the button if there is room, else above, and never over the edge of the window
+function place(d, r) {
+  const W = document.documentElement.clientWidth, H = innerHeight, gap = 4, edge = 8;
+  d.style.minWidth = r.width + 'px';
+  const under = H - r.bottom - gap - edge, over = r.top - gap - edge, up = d.offsetHeight > under && over > under;
+  d.style.maxHeight = Math.max(120, up ? over : under) + 'px';
+  d.style.top = Math.max(edge, up ? r.top - gap - d.offsetHeight : Math.min(r.bottom + gap, H - edge - d.offsetHeight)) + 'px';
+  d.style.left = Math.max(edge, r.left + d.offsetWidth > W - edge ? Math.min(r.right, W - edge) - d.offsetWidth : r.left) + 'px';
+}
+addEventListener('resize', () => document.querySelector('.menu')?.shut());
+// Keep sheets above the keyboard of a phone
+if (window.visualViewport) visualViewport.addEventListener('resize', () => {
+  const keys = innerHeight - visualViewport.height;
+  document.documentElement.style.setProperty('--keys', (visualViewport.scale === 1 && keys > 80 ? keys : 0) + 'px');
+});
 
 // --- What things mean ----------------------------------------------------------------------------------
 
-const LEVELS = [['none', 'No access'], ['read', 'Can open'], ['write', 'Can open and change']];
-const levels = (value, name) => {
-  const el = h('select', { 'aria-label': name }, LEVELS.map(([v, t]) => h('option', { value: v }, t)));
-  el.value = value;
-  return el;
-};
+const LEVELS = [['none', 'No access', 'Cannot open the folder'], ['read', 'Can open', 'Can look at files and copy them'], ['write', 'Can change', 'Can also add, change and delete files']];
 const host = () => conf?.conf?.name || me.name || 'nas';
 const windows = share => '\\\\' + host() + '\\' + share;
 const mac = share => 'smb://' + host() + '.local/' + encodeURIComponent(share);
+// The address in the way of the device that shows the page
+const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
 const shares = () => conf?.conf?.shares || [];
 const people = () => conf?.conf?.users || [];
 const bayName = d => d.bay ? 'Disk ' + d.bay : d.usb ? 'USB disk' : 'External disk';
@@ -222,116 +463,171 @@ const inside = () => (conf?.disks || []).filter(d => d.bay);
 const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.';
 
 function whoOpens(f) {
-  if (f.guest) return 'Everybody, without a password';
-  const can = Object.keys(f.access).filter(u => f.access[u] !== 'none');
-  if (!can.length) return 'Nobody yet';
+  return f.guest ? 'Everybody, without a password' : whoCan(f.access) || 'Nobody yet';
+}
+function whoCan(access) {
+  const can = Object.keys(access).filter(u => access[u] !== 'none');
   return can.length === people().length && can.length > 2 ? 'Everybody' : and(can);
 }
 
+// A disk that did not do its work: the mirror goes on without it until somebody decides. The time it happened, or nothing
+const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed;
 function health(d) {
   const i = d.health;
   const inArray = (live?.arrays || []).some(a => a.failed.includes(d.dev));
-  if (inArray) return ['bad', 'Failed'];
+  if (inArray || gaveUp(d)) return ['bad', 'Stopped working'];
   return {
     good: ['good', 'Healthy'],
     watch: ['warn', 'Has bad spots'],
     bad: ['bad', 'Replace it now'],
   }[i?.health] || ['off', 'Not checked yet'];
 }
+const facts = d => [label(d.bytes), d.health?.temp && d.health.temp + ' °C', live?.sleep?.[d.dev] === 'asleep' && 'asleep'].filter(Boolean).join(', ');
 
-// All worries, the worst first: [kind, text]
+// All worries, the worst first: [kind, text, page that helps]. The first sentence is the title
 function worries() {
   const bad = [], warn = [];
   if (!conf || !live) return [];
   const c = conf.conf || {};
-  if (!live.volumes.length) bad.push('The disks are not available, so nobody can open the folders.');
+  if (!live.volumes.length) bad.push(['The disks are not available. Nobody can open the folders.', 'disks']);
   for (const a of live.arrays) {
     if (!isMirror(a) || a.working >= a.places) continue;
-    const w = a.work;
-    if (w && w.kind === 'recovery') warn.push('The new disk is being filled. Until then there is only one copy of your files.');
-    else bad.push('One disk is missing from the mirror. Your files are fine, but there is only one copy of them.');
+    if (a.work?.kind === 'recovery') warn.push(['The second disk is being filled. Until then there is only one copy of your files.', 'disks']);
+    // The NAS itself says it if a disk has stopped working
+    else if (!live.alerts.some(t => STOPPED.test(t))) bad.push(['One disk is missing from the mirror. ' + ONE_COPY, 'disks']);
   }
   for (const d of inside()) {
     const [k] = health(d);
-    if (k === 'bad') bad.push(bayName(d) + ' is failing. Replace it as soon as you can.');
-    if (k === 'warn') warn.push(bayName(d) + ' has bad spots. Keep a copy of your files somewhere else and plan for a new disk.');
-    if (d.health?.temp >= 55) warn.push(bayName(d) + ' is hot: ' + d.health.temp + ' °C. Give the NAS more air.');
+    if (k === 'bad' && !gaveUp(d)) bad.push([bayName(d) + ' is failing. Replace it as soon as you can.', 'disks']);
+    if (k === 'warn') warn.push([bayName(d) + ' has bad spots. Keep a copy of your files somewhere else and plan for a new disk.', 'disks']);
+    if (d.health?.temp >= 55) warn.push([bayName(d) + ' is hot. It has ' + d.health.temp + ' °C. Give the NAS more air.', 'disks']);
   }
   live.volumes.forEach(([used, all]) => {
-    if (used / all > .9) warn.push('The disks are nearly full. ' + space(all - used) + ' left.');
+    if (used / all > .9) warn.push(['The disks are nearly full. ' + space(all - used) + ' left.', 'folders']);
   });
-  if (!live.fan) warn.push('The fan does not answer.');
-  if (c.sharing === false) bad.push('File sharing is not running.');
-  if (c.bad_line) bad.push('The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.');
-  if (c.update_state === 'rolled-back') warn.push('The last update did not start properly, so the NAS went back to the version before.');
-  for (const t of live.alerts) if (![...bad, ...warn].includes(t)) warn.push(t);
-  return [...bad.map(t => ['bad', t]), ...warn.map(t => ['warn', t])];
+  if (!live.fan) warn.push(['The fan does not answer.']);
+  if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
+  if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
+  if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
+  const u = noUpdates();
+  if (u?.late) warn.push([u.text, 'settings']);
+  // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
+  for (const t of live.alerts) {
+    if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
+    bad.push(STOPPED.test(t) ? [t + ' ' + ONE_COPY, 'retry'] : [t]);
+  }
+  return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
+const STOPPED = /^Disk \d stopped working on /, ONE_COPY = 'Your files are fine, but there is only one copy of them.';
+// Notes are about something that is over. They stay until somebody has read them, on whichever device
+const read = new Set();
+const notes = () => (live?.notes || []).filter(t => !read.has(t));
+
+// The last try to look for updates did not reach the server. `late`: this has been so for more than two weeks
+function noUpdates() {
+  const u = conf?.update || {}, now = conf?.now;
+  if (u.online !== false) return null;
+  // `worked`: the last time it did. 0 is never, and an older system does not say it
+  const text = 'Could not look for updates. ' + (u.worked ? 'Last time it worked: ' + day(u.worked) + '.' : u.worked === 0 ? 'It has never worked so far: the NAS needs internet for this.' : 'The NAS needs internet for this.');
+  return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
+}
+
+const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', 'It has failed once. It is safer to replace it.', 'Try again', async shut => {
+  const r = await change(['disks', 'retry']);
+  if (!r.ok) return r.text;
+  await refresh();
+  shut();
+  say(r.text || 'The disk is in use again.', r.text ? 'info' : 'good');
+  poll();
+});
+const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
 // --- Frame ------------------------------------------------------------------------------------------------
 
 const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], people: ['People', persons], settings: ['Settings', settings] };
-let page = 'home';
+let page = '';
 let tick = [];      // functions that follow the live numbers of the open page
-let timer = 0, stale = false, quiet = false;
+let timer = 0, quiet = false, known = '';
 
-const demo = () => me.demo && h('span', { class: 'tag' }, 'Demo data');
+const main = h('main', { id: 'main', tabindex: -1 });
+const bar = h('header', { class: 'bar' });
+const run = () => tick.forEach(f => f());
+
+function brand(name) {
+  const box = s('rect', { width: 32, height: 32, rx: 8 }), pen = s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', 'stroke-width': 2.4, 'stroke-linecap': 'round' });
+  box.style.fill = 'var(--main)';
+  pen.style.stroke = 'var(--on-main)';
+  const logo = s('svg', { viewBox: '0 0 32 32', 'aria-hidden': 'true' }, box, pen);
+  logo.style.width = logo.style.height = '1.75rem';
+  return h('strong', { class: 'brand' }, logo, name, me.demo && h('span', { class: 'tag' }, 'Demo'));
+}
 function setTitle(t) { document.title = (t ? t + ' · ' : '') + host(); }
+const closeAll = () => document.querySelectorAll('dialog').forEach(d => d.remove());
 
 function show(...kids) {
-  app.replaceChildren(h('div', { id: 'say', class: 'sr', role: 'status' }), ...kids);
+  closeAll();
+  fill(app, kids);
 }
 
 function frame() {
-  const now = Object.hasOwn(PAGES, location.hash.slice(1)) ? location.hash.slice(1) : 'home';
-  const moved = now !== page;
+  // `#folders/Photos/2026` is a place in the page Folders
+  const asked = location.hash.slice(1).split('/')[0], now = Object.hasOwn(PAGES, asked) ? asked : 'home';
+  const fresh = !main.isConnected, moved = fresh || now !== page;
+  // The list of files looks after itself, so that it does not lose its place
+  if (!moved && now === 'folders') { folders(); return strip(); }
   page = now;
-  const focus = document.activeElement?.id;
-  panel = null;
-  stale = false;
   tick = [];
   setTitle(PAGES[page][0]);
-  const main = h('main', { id: 'main', tabindex: -1 }, PAGES[page][1]());
-  show(h('div', { class: 'screen' },
-    h('header', { class: 'bar' }, h('strong', {}, host(), demo()),
-      h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) =>
-        h('a', { id: 'nav-' + k, href: '#' + k, 'aria-current': k === page && 'page' }, t)))),
-    h('div', { id: 'strip' }),
-    notice && h('div', { class: 'strip' }, h('div', {}, notice), h('button', { class: 'btn small', onclick: e => { notice = ''; e.target.parentNode.remove(); } }, 'OK')),
-    main));
-  if (moved) { notice = ''; scrollTo(0, 0); }
-  // What is on the disks may have changed since the NAS last looked
-  if (moved && page === 'disks') change(['disks', 'scan']).then(refresh);
-  if (focus) document.getElementById(focus)?.focus();
+  if (fresh || bar.host !== host()) {
+    bar.host = host();
+    fill(bar, brand(host()), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))));
+  }
+  bar.querySelectorAll('nav a').forEach(a => a.id === 'nav-' + page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  // Only what is inside the page is drawn again, and the focus stays where it was
+  const focus = main.contains(document.activeElement) && document.activeElement.id;
+  if (fresh) show(h('div', { class: 'shell' }, bar, main));
+  fill(main, PAGES[page][1]());
+  if (page === 'folders') drawRows();
+  if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   strip();
-  tick.forEach(f => f());
+  run();
+  if (!moved) return;
+  scrollTo(0, 0);
+  if (!fresh && !wide('(prefers-reduced-motion: reduce)')) main.animate({ opacity: [.3, 1] }, 120);
+  // What is on the disks may have changed since the NAS last looked
+  if (page === 'disks') change(['disks', 'scan']).then(refresh);
 }
+const head = (title, text, action, sign) => h('div', { class: 'top' }, h('div', {}, sign, h('div', {}, h('h1', {}, title), text && h('p', {}, text))), action);
 
 // Work in progress and its result, on every page
+let job = null;
 function strip() {
-  const el = document.getElementById('strip'), j = live?.job;
-  if (!el) return;
-  const run = j?.state === 'run';
-  const quietJob = !run && (!j?.text || j.name === 'speed' || store.get('seen') === j.at);
-  if (!j || quietJob) return el.replaceChildren();
-  const key = [j.state, j.text, j.percent].join();
-  if (el.dataset.key === key && el.firstChild) return;
-  el.dataset.key = key;
-  el.replaceChildren(h('div', { class: 'strip' + (j.state === 'failed' ? ' bad' : ''), role: run ? null : 'status' },
-    h('div', {}, h('b', {}, j.text), run && j.percent != null && [' ', j.percent, ' %', meter(j.percent, j.text)]),
-    !run && h('button', { class: 'btn small', onclick() { store.set('seen', j.at); el.replaceChildren(); } }, 'OK')));
-}
-
-function meter(percent, what) {
-  const i = h('i');
-  i.style.width = percent + '%';
-  return h('div', { class: 'meter', role: 'progressbar', 'aria-label': what, 'aria-valuenow': Math.round(percent), 'aria-valuemin': 0, 'aria-valuemax': 100 }, i);
+  const j = live?.job, on = j?.state === 'run';
+  // The speed of a disk is shown where it was asked for
+  const none = !j || !j.text || (j.name === 'speed' && (!on || page === 'disks')) || (!on && store.get('seen') === j.at);
+  if (none || job?.at !== j.at || job.on !== on || !job.el.isConnected) {
+    job?.el.remove();
+    job = null;
+    if (none) return;
+    const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
+      : say(j.text, j.state === 'failed' ? 'bad' : 'good', true);
+    if (on) { toasts.append(el); speak(j.text); }
+    else el.lastChild.addEventListener('click', () => store.set('seen', j.at));
+    job = { at: j.at, on, el };
+  }
+  if (!on) return;
+  job.el.querySelector('span').textContent = j.percent == null ? '' : j.percent + ' %';
+  job.el.querySelector('.meter').set(j.percent);
 }
 
 async function refresh() {
   try { conf = await ask('state'); } catch { return; }
-  if (panel) { stale = true; return; }
-  if (me.phase === 'ready') frame();
+  // The page is only drawn again if something is different
+  const { now, ...rest } = conf;
+  const key = JSON.stringify([rest, live?.volumes.length, live?.arrays.map(({ work, ...a }) => a)]);
+  const same = key === known;
+  known = key;
+  if (me.phase === 'ready' && !same) frame();
 }
 
 async function poll() {
@@ -346,12 +642,12 @@ async function poll() {
     note();
     offline(false);
     if (me.phase === 'ready') {
-      if (!conf || (old && old.rev !== live.rev)) await refresh();
-      else if (old?.job?.state === 'run' && live.job?.state !== 'run') await refresh();
+      const over = old?.job?.state === 'run' && live.job?.state !== 'run';
+      if (!conf || over || (old && old.rev !== live.rev)) await refresh();
+      if (over && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
       strip();
-      if (old?.job?.state === 'run' && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
     }
-    tick.forEach(f => f());
+    run();
   } catch (e) {
     if (!(e instanceof Gone)) throw e;
     if (me.user) offline(true);
@@ -360,22 +656,23 @@ async function poll() {
   timer = setTimeout(poll, page === 'home' && me.phase === 'ready' ? 1000 : 2000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+addEventListener('resize', run);
 addEventListener('hashchange', () => {
-  if (me.phase === 'ready' && me.user) { frame(); document.getElementById('main')?.focus(); poll(); }
+  if (me.phase === 'ready' && me.user) { closeAll(); frame(); (page === 'folders' ? listBox : main).focus({ preventScroll: true }); poll(); }
 });
 
+let lost = null;
 function offline(on) {
-  let el = document.getElementById('offline');
-  if (!on) return el?.remove();
-  if (el) return;
-  el = h('div', { id: 'offline', class: 'strip bad', role: 'alert' }, h('div', {}, h('b', {}, 'The NAS does not answer.'), ' Trying again…'));
-  app.querySelector('.screen')?.prepend(el);
+  if (on === !!lost) return;
+  document.body.classList.toggle('away', on);
+  lost?.remove();
+  lost = on ? say('The NAS does not answer. Trying again…', 'bad') : null;
 }
 
 // --- Home ----------------------------------------------------------------------------------------------------
 
 const POINTS = 61;
-const flow = [];   // one entry per second: [to the PC, to the NAS] in bytes per second
+const flow = [];   // one entry per second: { at, tx: to the PC, rx: to the NAS } in bytes per second
 
 function note() {
   if (!last?.net || !live.net) return;
@@ -385,75 +682,143 @@ function note() {
   flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx') });
   while (flow.length && flow[0].at < live.ms - 66000) flow.shift();
 }
-const speed = b => (b >= 1e6 ? num(b / 1e6, b < 1e7 ? 1 : 0) + ' MB/s' : num(b / 1e3, 0) + ' KB/s');
+// Always the same unit, so that the number does not jump
+const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 1e6, 0)) + ' MB/s';
+
+// `read` returns { share, text, hot, more: [share, text] }
+function ring(name, read) {
+  const C = 2 * Math.PI * 52;
+  const arc = cls => s('circle', { class: 'arc ' + cls, cx: 60, cy: 60, r: 52 });
+  const a = arc(''), b = arc('more'), t = s('text', { x: 60, y: 61 }, '–');
+  const text = h('small'), extra = h('small');
+  const drawing = s('svg', { viewBox: '0 0 120 120', role: 'img' }, s('circle', { cx: 60, cy: 60, r: 52 }), b, a, t);
+  const el = h('div', { class: 'ring' }, drawing, h('b', {}, name), text, extra);
+  const set = (c, from, share) => {
+    c.setAttribute('stroke-dasharray', C * share + ' ' + C);
+    c.setAttribute('stroke-dashoffset', -C * from);
+    // Even an empty arc would show its round ends
+    c.style.visibility = share < .005 ? 'hidden' : '';
+  };
+  const words = (into, key, now) => {
+    if (into.now === now) return;
+    into.now = now;
+    fill(into, key && h('i', { class: 'key ' + key }), now);
+  };
+  tick.push(() => {
+    const r = read(), p = r && Math.round(r.share * 100) + '%', more = r?.more;
+    t.textContent = p || '–';
+    set(a, 0, r ? r.share : 0);
+    set(b, more ? r.share : 0, more ? more[0] : 0);
+    words(text, more && 'one', r ? r.text : 'Not available');
+    words(extra, 'more', more ? more[1] : '');
+    extra.hidden = !more;
+    el.classList.toggle('hot', !!r?.hot);
+    drawing.setAttribute('aria-label', name + ': ' + (p || 'not available'));
+  });
+  return el;
+}
+const mb = kb => num(kb / 1024, 0) + '\u00a0MB';
+
+// What the mirror is doing, with the time it still needs. Hidden while it rests
+function progress(cls) {
+  const name = h('b'), time = h('span'), bar = meter('Progress'), text = h('small');
+  const el = h('section', { class: cls, hidden: true }, h('div', { class: 'line' }, name, time), bar, text);
+  tick.push(() => {
+    const w = (live?.arrays || []).find(isMirror)?.work;
+    el.hidden = !w;
+    if (!w) return;
+    name.textContent = {
+      // After a power cut, a mirror that is older than its first check does this too, but only for a moment
+      resync: conf?.check ? 'Making both disks equal again' : 'Copying your disks for the first time',
+      recovery: 'Copying everything to the second disk', check: 'Comparing the two disks',
+    }[w.kind] || 'The mirror is busy';
+    time.textContent = w.minutes ? left(w.minutes) : w.done == null ? 'Waiting' : '';
+    bar.set(w.done == null ? null : w.done / 10);
+    text.textContent = (w.done == null ? '' : Math.floor(w.done / 10) + ' % done. ') + 'You can use the NAS meanwhile.';
+  });
+  return el;
+}
 
 function home() {
-  const verdict = h('div', { class: 'verdict' }), more = h('ul', { class: 'more' });
-  const C = 2 * Math.PI * 52;
-  const ring = (name, read) => {
-    const v = s('circle', { class: 'v', cx: 60, cy: 60, r: 52, fill: 'none', 'stroke-width': 9, 'stroke-dasharray': '0 ' + C });
-    const t = s('text', { x: 60, y: 61 }, '–'), sub = h('small', {}, ' ');
-    const pic = s('svg', { viewBox: '0 0 120 120', role: 'img' }, s('circle', { class: 't', cx: 60, cy: 60, r: 52, fill: 'none', 'stroke-width': 9 }), v, t);
-    const el = h('div', { class: 'ring' }, pic, h('b', {}, name), sub);
-    tick.push(() => {
-      const r = read();
-      const p = r ? Math.round(r[0] * 100) : null;
-      t.textContent = r ? p + '%' : '–';
-      v.setAttribute('stroke-dasharray', (r ? Math.max(C * r[0], .1) : 0) + ' ' + C);
-      v.style.visibility = p ? '' : 'hidden';
-      sub.textContent = r ? r[1] : 'Not available';
-      el.classList.toggle('warn', !!r && !!r[2]);
-      pic.setAttribute('aria-label', name + ': ' + (r ? p + ' percent used' : 'not available'));
-    });
-    return el;
-  };
-  let first = '';
+  const top = h('div'), list = h('section', { class: 'card work', hidden: true });
+  // Many folders would make Home long, they have their own page
+  const few = shares().length > 6 ? 5 : undefined;
+  let first;
   tick.push(() => {
-    const w = worries();
-    const key = JSON.stringify(w);
-    if (key === first) return;
-    first = key;
-    verdict.replaceChildren(icon(w.length ? w[0][0] : 'good', 24), h('h1', {}, w.length ? w[0][1] : 'Everything is fine'));
-    more.replaceChildren(...w.slice(1).map(x => h('li', {}, x[1])));
+    const w = worries(), n = w.length;
+    for (const t of notes()) w.push(['info', t, 'read']);
+    if (conf?.update?.version) w.push(['info', 'An update is ready. ' + called(conf.update), 'settings']);
+    const key = JSON.stringify(w), up = 'The NAS has been on for ' + span(live?.up || 0) + '.';
+    if (key + up === first) return;
+    first = key + up;
+    // What helps: another page, or for a note that it was read
+    const go = (p, t) => p === 'read' ? button('OK', async () => {
+      // Away at once. The NAS deletes it for all devices
+      read.add(t);
+      run();
+      main.focus();
+      const r = await change(['note', 'read', t]);
+      if (r.ok) return;
+      read.delete(t);
+      say(r.text, 'warn');
+      run();
+    }, '', { 'aria-label': 'OK, do not show this again' })
+      : p === 'retry' ? button('Try again', () => { retry(inside().find(gaveUp)); }, '', { id: 'retry' })
+        : p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
+    const sign = icon(n ? w[0][0] : 'good', '1.7rem'), fine = 'Everything is fine';
+    // One thing is said at the top, more get a list
+    list.hidden = w.length < 2;
+    const [title, text] = !list.hidden ? [n > 1 ? n + ' things need your attention' : n ? 'One thing needs your attention' : fine, up] : n ? halves(w[0][1]) : [fine, w[0]?.[1] || up];
+    fill(top, head(title, text, list.hidden && w[0] && go(w[0][2], w[0][1]), sign));
+    fill(list, !list.hidden && w.map(([kind, t, p]) => {
+      const [title, text] = halves(t);
+      return h('div', { class: 'row' }, h('div', { class: 'worry' }, icon(kind, '1.25rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text))), go(p, t));
+    }));
   });
-  const u = conf?.update;
-  return [
-    verdict, more,
-    u?.version && h('p', { class: 'more' }, 'An update is ready. ', h('a', { href: '#settings' }, 'See Settings')),
-    h('div', { class: 'rings' },
-      ring('Storage', () => {
-        const v = live?.volumes || [];
-        if (!v.length) return null;
-        const used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0);
-        return [used / all, space(used) + ' of ' + space(all), used / all > .9];
-      }),
-      ring('Processor', () => {
-        if (!live?.cpu) return null;
-        const d = last?.cpu ? live.cpu[1] - last.cpu[1] : 0;
-        const p = d > 0 ? (live.cpu[0] - last.cpu[0]) / d : live.cpu[0] / live.cpu[1];
-        return [Math.min(1, Math.max(0, p)), live.chip ? live.chip + ' °C' : 'On for ' + span(live.up)];
-      }),
-      ring('Memory', () => live?.memory && [live.memory[0] / live.memory[1], num(live.memory[0] / 1024, 0) + ' of ' + num(live.memory[1] / 1024, 0) + ' MB'])),
-    graph(),
-    h('div', { class: 'two' },
-      h('section', {}, h('h2', {}, 'Disks'), inside().map(d => h('div', { class: 'row' },
-        h('span', {}, bayName(d), h('small', {}, [label(d.bytes), d.health?.temp && d.health.temp + ' °C', live?.sleep?.[d.dev] === 'asleep' && 'asleep'].filter(Boolean).join(', '))),
-        state(...health(d)))),
-        !inside().length && h('p', { class: 'soft' }, 'No disks found.')),
-      h('section', { class: 'flat' }, h('h2', {}, 'Folders'), shares().map(f => h('div', { class: 'row' },
-        h('span', {}, f.name, h('small', {}, whoOpens(f))), h('code', { class: 'soft' }, windows(f.name)))),
-        !shares().length && h('p', { class: 'soft' }, h('a', { href: '#folders' }, 'Make your first folder'))))];
+  return [top, list, progress('card work'),
+    h('div', { class: 'cols' },
+      h('div', { class: 'stack' },
+        h('section', { class: 'card rings', 'aria-label': 'Now' },
+          ring('Storage', () => {
+            const v = live?.volumes || [];
+            if (!v.length) return null;
+            const used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0);
+            return { share: used / all, text: space(used) + ' of ' + space(all), hot: used / all > .9 };
+          }),
+          ring('Processor', () => {
+            if (!live?.cpu) return null;
+            const d = last?.cpu ? live.cpu[1] - last.cpu[1] : 0;
+            const p = d > 0 ? (live.cpu[0] - last.cpu[0]) / d : live.cpu[0] / live.cpu[1];
+            return { share: Math.min(1, Math.max(0, p)), text: live.chip ? live.chip + ' °C' : 'On for ' + span(live.up) };
+          }),
+          ring('Memory', () => {
+            const [used, all, files] = live?.memory || [];
+            if (!all) return null;
+            // What programs do not need keeps files that were read. Without this, memory looks unused
+            return files ? { share: used / all, text: mb(used) + ' programs', more: [files / all, mb(files) + ' speeds up files'] } : { share: used / all, text: mb(used) + ' of ' + mb(all) };
+          })),
+        graph()),
+      h('div', { class: 'stack' },
+        h('section', { class: 'card' }, h('h2', {}, 'Disks'), inside().map(d => {
+          const small = h('small');
+          tick.push(() => { small.textContent = facts(d); });
+          return h('div', { class: 'row' }, h('span', {}, bayName(d), small), state(...health(d)));
+        }), !inside().length && h('p', { class: 'soft' }, 'No disks found.')),
+        h('section', { class: 'card last' }, h('h2', {}, 'Folders'), shares().slice(0, few).map((f, n) => h('div', { class: 'row' },
+          h('span', {}, h('a', { href: hashOf([f.name]), class: 'plainly' }, f.name), h('small', {}, whoOpens(f))), copyCode(address(f.name), 'the address of ' + f.name, 'copy-' + n))),
+          few && h('div', { class: 'row' }, h('span', { class: 'soft' }, many(shares().length - few, 'more folder')), h('a', { class: 'btn quiet go', href: '#folders' }, 'All folders', pic('next'))),
+          !shares().length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')))))];
 }
 
 function graph() {
-  const svg = s('svg', { role: 'img', 'aria-label': 'Network speed over the last minute' });
+  const svg = s('svg', { role: 'img', 'aria-label': 'Network speed in the last minute' });
   const tip = h('div', { id: 'tip', hidden: true });
   const box = h('div', { id: 'net' }, svg, tip);
   const tx = h('b', {}, '–'), rx = h('b', {}, '–');
-  const L = 34, R = 6, T = 10, B = 18, H = 150;
+  const L = 30, R = 2, T = 8, B = 22;
   let aim = null;
   const draw = () => {
-    const W = box.clientWidth;
+    const W = box.clientWidth, H = box.clientHeight;
     if (!W) return;
     const now = flow[flow.length - 1];
     if (now) { tx.textContent = speed(now.tx); rx.textContent = speed(now.rx); }
@@ -466,27 +831,30 @@ function graph() {
     const line = k => seen.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(f[k]).toFixed(1)).join('');
     const both = (k, c) => seen.length > 1 ? [
       s('path', { class: 'area ' + c, d: line(k) + 'L' + x(seen[seen.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(seen[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
-      s('path', { class: 'line ' + c, d: line(k), fill: 'none' })] : [];
+      s('path', { class: c, d: line(k) })] : [];
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     let mark = [];
-    if (aim != null && seen.length) {
+    tip.hidden = aim == null || !seen.length;
+    if (!tip.hidden) {
       const f = seen.reduce((a, b) => Math.abs(x(b) - aim) < Math.abs(x(a) - aim) ? b : a);
       mark = s('line', { class: 'aim', x1: x(f), x2: x(f), y1: T, y2: y(0) });
-      tip.replaceChildren(h('div', {}, Math.round((end - f.at) / 1000) + ' s ago'), h('div', {}, 'To your PC ', h('b', {}, speed(f.tx))), h('div', {}, 'To the NAS ', h('b', {}, speed(f.rx))));
-      tip.hidden = false;
-      tip.style.left = Math.min(W - tip.offsetWidth, Math.max(0, x(f) + 10)) + 'px';
-    } else tip.hidden = true;
+      fill(tip, h('div', { class: 'soft' }, Math.round((end - f.at) / 1000) + ' s ago'), h('div', {}, h('i', { class: 'key' }), 'To your PC ', h('b', {}, speed(f.tx))), h('div', {}, h('i', { class: 'key up' }), 'To the NAS ', h('b', {}, speed(f.rx))));
+      const w = tip.offsetWidth;
+      tip.style.left = (x(f) + 12 + w > W ? Math.max(0, x(f) - 12 - w) : x(f) + 12) + 'px';
+    }
     svg.replaceChildren(
-      ...[0, top / 2, top].flatMap(v => [s('line', { class: 'grid', x1: L, x2: W - R, y1: y(v * 1e6), y2: y(v * 1e6) }), s('text', { x: L - 8, y: y(v * 1e6) + 4, 'text-anchor': 'end' }, String(v))]),
+      // More lines when there is more room
+      ...(H > 350 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v * 1e6), y2: y(v * 1e6) }), s('text', { x: L - 8, y: y(v * 1e6) + 4, 'text-anchor': 'end' }, String(v))]),
       ...both('tx', 's1'), ...both('rx', 's2'),
-      s('text', { x: L, y: H - 1 }, '1 min ago'), s('text', { x: W - R, y: H - 1, 'text-anchor': 'end' }, 'now, MB/s'), ...[mark].flat());
+      s('text', { x: L, y: H - 3 }, '1 minute ago'), ...(W > 900 ? [s('text', { x: (L + W - R) / 2, y: H - 3, 'text-anchor': 'middle' }, '30 s ago')] : []), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, 'now, MB/s'), ...[mark].flat());
   };
-  box.addEventListener('pointermove', e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); });
+  const point = e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); };
+  box.addEventListener('pointermove', point);
+  box.addEventListener('pointerdown', point);
   box.addEventListener('pointerleave', () => { aim = null; draw(); });
   tick.push(draw);
-  onresize = draw;
-  return [h('div', { class: 'nethead' }, h('h2', {}, 'Network, last minute'),
-    h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'down' }), 'To your PC ', tx), h('span', {}, h('i', { class: 'up' }), 'To the NAS ', rx))), box];
+  return h('section', { class: 'card last netcard' }, h('div', { class: 'line' }, h('h2', {}, 'Network'),
+    h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'key' }), 'To your PC ', tx), h('span', {}, h('i', { class: 'key up' }), 'To the NAS ', rx))), box);
 }
 
 // --- Disks ------------------------------------------------------------------------------------------------------
@@ -507,22 +875,31 @@ function disks() {
   const members = new Set((live?.arrays || []).flatMap(a => a.disks));
   const broken = (live?.arrays || []).find(a => isMirror(a) && a.working < a.places);
   const alone = scan.mode === 'single' && scan.data === 'ok';
-  const free = inside().filter(d => !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member'));
+  const wanted = (broken || alone) && !broken?.work;
+  const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
+  const bays = inside().map(d => d.bay);
   const sticks = (conf?.disks || []).filter(d => d.usb);
 
-  return [h('h1', {}, 'Disks'), h('p', {}, layout(scan)),
-    scan.looking && h('p', { class: 'soft' }, 'Looking for disks… One can need up to a minute to get going.'),
-    h('section', {}, inside().map(d => oneDisk(d))),
-    (broken || alone) && !(broken?.work) && free.map(d => {
-      const item = h('div', { class: 'item' });
-      item.append(h('div', { class: 'row' }, h('span', {}, h('b', {}, bayName(d) + ' is not in use'),
-        h('small', {}, alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing disk.')),
-        opener('repair', 'Use this disk', () => item, close => { panel.box.classList.add('danger'); return eraser('repair', [d.dev], close); })));
-      return h('section', {}, item);
-    }),
+  return [head('Disks', layout(scan)), h('div', { class: 'grid wide' },
+    inside().map(d => oneDisk(d, free(d) && 'Not in use. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing disk.'))),
+    scan.looking ? empty('disks', 'Looking for disks…', 'One can need up to a minute to get going.')
+      : !bays.length ? empty('disks', 'No disks found', 'Push a disk into the NAS until it clicks.')
+        : wanted && [1, 2].filter(b => !bays.includes(b)).map(b => empty('disks', 'No disk ' + b, alone ? 'Push in a second disk to keep a copy of everything.' : 'Push in a new disk, at least as large as the other one.', null, 1)),
     mirror(),
-    sticks.map(d => h('section', {}, h('div', { class: 'row' }, h('span', {}, h('b', {}, 'USB: ' + (d.model || 'disk')), h('small', {}, label(d.bytes) + '. The button on the front of the NAS does the same.')),
-      h('button', { id: 'usb', class: 'btn small', onclick: async e => { e.target.disabled = true; const r = await change(['usb', 'copy']); if (!r.ok) { notice = r.text; frame(); } poll(); } }, 'Copy to the NAS'))))];
+    sticks.map(d => h('section', { class: 'card all' }, h('div', { class: 'row fold' }, h('span', {}, h('b', {}, 'USB: ' + (d.model || 'disk')), h('small', {}, label(d.bytes) + '. The button on the front of the NAS does the same.')),
+      work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb')))))];
+}
+// A button that starts a job shows that it works until the job is over
+function work(b, name) {
+  let was = false;
+  b.sync = () => {
+    const on = live?.job?.name === name && live.job.state === 'run';
+    if (on) b.setAttribute('aria-busy', b.busy = true);
+    else if (was) { b.busy = false; b.removeAttribute('aria-busy'); }
+    was = on;
+  };
+  tick.push(b.sync);
+  return b;
 }
 
 function layout(scan) {
@@ -534,271 +911,846 @@ function layout(scan) {
   return 'One disk. If it fails, you lose what is on it.';
 }
 
-function oneDisk(d) {
-  const i = d.health || {};
-  const item = h('div', { class: 'item' });
+const opened = {};
+function oneDisk(d, free) {
+  const i = d.health || {}, gone = gaveUp(d);
   const list = [
-    ['Model', i.model || d.model], ['Serial number', i.serial], ['Size', label(d.bytes)],
-    ['Temperature', i.temp && i.temp + ' °C'],
     ['In use for', i.hours != null && span(i.hours * 3600) + ' (' + num(i.hours, 0) + ' hours)'],
     ['Bad spots', i.moved != null && (i.moved ? many(i.moved, 'sector') + ' replaced by spare ones' : 'none')],
     ['Unsure spots', i.waiting ? many(i.waiting, 'sector') : null],
-    ['Right now', { awake: 'Running', asleep: 'Asleep' }[live?.sleep?.[d.dev]]],
+    ['Model', i.model || d.model], ['Serial number', i.serial],
   ].filter(x => x[1]);
-  const result = h('p', { role: 'status' });
-  const test = h('button', { id: 'speed-' + d.dev, class: 'btn small', async onclick() {
-    test.disabled = true;
+  const small = h('small'), said = h('p', { class: 'said', role: 'status' });
+  const test = work(button('Test the speed', async () => {
     const r = await change(['disks', 'speed', d.dev]);
-    if (!r.ok) { result.textContent = r.text; test.disabled = false; }
-    poll();
-  } }, 'Test the speed');
+    said.textContent = r.ok ? '' : r.text;
+    await poll();
+  }, '', { id: 'speed-' + d.dev }), 'speed');
   tick.push(() => {
-    const j = live?.job;
-    if (j?.name !== 'speed') return;
-    test.disabled = j.state === 'run';
-    const r = j.result;
+    small.textContent = facts(d);
+    const r = live?.job?.name === 'speed' && live.job.result;
     if (r?.dev !== d.dev) return;
     const avg = Math.round((r.start + r.middle + r.end) / 3);
-    result.textContent = 'Reads ' + avg + ' MB/s on average: ' + r.start + ' at the start, ' + r.end + ' at the end. '
+    said.textContent = 'Reads ' + avg + ' MB/s on average: ' + r.start + ' at the start, ' + r.end + ' at the end. '
       + (r.end >= 112 ? 'That is faster than the network cable.' : 'The network cable can carry about 112 MB/s.');
   });
-  item.append(h('div', { class: 'row' }, h('span', {}, h('b', {}, bayName(d)), h('small', {}, [label(d.bytes), i.temp && i.temp + ' °C'].filter(Boolean).join(', '))), state(...health(d))),
-    h('details', { ontoggle: e => { opened[d.dev] = e.target.open; }, open: opened[d.dev] },
-      h('summary', {}, 'Details'), h('dl', {}, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      h('div', { class: 'acts' }, test), result));
-  return item;
+  return h('section', { class: 'card' },
+    h('div', { class: 'row' }, h('div', {}, h('h2', {}, bayName(d)), small), state(...health(d))),
+    (free || gone) && h('div', { class: 'row fold' }, h('span', {}, gone ? 'It stopped working on ' + day(gone) + '. The mirror goes on without it. Replace it, or try it again.' : free),
+      h('div', { class: 'acts' }, gone && button('Try again', () => { retry(d); }, '', { id: 'again' }), free && button('Use this disk', () => { eraser('repair', [d.dev]); }, gone ? '' : 'main', { id: 'repair' }))),
+    h('details', { ontoggle: e => { opened[d.dev] = e.target.open; }, open: opened[d.dev] ?? wide('(min-width: 700px)') },
+      h('summary', { id: 'more-' + d.dev }, 'Details', pic('down')), h('dl', {}, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])), test, said));
 }
-const opened = {};
 
 function mirror() {
-  const a = live?.arrays.find(isMirror);
-  if (!a) return null;
-  const text = h('p', { class: 'soft' }), bar = h('div');
-  const button = h('button', { id: 'check', class: 'btn small', async onclick() {
-    button.disabled = true;
+  if (!live?.arrays.some(isMirror)) return null;
+  const text = h('small');
+  const check = button('Compare now', async () => {
     const r = await change(['disks', 'check']);
-    if (!r.ok) text.textContent = r.text;
-    poll();
-  } }, 'Check now');
+    if (!r.ok) say(r.text, 'warn');
+    await poll();
+  }, '', { id: 'check' });
+  const rest = h('div', { class: 'row fold' }, h('div', {}, h('h2', {}, 'Mirror'), text), check);
+  const el = h('section', { class: 'card all' }, rest, progress(''));
   tick.push(() => {
-    const m = live.arrays.find(x => x.name === a.name);
-    const w = m?.work;
-    button.hidden = !!w || !m || m.working < m.places;
-    const names = { resync: 'Making the two disks equal. You can use the NAS meanwhile.', recovery: 'Filling the new disk. You can use the NAS meanwhile.', check: 'Comparing the two disks.' };
-    text.textContent = w ? names[w.kind] || 'The mirror is busy.'
-      : m && m.working < m.places ? 'One disk is missing.'
-        : conf?.check ? 'Last compared on ' + day(conf.check) + '. This happens every month by itself.' : 'The two disks are compared every month by themselves.';
-    bar.replaceChildren(...(w?.done != null ? [meter(w.done / 10, 'Progress'), h('small', {}, num(w.done / 10, 1) + ' %' + (w.minutes ? ', about ' + span(w.minutes * 60) + ' left' : ''))] : []));
+    const m = live.arrays.find(isMirror);
+    rest.hidden = !!m?.work;
+    el.hidden = !m?.work && !(m?.working >= m?.places);
+    text.textContent = (conf?.check ? 'Last compared on ' + day(conf.check) + '. ' : '') + 'The two disks are compared every month by themselves.';
   });
-  return h('section', {}, h('div', { class: 'row plainrow' }, h('h2', {}, 'Mirror'), button), text, bar);
+  return el;
 }
 
-// Lists what will be erased and wants a typed word. After setup it also wants the password.
-function eraser(mode, devs, close, done) {
-  const box = h('div', {}, h('p', {}, 'Looking at the disks…'));
+// Lists what will be erased and wants a typed word. After the setup it also wants the password
+const eraser = (mode, devs, done) => dialog(devs.length > 1 ? 'Erase both disks?' : 'Erase this disk?', (shut, d) => {
+  const box = h('div', { class: 'body' }, h('p', {}, 'Looking at the disks…'), meter('Looking').set());
   (async () => {
     const r = await change(['disks', 'plan', mode, ...devs]);
-    if (!r.ok) return box.replaceChildren(h('p', { class: 'error', role: 'alert' }, r.text), h('div', { class: 'acts' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Back')));
+    if (!d.isConnected) return;
+    if (!r.ok) return fill(box, h('p', { class: 'error', role: 'alert' }, r.text));
     const plan = JSON.parse(r.text);
-    const word = field('Type ERASE to go on', { maxlength: 5, required: true, autocapitalize: 'characters' });
+    const word = field('Type ERASE to go on', { maxlength: 5, required: true, autocapitalize: 'characters' }, '', v => v.trim() !== 'ERASE' && 'Type the word ERASE in capital letters.');
     const pw = me.phase === 'ready' && password('Your password', 'current-password');
-    box.replaceChildren(form([
-      h('p', {}, h('b', {}, 'Everything on ' + (plan.disks.length > 1 ? 'these disks' : 'this disk') + ' will be erased for good:')),
-      h('ul', { class: 'gap' }, plan.disks.map(d => h('li', {}, bayName(d) + ', ' + label(d.bytes) + ', ' + d.model + (d.serial ? ', serial number ' + d.serial : '') + ': ',
-        h('b', {}, { blank: 'empty', feather: 'data from an earlier featherNAS' }[d.state] || (d.detail ? 'has data (' + d.detail + ')' : 'has data'))))),
-      h('div', { class: 'gap' }, word, pw)], 'Erase', async () => {
-      const r = await change(['disks', 'create', plan.token, word.input.value.trim()], pw ? pw.input.value : '');
+    box.replaceWith(form(h('div', { class: 'body' }, h('div', { class: 'warned' },
+      h('b', {}, 'Everything on ' + (plan.disks.length > 1 ? 'these disks' : 'this disk') + ' will be gone for good:'),
+      h('ul', {}, plan.disks.map(d => h('li', {}, bayName(d) + ', ' + label(d.bytes) + ': ', h('b', {}, { blank: 'empty', feather: 'data from an earlier featherNAS' }[d.state] || (d.detail ? 'has data (' + d.detail + ')' : 'has data')),
+        h('br'), h('small', {}, d.model + (d.serial ? ', serial number ' + d.serial : '')))))), word, pw && owner(me.user), pw), windowFoot(shut, submit('Erase', 'danger')), async () => {
+      const r = await change(['disks', 'create', plan.token, word.text()], pw ? pw.input.value : '');
       if (!r.ok) return r.text;
-      if (done) done(); else { panel = null; await refresh(); }
+      if (done) await done(); else await refresh();
+      shut();
       poll();
-    }, close, true));
-    word.input.focus();
+    }));
+    focusFirst(d, 'input', d.querySelector('h2'));
   })();
   return box;
-}
+});
 
-// --- Folders -------------------------------------------------------------------------------------------------------
+// --- Folders and people ---------------------------------------------------------------------------------------------
 
-const access = selects => Object.entries(selects).map(([k, el]) => k + '=' + el.value);
+const words = picks => Object.entries(picks).map(([k, el]) => k + '=' + el.value);
+// One dropdown per name, for the access to a folder or of a person
 const accessRows = (names, value) => {
-  const selects = {};
-  const rows = names.map(n => h('div', { class: 'row' }, h('span', {}, n), selects[n] = levels(value(n), 'Access for ' + n)));
-  return [selects, rows];
+  const picks = {};
+  return [picks, names.map(n => h('div', { class: 'row' }, h('span', {}, n), picks[n] = pick('Access for ' + n, LEVELS, value(n))))];
 };
 
+// --- Folders: a list like in the Explorer ---------------------------------------------------------------------
+
+// Names are bytes. One that is no UTF-8 comes from the NAS as \udc80 to \udcff and goes back as %80 to %ff, so that
+// every file can be opened, however strange its name is
+const code = s => s.split(/([\uDC80-\uDCFF])/u).map((x, i) => i % 2 ? '%' + (x.charCodeAt(0) - 0xDC00).toString(16) : encodeURIComponent(x)).join('');
+const decode = t => t.replace(/(%[\da-f]{2})+/gi, all => {
+  let o = '';
+  for (let b = all.match(/%../g); b.length;) {
+    let c = null, n = 4;
+    while (c == null && n) try { c = decodeURIComponent(b.slice(0, n).join('')); } catch { n--; }
+    o += c ?? String.fromCharCode(0xDC00 + parseInt(b[0].slice(1), 16));
+    b = b.slice(n || 1);
+  }
+  return o;
+});
+// How a name is shown: control characters as visible signs, and nothing that turns the direction of writing
+const safe = s => s.replace(/[\0-\x1f]/g, c => String.fromCharCode(0x2400 + c.charCodeAt(0)))
+  .replace(/[\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\ud800-\udfff]/gu, '\ufffd');
+const BIN = 'Recycle bin';
+const order = new Intl.Collator('en', { numeric: true }).compare;
+
+const KINDS = { Picture: 'jpg jpeg png gif webp heic tif tiff bmp svg raw cr2 nef arw dng', Video: 'mp4 mov avi mkv wmv m4v mpg webm mts', Music: 'mp3 flac wav m4a ogg aac wma',
+  Text: 'txt md log csv', PDF: 'pdf', Document: 'doc docx odt rtf', Spreadsheet: 'xls xlsx ods', Presentation: 'ppt pptx odp', Archive: 'zip 7z rar tar gz', Program: 'exe msi apk dmg' };
+function kindOf(r) {
+  if (r[0] === 's') return 'Shared folder';
+  if (r[0] === 'd') return isBin(r) ? 'Deleted files' : 'Folder';
+  const end = r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
+  return Object.keys(KINDS).find(k => KINDS[k].split(' ').includes(end)) || (end ? end.toUpperCase() + ' file' : 'File');
+}
+const dayOf = (t, more) => new Date(t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', ...more });
+function when(t) {
+  const ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5);
+  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : dayOf(t, new Date(t * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' });
+}
+
+// Asks for something about files. The answer comes in lines while the NAS works: lists go to `each`, the rest is joined
+async function talk(word, path, more = {}, each, signal) {
+  const body = 'do=' + word + (path ? '&path=' + path.map(code).join('/') : '') + Object.entries(more).flatMap(([k, v]) => [v].flat().map(x => '&' + k + '=' + code(String(x)))).join('');
+  let end = {};
+  try {
+    const r = await fetch('/api/files', { method: 'POST', body, headers: { 'X-Feather-Token': me.token }, cache: 'no-store', credentials: 'same-origin', signal });
+    if (r.status === 401) { signedOut(); throw new Gone(); }
+    const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = '';
+    for (;;) {
+      const { done, value } = await from.read();
+      const lines = (rest + (value || '')).split('\n');
+      rest = done ? '' : lines.pop();
+      const all = lines.filter(Boolean).map(x => JSON.parse(x));
+      for (const x of all) if (!Array.isArray(x)) end = { ...end, ...x };
+      if (all.length) each?.(all, end);
+      if (done) break;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return { ok: false, stopped: true };
+    return { ok: false, text: SILENT };
+  }
+  return 'ok' in end ? end : { ok: false, text: SILENT };
+}
+
+const F = { path: null, rows: [], head: {}, by: store.get('sort') || [1, 1], pick: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
+const isBin = r => r[0] === 'd' && r[1] === BIN && F.path.length === 1;
+const inBin = () => F.path[1] === BIN;
+const canWrite = () => F.path.length > 0 && F.head.can === 'write';
+const picked = () => F.rows.filter(r => F.pick.has(r[1]));
+const hashOf = path => '#folders' + path.map(p => '/' + code(p)).join('');
+const visit = path => { location.hash = hashOf(path); };
+const here = () => F.path[F.path.length - 1];
+
+const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
+const heads = h('div', { class: 'file heads' }), rowsBox = h('div', { class: 'rows' });
+const listBox = h('div', { id: 'files', class: 'list', tabindex: 0, role: 'listbox', 'aria-multiselectable': 'true' }, rowsBox);
+const noneBox = h('div', { class: 'none' });
+const side = h('aside', { class: 'card side', 'aria-label': 'Properties' });
+const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'panes' }, h('section', { class: 'card pane' }, heads, listBox, noneBox), side));
+const small = () => wide('(max-width: 999px)');
+
+// The page: only draws again what is different, so that the place in the list stays
 function folders() {
-  const top = h('div', { class: 'item' });
-  const two = (live?.volumes || []).length > 1;
-  top.append(h('div', { class: 'row' }, h('span', {}, h('small', {}, 'Folders appear in Windows under ' + windows('').slice(0, -1) + ' and in the Mac Finder.')),
-    opener('add-folder', 'Add a folder', () => top, close => {
-      const name = field('Name', { maxlength: 32, required: true, autocapitalize: 'words' });
-      const [sel, rows] = accessRows(people(), u => u === me.user ? 'write' : 'none');
-      const where = two && h('label', { class: 'field' }, h('span', {}, 'On'), h('select', {}, h('option', { value: '' }, 'Disk 1'), h('option', { value: 'on=2' }, 'Disk 2')));
-      return form([name, where, h('b', {}, 'Who can open it?'), rows], 'Add', () =>
-        apply(['share', 'add', name.input.value.trim(), ...(where && where.lastChild.value ? ['on=2'] : []), ...access(sel)]), close);
-    }, 'btn main small')));
-  return [h('h1', {}, 'Folders'), h('p', {}, 'Each folder has its own list of people who can open it.'),
-    h('section', {}, top, shares().map((f, n) => {
-      const item = h('div', { class: 'item' });
-      item.append(h('div', { class: 'row' }, h('span', {}, h('b', {}, f.name), h('small', {}, whoOpens(f))),
-        f.editable ? opener('folder-' + n, 'Change', () => item, close => editFolder(f, close), 'btn small', 'Change ' + f.name) : h('small', {}, 'Set up by hand')));
-      return item;
-    })),
-    !shares().length && h('p', { class: 'gap soft' }, 'There are no folders yet.')];
+  const path = location.hash.slice(1).split('/').slice(1).filter(Boolean).map(decode), was = F.path;
+  if (was && path.join('/') === was.join('/')) {
+    if (!path.length) shareRows();
+    drawFiles();
+    return filesView;
+  }
+  F.path = path;
+  F.pick.clear();
+  F.at = F.from = 0;
+  F.head = {};
+  F.rows = [];
+  listBox.scrollTop = 0;
+  // Going up: the folder one comes from is selected
+  loadFiles(was && was.length > path.length ? [was[path.length]] : []);
+  return filesView;
+}
+function shareRows() {
+  F.rows = shares().map(f => ['s', f.name, 0, 0, f]);
+  sortFiles();
 }
 
-function editFolder(f, close) {
-  const name = field('Name', { value: f.name, maxlength: 32, required: true, autocapitalize: 'words' });
-  const [sel, rows] = accessRows(people(), u => f.access[u] || 'none');
-  const file = f.path.split('/').pop();
-  const more = h('div');
-  const err = alertLine();
-  const bin = h('input', { type: 'checkbox', checked: f.bin, async onchange() {
-    err.textContent = '';
-    const r = await change(['share', 'bin', f.name, bin.checked ? 'on' : 'off']);
-    if (!r.ok) { bin.checked = !bin.checked; err.textContent = r.text; } else { f.bin = bin.checked; empty.hidden = !f.bin; announce('Saved.'); stale = true; }
-  } });
-  const empty = h('button', { type: 'button', class: 'btn small', hidden: !f.bin, async onclick() {
-    const r = await change(['share', 'empty-bin', f.name]);
-    if (!r.ok) err.textContent = r.text; else { close(); poll(); }
-  } }, 'Empty it now');
-  return [
-    f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'),
-    form([name, file !== f.name && h('p', { class: 'soft' }, 'On the disk it is called ' + file + '.'), h('b', {}, 'Who can open it?'), rows,
-      !people().length && h('p', { class: 'soft' }, 'Add people first.')], 'Save', async () => {
-      const to = name.input.value.trim();
-      if (to !== f.name) {
-        const r = await change(['share', 'rename', f.name, to]);
-        if (!r.ok) return r.text;
-        f.name = to;
+let stopList = null;
+async function loadFiles(select = [...F.pick]) {
+  stopList?.abort();
+  const stop = stopList = new AbortController(), path = F.path, got = [];
+  const done = () => {
+    F.rows = got;
+    sortFiles();
+    F.pick = new Set(select.filter(n => got.some(r => r[1] === n)));
+    if (F.pick.size) { F.at = F.from = got.findIndex(r => F.pick.has(r[1])); toRow(F.at); }
+  };
+  F.wait = true;
+  F.wrong = '';
+  F.sizes.clear();
+  if (!path.length) shareRows(), got.push(...F.rows);
+  else {
+    drawFiles();
+    let next = 0;
+    const r = await talk('list', path, {}, (all, head) => {
+      for (const x of all) if (Array.isArray(x)) got.push(x);
+      F.head = head;
+      // The first part of a large folder is shown while the rest is on its way
+      if (!F.rows.length || (F.part && Date.now() > next)) {
+        F.part = true;
+        F.rows = got.slice();
+        sortFiles();
+        drawFiles();
+        next = Date.now() + 700;
       }
-      return apply(['share', 'access', to, ...access(sel)]);
-    }, close),
-    h('div', { class: 'gap' }, h('b', {}, 'Address'), h('div', { class: 'field' }, copyable(windows(f.name), 'Address for Windows')), h('div', { class: 'field' }, copyable(mac(f.name), 'Address for Mac and phones'))),
-    conf.conf.can_bin && h('div', {}, h('label', { class: 'tick' }, bin, h('span', {}, 'Recycle bin', h('small', {}, h('br'), 'Deleted files wait 30 days in the folder “Recycle bin”.'))), empty),
-    err, more, h('div', { class: 'acts' }, h('button', { type: 'button', class: 'btn small', onclick() {
-      more.replaceChildren(h('div', { class: 'box danger' }, form(h('p', {}, 'Nobody will be able to open ', h('b', {}, f.name), ' any more. Its files stay on the disk: add a folder named ' + file + ' to get them back.'), 'Remove the folder',
-        () => apply(['share', 'remove', f.name], [], 'Removed.'), close, true)));
-      more.querySelector('button').focus();
-    } }, 'Remove this folder'))];
+    }, stop.signal);
+    if (r.stopped || F.path !== path) return;
+    if (!r.ok) F.wrong = r.text;
+  }
+  F.wait = F.part = false;
+  done();
+  drawFiles();
+}
+function sortFiles() {
+  const [by, way] = F.by, rank = r => r[0] === 'f' ? 1 : isBin(r) ? 2 : 0, at = F.pick.size ? F.rows[F.at]?.[1] : undefined;
+  F.rows.sort((a, b) => rank(a) - rank(b) || (by > 1 ? way * (a[by] - b[by]) : 0) || (by > 1 ? 1 : way) * order(a[1], b[1]));
+  if (at !== undefined) F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === at));
 }
 
-// --- People ----------------------------------------------------------------------------------------------------------
+const fileIcon = r => {
+  const p = pic(r[0] === 'f' ? 'file' : isBin(r) ? 'bin' : 'folders');
+  if (r[0] !== 'f' && !isBin(r)) p.classList.add('fold');
+  return p;
+};
+// Who can use something, in one line. A folder without rules of its own has those of the nearest folder above that has some
+const ruled = r => r[0] === 'd' && !isBin(r) && !inBin() && conf?.conf?.can_rules;
+const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
+const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoCan(r[4].access) ? 'Only ' + whoCan(r[4].access) : 'Nobody') : 'Same as ' + placeOf(F.head.rights?.from);
+
+function drawFiles() {
+  const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
+  const step = (name, n) => [h('span', { 'aria-hidden': 'true' }, '›'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
+  fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), path.map((p, i) => step(p, i + 1)));
+  setTitle(top ? 'Folders' : safe(here()));
+  fill(tools, top ? button('Add a folder', () => { addFolder(); }, 'main', { id: 'add-folder' })
+    : write && !bin && [button('New folder', () => { newFolder(); }, '', { id: 'new' }), button('Upload', chooseFiles, 'main', { id: 'upload' })]);
+  const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase(), onclick: () => {
+    F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
+    store.set('sort', F.by);
+    listBox.scrollTop = 0;
+    sortFiles();
+    drawFiles();
+  } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
+  heads.classList.toggle('first', top);
+  listBox.classList.toggle('first', top);
+  fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who'), !top && [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
+  listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
+  fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
+    : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
+      : [pic('folders'), h('b', {}, bin ? 'Nothing was deleted' : 'This folder is empty'), write && !bin && (wide('(hover: hover)') ? 'Drag files here to upload them.' : '')]);
+  drawRows();
+  drawSide();
+}
+
+// Only the rows that can be seen exist. So a folder with 100,000 files is as quick as one with ten
+function drawRows() {
+  const n = F.rows.length, a = Math.max(0, Math.floor(listBox.scrollTop / F.H) - 6), b = Math.min(n, a + Math.ceil((listBox.clientHeight || 800) / F.H) + 12);
+  rowsBox.style.height = n * F.H + 'px';
+  rowsBox.style.paddingTop = a * F.H + 'px';
+  fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at },
+    fileIcon(r), h('b', {}, safe(r[1])), h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
+    h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
+  const real = rowsBox.firstChild?.offsetHeight;
+  if (real && real !== F.H) { F.H = real; return drawRows(); }
+  F.drawn = a;
+  if (F.rows[F.at]) listBox.setAttribute('aria-activedescendant', 'file-' + F.at); else listBox.removeAttribute('aria-activedescendant');
+}
+function toRow(i) {
+  const y = i * F.H, t = listBox.scrollTop, v = listBox.clientHeight;
+  if (y < t) listBox.scrollTop = y;
+  else if (y + F.H > t + v) listBox.scrollTop = y + F.H - v;
+}
+
+// --- Selecting and opening ---
+
+// `how`: only this one, one more or less, or everything from the last one to here
+function select(i, how) {
+  if (!F.rows[i]) return;
+  const name = F.rows[i][1];
+  if (how === 'add') F.pick.has(name) ? F.pick.delete(name) : F.pick.add(name);
+  else if (how === 'to') F.pick = new Set(F.rows.slice(Math.min(F.from, i), Math.max(F.from, i) + 1).map(r => r[1]));
+  else F.pick = new Set([name]);
+  F.at = i;
+  if (how !== 'to') F.from = i;
+  toRow(i);
+  drawRows();
+  drawSide();
+}
+function openRow(r) {
+  if (!r) return;
+  if (r[0] === 'f') return download([r]);
+  visit([...F.path, r[1]]);
+}
+const goUp = () => { if (F.path.length) visit(F.path.slice(0, -1)); };
+
+const rowAt = e => {
+  const i = Math.floor((e.clientY - rowsBox.getBoundingClientRect().top) / F.H);
+  return F.rows[i] ? i : -1;
+};
+let finger = false, held = 0;
+listBox.addEventListener('pointerdown', e => {
+  finger = e.pointerType !== 'mouse';
+  clearTimeout(held);
+  // A long press is the right click of a phone
+  if (finger && !e.target.closest('.dots')) held = setTimeout(() => { held = -1; rowMenu(rowAt(e), e); }, 500);
+});
+for (const t of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) listBox.addEventListener(t, e => {
+  if (held > 0 && (t !== 'pointermove' || Math.hypot(e.movementX, e.movementY) > 3)) { clearTimeout(held); held = 0; }
+});
+listBox.addEventListener('click', e => {
+  if (held === -1) return void (held = 0);
+  const i = rowAt(e), r = F.rows[i];
+  if (!r) { F.pick.clear(); drawRows(); return drawSide(); }
+  if (e.target.closest('.dots')) return rowMenu(i, e);
+  if (finger) {
+    if (r[0] !== 'f') return openRow(r);
+    select(i);
+    return small() && properties();
+  }
+  select(i, e.ctrlKey || e.metaKey ? 'add' : e.shiftKey ? 'to' : '');
+  // The second click of a double click
+  if (e.detail === 2) openRow(r);
+});
+listBox.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (!finger) rowMenu(rowAt(e), e);
+});
+listBox.addEventListener('scroll', () => {
+  if (Math.abs(Math.floor(listBox.scrollTop / F.H) - 6 - F.drawn) > 3 || F.drawn === 0) requestAnimationFrame(drawRows);
+});
+let looking = '', lookedAt = 0;
+const listKeys = e => {
+  const n = F.rows.length, page = Math.floor(listBox.clientHeight / F.H) - 1, ctrl = e.ctrlKey || e.metaKey;
+  const to = { ArrowDown: F.pick.size ? F.at + 1 : F.at, ArrowUp: F.at - 1, Home: 0, End: n - 1, PageDown: F.at + page, PageUp: F.at - page }[e.key];
+  const r = F.rows[F.at], change = canWrite() && F.pick.size > 0;
+  if (e.altKey && e.key === 'ArrowUp') goUp();
+  else if (to !== undefined) select(Math.max(0, Math.min(n - 1, to)), e.shiftKey ? 'to' : '');
+  else if (e.key === 'Enter' && F.pick.size) openRow(r);
+  else if (e.key === 'Backspace') goUp();
+  else if (e.key === 'Escape') { F.pick.clear(); drawRows(); drawSide(); }
+  else if (e.key === ' ' && Date.now() - lookedAt > 700) select(F.at, ctrl ? 'add' : '');
+  else if (ctrl && e.key.toLowerCase() === 'a') { F.pick = new Set(F.rows.map(x => x[1])); drawRows(); drawSide(); }
+  else if (e.key === 'F2' && F.pick.size === 1) renameRow(r);
+  else if (e.key === 'Delete' && (change || !F.path.length) && F.pick.size) removeRows();
+  else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) rowMenu(F.at, document.getElementById('file-' + F.at)?.getBoundingClientRect());
+  else if (e.key.length === 1 && !ctrl && !e.altKey) {
+    const k = e.key.toLowerCase(), find = (word, from) => {
+      looking = word;
+      for (let i = 0; i < n; i++) if (F.rows[(from + i) % n][1].toLowerCase().startsWith(word)) return select((from + i) % n) || true;
+    };
+    // What was typed quickly belongs together. If nothing begins like that, the last letter counts alone
+    if (!(Date.now() - lookedAt < 700 && find(looking + k, F.at))) find(k, F.at + (F.pick.size ? 1 : 0));
+    lookedAt = Date.now();
+  } else return;
+  e.preventDefault();
+};
+listBox.addEventListener('keydown', listKeys);
+// Also after a press beside the list, for example on a button of the properties
+addEventListener('keydown', e => {
+  if (e.defaultPrevented || page !== 'folders' || listBox.contains(e.target) || !main.isConnected || document.querySelector('dialog') || e.target.matches('input')) return;
+  if (!((e.ctrlKey || e.metaKey) && e.key === 'a') && !['ArrowDown', 'ArrowUp', 'Backspace', 'Delete', 'F2', 'Escape'].includes(e.key)) return;
+  listBox.focus();
+  listKeys(e);
+});
+
+// --- What one can do with them ---
+
+// [text, what it does, key]
+function deeds() {
+  const all = picked(), r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite(), bin = all.some(isBin);
+  if (!all.length) return write && !inBin() ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? [] : [['Add a folder', addFolder]];
+  if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', removeRows, 'Del']] : [])].filter(Boolean) : [];
+  return [
+    one && r[0] !== 'f' && ['Open', () => openRow(r), 'Enter'],
+    ['Download', () => download(all)],
+    write && inBin() && ['Put back', () => putBack(all)],
+    one && write && !bin && !inBin() && ['Rename', () => renameRow(r), 'F2'],
+    write && !bin && ['Delete', removeRows, 'Del'],
+    one && ruled(r) && ['Who can use it', () => whoWindow(r)],
+  ].filter(Boolean);
+}
+function rowMenu(i, at) {
+  if (i < 0) { F.pick.clear(); drawRows(); drawSide(); } else if (!F.pick.has(F.rows[i][1])) select(i);
+  const list = deeds(), all = picked();
+  if (all.length && small()) list.push(['Properties', properties]);
+  if (!list.length || !at) return;
+  const x = at.clientX ?? at.left + 40, y = at.clientY ?? at.bottom;
+  const items = list.map(([t, go, key]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, t, key && h('small', {}, key)));
+  const title = all.length === 1 ? safe(all[0][1]) : all.length ? all.length + ' selected' : 'Folder';
+  const d = h('dialog', { class: 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
+    const k = items.indexOf(document.activeElement), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    items.at(to % items.length).focus();
+  } }, items));
+  listBox.focus();
+  lift(d, listBox);
+  if (wide('(min-width: 700px)')) place(d, { left: x, right: x, top: y, bottom: y, width: 0 });
+  items[0].focus();
+}
+
+function chooseFiles() {
+  const input = h('input', { type: 'file', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: () => {
+    upload([...input.files].map(file => ({ dir: F.path, name: file.name, file })));
+    input.remove();
+  } });
+  document.body.append(input);
+  input.click();
+}
+
+// Signs that Windows cannot use in a name. A file with one of them could not be opened there
+const goodName = v => /[\\/:*?"<>|]/.test(v) ? 'These signs do not work in Windows: \\ / : * ? " < > |' : /[. ]$/.test(v.trim()) ? 'A name cannot end with a dot.' : new TextEncoder().encode(v).length > 240 && 'This name is too long.';
+// After a change: news at once, then the new list
+async function after(r, shut, text, select) {
+  if (!r.ok) return r.text;
+  shut?.();
+  await loadFiles(select);
+  if (text) say(text);
+}
+const newFolder = () => dialog('New folder', shut => {
+  const name = field('Name', { maxlength: 200, required: true, autocapitalize: 'words' }, '', goodName);
+  return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Make it')), async () => after(await talk('new', F.path, { name: name.text() }), shut, '', [name.text()]));
+}, 'input');
+
+function renameRow(r) {
+  const share = r[0] === 's';
+  if (share ? !r[4].editable : isBin(r) || inBin() || !canWrite()) return;
+  const d = dialog('Rename', shut => {
+    const name = field('Name', { value: r[1], maxlength: share ? 32 : 200, required: true }, '', v => v !== shown && goodName(v)), shown = name.input.value;
+    return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Rename')), async () => {
+      const to = name.text();
+      if (name.input.value === shown) return shut();
+      if (share) return apply(() => { F.pick = new Set([to]); shut(); }, 'Renamed.', [['share', 'rename', r[1], to]]);
+      const done = await talk('name', F.path, { name: r[1], to });
+      // The next key must not mean the old name while the list is read again
+      if (done.ok) { r[1] = to; F.pick = new Set([to]); }
+      return after(done, shut, '', [to]);
+    });
+  }, 'input');
+  // The end of the name stays unless one wants to change it
+  const input = d.querySelector('input'), dot = r[0] === 'f' ? input.value.lastIndexOf('.') : -1;
+  if (document.activeElement === input) input.setSelectionRange(0, dot > 0 ? dot : 999);
+}
+
+// Work that can take a while: a message with a bar and a way to stop it
+function busy(text, stop) {
+  const name = h('b', {}, text), much = h('span'), bar = meter(text).set(), more = h('small');
+  const el = h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, name, much), bar, more), stop && button('Cancel', stop));
+  const t = setTimeout(() => overAll(el), 400);
+  return { set(p, words, rest) { name.textContent = words || text; much.textContent = p == null ? '' : Math.floor(p) + ' %'; bar.set(p); more.textContent = rest || ''; }, end() { clearTimeout(t); el.remove(); } };
+}
+const count = (n, one) => num(n, 0) + ' ' + (n === 1 ? one : one + 's');
+const what = all => all.length === 1 ? safe(all[0][1]) : count(all.length, 'thing');
+
+function removeRows() {
+  const all = picked().filter(r => !isBin(r)), f = all[0]?.[4];
+  if (!all.length) return;
+  if (!F.path.length) {
+    if (all.length > 1 || !f.editable) return;
+    return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
+      apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
+  }
+  const names = all.map(r => r[1]), path = F.path;
+  const go = async how => {
+    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), next = F.rows[Math.max(...all.map(r => F.rows.indexOf(r))) + 1]?.[1];
+    // They are gone from the list at once. If something goes wrong, the list is read again
+    F.rows = F.rows.filter(r => !F.pick.has(r[1]));
+    F.pick = new Set(next === undefined ? [] : [next]);
+    F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === next));
+    drawFiles();
+    const undo = [];
+    let r = { ok: true };
+    for (let i = 0; i < names.length && r.ok; i += 1000) {
+      r = await talk('del', path, { how, name: names.slice(i, i + 1000) }, (_, now) => b.set(null, 'Deleting', now.n && count(now.n, 'file')), stop.signal);
+      if (r.undo) undo.push(r.undo);
+    }
+    b.end();
+    if (!r.ok && !r.stopped) say(r.text, 'bad');
+    else say(how === 'bin' ? what(all) + (r.ok ? ' moved to the recycle bin.' : ': stopped.') : 'Deleted.', 'good', false, undo.length && ['Undo', async () => {
+      listBox.focus();
+      for (const id of undo.reverse()) r = await talk('undo', null, { id });
+      say(r.ok ? 'Everything is back.' : r.text, r.ok ? 'good' : 'warn');
+      if (F.path.join('/') === path.join('/')) loadFiles(names);
+    }]);
+    if (F.path === path && (!r.ok || F.path.length === 1)) loadFiles();
+  };
+  if (F.head.bin && !inBin()) return go('bin');
+  return void sure('Delete ' + what(all) + ' for good?', inBin() ? 'This cannot be undone.' : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go('gone'); }, true);
+}
+async function putBack(all) {
+  const r = await talk('back', F.path, { name: all.map(x => x[1]) });
+  say(r.ok ? what(all) + (all.length === 1 ? ' is back where it was.' : ' are back where they were.') : r.text, r.ok ? 'good' : 'bad');
+  loadFiles([]);
+}
+
+async function download(all) {
+  // Everything that is selected: the folder itself is a shorter way to say that
+  const some = all.length < F.rows.length || !F.path.length ? all.map(r => r[1]) : [];
+  if (some.length > 4000) return say('That is too much to choose one by one. Download the whole folder instead.', 'warn');
+  const r = F.path.length ? await talk('get', F.path, { name: some }) : await talk('get', [all[0][1]]);
+  if (!r.ok) return say(r.text, 'bad');
+  h('a', { href: '/get/' + r.id, download: true }).click();
+}
+
+// --- Properties ---
+
+let stopCount = null;
+function drawSide() {
+  if (!small()) fill(side, about());
+}
+function properties() {
+  const all = picked();
+  dialog(all.length === 1 ? safe(all[0][1]) : what(all), () => h('div', { class: 'body side' }, about(true)));
+}
+function about(sheet) {
+  stopCount?.abort();
+  const all = picked(), r = all[0], one = all.length === 1, top = !F.path.length;
+  const big = (row, name, kind) => [fileIcon(row), !sheet && h('h2', {}, name), h('small', {}, kind)];
+  const list = l => h('dl', {}, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  if (!all.length) {
+    const n = F.rows.filter(x => x[0] !== 'f').length, files = F.rows.length - n;
+    const free = top ? (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0) : F.head.free;
+    if (F.wrong) return null;
+    return [big(['d', ''], top ? 'Shared folders' : safe(here()), top ? count(n, 'folder') : 'Folder'), list([!top && ['Folders', num(n, 0)], !top && ['Files', num(files, 0)], ['Free', free && space(free)]]),
+      top ? n > 0 && h('small', {}, 'In Windows you find them under ' + windows('').slice(0, -1) + ', on a Mac in the Finder.') : F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
+  }
+  const buttons = deeds().filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
+    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'bad' : '') : 'main'));
+  if (!one) {
+    const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
+    return [big(r, all.length + ' selected', ''), list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', !dirs && bytes(all.reduce((a, x) => a + x[3], 0))]]), h('div', { class: 'deeds' }, buttons)];
+  }
+
+  const share = r[0] === 's', dir = r[0] !== 'f', path = [...F.path, r[1]], inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
+  if (dir) measure(path, s => {
+    if (!s) return void (inside.textContent = size.textContent = '–');
+    inside.textContent = (s.more ? 'More than ' : '') + count(s.files, 'file');
+    size.textContent = bytes(s.bytes);
+  });
+  const link = (text, words, go) => h('button', { type: 'button', class: 'link', onclick: go }, h('span', {}, text, h('small', {}, words)), pic('next'));
+  return [big(r, safe(r[1]), kindOf(r)),
+    list([['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]]),
+    copyCode(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')), 'the address of ' + safe(r[1])),
+    (share ? r[4].editable : ruled(r)) && link('Who can use it', whoIn(r), () => whoWindow(r)),
+    share && r[4].editable && conf.conf.can_bin && link('Recycle bin', r[4].bin ? 'Keeps deleted files for 30 days' : 'Off', () => binWindow(r[4])),
+    h('div', { class: 'deeds' }, buttons)];
+}
+// What is inside is counted only for what is selected, and no longer than it is selected
+function measure(path, show) {
+  const key = path.join('/');
+  if (F.sizes.has(key)) return show(F.sizes.get(key));
+  const stop = stopCount = new AbortController();
+  setTimeout(async () => {
+    if (stop.signal.aborted) return;
+    const r = await talk('count', path, {}, (_, now) => show(now), stop.signal);
+    if (r.stopped) return;
+    if (r.ok) F.sizes.set(key, r);
+    show(r.ok && r);
+  }, 250);
+}
+
+// --- Who can use it ---
+
+const whoWindow = r => r[0] === 's' ? shareWho(r[4]) : folderWho(r);
+const shareWho = f => dialog('Who can use ' + f.name + '?', shut => {
+  const [picks, rows] = accessRows(people(), u => f.access[u] || 'none'), before = words(picks).join();
+  return form(h('div', { class: 'body' }, f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'), rows,
+    h('small', {}, 'Counts from the next time somebody connects.')), windowFoot(shut, submit('Save')), () =>
+    apply(shut, 'Saved.', ...(f.custom || words(picks).join() !== before ? [[['share', 'access', f.name, ...words(picks)]]] : [])));
+});
+// The fields of `now` are explained in web/README.md
+function folderWho(r) {
+  const now = r[4] || { ...F.head.rights, own: false }, path = [...F.path.slice(1), r[1]].join('/'), above = placeOf(r[4] ? F.head.rights?.from : now.from);
+  // Closed above is closed below, whatever the rules here say
+  const closed = { ...(F.head.can && Object.fromEntries(Object.entries(F.head.rights.access).filter(e => e[1] === 'none').map(([u]) => [u, F.head.rights.from]))), ...now.shut };
+  let own = now.own;
+  return dialog('Who can use ' + safe(r[1]) + '?', shut => {
+    const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, before = own && people().map(u => u + '=' + start(u)).join();
+    const rows = people().map(u => {
+      picks[u] = pick('Access for ' + u, LEVELS, start(u));
+      return h('div', { class: 'row' }, h('span', {}, u, u in closed && h('small', {}, placeOf(closed[u]) + ' is closed for ' + u)), u in closed ? h('span', { class: 'soft' }, 'No access') : picks[u]);
+    });
+    const mine = toggle('Own rules', 'Else the same as ' + above, own), more = h('small');
+    const set = () => {
+      for (const u of people()) { picks[u].disabled = !own; if (!own) picks[u].set((now.own ? F.head.rights.access : now.access)[u] || 'none'); }
+      more.textContent = own ? 'They count at once, for everything in this folder. A copy of it gets the rules of its new place.' : '';
+    };
+    mine.input.addEventListener('change', () => { own = mine.input.checked; set(); });
+    set();
+    return form(h('div', { class: 'body' }, h('div', { class: 'own' }, mine),
+      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), rows, more), windowFoot(shut, submit('Save')), async () => {
+      const list = words(picks);
+      if (own ? now.own && list.join() === before : !now.own) return shut();
+      return after(await change(['folder', own ? 'access' : 'same', F.path[0], path, ...(own ? list : [])]), shut, 'Saved.');
+    });
+  });
+}
+const binWindow = f => dialog('Recycle bin of ' + f.name, shut => {
+  const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the folder “Recycle bin”.', f.bin);
+  const gone = () => { sure('Empty the recycle bin?', 'The deleted files of ' + f.name + ' will be gone for good.', 'Empty it', async close => {
+    const r = await change(['share', 'empty-bin', f.name]);
+    if (!r.ok) return r.text;
+    close();
+    shut();
+    poll();
+  }, true); };
+  return form(h('div', { class: 'body' }, bin, f.bin && button('Empty it now', gone)), windowFoot(shut, submit('Save')), () =>
+    apply(shut, 'Saved.', ...(bin.input.checked !== f.bin ? [[['share', 'bin', f.name, bin.input.checked ? 'on' : 'off']]] : [])));
+});
+
+const addFolder = () => dialog('Add a folder', shut => {
+  const name = field('Name', { maxlength: 32, required: true, autocapitalize: 'words' });
+  const [picks, rows] = accessRows(people(), u => u === me.user ? 'write' : 'none');
+  const where = (live?.volumes || []).length > 1 && pick('Disk', [['', 'Disk 1'], ['on=2', 'Disk 2']], '');
+  return form(h('div', { class: 'body' }, name, where && h('div', { class: 'field' }, h('b', { class: 'label' }, 'On which disk?'), where),
+    h('b', { class: 'label' }, 'Who can use it?'), rows), windowFoot(shut, submit('Add')), () =>
+    apply(shut, name.text() + ' is ready.', [['share', 'add', name.text(), ...(where && where.value ? ['on=2'] : []), ...words(picks)]]));
+}, 'input');
+
+// --- Uploading ---
+
+const up = { list: [], xhr: null };
+addEventListener('beforeunload', e => { if (up.xhr) e.preventDefault(); });
+
+// What to do with a name that is taken. Closing the window means: leave all of it
+const askTaken = (item, more) => new Promise(done => {
+  let same = false;
+  const d = dialog('There is already ' + safe(item.name), shut => {
+    const all = more > 0 && toggle('The same for the other ' + more, 'Everything that is there already');
+    const go = (text, how, cls) => button(text, () => { same = !!all && all.input.checked; done([how, same]); shut(); }, cls);
+    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).toLowerCase() + '.'), all),
+      h('div', { class: 'foot' }, go('Skip', 'skip'), go('Keep both', 'both'), go('Replace', 'replace', 'main'))];
+  });
+  d.addEventListener('close', () => done(['stop']));
+});
+
+async function upload(items) {
+  if (!items.length) return;
+  const path = F.path, dirs = new Map();
+  for (const x of items) dirs.set(x.dir.join('/'), [...(dirs.get(x.dir.join('/')) || []), x]);
+  let how = '', left = 0, free = Infinity;
+  const taken = [];
+  for (const group of dirs.values()) {
+    for (let i = 0; i < group.length; i += 1000) {
+      const part = group.slice(i, i + 1000), r = await talk('check', group[0].dir, { name: part.map(x => x.name) });
+      if (!r.ok) return say(r.text, 'bad');
+      free = r.free ?? free;
+      taken.push(...part.filter(x => r.taken.includes(x.name)));
+    }
+  }
+  const need = items.reduce((a, x) => a + x.file.size, 0);
+  if (need > free) return say('There is not enough space: ' + space(need) + ' are needed, ' + space(free) + ' are free.', 'bad');
+  left = taken.length;
+  for (const x of taken) {
+    left--;
+    if (!how) {
+      const [now, same] = await askTaken(x, left);
+      if (now === 'stop') return;
+      x.how = now;
+      if (same) how = now;
+    } else x.how = how;
+  }
+  up.list.push(...items.filter(x => x.how !== 'skip'));
+  if (up.xhr || !up.list.length) return;
+
+  let done = 0, n = 0, stopped = false, wrong = '';
+  const start = Date.now(), names = [];
+  const b = busy('Uploading', () => { stopped = true; up.xhr?.abort(); });
+  while (up.list.length && !stopped && !wrong) {
+    const x = up.list.shift(), all = () => done + x.file.size + up.list.reduce((a, y) => a + y.file.size, 0);
+    n++;
+    const r = await sendFile(x, sent => {
+      const whole = all(), at = done + sent, t = (Date.now() - start) / 1000, more = up.list.length;
+      b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
+    });
+    if (r.ok) { done += x.file.size; if (x.dir === path) names.push(r.name); } else if (!stopped) wrong = r.text;
+  }
+  const rest = up.list.length;
+  up.list = [];
+  up.xhr = null;
+  b.end();
+  if (stopped) say('Stopped. What was complete is on the NAS.', 'info');
+  else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'file') + ' were not uploaded.' : ''), 'bad');
+  else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
+  if (F.path === path) loadFiles(names.length ? names.slice(0, 500) : undefined);
+}
+const timeLeft = sec => sec < 60 ? 'less than a minute left' : 'about ' + span(sec) + ' left';
+// The only thing here that is not `fetch`: only this way a browser tells how much was sent
+const sendFile = (x, tell) => new Promise(done => {
+  const q = up.xhr = new XMLHttpRequest();
+  q.open('POST', '/api/put');
+  q.setRequestHeader('X-Feather-Token', me.token);
+  q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000));
+  q.upload.onprogress = e => tell(e.loaded);
+  q.onload = () => { try { done(JSON.parse(q.responseText)); } catch { done({ ok: false, text: SILENT }); } };
+  q.onerror = q.onabort = () => done({ ok: false, text: 'The upload of ' + safe(x.name) + ' was cut off.' });
+  q.send(x.file);
+});
+
+// Files and whole folders that are dropped on the page
+async function dropped(data) {
+  const path = F.path, items = [], dirs = [];
+  const look = async (entry, dir) => {
+    if (entry.isFile) items.push({ dir, name: entry.name, file: await new Promise((r, j) => entry.file(r, j)) });
+    else {
+      const below = [...dir, entry.name], reader = entry.createReader();
+      dirs.push(below);
+      // The browser hands them over in portions
+      for (let part; (part = await new Promise((r, j) => reader.readEntries(r, j))).length;) for (const e of part) await look(e, below);
+    }
+  };
+  const entries = [...data.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) return upload([...data.files].map(file => ({ dir: path, name: file.name, file })));
+  try { for (const e of entries) await look(e, path); } catch { return say('The browser could not read these files.', 'bad'); }
+  for (const d of dirs) await talk('new', d.slice(0, -1), { name: d[d.length - 1] });
+  if (dirs.length && !items.length) return loadFiles();
+  upload(items);
+}
+let over = 0;
+const mayDrop = e => page === 'folders' && [...e.dataTransfer.types].includes('Files') && canWrite() && !inBin() && !document.querySelector('dialog');
+const drag = on => { over = Math.max(0, over + on); filesView.classList.toggle('drop', over > 0); };
+// A file that is dropped beside the list must not make the browser leave the page
+addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = mayDrop(e) ? 'copy' : 'none'; });
+addEventListener('dragenter', e => { if (mayDrop(e)) drag(1); });
+addEventListener('dragleave', e => { if (mayDrop(e)) drag(-1); });
+addEventListener('drop', e => { e.preventDefault(); const ok = mayDrop(e); drag(-9); if (ok) dropped(e.dataTransfer); });
+listBox.addEventListener('paste', e => { if (canWrite() && !inBin() && e.clipboardData.files.length) upload([...e.clipboardData.files].map(file => ({ dir: F.path, name: file.name, file }))); });
+
+// --- People ---
 
 function persons() {
   const own = shares().filter(f => f.editable).map(f => f.name);
   const level = (u, f) => shares().find(x => x.name === f)?.access[u] || 'none';
-  const top = h('div', { class: 'item' });
-  top.append(h('div', { class: 'row' }, h('span', {}, h('small', {}, 'Each person signs in to the folders with their own name and password.')),
-    opener('add-person', 'Add a person', () => top, close => {
-      const name = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers');
-      const pw = password('Password', 'new-password', 'At least 8 characters');
-      const [sel, rows] = accessRows(own, () => 'none');
-      return form([name, pw, own.length > 0 && h('b', {}, 'What can they open?'), rows], 'Add', () =>
-        apply(['user', 'add', name.input.value.trim(), ...access(sel)], [pw.input.value], 'Added.'), close);
-    }, 'btn main small')));
-  return [h('h1', {}, 'People'), h('p', {}, 'Choose which folders each person can open.'),
-    h('section', {}, top, people().map(u => {
-      const item = h('div', { class: 'item' });
+  return [head('People', 'Each person opens the folders with their own name and password.', button('Add a person', () => { addPerson(own); }, 'main', { id: 'add-person' })),
+    h('div', { class: 'grid' }, people().map(u => {
       const can = own.filter(f => level(u, f) !== 'none');
-      item.append(h('div', { class: 'row' },
-        h('span', {}, h('b', {}, u), u === me.user && ' (you)', h('small', {}, can.length ? 'Can open ' + and(can) : 'Cannot open any folder')),
-        opener('person-' + u, 'Change', () => item, close => editPerson(u, own, level, close), 'btn small', 'Change ' + u)));
-      return item;
+      return h('section', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('h2', {}, u, u === me.user && ' (you)'), h('small', {}, can.length ? 'Can open ' + and(can) : 'Cannot open any folder')),
+        button('Change', () => { editPerson(u, own, level); }, '', { id: 'person-' + u, 'aria-label': 'Change ' + u })));
     }))];
 }
 
-function editPerson(u, own, level, close) {
-  const [sel, rows] = accessRows(own, f => level(u, f));
-  const more = h('div');
-  const buttons = h('div', { class: 'acts' }, u === me.user ? h('small', {}, 'Your password is under Settings.') : [
-    h('button', { type: 'button', class: 'btn small', onclick() {
-      const pw = password('New password for ' + u, 'new-password', 'At least 8 characters');
-      more.replaceChildren(h('div', { class: 'gap' }, form(pw, 'Change the password', () => apply(['user', 'passwd', u], [pw.input.value], 'Password changed.'), close)));
-      pw.input.focus();
-    } }, 'New password'),
-    h('button', { type: 'button', class: 'btn small', onclick() {
-      more.replaceChildren(h('div', { class: 'box danger' }, form(h('p', {}, h('b', {}, u), ' will not be able to open any folder any more. No files are deleted.'), 'Remove ' + u,
-        () => apply(['user', 'remove', u], [], 'Removed.'), close, true)));
-      more.querySelector('button').focus();
-    } }, 'Remove')]);
-  return [
-    own.length ? form([h('b', {}, 'What can ' + u + ' open?'), rows], 'Save', () => apply(['user', 'access', u, ...access(sel)]), close) : h('p', {}, 'There are no folders yet.'),
-    h('div', { class: 'gap' }, buttons), more,
-    h('p', { class: 'gap soft' }, 'Changes count from the next time ' + (u === me.user ? 'you connect.' : u + ' connects.'))];
-}
+const addPerson = own => dialog('Add a person', shut => {
+  const name = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers', loginName), pw = password('Password', 'new-password', 8);
+  const [picks, rows] = accessRows(own, () => 'none');
+  return form(h('div', { class: 'body' }, name, pw, own.length > 0 && h('b', { class: 'label' }, 'What can they open?'), rows), windowFoot(shut, submit('Add')), () =>
+    apply(shut, name.text() + ' is added.', [['user', 'add', name.text(), ...words(picks)], pw.input.value]));
+}, 'input');
+
+const editPerson = (u, own, level) => dialog(u, shut => {
+  const self = u === me.user;
+  const [picks, rows] = accessRows(own, f => level(u, f));
+  const secret = () => { dialog('New password for ' + u, close => {
+    const pw = password('Password', 'new-password', 8);
+    return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
+  }, 'input'); };
+  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'Copies that are running stop for a moment, also those of other people.'], 'Remove', close =>
+    apply(() => { close(); shut(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
+  return form(h('div', { class: 'body' }, h('b', { class: 'label' }, own.length ? 'What can ' + u + ' open?' : 'There are no folders yet.'), rows,
+    own.length > 0 && h('small', {}, 'Counts from the next time ' + (self ? 'you connect.' : u + ' connects.')),
+    h('section', {}, self ? h('small', {}, 'Your password is under Settings.') : button('New password', secret))),
+  windowFoot(shut, submit('Save'), !self && button('Remove', remove, 'quiet bad')), () => apply(shut, 'Saved.', [['user', 'access', u, ...words(picks)]]));
+});
 
 // --- Settings ---------------------------------------------------------------------------------------------------------
 
-function line(title, text, ...buttons) {
-  const item = h('div', { class: 'item' });
-  item.append(h('div', { class: 'row' }, h('span', {}, title, text && h('small', {}, text)), h('span', { class: 'with' }, buttons.map(b => typeof b === 'function' ? b(() => item) : b))));
-  return item;
-}
-
 function settings() {
   const c = conf?.conf || {}, u = conf?.update || {};
-  const age = c.built ? (conf.now - c.built) : null;
-  const old = age > 100 * 86400;
-  return [h('h1', {}, 'Settings'), h('p', {}, live ? 'The NAS has been on for ' + span(live.up) + '.' : ''),
-    h('section', {}, h('h2', {}, 'Your login'),
-      line(me.user, 'Opens this page and your folders',
-        item => opener('passwd', 'Change password', item, close => {
-          const a = password('Current password', 'current-password'), b = password('New password', 'new-password', 'At least 10 characters');
-          return form([a, b], 'Change', async () => {
-            if (b.input.value.length < 10) return 'Use a password with at least 10 characters.';
-            return apply(['admin', 'passwd'], [a.input.value, b.input.value], 'Password changed.');
-          }, close);
-        }),
-        h('button', { class: 'btn small', async onclick() { try { await ask('logout', {}); } catch { /* signed out anyway */ } signedOut(''); } }, 'Sign out'))),
+  const old = c.built && conf.now - c.built > 100 * 86400, no = noUpdates();
+  const line = (title, text, ...buttons) => h('div', { class: 'row fold' }, h('span', {}, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
+  const box = (title, ...lines) => h('section', { class: 'card' }, h('h2', {}, title), lines);
+  const opener = (id, text, go, cls) => button(text, () => { go(); }, cls, { id });
+  return [head('Settings'), h('div', { class: 'grid wide four' },
+    box('Your login', line(me.user, 'Opens this page and your folders',
+      opener('passwd', 'Change password', changePassword),
+      button('Sign out', async () => { try { await ask('logout', {}); } catch { /* signed out anyway */ } signedOut(''); }, '', { id: 'logout' }))),
 
-    h('section', {}, h('h2', {}, 'Network'),
-      line('Name', host(), item => opener('name', 'Change', item, close => {
-        const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'Afterwards the page is at the new address. Copies that are running stop.');
-        return form(f, 'Change', async () => {
-          const n = f.input.value.trim().toLowerCase();
-          const r = await change(['name', n]);
-          if (!r.ok) return r.text;
-          moved(n);
-        }, close);
-      })),
-      c.can_address && line('Address', c.network ? c.network[0].split('/')[0] + ', fixed' : me.address + ', chosen automatically', item => opener('address', 'Change', item, close => {
-        const n = netFields(c.network);
-        return form(n, 'Change', async () => {
-          const r = await change(n.args());
-          if (!r.ok) return r.text;
-          n.fixed() ? moved(n.ip(), true) : moved(host());
-        }, close);
-      }))),
+    box('Network',
+      line('Name', host(), opener('name', 'Change name', changeName)),
+      c.can_address && line('Address', c.network ? c.network[0].split('/')[0] + ', fixed' : me.address + ', chosen automatically', opener('address', 'Change address', changeAddress))),
 
-    h('section', {}, h('h2', {}, 'Updates'),
-      line(c.version ? 'Version ' + c.version : 'Version unknown', [age != null && 'Made ' + span(Math.max(age, 3600)) + ' ago.', old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
-        c.can_update && h('button', { id: 'look', class: 'btn small', async onclick(e) { e.target.disabled = true; const r = await change(['updates', 'check']); if (!r.ok) { notice = r.text; frame(); } poll(); } }, 'Look for updates')),
-      u.version ? line(h('b', {}, 'Version ' + u.version + ' is ready'), u.notes, item => opener('install', 'Install', item,
-        sure('The NAS downloads the update, checks its signature and restarts by itself. If the new version does not start properly, the NAS goes back to this one.', 'Install and restart', () => apply(['updates', 'install']), false), 'btn main small')) : null,
-      c.other_version && line('Version before', c.other_version, item => opener('undo', 'Go back', item, sure('The NAS restarts with version ' + c.other_version + '. Your files and settings stay.', 'Go back and restart', () => power(['updates', 'undo'], true), false)))),
+    box('Updates',
+      u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
+        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
+      line(c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
+        c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
+      c.other_version && line('Version before', c.other_version, opener('undo', 'Go back', () =>
+        sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
 
-    h('section', {}, h('h2', {}, 'Power'),
-      line('Restart', null, item => opener('restart', 'Restart', item, sure('Copies that are running will stop.', 'Restart now', () => power(['power', 'restart'], true), false))),
-      line('Shut down', null, item => opener('off', 'Shut down', item, sure('To start it again, press the power button on the NAS.', 'Shut down now', () => power(['power', 'off'], false), false))),
-      c.can_rescue && line('QNAP system', 'Starts the original system one time. ' + QNAP_PAGE, item => opener('rescue', 'Start it', item, sure('The NAS restarts into the original QNAP system. This page and your folders are gone until the next restart. After that, featherNAS starts again.', 'Start the QNAP system', () => power(['rescue-once'], false), false))))];
+    box('Power',
+      line('On', live && 'For ' + span(live.up),
+        opener('restart', 'Restart', () => sure('Restart the NAS?', 'Copies that are running will stop.', 'Restart', () => power(['power', 'restart'], true))),
+        opener('off', 'Shut down', () => sure('Shut down the NAS?', ['Copies that are running will stop.', 'To start it again, press the power button on the NAS.'], 'Shut down', () => power(['power', 'off'], false)))),
+      c.can_rescue && line('QNAP system', 'Starts the original system one time', opener('rescue', 'Start it', () =>
+        sure('Start the QNAP system once?', ['This page and your folders are gone until the next restart. After that, featherNAS starts again.', QNAP_PAGE], 'Start the QNAP system', () => power(['rescue-once'], false))))))];
 }
 
+const changePassword = () => dialog('Change your password', shut => {
+  const a = password('Current password', 'current-password'), b = password('New password', 'new-password', 10);
+  return form(h('div', { class: 'body' }, owner(me.user), a, b), windowFoot(shut, submit('Change')), () => apply(shut, 'Password changed.', [['admin', 'passwd'], a.input.value, b.input.value]));
+}, 'input');
+
+const changeName = () => dialog('Change the name', shut => {
+  const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'The page is at a new address afterwards. Copies that are running stop.');
+  return form(h('div', { class: 'body' }, f), windowFoot(shut, submit('Change')), async () => {
+    const n = f.text().toLowerCase();
+    if (n === host()) return shut();
+    const r = await change(['name', n]);
+    if (!r.ok) return r.text;
+    moved(n);
+  });
+}, 'input');
+
+const changeAddress = () => dialog('Change the address', shut => {
+  const n = netFields(conf.conf.network);
+  return form(h('div', { class: 'body' }, n), windowFoot(shut, submit('Change')), async () => {
+    const r = await change(n.args());
+    if (!r.ok) return r.text;
+    n.fixed() ? moved(n.ip(), true) : moved(host());
+  });
+}, 'input:checked');
+
 function netFields(now) {
-  const auto = h('input', { type: 'radio', name: 'net', checked: !now }), fix = h('input', { type: 'radio', name: 'net', checked: !!now });
   const [a, len] = (now ? now[0] : me.address + '/24').split('/');
-  const guess = a.replace(/\d+$/, '1');
-  const ip = field('Address', { value: a, inputmode: 'decimal' }), mask = field('Length of the network part', { value: len, inputmode: 'numeric', maxlength: 2 }, '24 at almost every home');
-  const router = field('Router', { value: now ? now[1].replace(/^-$/, '') : guess, inputmode: 'decimal' }), dns = field('Name server', { value: now ? now[2].replace(/^-$/, '') : guess, inputmode: 'decimal' }, 'Usually the router');
-  const more = h('div', {}, ip, mask, router, dns);
-  const sync = () => { more.hidden = auto.checked; };
-  auto.onchange = fix.onchange = sync;
-  sync();
-  const el = h('div', {}, h('label', { class: 'tick' }, auto, 'Automatic (recommended)'), h('label', { class: 'tick' }, fix, 'Fixed address'), more);
-  const v = f => f.input.value.trim();
-  el.fixed = () => fix.checked;
-  el.ip = () => v(ip);
-  el.args = () => fix.checked ? ['network', 'fixed', v(ip) + '/' + v(mask), v(router) || '-', v(dns) || '-'] : ['network', 'auto'];
+  const near = a.replace(/\d+$/, '1');
+  const four = v => !/^\d{1,3}(\.\d{1,3}){3}$/.test(v.trim()) && 'Four numbers with dots, like 192.168.1.20';
+  const ip = field('Address', { value: a, inputmode: 'decimal', required: true }, '', four), mask = field('Length of the network part', { value: len, inputmode: 'numeric', maxlength: 2, required: true }, '24 at almost every home');
+  const router = field('Router', { value: now ? now[1].replace(/^-$/, '') : near, inputmode: 'decimal' }, '', four), dns = field('Name server', { value: now ? now[2].replace(/^-$/, '') : near, inputmode: 'decimal' }, 'Usually the router', four);
+  const more = h('div', { class: 'two', hidden: !now }, ip, mask, router, dns);
+  let fixed = !!now;
+  const el = h('div', {}, choices('net', 'Address', [['auto', h('b', {}, 'Automatic'), h('small', {}, 'Recommended')], ['fixed', h('b', {}, 'Fixed'), h('small', {}, 'You choose the address')]], now ? 'fixed' : 'auto', v => { fixed = v === 'fixed'; more.hidden = !fixed; }), more);
+  el.fixed = () => fixed;
+  el.ip = ip.text;
+  el.args = () => fixed ? ['network', 'fixed', ip.text() + '/' + mask.text(), router.text() || '-', dns.text() || '-'] : ['network', 'auto'];
   return el;
 }
 
@@ -809,11 +1761,17 @@ async function power(args, back) {
     back ? 'This page comes back by itself.' : args[0] === 'rescue-once' ? 'Do not set anything up there: that would erase your disks. Your router shows its address. featherNAS is back after the next restart.' : 'You can close this page.', back);
 }
 
+// A page with only a few words
+function plain(title, text, ...more) {
+  const top = h('h1', { tabindex: -1 }, title);
+  show(h('main', { class: 'alone' }, h('div', { class: 'card' }, top, text && h('p', {}, text), more)));
+  top.focus();
+}
+
 function leaving(title, text, back) {
   quiet = true;
   setTitle(title);
-  show(h('main', { class: 'screen narrow' }, h('h1', { tabindex: -1, id: 'top' }, title), h('p', {}, text)));
-  document.getElementById('top').focus();
+  plain(title, text, back && h('div', { class: 'gap' }, meter(title).set()));
   if (!back) return;
   let away = false;
   const look = async () => {
@@ -830,10 +1788,8 @@ function leaving(title, text, back) {
 function moved(to, trial) {
   quiet = true;
   const url = 'http://' + (/^[\d.]+$/.test(to) ? to : to + '.local') + '/';
-  show(h('main', { class: 'screen narrow' }, h('h1', { tabindex: -1, id: 'top' }, 'The NAS has a new address'),
-    h('p', {}, trial ? 'Open it now and sign in. If nobody does that within two minutes, the NAS goes back to its old address.' : 'It can take a minute until it works.'),
-    h('p', {}, h('a', { href: url }, url))));
-  document.getElementById('top').focus();
+  plain('The NAS has a new address', trial ? 'Open it now and sign in. If nobody does that within two minutes, the NAS goes back to its old address.' : 'It can take a minute until it works.',
+    h('div', { class: 'gap' }, h('a', { href: url, class: 'btn main' }, 'Open ' + url)));
 }
 
 // --- Signing in --------------------------------------------------------------------------------------------------------
@@ -842,6 +1798,8 @@ function signedOut(text = 'You were signed out. Sign in again.') {
   if (!me.user) return;
   me = { ...me, user: null, token: null };
   conf = live = last = null;
+  offline(false);
+  job?.el.remove();
   login(text);
 }
 
@@ -849,14 +1807,14 @@ function login(text) {
   setTitle('Sign in');
   const name = field('Name', { name: 'username', autocomplete: 'username', maxlength: 31, required: true });
   const pw = password('Password', 'current-password');
-  const f = form([name, pw], 'Sign in', async () => {
+  const f = form([name, pw], h('div', {}, submit('Sign in')), async () => {
     try {
-      const r = await ask('login', { name: name.input.value.trim(), password: pw.input.value });
+      const r = await ask('login', { name: name.text(), password: pw.input.value });
       if (!r.ok) return r.text;
-      start(r);
-    } catch { return 'The NAS does not answer. Try again.'; }
+      await start(r);
+    } catch { return SILENT; }
   });
-  show(h('main', { class: 'screen narrow' }, h('h1', {}, me.name || 'NAS', demo()), h('p', {}, text || 'Sign in to look after your NAS.'), f));
+  show(h('main', { class: 'alone' }, h('div', { class: 'card' }, h('h1', {}, brand(me.name || 'NAS')), h('p', {}, text || 'Sign in to look after your NAS.'), f)));
   name.input.focus();
 }
 
@@ -872,56 +1830,44 @@ const draft = (() => {
 })();
 const keep = (f, k) => { f.input.addEventListener('input', () => { draft[k] = f.input.value; }); return f; };
 
-function wizard(to, ...kids) {
+function wizard(to, first, ...kids) {
   step = to;
   tick = [];
   setTitle('Setup: ' + STEPS[to]);
   const reach = i => me.user && i > 0 && i < 4 && to < 4 && (i <= to || i <= (draft.reach || 0));
-  show(h('div', { class: 'screen' }, demo() && h('p', { class: 'bar' }, demo()),
-    h('ol', { class: 'steps', 'aria-label': 'Steps' }, STEPS.map((t, i) => h('li', {}, h('button', { type: 'button', 'aria-current': i === to && 'step', disabled: i !== to && !reach(i), onclick: () => go(i) }, i + 1 + ' ' + t)))),
-    h('main', { class: 'step' }, kids)));
+  const body = h('main', { class: 'card step' }, kids);
+  show(h('div', { class: 'setup' }, brand('featherNAS'),
+    h('ol', { class: 'steps', 'aria-label': 'Steps' }, STEPS.map((t, i) => h('li', {}, h('button', { type: 'button', 'aria-current': i === to && 'step', disabled: i !== to && !reach(i), onclick: () => go(i) }, i + 1 + ' ' + t)))), body));
   draft.reach = Math.max(draft.reach || 0, to);
-  document.querySelector('main h1')?.setAttribute('tabindex', -1);
-  document.querySelector('main h1')?.focus();
+  const top = body.querySelector('h1');
+  top.setAttribute('tabindex', -1);
+  focusFirst(body, first, top);
 }
 const go = i => [stepYou, stepName, stepDisks, stepFolder, stepDone][i]();
-const foot = (back, next, action) => h('div', { class: 'foot' }, back != null ? h('button', { type: 'button', class: 'btn', onclick: () => go(back) }, 'Back') : h('span'), next && h('button', { type: action ? 'button' : 'submit', class: 'btn main', onclick: action }, next));
+const foot = (back, next, action) => h('div', { class: 'foot' }, back != null ? button('Back', () => go(back)) : h('span'), next && (action ? button(next, action, 'main') : submit(next)));
 // A step is one form with Back and Next at the bottom
-function stepForm(kids, back, next, go) {
-  const err = alertLine();
-  const bar = foot(back, next);
-  const f = h('form', { class: 'step', onsubmit: async e => {
-    e.preventDefault();
-    if (bar.lastChild.disabled) return;
-    bar.lastChild.disabled = true;
-    err.textContent = '';
-    const t = await go();
-    bar.lastChild.disabled = false;
-    if (t) err.textContent = t;
-  } }, kids, err, bar);
-  return f;
-}
+const stepForm = (kids, back, next, go) => form(kids, foot(back, next), go);
 
 function stepYou() {
-  const name = keep(field('Name', { value: draft.name || '', name: 'username', autocomplete: 'username', maxlength: 31, required: true }, 'Small letters and numbers'), 'name');
-  const pw = password('Password', 'new-password', 'At least 10 characters');
-  let id = '', code = null, button = 'waiting', sent = false, timer2 = 0, waiting = null;
+  const name = keep(field('Name', { value: draft.name || '', name: 'username', autocomplete: 'username', maxlength: 31, required: true }, 'Small letters and numbers', loginName), 'name');
+  const pw = password('Password', 'new-password', 10);
+  let id = '', code = null, pressed = 'waiting', sent = false, timer2 = 0, waiting = null;
 
   const claim = async () => {
-    const r = await ask('claim', { name: name.input.value.trim(), password: pw.input.value, id, code: code ? code.input.value : '' });
+    const r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: code ? code.input.value : '' });
     if (!r.ok) return r.text;
     clearTimeout(timer2);
-    draft.name = name.input.value.trim();
-    start(r);
+    draft.name = name.text();
+    await start(r);
   };
   const listen = async () => {
     clearTimeout(timer2);
     if (step !== 0 || me.user) return;
     try {
       const r = await ask('button', { id });
-      if (r.ok) { id = r.id; button = r.button; }
-      if (waiting && button === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
-      else if (waiting) waiting(button === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
+      if (r.ok) { id = r.id; pressed = r.button; }
+      if (waiting && pressed === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
+      else if (waiting) waiting(pressed === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
     } catch { waiting?.('The NAS does not answer. Wait with the button.'); }
     timer2 = setTimeout(listen, 2000);
   };
@@ -931,49 +1877,40 @@ function stepYou() {
   onpagehide = () => { if (id && !me.user) navigator.sendBeacon('/api/button', new URLSearchParams({ id, bye: 1 })); };
 
   const prove = () => {
-    const err = alertLine();
+    const err = h('p', { class: 'error', role: 'alert' }), withCode = h('div');
     waiting = t => { if (err.textContent !== t) err.textContent = t; };
-    const withCode = h('div');
-    const box = h('div', { class: 'step' }, h('h1', { tabindex: -1 }, 'Press the button on the NAS'),
-      h('p', {}, 'This shows that the NAS is yours and not somebody else’s on the network.'),
-      h('div', { class: 'press' }, s('svg', { width: 64, height: 84, viewBox: '0 0 64 84', 'aria-hidden': 'true' },
-        s('rect', { x: 2, y: 2, width: 60, height: 80, rx: 6, fill: 'none', stroke: 'var(--edge)', 'stroke-width': 2 }),
-        s('rect', { x: 20, y: 10, width: 16, height: 64, rx: 2, fill: 'var(--fill)', stroke: 'var(--edge)' }), s('rect', { x: 40, y: 10, width: 16, height: 64, rx: 2, fill: 'var(--fill)', stroke: 'var(--edge)' }),
-        s('circle', { cx: 11, cy: 62, r: 5, fill: 'var(--main)' })),
-      h('div', {}, h('b', {}, 'The copy button on the front, at the USB port'), h('br'), h('span', { class: 'soft' }, 'Then this goes on by itself.'))),
-      err, withCode,
-      h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick() { waiting = null; draw(); } }, 'Back'),
-        h('button', { type: 'button', class: 'link', onclick(e) {
-          e.target.remove();
-          code = field('Setup code', { maxlength: 24, required: true }, 'On the NAS, run: feather-ctl admin code');
-          withCode.append(form(code, 'Go on', async () => { try { return await claim(); } catch { return 'The NAS does not answer. Try again.'; } }));
-          code.input.focus();
-        } }, 'Use a setup code instead')));
-    document.querySelector('main').replaceChildren(box);
-    box.querySelector('h1').focus();
-    if (button === 'yours') listen();
+    const other = button('Use a setup code instead', () => {
+      other.remove();
+      code = field('Setup code', { maxlength: 24, required: true }, 'On the NAS, run: feather-ctl admin code');
+      withCode.append(form(code, h('div', { class: 'acts' }, submit('Go on')), async () => { try { return await claim(); } catch { return SILENT; } }));
+      code.input.focus();
+    }, 'quiet');
+    const box = [[2, 2, 60, 80, 6], [20, 10, 16, 64, 2], [40, 10, 16, 64, 2]].map(([x, y, width, height, rx]) => s('rect', { x, y, width, height, rx, class: 'box' }));
+    wizard(0, '', h('h1', {}, 'Press the button on the NAS'), h('p', {}, 'This shows that the NAS is yours and not somebody else’s on the network.'),
+      me.first_start && h('p', { class: 'note' }, icon('info', '1.25rem'), h('span', {}, 'This NAS runs featherNAS for the first time. If nobody presses the button within 15 minutes, it goes back to QNAP’s system. Nothing is lost then: restart the NAS to try again.')),
+      h('div', { class: 'press' }, s('svg', { width: 64, height: 84, viewBox: '0 0 64 84', 'aria-hidden': 'true' }, box, s('circle', { cx: 11, cy: 62, r: 5, class: 'dot' })),
+        h('div', {}, h('b', {}, 'The copy button on the front, at the USB port'), h('p', { class: 'soft' }, 'Then this goes on by itself.'))),
+      err, withCode, h('div', { class: 'foot' }, button('Back', () => { waiting = null; code = null; draw(); }), other));
+    if (pressed === 'yours') listen();
   };
-  const draw = () => wizard(0, stepForm([h('h1', {}, 'Create your login'), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', async () => {
-    if (!/^[a-z][a-z0-9_-]*$/.test(name.input.value.trim())) return 'Use small letters a to z, numbers, - and _ in the name, and start with a letter.';
-    if (pw.input.value.length < 10) return 'Use a password with at least 10 characters.';
-    prove();
-  }));
+  const draw = () => wizard(0, 'input', stepForm([h('h1', {}, 'Create your login'), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', prove));
   draw();
 }
 
 function stepName() {
   const c = conf?.conf || {};
   const name = keep(field('Name', { value: draft.host || (c.name === 'feathernas' ? 'nas' : c.name) || 'nas', maxlength: 15, required: true }), 'host');
-  const shown = h('p', { class: 'soft' });
-  const sync = () => { shown.textContent = 'Later you open it with http://' + (name.input.value.trim().toLowerCase() || 'nas') + '.local'; };
+  const shown = h('small');
+  const sync = () => { shown.textContent = 'Later you open it with http://' + (name.text().toLowerCase() || 'nas') + '.local'; };
   name.input.addEventListener('input', sync);
   sync();
+  name.append(shown);
   const cable = h('span'), sub = h('small');
   const net = netFields(c.network);
-  wizard(1, stepForm([h('h1', {}, 'Name your NAS'), h('p', {}, 'You open it by this name from any device at home.'), name, shown,
-    h('div', { class: 'row slim' }, h('span', {}, 'Network cable', sub), cable),
-    c.can_address && h('details', {}, h('summary', {}, 'Advanced'), net)], null, 'Next', async () => {
-    let r = await change(['name', name.input.value.trim().toLowerCase()]);
+  wizard(1, 'input', stepForm([h('h1', {}, 'Name your NAS'), h('p', {}, 'You open it by this name from any device at home.'), name,
+    h('div', { class: 'row slim fact' }, h('span', {}, h('b', {}, 'Network cable'), sub), cable),
+    c.can_address && h('details', { class: 'slim' }, h('summary', {}, 'Advanced', pic('down')), net)], null, 'Next', async () => {
+    let r = await change(['name', name.text().toLowerCase()]);
     if (r.ok && c.can_address) r = await change(net.args());
     if (!r.ok) return r.text;
     draft.fixed = net.fixed() ? net.ip() : '';
@@ -981,14 +1918,15 @@ function stepName() {
     stepDisks();
   }));
   tick.push(() => {
-    const n = live?.net;
-    cable.replaceChildren(n?.link === 0 ? state('bad', 'Not connected') : state('good', n?.speed ? (n.speed >= 1000 ? 'Connected, 1 Gbit/s' : 'Slow: ' + n.speed + ' Mbit/s') : 'Connected'));
+    const n = live?.net, now = n?.link === 0 ? ['bad', 'Not connected'] : ['good', n?.speed ? (n.speed >= 1000 ? 'Connected, 1 Gbit/s' : 'Slow: ' + n.speed + ' Mbit/s') : 'Connected'];
+    if (cable.textContent !== now[1]) fill(cable, state(...now));
     sub.textContent = net.fixed() ? 'Fixed address' : 'Address chosen automatically';
   });
-  tick[tick.length - 1]();
+  run();
 }
 
 const usable = b => b * .983;
+const warning = (...text) => h('p', { class: 'note' }, icon('warn', '1.25rem'), h('span', {}, text));
 
 let look = 0;
 function stepDisks(looked) {
@@ -996,12 +1934,12 @@ function stepDisks(looked) {
   const scan = conf?.scan || {};
   const found = (scan.disks || []).filter(d => d.bay);
   const title = t => h('h1', {}, t);
-  const again = h('button', { type: 'button', class: 'btn', async onclick() { again.disabled = true; await change(['disks', 'scan']); await refresh(); stepDisks(true); } }, 'Look again');
+  const again = () => h('div', { class: 'acts' }, button('Look again', async () => { await change(['disks', 'scan']); await refresh(); stepDisks(true); }));
   const failed = live?.job?.name === 'disks' && live.job.state === 'failed' && store.get('seen') !== live.job.at && live.job;
 
   if (live?.job?.name === 'disks' && live.job.state === 'run') return working();
   if (scan.data === 'ok' || scan.data === 'degraded') {
-    return wizard(2, title('Your disks are ready'), h('p', {}, layoutName(scan) + (live?.volumes.length ? ' ' + space(live.volumes.reduce((a, v) => a + v[1], 0)) + ' of space.' : '')), foot(1, 'Next', () => stepFolder()));
+    return wizard(2, '.main', title('Your disks are ready'), h('p', {}, layoutName(scan) + (live?.volumes.length ? ' ' + space(live.volumes.reduce((a, v) => a + v[1], 0)) + ' of space.' : '')), foot(1, 'Next', () => stepFolder()));
   }
   // Each time this step opens: the NAS may have looked before a disk was there
   const lookAgain = async () => {
@@ -1015,28 +1953,27 @@ function stepDisks(looked) {
     else stepDisks(true);
   };
   if (!looked) {
-    wizard(2, title('Looking at the disks…'), h('p', {}, 'They may have to wake up first.'), foot(1));
+    wizard(2, '', title('Looking at the disks…'), h('p', {}, 'They may have to wake up first.'), h('div', { class: 'gap' }, meter('Looking').set()), foot(1));
     return lookAgain();
   }
   // One disk can take much longer to start than the other. Nothing is offered before the NAS knows what is there
   if (scan.looking) {
-    wizard(2, title('Looking for disks…'), h('p', {}, (found.length ? 'One disk is ready. ' : '') + 'A disk can need up to a minute to get going.'),
+    wizard(2, '', title('Looking for disks…'), h('p', {}, (found.length ? 'One disk is ready. ' : '') + 'A disk can need up to a minute to get going.'), h('div', { class: 'gap' }, meter('Looking').set()),
       h('p', { class: 'soft' }, 'If this takes longer than two minutes, pull out the disk that does not start.'), foot(1));
     return setTimeout(lookAgain, 3000);
   }
-  if (!found.length) return wizard(2, title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), h('div', {}, again), foot(1));
+  if (!found.length) return wizard(2, '', title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), again(), foot(1));
 
   const earlier = found.find(d => d.state === 'feather' && d.detail);
   const why = failed && h('p', { class: 'error', role: 'alert' }, failed.text);
   if (earlier && !draft.erase) {
-    return wizard(2, title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
-      h('div', { class: 'acts' }, h('button', { type: 'button', class: 'btn main', async onclick(e) {
-        e.target.disabled = true;
+    return wizard(2, '', title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
+      h('div', { class: 'acts' }, button('Keep my files', async () => {
         const r = await change(['disks', 'adopt', earlier.detail]);
-        if (!r.ok) { e.target.disabled = false; return announce(r.text); }
+        if (!r.ok) return say(r.text, 'bad');
         await poll();
         working();
-      } }, 'Keep my files'), h('button', { type: 'button', class: 'btn', onclick() { draft.erase = 1; stepDisks(true); } }, 'Erase them and start over')), foot(1));
+      }, 'main'), button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
   }
 
   const [a, b] = found, min = b && Math.min(a.bytes, b.bytes);
@@ -1046,34 +1983,29 @@ function stepDisks(looked) {
     has('stripe') && ['big', 'Big', 'RAID 0', space(usable(a.bytes + b.bytes)), 'All the space. If one disk dies, you lose everything.'],
     has('separate') && ['separate', 'Separate', 'No RAID', a.bytes === b.bytes ? '2 × ' + space(usable(a.bytes)) : space(usable(a.bytes)) + ' + ' + space(usable(b.bytes)), 'Two independent disks. If one dies, you lose what was on it.'],
   ] : [has('single') && ['single', 'One disk', 'No RAID', space(usable(a.bytes)), 'If it dies, you lose everything on it. You can add a second disk later for safety.']]).filter(Boolean);
-  if (!options.length) return wizard(2, title('The disks cannot be used yet'), h('p', {}, 'This system has no way to set them up.'), h('div', {}, again), foot(1));
+  if (!options.length) return wizard(2, '', title('The disks cannot be used yet'), h('p', {}, 'This system has no way to set them up.'), again(), foot(1));
 
   const same = b && a.bytes === b.bytes;
-  const brand = [...new Set(found.map(d => /^ST\d/.test(d.model) ? 'Seagate' : /^WD/.test(d.model) ? 'WD' : /^TOSHIBA|^HDW/.test(d.model) ? 'Toshiba' : ''))];
-  const what = !b ? 'One ' + label(a.bytes) + ' disk found.' : same ? 'Two ' + label(a.bytes) + (brand.length === 1 && brand[0] ? ' ' + brand[0] : '') + ' disks found.' : 'Two disks found: ' + label(a.bytes) + ' and ' + label(b.bytes) + '.';
+  const make = [...new Set(found.map(d => /^ST\d/.test(d.model) ? 'Seagate' : /^WD/.test(d.model) ? 'WD' : /^TOSHIBA|^HDW/.test(d.model) ? 'Toshiba' : ''))];
+  const what = !b ? 'One ' + label(a.bytes) + ' disk found.' : same ? 'Two ' + label(a.bytes) + (make.length === 1 && make[0] ? ' ' + make[0] : '') + ' disks found.' : 'Two disks found: ' + label(a.bytes) + ' and ' + label(b.bytes) + '.';
   const feel = inside().map(health);
   const well = feel.length && feel.every(x => x[0] === 'good') ? (b ? ' Both are healthy.' : ' It is healthy.') : '';
   const ill = inside().filter(d => ['warn', 'bad'].includes(health(d)[0]));
   const others = (conf?.disks || []).filter(d => !d.bay);
-  const mode = options.some(o => o[0] === draft.mode) ? draft.mode : options[0][0];
-  const choices = h('fieldset', { class: 'choices' }, h('legend', { class: 'sr' }, 'How the disks work'), options.map(([k, name, tech, size, text], n) =>
-    h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'mode', value: k, checked: k === mode, onchange: () => { draft.mode = k; } }),
-      n === 0 && b && h('span', { class: 'pick' }, 'Recommended'), h('b', {}, name), h('small', {}, tech), h('strong', {}, size), h('small', {}, text))));
-  wizard(2, stepForm([title(b ? 'How should your 2 disks work?' : 'Use this disk?'), h('p', {}, what + well), choices,
-    ill.map(d => h('p', { class: 'note' }, icon('warn', 18), h('span', {}, bayName(d) + ': ' + health(d)[1].toLowerCase() + '. Better use another one.'))),
-    h('p', { class: 'note' }, icon('warn', 18), h('span', {}, 'Everything on ' + (b ? 'both disks' : 'the disk') + ' will be erased. You type ', h('b', {}, 'ERASE'), ' first.')),
+  let mode = options.some(o => o[0] === draft.mode) ? draft.mode : options[0][0];
+  const cards = choices('mode', 'How the disks work', options.map(([k, name, tech, size, text], n) =>
+    [k, n === 0 && b && h('span', { class: 'pickme' }, 'Recommended'), h('b', {}, name), h('small', {}, tech), h('strong', {}, size), h('small', {}, text)]), mode, v => { draft.mode = mode = v; });
+  wizard(2, 'input:checked', stepForm([title(b ? 'How should your 2 disks work?' : 'Use this disk?'), h('p', {}, what + well), cards,
+    ill.map(d => warning(bayName(d) + ': ' + health(d)[1].toLowerCase() + '. Better use another one.')),
+    warning('Everything on ' + (b ? 'both disks' : 'the disk') + ' will be erased. You type ', h('b', {}, 'ERASE'), ' first.'),
     others.length > 0 && h('p', { class: 'soft gap' }, 'The ' + (others[0].usb ? 'USB' : 'external') + ' disk is left alone. A loose cable would break an array.'), why],
-  1, 'Next', async () => {
-    const m = choices.querySelector('input:checked').value;
-    draft.mode = m;
-    wizard(2, title('Erase and set up'), h('div', { class: 'box danger' }, eraser(m, found.slice(0, 2).map(d => d.dev), () => stepDisks(true), async () => { store.set('seen', 0); await poll(); working(); })));
-  }));
+  1, 'Next', () => { eraser(mode, found.slice(0, 2).map(d => d.dev), async () => { store.set('seen', 0); await poll(); working(); }); }));
 }
 const layoutName = scan => ({ mirror: 'Safe: both disks hold the same files.', stripe: 'Big: both disks work as one.', separate: 'Separate: each disk works on its own.', single: 'One disk.' }[scan.mode] || '');
 
 function working() {
   const text = h('b', {}, 'Setting up the disks');
-  wizard(2, h('h1', {}, 'One moment'), h('p', {}, text, '. This takes up to two minutes. Leave the NAS switched on.'), h('div', { class: 'meter wait', role: 'progressbar', 'aria-label': 'Setting up' }, h('i')));
+  wizard(2, '', h('h1', {}, 'One moment'), h('p', {}, text, '. This takes up to two minutes. Leave the NAS switched on.'), h('div', { class: 'gap' }, meter('Setting up').set()));
   let done = false;
   tick.push(async () => {
     const j = live?.job;
@@ -1089,21 +2021,21 @@ function working() {
 function stepFolder() {
   if (shares().length) return finish(shares()[0].name);
   const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
-  const own = levels('write', 'Access for ' + me.user);
+  const own = pick('Access for ' + me.user, LEVELS, 'write');
   const added = h('div'), extra = [];
-  const more = h('button', { type: 'button', class: 'link', onclick() {
-    const n = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers'), p = password('Password', 'new-password', 'At least 8 characters'), l = levels('write', 'Access');
+  const more = button('Add another person', () => {
+    const n = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers', loginName), p = password('Password', 'new-password', 8), l = pick('Access', LEVELS, 'write');
     const x = { n, p, l };
     extra.push(x);
-    const box = h('div', { class: 'box' }, n, p, h('label', { class: 'field' }, h('span', {}, 'Access'), l), h('button', { type: 'button', class: 'btn small', onclick() { extra.splice(extra.indexOf(x), 1); box.remove(); more.focus(); } }, 'Leave out'));
+    const box = h('div', { class: 'slim person' }, n, p, h('div', { class: 'row' }, l, button('Leave out', () => { extra.splice(extra.indexOf(x), 1); box.remove(); more.focus(); }, 'quiet')));
     added.append(box);
     n.input.focus();
-  } }, 'Add another person');
-  wizard(3, stepForm([h('h1', {}, 'Make your first folder'), h('p', {}, 'You can add more folders and people later.'), name,
-    h('div', { class: 'row slim' }, h('span', {}, me.user), own), added, h('div', {}, more)], 2, 'Finish', async () => {
+  });
+  wizard(3, 'input', stepForm([h('h1', {}, 'Make your first folder'), h('p', {}, 'You can add more folders and people later.'), name,
+    h('div', { class: 'row slim fact' }, h('b', {}, me.user), own), added, h('div', { class: 'acts' }, more)], 2, 'Finish', async () => {
     const who = [me.user + '=' + own.value];
     for (const x of [...extra]) {
-      const n = x.n.input.value.trim();
+      const n = x.n.text();
       if (!people().includes(n)) {
         const r = await change(['user', 'add', n], x.p.input.value);
         if (!r.ok) return n + ': ' + r.text;
@@ -1111,15 +2043,15 @@ function stepFolder() {
       }
       who.push(n + '=' + x.l.value);
     }
-    const r = await change(['share', 'add', name.input.value.trim(), ...who.filter(w => people().includes(w.split('=')[0]))]);
+    const r = await change(['share', 'add', name.text(), ...who.filter(w => people().includes(w.split('=')[0]))]);
     if (!r.ok) return r.text;
-    return finish(name.input.value.trim());
+    return finish(name.text());
   }));
 }
 
 async function finish(folder) {
   const r = await change(['setup', 'finish']);
-  if (!r.ok) { if (step === 3) return r.text; return wizard(3, h('h1', {}, 'Almost done'), h('p', { class: 'error', role: 'alert' }, r.text), foot(2, 'Try again', () => finish(folder))); }
+  if (!r.ok) { if (step === 3) return r.text; return wizard(3, '', h('h1', {}, 'Almost done'), h('p', { class: 'error', role: 'alert' }, r.text), foot(2, 'Try again', () => finish(folder))); }
   draft.done = folder;
   await refresh();
   stepDone();
@@ -1129,13 +2061,13 @@ function stepDone() {
   const f = draft.done, ip = draft.fixed || (/^[\d.]+$/.test(me.address) ? me.address : '');
   const byNumber = /^[\d.]+$|^localhost$/.test(location.hostname) && !draft.fixed;
   const to = byNumber ? '/' : 'http://' + (draft.fixed || host() + '.local') + '/';
-  const way = (t, text, ...rest) => h('section', {}, h('h2', {}, t), h('p', { class: 'soft' }, text), h('div', { class: 'field' }, rest));
-  wizard(4, h('h1', {}, 'Your NAS is ready'), h('p', {}, 'Sign in to the folder as ' + me.user + ', with the password you just chose.'),
-    h('div', {}, way('Windows', 'Paste this into the address bar of the Explorer.', copyable(windows(f), 'Address for Windows')),
-      way('Mac', 'In the Finder, choose Go, then Connect to Server.', copyable(mac(f), 'Address for Mac')),
-      way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', copyable('smb://' + (ip || host() + '.local'), 'Address for phones'))),
-    h('p', { class: 'note' }, icon('warn', 18), h('span', {}, QNAP_PAGE)),
-    draft.fixed && h('p', { class: 'note' }, icon('warn', 18), h('span', {}, 'The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.')),
+  const way = (t, text, ...rest) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), rest);
+  wizard(4, '', h('h1', {}, 'Your NAS is ready'), h('p', {}, 'Sign in to the folder as ' + me.user + ', with the password you just chose.'),
+    way('Windows', 'Paste this into the address bar of the Explorer.', copyable(windows(f), 'the address for Windows')),
+    way('Mac', 'In the Finder, choose Go, then Connect to Server.', copyable(mac(f), 'the address for Mac')),
+    way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', copyable('smb://' + (ip || host() + '.local'), 'the address for phones')),
+    warning(QNAP_PAGE),
+    draft.fixed && warning('The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.'),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {
       try { sessionStorage.removeItem('draft'); } catch { /* nothing kept */ }
       if (to === '/') { e.preventDefault(); me.phase = 'ready'; location.hash = ''; frame(); poll(); }
@@ -1148,11 +2080,11 @@ async function start(answer) {
   try {
     me = answer || await ask('hello');
   } catch {
-    show(h('main', { class: 'screen narrow' }, h('h1', {}, 'The NAS does not answer'), h('p', {}, 'Trying again…')));
+    plain('The NAS does not answer', 'Trying again…');
     return setTimeout(start, 3000);
   }
   if (me.phase === 'starting') {
-    show(h('main', { class: 'screen narrow' }, h('h1', {}, 'The NAS is starting'), h('p', {}, 'One moment…')));
+    plain('The NAS is starting', 'One moment…');
     return setTimeout(start, 2000);
   }
   if (me.phase === 'claim') return stepYou();
