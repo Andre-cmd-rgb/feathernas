@@ -14,11 +14,12 @@ get() { sed -n "s/^ *$1 *= *\([^ #]*\).*/\1/p" $run/network 2> /dev/null | tail 
 case ${1:-} in
 run)
 	ip link set $if up
+	[ "$(get mode)" != fixed ] || rm -f /run/feather/lease
 	[ "$(get mode)" = fixed ] || exec udhcpc -f -i $if -s /usr/lib/feather/dhcp -t 3 -T 2 -A 20 -x "hostname:$(hostname)"
 	ip addr flush dev $if
 	ip addr add "$(get address)" broadcast + dev $if || { cp /etc/feather/network.default $run/network; exit 1; }
 	ip addr add 169.254.100.100/16 broadcast + scope link dev $if
-	ip route add 224.0.0.0/4 dev $if
+	ip route add 224.0.0.0/4 dev $if src "$(get address | cut -d/ -f1)" # why "src": see the script "dhcp"
 	gw=$(get gateway)
 	[ -z "$gw" ] || ip route add default via "$gw"
 	for d in $(get dns | tr , ' '); do echo "nameserver $d"; done > /etc/resolv.conf

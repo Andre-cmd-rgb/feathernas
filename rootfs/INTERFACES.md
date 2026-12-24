@@ -73,6 +73,9 @@ names of USB copies. None = UTC.
 
 With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight into a PC always works.
 
+With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable was out for a moment, the NAS keeps that
+address as long as the lease runs and nobody else has it, also if the router does not answer. Then it has 169.254.100.100 as well.
+
 ## Disks and first setup
 At the first start there may be no disk, blank disks, or disks with other people's data. The page must
 work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `replace` names it.**
@@ -112,10 +115,11 @@ Which disk of a mirror is used, when they are not the same any more:
 | the one that was used longer appears while the NAS runs | the alert asks for a restart, then it is in use. Until then `replace` refuses to erase it |
 
 **A disk that is there but does not answer** would hold up everything that asks it, for minutes. So the script `bays` asks each new disk
-for a few blocks first, all at the same time. Who needs more than 15 s gets a line `DISK NUMBER` in `/run/feather/silent` (`NUMBER`: the
+first, all at the same time: one block within 15 s, then eight more within 5 s. Who cannot do that gets a line `DISK NUMBER` in `/run/feather/silent` (`NUMBER`: the
 kernel's `diskseq`) and an alert, and does not exist for `disks`, `settings` and `boot-ctl` until it is plugged in again or the NAS
-restarts. `bays all` lists it as well. This helps from `/init` on. Before that the kernel reads the partition tables of all disks, and
-waits for a disk that does not answer: about 15 minutes. That is not solved yet.
+restarts. `bays all` lists it as well. The kernel itself reads the partition tables of all disks before our first program runs. It waits 20 s for
+that and then goes on (`kernel/patches/fixes/0010-init-do-not-wait-for-ever-for-a-disk-that-does-not-a.patch`). **So nothing at the start may call a plain `sync`:** it waits for every disk, also for
+one that does not answer.
 
 When both disks were gone for a moment and come back under new names, the data area is started again by itself, with a note. If that does not
 work, the NAS restarts (not within its first 10 minutes).
@@ -201,7 +205,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 | `update rollback` | the next start uses the other version |
 
 `/etc/feather-update.pub` holds one public key per line; a signature from any of them is good. The download runs as the user `feather-net` and ends after 14 MB.
-Upload to a file in `/tmp` (RAM, up to 96 MB); it is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
+By hand: put the file into `/tmp` (RAM, 16 MB: room for one version, the largest possible one has 14 MB). It is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.

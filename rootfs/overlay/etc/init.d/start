@@ -11,7 +11,7 @@ dmesg -n 4
 mkdir -p /dev/pts /dev/shm
 mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
 mount -t tmpfs -o nosuid,nodev,noexec,size=1M shm /dev/shm
-mount -t tmpfs -o mode=1777,nosuid,nodev,size=96M tmp /tmp
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=16M tmp /tmp # room for one update by hand, the largest has 14 MB
 $lib/start-guard & # restarts a start that never gets confirmed, whatever else is broken
 sysctl -q -p /etc/sysctl.conf
 
@@ -30,14 +30,14 @@ nft -f /etc/nftables.conf || echo "The firewall could not be started." > $run/al
 mount -t pstore -o kmsg_bytes=65536 pstore /sys/fs/pstore 2> /dev/null
 
 $lib/settings load
-if [ ! -s /etc/dropbear/dropbear_ed25519_host_key ]; then
-	dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key > /dev/null
-	$lib/settings save
-fi
+[ -s /etc/dropbear/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key > /dev/null
 hostname -F /etc/hostname
 $lib/name config
 # The file server knows people by a number. It must be there before the file server is
 [ ! -x $lib/feather-ctl ] || $lib/feather-ctl people apply
+# Everything that this start has changed, at once: a new key, a new version's part of ksmbd.conf, numbers for people, the mark in old settings, and the
+# newest settings for a disk that has only older ones. Normally nothing has changed, then it does nothing
+$lib/settings save
 ip link set lo up
 [ ! -s /etc/feather/timezone ] || cp /etc/feather/timezone /etc/TZ
 $lib/last-end look

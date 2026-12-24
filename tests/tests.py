@@ -443,9 +443,17 @@ def second_copy(s):
     n.start(disks=[a, b])
     s.up()
     status = lambda: json.loads(n.sh("/usr/lib/feather/update status"))
+    t = time.time()
     n.sh("SPARE_WAIT=20 /usr/lib/feather/boot-ctl good first")
-    version = s.image[32:64].rstrip(b"\0").decode().removeprefix("feathernas-")
-    check(n.wait(lambda: n.sh("rm -f /run/feather/boot-state") == "" and status()["other"] == version, 180, 5), f"no copy: {status()} {n.sh('dmesg | tail')}")
+    # It takes its time, so that nobody has to wait for the disks because of it. The marker comes last
+    check(n.wait(lambda: a.flag("b") == b.flag("b") == "FN2+", 600, 5),
+          f"no copy: {a.flag('b')!r} {b.flag('b')!r} {n.sh('/usr/lib/feather/boot-ctl state; dmesg | grep -v Child | tail')}")
+    note("Copy of the first version into the second place", f"there {time.time() - t:.0f} s after the confirmation, emulator")
+    place = lambda d, slot: d.read(emu.L["AREA_LBA"] + emu.L["SLOT_" + slot], (len(s.image) + 511) // 512)[:len(s.image)]
+    check(all(place(d, x) == s.image for d in (a, b) for x in "ab"), "the copy differs")
+    # It is no other version: the page has nothing to offer for going back
+    n.sh("rm -f /run/feather/boot-state")
+    check(status()["other"] == "", f"{status()}")
     check(n.sh("cat /run/feather/notes/spare 2> /dev/null || true") == "", "a message, although nothing is wrong")
     n.reboot()
     check(n.start(disks=[a, b]) == "a", "the copy must not be the first choice")
@@ -1951,8 +1959,8 @@ def from_four(s):
             check(s.status()["state"] == "ok", f"{s.status()}")
         check(n.start(disks=disks) == "b", "the new version was not started")
         second = now(s.image, "b", disks, name, True)
-        # The mark, then the new [global] part of ksmbd.conf, then the second disk if it came later. Each only once
-        check(first < second <= first + 3, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
+        # Once for all that the new version changes, and once more if the second disk came later
+        check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
         fine(s.image)
         # The way back. The old version reads the settings with the mark, and stores some without
         n.sh("/usr/lib/feather/update rollback", seconds=300)
@@ -2088,7 +2096,7 @@ def silent_disk(s):
     n.is_mirror = True
 
 
-@test("A disk falls silent when our first program starts: the NAS starts without it, and says so")
+@test("A disk that answers no read, or much too slowly, from the first moment: the NAS starts without it, and says so")
 def mute_from_start(s):
     n = s.mirror()
     s.synced()
@@ -2099,15 +2107,24 @@ def mute_from_start(s):
     s.again([s.a, s.b], odd={1: {"silent": True}})
     note("Start with a disk that answers no read", f"ready after {time.time() - t:.0f} s")
     check(s.status()["state"] == "degraded", f"{s.status()}")
-    check("Disk 2 does not answer, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
+    check("Disk 2 does not answer, or much too slowly, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
+    check("starting without them" in n.console(), "the kernel did not have to wait: this test proves nothing")
     check(Browser(n).ask("/api/hello")[0] == 200, "page")
     n.smb("put src.bin mute.bin")
-    check(n.sh("sync; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
+    # Not a general "sync": that waits for the silent disk as well, for as long as the kernel tries to read it
+    check(n.sh("sync -f /srv/data/Files/mute.bin; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
     n.reboot()
     # It answers again: back into the mirror by itself, because nothing of it was thrown out
     s.again([s.a, s.b])
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
     check("does not answer" not in alerts(n), alerts(n))
+    for delay in (1, 3, 10):
+        n.reboot()
+        t = time.time()
+        s.again([s.a, s.b], odd={1: {"delay": delay}})
+        note(f"Start with a disk that needs {delay} s for each answer", f"ready after {time.time() - t:.0f} s, {s.status()['state']}")
+        n.fault(1)
+        check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), f"{delay} s: mute.bin")
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
@@ -2446,7 +2463,9 @@ def hung_server(s):
     out = n.smb("ls")
     check(n.code != 0, "the program is not needed for a login? Then this test proves nothing")
     check(n.wait(lambda: n.smb("ls") and n.code == 0, 180, 3), f"it was not started again: {n.smb('ls')} {alerts(n)} {n.sh('ps | grep ksmbd; dmesg | tail -20')}")
-    check(len(n.sh("pidof ksmbd.mountd").split()) == 2, f"the one that hangs is still there: {n.sh('ps | grep ksmbd')}")
+    # When the first process is killed, Linux wakes the second one for a moment, and it may answer this login. Then both are new
+    check(n.wait(lambda: len(n.ssh("pidof ksmbd.mountd").split()) == 2, 60, 2), f"the one that hangs is still there: {n.sh('ps | grep ksmbd')}")
+    check(n.wait(lambda: n.smb("ls") and n.code == 0, 60, 3), f"no login with the new one: {n.smb('ls')}")
     note("The file server's program hangs", f"logins work again after {time.time() - t:.0f} s, until then: {out.splitlines()[-1][:80]}")
     check(n.wait(lambda: "sharing" not in alerts(n), 60, 3), f"the message stays: {alerts(n)}")
     check(re.search(r"File sharing had stopped answering on \d+ \w+ at \d\d:\d\d\. It was started again\.", notes(n)), f"note: {notes(n)!r}")
@@ -2486,15 +2505,15 @@ def dead_services(s):
     light = lambda want, seconds: n.wait(lambda: n.pic.last("status") == want, seconds)
     check(light("status-green", 60), f"light: {n.pic.last('status')}")
     n.sh("cp /usr/sbin/ksmbd.mountd /run/keep; printf '#!/bin/sh\\nexit 1\\n' > /run/bad; chmod 755 /run/bad; mount --bind /run/bad /usr/sbin/ksmbd.mountd 2> /dev/null "
-         "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv restart ksmbd")
+         "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv -w 60 restart ksmbd || true")
     check(light("status-red", 150), f"the file server cannot start: light {n.pic.last('status')} {alerts(n)}")
     check("sharing:" in alerts(n) and "started again on" not in notes(n) and "It was started again" not in notes(n), f"{alerts(n)} {notes(n)}")
     # If it does not help, it is not tried for ever: each time cuts what may still work
     tries = lambda: int(n.sh("dmesg | grep -c 'starting the file server again' || true"))
-    check(n.wait(lambda: tries() == 3, 300, 5), f"{tries()} times")
+    check(n.wait(lambda: tries() == 3, 500, 5), f"{tries()} times")
     time.sleep(90)
     check(tries() == 3 and "sharing:" in alerts(n), f"{tries()} times; {alerts(n)}")
-    n.sh("umount /usr/sbin/ksmbd.mountd 2> /dev/null; rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv restart ksmbd")
+    n.sh("umount /usr/sbin/ksmbd.mountd 2> /dev/null; rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv -w 60 restart ksmbd")
     check(light("status-green", 120) and n.smb("ls") and n.code == 0, f"it works again: {alerts(n)} {n.pic.last('status')}")
     t = time.time()
     n.sh("kill -STOP $(pidof featherd)")
@@ -2502,6 +2521,12 @@ def dead_services(s):
     check(n.wait(lambda: port_open(n.ports[80]), 60, 2), "the page was not started again")
     check(light("status-green", 90), f"{alerts(n)}")
     note("The web page hangs", f"red light, and it answers again after {time.time() - t:.0f} s at the latest")
+    if n.sh("[ -e /etc/sv/files ] && echo yes || true"):
+        t = time.time()
+        n.sh("kill -STOP $(sv status /etc/sv/files | sed -n 's/.*(pid \\([0-9]*\\)).*/\\1/p')")
+        check(n.wait(lambda: "The list of files on this page had stopped answering on" in notes(n), 150, 3), f"the list of files hangs, and nobody noticed: {notes(n)}")
+        check(n.wait(lambda: n.ssh("/usr/lib/feather/feather-ctl files ping; echo $?").endswith("0"), 60, 3), "the list of files was not started again")
+        check("status-red" not in n.pic.since(t), f"a red light for that: {n.pic.since(t)}")
 
 
 @test("A disk that has failed does not come back by itself; one that was only pulled out does")
@@ -2947,6 +2972,55 @@ def no_dhcp(s):
     check(22 in near.scan("192.168.77.20", "192.168.77.1", [22]), "SSH does not answer at the DHCP address")
 
 
+def knows_its_name(near, mine):
+    """Does the NAS still answer to feathernas.local? With two addresses it took itself for another NAS and changed its name all the time"""
+    q = struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"\x0afeathernas\x05local\0\0\x01\0\x01"
+    return all(near.ask_udp(mine[1], 5353, "224.0.0.251", 5353, q, emu.ip4(mine[0])) for _ in range(3))
+
+
+@test("The cable flickers while the router is off: the NAS keeps its address, and gives it up when somebody else has it")
+def flicker(s):
+    n = s.fresh("flicker")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", dhcp=False)
+    near = n.near
+    mine, straight = ("192.168.77.20", "192.168.77.1"), ("169.254.100.100", "169.254.7.7")
+    near.lease = mine
+    check(n.wait(lambda: near.conn and near.discovers, 200), "no DHCP request seen")
+    check(n.wait(lambda: near.who_has(*mine, 1), 240), "the DHCP address was not taken")
+
+    def pull_and_plug():
+        n.link("nic", False)
+        time.sleep(3)
+        n.link("nic", True)
+        time.sleep(2)
+    near.lease = None
+    asked = near.discovers
+    pull_and_plug()
+    t, gone = time.time(), 0
+    while time.time() - t < 60:
+        gone += not near.who_has(*mine)
+    check(near.discovers > asked, "the NAS has not noticed the cable: this test proves nothing")
+    check(gone == 0, f"the address was gone {gone} times within a minute, copies break off")
+    check(22 in near.scan(*mine, [22]), "SSH does not answer any more")
+    check(n.wait(lambda: near.who_has(*straight, 1), 60), "nobody can reach it straight from a PC")
+    note("Cable out for 3 s, router off", "the address stays, and 169.254.100.100 answers as well")
+    time.sleep(10)
+    check(knows_its_name(near, mine), "with two addresses the NAS is not found by name any more")
+    # The router is back
+    near.lease = mine
+    check(n.wait(lambda: not near.who_has(*straight, 1), 120), "the second address stays")
+    check(near.who_has(*mine), "the address is gone although the router is back")
+    # In another network, where somebody else has this address
+    near.lease = None
+    near.mine.add(mine[0])
+    near.arp.pop(mine[0], None)
+    pull_and_plug()
+    check(n.wait(lambda: near.who_has(*straight, 1), 90), "no address for a PC")
+    near.mine.discard(mine[0])
+    check(not near.who_has(*mine), "two computers with the same address")
+
+
 @test("Fixed address: tried, goes back by itself, kept when confirmed")
 def fixed(s):
     n = s.fresh("fixed")
@@ -2976,6 +3050,8 @@ def fixed(s):
     n.start(image=s.image, settings="flash")
     s.up()
     check("mode = fixed" in n.sh("cat /etc/feather/network"), "the fixed address was not kept")
+    check(n.near.who_has("169.254.100.100", "169.254.7.7"), "169.254.100.100 is missing after the restart")
+    check(knows_its_name(n.near, ("10.0.2.15", "10.0.2.77")), f"with a fixed address the NAS is not found by its name: {n.sh('dmesg | grep conflicting | tail -3')}")
 
 
 # --- USB ---

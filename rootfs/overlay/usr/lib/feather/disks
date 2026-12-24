@@ -510,7 +510,14 @@ case $c in
 list) list ;;
 status) status ;;
 setup | adopt | replace)
-	flock -n 8 || fail "The disks are busy."
+	# Something that came or went may just be dealt with. Nobody who presses a button shall fail because of that
+	i=0
+	until flock -n 8; do
+		[ $i -lt 20 ] || fail "The disks are busy. Try again in a minute."
+		i=$((i + 1))
+		sleep 1
+	done
+	[ $i = 0 ] || look
 	[ $# -ge 1 ] || fail "Which disk?"
 	$c "$@" ;;
 retry) flock 8; retry ;;

@@ -20,8 +20,10 @@ stuck=''      # not empty: nothing can be stored any more
 pause=0       # how long it has slept before this look
 share_down=0  # for how many seconds the file server has not answered
 share_tries=0 # how often it was started again without success
+share_grace=0 # when it may be asked again after that, in seconds since the start
 share_note='' # what the page will say when it works again
 page_down=0
+files_down=0
 was_out=''    # disks that were thrown out at the last look
 
 tell() { # name text. No text: it is over
@@ -271,6 +273,7 @@ sharing() {
 		tell sharing ""
 		return
 	fi
+	[ "$(cut -d. -f1 /proc/uptime)" -ge $share_grace ] || return 0 # it has just been started again: give it time
 	share_down=$(longer $share_down)
 	[ "$share_down" -ge 15 ] || return 0
 	share_down=0
@@ -280,6 +283,7 @@ sharing() {
 	echo "watch: starting the file server again, $share_tries of 3"
 	share_note="File sharing had stopped answering on $(clock). It was started again."
 	sv -w 5 force-restart ksmbd > /dev/null
+	share_grace=$(($(cut -d. -f1 /proc/uptime) + 45))
 }
 
 # --- 5. A disk that the kernel has thrown out although it is still there ---
@@ -312,6 +316,20 @@ page() {
 	sv -w 5 force-restart web > /dev/null
 }
 
+# --- 7. The helper behind the list of files on the page ---
+# Its question touches no disk. Nothing is lost when it is started again, so only a calm note
+files() {
+	[ -e /etc/sv/files ] || return 0
+	if /usr/lib/feather/feather-ctl files ping > /dev/null 2>&1; then files_down=0; return; fi # answers within 10 s
+	files_down=$(longer $files_down)
+	[ "$files_down" -ge 15 ] || return 0
+	files_down=0
+	echo "watch: the list of files does not answer, starting it again"
+	sv -w 5 force-restart files > /dev/null
+	mkdir -p $run/notes
+	echo "The list of files on this page had stopped answering on $(clock). It was started again." > $run/notes/files
+}
+
 while :; do
 	stored
 	spots
@@ -319,6 +337,7 @@ while :; do
 	sharing
 	thrown_out
 	page
+	files
 	# With one disk of a mirror gone, every second counts
 	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
 	sleep "$pause"

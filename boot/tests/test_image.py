@@ -99,6 +99,7 @@ class Box:
         self.loops, self.bays, self.out, self.log, self.ro = {}, [None, None], "", [], set()
         self.foreign, self.seq = set(), 0                # disks of another NAS
         self.silent = None                               # a disk that is there but answers nothing
+        self.flush, self.flush_faults = [], set()
         for n in ("one", "two", "three"):
             with open(W + "/" + n, "wb") as f:
                 f.truncate((A + N) * 512 + (1 << 20))
@@ -207,7 +208,7 @@ class Box:
         return ("OURS", int(head[48:52]), head[53:57] == b"good", w["feather.slot"], int(w["feather.disk"]))
 
     def ctl(self, cmd, cut=None, img=None, env=None, rot=None):
-        for f in ("cut", "n", "log", "rot"):
+        for f in ["cut", "n", "log", "rot", "flush"] + [x for x in os.listdir(R + "/ctl") if x.startswith("undo.")]:
             if os.path.exists(R + "/ctl/" + f):
                 os.unlink(R + "/ctl/" + f)
         if cut:
@@ -222,6 +223,16 @@ class Box:
         self.out = p.stdout.decode("latin1") + p.stderr.decode("latin1")
         self.log = open(R + "/ctl/log").read().split("\n")[:-1] if os.path.exists(R + "/ctl/log") else []
         self.cut = os.path.exists(R + "/ctl/off")
+        self.flush = [(int(x[0]), x[1], x[2]) for x in map(str.split, open(R + "/ctl/flush"))] if os.path.exists(R + "/ctl/flush") else []
+        if any(x[2] == "all" for x in self.flush):
+            self.flush_faults.add("%s waits for all disks" % cmd)
+        if p.returncode == 0 and not self.cut:
+            refuse = ["/dev/sd" + "ba"[i] for i, n in enumerate(self.bays) if n in self.ro]          # nothing was stored there
+            last = {x.split()[1]: int(x.split()[0]) for x in self.log if x.split()[1] not in refuse}
+            for what in ("sync", "blockdev"):
+                for dev in last:
+                    if not any(x[1:] == (what, dev) and x[0] >= last[dev] for x in self.flush):
+                        self.flush_faults.add("%s: no %s for %s after its last write" % (cmd, what, dev))
         return p.returncode
 
     def guard(self):
@@ -531,6 +542,8 @@ def spare_cases(b):
     order = [(int(x.split()[2]) // 512 - A, int(x.split()[3]) // 512) for x in b.log]
     kinds = ["body" if o == at["SLOT_b"] + 1 else "header" if o == at["SLOT_b"] else "note" if o == at["INFO_b"] else "marker" if o == at["FLAG_b"] else "?" for o, _ in order]
     check("  the order is: all without its first sector, first sector, note, marker", kinds == ["body"] * 2 + ["header"] * 2 + ["note", "marker"] * 2, kinds)
+    done = {dev: [x[0] for x in b.flush if x[1:] == ("sync", dev)] for dev in ("/dev/sda", "/dev/sdb")}
+    check("  each disk has stored one step before the next one begins", all({2, 4} <= set(x) for x in done.values()), b.flush)
     check("  the page sees no other version", b.state() == "default=a next=a trial=0 failed=0 other=", b.out)
     check("  once more: writes nothing", b.ctl("spare") == 0 and not b.log, b.log)
     check("one power cut during a start: the copy starts", b.power_on()[:4] == ("OURS", 1, True, "a") and b.power_on()[:4] == ("OURS", 1, True, "b") and b.ctl("good") == 0, b.out)
@@ -632,7 +645,7 @@ def spare_cases(b):
     while True:
         k += 1
         hit = False
-        for mode in ("none", "half", "all"):
+        for mode in ("none", "half", "late", "all"):
             fresh()
             first = slot("one", "a"), slot("two", "a"), without_b("one"), without_b("two")
             b.ctl("spare", cut=(k, mode))
@@ -740,7 +753,11 @@ def silent_cases(b):
         before = area(bad)
         check("silent disk %s (started from %s): state" % (dev, "it" if r[4] == b.bays.index(bad) else "the other one"),
               quick("state") == 0 and b.out.endswith("default=a next=a trial=0 failed=0 other=\n"), b.out)
+        check("  neither writes nor flushes anything", not b.log and not b.flush, (b.log, b.flush))
         check("  bays still lists it", quick("bays") == 0 and b.out == "0 sdb\n1 sda\n", b.out)
+        os.rename(R + "/run/feather/silent", R + "/run/feather/x")
+        check("  also before it is in the list, without a look at any disk", quick("bays") == 0 and b.out == "0 sdb\n1 sda\n" and not b.flush, b.out)
+        os.rename(R + "/run/feather/x", R + "/run/feather/silent")
         check("  good confirms the start on the other disk", quick("good") == 0 and flags(good) == (b"FN1+", b"") and "does not answer" in b.out, b.out)
         check("  the other disk gets its copy", quick("spare") == 0 and flags(good) == (b"FN1+", b"FN2+") and holds(good, "b", v1), b.out)
         check("  and an update", quick("write b /tmp/img", img=v2) == 0 and holds(good, "b", v2) and quick("try b") == 0 and flags(good) == (b"FN2+", b"FN1+"), b.out)
@@ -796,15 +813,15 @@ def cuts(b, copy=False):
         while True:
             k += 1
             hit = False
-            for mode in ("none", "half", "all"):
+            for mode in ("none", "half", "late", "all"):
                 b.restore(saved)
                 cmd, img = steps[at]
                 if cmd == "BOOT":
-                    hit = mode != "half" and b.power_on(cut=("before" if mode == "none" else "after", k))[0] == "POWERCUT"
+                    hit = mode in ("none", "all") and b.power_on(cut=("before" if mode == "none" else "after", k))[0] == "POWERCUT"
                 else:
                     b.ctl(cmd, cut=(k, mode), img=img)
                     hit = b.cut
-                if not hit and mode != "half":
+                if not hit and mode in ("none", "all"):
                     break
                 n += hit
                 seen = []
@@ -820,6 +837,12 @@ def cuts(b, copy=False):
     check("%d power cuts during an update%s: always starts a working version, at most one detour" % (n, " over a copy" if copy else ""), n > 20 and not bad, bad[:4])
 
 
+def flushes(b):
+    """At the very end, over everything that boot-ctl was called for"""
+    check("boot-ctl never waits for all disks, and flushes each disk that it has written", not b.flush_faults, sorted(b.flush_faults))
+    check("  and leaves the memory of the rest of the system alone", open(R + "/proc/sys/vm/drop_caches").read() == "0\n")
+
+
 def life(b, seed, steps):
     rnd = random.Random(seed)
     for i, name in enumerate(("one", "two")):
@@ -830,7 +853,7 @@ def life(b, seed, steps):
     trail = []
 
     def cut():
-        return (rnd.randint(1, 8), rnd.choice(("none", "half", "all"))) if rnd.random() < 0.15 else None
+        return (rnd.randint(1, 8), rnd.choice(("none", "half", "all", "late"))) if rnd.random() < 0.15 else None
     for step in range(steps):
         r = b.power_on(cut=(rnd.choice(("before", "after")), rnd.randint(1, 3)) if rnd.random() < 0.08 else None)
         starts += 1
@@ -945,6 +968,7 @@ if __name__ == "__main__":
                 life(b, s, 120)
             for s in range(100, 112):                                           # the time after an installation: one version and its copy
                 life(b, s, 12)
+        flushes(b)
     finally:
         b.close()
     print("FAILED: %d" % len(failed) if failed else "all passed")
