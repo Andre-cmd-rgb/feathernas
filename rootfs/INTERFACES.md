@@ -324,6 +324,18 @@ that was there can be read, every other request gets "write protected", and `/ru
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
 of the mirror is never taken or filled by itself. Until somebody has copied the files off, the disk does not go to sleep: it may never start again.
 
+**Which disk is taken back by itself:** only one that belongs to the disk in use, and that is what both disks say themselves, in 4 KB at `PARTNER` in the boot area:
+`partner MIRROR OWN OTHER TIME CHECKSUM`, one line, then zeros. `MIRROR` and `OWN`/`OTHER` are md's `Array UUID` and `Device UUID`, `OTHER` is `-` if it belongs to
+nobody any more, `TIME` is unix time, `CHECKSUM` the first 16 digits of the SHA-256 of the five words before it with a line feed. "Replace" writes `-` to the disk in use
+before anything else, then adds the new disk, then both names. If the disk in use refuses something while a new one is being filled, both get `-` at once. If two complete
+halves were running together until the end (`AA`, `Events` at most one apart), missing or old notes are written afresh, for example after an update. In all other cases the
+other disk is left as it is, the page says so, and only "Replace" erases it. If the start leaves out a disk that the one in use names, or something was refused before, the one
+in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
+**One gap is known:** versions up to v17 do not write these notes. Whoever goes back to one of them and replaces a disk there has two disks that still name each other,
+although they have parted. If the disk in use then fails, the old one is used alone and the failed one comes back, it is filled from the old one, and what was saved on it
+since the replacement is lost. v17 itself does the same. md knows better: a table in its superblock (`dev_roles` at 256, own number `dev_number` at 160) says who was there
+last, but `mdadm --examine` does not show it, and a number can be given to another disk later. Not used, not tried.
+
 **The monthly comparison** of the two disks: if it finds places that are not the same, `watch` evens them out once (`repair` of md) and
 compares again, without a red light. Then `disks status` has `"evened":19,"evened_time":<unix time>` for a calm line on the page. Only if there are
 some again, there is the alert `mismatch`. The state is a setting, `/etc/feather/mirror-check`. Healthy disks should have none, because
