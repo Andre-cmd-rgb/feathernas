@@ -3,7 +3,7 @@
 use feather_common::util::{read_small, write_atomic};
 use feather_common::{Msg, Res};
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -68,12 +68,24 @@ impl Env {
 
     /// Runs a program and collects what it prints. `None` if it is not installed.
     pub fn run(&self, tool: &str, args: &[&str], limit: Duration) -> Option<Ran> {
+        self.feed(tool, args, "", limit)
+    }
+
+    /// The same, and gives it something to read. That is never part of a message.
+    pub fn feed(&self, tool: &str, args: &[&str], input: &str, limit: Duration) -> Option<Ran> {
         let mut c = self.command(tool, args)?;
+        if !input.is_empty() {
+            c.stdin(Stdio::piped());
+        }
         let mut child = match c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => return Some(Ran { code: None, out: String::new(), err: e.to_string() }),
         };
         let (out, err) = (child.stdout.take().map(collect), child.stderr.take().map(collect));
+        if let Some(mut to) = child.stdin.take() {
+            // A few KB fit into the pipe, whether the program reads them or not
+            let _ = to.write_all(input.as_bytes());
+        }
         let code = wait(&mut child, limit);
         let (out, err) = (out.map_or(String::new(), |f| f()), err.map_or(String::new(), |f| f()));
         if code != Some(0) {

@@ -10,7 +10,8 @@ const MAGIC: &[u8; 5] = b"FTHR1";
 const MAX_ARGS: usize = 72;
 /// Also a whole sentence (`note read TEXT`) or the path of a folder (`folder access SHARE PATH`)
 const MAX_ARG: usize = 4000;
-const MAX_STDIN: usize = 512;
+/// Passwords, or the file of a VPN provider with a seal around it
+const MAX_STDIN: usize = 7500;
 const MAX_ANSWER: usize = 4096;
 
 fn bad(m: &str) -> io::Error {
@@ -117,6 +118,6 @@ mod tests {
         }
         let long = vec!["x".repeat(4001)];
         assert!(send_request(&mut vec![], &long, "").is_err());
-        assert!(send_request(&mut vec![], &[], &"x".repeat(513)).is_err());
+        assert!(send_request(&mut vec![], &[], &"x".repeat(7501)).is_err());
     }
 }
