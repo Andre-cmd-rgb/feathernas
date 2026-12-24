@@ -66,6 +66,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
   same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
+- **A dying disk** that refuses whole files no longer makes all copies stand still for minutes. The NAS goes on with the other one. A single bad
+  spot can still take a while.
 - **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
   was started again. They come without the red light. A few stay until you have read them.
 - **Safer files:** what the page calls done is still there after a power cut in the same second, and half an upload never has the name
