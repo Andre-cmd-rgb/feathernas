@@ -99,6 +99,9 @@ impl App {
 
     pub fn store(&self) -> Option<&dyn Store> {
         match &self.source {
+            #[cfg(target_os = "linux")]
+            Source::System(s) => Some(&s.files),
+            #[cfg(not(target_os = "linux"))]
             Source::System(_) => None,
             #[cfg(any(test, not(target_arch = "arm")))]
             Source::Demo(d) => Some(&d.files),
@@ -169,6 +172,11 @@ impl App {
         }
     }
 
+    /// Also counts as a use of the session
+    pub fn is_signed_in(&self, r: &Request) -> bool {
+        lock(&self.sessions).find(r.cookie.as_deref(), Instant::now()).is_some()
+    }
+
     // --- Requests --------------------------------------------------------------------------------
 
     /// The answer, and whether it went to somebody who is signed in. An upload is read from `conn`.
@@ -207,9 +215,13 @@ impl App {
             ("/api/do" | "/api/logout" | FILES | PUT, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
             }
-            (FILES, false, _) => self.files(me, &r.body),
-            (PUT, false, _) => conn.map_or_else(|| say(400, "Load the page again."), |c| self.upload(me, r, c)),
-            (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, &p[5..], r),
+            (FILES, false, _) => self.files(me, ip, &r.body),
+            (PUT, false, _) => {
+                let a = conn.map_or_else(|| say(400, "Load the page again."), |c| self.upload(me, ip, r, c));
+                self.is_signed_in(r);
+                a
+            }
+            (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, ip, &p[5..], r),
             ("/api/do", false, _) => self.change(r, ip),
             ("/api/logout", false, _) => {
                 lock(&self.sessions).close(r.cookie.as_deref());

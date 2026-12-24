@@ -464,7 +464,7 @@ impl Demo {
                 i.looked.get_or_insert_with(Instant::now);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep => ok,
+            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::BinPrepare { .. } => ok,
         }
     }
 }

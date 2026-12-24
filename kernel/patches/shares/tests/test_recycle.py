@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Recycle bin and access tests with two people, anna and marc. Needs the machine from vm.sh.
 
 Usage: test_recycle.py [part of a test name...]

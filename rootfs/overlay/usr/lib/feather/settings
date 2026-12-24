@@ -12,6 +12,8 @@
 # The mark says which NAS wrote it: a hash of the address of its network port. A disk from another NAS is never
 # written, and its settings only count if there are no others, and then without anything that opens a door or
 # runs. Version 2026.12.24.4 wrote no mark. Such settings are ours as long as nothing here has our mark, so once.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2046 # words split on purpose
 set -u
 umask 077
 files="etc/feather etc/hostname etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbdpwd.db etc/ksmbd/ksmbd.subauth etc/dropbear root/.ssh/authorized_keys"
@@ -149,6 +151,8 @@ borrow() { # place slot: what is harmless in the settings of another NAS. No log
 		# Folders and who may use them, nothing else. "name" removes those outside the data area
 		one etc/ksmbd/ksmbd.conf | grep -E '^[[:space:]]*(\[[^][/\\]{1,80}\][[:space:]]*$|(path|comment|read only|valid users|invalid users|read list|write list)[[:space:]]*=)' > /etc/ksmbd/ksmbd.conf
 	)
+	# The numbers of these people, or nobody could open the folders that have rules of their own
+	one etc/feather/people | grep -E '^[a-z][a-z0-9_-]{0,30} [0-9]{7,10}$' | (umask 022; cat > /etc/feather/people)
 	one etc/ksmbd/ksmbdpwd.db | grep -E '^[^:/[:space:]]{1,48}:[A-Za-z0-9+/]+=*$' > /etc/ksmbd/ksmbdpwd.db || rm -f /etc/ksmbd/ksmbdpwd.db
 }
 

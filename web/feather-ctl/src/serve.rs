@@ -85,9 +85,10 @@ fn answer(env: &Env, mut s: UnixStream) {
         ops::button(env)
     } else {
         Cmd::parse(&args).and_then(|c| {
-            // Names have passed the checks, and secrets are never part of the arguments
+            // Secrets are never part of the arguments
             if !matches!(c, Cmd::DisksCreate { .. }) {
-                feather_common::log!("feather-ctl: {}", c.args().join(" "));
+                let line = c.args().join(" ").replace(char::is_control, "?");
+                feather_common::log!("feather-ctl: {line}");
             }
             ops::run(env, &c, &stdin)
         })

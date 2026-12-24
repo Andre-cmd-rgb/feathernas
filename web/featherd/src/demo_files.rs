@@ -1,8 +1,10 @@
 //! Made-up files for `--demo` and for tests. They live in memory. Not part of the program for the NAS.
 
-use crate::files::{good_name, Arriving, Done, Entry, How, Name, Reader, Rights, Spot, Store, Sum, Visit};
+use crate::files::{good_name, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
+use crate::undo::{Moves, Portion};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Write};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -37,6 +39,30 @@ impl Node {
 
     fn kid(&self, n: &[u8]) -> Option<usize> {
         self.kids.iter().position(|k| k.e.name == n)
+    }
+
+    /// Windows takes `a.txt` and `A.TXT` for the same file, so the NAS does too. The demo knows only the letters A to Z
+    fn like(&self, n: &[u8]) -> Option<usize> {
+        self.kid(n).or_else(|| self.kids.iter().position(|k| k.e.name.eq_ignore_ascii_case(n)))
+    }
+
+    /// Two folders become one, everything else gets a number if its name is taken. Returns the name it has now
+    fn take(&mut self, mut n: Node) -> Name {
+        if let Some(i) = self.like(&n.e.name).filter(|i| n.e.dir && self.kids[*i].e.dir) {
+            let old = &mut self.kids[i];
+            n.kids.into_iter().for_each(|k| drop(old.take(k)));
+            return old.e.name.clone();
+        }
+        n.e.name = free_name(self, &n.e.name);
+        let name = n.e.name.clone();
+        self.kids.push(n);
+        name
+    }
+
+    /// A folder in here, or this one itself, that this person may not change
+    fn not_mine(&self, me: &str) -> Option<&Node> {
+        let mine = self.rules.as_ref().is_none_or(|r| r.iter().any(|(u, l)| u == me && *l == Level::Write));
+        if mine { self.kids.iter().find_map(|k| k.not_mine(me)) } else { Some(self) }
     }
 
     fn sum(&self, me: &str, s: &mut Sum) {
@@ -139,7 +165,7 @@ fn walk_to<'a>(n: &'a mut Node, path: &[Name]) -> Option<&'a mut Node> {
 fn free_name(dir: &Node, name: &[u8]) -> Name {
     let dot = name.iter().rposition(|b| *b == b'.').filter(|i| *i > 0 && name.len() - i <= 16).unwrap_or(name.len());
     let numbered = (2..).map(|i| [&name[..dot], format!(" ({i})").as_bytes(), &name[dot..]].concat());
-    std::iter::once(name.to_vec()).chain(numbered).find(|n| dir.kid(n).is_none()).unwrap()
+    std::iter::once(name.to_vec()).chain(numbered).find(|n| dir.like(n).is_none()).unwrap()
 }
 
 impl DemoFiles {
@@ -195,36 +221,44 @@ impl DemoFiles {
         (Spot { share: at.share.clone(), path: up.to_vec() }, last)
     }
 
-    /// Takes a node out and puts it into another folder, which is made if it is missing
-    fn put(&self, from: &Spot, to: &Spot, number: bool) -> Res<Name> {
-        let (up, name) = Self::parent(from);
-        let node = self.with(&up, |d| d.kid(name).map(|i| d.kids.remove(i)).ok_or(GONE.into()))?;
-        let back = node.clone();
-        let (into, name) = Self::parent(to);
-        let r = self.with(&Spot { share: to.share.clone(), path: vec![] }, |mut d| {
+    /// Takes these things out of a folder, all at once: there may be 100,000 of them
+    fn pull(&self, at: &Spot, names: &HashSet<&Name>) -> Res<Vec<Node>> {
+        self.with(at, |d| {
+            let (out, stay) = std::mem::take(&mut d.kids).into_iter().partition(|k| names.contains(&k.e.name));
+            d.kids = stay;
+            Ok(out)
+        })
+    }
+
+    /// Puts things into a folder, which is made if it is missing. `join`: a folder that is there already gets what is in
+    /// the new one. Returns the names they have now
+    fn place(&self, into: &Spot, nodes: Vec<Node>, join: bool) -> Res<Vec<Name>> {
+        self.with(&Spot { share: into.share.clone(), path: vec![] }, |mut d| {
             for p in &into.path {
-                let i = d.kid(p).unwrap_or_else(|| {
+                let i = d.like(p).unwrap_or_else(|| {
                     d.kids.push(Node { e: Entry { name: p.clone(), dir: true, time: NOW, ..Default::default() }, ..Default::default() });
                     d.kids.len() - 1
                 });
                 d = &mut d.kids[i];
             }
-            if !number && d.kid(name).is_some() {
-                return Err(TAKEN.into());
+            let mut there: HashSet<Name> = d.kids.iter().map(|k| k.e.name.to_ascii_lowercase()).collect();
+            let mut now = vec![];
+            for mut n in nodes {
+                let name = if there.contains(&n.e.name.to_ascii_lowercase()) {
+                    if !join {
+                        n.e.name = free_name(d, &n.e.name);
+                    }
+                    d.take(n)
+                } else {
+                    let name = n.e.name.clone();
+                    d.kids.push(n);
+                    name
+                };
+                there.insert(name.to_ascii_lowercase());
+                now.push(name);
             }
-            let mut node = node;
-            node.e.name = free_name(d, name);
-            let name = node.e.name.clone();
-            d.kids.push(node);
-            Ok(name)
-        });
-        if r.is_err() {
-            self.with(&up, |d| {
-                d.kids.push(back);
-                Ok(())
-            })?;
-        }
-        r
+            Ok(now)
+        })
     }
 }
 
@@ -241,19 +275,19 @@ impl Store for DemoFiles {
             // Closed above is closed below
             for (u, l) in &r.access {
                 if *l == Level::None && !r.shut.iter().any(|s| s.0 == *u) {
-                    r.shut.push((u.clone(), at.path[..k].to_vec()));
+                    r.shut.push((u.clone(), at.path[..k].join(&b'/')));
                 }
             }
-            (r.own, r.rules, r.unknown) = (n.rules.is_some(), n.rules.clone(), 0);
+            (r.own, r.rules, r.unknown) = (n.rules.is_some(), vec![], 0);
             if let Some(rules) = &n.rules {
-                r.from = at.path[..=k].to_vec();
+                r.from = at.path[..=k].join(&b'/');
                 let known = |u: &String| r.access.iter().any(|a| a.0 == *u);
-                r.unknown = rules.iter().filter(|x| !known(&x.0)).count() as u32;
+                r.unknown = rules.iter().filter(|x| !known(&x.0)).count();
                 let level = |u: &String| rules.iter().find(|x| x.0 == *u).map_or(Level::None, |x| x.1);
                 let shut = |u: &String| r.shut.iter().any(|s| s.0 == *u);
                 // Somebody who was added later is not in the list
                 r.access = r.access.iter().map(|(u, _)| (u.clone(), if shut(u) { Level::None } else { level(u) })).collect();
-                r.rules = Some(r.access.iter().map(|(u, _)| (u.clone(), level(u))).collect());
+                r.rules = r.access.iter().map(|(u, _)| (u.clone(), level(u))).collect();
             }
         }
         Ok(r)
@@ -266,6 +300,10 @@ impl Store for DemoFiles {
     fn look(&self, at: &Spot) -> Res<Entry> {
         let sent = |n: &Node| Entry { size: content(n).len() as u64, ..n.e.clone() };
         self.with(at, |n| Ok(if n.e.dir { n.e.clone() } else { sent(n) }))
+    }
+
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
+        self.with(at, |d| Ok(names.iter().filter_map(|n| Some((n.clone(), d.kids[d.like(n)?].e.dir))).collect()))
     }
 
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()> {
@@ -300,7 +338,7 @@ impl Store for DemoFiles {
         let (up, name) = Self::parent(at);
         let time = self.now();
         self.with(&up, |d| {
-            if d.kid(name).is_some() {
+            if d.like(name).is_some() {
                 return Err(TAKEN.into());
             }
             d.kids.push(Node { e: Entry { name: name.to_vec(), dir: true, time, ..Default::default() }, ..Default::default() });
@@ -309,36 +347,78 @@ impl Store for DemoFiles {
     }
 
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()> {
-        self.put(from, to, false).map(|_| ())
+        let ((up, old), new) = (Self::parent(from), Self::parent(to).1);
+        self.with(&up, |d| {
+            let i = d.kid(old).ok_or(GONE)?;
+            // The same file with other capital letters is fine
+            if d.like(new).is_some_and(|k| k != i) {
+                return Err(TAKEN.into());
+            }
+            d.kids[i].e.name = new.to_vec();
+            Ok(())
+        })
     }
 
-    fn delete(&self, _: &str, at: &Spot, bin: bool, moved: &mut Vec<(Spot, Spot)>, tell: &mut dyn FnMut() -> bool) -> Res<()> {
-        let has_bin = self.share(at)?.2;
-        if bin && !has_bin {
+    fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
+        if how.bin && !self.share(at)?.2 {
             return Err("This folder has no recycle bin.".into());
         }
-        if bin {
-            let mut to = at.clone();
-            to.path.insert(0, BIN.into());
-            let (into, _) = Self::parent(&to);
-            let name = self.put(at, &to, true)?;
-            moved.push((into.with(&name), at.clone()));
-        } else {
-            let (up, name) = Self::parent(at);
-            self.with(&up, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))?;
+        // Before the first thing is touched: a folder that this person may not change stays as it is, wherever it is in there
+        let all: HashSet<&Name> = names.iter().collect();
+        let not_mine = |d: &mut Node| Ok(d.kids.iter().filter(|k| all.contains(&k.e.name)).find_map(|k| k.not_mine(me)).map(|n| n.e.name.clone()));
+        if let Some(n) = self.with(at, not_mine)? {
+            return Err(format!("Nothing was deleted. You may not change {}.", String::from_utf8_lossy(&n)).into());
         }
-        if tell() { Ok(()) } else { Err("Stopped.".into()) }
+        fn rules(n: &Node) -> bool {
+            n.rules.is_some() || n.kids.iter().any(rules)
+        }
+        if !how.bin && !how.sure && self.with(at, |d| Ok(d.kids.iter().any(|k| all.contains(&k.e.name) && rules(k))))? {
+            return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), left: vec![] });
+        }
+        let out = self.pull(at, &all)?;
+        let found: Vec<Name> = out.iter().map(|n| n.e.name.clone()).collect();
+        let there: HashSet<&Name> = found.iter().collect();
+        let left = names.iter().filter(|n| !there.contains(n)).map(|n| (n.clone(), GONE.to_string())).collect();
+        if how.bin {
+            let mut into = at.clone();
+            into.path.insert(0, BIN.into());
+            for (now, before) in self.place(&into, out, false)?.iter().zip(&found) {
+                moves.push(&at.share, &into.with(now).inside(), &at.with(before).inside());
+            }
+        }
+        if (1..=names.len() as u64).all(tell) { Ok(Report { left, ask: None }) } else { Err("Stopped.".into()) }
     }
 
-    fn restore(&self, from: &Spot, to: &Spot) -> Res<()> {
-        self.put(from, to, true).map(|_| ())
+    fn restore(&self, me: &str, p: &Portion, _: bool) -> Res<Report> {
+        let mut report = Report::default();
+        let home = Spot::new(&p.share, &p.before);
+        // The folder may be gone. Then the rules of the nearest one above count
+        let mut near = home.clone();
+        while !near.path.is_empty() && self.look(&near).is_err() {
+            near.path.pop();
+        }
+        let mut leave = |why: &str, n: &Name| report.left.push((n.clone(), why.to_string()));
+        if self.level(me, &near)? != Level::Write {
+            p.names.iter().for_each(|(now, _)| leave("You can only look at the folder it was in.", now));
+            return Ok(report);
+        }
+        let mut names: HashMap<&Name, &Name> = p.names.iter().map(|(now, old)| (now, if old.is_empty() { now } else { old })).collect();
+        let mut out = self.pull(&Spot::new(&p.share, &p.now), &names.keys().copied().collect()).unwrap_or_default();
+        for n in &mut out {
+            if let Some(old) = names.remove(&n.e.name) {
+                n.e.name = old.clone();
+            }
+        }
+        self.place(&home, out, true)?;
+        p.names.iter().filter(|(now, _)| names.contains_key(now)).for_each(|(now, _)| leave(GONE, now));
+        Ok(report)
     }
 
-    fn open(&self, at: &Spot, from: u64) -> Res<Reader> {
+    fn open(&self, at: &Spot) -> Res<Opened> {
         self.with(at, |n| {
-            let mut c = Cursor::new(content(n));
-            c.set_position(from);
-            Ok(Box::new(c) as Reader)
+            let data = content(n);
+            let entry = Entry { size: data.len() as u64, ..n.e.clone() };
+            Ok(Opened { tag: format!("{:x}-{:x}", entry.size, entry.time), entry, content: Content::Memory(Cursor::new(data)) })
         })
     }
 
@@ -347,7 +427,7 @@ impl Store for DemoFiles {
             if !n.e.dir {
                 let data = content(n);
                 let e = Entry { size: data.len() as u64, ..n.e.clone() };
-                return visit(below, &e, Some(Box::new(Cursor::new(data))));
+                return visit(below, &e, Some(Content::Memory(Cursor::new(data))));
             }
             if !n.open_to(me) {
                 return Ok(());
@@ -366,6 +446,9 @@ impl Store for DemoFiles {
 
     fn create<'a>(&'a self, at: &Spot, _: u64) -> Res<Box<dyn Arriving + 'a>> {
         assert!(good_name(at.path.last().map_or(b"", |n| n)));
+        if at.path[0].eq_ignore_ascii_case(BIN.as_bytes()) {
+            return Err("Nothing can be uploaded into the recycle bin.".into());
+        }
         Ok(Box::new(Arrives { files: self, at: at.clone(), size: 0, data: vec![], start: Instant::now() }))
     }
 }
@@ -410,13 +493,15 @@ impl Arriving for Arrives<'_> {
     fn finish(self: Box<Self>, how: How, time: Option<i64>) -> Res<Done> {
         let (up, name) = DemoFiles::parent(&self.at);
         let name = name.to_vec();
-        let taken = self.files.look(&self.at).is_ok();
-        if taken && how == How::New {
-            return Ok(Done::Taken);
-        }
-        if taken && how == How::Replace {
-            let bin = self.files.share(&self.at)?.2 && !self.at.in_bin();
-            self.files.delete("", &self.at, bin, &mut vec![], &mut || true)?;
+        let old = self.files.with(&up, |d| Ok(d.like(&name).map(|i| d.kids[i].e.clone())))?;
+        match (old, how) {
+            (Some(_), How::New) => return Ok(Done::Taken),
+            (Some(e), How::Replace) if e.dir => return Err("There is a folder with that name. A file cannot replace it.".into()),
+            (Some(e), How::Replace) => {
+                let bin = self.files.share(&self.at)?.2;
+                self.files.delete("", &up, &[e.name], Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
+            }
+            _ => {}
         }
         let e = Entry { time: time.unwrap_or_else(|| self.files.now()), size: self.size, ..Default::default() };
         self.files.with(&up, |d| {
@@ -424,5 +509,107 @@ impl Arriving for Arrives<'_> {
             d.kids.push(Node { e: Entry { name: name.clone(), ..e }, data: self.data, ..Default::default() });
             Ok(Done::Yes(name))
         })
+    }
+}
+
+/// The demo keeps the same rules as the NAS, also those from the review of 24 December 2026
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo() -> DemoFiles {
+        let all = |l| vec![("dad".to_string(), Level::None), ("robin".to_string(), l)];
+        let share = move |n: &str, bin| (n.to_string(), format!("/srv/data/{n}"), all(Level::Write), bin);
+        DemoFiles::new(move || vec![share("Photos", true), share("Films", true), share("Documents", false)])
+    }
+
+    fn at(p: &str) -> Spot {
+        let (share, path) = p.split_once('/').unwrap_or((p, ""));
+        Spot::new(share, path.as_bytes())
+    }
+
+    fn names(d: &DemoFiles, p: &str) -> Vec<String> {
+        let mut v = vec![];
+        d.list(&at(p), &mut |e| {
+            v.push(String::from_utf8_lossy(&e.name).into_owned());
+            true
+        })
+        .unwrap();
+        v
+    }
+
+    fn put(d: &DemoFiles, p: &str, how: How) -> Res<Done> {
+        let mut f = d.create(&at(p), 3)?;
+        f.write_all(b"new").unwrap();
+        f.finish(how, None)
+    }
+
+    fn delete(d: &DemoFiles, p: &str, names: &[&str], bin: bool) -> (Res<Report>, Moves) {
+        let (names, mut m) = (names.iter().map(|n| n.as_bytes().to_vec()).collect::<Vec<_>>(), Moves::default());
+        (d.delete("robin", &at(p), &names, Delete { bin, sure: true }, &mut m, &mut |_| true), m)
+    }
+
+    fn back(d: &DemoFiles, m: &Moves) -> Report {
+        let mut all = Report::default();
+        m.portions().for_each(|p| all.left.extend(d.restore("robin", &p, false).unwrap().left));
+        all
+    }
+
+    #[test]
+    fn a_file_never_replaces_a_folder_or_the_bin() {
+        let d = demo();
+        assert!(put(&d, "Documents/House", How::Replace).is_err() && names(&d, "Documents/House").len() == 3);
+        assert!(put(&d, "Films/Recycle bin", How::Replace).is_err() && put(&d, "Films/Recycle bin/a", How::New).is_err());
+        assert!(matches!(put(&d, "Documents/House", How::Both), Ok(Done::Yes(n)) if n == b"House (2)"));
+        assert!(put(&d, "Films/notes.txt", How::Replace).is_ok() && names(&d, "Films/Recycle bin") == ["notes.txt"]);
+    }
+
+    #[test]
+    fn nothing_is_deleted_if_one_may_not_change_a_part_of_it() {
+        let d = demo();
+        let read = |u: &str| Some(vec![(u.to_string(), Level::Read)]);
+        d.set_rules("Films", "Holidays", read("robin")).unwrap();
+        d.set_rules("Photos", "2025/Garden", read("dad")).unwrap();
+        for bin in [true, false] {
+            assert!(delete(&d, "Films", &["beach.mp4", "Holidays"], bin).0.is_err());
+            assert!(delete(&d, "Photos", &["2025"], bin).0.is_err());
+        }
+        assert!(names(&d, "Films").contains(&"beach.mp4".into()) && names(&d, "Photos").contains(&"2025".into()));
+        assert!(delete(&d, "Films", &["Private"], true).0.is_ok(), "own rules that let me change it are no reason");
+    }
+
+    #[test]
+    fn back_to_where_it_was() {
+        let d = demo();
+        // One picture was deleted. Its folder is still there and gets it back
+        let (r, m) = delete(&d, "Photos/2024/Norway", &["IMG_0001.jpg"], true);
+        assert!(r.is_ok() && names(&d, "Photos/2024/Norway").len() == 311);
+        let mut folder = Moves::default();
+        folder.push("Photos", b"Recycle bin/2024", b"2024");
+        assert!(back(&d, &folder).left.is_empty());
+        assert_eq!((names(&d, "Photos/2024").len(), names(&d, "Photos/2024/Norway").len()), (2, 312));
+        assert!(!names(&d, "Photos").contains(&"2024 (2)".into()));
+        assert_eq!(back(&d, &m).left.len(), 1, "it is there already");
+        // A file whose name is taken gets a number
+        let m = delete(&d, "Films", &["notes.txt"], true).1;
+        assert!(put(&d, "Films/notes.txt", How::New).is_ok() && back(&d, &m).left.is_empty());
+        assert!(names(&d, "Films").contains(&"notes (2).txt".into()));
+        // Not into a folder that one may only look at, also if a folder in between is gone
+        let m = delete(&d, "Photos/2025/Garden", &["IMG_0410.jpg"], true).1;
+        d.set_rules("Photos", "2025", Some(vec![("robin".into(), Level::Read)])).unwrap();
+        assert_eq!(back(&d, &m).left.len(), 1);
+        assert_eq!(names(&d, "Photos/Recycle bin/2025/Garden").len(), 1, "it stays in the bin");
+    }
+
+    #[test]
+    fn upper_and_lower_case_are_the_same() {
+        let d = demo();
+        assert!(d.mkdir(&at("Photos/wallpaper.PNG")).is_err());
+        let asked = [b"WALLPAPER.png".to_vec(), b"2025".to_vec(), b"free".to_vec()];
+        assert_eq!(d.taken(&at("Photos"), &asked).unwrap(), [(asked[0].clone(), false), (asked[1].clone(), true)]);
+        assert!(matches!(put(&d, "Photos/WALLPAPER.png", How::New), Ok(Done::Taken)));
+        assert!(matches!(put(&d, "Photos/WALLPAPER.png", How::Both), Ok(Done::Yes(n)) if n == b"WALLPAPER (2).png"));
+        d.rename(&at("Photos/Wallpaper.png"), &at("Photos/wallpaper.png")).unwrap();
+        assert!(names(&d, "Photos").contains(&"wallpaper.png".into()), "the same file may get other letters");
     }
 }

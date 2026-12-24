@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The one flash write: replace the U-Boot settings (mtd4). Run on the NAS under QTS as admin.
 #   sh write-uboot-env.sh NEW mtd4.bin            checks everything and shows what would be written
 #   sh write-uboot-env.sh NEW mtd4.bin --write    does it
@@ -14,7 +15,7 @@ set -- $ARGS
 [ $# = 2 ] || die "usage: sh write-uboot-env.sh NEW mtd4.bin [--write]"
 NEW=$1 OLD=$2
 
-now() { $BB dd if=$FLASH_DEV bs=262144 count=1 2> /dev/null | md5; }
+now() { flash_get | md5; }
 new_md5=$(file_md5 "$NEW") old_md5=$(file_md5 "$OLD")
 
 flash_is_ours
@@ -27,7 +28,7 @@ if [ "$(now)" = "$new_md5" ]; then
 	exit 0
 fi
 
-$BB dd if=$FLASH_DEV of="$T/now" bs=262144 count=1 2> /dev/null
+flash_get > "$T/now"
 env_ok "$T/now" || die "flash holds a damaged block, probably a write that was cut off. Put the backup back first:
   sh uninstall.sh $OLD $NEW --write"
 
@@ -57,7 +58,7 @@ done
 flash_put "$NEW" "new U-Boot settings"
 [ "$WRITE" = 1 ] || { say "DRY RUN finished"; exit 0; }
 
-if [ "$(now)" = "$new_md5" ] && $BB dd if=$FLASH_DEV of="$T/back" bs=262144 count=1 2> /dev/null && env_ok "$T/back"; then
+if [ "$(now)" = "$new_md5" ] && flash_get > "$T/back" && env_ok "$T/back"; then
 	say "FLASH VERIFIED. The backup is $OLD (md5 $old_md5), keep it."
 	exit 0
 fi

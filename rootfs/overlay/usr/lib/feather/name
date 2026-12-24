@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The name of the NAS.
 #   name config    writes it into the config files (at start)
 #   name apply     after a change of /etc/hostname: tell everybody

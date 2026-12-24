@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # kernel-tree.sh DIR [SERIES...]     an unpacked kernel source with our patches
 #   kernel-tree.sh /tmp/linux                      the kernel of versions.sh plus kernel/patches/fixes, which every
 #                                                  image needs (without them Windows 11 cannot read files)

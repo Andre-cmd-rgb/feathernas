@@ -23,6 +23,14 @@ How the web page defends itself is in [web/README.md](web/README.md#security).
 ## Known limits
 You do not need to report these:
 
+- **While QNAP's rescue system runs, anybody in the same network can erase the disks, without a password.** It is an old
+  system with QNAP's default login, and its setup page asks for nothing. It runs if you start it yourself, and it can
+  come up after failed starts or a power cut in the middle of a start. So use it, and install featherNAS, only with a
+  cable straight from the PC to the NAS or in a network where you trust everybody. **If a QNAP page appears and you did
+  not ask for it, pull the plug** and plug the NAS in again.
+- **A disk with a QNAP system next to a featherNAS disk is dangerous.** If QNAP's system starts from it, it erases the
+  featherNAS disk without asking.
+  [Wipe such a disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 - **The web page is not encrypted.** Whoever can listen in on the network can read the password while you sign in,
   and use your session.
 - **Whether file transfers are signed is up to the PC.** Windows 11 24H2 asks for it. Without signing, somebody in the
@@ -37,6 +45,5 @@ You do not need to report these:
 - **New access rules count from the next connection.** Somebody who is connected keeps the old rights until then.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.
 - **The processor is old.** It cannot forbid running data as code, a protection that newer ones have.
-- **QNAP's rescue system has QNAP's default password** and software from years ago. Leave it as soon as you can.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new
   versions from you. The page always shows how old your version is.

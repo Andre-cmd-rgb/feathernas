@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Build a QEMU for versatilepb with the mv643xx-eth test model and a "feroceon" CPU.
 # Usage: build-qemu.sh SOURCE_DIR BUILD_DIR   (SOURCE_DIR: unpacked QEMU 10.0 tarball)
 # The machine gets the device when started with: -nic ...,model=mv643xx-eth

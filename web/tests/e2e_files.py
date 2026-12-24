@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
+e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER      FOLDER is the shared folder "Our photos" on the disk"""
+import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
+
+port, cookie, token, folder, helper = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+SHARE = "Our photos"
+HOST = f"127.0.0.1:{port}"
+bad = 0
+
+
+def ok(yes, what, more=None):
+    global bad
+    print(f"{'ok  ' if yes else 'FAILED:'} {what}" + ("" if yes or more is None else f": {str(more)[:600]}"), flush=True)
+    bad += not yes
+
+
+def code(b):
+    return "".join(chr(c) if chr(c).isalnum() and c < 128 or c in b"-._" else f"%{c:02x}" for c in (b if isinstance(b, bytes) else b.encode()))
+
+
+def path(*names):
+    return "/".join(code(n) for n in (SHARE, *names))
+
+
+class Answer:
+    def __init__(self, s, head=False):
+        self.s, self.whole = s, False
+        b = b""
+        while b"\r\n\r\n" not in b:
+            x = s.recv(65536)
+            if not x:
+                self.status, self.headers, self.body = 0, {}, b
+                return
+            b += x
+        top, b = b.split(b"\r\n\r\n", 1)
+        lines = top.decode("latin-1").split("\r\n")
+        self.status = int(lines[0].split()[1])
+        self.headers = {k.lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:])}
+        self.rest, self.body = b, b""
+        if head:
+            self.whole = True
+        elif self.headers.get("transfer-encoding") == "chunked":
+            while True:
+                while b"\r\n" not in self.rest and self.more():
+                    pass
+                if b"\r\n" not in self.rest:
+                    return
+                n, self.rest = self.rest.split(b"\r\n", 1)
+                n = int(n, 16)
+                while len(self.rest) < n + 2 and self.more():
+                    pass
+                if len(self.rest) < n + 2:
+                    return
+                self.body += self.rest[:n]
+                self.rest = self.rest[n + 2:]
+                if n == 0:
+                    self.whole = True
+                    return
+        else:
+            n = int(self.headers.get("content-length", 0))
+            while len(self.rest) < n and self.more():
+                pass
+            self.body = self.rest[:n]
+            self.whole = len(self.body) == n
+
+    def more(self):
+        x = self.s.recv(1 << 18)
+        self.rest += x
+        return bool(x)
+
+    def lines(self):
+        return [json.loads(l) for l in self.body.decode("utf-8", "surrogatepass").split("\n") if l]
+
+
+def connect(small=False, source=None):
+    s = socket.socket()
+    if source:
+        s.bind((source, 0))
+    if small:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    s.settimeout(60)
+    s.connect(("127.0.0.1", port))
+    return s
+
+
+def head(method, target, length=None, who=cookie, **more):
+    h = {"Host": HOST, "Cookie": who}
+    if method == "POST":
+        h |= {"Origin": f"http://{HOST}", "X-Feather-Token": token, "Content-Length": str(length)}
+    h |= {k.replace("_", "-"): v for k, v in more.items()}
+    return (f"{method} {target} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in h.items() if v is not None) + "\r\n").encode()
+
+
+def send(method, target, body=b"", **more):
+    s = connect()
+    s.sendall(head(method, target, len(body), **more) + body)
+    return Answer(s, method == "HEAD")
+
+
+def ask(word, *where, names=(), **more):
+    body = f"do={word}" + (f"&path={path(*where)}" if word != "undo" else "") + "".join(f"&name={code(n)}" for n in names)
+    return send("POST", "/api/files", (body + "".join(f"&{k}={code(v)}" for k, v in more.items())).encode())
+
+
+def last(a):
+    return a.lines()[-1]
+
+
+def ls(*where):
+    a = ask("list", *where)
+    return {l[1]: l for l in a.lines() if isinstance(l, list)}
+
+
+def ticket(*where, names=()):
+    return "/get/" + last(ask("get", *where, names=names))["id"]
+
+
+def upload(data, *where, how="new", when=1700000000, length=None):
+    return send("POST", "/api/put", data, X_Feather_File=f"path={path(*where)}&how={how}&time={when}")
+
+
+def on_disk(*p):
+    return os.path.join(os.fsencode(folder), *(x if isinstance(x, bytes) else x.encode() for x in p))
+
+
+def put(data, *p):
+    os.makedirs(os.path.dirname(on_disk(*p)), exist_ok=True)
+    with open(on_disk(*p), "wb") as f:
+        f.write(data)
+
+
+def ours():
+    for d, _, files in os.walk(os.fsencode(folder)):
+        for x in [d] + [os.path.join(d, f) for f in files]:
+            os.chown(x, 1000, 1000, follow_symlinks=False)
+
+
+def tree():
+    return sorted(os.path.relpath(os.path.join(d, x), os.fsencode(folder)) for d, a, b in os.walk(os.fsencode(folder)) for x in a + b)
+
+
+def files_open():
+    return [l for l in (os.readlink(f"/proc/{helper}/fd/{f}") for f in os.listdir(f"/proc/{helper}/fd")) if folder in l]
+
+
+big = b"".join(struct.pack("<I", i) for i in range(1_500_000))
+odd = [b"Content-Length: 5", b"caf\xe9", b"two\nlines", b"<b>bold<b>", "x‮gpj.exe".encode(), b"..\\up", b'a"; b=c', "ä \U0001f600 %41&=+".encode()]
+os.makedirs(on_disk("Recycle bin"), exist_ok=True)
+put(big, "big.bin")
+put(b"one", "2026", "a.txt")
+put(b"two", "2026", "deep", "b.txt")
+for n in odd:
+    put(n, "odd", n)
+os.symlink("/etc/passwd", on_disk("2026", "link"))
+ours()
+
+# --- Who the helper is ---
+st = dict(l.split(":\t", 1) for l in open(f"/proc/{helper}/status").read().splitlines() if ":\t" in l)
+ok(st["Uid"].split() == ["1000"] * 4 and st["Gid"].split() == ["1000"] * 4, "the helper runs as feather-files", st["Uid"])
+ok(int(st["CapEff"], 16) == int(st["CapPrm"], 16) == 0 and st["NoNewPrivs"].strip() == "1", "without any rights, and cannot get them again", st)
+ok(set(st["Groups"].split()) <= {"1000", "1001"}, "in no other group", st["Groups"])
+
+# --- Lists ---
+a = ask("list")
+first, *rows, end = a.lines()
+ok(a.whole and a.headers["content-type"] == "application/json" and end == {"ok": True}, "a list ends with ok", a.body)
+ok(first["can"] == "write" and first["bin"] is True and first["free"] > 0 and first["rights"]["access"]["robin"] == "write", "the first line says what one can do", first)
+ok({r[1]: r[0] for r in rows} == {"2026": "d", "odd": "d", "big.bin": "f", "Recycle bin": "d"} and [r for r in rows if r[1] == "big.bin"][0][3] == 6_000_000, "folders and files", rows)
+got = {n.encode("utf-8", "surrogateescape") for n in ls("odd")}
+ok(got == set(odd), "strange names come back byte by byte", got ^ set(odd))
+for n in odd:
+    r = send("GET", ticket("odd", names=[n]))
+    if r.body != n or r.headers["content-disposition"].count("filename") != 2:
+        ok(False, f"download of {n!r}", (r.status, r.headers, r.body))
+ok(True, "each of them can be downloaded")
+ok(list(ls("2026")) and "link" not in ls("2026"), "links are not there")
+for p in (["2026", "link"], ["2026", ".."], ["nothing"], ["lost+found"]):
+    r = ask("list", *p)
+    ok(last(r)["ok"] is False, f"no list of {p}", r.body)
+
+# --- Other pages, and nobody ---
+t = ticket(names=["big.bin"])
+ok(send("GET", t, who=None).status == 404 and send("GET", t, who="feather=" + "0" * 32).status == 404, "no download without a login")
+ok(send("GET", t, Sec_Fetch_Site="cross-site").status == 403, "no download for another page")
+ok(send("GET", "/get/" + "0" * 32).status == 404, "no download with a made-up number")
+for what, more in {"token": {"X_Feather_Token": "0" * 32}, "origin": {"Origin": "http://evil.example"}, "cookie": {"who": None}}.items():
+    r = send("POST", "/api/files", b"do=list&path=" + path().encode(), **more), send("POST", "/api/put", b"x", X_Feather_File=f"path={path('evil')}", **more)
+    ok(r[0].status in (401, 403) and r[1].status in (401, 403), f"nothing without the right {what}", [x.status for x in r])
+ok("evil" not in ls(), "and nothing was stored")
+
+# --- Downloads ---
+r = send("GET", t)
+ok(r.status == 200 and r.whole and hashlib.sha256(r.body).digest() == hashlib.sha256(big).digest(), "a file arrives as it is", (r.status, len(r.body)))
+h = r.headers
+ok(h["content-disposition"].startswith("attachment") and h["x-content-type-options"] == "nosniff" and h["content-type"] == "application/octet-stream"
+   and "sandbox" in h["content-security-policy"] and h["cache-control"] == "no-store", "never shown, only stored", h)
+r = send("HEAD", t)
+ok(r.status == 200 and r.headers["content-length"] == "6000000" and r.headers["etag"] == h["etag"], "HEAD", r.headers)
+for want, a_, b_ in (("0-", 0, 6000000), ("100-199", 100, 200), ("-7", 5999993, 6000000), ("5999999-", 5999999, 6000000), ("5000000-99999999", 5000000, 6000000)):
+    r = send("GET", t, Range="bytes=" + want)
+    ok(r.status == 206 and r.body == big[a_:b_] and r.headers["content-range"] == f"bytes {a_}-{b_ - 1}/6000000", f"Range {want}", (r.status, r.headers))
+for want in ("6000000-", "-0"):
+    r = send("GET", t, Range="bytes=" + want)
+    ok(r.status == 416 and r.headers["content-range"] == "bytes */6000000", f"Range {want} is refused", r.headers)
+for want in ("1-2,5-6", "9" * 30 + "-", "5-4", "x", "0-" + "1" * 5000, ",".join("0-1" for _ in range(1500))):
+    r = send("GET", t, Range="bytes=" + want)
+    ok(r.status in (200, 431) and (r.status == 431 or len(r.body) == 6000000), f"odd Range {want[:12]}", r.status)
+ok(send("GET", t, Range="bytes=5-", If_Range=h["etag"]).status == 206, "goes on if the file is the same")
+put(big[::-1], "big.bin")
+r = send("GET", t, Range="bytes=5-", If_Range=h["etag"])
+ok(r.status == 200 and r.body == big[::-1], "and starts again if it has changed", r.status)
+with open(on_disk("huge"), "wb") as f:
+    f.truncate(5_000_000_000)
+    f.seek(4_999_999_990)
+    f.write(b"0123456789")
+ours()
+r = send("GET", ticket(names=["huge"]), Range="bytes=4999999990-")
+ok(r.status == 206 and r.body == b"0123456789" and ls()["huge"][3] == 5_000_000_000, "the end of a file with 5 GB", (r.status, r.body[:50]))
+s = connect(small=True)
+s.sendall(head("GET", ticket(names=["huge"])))
+time.sleep(0.3)
+os.truncate(on_disk("huge"), 10_000_000)
+r = Answer(s)
+ok(not r.whole and len(r.body) < 5_000_000_000, "a file that gets shorter is not a complete download", len(r.body))
+os.remove(on_disk("huge"))
+
+# --- Zip ---
+r = send("GET", ticket())
+z = zipfile.ZipFile(io.BytesIO(r.body))
+ok(r.whole and z.testzip() is None and 'filename="Our photos.zip"' in r.headers["content-disposition"], "a whole folder as a zip", r.headers)
+n = {i.filename: i for i in z.infolist()}
+ok({"Our photos/", "Our photos/2026/deep/b.txt", "Our photos/big.bin"} <= set(n) and z.read("Our photos/2026/deep/b.txt") == b"two" and z.read("Our photos/big.bin") == big[::-1], "everything is in it", list(n))
+ok(not any("Recycle bin" in x or "link" in x or ".." in x.split("/") or "\\" in x for x in n), "without deleted files, links and names that lead elsewhere", list(n))
+z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026", "big.bin"])).body))
+ok(sorted(i.filename for i in z.infolist()) == ["2026/", "2026/a.txt", "2026/deep/", "2026/deep/b.txt", "big.bin"] and z.testzip() is None, "only what was selected", z.namelist())
+r = send("GET", ticket("2026", names=["a.txt", "gone"]))
+ok(not r.whole, "something that is missing breaks the zip", r.status)
+os.makedirs(on_disk("Content-Length: 5"))
+put(b"x" * 100, "Content-Length: 5", "x")
+ours()
+r = send("GET", ticket(names=["Content-Length: 5"]))
+ok(r.whole and r.headers.get("transfer-encoding") == "chunked" and "content-length" not in r.headers and zipfile.ZipFile(io.BytesIO(r.body)).testzip() is None,
+   "a folder whose name looks like a header", r.headers)
+r = send("GET", ticket(names=["Content-Length: 5", "gone"]))
+ok(r.status == 200 and not r.whole, "and one that was cut off does not look complete", (r.whole, len(r.body)))
+ask("del", names=["Content-Length: 5"], how="gone")
+
+# --- Uploads ---
+r = upload(big, "2026", "new.bin")
+ok(r.status == 200 and json.loads(r.body) == {"ok": True, "name": "new.bin"} and open(on_disk("2026", "new.bin"), "rb").read() == big, "a file arrives on the disk", r.body)
+s = os.stat(on_disk("2026", "new.bin"))
+ok((s.st_uid, s.st_gid, s.st_mode & 0o7777, int(s.st_mtime)) == (1000, 1000, 0o664, 1700000000), "with owner, mode and time as from Windows", s)
+r = upload(b"other", "2026", "new.bin")
+ok(r.status == 409 and os.path.getsize(on_disk("2026", "new.bin")) == len(big), "never over another one without a question", (r.status, r.body))
+ok(json.loads(upload(b"other", "2026", "NEW.bin", how="both").body)["name"] == "NEW (2).bin", "keep both")
+ok(upload(b"other", "2026", "new.bin", how="replace").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"other"
+   and open(on_disk("Recycle bin", "2026", "new.bin"), "rb").read() == big, "replace, the old one is in the recycle bin", tree())
+ok(upload(b"", "2026", "empty").status == 200 and os.path.getsize(on_disk("2026", "empty")) == 0, "an empty file")
+for n in odd:
+    r = upload(n, "2026", n)
+    if not (r.status == 200 and open(on_disk("2026", n), "rb").read() == n):
+        ok(False, f"upload of {n!r}", r.body)
+before = tree()
+s = connect()
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'half')}&how=new") + big[:3_000_000])
+time.sleep(0.5)
+ok(tree() == before, "a file that is on its way cannot be seen")
+s.close()
+time.sleep(0.5)
+ok(tree() == before and not files_open(), "a connection that is cut leaves nothing behind", files_open())
+# Strangers open one connection after the other, from three devices
+s, crowd = connect(), []
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:3_000_000])
+time.sleep(0.3)
+for i in range(36):
+    crowd.append(connect(source=f"127.0.0.{2 + i % 3}"))
+time.sleep(0.3)
+try:
+    s.sendall(big[3_000_000:])
+    r = Answer(s)
+except OSError as e:
+    r = Answer.__new__(Answer)
+    r.status, r.body = 0, str(e)
+ok(r.status == 200 and os.path.getsize(on_disk("2026", "steady")) == 6_000_000, "a crowd without a login does not push out an upload", (r.status, r.body))
+for c in crowd:
+    c.close()
+s = connect()
+s.sendall(head("POST", "/api/files", 100_000, who=None) + b"x" * 1000)
+start, r = time.time(), Answer(s)
+ok(r.status == 401 and time.time() - start < 3, "a stranger cannot send long lists", (r.status, time.time() - start))
+s = connect()
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:1_000_000])
+time.sleep(0.5)
+s.sendall(big[1_000_000:])
+r = Answer(s)
+ok(r.status == 409 and json.loads(r.body)["text"], "who sends too much still gets the reason", (r.status, r.body))
+os.remove(on_disk("2026", "steady"))
+for where, more in ((["2026", "x", "y"], "not there"), (["Recycle bin"], ""), (["2026", "link", "x"], "")):
+    r = upload(b"x", *where)
+    ok(r.status in (400, 409) and json.loads(r.body)["ok"] is False, f"no upload to {where}", r.body)
+s = connect()
+s.sendall(head("POST", "/api/put", 900_000_000_000_000, X_Feather_File=f"path={path('2026', 'too much')}&how=new"))
+r = Answer(s)
+ok(r.status == 400 and "not enough space" in r.body.decode() and s.recv(1) == b"", "more than there is room for is refused before it is sent", r.body)
+
+# --- Changes ---
+ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"]))["ok"] is False, "a new folder")
+ok(last(ask("name", names=["Trip"], to="Voyage"))["ok"] and last(ask("name", names=["Voyage"], to="2026"))["ok"] is False and os.path.isdir(on_disk("Voyage")), "another name, but never one that is taken")
+r = last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT", "Deep"]))
+ok(sorted(r["taken"]) == ["A.TXT", "Deep", "a.txt"] and r["folders"] == ["Deep"] and r["free"] > 0, "which names are taken, and by a folder", r)
+r = last(ask("del", "2026", names=["a.txt", "deep"], how="bin"))
+ok(r["ok"] and not os.path.exists(on_disk("2026", "deep")) and open(on_disk("Recycle bin", "2026", "deep", "b.txt"), "rb").read() == b"two", "into the recycle bin", r)
+r = last(ask("undo", id=r["undo"]))
+ok(r["ok"] and open(on_disk("2026", "deep", "b.txt"), "rb").read() == b"two" and not os.path.exists(on_disk("Recycle bin", "2026", "deep")), "and back", (r, tree()))
+ok(last(ask("undo", id="0" * 32))["ok"] is False and ask("undo", id="x").status == 400, "nothing to undo")
+ok(ask("del", names=["2026"], how="no").status == 400 and ask("del", names=["2026"]).status == 400 and os.path.isdir(on_disk("2026")), "nothing is deleted without a clear word")
+mine = "ab" * 16
+for i in range(3):
+    put(b"x", "three", str(i))
+ours()
+for i in range(3):
+    r = last(ask("del", "three", names=[str(i), f"gone {i}"], how="bin", id=mine))
+    ok(r["ok"] is False and r["undo"] == mine and r["left"] == [f"gone {i}"] and f"gone {i}" in r["text"], f"part {i + 1} of one deletion, and what did not work", r)
+r = last(ask("undo", id=mine))
+ok(r["ok"] and sorted(os.listdir(on_disk("three"))) == [b"0", b"1", b"2"], "one Undo for all of them", r)
+# Cancel: the page hangs up, and then wants everything back
+os.makedirs(on_disk("Recycle bin", "lots"))
+for i in range(30000):
+    os.makedirs(on_disk("lots"), exist_ok=True) if i == 0 else None
+    open(on_disk("lots", str(i)), "w").close()
+ours()
+s, mine = connect(), "cd" * 16
+body = f"do=del&path={path()}&name=lots&how=bin&id={mine}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+time.sleep(0.7)
+s.close()
+r = last(ask("undo", id=mine))
+n = len(os.listdir(on_disk("lots")))
+ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
+ask("del", names=["lots", "three"], how="gone")
+ask("del", "2026", names=["a.txt"], how="bin")
+ok(last(ask("back", "Recycle bin", "2026", names=["a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
+ask("del", "2026", names=["deep"], how="gone")
+ok(not any(b"deep" in p for p in tree()), "for good")
+ok(last(ask("del", names=["Recycle bin"], how="gone"))["ok"] is False and os.path.isdir(on_disk("Recycle bin")), "the bin itself stays")
+r = last(ask("count"))
+ok(r["ok"] and r["bytes"] > 6_000_000 and r["folders"] == 3, "how much is in a folder", r)
+
+# --- Slow and greedy ---
+os.makedirs(on_disk("many"))
+for i in range(300):
+    os.makedirs(on_disk("many", str(i)))
+    for k in range(60):
+        open(on_disk("many", str(i), str(k)), "w").close()
+put(b"\0" * 60_000_000, "film")
+ours()
+s = connect()
+body = f"do=count&path={path('many')}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+time.sleep(0.05)
+s.close()
+time.sleep(1)
+ok(len(os.listdir(f"/proc/{helper}/task")) <= 2 and not files_open(), "counting ends when nobody waits", os.listdir(f"/proc/{helper}/task"))
+t, slow = ticket(names=["film"]), []
+for _ in range(4):
+    s = connect(small=True)
+    s.sendall(head("GET", t))
+    slow.append(s)
+time.sleep(0.5)
+r = send("GET", t)
+ok(r.status == 503 and "retry-after" in r.headers and upload(b"x", "2026", "wait").status == 503, "no more than four files at once for one browser", r.status)
+start = time.time()
+ok(send("GET", "/api/live").status == 200 and last(ask("list", "2026"))["ok"] and time.time() - start < 5, "the page works meanwhile", time.time() - start)
+ok(not files_open(), "the helper holds nothing open for them", files_open())
+for s in slow:
+    s.close()
+time.sleep(0.5)
+ok(send("HEAD", t).status == 200 and upload(b"x", "2026", "wait").status == 200, "and afterwards there is room again")
+s = connect()
+s.sendall(head("GET", t) + head("GET", "/api/live"))
+r = Answer(s)
+ok(r.whole and len(r.body) == 60_000_000 and r.rest[60_000_000:].startswith(b"HTTP/1.1 200") or Answer(s).status == 200, "the connection can be used again after a file")
+start = time.time()
+ok(last(ask("del", names=["many", "film"], how="gone"))["ok"] and not any(p.startswith(b"many") for p in tree()), "18,000 files deleted for good")
+print(f"     in {time.time() - start:.1f} s, in the emulator")
+sys.exit(bad > 0)

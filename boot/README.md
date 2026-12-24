@@ -1,67 +1,85 @@
-# boot/: how the NAS starts, installer, way back
+# boot/: how the NAS starts, the installer, the way back
 
 | Read | About |
 |---|---|
-| [docs/boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
-| [docs/install-plan.md](docs/install-plan.md) | the install step by step, and back to a plain QNAP |
-| [docs/watchdogs.md](docs/watchdogs.md) | PIC, chip watchdog, crash restart, kernel messages without a serial console |
-| [docs/qts.md](docs/qts.md) | QTS as rescue system, what it does to disks it does not know |
-| [docs/stage2-flash.md](docs/stage2-flash.md) | the system in flash: design and risks, no code |
+| [Installation](../docs/install.md) | step by step, and back to a plain QNAP |
+| [boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
+| [watchdogs.md](docs/watchdogs.md) | what restarts a system that hangs, kernel messages without a serial console |
+| [qts.md](docs/qts.md) | QTS as the rescue system, what it does to disks that it does not know |
+| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory: a design with its risks, no code |
 
 | File | Runs on | Does |
 |---|---|---|
 | `layout.conf` | everywhere | the one place for all numbers |
 | `pc/mkimage.py` | PC | makes and checks the image that U-Boot starts |
-| `pc/mkenv.py` | PC | makes the new U-Boot settings from your backup |
-| `pc/bundle.sh` | PC | collects everything for the NAS in one directory |
-| `qts/preflight.sh` | NAS, QTS | checks that this is the expected NAS. Only reads |
-| `qts/write-boot-area.sh` | NAS, QTS | puts the image on the disks |
-| `qts/arm.sh` | NAS, QTS | decides what the next start does |
-| `qts/write-uboot-env.sh` | NAS, QTS | **the one flash write** (mtd4), with rollback |
-| `qts/uninstall.sh` | NAS, QTS | restores the original settings |
-| `boot-ctl` | our image | confirms a start, updates, rescue. Made by `pc/join.sh` from `image/boot-ctl.in` and `common/area.sh` |
-| `image/rescue-once` | our image | next start is QNAP's system, once |
-| `image/start-guard` | our image | last safety net: restarts a start that is not confirmed after 25 minutes, whatever else has failed |
+| `pc/mkenv.py` | PC | makes the new U-Boot settings from a backup of the old ones |
+| `pc/bundle.sh` | PC | collects everything for the NAS in one folder |
+| `pc/join.sh` | PC | makes `boot-ctl` from `image/boot-ctl.in` and `common/area.sh`. `make check` sees if it was forgotten |
+| `common/area.sh` | QTS, featherNAS | everything that reads or writes the boot area on the disks |
+| `qts/preflight.sh` | QTS | checks that this is the expected NAS. Only reads |
+| `qts/write-boot-area.sh` | QTS | puts the image on the disks |
+| `qts/arm.sh` | QTS | decides what the next start does |
+| `qts/write-uboot-env.sh` | QTS | **the one flash write** (mtd4), with rollback |
+| `qts/uninstall.sh` | QTS | puts the original settings back |
+| `boot-ctl` | featherNAS | confirms a start, updates, rescue. Never change it by hand, see `pc/join.sh` |
+| `image/rescue-once` | featherNAS | the next start is QNAP's system, once |
+| `image/start-guard` | featherNAS | last safety net: restarts a start that is not confirmed after 25 minutes, whatever else has failed |
 
-Safety in code: only `flash_put` in `qts/lib.sh` writes flash, with mtd4 fixed in the command itself, and only
-a complete block with a good checksum. Only `disk_put` in `common/area.sh` writes disks, only in the two bays
-and only inside the boot area. A test fails if a second place appears. The QTS scripts write nothing
-without `--write`; `boot-ctl -n ...` is the dry run there.
+Only `flash_put` in `qts/lib.sh` writes to the flash memory, with mtd4 fixed in the command itself, and only a complete
+block with a good checksum. Only `disk_put` in `common/area.sh` writes to disks, only in the two bays and only inside the
+boot area. A test fails if a second place appears. The QTS scripts write nothing without `--write`; `boot-ctl -n ...` is
+the dry run there.
 
 ## What an image has to do
-- uImage from `pc/mkimage.py`: load address and entry `0x02000000`, whole sectors, 14 MB at most (11 MB for stage 2).
-- `ORION_WATCHDOG=y`, `WATCHDOG_HANDLE_BOOT_ENABLED=y`. The driver must run within 21 s, see `docs/watchdogs.md` for
-  the time budget, and a program must open `/dev/watchdog0` within 2 minutes.
-- Files: `boot/boot-ctl`, `boot/image/rescue-once` and `boot/image/start-guard` to `/usr/lib/feather/`, `boot/layout.conf`
-  next to them. The first start script runs `/usr/lib/feather/start-guard &`, as early as possible.
-- Call `boot-ctl good` at **every** good start, only after network, SSH and web page have worked for a while.
-  Restart a trial start (`boot-ctl state`: `trial=1`) that is not good after 10 minutes.
-- **The very first start** cannot confirm itself: `boot-ctl good` fails on purpose and restarts the box after 15
-  minutes unless somebody says `boot-ctl good first` by hand. It also fails and restarts if the disk that the
-  system came from cannot be found. Such a failure is neither an alert nor "healthy".
-- A script that asks `boot-ctl state` must treat **only** `trial=0` as confirmed. No answer means trial.
-- Disks: `boot-ctl bays` prints `PORT DISK` for the two bays. Disk names and "ATA" as vendor also fit eSATA
-  disks, so nothing may use those to decide what to erase.
-- Partitioning a disk must leave sectors 1966080 to 2097151 alone. Then `boot-ctl disk sdX`.
-- BusyBox needs: awk, cat, cut, dd, gzip, hexdump, ls, md5sum, mkdir, rm,
-  sed, setsid, sh, sleep, sort, sync, tail,
-  timeout, touch, tr.
+`rootfs/` does all of this. It matters if you change something there, or build another system for this start.
 
-Command line from U-Boot: `console=ttyS0,115200 feather.slot=a feather.disk=0 feather.settings=disk panic=10
-watchdog.open_timeout=120`. `feather.disk` is the controller port, 0 or 1.
+- Be a uImage from `pc/mkimage.py`: load address and entry point `0x02000000`, whole sectors, 14 MB at most. More than 11 MB
+  could never move into the flash memory (stage 2).
+- Have `ORION_WATCHDOG=y` and `WATCHDOG_HANDLE_BOOT_ENABLED=y` in its kernel. The driver must run within 21 s, see
+  [watchdogs.md](docs/watchdogs.md#the-chips-own-watchdog), and a program must open `/dev/watchdog0` within 2 minutes.
+- Have `boot-ctl`, `image/rescue-once`, `image/start-guard` and `layout.conf` in `/usr/lib/feather/`. The first start script
+  runs `/usr/lib/feather/start-guard &`, as early as possible.
+- Call `boot-ctl good` at **every** good start, only after network, SSH and web page have worked for a while. Restart a
+  trial start (`boot-ctl state`: `trial=1`) that is not good after 10 minutes.
+- Expect that **the very first start** cannot confirm itself: `boot-ctl good` fails on purpose and restarts the box after 15
+  minutes unless `boot-ctl good first` is called. The image does that when a person has opened the page and pressed the button
+  on the front, or somebody does it by hand. It also fails and restarts if the disk that the system came
+  from cannot be found. Such a failure is neither an alert nor "healthy".
+- Take **only** `trial=0` from `boot-ctl state` as confirmed. No answer means trial.
+- Find the disks with `boot-ctl bays`: `PORT DISK` for the two bays. Names of disks and "ATA" as vendor also fit eSATA
+  disks, so nothing may use those to decide what to erase.
+- Leave sectors 1966080 to 2097151 alone when it divides a disk, and then call `boot-ctl disk sdX`.
+- Have these BusyBox programs: awk, cat, cut, dd, grep, gzip, hexdump, ls, md5sum, mkdir, rm, sed, setsid, sh, sleep, sort,
+  sync, tail, timeout, touch, tr.
+
+The command line from U-Boot: `console=ttyS0,115200 feather.slot=a feather.disk=0 feather.settings=disk panic=10
+watchdog.open_timeout=120`. `feather.disk` is the port of the disk controller, 0 or 1.
 
 ## Tests
-As root in the `nas-build` WSL distro (`python3-unicorn`, `gcc`, `qemu-user-static`, a static BusyBox):
+`make check` runs `tests/test_pc.py`: both Python tools and the bundle with made-up data. The other three need root and
+files that cannot be in this repository. They come from the backup of your own TS-219P+
+([how to make it](../docs/install.md#2-save-the-flash-memory)):
 
-| Test | What is real in it |
-|---|---|
-| `tests/test_uboot.py` | the NAS's own U-Boot machine code runs our script. Needs the owner's `mtd0.bin` |
-| `tests/test_qts.py` | the scripts under QTS's own shell and BusyBox 1.01 (public firmware), real block devices, U-Boot code for every start, a power cut at every write. `native`: with the PC's BusyBox, for the long run |
-| `tests/test_image.py` | `boot-ctl` and U-Boot code together: scenarios, a power cut at every write, random "lives" |
+| Test | What is real in it | Needs |
+|---|---|---|
+| `tests/test_uboot.py` | the NAS's own U-Boot runs our settings, as machine code | `FEATHER_UBOOT` |
+| `tests/test_qts.py` | the QTS scripts, with QTS's own shell and BusyBox 1.01, on real block devices. U-Boot code for every start, a power cut at every write. `native`: with the PC's BusyBox, ten times faster | `FEATHER_UBOOT`, `FEATHER_QTS_ROOT`, `FEATHER_BUSYBOX` for `native` |
+| `tests/test_image.py` | `boot-ctl` and U-Boot code together: scenarios, a power cut at every write, random "lives" | `FEATHER_UBOOT`, `FEATHER_BUSYBOX` |
 
 ```sh
-export FEATHER_UBOOT=.../mtd0.bin FEATHER_QTS_ROOT=.../unpacked-initrd FEATHER_BUSYBOX=.../busybox-static
-python3 test_uboot.py [quick]; python3 test_qts.py [quick] [native]; python3 test_image.py [SEED STEPS]
+sudo apt-get install python3-unicorn gcc e2fsprogs qemu-user-static busybox-static
+gunzip -c ~/nas-backup/mtd2.bin 2> /dev/null > ~/qts.img       # QTS's first RAM disk, an ext2 file system
+mkdir ~/qts && sudo debugfs -R "rdump / $HOME/qts" ~/qts.img
+
+export FEATHER_UBOOT=~/nas-backup/mtd0.bin FEATHER_QTS_ROOT=~/qts FEATHER_BUSYBOX=/bin/busybox
+cd boot/tests
+sudo -E ./test_uboot.py quick
+sudo -E ./test_qts.py quick
+sudo -E ./test_image.py
 ```
-Not covered by any test: the disk controller, the memory chips and the watchdog registers of the real
-board, and the kernel itself.
+
+They work in `~/.cache/feathernas/boot-*`, or in `FEATHER_WORK`. Without `quick` they take much longer. `test_image.py SEED STEPS` repeats or extends a random life. The tests know one exact
+build of U-Boot by its checksum and stop if yours is another one. They have run with the RAM disk of QNAP's public firmware
+4.3.3 for this model (`initrd.boot` in it). The one in `mtd2.bin` has the same form, but nobody has used it here yet.
+
+No test covers the disk controller, the memory chips and the watchdog registers of the real board, nor the kernel itself.

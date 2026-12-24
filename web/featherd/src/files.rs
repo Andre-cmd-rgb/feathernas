@@ -13,7 +13,7 @@
 //! | `new` | `path` `name` | makes a folder |
 //! | `name` | `path` `name` `to` | gives another name |
 //! | `check` | `path` `name`... | which of these names are taken, and how much space is free |
-//! | `del` | `path` `name`... `how` | `bin`: to the recycle bin, `gone`: for good |
+//! | `del` | `path` `name`... `how` `id` | `bin`: to the recycle bin, `gone`: for good. The same `id`: one Undo |
 //! | `undo` | `id` | takes back what `del` did |
 //! | `back` | `path` `name`... | from the recycle bin to where it was |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
@@ -25,22 +25,29 @@
 
 use crate::api::App;
 use crate::http::{raw_form, Conn, Out, Request, Response};
+use crate::os::StepBack;
+use crate::undo::{Moves, Portion, Running, Undo};
 use crate::zip::Zip;
-use feather_common::json::{quote, Json};
-use feather_common::shares::{Access, Level, BIN};
+use feather_common::json::{quote_name, Json};
+pub use feather_common::rules::{good_name, Rights};
+use feather_common::rules::good_path;
+use feather_common::shares::{Level, BIN};
 use feather_common::util::{hex, random};
 use feather_common::{log, obj, Res};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::sync::{Mutex, MutexGuard};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub type Name = Vec<u8>;
-/// Linux takes no longer path in one piece
-const MAX_PATH: usize = 4000;
 const MAX_NAMES: usize = 4096;
-/// Downloads that were prepared, and deletions that can be taken back
+/// Downloads that were prepared
 const MAX_KEPT: usize = 16;
+/// So many names of things that were not done are told
+const MAX_LEFT: usize = 20;
+/// How often a file on its way renews the session
+const STILL_HERE: Duration = Duration::from_secs(300);
 /// Counting stops here. More than this many seconds nobody waits for a number
 const COUNT_FOR: Duration = Duration::from_secs(60);
 /// How often there is news about work that takes longer
@@ -54,6 +61,16 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// `path` in the share. Empty: the shared folder itself
+    pub fn new(share: &str, path: &[u8]) -> Spot {
+        Spot { share: share.into(), path: path.split(|b| *b == b'/').filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect() }
+    }
+
+    /// As the helper wants it: names with `/` between them
+    pub fn inside(&self) -> Name {
+        self.path.join(&b'/')
+    }
+
     pub fn with(&self, name: &[u8]) -> Spot {
         let mut s = self.clone();
         s.path.push(name.to_vec());
@@ -66,17 +83,11 @@ impl Spot {
     }
 }
 
-/// One step down, and nothing else. The kernel checks this again when a path is opened.
-pub fn good_name(n: &[u8]) -> bool {
-    !n.is_empty() && n.len() <= 255 && n != b"." && n != b".." && !n.contains(&b'/') && !n.contains(&0)
-}
-
 fn spot(path: &[u8]) -> Option<Spot> {
-    let mut parts = path.split(|b| *b == b'/');
-    let share = String::from_utf8(parts.next()?.to_vec()).ok()?;
-    let path: Vec<Name> = parts.map(<[u8]>::to_vec).collect();
-    let short = path.iter().map(|p| p.len() + 1).sum::<usize>() < MAX_PATH;
-    (good_name(share.as_bytes()) && short && path.iter().all(|p| good_name(p))).then_some(Spot { share, path })
+    let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
+    let share = std::str::from_utf8(&path[..end]).ok().filter(|s| good_name(s.as_bytes()))?;
+    let rest = path.get(end + 1..);
+    rest.is_none_or(good_path).then(|| Spot::new(share, rest.unwrap_or(b"")))
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -87,47 +98,6 @@ pub struct Entry {
     pub size: u64,
     /// Only for a folder with rules of its own. The others have those of the folder they are in
     pub rights: Option<Box<Rights>>,
-}
-
-/// Who can use a folder, and why. The page shows exactly this, see "Files" in web/README.md
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Rights {
-    /// The folder has rules of its own
-    pub own: bool,
-    /// The folder whose rules count here, as a path in the share. Empty: the shared folder itself
-    pub from: Vec<Name>,
-    /// What each person really can do here
-    pub access: Access,
-    /// For whom a folder above is closed, and which one
-    pub shut: Vec<(String, Vec<Name>)>,
-    /// Only with `own`: what is stored, also for people in `shut`
-    pub rules: Option<Access>,
-    /// Entries for people who do not exist any more
-    pub unknown: u32,
-}
-
-impl Rights {
-    pub fn level(&self, me: &str) -> Level {
-        self.access.iter().find(|(u, _)| u == me).map_or(Level::None, |(_, l)| *l)
-    }
-
-    fn write(&self, o: &mut String) {
-        o.push_str(&format!("{{\"own\":{},\"from\":", self.own));
-        quote_name(&self.from.join(&b'/'), o);
-        o.push_str(",\"access\":");
-        rules_json(&self.access).write(o);
-        o.push_str(",\"shut\":{");
-        for (i, (u, p)) in self.shut.iter().enumerate() {
-            o.push_str(if i > 0 { "," } else { "" });
-            quote(u, o);
-            o.push(':');
-            quote_name(&p.join(&b'/'), o);
-        }
-        o.push('}');
-        o.push_str(",\"rules\":");
-        self.rules.as_ref().map_or(Json::Null, rules_json).write(o);
-        o.push_str(&format!(",\"unknown\":{}}}", self.unknown));
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -156,40 +126,133 @@ pub trait Arriving: Write {
     fn finish(self: Box<Self>, how: How, time: Option<i64>) -> Res<Done>;
 }
 
-pub type Reader = Box<dyn Read + Send>;
+/// What is in a file. A real one can be sent without going through our memory
+#[derive(Debug)]
+pub enum Content {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    File(std::fs::File),
+    #[cfg_attr(target_arch = "arm", allow(dead_code))]
+    Memory(io::Cursor<Vec<u8>>),
+}
+
+impl Read for Content {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Content::File(f) => f.read(to),
+            Content::Memory(c) => c.read(to),
+        }
+    }
+}
+
+pub struct Opened {
+    pub entry: Entry,
+    /// Changes when the file does
+    pub tag: String,
+    pub content: Content,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Delete {
+    /// Into the recycle bin. Else for good
+    pub bin: bool,
+    /// Also folders with rules of their own
+    pub sure: bool,
+}
+
+/// What came of a deletion or of its opposite
+#[derive(Debug, Default)]
+pub struct Report {
+    /// What was not done, and why
+    pub left: Vec<(Name, String)>,
+    /// Some of them wait for a yes to this question
+    pub ask: Option<String>,
+}
+
 /// Path below the place where a walk began, the entry, and its content if it is a file
-pub type Visit<'a> = dyn FnMut(&[Name], &Entry, Option<Reader>) -> io::Result<()> + 'a;
+pub type Visit<'a> = dyn FnMut(&[Name], &Entry, Option<Content>) -> io::Result<()> + 'a;
 
 /// Where the files are. `me` is the person who is signed in: folders they may not open are left out.
 pub trait Store {
     /// Who can use a folder. For a file: the folder it is in
     fn rights(&self, at: &Spot) -> Res<Rights>;
+    /// What this person may do on the page
+    fn level(&self, me: &str, at: &Spot) -> Res<Level> {
+        Ok(self.rights(at)?.level(me))
+    }
     fn free(&self, at: &Spot) -> Option<u64>;
+    /// How much of it an upload may use
+    fn room(&self, at: &Spot) -> Option<u64> {
+        self.free(at)
+    }
     fn look(&self, at: &Spot) -> Res<Entry>;
+    /// Which of these names exist in a folder, and whether each is a folder
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
+        Ok(names.iter().filter_map(|n| Some((n.clone(), self.look(&at.with(n)).ok()?.dir))).collect())
+    }
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
     fn count(&self, me: &str, at: &Spot, tell: &mut dyn FnMut(Sum) -> bool) -> Res<Sum>;
     fn mkdir(&self, at: &Spot) -> Res<()>;
     /// Never replaces anything
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()>;
-    /// `moved` gets where things are now and where they were
-    fn delete(&self, me: &str, at: &Spot, bin: bool, moved: &mut Vec<(Spot, Spot)>, tell: &mut dyn FnMut() -> bool) -> Res<()>;
-    /// Back to where it was, or beside it if the name is taken again
-    fn restore(&self, from: &Spot, to: &Spot) -> Res<()>;
-    fn open(&self, at: &Spot, from: u64) -> Res<Reader>;
+    /// Deletes these things in a folder. `moves` gets what is in the recycle bin now, also if it ends with an error.
+    /// `tell` gets how many are done, and stops the work if it returns false
+    fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report>;
+    /// Back to where they were, or beside it if a name is taken again
+    fn restore(&self, me: &str, what: &Portion, sure: bool) -> Res<Report>;
+    fn open(&self, at: &Spot) -> Res<Opened>;
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<()>;
     fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>>;
 }
 
 /// Work whose result is sent while it is done
-#[derive(Debug, Clone, PartialEq)]
-pub enum Job {
+#[derive(Debug)]
+pub enum Work {
     List { at: Spot },
     Count { at: Spot },
-    Delete { at: Spot, names: Vec<Name>, bin: bool },
-    Undo { moved: Vec<(Spot, Spot)> },
-    File { at: Spot, from: u64, len: u64 },
+    Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
+    Undo { id: String, sure: bool },
+    Back { moves: Moves, sure: bool },
+    File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
+}
+
+/// The work together with its place in line, which is free again when this is dropped
+#[derive(Debug)]
+pub struct Job(Work, #[allow(dead_code)] Turn);
+
+/// Places for long work. One browser can never take all of them, so the page stays usable for everybody
+struct Turns {
+    taken: Arc<Mutex<Vec<IpAddr>>>,
+    all: usize,
+    each: usize,
+}
+
+#[derive(Debug)]
+struct Turn(Arc<Mutex<Vec<IpAddr>>>, IpAddr);
+
+impl Turns {
+    fn new(all: usize, each: usize) -> Turns {
+        Turns { taken: Arc::default(), all, each }
+    }
+
+    fn take(&self, ip: IpAddr) -> Option<Turn> {
+        let mut t = lock(&self.taken);
+        if t.len() >= self.all || t.iter().filter(|x| **x == ip).count() >= self.each {
+            return None;
+        }
+        t.push(ip);
+        Some(Turn(self.taken.clone(), ip))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut t = lock(&self.0);
+        if let Some(i) = t.iter().position(|x| *x == self.1) {
+            t.swap_remove(i);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,14 +262,28 @@ struct Ticket {
     names: Vec<Name>,
 }
 
-#[derive(Default)]
 pub struct Kept {
     tickets: Mutex<VecDeque<Ticket>>,
-    undo: Mutex<VecDeque<(String, Vec<(Spot, Spot)>)>>,
+    undo: Undo,
+    /// Files on their way, in both directions. A browser has six connections, so two are left for the page
+    sending: Turns,
+    /// Lists, counting and deleting. The file helper can do a few more things than all of these together
+    working: Turns,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept { tickets: Mutex::default(), undo: Undo::default(), sending: Turns::new(6, 4), working: Turns::new(8, 5) }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Made by us, or by the page, which has to know it before the first answer
+fn good_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn new_id() -> Res<String> {
@@ -223,25 +300,6 @@ fn keep<T>(m: &Mutex<VecDeque<T>>, t: T) {
     q.push_back(t);
 }
 
-/// A name as JSON, whatever bytes are in it
-pub fn quote_name(n: &[u8], o: &mut String) {
-    let mut part = String::new();
-    o.push('"');
-    for c in n.utf8_chunks() {
-        part.clear();
-        quote(c.valid(), &mut part);
-        o.push_str(&part[1..part.len() - 1]);
-        for b in c.invalid() {
-            o.push_str(&format!("\\udc{b:02x}"));
-        }
-    }
-    o.push('"');
-}
-
-fn rules_json(a: &Access) -> Json {
-    Json::Obj(a.iter().map(|(u, l)| (u.clone(), Json::str(l.name()))).collect())
-}
-
 /// `["d","Name",time,size,rights]`
 fn line(e: &Entry, o: &mut String) {
     o.push_str(if e.dir { "[\"d\"," } else { "[\"f\"," });
@@ -254,7 +312,6 @@ fn line(e: &Entry, o: &mut String) {
     o.push_str("]\n");
 }
 
-
 fn yes(j: Json) -> Response {
     Response::json(200, j.text())
 }
@@ -266,6 +323,40 @@ fn no(status: u16, text: &str) -> Response {
 const OLD_PAGE: &str = "Load the page again.";
 const NO_CHANGE: &str = "You can only look at this folder.";
 const NO_LOOK: &str = "You have no access to this folder.";
+const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
+
+/// The last line for a deletion or its opposite
+fn end(r: Res<Report>, undo: Option<&str>, what: &str) -> String {
+    let undo = undo.map_or(String::new(), |id| format!(",\"undo\":\"{id}\""));
+    let r = match r {
+        Ok(r) if r.left.is_empty() && r.ask.is_none() => return format!("{{\"ok\":true{undo}}}\n"),
+        Ok(r) => r,
+        Err(t) => return format!("{{\"ok\":false{undo},\"text\":{}}}\n", Json::str(t).text()),
+    };
+    let mut o = format!("{{\"ok\":false{undo}");
+    if let Some(q) = r.ask {
+        o.push_str(&format!(",\"ask\":{}", Json::Str(q).text()));
+    } else if let Some((name, why)) = r.left.first() {
+        let text = match r.left.len() {
+            1 => [name, format!(" could not be {what}. {why}").as_bytes()].concat(),
+            n => [format!("{n} things could not be {what}. ").as_bytes(), name, b": ", why.as_bytes()].concat(),
+        };
+        o.push_str(",\"text\":");
+        quote_name(&text, &mut o);
+    }
+    o.push_str(",\"left\":");
+    quote_names(r.left.iter().take(MAX_LEFT).map(|l| &l.0), &mut o);
+    o + "}\n"
+}
+
+fn quote_names<'a>(names: impl Iterator<Item = &'a Name>, o: &mut String) {
+    o.push('[');
+    for (i, n) in names.enumerate() {
+        o.push_str(if i > 0 { "," } else { "" });
+        quote_name(n, o);
+    }
+    o.push(']');
+}
 
 /// What `POST /api/files` asks for, taken apart
 struct Asked {
@@ -275,11 +366,12 @@ struct Asked {
     to: Name,
     how: String,
     id: String,
+    sure: bool,
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
-        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(),
+        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(), sure: false,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -289,8 +381,8 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "name" => a.names.push(Some(v).filter(|v| good_name(v))?),
             "to" => a.to = Some(v).filter(|v| good_name(v))?,
             "how" => a.how = text(v)?,
-            "id" => a.id = text(v)?,
-
+            "id" => a.id = text(v).filter(|i| good_id(i))?,
+            "sure" => a.sure = v == b"1",
             _ => return None,
         }
     }
@@ -300,42 +392,44 @@ fn asked(body: &[u8]) -> Option<Asked> {
 impl App {
     fn can(&self, me: &str, at: &Spot, need: Level) -> Res<&dyn Store> {
         let store = self.store().ok_or("The files are not available.")?;
-        let have = store.rights(at)?.level(me);
-        match (need, have) {
+        match (need, store.level(me, at)?) {
             (_, Level::None) => Err(NO_LOOK.into()),
             (Level::Write, Level::Read) => Err(NO_CHANGE.into()),
             _ => Ok(store),
         }
     }
 
-    pub fn files(&self, me: &str, body: &[u8]) -> Response {
+    pub fn files(&self, me: &str, ip: IpAddr, body: &[u8]) -> Response {
         let Some(a) = asked(body) else { return no(400, OLD_PAGE) };
-        match self.files_do(me, a) {
+        match self.files_do(me, ip, a) {
             Ok(r) => r,
             Err(t) => no(400, &t),
         }
     }
 
-    fn files_do(&self, me: &str, a: Asked) -> Res<Response> {
-        let job = |j| Ok(Response { job: Some(Box::new(j)), ..Response::json(200, String::new()) });
+    fn files_do(&self, me: &str, ip: IpAddr, a: Asked) -> Res<Response> {
+        let job = |w| {
+            let turn = self.kept.working.take(ip).ok_or(BUSY)?;
+            Ok(Response { job: Some(Box::new(Job(w, turn))), ..Response::json(200, String::new()) })
+        };
         let ok = || yes(obj! { "ok": Json::Bool(true) });
         let one = || a.names.first().filter(|_| a.names.len() == 1).ok_or(OLD_PAGE);
         if a.word == "undo" {
-            let mut q = lock(&self.kept.undo);
-            let i = q.iter().position(|(id, _)| *id == a.id).ok_or("It is too late to undo this.")?;
-            let moved = q.remove(i).map(|u| u.1).unwrap_or_default();
-            return job(Job::Undo { moved });
+            if !self.kept.undo.wait(&a.id) {
+                return Err("It is too late to undo this.".into());
+            }
+            return job(Work::Undo { id: a.id, sure: a.sure });
         }
         // The page never changes the bin itself, only what is in it
         let bin = |names: &[Name]| a.at.path.is_empty() && names.iter().any(|n| n == BIN.as_bytes());
         match a.word.as_str() {
             "list" => {
                 self.can(me, &a.at, Level::Read)?;
-                job(Job::List { at: a.at })
+                job(Work::List { at: a.at })
             }
             "count" => {
                 self.can(me, &a.at, Level::Read)?;
-                job(Job::Count { at: a.at })
+                job(Work::Count { at: a.at })
             }
             "new" => {
                 let name = one()?;
@@ -354,14 +448,12 @@ impl App {
             }
             "check" => {
                 let store = self.can(me, &a.at, Level::Write)?;
-                let mut o = String::from("{\"ok\":true,\"taken\":[");
-                for (i, n) in a.names.iter().filter(|n| store.look(&a.at.with(n)).is_ok()).enumerate() {
-                    if i > 0 {
-                        o.push(',');
-                    }
-                    quote_name(n, &mut o);
-                }
-                o.push_str(&format!("],\"free\":{}}}", Json::opt(store.free(&a.at)).text()));
+                let taken = store.taken(&a.at, &a.names)?;
+                let mut o = String::from("{\"ok\":true,\"taken\":");
+                quote_names(taken.iter().map(|t| &t.0), &mut o);
+                o.push_str(",\"folders\":");
+                quote_names(taken.iter().filter(|t| t.1).map(|t| &t.0), &mut o);
+                o.push_str(&format!(",\"free\":{}}}", Json::opt(store.room(&a.at)).text()));
                 Ok(Response::json(200, o))
             }
             "del" => {
@@ -369,7 +461,13 @@ impl App {
                 if bin(&a.names) {
                     return Err("The recycle bin can be switched off in the properties of the folder.".into());
                 }
-                job(Job::Delete { at: a.at, names: a.names, bin: a.how != "gone" })
+                let bin = match a.how.as_str() {
+                    "bin" => !a.at.in_bin(),
+                    "gone" => false,
+                    _ => return Err(OLD_PAGE.into()),
+                };
+                let id = self.kept.undo.start(if a.id.is_empty() { new_id()? } else { a.id });
+                job(Work::Delete { at: a.at, names: a.names, how: Delete { bin, sure: a.sure }, id })
             }
             "back" => {
                 self.can(me, &a.at, Level::Write)?;
@@ -377,7 +475,9 @@ impl App {
                     return Err(OLD_PAGE.into());
                 }
                 let home = Spot { share: a.at.share.clone(), path: a.at.path[1..].to_vec() };
-                job(Job::Undo { moved: a.names.iter().map(|n| (a.at.with(n), home.with(n))).collect() })
+                let mut moves = Moves::default();
+                a.names.iter().for_each(|n| moves.push(&a.at.share, &a.at.with(n).inside(), &home.with(n).inside()));
+                job(Work::Back { moves, sure: a.sure })
             }
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
@@ -385,20 +485,25 @@ impl App {
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
             }
-
             _ => Err(OLD_PAGE.into()),
         }
     }
 
     /// `GET /get/ID`
-    pub fn download(&self, me: &str, id: &str, r: &Request) -> Response {
+    pub fn download(&self, me: &str, ip: IpAddr, id: &str, r: &Request) -> Response {
         let gone = "This download is over. Start it again on the page of the NAS.\n";
         let Some(t) = lock(&self.kept.tickets).iter().find(|t| t.id == id).cloned() else {
             return Response::text(404, gone);
         };
-        let look = || -> Res<Option<Entry>> {
+        let Some(turn) = self.kept.sending.take(ip) else {
+            return Response { headers: "Retry-After: 30\r\n".into(), ..Response::text(503, format!("{BUSY}\n")) };
+        };
+        // The file is opened here and not again, so its size is the size of what will be sent
+        let look = || -> Res<Option<Opened>> {
             let store = self.can(me, &t.at, Level::Read)?;
-            Ok(if let [n] = &t.names[..] { Some(store.look(&t.at.with(n))?).filter(|e| !e.dir) } else { None })
+            let [n] = &t.names[..] else { return Ok(None) };
+            let at = t.at.with(n);
+            Ok(if store.look(&at)?.dir { None } else { Some(store.open(&at)?) })
         };
         let one = match look() {
             Ok(e) => e,
@@ -407,14 +512,14 @@ impl App {
         // Nothing in a file may ever run as a part of this page, so a browser gets it as something to store
         let safe = "Content-Security-Policy: sandbox; default-src 'none'\r\nCache-Control: no-store\r\n";
         let kind = "application/octet-stream";
-        let Some(e) = one else {
+        let Some(Opened { entry: e, tag, content }) = one else {
             let first = t.names.first().filter(|_| t.names.len() == 1).or(t.at.path.last());
             let mut name = first.cloned().unwrap_or_else(|| t.at.share.clone().into_bytes());
             name.extend(b".zip");
             let headers = format!("{safe}{}", disposition(&name));
-            return Response { status: 200, kind, headers, job: Some(Box::new(Job::Zip { at: t.at, names: t.names })), ..Default::default() };
+            return Response { status: 200, kind, headers, job: Some(Box::new(Job(Work::Zip { at: t.at, names: t.names }, turn))), ..Default::default() };
         };
-        let tag = format!("\"{:x}-{:x}\"", e.size, e.time);
+        let tag = format!("\"{tag}\"");
         let mut headers = format!("{safe}{}Accept-Ranges: bytes\r\nETag: {tag}\r\n", disposition(&e.name));
         // Going on with a file that has changed would glue two different ones together
         let same = r.if_range.as_ref().is_none_or(|t| *t == tag);
@@ -429,13 +534,11 @@ impl App {
                 return Response { headers, ..Response::text(416, "") };
             }
         };
-        headers += &format!("Content-Length: {len}\r\n");
-        let at = t.at.with(&e.name);
-        Response { status, kind, headers, job: Some(Box::new(Job::File { at, from, len })), ..Default::default() }
+        Response { status, kind, headers, length: Some(len), job: Some(Box::new(Job(Work::File { content, from, len }, turn))), ..Default::default() }
     }
 
     /// `POST /api/put`. What of the body was not read is seen by `Conn::is_stuck`
-    pub fn upload(&self, me: &str, r: &Request, c: &mut Conn) -> Response {
+    pub fn upload(&self, me: &str, ip: IpAddr, r: &Request, c: &mut Conn) -> Response {
         let (mut at, mut how, mut time) = (None, How::New, None);
         for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 3)).unwrap_or_default() {
             match (k.as_str(), &v[..]) {
@@ -447,18 +550,25 @@ impl App {
             }
         }
         let Some(at) = at.filter(|a| !a.path.is_empty()) else { return no(400, OLD_PAGE) };
+        let Some(_turn) = self.kept.sending.take(ip) else { return no(503, BUSY) };
         let into = Spot { share: at.share.clone(), path: at.path[..at.path.len() - 1].to_vec() };
+        let _slow = StepBack::new();
         let mut go = || -> Res<Done> {
             let store = self.can(me, &into, Level::Write)?;
             if how == How::New && store.look(&at).is_ok() {
                 return Ok(Done::Taken);
             }
-            if store.free(&into).is_some_and(|f| f < r.length) {
+            if store.room(&into).is_some_and(|f| f < r.length) {
                 return Err("There is not enough space on the disk.".into());
             }
             let mut file = store.create(&at, r.length)?;
-            let mut buf = vec![0; 64 * 1024];
+            let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
+                // A film can take longer than a session lives without a request
+                if last.elapsed() > STILL_HERE {
+                    self.is_signed_in(r);
+                    last = Instant::now();
+                }
                 let n = c.piece(&mut buf).map_err(|_| "The upload was cut off.")?;
                 if n == 0 {
                     return file.finish(how, time);
@@ -481,7 +591,7 @@ impl App {
     }
 
     /// Does the work and sends the answer. An error ends the connection: the other side sees that it is not complete
-    pub fn work(&self, me: &str, job: &Job, o: &mut Out) -> io::Result<()> {
+    pub fn work(&self, me: &str, Job(work, _turn): Job, o: &mut Out) -> io::Result<()> {
         let Some(store) = self.store() else { return Err(io::ErrorKind::NotFound.into()) };
         let mut news = Instant::now();
         let mut due = move || {
@@ -495,11 +605,12 @@ impl App {
             Ok(()) => "{\"ok\":true}\n".to_string(),
             Err(t) => obj! { "ok": Json::Bool(false), "text": Json::str(t) }.text() + "\n",
         };
-        match job {
-            Job::List { at } => {
+        match work {
+            Work::List { at } => {
+                let at = &at;
                 let rights = store.rights(at).unwrap_or_default();
                 let head = obj! {
-                    "can": Json::str(rights.level(me).name()),
+                    "can": Json::str(store.level(me, at).unwrap_or(Level::None).name()),
                     "bin": Json::Bool(store.look(&Spot { share: at.share.clone(), path: vec![BIN.into()] }).is_ok_and(|e| e.dir)),
                     "free": Json::opt(store.free(at)),
                 };
@@ -523,12 +634,12 @@ impl App {
                 }
                 o.write_all(said(r).as_bytes())
             }
-            Job::Count { at } => {
+            Work::Count { at } => {
                 let start = Instant::now();
                 let show = |s: Sum| format!("{{\"files\":{},\"folders\":{},\"bytes\":{}", s.files, s.folders, s.bytes);
                 let mut late = false;
                 let mut last = Sum::default();
-                let r = store.count(me, at, &mut |s| {
+                let r = store.count(me, &at, &mut |s| {
                     last = s;
                     if !due() {
                         return true;
@@ -542,45 +653,30 @@ impl App {
                     r => o.write_all(said(r.map(|_| ())).as_bytes()),
                 }
             }
-            Job::Delete { at, names, bin } => {
-                let (mut n, mut moved) = (0u64, vec![]);
-                let mut r = Ok(());
-                for name in names {
-                    r = store.delete(me, &at.with(name), *bin && !at.in_bin(), &mut moved, &mut || {
-                        n += 1;
-                        !due() || (!o.is_gone() && writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_ok())
-                    });
-                    if r.is_err() {
-                        break;
-                    }
-                }
-                let mut end = said(r);
-                if !moved.is_empty() {
-                    if let Ok(id) = new_id() {
-                        end = end.replacen('{', &format!("{{\"undo\":\"{id}\","), 1);
-                        keep(&self.kept.undo, (id, moved));
-                    }
-                }
-                o.write_all(end.as_bytes())
+            Work::Delete { at, names, how, id } => {
+                let mut moves = Moves::default();
+                let r = store.delete(me, &at, &names, how, &mut moves, &mut |n| {
+                    !due() || (!o.is_gone() && writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_ok())
+                });
+                // Also if nobody waits any more: the page knows the ID and can ask for it later
+                let undo = self.kept.undo.add(&id.1, moves).then_some(&id.1[..]);
+                o.write_all(end(r, undo, "deleted").as_bytes())
             }
-            Job::Undo { moved } => {
-                let mut r = Ok(());
-                for (n, (now, before)) in moved.iter().rev().enumerate() {
-                    if let Err(e) = store.restore(now, before) {
-                        r = Err(e);
-                    }
-                    if due() {
-                        writeln!(o, "{{\"n\":{n}}}")?;
-                        o.flush()?;
-                    }
-                }
-                o.write_all(said(r).as_bytes())
+            Work::Undo { id, sure } => {
+                let (r, rest) = put_back(store, me, &self.kept.undo.take(&id), sure, o, &mut due);
+                let undo = self.kept.undo.add(&id, rest).then_some(&id[..]);
+                o.write_all(end(Ok(r), undo, "put back").as_bytes())
             }
-            Job::File { at, from, len } => {
-                let mut f = store.open(at, *from).map_err(io::Error::other)?;
-                copy(&mut f, o, *len, |_| ())
+            Work::Back { moves, sure } => {
+                let r = put_back(store, me, &moves, sure, o, &mut due).0;
+                o.write_all(end(Ok(r), None, "put back").as_bytes())
             }
-            Job::Zip { at, names } => {
+            Work::File { mut content, from, len } => {
+                let _slow = StepBack::new();
+                o.content(&mut content, from, len)
+            }
+            Work::Zip { at, names } => {
+                let (at, _slow) = (&at, StepBack::new());
                 let mut z = Zip::new(o);
                 let all = [None];
                 let tops: Vec<Option<&Name>> = if names.is_empty() { all.to_vec() } else { names.iter().map(Some).collect() };
@@ -605,9 +701,33 @@ impl App {
     }
 }
 
+/// Also returns what is still in the recycle bin
+fn put_back(store: &dyn Store, me: &str, moves: &Moves, sure: bool, o: &mut Out, due: &mut dyn FnMut() -> bool) -> (Report, Moves) {
+    let (mut all, mut rest, mut n, mut stopped) = (Report::default(), Moves::default(), 0, false);
+    for p in moves.portions() {
+        let r = if stopped { Err("Stopped.".into()) } else { store.restore(me, &p, sure) };
+        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x.0.clone(), t.to_string())).collect(), ask: None });
+        n += p.names.len().saturating_sub(r.left.len());
+        let path = |up: &[u8], n: &[u8]| if up.is_empty() { n.to_vec() } else { [up, n].join(&b'/') };
+        // They come in the same order
+        let mut left = r.left.iter().peekable();
+        for (now, before) in &p.names {
+            if left.next_if(|l| l.0 == *now).is_some() {
+                rest.push(&p.share, &path(&p.now, now), &path(&p.before, if before.is_empty() { now } else { before }));
+            }
+        }
+        all.left.extend(r.left);
+        all.ask = all.ask.or(r.ask);
+        if !stopped && due() {
+            stopped = o.is_gone() || writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_err();
+        }
+    }
+    (all, rest)
+}
+
 /// Exactly `len` bytes. Less is an error, because the other side was told how much comes
 pub fn copy(from: &mut dyn Read, to: &mut dyn Write, mut len: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
-    let mut buf = vec![0; 16 * 1024];
+    let mut buf = vec![0; len.min(64 * 1024) as usize];
     while len > 0 {
         let most = len.min(buf.len() as u64) as usize;
         let n = match from.read(&mut buf[..most]) {
@@ -657,7 +777,8 @@ fn tricky(c: char) -> bool {
 /// Always stored, never shown. The name in both spellings of the standard, without anything that could end the header.
 fn disposition(name: &[u8]) -> String {
     let name: String = String::from_utf8_lossy(name).chars().map(|c| if tricky(c) || c == '/' || c == '\\' { '_' } else { c }).collect();
-    let plain: String = name.chars().map(|c| if c.is_ascii() && !matches!(c, '"' | '%' | ';') { c } else { '_' }).collect();
+    // Only signs that mean nothing in a header. Every newer browser takes the other spelling
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " .-_()+,'!".contains(c) { c } else { '_' }).collect();
     let mut o = format!("Content-Disposition: attachment; filename=\"{plain}\"; filename*=UTF-8''");
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
@@ -687,29 +808,30 @@ mod tests {
     }
 
     #[test]
-    fn names_survive() {
-        let q = |n: &[u8]| {
-            let mut o = String::new();
-            quote_name(n, &mut o);
-            o
-        };
-        assert_eq!(q(b"a\"b"), "\"a\\\"b\"");
-        assert_eq!(q(b"\xff<b>\n\xc3"), "\"\\udcff\\u003cb\\u003e\\n\\udcc3\"");
-        assert_eq!(q("ä😀".as_bytes()), "\"ä😀\"");
-        // A lone surrogate written as UTF-8 is not UTF-8, so it cannot be mixed up with a strange byte
-        assert_eq!(q(b"\xed\xb2\x80"), "\"\\udced\\udcb2\\udc80\"");
+    fn last_lines() {
+        let left = |n: usize| (0..n).map(|i| (format!("{i}").into_bytes(), "Why.".to_string())).collect::<Vec<_>>();
+        let r = |left, ask: Option<&str>| Ok(Report { left, ask: ask.map(str::to_string) });
+        assert_eq!(end(r(vec![], None), None, "deleted"), "{\"ok\":true}\n");
+        assert_eq!(end(r(vec![], None), Some("ab"), "deleted"), "{\"ok\":true,\"undo\":\"ab\"}\n");
+        assert_eq!(end(Err("No.".into()), Some("ab"), "deleted"), "{\"ok\":false,\"undo\":\"ab\",\"text\":\"No.\"}\n");
+        let one = vec![(b"\xff".to_vec(), "Why.".to_string())];
+        assert_eq!(end(r(one, None), None, "deleted"), "{\"ok\":false,\"text\":\"\\udcff could not be deleted. Why.\",\"left\":[\"\\udcff\"]}\n");
+        assert_eq!(end(r(left(2), None), None, "put back"), "{\"ok\":false,\"text\":\"2 things could not be put back. 0: Why.\",\"left\":[\"0\",\"1\"]}\n");
+        let t = end(r(left(500), Some("Really?")), None, "put back");
+        assert!(t.starts_with("{\"ok\":false,\"ask\":\"Really?\",\"left\":[\"0\",") && t.ends_with(",\"19\"]}\n"), "{t}");
     }
 
     #[test]
-    fn rights_as_the_page_reads_them() {
-        let all = |l| vec![("anna".to_string(), l), ("tv".to_string(), Level::None)];
-        let r = Rights {
-            own: true, from: vec![b"A\"b".to_vec(), b"\xff".to_vec()], access: all(Level::Write), shut: vec![("tv".into(), vec![])], rules: Some(all(Level::Read)), unknown: 1,
-        };
-        let mut o = String::new();
-        r.write(&mut o);
-        assert_eq!(o, "{\"own\":true,\"from\":\"A\\\"b/\\udcff\",\"access\":{\"anna\":\"write\",\"tv\":\"none\"},\"shut\":{\"tv\":\"\"},\"rules\":{\"anna\":\"read\",\"tv\":\"none\"},\"unknown\":1}");
-        assert_eq!((r.level("anna"), r.level("tv"), r.level("nobody")), (Level::Write, Level::None, Level::None));
+    fn nobody_takes_all_places() {
+        let t = Turns::new(3, 2);
+        let ip = |n| IpAddr::from([10, 0, 0, n]);
+        let (a, _b) = (t.take(ip(1)).unwrap(), t.take(ip(1)).unwrap());
+        assert!(t.take(ip(1)).is_none());
+        let _c = t.take(ip(2)).unwrap();
+        assert!(t.take(ip(2)).is_none() && t.take(ip(3)).is_none(), "all are taken");
+        drop(a);
+        assert!(t.take(ip(3)).is_some());
+        assert!(t.take(ip(1)).is_some(), "was given back");
     }
 
     #[test]
@@ -740,7 +862,7 @@ mod tests {
     fn a_name_cannot_leave_its_header() {
         let d = disposition("a\"; x=\r\nSet-Cookie: b;ü%\u{202e}gpj.exe".as_bytes());
         assert_eq!(d.matches("\r\n").count(), 1);
-        assert!(d.starts_with("Content-Disposition: attachment; filename=\"a__ x=__Set-Cookie: b____gpj.exe\"; filename*=UTF-8''a%22%3B%20"), "{d}");
+        assert!(d.starts_with("Content-Disposition: attachment; filename=\"a__ x___Set-Cookie_ b____gpj.exe\"; filename*=UTF-8''a%22%3B%20"), "{d}");
         assert!(!d.contains("%E2%80%AE"));
         assert!(disposition(b"\xff").contains("%EF%BF%BD"));
     }

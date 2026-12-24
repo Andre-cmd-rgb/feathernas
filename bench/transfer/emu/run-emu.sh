@@ -3,10 +3,11 @@
 #   run-emu.sh start [NAME=value ...]   variables for guest-init (SIGNING, ENCRYPTION, FS, MAXIO, MTU ...)
 #   run-emu.sh do 'shell command'       run something in the guest and print its output
 #   run-emu.sh log | stop | wipe        console log, power off, forget the data disks
-# Env: KOUT=kernel output dir, MEM=MB, QEMU=binary, NICARGS=network device, KARGS=more kernel arguments
+# Env: WORK=folder for everything (default ~/.cache/feathernas/transfer), KOUT=kernel output dir (default $WORK/kernel), MEM=MB, QEMU=binary, NICARGS=network device, KARGS=more kernel arguments
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
-work=${WORK:-/root/work/dataplane/emu}
-kout=${KOUT:-/root/work/dataplane/build/qemu}
+work=${WORK:-$HOME/.cache/feathernas/transfer}
+kout=${KOUT:-$work/kernel}
 qemu=${QEMU:-qemu-system-arm}
 host=$work/host
 port=${PORT:-10445}

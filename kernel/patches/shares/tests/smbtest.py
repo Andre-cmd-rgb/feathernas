@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Small helpers for the tests: a raw SMB3 client, smbclient, and a root shell on the test machine."""
 
 import os

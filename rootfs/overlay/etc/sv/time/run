@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Keeps the clock right. The kernel copies the time to the clock chip every 11 minutes
 exec > /dev/null 2>&1
 exec ntpd -n -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org

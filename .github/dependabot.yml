@@ -1,0 +1,16 @@
+# Pull requests for new versions of the actions and of the Rust crates, once a month and in one piece each.
+# Linux, Buildroot and the other parts of the image are watched by workflows/upstream.yml
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      actions: {patterns: ['*']}
+  - package-ecosystem: cargo
+    directory: /web
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      crates: {patterns: ['*']}

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Many people delete, rename, replace and write the same few names at once.
 
 Usage: stress_recycle.py [seconds] [workers] [share]

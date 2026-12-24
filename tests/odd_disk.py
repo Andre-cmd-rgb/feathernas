@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """odd_disk.py FILE SOCKET CONTROL: a disk that can misbehave. Offers FILE to QEMU over the NBD protocol.
 CONTROL is a JSON file that may change at any time: {"silent": true} = no request gets an answer until it is gone
-again, {"delay": seconds} for each request, {"fail": true} = every request ends with an error.
-Made by the stability audit of 24 Dec 2026."""
+again, {"delay": seconds} for each request, {"fail": true} = every request ends with an error."""
 import json
 import os
 import socket

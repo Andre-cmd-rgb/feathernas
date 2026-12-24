@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Make the new U-Boot settings block from YOUR backup of mtd4. Runs on the PC and writes only files.
 
   mkenv.py show  mtd4.bin              check a backup and list its variables

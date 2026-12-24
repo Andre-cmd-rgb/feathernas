@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Stress the emulated NAS in ways a file server has to survive. The machine must
 # be running (run-emu.sh start). Usage: stress.sh [test ...], default: all
 #   parallel truncate overwrite cut stall chop full ioerror mirror memory

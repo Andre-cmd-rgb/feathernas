@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Address of the network port: DHCP, or fixed from the settings
 exec > /dev/kmsg 2>&1
 exec /usr/lib/feather/network run

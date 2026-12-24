@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Decide what the next power-on does. Writes one sector per disk, never flash. Run on the NAS under QTS.
 #   sh arm.sh show              which markers are set
 #   sh arm.sh off   [--write]   always start QTS

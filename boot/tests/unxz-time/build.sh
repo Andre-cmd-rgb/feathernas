@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # build.sh KERNEL_SOURCE OUTPUT      a static program for the NAS (also runs under QTS's 3.4.6 kernel)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

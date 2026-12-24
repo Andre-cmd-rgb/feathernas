@@ -9,9 +9,12 @@ mod demo;
 mod demo_files;
 mod files;
 mod http;
+#[cfg(target_os = "linux")]
+mod nas_files;
 mod os;
 mod page;
 mod sys;
+mod undo;
 mod zip;
 
 use api::App;
@@ -70,7 +73,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let source = match demo {
-        None => api::Source::System(sys::Sys { root, set: set.clone() }),
+        None => api::Source::System(sys::Sys::new(root, set.clone())),
         #[cfg(any(test, not(target_arch = "arm")))]
         Some(kind) => {
             println!("Demo data on http://{listen}/   name: {}   password: {}", demo::NAME, demo::PASSWORD);
@@ -146,7 +149,13 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
     let mut c = http::Conn::new(stream);
     // A limit, so that no single connection lives for ever
     for _ in 0..1000 {
-        match c.next() {
+        // From here on, a flood of strangers cannot push this connection out any more, for example in the middle of a file
+        let known = |r: &http::Request| {
+            let yes = app.is_signed_in(r);
+            trusted.store(yes, Relaxed);
+            yes
+        };
+        match c.next(&known) {
             http::Next::Gone => return,
             http::Next::Refuse(http::Refuse(status)) => {
                 c.send(&http::Response::text(status, "This is not a request the NAS understands.\n").bytes(false, true));
@@ -162,10 +171,13 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
                     return;
                 }
                 if let Some(job) = answer.job.filter(|_| !head_only) {
-                    let mut out = http::Out::new(&mut c, !answer.headers.contains("Content-Length:"));
-                    if app.work(&app.me(), &job, &mut out).and_then(|()| out.end()).is_err() {
+                    let mut out = http::Out::new(&mut c, answer.length.is_none());
+                    if app.work(&app.me(), *job, &mut out).and_then(|()| out.end()).is_err() {
                         return;
                     }
+                }
+                if c.is_stuck() {
+                    c.linger();
                 }
                 if close {
                     return;

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Whatever the reason it stopped: the fan goes to high
 /usr/lib/feather/feather-board pic fan-high > /dev/kmsg 2>&1
 sleep 1

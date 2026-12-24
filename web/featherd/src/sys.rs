@@ -14,6 +14,8 @@ use std::time::UNIX_EPOCH;
 pub struct Sys {
     pub root: PathBuf,
     pub set: Settings,
+    #[cfg(target_os = "linux")]
+    pub files: crate::nas_files::NasFiles,
 }
 
 /// `(busy, total)` in clock ticks since the start
@@ -102,6 +104,15 @@ fn mix(h: u64, b: &[u8]) -> u64 {
 const WATCHED: [&str; 6] = ["state", "disks", "smart", "update", "check", "network.good"];
 
 impl Sys {
+    pub fn new(root: PathBuf, set: Settings) -> Sys {
+        Sys {
+            #[cfg(target_os = "linux")]
+            files: crate::nas_files::NasFiles::new(&root),
+            root,
+            set,
+        }
+    }
+
     fn read(&self, abs: &str) -> String {
         read_small(&self.root.join(abs), 256 * 1024).unwrap_or_default()
     }
@@ -246,7 +257,7 @@ mod tests {
     fn tree(name: &str) -> (Sys, PathBuf) {
         let root = std::env::temp_dir().join(format!("featherd-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        (Sys { root: root.clone(), set: Settings::default() }, root)
+        (Sys::new(root.clone(), Settings::default()), root)
     }
 
     #[test]

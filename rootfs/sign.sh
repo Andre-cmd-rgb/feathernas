@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # sign.sh IMAGE OUTPUT [NOTES]     makes the update file: 512 byte signed header, then the image
 # sign.sh --new-key FILE           makes a key pair; prints the public key for rootfs/update.pub
 # The private key (PEM, Ed25519) comes from the environment: FEATHER_SIGNING_KEY. It is never stored.

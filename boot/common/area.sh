@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox disable=SC2034,SC2046 # variables for the reader of this file, words split on purpose
 # The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
 # Works with BusyBox 1.01 and bash 3.2 (QTS) as well as with a current BusyBox.
 #
@@ -11,6 +13,7 @@ WRITE=0
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
+# shellcheck source=../layout.conf
 . "$HERE/layout.conf" || exit 1
 
 # In our own system /run/feather belongs to root, while every account may write to /tmp. QTS has only /tmp

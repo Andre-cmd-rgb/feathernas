@@ -1,3 +1,4 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Puts messages of programs that use syslog into the kernel log. Nothing goes to disk
 exec syslogd -n -K

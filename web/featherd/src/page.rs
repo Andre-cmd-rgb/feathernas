@@ -16,7 +16,7 @@ pub fn answer(r: &Request) -> Response {
         let headers = headers.replace("Content-Encoding: gzip\r\n", "");
         return Response { status: 304, headers, ..Default::default() };
     }
-    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into(), job: None }
+    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into(), ..Default::default() }
 }
 
 #[cfg(test)]

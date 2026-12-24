@@ -2,7 +2,7 @@
 //! again, whatever the web page did.
 
 use crate::env::{failed, now, Env};
-use crate::{disks, job};
+use crate::{disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
@@ -42,7 +42,9 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
             known_users(env, access)?;
             edit(env, |c, _| shares::set_access(c, name, access))
         }
-        Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } => Err("This system has no rules for single folders yet.".into()),
+        Cmd::FolderAccess { share, path, access } => folders::set(env, share, path, Some(access)),
+        Cmd::FolderSame { share, path } => folders::set(env, share, path, None),
+        Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
         Cmd::ShareEmptyBin { name } => bin_empty(env, name),
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
@@ -81,6 +83,15 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
     };
+    // Accounts can be made in several places. A new one gets its number here, and the file server hears of it
+    let r = match apply_people(env) {
+        Ok(true) => {
+            let warn = reload(env);
+            r.map(|m| if m.is_empty() { warn } else { m })
+        }
+        Ok(false) => r,
+        Err(e) => r.and(Err(e)),
+    };
     // Also after a failure: part of the change may have been made
     if let Err(e) = publish(env) {
         feather_common::log!("feather-ctl: {e}");
@@ -91,6 +102,21 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         }
         r => r,
     }
+}
+
+/// True if something was new, and the file server has to read it.
+fn apply_people(env: &Env) -> Res<bool> {
+    folders::sync_people(env, &users(env))
+}
+
+/// Before the services start. The first time with this version, everybody gets a number.
+pub fn start_people(env: &Env) -> Res<String> {
+    let before = folders::people(env);
+    apply_people(env)?;
+    if before != folders::people(env) {
+        keep(env);
+    }
+    Ok(String::new())
 }
 
 /// The system runs from memory. This stores `/etc/feather` and the other settings for the next start.
@@ -152,7 +178,7 @@ fn one(user: &str) -> Access {
     vec![(user.to_string(), Level::Read)]
 }
 
-fn known_users(env: &Env, access: &Access) -> Res<()> {
+pub fn known_users(env: &Env, access: &Access) -> Res<()> {
     let all = users(env);
     match access.iter().find(|(u, _)| !all.contains(u)) {
         Some((u, _)) => Err(format!("{u} does not exist any more.").into()),
@@ -242,15 +268,20 @@ fn has_bin(env: &Env) -> bool {
     env.has("/sys/module/ksmbd/parameters/recycle_bin") || Settings::load(&env.root).recycle_bin
 }
 
-fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
+/// Where a share is on the disk. Only for shares in the data area
+pub fn share_folder(env: &Env, name: &str) -> Res<PathBuf> {
     let c = load(env)?;
     shares::find(&c, name)?;
     let path = c.get(name, "path").unwrap_or("");
     let inside = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/')));
     if !inside || path.contains("/..") {
-        return Err("This folder was set up by hand and has no recycle bin.".into());
+        return Err("This folder was set up by hand, so the page cannot change it.".into());
     }
-    Ok(env.path(path).join(BIN))
+    Ok(env.path(path))
+}
+
+fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
+    share_folder(env, name).map(|p| p.join(BIN))
 }
 
 fn is_real_dir(p: &Path) -> bool {
@@ -490,7 +521,12 @@ fn user_remove(env: &Env, name: &str) -> Res<String> {
     if users(env).iter().any(|u| u == name) {
         return Err("File sharing did not remove the person.".into());
     }
-    Ok(reload(env))
+    apply_people(env)?;
+    // Somebody who is signed in would stay so, with the old rights. Only a restart ends the connections
+    if env.has("/run/ksmbd.lock") {
+        env.run("sv", &["restart", "ksmbd"], SHORT);
+    }
+    Ok(String::new())
 }
 
 // --- The page's own login --------------------------------------------------------------------
@@ -889,6 +925,8 @@ pub fn publish(env: &Env) -> Res<()> {
         "can_rescue": Json::Bool(env.tool("rescue-once").is_some()),
         "can_update": Json::Bool(env.tool("update").is_some()),
         "can_bin": Json::Bool(has_bin(env)),
+        "can_rules": Json::Bool(folders::known(env)),
+        "people": Json::Obj(folders::people(env).into_iter().map(|(p, n)| (p, Json::num(n))).collect()),
         "can_address": Json::Bool(env.tool("network").is_some()),
         // `rolled-back` if the last update did not start properly
         "update_state": update.get("state").clone(),

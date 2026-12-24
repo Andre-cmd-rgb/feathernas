@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox
 # Is this NAS exactly what the installer was made for? Only reads. Run on the NAS under QTS as admin.
 #   sh preflight.sh mtd4.bin          mtd4.bin = your backup of the U-Boot settings
 # Ends with "PREFLIGHT PASSED" and code 0, or lists every problem and ends with code 1.
@@ -45,7 +47,7 @@ done
 if (flash_is_ours) 2> "$T/why"; then ok "flash table is the one of a TS-219P+"; else no "$($BB cat "$T/why")"; fi
 w=$($BB cat /sys/class/mtd/mtd4/flags 2> /dev/null)
 case $w in 0x*[4-7c-f]??) ok "QTS may write mtd4 (flags $w)" ;; *) no "mtd4 looks write-protected (flags \"$w\")" ;; esac
-$BB dd if=$FLASH_DEV of="$T/now" bs=262144 count=1 2> /dev/null
+flash_get > "$T/now"
 if env_ok "$T/now"; then ok "U-Boot settings in flash have a good checksum"; else no "U-Boot settings in flash are damaged"; fi
 if env_ok "$BACKUP"; then ok "backup file has a good checksum"; else no "backup file $BACKUP is missing or damaged"; fi
 want "flash content = backup" "$(file_md5 "$T/now")" "$(file_md5 "$BACKUP" 2> /dev/null)"

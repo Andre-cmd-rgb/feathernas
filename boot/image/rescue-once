@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Next start: QNAP's own system from flash, once. The power-on after that starts featherNAS again.
 # Called by the web page. Does not restart by itself: call /sbin/reboot afterwards.
 exec "${0%/*}/boot-ctl" rescue

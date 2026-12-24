@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The copy button on the front. During the first setup the web part wants to know about it
 [ ! -x /usr/lib/feather/feather-ctl ] || exec /usr/lib/feather/feather-ctl button copy
 exec /usr/lib/feather/usb-copy

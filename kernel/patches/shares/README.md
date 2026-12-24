@@ -2,10 +2,10 @@
 
 13 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
-Reviewed on 24 Dec 2026 by somebody else, also with a real Windows 11 as the client.
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
-source of 24 Dec 2026 nor a web search shows any work on it.
+source of 24 December 2026 nor a web search shows any work on it.
 
 ## How it works
 
@@ -95,4 +95,4 @@ commits have no Signed-off-by: a person has to review and sign them before they 
 
 ## Tests
 
-See `tests/README.md`.
+See [tests/README.md](tests/README.md).

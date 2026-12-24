@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Clean end: programs first, then the file system, then the mirror. The watchdog never stops running:
 # if something hangs for two minutes, or the restart itself does, it resets the box.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

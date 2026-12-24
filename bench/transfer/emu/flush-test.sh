@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Check feroceon_range_flush_kern_dcache_area(), the assembly function behind
 # flush_kernel_vmap_range() on the NAS: run its own instructions in user mode, with
 # every cache operation replaced by a line in a log, for many addresses and sizes.

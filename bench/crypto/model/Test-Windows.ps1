@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The real Windows 11 SMB client of this PC against ksmbd in the emulator (or any other test server).
 # Windows 11 requires signing and drops a response with a wrong signature ("Invalid Signature"), which
 # neither smbclient nor Linux reports as clearly.

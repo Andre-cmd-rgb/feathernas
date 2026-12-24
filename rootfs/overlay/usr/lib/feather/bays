@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Same as "boot-ctl bays": one line "PORT DISK" for each disk in the two bays. boot-ctl also reads the boot
 # areas every time, which would wake sleeping disks. So ask it only when a disk has come or gone: the kernel
 # gives every disk a new number when it appears.

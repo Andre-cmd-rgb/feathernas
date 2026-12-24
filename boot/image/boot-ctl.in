@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox
 # Which image starts next. Runs in our own system, stage 1 (images in the boot area of the disks).
 #   boot-ctl good          this start works: confirm it. Must be called after every good start
 #   boot-ctl good first    the same, by hand, for the very first start on a NAS. See below
@@ -17,6 +19,7 @@
 # reach. Somebody has to log in and say "boot-ctl good first" within 15 minutes, otherwise it restarts, and
 # U-Boot brings QTS back.
 HERE=${0%/*}
+# shellcheck source=../common/area.sh
 . "$HERE/area.sh" || exit 1
 INTERNAL=$(bay_disks)
 WRITE=1

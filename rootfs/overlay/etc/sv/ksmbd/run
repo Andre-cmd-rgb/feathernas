@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # File sharing. Never without the data area: nobody shall fill the RAM by accident
 exec > /dev/kmsg 2>&1
 mountpoint -q /srv/data || { sleep 3; exit; }

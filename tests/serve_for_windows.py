@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Starts the emulated NAS with a mirror and a share, for a real Windows 11 as the client.
 
   in WSL:      tests/serve_for_windows.py IMAGE [WORK]        prints the port and waits

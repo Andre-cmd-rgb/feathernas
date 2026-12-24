@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
 
+mod rules;
+
 struct Tree(Env);
 
 impl Drop for Tree {
@@ -250,7 +252,7 @@ mod with_programs {
     use super::*;
     use crate::disks;
 
-    const FAKE_ADDUSER: &str = r#"
+    pub const FAKE_ADDUSER: &str = r#"
         mode=$1; db=$3; name=$6
         case $mode in
           -d) grep -v "^$name:" "$db" > "$db.n"; mv "$db.n" "$db"; exit 0;;

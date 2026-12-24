@@ -9,31 +9,34 @@ the disks hold nothing but data.
 | `build.sh` | builds the root file system (Buildroot, without root rights) |
 | `image.sh` | links it into a kernel and makes the one file that U-Boot starts |
 | `sign.sh` | makes the signed update file. The key comes from `FEATHER_SIGNING_KEY` |
+| `kernel-tree.sh` | unpacks the kernel and applies our patches |
 | `versions.sh` | pinned versions and checksums |
 | `configs/`, `busybox.config`, `dropbear-options.h`, `package/` | what is in it |
 | `overlay/` | our scripts and settings |
 | `package/feather-tools/src/` | our two C programs: `board.c` (fan, light, buttons, disk sleep, watchdog), `tool.c` (SMART, partition table, signature check, USB copy) |
-| `INTERFACES.md`, `BOOT-NEEDS.md` | agreements with `web/` and `boot/` |
+| [INTERFACES.md](INTERFACES.md) | names, files and commands that `web/`, `boot/` and the kernel rely on |
 
 ## Build
 ```sh
-rootfs/build.sh                                         # root file system
-rootfs/kernel-tree.sh /tmp/linux                        # kernel source plus kernel/patches/fixes
-rootfs/kernel-tree.sh /tmp/linux crypto dataplane       # ... or with more patch series, in this order
-OUT=/tmp/kernel scripts/build-kernel.sh /tmp/linux      # kernel for the NAS
-rootfs/image.sh /tmp/linux /tmp/kernel marvell/kirkwood-ts219-6282.dtb      # the image
-FEATHER_SIGNING_KEY="$(cat key.pem)" rootfs/sign.sh IMAGE IMAGE.fth "What is new"
-KERNEL_SRC=/tmp/linux tests/run.sh                      # emulator image and all tests
+make image                                  # everything, see the README of the project
+
+W=~/.cache/feathernas                       # the same by hand
+web/build.sh                                # the two programs of the web page
+rootfs/build.sh                             # root file system
+rootfs/kernel-tree.sh $W/linux crypto dataplane shares      # kernel source with patches. "fixes" is always in
+scripts/build-kernel.sh $W/linux            # kernel for the NAS
+rootfs/image.sh $W/linux $W/kernel marvell/kirkwood-ts219-6282.dtb      # the image
+FEATHER_SIGNING_KEY="$(cat key.pem)" rootfs/sign.sh IMAGE UPDATE "What is new"      # only for updates
 ```
 The head of `build.sh` lists the variables. The important ones: `VERSION`, `UPDATE_URL`, `UPDATE_KEY` (public
-key of the updates) and `FEATHER_SSH_KEY` (a public key that may log in as root; never for published images).
-Without it, SSH does not even listen until the owner stores a key.
+keys of the updates) and `FEATHER_SSH_KEY` (a public key that may log in as root; never for published images).
+Without it, SSH does not even listen until somebody stores a key.
 
 ## Decisions
-**Buildroot, not Debian and not a build of our own.** 13 MB rule out Debian. Buildroot's long-term branch
-2025.02 is maintained until 2028 and had 21 maintenance releases in 22 months, the last one a week before
-this was written. It pins and checks the hash of every source and can list known CVEs of exactly our
-packages (`make pkg-stats`). To take over security fixes: change two lines in `versions.sh`, build, test.
+**Buildroot, not Debian and not a build of our own.** An image of at most 14 MB rules out Debian. Buildroot's long-term
+branch 2025.02 is maintained until 2028 and had 21 maintenance releases in 22 months. It pins and checks the hash of
+every source and can list known CVEs of exactly our packages (`make pkg-stats`). To take over security fixes: change two
+lines in `versions.sh`, build, test.
 Its packages that were too old or missing are in `package/`: ksmbd-tools 3.5.7, wsdd2, our own tools.
 
 **musl, not glibc.** The whole C library is 0.69 MB, and nothing in the image needs glibc.
@@ -54,7 +57,7 @@ disks' own timers are ignored by some models and restarted by every SMART query.
 while a disk is awake.
 
 **Mirror halves are never merged after they were used separately.** Each half records whether it ran alone. If
-both did, the one used most is started, the other stays untouched and the owner decides.
+both did, the one used most is started, the other stays untouched and a person decides.
 
 **No connection tracking in the firewall.** It would cost CPU time on every packet. The rules let in new
 connections only on the ports in use and only from private addresses.
@@ -87,7 +90,7 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | data disks do not start | everything else runs, red light, message on the page, file server stays off |
 
 ## Sizes
-The image for the NAS is **5,564,416 bytes**, 5.6 of the 6.9 MB that would fit twice into the flash. The kernel
+The image for the NAS is **5,564,416 bytes**, less than half of the 14 MB that are there for it. The kernel
 alone is 3,586,048 bytes of it. Root file system by component, in bytes:
 
 | Component | Unpacked | Compressed alone |
@@ -108,12 +111,8 @@ alone is 3,586,048 bytes of it. Root file system by component, in bytes:
 `build.sh` writes this table for every build to `$OUT/sizes.txt`.
 
 ## Tests
-`tests/run.sh` builds an image for QEMU's ARMv5 board and runs everything without root. Results of the last run
-are in [`tests/REPORT.md`](../tests/REPORT.md). `tests/test_tool.py` checks the C tool on the PC with the address
-sanitizer.
-
-`tests/serve_for_windows.py` offers the emulated NAS to a real Windows 11, with `bench/crypto/model/Test-Windows.ps1`
-as the client. smbclient does not notice some errors that Windows refuses.
+`make test` starts the image in an emulator and tests it from outside. How that works, and how to run a single test, is in
+[tests/README.md](../tests/README.md).
 
 What the emulator cannot show: the board controller's real answers (temperatures, buttons), the Marvell chips
 (SATA, network, crypto, clock, watchdog), disk sleep of real disks, and any speed.

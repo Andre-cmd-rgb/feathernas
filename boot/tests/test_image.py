@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """boot-ctl (the part inside our own system) together with the NAS's real U-Boot code.
 
   FEATHER_UBOOT=/path/mtd0.bin ./test_image.py [seed [steps]]        (root, Linux, busybox)
@@ -9,7 +10,6 @@ power cuts at any write, disks that are pulled and come back.
 import os
 import random
 import shutil
-import struct
 import subprocess
 import sys
 import time
@@ -26,7 +26,7 @@ if not UB or os.geteuid():
     sys.exit(0)
 from uboot_emu import Disk, UBoot, env_block, flash_image, STOCK_ENV
 
-W = os.environ.get("FEATHER_WORK", "/root/work/boot/itest")
+W = os.environ.get("FEATHER_WORK", os.path.expanduser("~/.cache/feathernas/boot-itest"))
 R = W + "/root"
 A, N = int(L["AREA_LBA"]), int(L["AREA_SECTORS"])
 FL = flash_image(mkenv.make(env_block(STOCK_ENV))[0])
@@ -121,7 +121,7 @@ class Box:
 
     def bay(self, n, name):
         self.bays[n] = name
-        # bay n is controller port n; the names are the other way round, as on the owner's NAS
+        # bay n is controller port n; the names are the other way round, as QTS gives them
         dev = "sd" + "ba"[n]
         scsi = R + "/sys/devices/platform/ocp@f1000000/f1080000.sata/ata%d/host%d/target%d:0:0/%d:0:0:0" % (n + 3, n + 2, n + 2, n + 2)
         port = scsi + "/block/" + dev
@@ -298,8 +298,8 @@ def scenarios(b):
 
 
 def review_cases(b):
-    """Found by the independent review of 24 Dec 2026."""
-    v1, v2 = image(1), image(2)
+    """Disks that the kernel does not find, start-guard, another board, a disk that refuses to be written."""
+    v1 = image(1)
     rebooted = R + "/ctl/rebooted"
 
     def fresh(confirmed):
@@ -519,7 +519,7 @@ def life(b, seed, steps):
         b.bay(i, name)
         b.readonly(name, False)
         b.install(name, image(1))
-    works, version, best, qts, starts, silent, blocked = {1: True}, 1, 1, 0, 0, 0, 0
+    works, version, qts, starts, silent, blocked = {1: True}, 1, 0, 0, 0, 0
     trail = []
 
     def cut():
@@ -550,7 +550,7 @@ def life(b, seed, steps):
                 trail.append("copy %s to %s" % (a, c))
         elif r[0] == "OURS":
             if not r[2]:
-                silent += 1                                                         # hangs, the owner pulls the plug
+                silent += 1                                                         # hangs, somebody pulls the plug
             elif rnd.random() < 0.1:
                 silent += 1                                                         # plug pulled during the start
             else:

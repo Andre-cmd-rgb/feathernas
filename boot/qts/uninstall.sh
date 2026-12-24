@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Back to a plain QNAP: markers off, then the backup of the U-Boot settings back into flash.
 #   sh uninstall.sh mtd4.bin NEW            shows what would be written
 #   sh uninstall.sh mtd4.bin NEW --write    does it
@@ -13,13 +14,13 @@ set -- $ARGS
 [ $# = 2 ] || die "usage: sh uninstall.sh mtd4.bin NEW [--write]"
 OLD=$1 NEW=$2
 
-now() { $BB dd if=$FLASH_DEV bs=262144 count=1 2> /dev/null | md5; }
+now() { flash_get | md5; }
 flash_is_ours
 env_ok "$OLD" || die "the backup $OLD is damaged"
 env_vars "$OLD" | has_line "bootcmd=$STOCK_CMD" || die "$OLD is not a stock block"
 old_md5=$(file_md5 "$OLD")
 fresh
-$BB dd if=$FLASH_DEV of="$T/now" bs=262144 count=1 2> /dev/null
+flash_get > "$T/now"
 case $(now) in
 "$old_md5") say "flash already holds the backup" ; done=1 ;;
 "$(file_md5 "$NEW")") done=0 ;;

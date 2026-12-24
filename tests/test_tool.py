@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests feather-tool on the PC, compiled with the PC's own compiler: partition tables, update
 signatures and the USB copy. Usage: test_tool.py MONOCYPHER_TAR [WORK]"""
 import json
@@ -30,7 +31,6 @@ def build(tar):
 
 
 def partitions():
-    r = random.Random(3)
     for size_gb, label in ((1000, "dos"), (2000, "dos"), (3000, "gpt"), (4000, "gpt"), (8000, "gpt")):
         p = os.path.join(work, "disk")
         sectors = size_gb * 10**9 // 512 // 8 * 8

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """mkenv.py and mkimage.py with made-up data. Needs nothing but Python."""
 import os
 import struct
