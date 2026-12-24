@@ -168,6 +168,13 @@ impl Dir {
         ret(r).map(drop)
     }
 
+    /// Gives a file a second name, also in another folder of the same disk. Never replaces anything.
+    pub fn link(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        let (name, new) = (one(name)?, one(new)?);
+        // SAFETY: both names end with a zero byte.
+        ret(unsafe { libc::linkat(self.as_raw_fd(), name.as_ptr(), to.as_raw_fd(), new.as_ptr(), 0) }.into()).map(drop)
+    }
+
     /// Gives a file from `unnamed` its name. Never replaces anything.
     pub fn name(&self, f: &File, name: &[u8]) -> io::Result<()> {
         let (from, name) = (text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?, one(name)?);
@@ -454,17 +461,100 @@ const REFUSED: [libc::c_long; 22] = [
 
 /// From here on the kernel refuses these calls, for this program and all of its threads.
 pub fn refuse_the_rest() -> io::Result<()> {
+    refuse(&REFUSED, false)
+}
+
+/// `network`: only sockets of the usual kinds, nothing that speaks with the kernel or below IP
+fn refuse(calls: &[libc::c_long], network: bool) -> io::Result<()> {
     let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
     // Reads the number of the call and compares it with one after the other. The last two lines are the answers
     let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
-    for (i, n) in REFUSED.iter().enumerate() {
-        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (REFUSED.len() - i) as u8, *n as u32));
+    // With `network`, three more lines at the end look at what kind of socket it is: jump there, or go on
+    for (i, n) in calls.iter().enumerate() {
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (calls.len() - i + if network { 6 } else { 0 }) as u8, *n as u32));
+    }
+    if network {
+        let not = |k: u32, jt: u8, jf: u8| libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16, jt, jf, k };
+        p.push(not(libc::SYS_socket as u32, 0, 5));
+        // The low half of the first argument. All our processors keep it in front
+        p.push(step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 16));
+        p.push(not(libc::AF_INET as u32, 3, 0));
+        p.push(not(libc::AF_UNIX as u32, 2, 0));
+        p.push(not(libc::AF_INET6 as u32, 1, 0));
+        p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32));
     }
     p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW));
     p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
     let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
     // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
     ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
+}
+
+/// Everything that a foreign program gets to see and may do. For Transmission, which speaks with strangers
+pub struct World {
+    /// The folder that becomes `/`
+    pub root: std::path::PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+    pub files: u32,
+    /// Bytes of addresses. If it wants more, it ends, and nothing else on the NAS has to
+    pub memory: u32,
+}
+
+/// The calls that it never needs. Starting programs is not among them, because it is one that has to be started, but in its
+/// world there is no other
+const REFUSED_WORLD: [libc::c_long; 24] = [
+    libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_process_vm_writev, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd,
+    libc::SYS_mount, libc::SYS_umount2, libc::SYS_fsopen, libc::SYS_move_mount, libc::SYS_open_tree, libc::SYS_chroot, libc::SYS_unshare,
+    libc::SYS_setns, libc::SYS_bpf, libc::SYS_perf_event_open, libc::SYS_userfaultfd, libc::SYS_io_uring_setup, libc::SYS_keyctl,
+    libc::SYS_add_key, libc::SYS_request_key, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_kexec_load, libc::SYS_personality,
+];
+
+impl World {
+    /// This process becomes the program. Only returns if something does not work, and then nothing has started
+    pub fn become_program(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Error {
+        match self.go(program, args, vars) {
+            Err(e) => e,
+            Ok(()) => io::ErrorKind::Other.into(),
+        }
+    }
+
+    fn go(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Result<()> {
+        let c = |r: libc::c_int| ret(r.into()).map(drop);
+        step_back(true);
+        let root = text(self.root.as_os_str().as_encoded_bytes())?;
+        let limit = |what, n: u32| {
+            let l = libc::rlimit { rlim_cur: n.into(), rlim_max: n.into() };
+            // SAFETY: the pointer is to `l`.
+            c(unsafe { libc::setrlimit(what, &l) })
+        };
+        limit(libc::RLIMIT_CORE, 0)?;
+        limit(libc::RLIMIT_NOFILE, self.files)?;
+        limit(libc::RLIMIT_AS, self.memory)?;
+        let groups = [self.gid];
+        // SAFETY: all texts end with a zero byte, `groups` has one entry.
+        unsafe {
+            c(libc::chroot(root.as_ptr()))?;
+            c(libc::chdir(c"/".as_ptr()))?;
+            c(libc::setgroups(1, groups.as_ptr()))?;
+            c(libc::setgid(self.gid))?;
+            c(libc::setuid(self.uid))?;
+            if libc::setuid(0) == 0 || libc::getuid() == 0 {
+                return Err(io::Error::other("still has the rights of root"));
+            }
+            libc::umask(0o022);
+            c(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+        }
+        limit(libc::RLIMIT_NPROC, 32)?;
+        // Without it, this is the only barrier that is missing. The emulator for single programs has none
+        if let Err(e) = refuse(&REFUSED_WORLD, true) {
+            crate::log!("torrents: runs without seccomp: {e}");
+        }
+        let list = |l: &[&CStr]| l.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
+        let (args, vars) = (list(args), list(vars));
+        // SAFETY: both lists end with a null pointer, and their texts live longer than this call.
+        c(unsafe { libc::execve(program.as_ptr(), args.as_ptr(), vars.as_ptr()) })
+    }
 }
 
 /// Files get exactly the mode that is asked for, however the process was started.
