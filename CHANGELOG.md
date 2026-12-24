@@ -20,6 +20,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 
 **What is new.** It has everything that stands under v0.7 below, and since then:
 
+- **Downloads (torrents):** the NAS loads by itself, also when the PC is off. A magnet link or a .torrent file on the page, a folder for each one, and
+  the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then.
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it

@@ -2493,6 +2493,234 @@ def update_server(s):
     n.is_mirror = True
 
 
+def torrents_part(s, version, key="sign.key"):
+    """The part "torrents", signed with a key of the tests"""
+    path = os.path.join(s.work, f"torrents-{version}.part")
+    key = os.path.join(s.work, key)
+    if not os.path.exists(key):
+        pub = subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--new-key", key], capture_output=True, text=True, check=True).stdout.strip()
+        open(key + ".pub", "w").write(pub)
+    env = dict(os.environ, FEATHER_SIGNING_KEY=open(key).read())
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", open(f"{HERE}/../parts/torrents/kind").read().strip(), version, os.environ["TORRENTS_IMAGE"], path], env=env, check=True, capture_output=True)
+    return open(path, "rb").read()
+
+
+@test("Downloads: torrents with a tracker and a partner of our own, from the switch on the page to the file on the PC")
+def downloads(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        raise Failed("TORRENTS_IMAGE is not set")
+    import http.server
+    from swarm import Swarm, Torrent
+    n = s.mirror()
+    offer = {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            d = offer.get(self.path)
+            self.send_response(200 if d else 404)
+            self.send_header("Content-Length", str(len(d or b"")))
+            self.end_headers()
+            self.wfile.write(d or b"")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # The world outside has an address that is not one of a home: the rules for torrents make a difference
+    world = Swarm("198.51.100.2")
+    wan = ["-netdev", "user,id=wan,net=198.51.100.0/24,host=198.51.100.2,dhcpstart=198.51.100.15", "-device", "virtio-net-pci,netdev=wan"]
+
+    def start():
+        s.again([s.a, s.b], neighbour=False, host=True, more=wan)
+        n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up")
+    n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
+    n.reboot()
+    start()
+    code = re.search(r"[a-z2-9]{4}(-?[a-z2-9]{4}){3}", n.sh(CTL + "admin code")).group(0)
+    b = Browser(n)
+
+    def ask(**f):
+        c, j = b.ask("/api/downloads", list(f.items()))
+        return c == 200 and j["ok"], j.get("text", ""), j.get("id")
+
+    def ok(**f):
+        r = ask(**f)
+        check(r[0], f"{f}: {r}")
+        return r
+
+    def view():
+        c, j = b.ask("/api/downloads")
+        check(c == 200, f"GET /api/downloads: {c} {j}")
+        return j
+
+    def one(t):
+        return next((x for x in view()["list"] if x["id"] == t.id), {"state": "not there"})
+
+    def until(what, seconds, why):
+        got = n.wait(what, seconds, 2)
+        check(got, f"{why}: {view()} {n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i torrent')}")
+        return got
+
+    def upload(t, where=None):
+        q = urllib.request.Request(b.base + "/api/torrent", data=t.file(world.tracker))
+        for k, v in {"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token, "Content-Type": "application/octet-stream", **({"X-Feather-File": "path=" + urllib.parse.quote(where)} if where else {})}.items():
+            q.add_header(k, v)
+        with urllib.request.urlopen(q, timeout=120) as r:
+            j = json.loads(r.read())
+        check(j["ok"] and j["id"] == t.id, f"upload: {j}")
+
+    def same(t, folder, name=None):
+        """What is in the folder is what was made here, byte for byte"""
+        out = n.sh(f"cd '{folder}' && find . -type f -exec sha256sum {{}} +")
+        have = {x[66:].removeprefix("./"): x[:64] for x in out.splitlines()}
+        for p, d in t.files.items():
+            if name:
+                p = p.replace(t.name, name, 1)
+            check(have.get(p) == hashlib.sha256(d).hexdigest(), f"{p} is wrong or not there: {out}")
+
+    # An owner who is also a person with an account for the folders
+    c, j = b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
+    check(c == 200, f"login: {c} {j}")
+    v = view()
+    check(v["state"] == "off" and v["list"] == [] and v["network"] == "none", f"before: {v}")
+    check("Choose first" in ask(do="on")[1], "switched on before the owner has chosen a way")
+    n.sh("echo open > /etc/feather/torrents.network")
+    # Signed by somebody else, then an update in place of a part, then the real one
+    n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
+    pub = open(os.path.join(s.work, "sign.key.pub")).read()
+    ok(do="on")
+    until(lambda: view()["state"] == "failed" and "not from featherNAS" in view()["text"], 60, "a part with a wrong signature")
+    n.sh(f"echo {pub} > /etc/feather-update.pub")
+    # An old one with a good signature: it may have holes that everybody knows by now
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2026.01.01")
+    ok(do="on")
+    until(lambda: view()["state"] == "failed" and "older than this system" in view()["text"], 90, "an old part")
+    offer["/feathernas-torrents.part"] = make_update(s, s.image, "2099.03.01")
+    ok(do="on")
+    until(lambda: view()["state"] == "failed", 90, "an update in place of a part")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
+    t0 = time.time()
+    ok(do="on")
+    until(lambda: view()["state"] == "on", 120, "switched on")
+    note("Downloads: from the switch to running", f"{time.time() - t0:.0f} s")
+    check(view()["set"]["share"] == "Downloads" and "Downloads" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "no folder for downloads")
+
+    # What Transmission is, and what it can see
+    out = n.sh("p=$(pidof transmission-daemon); grep -E '^(Uid|Gid|Groups|CapEff|NoNewPrivs|Seccomp|VmRSS)' /proc/$p/status; ls /proc/$p/root/ /proc/$p/root/run -l; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat; ls -ld /srv/data/.feather /srv/data/.feather/torrents")
+    for want in ("Uid:\t902\t902\t902\t902", "Groups:\t902", "CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "srwxrwx---"):
+        check(want in out, f"{want!r} is missing: {out}")
+    note("Memory of Transmission at rest", re.search(r"VmRSS:\s*(.*)", out).group(1))
+    check("not permitted" in n.ssh("chpst -u nobody ls /srv/data/.feather/torrents 2>&1; chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower() or "denied" in n.ssh("chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower(), "others see the folder of the torrents")
+
+    # A folder with many files, into the standard folder, and the PC opens it
+    many = world.add(Torrent("Some songs", [(f"Part {i % 3}/song {i:02} äö.mp3", 30000 + 1111 * i) for i in range(40)] + [("empty.txt", 0)]))
+    upload(many)
+    until(lambda: one(many)["state"] == "shared", 240, "the first download")
+    same(many, "/srv/data/Downloads")
+    e = one(many)
+    check(e["place"] == "Some songs" and e["percent"] == 100 and e["files"] == 41 and e["until"] > time.time() + 86400, f"{e}")
+    check(set(n.sh("find '/srv/data/Downloads/Some songs' -exec stat -c '%U:%G' {} +").split()) == {"feather-files:feather-files"}, "files of another account in the shared folder")
+    out = n.smb('get "Some songs/Part 1/song 01 äö.mp3" got.mp3; rename "Some songs/Part 1/song 04 äö.mp3" "Some songs/x.mp3"; del "Some songs/x.mp3"; ls "Some songs/Part 1/*"', share="Downloads")
+    check(n.code == 0 and sha(os.path.join(n.work, "got.mp3")) == hashlib.sha256(many.files["Some songs/Part 1/song 01 äö.mp3"]).hexdigest() and "song 04" not in out, f"from the PC: {out}")
+    check("Permission denied" in n.ssh("chpst -u feather-torrents sh -c 'echo x >> \"/srv/data/.feather/torrents/open/files/" + many.id + "/Some songs/empty.txt\"' 2>&1"), "the program can still write to finished files")
+
+    # A magnet link, into a folder with rules of its own
+    n.sh("mkdir /srv/data/Files/Private; chown feather-files:feather-files /srv/data/Files/Private; chmod 775 /srv/data/Files/Private")
+    b.do("folder", "access", "Files", "Private", "nas=write")
+    film = world.add(Torrent("Film.2026.mkv", 3_000_000))
+    ok(do="add", link=film.magnet(world.tracker), share="Files", path="Private")
+    check("already" in ok(do="add", link=film.magnet(world.tracker))[1], "the same link twice")
+    until(lambda: one(film)["state"] == "shared", 240, "a magnet link")
+    same(film, "/srv/data/Files/Private")
+
+    # The same name again, and nothing is shared afterwards. Our own second name of the file is gone then
+    ok(do="set", after="none", up="0", speed="0")
+    again = world.add(Torrent("Film.2026.mkv", 2_000_000, content="another one"))
+    upload(again, "Files/Private")
+    until(lambda: one(again)["state"] == "ready", 240, "a name that is taken")
+    check(one(again)["place"] == "Film.2026 (2).mkv", f"{one(again)}")
+    same(again, "/srv/data/Files/Private", "Film.2026 (2).mkv")
+    until(lambda: n.sh("stat -c %h '/srv/data/Files/Private/Film.2026 (2).mkv'") == "1", 60, "the second name of a file that is not shared any more")
+
+    # Names that lead out, and names that Windows cannot store
+    odd = world.add(Torrent("odd", [("../../../../etc/evil", 5000), ("a:b?.txt", 5000), ("aux", 5000), ("end.", 5000)]))
+    upload(odd)
+    until(lambda: one(odd)["state"] == "ready", 120, "strange names")
+    out = n.sh("cd /srv/data/Downloads/odd && find . -type f | sort; find / -name evil -not -path '/proc/*' | grep -v /srv/data/ || true")
+    check(out.split() == ["./___/___/___/___/etc/evil", "./_aux", "./a_b_.txt", "./end_"], f"strange names: {out}")
+
+    # Pause, go, other folder, remove. Half a file never shows up anywhere
+    world.speed = 60_000
+    slow = world.add(Torrent("Slow one.bin", 4_000_000))
+    upload(slow)
+    until(lambda: one(slow)["state"] == "loading" and one(slow)["percent"] > 2, 120, "a slow one")
+    e = one(slow)
+    check(e["down"] > 0 and e["partners"] == 1 and 0 < e["have"] < e["size"] == 4_000_000 and e["place"] is None, f"{e}")
+    ok(do="pause", id=slow.id)
+    until(lambda: one(slow)["state"] == "paused", 20, "paused")
+    ok(do="folder", id=slow.id, share="Files", path="")
+    ok(do="go", id=slow.id)
+    until(lambda: one(slow)["state"] == "loading", 60, "it goes on")
+    gone = world.add(Torrent("Never mind.bin", 2_000_000))
+    upload(gone)
+    until(lambda: one(gone)["percent"] > 1, 120, "another slow one")
+    ok(do="remove", id=gone.id, files="yes")
+    check(one(gone)["state"] == "not there" and gone.id not in n.sh("find /srv/data -name '*" + gone.id[:16] + "*'"), "something is left of a removed one")
+    check("Slow one" not in n.sh("ls /srv/data/Files /srv/data/Downloads"), "half a file in a shared folder")
+
+    # The plug is pulled. It goes on by itself, and ends with the right content
+    n.kill()
+    start()
+    until(lambda: view()["state"] == "on", 240, "after a power cut")
+    check(one(slow)["state"] in ("checking", "loading", "looking", "waiting"), f"after a power cut: {one(slow)}")
+    check(n.sh("stat -c %s /run/feather/torrents.check") != "0", "the power cut was not noticed")
+    world.speed = 0
+    until(lambda: one(slow)["state"] == "ready", 300, "it goes on after a power cut")
+    same(slow, "/srv/data/Files")
+
+    # Ready ones: with their files into the recycle bin, and off the list
+    ok(do="remove", id=again.id, files="yes")
+    check("(2)" not in n.sh("ls /srv/data/Files/Private") and "(2)" in n.sh("find '/srv/data/Files/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    ok(do="clear")
+    check({x["id"] for x in view()["list"]} <= {many.id, film.id}, f"after clearing: {view()['list']}")
+
+    # What it has to refuse
+    for f, why in ((dict(do="add", link="http://198.51.100.2/x.torrent"), "a link that is no magnet link"), (dict(do="add", link=film.magnet("x"), share="Files", path="nothing"), "a folder that does not exist"),
+                   (dict(do="add", link=film.magnet("x"), share="Nope"), "a shared folder that does not exist"), (dict(do="set", speed="-1"), "a speed below zero")):
+        check(not ask(**f)[0], f"accepted: {why}")
+    c, j = b.ask("/api/do", [("a", "torrents"), ("a", "forget"), ("a", film.id)])
+    check(c == 403, f"the page may use words that are not for it: {c} {j}")
+
+    # A clean restart and the switch. The list is still there, and the disks could be stopped although it was running
+    n.reboot()
+    start()
+    check(n.sh("cat /run/feather/last-end") == "clean" and not n.ssh("ls /run/feather/torrents.check"), "the end was not clean")
+    until(lambda: view()["state"] == "on", 240, "after a restart")
+    ids = {x["id"] for x in view()["list"]}
+    ok(do="off")
+    until(lambda: not n.ssh("pidof transmission-daemon"), 30, "switched off")
+    check(view()["state"] == "off" and "part" not in n.sh("mount | grep /run/feather/part || true"), "it still uses memory")
+    ok(do="on")
+    until(lambda: view()["state"] == "on" and {x["id"] for x in view()["list"]} == ids, 90, "switched on again")
+    # Back to an older system: the part that belongs to it is taken, not the newest one, and an even older one never
+    own = n.sh(". /etc/feather-release; echo $VERSION")
+    for v in (own, "2026.01.02"):
+        open(os.path.join(s.work, "x.part"), "wb").write(torrents_part(s, v))
+        n.ssh("cat > /tmp/x.part; /usr/lib/feather/part put torrents /tmp/x.part", data=open(os.path.join(s.work, "x.part"), "rb").read())
+        check((n.code == 0) == (v == own), f"part {v} for system {own}: {n.code} {n.err}")
+    n.sh("cp '/srv/data/.feather/parts/torrents-2027.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
+    until(lambda: view()["state"] == "on", 90, "with two parts")
+    check(n.sh("cat /run/feather/part/torrents/VERSION") == own, "the wrong one of two parts")
+    note("Torrents that were loaded", f"6, {world.sent / 1e6:.0f} MB, from a file, from a magnet link, through a power cut; all bytes right")
+    world.close()
+    srv.shutdown()
+    n.sh(f"rm /etc/feather/update.conf /etc/feather/torrents.network; {CTL} torrents off; {KEEP}")
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+
+
 # --- docs/install.md from step 10 on, the way a person goes: the page, the button, the plug ---
 
 def sign_in(n, phase="ready"):
