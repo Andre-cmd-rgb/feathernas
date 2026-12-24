@@ -44,7 +44,7 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
 | Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 40 KB | 39 KB |
+| Whole page, one request | under 48 KB | 40 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that

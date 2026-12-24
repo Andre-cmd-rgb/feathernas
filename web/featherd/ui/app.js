@@ -312,7 +312,7 @@ function lift(d, from = document.activeElement) {
     d.remove();
     if (from?.hasAttribute('aria-expanded')) from.setAttribute('aria-expanded', 'false');
     // The page may have been drawn again in the meantime
-    const to = from?.isConnected ? from : document.getElementById(from?.id) || document.getElementById('main');
+    const to = from?.isConnected ? from : [from?.id, 'files', 'main'].map(i => i && document.getElementById(i)).find(Boolean);
     to?.focus();
     // Safari sometimes needs a moment until the page behind the window can have the focus again
     if (to && document.activeElement !== to) requestAnimationFrame(() => to.focus());
@@ -346,7 +346,8 @@ function dialog(title, build, first) {
   focusFirst(d, first, top);
   return d;
 }
-// On a phone, a field with the focus would bring up the keyboard at once
+// On a phone, a field with the focus would bring up the keyboard at once. Where a name is all there is to do, that is right: TYPE
+const TYPE = 'form input';
 const focusFirst = (d, first, top) => ((first && (first !== 'input' || wide('(hover: hover)')) && d.querySelector(first + ':not(.sr)')) || top).focus();
 const windowFoot = (shut, ok, ...more) => h('div', { class: 'foot' }, more, button('Cancel', shut), ok);
 
@@ -1340,7 +1341,7 @@ async function after(r, shut, text, select) {
 const newFolder = () => dialog('New folder', shut => {
   const name = field('Name', { maxlength: 200, required: true, autocapitalize: 'words' }, '', goodName);
   return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Make it')), async () => after(await talk('new', F.path, { name: name.text() }), shut, '', [name.text()]));
-}, 'input');
+}, TYPE);
 
 function renameRow(r) {
   const share = r[0] === 's';
@@ -1356,7 +1357,7 @@ function renameRow(r) {
       if (done.ok) { r[1] = to; F.pick = new Set([to]); }
       return after(done, shut, '', [to]);
     });
-  }, 'input');
+  }, TYPE);
   // The end of the name stays unless one wants to change it
   const input = d.querySelector('input'), dot = r[0] === 'f' ? input.value.lastIndexOf('.') : -1;
   if (document.activeElement === input) input.setSelectionRange(0, dot > 0 ? dot : 999);
@@ -1444,8 +1445,10 @@ function about(sheet) {
     return [big(['d', ''], top ? 'Shared folders' : safe(here()), top ? count(n, 'folder') : 'Folder'), list([!top && ['Folders', num(n, 0)], !top && ['Files', num(files, 0)], ['Free', free && space(free)]]),
       top ? n > 0 && h('small', {}, 'In Windows you find them under ' + windows('').slice(0, -1) + ', on a Mac in the Finder.') : F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
   }
+  // The panel is drawn again after every change. With a name, a button gets the focus back
+  const named = t => sheet ? {} : { id: 'side ' + t };
   const buttons = deeds().filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
-    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'bad' : '') : 'main'));
+    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'bad' : '') : 'main', named(t)));
   if (!one) {
     const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
     return [big(r, all.length + ' selected', ''), list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', !dirs && bytes(all.reduce((a, x) => a + x[3], 0))]]), h('div', { class: 'deeds' }, buttons)];
@@ -1457,7 +1460,7 @@ function about(sheet) {
     inside.textContent = (s.more ? 'More than ' : '') + count(s.files, 'file');
     size.textContent = bytes(s.bytes);
   });
-  const link = (text, words, go) => h('button', { type: 'button', class: 'link', onclick: go }, h('span', {}, text, h('small', {}, words)), pic('next'));
+  const link = (text, words, go) => h('button', { type: 'button', class: 'link', onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); }, ...named(text) }, h('span', {}, text, h('small', {}, words)), pic('next'));
   return [big(r, safe(r[1]), kindOf(r)),
     list([['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]]),
     copyCode(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')), 'the address of ' + safe(r[1])),
@@ -1503,7 +1506,7 @@ function folderWho(r) {
     const mine = toggle('Own rules', 'Else the same as ' + above, own), more = h('small');
     const set = () => {
       for (const u of people()) { picks[u].disabled = !own; if (!own) picks[u].set((now.own ? F.head.rights.access : now.access)[u] || 'none'); }
-      more.textContent = own ? 'They count at once, for everything in this folder. A copy of it gets the rules of its new place.' : '';
+      more.textContent = own ? 'Rules count at once, for everything inside. A copy of this folder gets the rules of its new place.' : '';
     };
     mine.input.addEventListener('change', () => { own = mine.input.checked; set(); });
     set();
