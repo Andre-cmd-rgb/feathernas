@@ -118,10 +118,12 @@ main { display: block; min-width: 0; transition: opacity .2s; }
 .row:first-child { padding-top: 0; }
 .row:last-child { padding-bottom: 0; }
 .row > :first-child { min-width: 0; overflow-wrap: anywhere; }
-.row > :last-child { flex: none; }
+.row > :last-child:not(:first-child) { flex: none; }
 .row small { display: block; }
 .fold { flex-wrap: wrap; }
 .fold > :first-child { flex: 1 1 9rem; }
+.near { display: flex; gap: .35rem; }
+.near svg { margin-top: .1rem; }
 .state { display: inline-flex; gap: .4rem; align-items: center; font-weight: 600; white-space: nowrap; }
 .acts { display: flex; gap: .5rem; flex-wrap: wrap; }
 .note { display: flex; gap: .6rem; margin-top: 1rem; }

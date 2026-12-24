@@ -8,7 +8,8 @@ use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 5] = b"FTHR1";
 const MAX_ARGS: usize = 72;
-const MAX_ARG: usize = 128;
+/// Also a whole sentence: `note read TEXT` sends back a note of the NAS
+const MAX_ARG: usize = 1000;
 const MAX_STDIN: usize = 512;
 const MAX_ANSWER: usize = 4096;
 
@@ -88,7 +89,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let args: Vec<String> = vec!["share".into(), "add".into(), "Family videos".into()];
+        let args: Vec<String> = vec!["note".into(), "read".into(), "Family videos ".repeat(70)];
         let mut b = vec![];
         send_request(&mut b, &args, "secret\n").unwrap();
         assert_eq!(read_request(&mut &b[..]).unwrap(), (args, "secret\n".to_string()));
@@ -114,7 +115,7 @@ mod tests {
         ] {
             assert!(read_request(&mut &b[..]).is_err(), "{b:?}");
         }
-        let long = vec!["x".repeat(129)];
+        let long = vec!["x".repeat(1001)];
         assert!(send_request(&mut vec![], &long, "").is_err());
         assert!(send_request(&mut vec![], &[], &"x".repeat(513)).is_err());
     }

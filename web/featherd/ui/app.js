@@ -460,10 +460,12 @@ function whoOpens(f) {
   return can.length === people().length && can.length > 2 ? 'Everybody' : and(can);
 }
 
+// A disk that did not do its work: the mirror goes on without it until somebody decides. The time it happened, or nothing
+const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed;
 function health(d) {
   const i = d.health;
   const inArray = (live?.arrays || []).some(a => a.failed.includes(d.dev));
-  if (inArray) return ['bad', 'Failed'];
+  if (inArray || gaveUp(d)) return ['bad', 'Stopped working'];
   return {
     good: ['good', 'Healthy'],
     watch: ['warn', 'Has bad spots'],
@@ -480,12 +482,13 @@ function worries() {
   if (!live.volumes.length) bad.push(['The disks are not available. Nobody can open the folders.', 'disks']);
   for (const a of live.arrays) {
     if (!isMirror(a) || a.working >= a.places) continue;
-    if (a.work?.kind === 'recovery') warn.push(['The new disk is being filled. Until then there is only one copy of your files.', 'disks']);
-    else bad.push(['One disk is missing from the mirror. Your files are fine, but there is only one copy of them.', 'disks']);
+    if (a.work?.kind === 'recovery') warn.push(['The second disk is being filled. Until then there is only one copy of your files.', 'disks']);
+    // The NAS itself says it if a disk has stopped working
+    else if (!live.alerts.some(t => STOPPED.test(t))) bad.push(['One disk is missing from the mirror. ' + ONE_COPY, 'disks']);
   }
   for (const d of inside()) {
     const [k] = health(d);
-    if (k === 'bad') bad.push([bayName(d) + ' is failing. Replace it as soon as you can.', 'disks']);
+    if (k === 'bad' && !gaveUp(d)) bad.push([bayName(d) + ' is failing. Replace it as soon as you can.', 'disks']);
     if (k === 'warn') warn.push([bayName(d) + ' has bad spots. Keep a copy of your files somewhere else and plan for a new disk.', 'disks']);
     if (d.health?.temp >= 55) warn.push([bayName(d) + ' is hot. It has ' + d.health.temp + ' °C. Give the NAS more air.', 'disks']);
   }
@@ -496,14 +499,37 @@ function worries() {
   if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
   if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
-  // Messages of the NAS itself, but nothing twice
-  for (const t of live.alerts) if (!OVER.test(t) && (!/^Disk \d.* failing/.test(t) || !bad.some(b => b[0].startsWith(t.slice(0, 6))))) warn.push([t]);
+  const u = noUpdates();
+  if (u?.late) warn.push([u.text, 'settings']);
+  // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
+  for (const t of live.alerts) {
+    if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
+    bad.push(STOPPED.test(t) ? [t + ' ' + ONE_COPY, 'retry'] : [t]);
+  }
   return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
-// Notes of the NAS about something that is over, see rootfs/overlay/usr/lib/feather/last-end. Nothing is wrong now,
-// so they are not worries. This browser remembers which ones were read
-const OVER = /^The NAS (restarted by itself|had lost its power)/;
-const notes = () => (live?.alerts || []).filter(t => OVER.test(t) && !(store.get('read') || []).includes(t));
+const STOPPED = /^Disk \d stopped working on /, ONE_COPY = 'Your files are fine, but there is only one copy of them.';
+// Notes are about something that is over. They stay until somebody has read them, on whichever device
+const read = new Set();
+const notes = () => (live?.notes || []).filter(t => !read.has(t));
+
+// The last try to look for updates did not reach the server. `late`: this has been so for more than two weeks
+function noUpdates() {
+  const u = conf?.update || {}, now = conf?.now;
+  if (u.online !== false) return null;
+  // `worked`: the last time it did. 0 is never, and an older system does not say it
+  const text = 'Could not look for updates. ' + (u.worked ? 'Last time it worked: ' + day(u.worked) + '.' : u.worked === 0 ? 'It has never worked so far: the NAS needs internet for this.' : 'The NAS needs internet for this.');
+  return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
+}
+
+const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', 'It has failed once. It is safer to replace it.', 'Try again', async shut => {
+  const r = await change(['disks', 'retry']);
+  if (!r.ok) return r.text;
+  await refresh();
+  shut();
+  say(r.text || 'The disk is in use again.', r.text ? 'info' : 'good');
+  poll();
+});
 const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
 // --- Frame ------------------------------------------------------------------------------------------------
@@ -690,7 +716,7 @@ function progress(cls) {
     name.textContent = {
       // After a power cut, a mirror that is older than its first check does this too, but only for a moment
       resync: conf?.check ? 'Making both disks equal again' : 'Copying your disks for the first time',
-      recovery: 'Filling the new disk', check: 'Comparing the two disks',
+      recovery: 'Copying everything to the second disk', check: 'Comparing the two disks',
     }[w.kind] || 'The mirror is busy';
     time.textContent = w.minutes ? left(w.minutes) : w.done == null ? 'Waiting' : '';
     bar.set(w.done == null ? null : w.done / 10);
@@ -712,11 +738,19 @@ function home() {
     if (key + up === first) return;
     first = key + up;
     // What helps: another page, or for a note that it was read
-    const go = (p, t) => p === 'read' ? button('OK', () => {
-      store.set('read', [...(store.get('read') || []).filter(x => live.alerts.includes(x)), t]);
+    const go = (p, t) => p === 'read' ? button('OK', async () => {
+      // Away at once. The NAS deletes it for all devices
+      read.add(t);
       run();
       main.focus();
-    }, '', { 'aria-label': 'OK, do not show this again' }) : p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
+      const r = await change(['note', 'read', t]);
+      if (r.ok) return;
+      read.delete(t);
+      say(r.text, 'warn');
+      run();
+    }, '', { 'aria-label': 'OK, do not show this again' })
+      : p === 'retry' ? button('Try again', () => { retry(inside().find(gaveUp)); }, '', { id: 'retry' })
+        : p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
     const sign = icon(n ? w[0][0] : 'good', '1.7rem'), fine = 'Everything is fine';
     // One thing is said at the top, more get a list
     list.hidden = w.length < 2;
@@ -865,7 +899,7 @@ function layout(scan) {
 
 const opened = {};
 function oneDisk(d, free) {
-  const i = d.health || {};
+  const i = d.health || {}, gone = gaveUp(d);
   const list = [
     ['In use for', i.hours != null && span(i.hours * 3600) + ' (' + num(i.hours, 0) + ' hours)'],
     ['Bad spots', i.moved != null && (i.moved ? many(i.moved, 'sector') + ' replaced by spare ones' : 'none')],
@@ -888,7 +922,8 @@ function oneDisk(d, free) {
   });
   return h('section', { class: 'card' },
     h('div', { class: 'row' }, h('div', {}, h('h2', {}, bayName(d)), small), state(...health(d))),
-    free && h('div', { class: 'row fold' }, h('span', {}, free), button('Use this disk', () => { eraser('repair', [d.dev]); }, 'main', { id: 'repair' })),
+    (free || gone) && h('div', { class: 'row fold' }, h('span', {}, gone ? 'It stopped working on ' + day(gone) + '. The mirror goes on without it. Replace it, or try it again.' : free),
+      h('div', { class: 'acts' }, gone && button('Try again', () => { retry(d); }, '', { id: 'again' }), free && button('Use this disk', () => { eraser('repair', [d.dev]); }, gone ? '' : 'main', { id: 'repair' }))),
     h('details', { ontoggle: e => { opened[d.dev] = e.target.open; }, open: opened[d.dev] ?? wide('(min-width: 700px)') },
       h('summary', { id: 'more-' + d.dev }, 'Details', pic('down')), h('dl', {}, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])), test, said));
 }
@@ -1035,7 +1070,7 @@ const editPerson = (u, own, level) => dialog(u, shut => {
 
 function settings() {
   const c = conf?.conf || {}, u = conf?.update || {};
-  const old = c.built && conf.now - c.built > 100 * 86400;
+  const old = c.built && conf.now - c.built > 100 * 86400, no = noUpdates();
   const line = (title, text, ...buttons) => h('div', { class: 'row fold' }, h('span', {}, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
   const box = (title, ...lines) => h('section', { class: 'card' }, h('h2', {}, title), lines);
   const opener = (id, text, go, cls) => button(text, () => { go(); }, cls, { id });
@@ -1051,7 +1086,7 @@ function settings() {
     box('Updates',
       u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
         sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
-      line(c.version ? called(c) : 'Version unknown', [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
+      line(c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
         c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
       c.other_version && line('Version before', c.other_version, opener('undo', 'Go back', () =>
         sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
