@@ -432,7 +432,7 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, more=()):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
@@ -502,6 +502,7 @@ class Nas:
             q += ["-netdev", f"user,id=user,restrict={'off' if host else 'on'},{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
         if neighbour:
             q += ["-netdev", f"stream,id=near,server=off,addr.type=unix,addr.path={run}/net.sock", "-netdev", "hubport,id=hub2,hubid=0,netdev=near"]
+        q += more  # further words for QEMU, for example another cable
         self.began = time.time()
         self.events, self.answers = [], []
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
