@@ -43,7 +43,7 @@ tests of the image do not:
 
 ```
 W=~/.cache/feathernas/transfer
-../../rootfs/kernel-tree.sh $W/linux crypto dataplane shares writes
+../../rootfs/kernel-tree.sh $W/linux crypto dataplane shares writes fast
 OUT=$W/kernel EXTRA=$PWD/emu/qemu.config ../../scripts/build-kernel-qemu.sh $W/linux
 emu/mkrootfs.sh                                    # once, Debian armel with ksmbd-tools. Needs mmdebstrap
 emu/run-emu.sh start

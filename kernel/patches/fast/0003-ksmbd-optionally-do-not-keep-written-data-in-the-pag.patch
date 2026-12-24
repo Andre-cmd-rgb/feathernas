@@ -1,0 +1,77 @@
+From 0bb22f03d75e3a5d31e6a7bf25547e79ee5ac3a2 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 19:34:54 +0100
+Subject: [PATCH 3/4] ksmbd: optionally do not keep written data in the page
+ cache
+
+A copy of many gigabytes to a small server fills all of its memory with pages
+that nobody is going to read again. From then on, memory has to be found for
+every new page. On a TS-219P+ with 512 MB the CPU time for a megabyte rises from
+about 14 to 17 ms in that moment, and programs that run next to the copy lose
+what they had in the cache.
+
+Linux can write through the page cache and drop the pages when they are on the
+disk (RWF_DONTCACHE). The data is also sent to the disks right away, not when
+enough of it has come together, so less of it is lost if the power fails.
+
+Use it for WRITE requests of at least 512 KB. That is what copying a large file
+looks like. If the file system does not support it, nothing changes.
+
+It is off until write_dontcache is set.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/vfs.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 7d3dea4..10c3c19 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -23,6 +23,7 @@
+ #include <linux/net.h>
+ #include <linux/pipe_fs_i.h>
+ #include <linux/splice.h>
++#include <linux/moduleparam.h>
+ 
+ #include "glob.h"
+ #include "oplock.h"
+@@ -857,6 +858,14 @@ out:
+ 	return err;
+ }
+ 
++static bool write_dontcache;
++module_param(write_dontcache, bool, 0644);
++MODULE_PARM_DESC(write_dontcache,
++		 "Send the data of large WRITE requests to the disks at once and do not keep it in the page cache (default: N)");
++
++/* Smaller ones belong to programs that work with a file, and read it again */
++#define KSMBD_DONTCACHE_MIN	SZ_512K
++
+ /**
+  * ksmbd_vfs_write() - vfs helper for smb file write
+  * @work:	work
+@@ -875,6 +884,7 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 	struct file *filp;
+ 	size_t count = iov_iter_count(from);
+ 	loff_t	offset = *pos;
++	rwf_t flags = 0;
+ 	int err = 0;
+ 
+ 	if (work->conn->connection_type) {
+@@ -926,7 +936,11 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 	/* Do we need to break any of a levelII oplock? */
+ 	smb_break_all_levII_oplock(work, fp, 1);
+ 
+-	err = vfs_iter_write(filp, from, pos, 0);
++	if (count >= KSMBD_DONTCACHE_MIN && READ_ONCE(write_dontcache) &&
++	    (filp->f_op->fop_flags & FOP_DONTCACHE))
++		flags = RWF_DONTCACHE;
++
++	err = vfs_iter_write(filp, from, pos, flags);
+ 	if (err < 0) {
+ 		ksmbd_debug(VFS, "smb write failed, err = %d\n", err);
+ 		goto out;
+-- 
+2.56.1.windows.2
+

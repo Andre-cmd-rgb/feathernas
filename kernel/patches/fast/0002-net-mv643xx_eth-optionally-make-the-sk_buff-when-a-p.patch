@@ -1,0 +1,249 @@
+From 6c9f38563877df6f59f79f8f82c153e0858e8e0f Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 19:34:40 +0100
+Subject: [PATCH 2/4] net: mv643xx_eth: optionally make the sk_buff when a
+ packet arrives
+
+The receive ring is filled with complete sk_buffs. Each of them is used only
+after all others in the ring, 1024 packets later. By then neither the struct nor
+anything else of it is in a cache, the structs alone are as large as the L2 cache
+of a Kirkwood. So for every packet the CPU waits for the memory several times
+before it even looks at the headers.
+
+Do what mvneta and most other drivers do: fill the ring with plain buffers, and
+build the sk_buff around one when a packet has arrived in it. napi_build_skb()
+takes the struct from the NAPI cache. GRO gives back 17 of 18 structs right
+after it has taken over their data, so usually it is one that was used a moment
+ago.
+
+This also makes it possible to invalidate only as much of the L2 cache as the
+chip has written. That matters for the many ACKs of a client that reads a file,
+which are 60 bytes in a buffer of 1600.
+
+Before the chip gets a buffer, all of it is invalidated in both caches, as
+before. The buffer ends at a cache line, and what build_skb() needs behind it is
+never mapped for the device.
+
+It is off until rx_build_skb is set. Buffers that are in the ring at that moment
+are used up as they are. Large frames that do not fit into a page keep the old
+way, there the allocator has nothing smaller to fall back to.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 115 ++++++++++++++++++---
+ 1 file changed, 103 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index d33957d..86bbbc9 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -190,6 +190,11 @@ module_param(rx_napi_skb, bool, 0644);
+ MODULE_PARM_DESC(rx_napi_skb,
+ 		 "Allocate receive buffers from the NAPI skb cache (default: N)");
+ 
++static bool rx_build_skb;
++module_param(rx_build_skb, bool, 0644);
++MODULE_PARM_DESC(rx_build_skb,
++		 "Fill the receive ring with plain buffers and make the sk_buff when a packet has arrived (default: N)");
++
+ static bool tso_cached_headers;
+ module_param(tso_cached_headers, bool, 0644);
+ MODULE_PARM_DESC(tso_cached_headers,
+@@ -351,6 +356,8 @@ struct mib_counters {
+  */
+ struct rx_buf {
+ 	struct sk_buff *skb;
++	/* Instead of @skb: a buffer that has no sk_buff yet */
++	void *data;
+ 	dma_addr_t dma;
+ 	u32 size;
+ };
+@@ -448,6 +455,7 @@ struct mv643xx_eth_private {
+ 	u8 work_rx_refill;
+ 
+ 	int skb_size;
++	struct page_frag_cache rx_frag;
+ 
+ 	/*
+ 	 * RX state.
+@@ -577,6 +585,42 @@ static void txq_maybe_wake(struct tx_queue *txq)
+ 	}
+ }
+ 
++/* What build_skb() needs behind a buffer */
++#define RX_BUF_OVERHEAD \
++	(NET_SKB_PAD + SKB_DATA_ALIGN(sizeof(struct skb_shared_info)))
++
++/*
++ * Turn a buffer with a received packet into an sk_buff. The struct comes from the
++ * NAPI cache. That is the one that GRO has just given back, still in the data
++ * cache of the CPU. One that was allocated together with the buffer has been
++ * waiting for as long as the ring is.
++ */
++static struct sk_buff *rxq_build_skb(struct mv643xx_eth_private *mp,
++				     struct rx_buf *rx_buf,
++				     unsigned int byte_cnt)
++{
++	struct device *dev = mp->dev->dev.parent;
++	void *data = rx_buf->data;
++	struct sk_buff *skb;
++
++	rx_buf->data = NULL;
++
++	/* The rest of the buffer has not been written, and nobody reads it */
++	dma_sync_single_for_cpu(dev, rx_buf->dma,
++				min(byte_cnt, rx_buf->size), DMA_FROM_DEVICE);
++	dma_unmap_single_attrs(dev, rx_buf->dma, rx_buf->size, DMA_FROM_DEVICE,
++			       DMA_ATTR_SKIP_CPU_SYNC);
++
++	skb = napi_build_skb(data, rx_buf->size + RX_BUF_OVERHEAD);
++	if (unlikely(!skb)) {
++		skb_free_frag(data);
++		return NULL;
++	}
++	/* The chip starts with two bytes of dummy data, see rxq_refill() */
++	skb_reserve(skb, NET_SKB_PAD + 2);
++	return skb;
++}
++
+ static int rxq_process(struct rx_queue *rxq, int budget)
+ {
+ 	struct mv643xx_eth_private *mp = rxq_to_mp(rxq);
+@@ -606,15 +650,17 @@ static int rxq_process(struct rx_queue *rxq, int budget)
+ 		if (rxq->rx_curr_desc == rxq->rx_ring_size)
+ 			rxq->rx_curr_desc = 0;
+ 
+-		dma_unmap_single(mp->dev->dev.parent, rx_buf->dma,
+-				 rx_buf->size, DMA_FROM_DEVICE);
++		byte_cnt = rx_desc->byte_cnt;
++		if (skb)
++			dma_unmap_single(mp->dev->dev.parent, rx_buf->dma,
++					 rx_buf->size, DMA_FROM_DEVICE);
++		else
++			skb = rxq_build_skb(mp, rx_buf, byte_cnt);
+ 		rxq->rx_desc_count--;
+ 		rx++;
+ 
+ 		mp->work_rx_refill |= 1 << rxq->index;
+ 
+-		byte_cnt = rx_desc->byte_cnt;
+-
+ 		/*
+ 		 * Update statistics.
+ 		 *
+@@ -626,6 +672,11 @@ static int rxq_process(struct rx_queue *rxq, int budget)
+ 		stats->rx_packets++;
+ 		stats->rx_bytes += byte_cnt - 2;
+ 
++		if (unlikely(!skb)) {
++			stats->rx_dropped++;
++			continue;
++		}
++
+ 		/*
+ 		 * In case we received a packet without first / last bits
+ 		 * on, or the error summary bit is set, the packet needs
+@@ -696,6 +747,28 @@ static struct sk_buff *rxq_alloc_skb(struct mv643xx_eth_private *mp)
+ 	return skb;
+ }
+ 
++/*
++ * A buffer without an sk_buff. The allocator can always fall back to single pages
++ * for these, so larger ones (large frames) are left to rxq_alloc_skb().
++ */
++static void *rxq_alloc_data(struct mv643xx_eth_private *mp, int *size)
++{
++	int len = SKB_DATA_ALIGN(NET_SKB_PAD + mp->skb_size) - NET_SKB_PAD;
++	void *data;
++
++	data = page_frag_alloc(&mp->rx_frag, len + RX_BUF_OVERHEAD,
++			       GFP_ATOMIC | __GFP_NOWARN);
++	*size = len;
++	return data;
++}
++
++static bool rxq_wants_data(struct mv643xx_eth_private *mp)
++{
++	return READ_ONCE(rx_build_skb) && !SKB_DMA_REALIGN &&
++	       SKB_DATA_ALIGN(NET_SKB_PAD + mp->skb_size) +
++	       RX_BUF_OVERHEAD - NET_SKB_PAD <= PAGE_SIZE;
++}
++
+ static int rxq_refill(struct rx_queue *rxq, int budget)
+ {
+ 	struct mv643xx_eth_private *mp = rxq_to_mp(rxq);
+@@ -703,15 +776,26 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 
+ 	refilled = 0;
+ 	while (refilled < budget && rxq->rx_desc_count < rxq->rx_ring_size) {
+-		struct sk_buff *skb;
++		struct sk_buff *skb = NULL;
++		void *data = NULL;
++		void *start = NULL;
+ 		int rx;
+ 		struct rx_desc *rx_desc;
+ 		struct rx_buf *rx_buf;
+-		int size;
++		int size = 0;
+ 
+-		skb = rxq_alloc_skb(mp);
++		if (rxq_wants_data(mp)) {
++			data = rxq_alloc_data(mp, &size);
++			start = data + NET_SKB_PAD;
++		} else {
++			skb = rxq_alloc_skb(mp);
++			if (skb) {
++				start = skb->data;
++				size = skb_end_pointer(skb) - skb->data;
++			}
++		}
+ 
+-		if (skb == NULL) {
++		if (!skb && !data) {
+ 			mp->oom = 1;
+ 			goto oom;
+ 		}
+@@ -726,12 +810,11 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 		rx_desc = rxq->rx_desc_area + rx;
+ 		rx_buf = rxq->rx_buf + rx;
+ 
+-		size = skb_end_pointer(skb) - skb->data;
+-		rx_buf->dma = dma_map_single(mp->dev->dev.parent,
+-					     skb->data, size,
++		rx_buf->dma = dma_map_single(mp->dev->dev.parent, start, size,
+ 					     DMA_FROM_DEVICE);
+ 		rx_buf->size = size;
+ 		rx_buf->skb = skb;
++		rx_buf->data = data;
+ 		rx_desc->buf_ptr = rx_buf->dma;
+ 		rx_desc->buf_size = size;
+ 		wmb();
+@@ -743,7 +826,8 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 		 * dummy data to each received packet, so that the
+ 		 * IP header ends up 16-byte aligned.
+ 		 */
+-		skb_reserve(skb, 2);
++		if (skb)
++			skb_reserve(skb, 2);
+ 	}
+ 
+ 	if (refilled < budget)
+@@ -2296,8 +2380,15 @@ static void rxq_deinit(struct rx_queue *rxq)
+ 					 rxq->rx_buf[i].size, DMA_FROM_DEVICE);
+ 			dev_consume_skb_any(rxq->rx_buf[i].skb);
+ 			rxq->rx_desc_count--;
++		} else if (rxq->rx_buf[i].data) {
++			dma_unmap_single(mp->dev->dev.parent,
++					 rxq->rx_buf[i].dma,
++					 rxq->rx_buf[i].size, DMA_FROM_DEVICE);
++			skb_free_frag(rxq->rx_buf[i].data);
++			rxq->rx_desc_count--;
+ 		}
+ 	}
++	page_frag_cache_drain(&mp->rx_frag);
+ 
+ 	if (rxq->rx_desc_count) {
+ 		netdev_err(mp->dev, "error freeing rx ring -- %d skbs stuck\n",
+-- 
+2.56.1.windows.2
+
