@@ -110,6 +110,10 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
         Cmd::Torrents(_) => Ok(String::new()),
+        #[cfg(target_os = "linux")]
+        Cmd::Vpn(v) => crate::vpn::run(env, v, secrets.first().unwrap_or(&"")),
+        #[cfg(not(target_os = "linux"))]
+        Cmd::Vpn(_) => Err("Only on the NAS.".into()),
     };
     // Accounts can be made in several places. A new one gets its number here, and the file server hears of it
     let r = match apply_people(env) {

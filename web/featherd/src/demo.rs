@@ -3,7 +3,7 @@
 
 use crate::demo_files::DemoFiles;
 use crate::past::{Past, STEP};
-use feather_common::cmd::{secret_lines, Cmd, Mode};
+use feather_common::cmd::{secret_lines, Cmd, Mode, Vpn};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::{self, Net};
@@ -64,6 +64,59 @@ struct Inner {
     looked: Option<Instant>,
     pressed: bool,
     rev: u64,
+    vpn: DemoVpn,
+}
+
+/// The VPN of the torrents: which way, and since when there is a file. Its content does not matter here
+#[derive(Default)]
+struct DemoVpn {
+    way: Option<&'static str>,
+    since: Option<u64>,
+    server: u64,
+}
+
+impl DemoVpn {
+    fn json(&self) -> Json {
+        let now = os_now();
+        let vpn = self.since.map_or(obj! { "state": Json::str("off"), "text": Json::str("") }, |since| {
+            obj! {
+                "state": Json::str("up"),
+                "text": Json::str(""),
+                "provider": Json::str("mullvad"),
+                "country": Json::str("Switzerland"),
+                "city": Json::str("Zurich"),
+                "address": Json::str(format!("198.51.100.{}", 70 + self.server)),
+                "checked": Json::num(since),
+                "since": Json::num(since),
+                "server": Json::str(format!("ch-zrh-wg-{:03}", 1 + self.server)),
+                "servers": Json::num(14),
+                "handshake": Json::num(now - now % 120),
+                "device": Json::str("Happy Seal"),
+                "made": Json::num(since),
+            }
+        });
+        obj! { "network": Json::opt_str(self.way), "vpn": vpn }
+    }
+
+    fn run(&mut self, v: &Vpn) -> Res<String> {
+        match v {
+            // RFC 7748, section 6.1. The private half is there as well, so everybody could open the seal
+            Vpn::Key => return Ok("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a".into()),
+            Vpn::File => {
+                self.since = Some(os_now());
+                self.way.get_or_insert("vpn");
+            }
+            Vpn::Next => self.server = (self.server + 1) % 14,
+            Vpn::Check => {}
+            Vpn::Forget => self.since = None,
+            Vpn::Way { open } => self.way = Some(if *open { "open" } else { "vpn" }),
+        }
+        Ok(String::new())
+    }
+}
+
+fn os_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub struct Demo {
@@ -141,6 +194,7 @@ impl Demo {
                 waiting: None,
                 looked: None,
                 pressed: false,
+                vpn: Default::default(),
                 rev: 1,
         }));
         let see = inner.clone();
@@ -326,6 +380,10 @@ impl Demo {
             "looking": Json::Bool(looking),
             "disks": Json::Arr(if looking { vec![disk(1)] } else { vec![disk(1), disk(2)] }),
         }
+    }
+
+    pub fn vpn(&self) -> Json {
+        self.lock().vpn.json()
     }
 
     pub fn state(&self) -> Json {
@@ -567,6 +625,7 @@ impl Demo {
                 i.ready = true;
                 ok
             }
+            Cmd::Vpn(v) => i.vpn.run(v),
             Cmd::PowerRestart | Cmd::PowerOff | Cmd::RescueOnce | Cmd::UpdatesUndo => {
                 Err("This is only a demo, there is no NAS to restart.".into())
             }
@@ -596,7 +655,7 @@ mod tests {
     fn everything_is_valid_json() {
         for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
-            for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
+            for j in [d.live(0), d.state(), d.past(false), d.past(true), d.vpn()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
             }
         }
