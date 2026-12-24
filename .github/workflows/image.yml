@@ -14,6 +14,7 @@ on:
       - '.github/scripts/**'
       - '.github/workflows/image.yml'
       - '.github/*.env'
+      - '.github/browsers.txt'
       - '!**.md'
       - '!.github/scripts/upstream*'
       - '!.github/scripts/release-check.sh'
@@ -294,6 +295,30 @@ jobs:
           name: older
           path: older/older.uimg
           retention-days: 3
+
+  # The page's own tests, as ci.yml does them in Chrome. WebKit is the engine of Safari on Macs and phones
+  browsers:
+    name: Page in Firefox and WebKit
+    # A pull request from a try/ branch was tested by the push already
+    if: ${{ !startsWith(github.head_ref, 'try/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # Brings these browsers in the versions of .github/browsers.txt
+    container: mcr.microsoft.com/playwright/python:v1.66.1-noble@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The program that steers them
+        run: |
+          pip install --quiet --root-user-action ignore --break-system-packages --no-deps --only-binary :all: \
+            --require-hashes -r .github/browsers.txt
+      - name: Tests
+        env:
+          HOME: /root # Firefox wants a home that is its own
+        run: python3 .github/scripts/browsers.py firefox webkit
 
   test:
     name: Emulator

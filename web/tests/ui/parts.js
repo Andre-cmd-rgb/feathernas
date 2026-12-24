@@ -137,7 +137,7 @@ async function test() {
 	// What the monthly comparison has evened out is no fault
 	const work = nas.live.arrays[0].work; nas.live.arrays[0].work = null; nas.live.rev = '3b'; await go('disks'); await wait(2500);
 	ok(/are compared every month/.test($('main').innerText) && !/evened out/.test($('main').innerText), 'nothing evened out, nothing said');
-	Object.assign(nas.state.scan, { evened: 19, evened_time: 1798930800 }); nas.live.rev = '3c'; await wait(2500);
+	Object.assign(nas.state.scan, { evened: 19, evened_time: 1798974000 }); nas.live.rev = '3c'; await wait(2500);
 	ok(/On 3 January 2027 it evened out 19 places\. That is normal\./.test($('main').innerText), 'one calm line about it', $('main').innerText); nas.state.scan.evened = 0; nas.live.arrays[0].work = work;
 	nas.live.arrays[0].working = 1; nas.live.arrays[0].disks = ['sda'];
 	nas.state.scan.disks[1].state = 'foreign'; nas.live.rev = '4';

@@ -27,7 +27,7 @@ GROUPS = {
     "mirror": {"degraded", "split"},
     "disks": {"replace", "late_disk", "extra_disk"},
     "web": {"web_blank", "web_qnap", "late_settings"},
-    "usb": {"usb", "fixed"},
+    "usb": {"usb", "fixed", "folder_rules"},
     "foreign": {"foreign_settings"},
     "moved": {"moved_disks", "no_address"},
     "update": {"update", "update_server"},
