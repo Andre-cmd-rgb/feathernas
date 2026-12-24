@@ -212,6 +212,13 @@ async function test() {
 
 	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
 	ok(phone || W.scrollHeight <= innerHeight, 'a short page does not scroll', [W.scrollHeight, innerHeight]);
+	// A large screen is used
+	if (innerWidth >= 1700) {
+		await go('home');
+		const net = $('.netcard').getBoundingClientRect(), page = $('main').getBoundingClientRect();
+		ok(innerHeight - net.bottom < 60 && W.scrollHeight <= innerHeight && innerWidth - net.right < 60 && net.height > 300, 'Home fills a large screen and does not scroll', [innerWidth, innerHeight, net.right, net.bottom, net.height, W.scrollHeight]);
+		ok(all('main p, main small').every(e => e.getBoundingClientRect().width < 1000) && page.width > innerWidth * .8, 'and no line of text gets too long');
+	}
 
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
 	for (const first of [true, false]) {
@@ -233,7 +240,7 @@ X
 win() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 page=$(win "$t/page.html")
 bad=0
-for size in 1280,800 500,740; do
+for size in 1280,800 500,740 2560,1440; do
 	"$browser" --headless --disable-gpu --no-first-run --no-sandbox --user-data-dir="$(win "$t/profile-$size")" --window-size=$size \
 		--virtual-time-budget=60000 --dump-dom "file:///${page#/}" 2> /dev/null | tr -d '\r' > "$t/dom"
 	sed -n '/<pre id="log"/,/^END/p' "$t/dom" | sed 's/<[^>]*>//g' > "$t/log"

@@ -795,9 +795,10 @@ function graph() {
       tip.style.left = (x(f) + 12 + w > W ? Math.max(0, x(f) - 12 - w) : x(f) + 12) + 'px';
     }
     svg.replaceChildren(
-      ...[0, top / 2, top].flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v * 1e6), y2: y(v * 1e6) }), s('text', { x: L - 8, y: y(v * 1e6) + 4, 'text-anchor': 'end' }, String(v))]),
+      // More lines when there is more room
+      ...(H > 350 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v * 1e6), y2: y(v * 1e6) }), s('text', { x: L - 8, y: y(v * 1e6) + 4, 'text-anchor': 'end' }, String(v))]),
       ...both('tx', 's1'), ...both('rx', 's2'),
-      s('text', { x: L, y: H - 3 }, '1 minute ago'), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, 'now, MB/s'), ...[mark].flat());
+      s('text', { x: L, y: H - 3 }, '1 minute ago'), ...(W > 900 ? [s('text', { x: (L + W - R) / 2, y: H - 3, 'text-anchor': 'middle' }, '30 s ago')] : []), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, 'now, MB/s'), ...[mark].flat());
   };
   const point = e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); };
   box.addEventListener('pointermove', point);
@@ -1038,7 +1039,7 @@ function settings() {
   const line = (title, text, ...buttons) => h('div', { class: 'row fold' }, h('span', {}, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
   const box = (title, ...lines) => h('section', { class: 'card' }, h('h2', {}, title), lines);
   const opener = (id, text, go, cls) => button(text, () => { go(); }, cls, { id });
-  return [head('Settings'), h('div', { class: 'grid wide' },
+  return [head('Settings'), h('div', { class: 'grid wide four' },
     box('Your login', line(me.user, 'Opens this page and your folders',
       opener('passwd', 'Change password', changePassword),
       button('Sign out', async () => { try { await ask('logout', {}); } catch { /* signed out anyway */ } signedOut(''); }, '', { id: 'logout' }))),

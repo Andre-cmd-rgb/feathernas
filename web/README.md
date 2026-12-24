@@ -44,7 +44,7 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
 | Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 40 KB | 29 KB |
+| Whole page, one request | under 40 KB | 30 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -76,7 +76,8 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
 - Windows and dropdowns are `<dialog>` elements, so the browser itself keeps everything behind them out of reach. On
   phones they come up from below. All of them work with the keyboard alone, and the focus goes back afterwards.
 - Text has a contrast of at least 4.5 to 1, borders and signs of 3 to 1, in both themes. A test in `page.rs` checks it.
-- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side.
+- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, everything
+  grows with the window, and Home fills it.
 - `state` is asked for only when something changed, and the page is drawn again only if the answer is different.
 
 ## How it stays quiet
