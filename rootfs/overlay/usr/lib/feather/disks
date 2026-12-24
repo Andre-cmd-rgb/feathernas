@@ -7,7 +7,7 @@
 #   disks replace sdb              ERASES sdb and makes it the second half of the mirror
 #   disks check                    compares both halves of the mirror completely
 #   disks retry                    takes a disk back that had stopped working
-#   disks start | stop | changed | faulty   for the system itself
+#   disks start | stop | changed | faulty | parted   for the system itself
 # Rule: a disk is only ever written to when it is named in "setup" or "replace", or when it belongs
 # to the data area in /etc/feather/data.conf.
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -49,9 +49,9 @@ halves() { # uuid -> partitions
 # would be taken back: a dying disk would turn the light green again. So we remember its serial number, "SERIAL TIME".
 # A disk that was only pulled out is not there at that moment, and rejoins by itself when it is put in again
 failed=/etc/feather/failed-disks
-gave_up() { # disk [file] -> time, or nothing
+gave_up() { # disk -> time, or nothing
 	sn=$($lib/disk-name serial "$1")
-	[ -z "$sn" ] || sed -n "s/^$sn \([0-9]*\)\$/\1/p" "${2:-$failed}" 2> /dev/null | tail -n 1
+	[ -z "$sn" ] || sed -n "s/^$sn \([0-9]*\)\$/\1/p" $failed 2> /dev/null | tail -n 1
 }
 note_failed() { # and out of the mirror with it, or it could neither be tried again nor replaced
 	# The last one is never "failed": it has all the files. "watch" tells what is wrong with it
@@ -97,9 +97,9 @@ working() { # disk: does the data area use it?
 # --- Two halves with different files ---
 # "AA" on the papers of a half: it has never run without the other one, so the other one has everything that it has. Anything
 # else: it was used alone, and has files that are nowhere else. How often it was written to ("Events") says which one was used more
-own_files() { # disk -> its half, if it was used alone
+own_files() { # disk -> its half, if it was used alone. Not one that was only being filled: it is never used, and "replace" is the way out
 	for p in $(halves "$uuid"); do
-		[ "${p%%[0-9]*}" != "$1" ] || [ "$(examine "/dev/$p" 'Array State')" = AA ] || [ -n "$(only_part "$p")" ] || echo "$p"
+		[ "${p%%[0-9]*}" != "$1" ] || [ "$(examine "/dev/$p" 'Array State')" = AA ] || half_filled "$p" || echo "$p"
 	done
 }
 used_more() { # half: more than the disk that is in use now?
@@ -123,12 +123,60 @@ forget_failed() { # disk
 
 # --- Starting ---
 
-half_filled() { [ -n "$(examine "/dev/$1" 'Recovery Offset')" ]; } # half: a new disk that has not got all the files yet
-# If it is ahead of the complete disk, or that one refused something, it has blocks that nobody else has, maybe the newest files. Nothing
-# touches it then until a person replaces it. "SERIAL TIME": when the complete one was used last
-again=/etc/feather/fill-again
-only_part() { ! half_filled "$1" || gave_up "${1%%[0-9]*}" $again; } # half -> that time, or nothing
+# --- Which two disks belong together ---
+# md does not know. "AA" on a half says that it had a partner, not which one, and mdadm takes whoever has the newest notes. So each disk says it
+# itself, in 4 KB of its boot area: "partner MIRROR OWN OTHER TIME CHECKSUM", with md's names of the halves, which never come twice. A disk
+# is only taken back by itself if both name each other. Nothing touches any other one until a person replaces it: it may have files that are
+# nowhere else. "alone" is not written there: md writes a "." before the first new file, and two of those are never merged
+
+half_filled() { # half: has it not got all the files (yet)? If the complete one refuses, the kernel ends the filling, and the new one is only a spare
+	[ "$(examine "/dev/$1" 'Device Role')" != Active ] || [ -n "$(examine "/dev/$1" 'Recovery Offset')" ]
+}
+own_name() { examine "/dev/$1" 'Device UUID'; }
 last_used() { date -D '%a %b %d %H:%M:%S %Y' -d "$(mdadm --examine "/dev/$1" | sed -n 's/^ *Update Time : //p')" +%s; } # half -> time
+check_sum() { echo "$*" | sha256sum | cut -c1-16; }
+note_of() { # half -> "OTHER TIME". OTHER: "-" = nobody, "?" = damaged, or not about this half. Nothing if there has never been one
+	line=$(dd if="/dev/${1%%[0-9]*}" bs=4096 skip=$(((AREA_LBA + PARTNER) / 8)) count=1 2> /dev/null && echo) || { echo "? 0"; return; }
+	set -- "$1" $(echo "$line" | tr -d '\0' | head -n 1)
+	[ $# -gt 1 ] || return 0
+	if [ "${7:-}" = "$(check_sum "$2 $3 ${4:-} ${5:-} ${6:-}")" ] && [ "$3 $4" = "$(examine "/dev/$1" 'Array UUID') $(own_name "$1")" ]; then echo "$5 $6"
+	else echo "? 0"; fi
+}
+note() { # half other time. On the disk when it comes back
+	line="partner $(examine "/dev/$1" 'Array UUID') $(own_name "$1") $2 $3"
+	echo "$line $(check_sum "$line")" | dd of="/dev/${1%%[0-9]*}" bs=4096 seek=$(((AREA_LBA + PARTNER) / 8)) conv=sync,notrunc,fsync 2> /dev/null
+}
+pair() { note "$1" "$(own_name "$2")" "$(date +%s)" && note "$2" "$(own_name "$1")" "$(date +%s)"; } # new-half old-half. In between: "ask"
+belongs() { # half-in-use other-half
+	set -- "$1" "$2" "$(note_of "$1")" "$(note_of "$2")" "$(examine "/dev/$1" Events)" "$(examine "/dev/$2" Events)"
+	case "$3,$4" in '- '* | *',- '*) return 1 ;; esac # it has ended
+	[ "$(examine "/dev/$2" 'Array State')" = AA ] || return 1 # it was used alone
+	ahead=$((${6:-0} - ${5:-0})) x=$(own_name "$1") y=$(own_name "$2") strangers=0
+	case ${3%% *} in '' | '?' | "$y") ;; *) strangers=1 ;; esac
+	case ${4%% *} in '' | '?' | "$x") ;; *) strangers=$((strangers + 1)) ;; esac
+	[ "${3%% *} ${4%% *}" = "$y $x" ] && both=1 || both=''
+	if ! half_filled "$1" && ! half_filled "$2" && [ "$(examine "/dev/$1" 'Array State')" = AA ] && [ $ahead -ge -1 ] && [ $ahead -le 1 ]; then
+		# They were running together until the end. So a note that is missing (an update, a power cut) or old (replaced with an older version) is
+		# written afresh. Only if both name somebody else, nobody can tell
+		[ -n "$both" ] || [ $strangers = 2 ] || pair "$2" "$1"
+		[ $strangers != 2 ]
+		return
+	fi
+	[ -n "$both" ] || return 1
+	# It was being filled, and the complete one could not store something meanwhile. That may be on the new one, and nobody could even it out
+	! half_filled "$2" || { [ $ahead -le 1 ] && [ ! -e /etc/feather/disks-refused ]; }
+}
+in_mirror() { for m in /sys/block/md0/md/dev-*; do ! grep -q in_sync "$m/state" || echo "${m##*dev-}"; done | head -n 1; } # the complete half in use
+assemble() { # device uuid
+	# Only one half, and it does not know whether the other one went on without it. A disk that failed could not even store
+	# that it did. So say how old it is
+	last=''
+	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ]; then
+		p=$(echo "$members" | tr -d ' ')
+		[ "$(examine "/dev/$p" 'Array State')" != AA ] || last=$(last_used "$p")
+	fi
+	mdadm --assemble --run "/dev/$1" --uuid="$2" $(for h in $members; do echo "/dev/$h"; done)
+}
 start_array() { # device uuid
 	running "$1" && return 0
 	# Wait for a slow disk as long as one may still come, at most a minute
@@ -145,6 +193,7 @@ start_array() { # device uuid
 	[ -n "$members" ] || return 1
 	# Not with a disk that has stopped working, as long as there is a better one. But if it was used alone later, because the
 	# other one was not there, it has files of its own and counts like any other
+	present=$(echo "$members" | wc -w)
 	if [ "$mode" = mirror ]; then
 		better=''
 		for p in $members; do
@@ -158,49 +207,36 @@ start_array() { # device uuid
 		fi
 		[ -z "$better" ] || members=$better
 	fi
-	# mdadm takes the newest notes for the truth, also those of a new disk that has only a part of the files, and leaves the complete one out
-	most=-1 whole='' part=''
-	for p in $members; do
-		e=$(examine "/dev/$p" Events)
-		half_filled "$p" || [ "${e:-0}" -le $most ] || most=$e whole=$p
-	done
-	for p in $members; do
-		[ -n "$whole" ] && half_filled "$p" || continue
-		if [ -z "$(only_part "$p")" ]; then
-			[ -e /etc/feather/disks-refused ] || [ "$(examine "/dev/$p" Events)" -gt $((most + 1)) ] || continue
-			echo "$($lib/disk-name serial "${p%%[0-9]*}") $(last_used "$whole")" >> $again
+	# Two that do not belong together are never merged. Take the complete one, or the one that was used most, and leave the other untouched
+	other=''
+	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 2 ]; then
+		members=$(echo $members)
+		other=${members#* } members=${members% *}
+		if half_filled "$members" || { ! half_filled "$other" && [ "$(examine "/dev/$other" Events)" -gt "$(examine "/dev/$members" Events)" ]; }; then
+			p=$other other=$members members=$p
 		fi
-		part="$part $p"
-	done
-	[ -z "$part" ] || {
-		echo "$part was being filled and is not complete, starting without it"
-		$lib/settings save &
-		members=$(for p in $members; do case "$part " in *" $p "*) ;; *) echo "$p" ;; esac; done)
-	}
-	# Did both halves run without the other since they were last together? Then they hold different
-	# data and must never be merged. Take the one that was used most, leave the other untouched
-	alone=0 top=-1 newest=''
-	for p in $members; do
-		case $(examine "/dev/$p" 'Array State') in *.*) alone=$((alone + 1)) ;; esac
-		e=$(examine "/dev/$p" Events)
-		[ "${e:-0}" -gt $top ] && top=$e newest=$p
-	done
-	if [ $alone -ge 2 ]; then
-		echo "the two disks were used separately, starting with $newest only"
-		members=$newest
+		if belongs "$members" "$other"; then members="$members $other" other=''
+		else echo "$other does not belong to $members, starting without it"; fi
 	fi
-	# Only one half, and it does not know whether the other one went on without it. A disk that failed could not even store
-	# that it did. So say how old it is
-	last=''
-	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ]; then
-		p=$(echo "$members" | tr -d ' ')
-		[ "$(examine "/dev/$p" 'Array State')" != AA ] || last=$(last_used "$p")
+	# It goes on without the other one, for good: also when its numbers have caught up. If nobody takes that, there must not be any new file. Not if
+	# the other one is only marked as failed: "Try again" shall work. And not if the partner is a third disk that is only out for a moment
+	unsure=''
+	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ] && { [ -n "$other" ] || { [ "$present" = 1 ] && [ -e /etc/feather/disks-refused ]; }; }; then
+		mate=$(note_of "$members") mate=${mate%% *}
+		[ "$mate" = - ] || [ ! -e /etc/feather/disks-refused ] || mate=''
+		case $mate in '' | '?' | "$(own_name "$other")") note "$members" - "$(last_used "$members")" || note "${other:-$members}" - "$(date +%s)" || unsure=1 ;; esac
 	fi
-	mdadm --assemble --run "/dev/$1" --uuid="$2" $(for p in $members; do echo "/dev/$p"; done)
+	assemble "$1" "$2"
+	if ! running "$1" && [ -n "$other" ] && ! half_filled "$other"; then # better this one than none
+		mdadm --stop "/dev/$1"
+		members=$other
+		assemble "$1" "$2"
+	fi
 	running "$1" || return 1
 	[ -z "$last" ] || {
+		echo "$last" > $run/used-before # "readd" says it, too
 		mkdir -p $run/notes
-		echo "The NAS has started with $($lib/disk-name "${p%%[0-9]*}") only. This disk was last used on $(stamp "$last"). Files that were saved later $([ -z "$part" ] && echo are || echo may be) on the other disk." > $run/notes/one-disk
+		echo "The NAS has started with $($lib/disk-name "${p%%[0-9]*}") only. This disk was last used on $(stamp "$last"). Files that were saved later $([ -z "$other" ] && echo are || echo may be) on the other disk." > $run/notes/one-disk
 	}
 }
 
@@ -262,7 +298,7 @@ mount_data() { # device directory
 	# Something was refused, but the disk takes the next write: once more from the start
 	! hurt "$1" || refuses "$1" || { [ $code -lt 4 ] && [ "$(attr "$1" array_state)" != broken ]; } || { reopen "$1"; check_fs -p "$1"; }
 	# No repair on a disk that refuses, also if it does so only in some places
-	if refuses "$1" || { [ $code -ge 4 ] && hurt "$1"; }; then only_read "$1" "$2"; return; fi
+	if [ -n "$unsure" ] || refuses "$1" || { [ $code -ge 4 ] && hurt "$1"; }; then only_read "$1" "$2"; return; fi
 	case $said in *"with errors, check forced"*) fault=1 ;; *) fault='' ;; esac
 	# Later in a run it was not the power: the disks were gone for a moment. And a file system that had stopped because of an error
 	# leaves its journal open as well
@@ -301,7 +337,7 @@ say_repaired() { # directory
 
 start() {
 	[ -n "$uuid" ] || return 0
-	only=''
+	only='' unsure=''
 	rm -f /run/feather/only-failed
 	if start_array md0 "$uuid" && mount_data md0 /srv/data; then rm -f /run/feather/alerts/data
 	elif [ -n "$only" ]; then
@@ -347,12 +383,24 @@ stop() { # md0 md1
 	for m; do ! running "$m" || mdadm --stop "/dev/$m"; done
 }
 
+# The complete one has refused something while a new one is being filled. The new one may have it, so from now on they do not belong together,
+# also if the numbers look right later. First onto the new one, it takes it. "watch" asks for this and does not wait
+parted() {
+	that=$(in_mirror)
+	[ "$mode" = mirror ] && [ -n "$that" ] || return 0
+	for p in /sys/block/md0/slaves/*; do
+		p=${p##*/}
+		[ "$p" = "$that" ] || { note "$p" - "$(date +%s)"; note "$that" - "$(date +%s)"; }
+	done
+}
+
 # A disk came back (cable, tray): put it into the mirror again
 readd() {
 	running md0 && [ "$mode" = mirror ] || return 0
 	if [ -e $run/only-read-md0 ]; then
 		# Nothing can be filled from a disk that does not take md's own notes. And never choose the older files, or erase them
-		that=$(for m in /sys/block/md0/md/dev-*; do ! grep -q in_sync "$m/state" || echo "${m##*dev-}"; done | head -n 1)
+		that=$(in_mirror)
+		[ -n "$that" ] || return 0
 		for p in $(halves "$uuid"); do
 			[ ! -e "/sys/block/md0/slaves/$p" ] || continue
 			what="has your files as they were on $(stamp "$(last_used "$p")"). If you need those: shut the NAS down, take $($lib/disk-name "${that%%[0-9]*}") out and start it again. Do not erase either of them."
@@ -366,17 +414,22 @@ readd() {
 	degraded md0 || { rm -f /run/feather/alerts/mirror; return 0; }
 	for p in $(halves "$uuid"); do
 		[ ! -e "/sys/block/md0/slaves/$p" ] || continue
-		when=$(only_part "$p")
-		if [ -n "$when" ]; then
-			alert mirror "$($lib/disk-name "${p%%[0-9]*}") was being filled and has only a part of your files. Files that were saved after $(stamp "$when") may be only there. If you do not miss any, add it again as a new disk, which erases it."
-		elif [ "$(examine "/dev/$p" 'Array State')" != AA ]; then
-			differs "$p" # a person must choose, "replace" erases it
+		that=$(in_mirror)
+		[ -n "$that" ] || return 0 # it has stopped meanwhile
+		if ! belongs "$that" "$p"; then # a person must choose, "replace" erases it
+			# Since when each went on without the other: the time of the disk in use. The one of the other disk would be too late
+			set -- $(note_of "$that")
+			[ "${1:-}" = - ] || set -- - "$(cat $run/used-before 2> /dev/null)"
+			if [ -n "$2" ]; then when="after $(stamp "$2")"; else when=last; fi
+			if half_filled "$p"; then alert mirror "$($lib/disk-name "${p%%[0-9]*}") was being filled and has only a part of your files. Files that were saved $when may be only there. If you do not miss any, add it again as a new disk, which erases it."
+			elif [ "$(examine "/dev/$p" 'Array State')" != AA ]; then differs "$p"
+			else alert mirror "$($lib/disk-name "${p%%[0-9]*}") has your files as they were on $(stamp "$(last_used "$p")"). If you need those: shut the NAS down, take $($lib/disk-name "${that%%[0-9]*}") out and start it again. If not, add it again as a new disk, which erases it."; fi
 		elif [ -n "$(gave_up "${p%%[0-9]*}")" ]; then : # there is a message already
 		elif mdadm --manage /dev/md0 --re-add "/dev/$p"; then # it only misses changes
 			echo "$p is back in the mirror"
 			rm -f /run/feather/alerts/mirror
 		else
-			alert mirror "$($lib/disk-name "${p%%[0-9]*}") cannot be used in the mirror any more. Everything that it has is also on the disk in use. Add it again as a new disk, or replace it."
+			alert mirror "$($lib/disk-name "${p%%[0-9]*}") cannot be used in the mirror any more. Add it again as a new disk, or replace it."
 		fi
 	done
 }
@@ -526,7 +579,9 @@ setup() {
 	done
 	uuid2=''
 	case $new in
-	mirror) uuid=$(create md0 feather-data 1 "$@") || exit 1 ;;
+	mirror)
+		uuid=$(create md0 feather-data 1 "$@") || exit 1
+		pair "${1}2" "${2}2" ;;
 	stripe) uuid=$(create md0 feather-data 0 "$@") || exit 1 ;;
 	single) uuid=$(create md0 feather-data 1 "$1") || exit 1 ;;
 	separate)
@@ -581,9 +636,12 @@ replace() {
 	plan "$1"
 	[ $n2 -ge "$need" ] || n2=$((($(cat "/sys/block/$1/size") - 2048 - s2) / 2048 * 2048))
 	[ $n2 -ge "$need" ] || fail "$1 is smaller than the disk in use."
+	# First of all it must be known on the disk in use that it goes on without its old partner
+	that=$(in_mirror)
+	note "$that" - "$(date +%s)" || fail "$($lib/disk-name "${that%%[0-9]*}"), the disk with your files, cannot be written. Copy your files to another computer first."
 	partition "$1" "$need"
-	rm -f /etc/feather/fill-again # a person has decided
 	mdadm --manage /dev/md0 --add "/dev/${1}2" || fail "$1 cannot be added."
+	pair "${1}2" "$that" || echo "the notes about $that and ${1}2 are not complete, the next start will ask"
 	if [ "$mode" = single ]; then
 		mdadm --grow /dev/md0 --raid-devices=2 --force || fail "$1 cannot be added."
 		mode=mirror
@@ -604,7 +662,7 @@ retry() {
 	for d in $bays; do
 		for p in $(parts "$d"); do
 			[ "$(examine "/dev/$p" 'Array UUID')" = "$uuid" ] && [ ! -e "/sys/block/md0/slaves/$p" ] || continue
-			[ -z "$(own_files "$d")" ] || fail "$(cat $alerts/mirror)"
+			[ ! -e $alerts/mirror ] || fail "$(cat $alerts/mirror)"
 			fail "$($lib/disk-name "$d") could not be taken back. Replace it."
 		done
 	done
@@ -629,6 +687,7 @@ setup | adopt | replace)
 	$c "$@" ;;
 retry) flock 8; retry ;;
 faulty) flock -n 8 || exit 0; note_failed ;;
+parted) parted ;; # not after somebody who may be waiting for that disk
 start) flock 8; start; readd ;;
 changed) flock 8; let_go; start; readd ;;
 stop) stop md0 md1 ;;
