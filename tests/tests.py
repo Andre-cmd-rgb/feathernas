@@ -5092,32 +5092,35 @@ def bay_names(s):
     n.is_mirror = False
     fail_second(s)
 
-    def same(what, serials):
-        """The page as a browser gets it, and each message, for the disks with these serial numbers: {serial number: kernel name}"""
+    def same(what, serials, failed=None):
+        """The page as a browser gets it, and each message, for the disks with these serial numbers: {serial number: kernel name}.
+        `failed`: the ones that have stopped working, None if that does not matter"""
         check(n.wait(lambda: port_open(n.ports[80]), 60), "page")
-        seen = {}
+        seen, called = {}, {}
 
         def there():
             state = owner(n).ask("/api/state")[1]
-            seen.update({"scan": state["scan"]["disks"], "disks": state["disks"]})
-            return {d["serial"] for d in seen["scan"]} >= set(serials)
-        check(n.wait(there, 60, 3), f"{what}: the page does not know the disks: {seen}")
-        called = {}
+            seen.update({"scan": (state["scan"] or {}).get("disks", []), "disks": state["disks"]})
+            # Whatever the page knows by now, a disk never has two numbers
+            for serial, dev in serials.items():
+                on_page = {d["bay"] for d in seen["scan"] if d["serial"] == serial} | {d["bay"] for d in seen["disks"] if d["dev"] == dev}
+                check(len(on_page) < 2, f"{what}: the page has two numbers for {serial}: {seen}")
+                called[serial] = f"Disk {''.join(map(str, on_page))} (serial number ending in {serial[-4:]})"
+            # For some seconds after the start of its programs the page still has the list from before, and that may be older than the failure
+            stopped = [d["serial"] for d in seen["scan"] if d.get("failed")]
+            return {d["serial"] for d in seen["scan"]} >= set(serials) and failed in (None, stopped)
+        check(n.wait(there, 90, 3), f"{what}: the page does not know the disks, or shows another one than {failed} as failed: {seen}")
         for serial, dev in serials.items():
-            on_page = {d["bay"] for d in seen["scan"] if d["serial"] == serial} | {d["bay"] for d in seen["disks"] if d["dev"] == dev}
-            check(len(on_page) == 1, f"{what}: the page has two numbers for {serial}: {seen}")
-            called[serial] = f"Disk {on_page.pop()} (serial number ending in {serial[-4:]})"
             script = n.sh(f"/usr/lib/feather/disk-name {dev}")
             check(script == called[serial], f"{what}: the page says {called[serial]}, the messages say {script}")
-        return called, [d["serial"] for d in seen["scan"] if d.get("failed")]
+        return called
     both = {"FEATHER0": "sda", "FEATHER1": "sdb"}
     numbers = {}
     for swap in ("as the image has it", "yes", "no"):
         # What is not this setting, not "yes" or "no", or a comment does not count, and the file of this NAS comes last
         text = "" if swap == "as the image has it" else f"# swap_bays = maybe\nswap_bays={swap} # looked\nxswap_bays = other\n"
         n.sh("cat > /etc/feather/feather.conf; sv restart ctl web", data=text.encode(), seconds=200)
-        called, failed = same(swap, both)
-        check(failed == ["FEATHER1"], f"{swap}: the page shows another disk as failed: {failed}")
+        called = same(swap, both, ["FEATHER1"])
         # The next look at the disks says it again
         said = f"failed-sdb: {called['FEATHER1']} stopped working on "
         check(n.wait(lambda: said in n.sh("/usr/lib/feather/disks faulty") + alerts(n), 90, 5), f"{swap}: {called} {alerts(n)}")
@@ -5125,13 +5128,13 @@ def bay_names(s):
     check(numbers["yes"] == "Disk 1" and numbers["no"] == "Disk 2", f"{numbers}")
     # board.conf has nothing to say about it
     n.sh("rm /etc/feather/feather.conf; echo 'swap_bays = no' >> /etc/feather/board.conf; sv restart ctl web", seconds=200)
-    check(short(same("board.conf", both)[0]["FEATHER1"]) == numbers["as the image has it"], "board.conf counts")
+    check(short(same("board.conf", both, ["FEATHER1"])["FEATHER1"]) == numbers["as the image has it"], "board.conf counts")
     n.sh("sed -i /swap_bays/d /etc/feather/board.conf; /usr/lib/feather/settings save")
     # The note at a start with the one that had failed
     n.reboot()
     s.boot([None, s.b], odd=True)
     s.up()
-    called, _ = same("one disk", {"FEATHER1": "sda"})
+    called = same("one disk", {"FEATHER1": "sda"})
     check(f"The NAS has started with {called['FEATHER1']} only." in notes(n), f"{called} {notes(n)!r} {alerts(n)}")
     note("The second disk, by port, page and messages", ", ".join(f"swap_bays {k}: {v}" for k, v in numbers.items()))
 
