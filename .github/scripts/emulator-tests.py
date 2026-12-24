@@ -425,6 +425,9 @@ def report(plan_file, folder, report_file, results_file):
         if r:
             skipped = [k for k, v in r["notes"] if "SKIPPED" in str(v)]
             notes += r["notes"]
+            for k, v in r["notes"]:
+                if "NOT HIT" in str(v):  # needs luck, and that is no fault of the image
+                    print(f"::warning title=Not hit: {title}::{k}: {v}")
             if not r["ok"]:
                 failed.append(f"| {t} | **FAILED** {cell(r['why'])[:600]} | {r['seconds']} s |")
             elif skipped:  # a test that skips something says so in its notes. That is no pass either
