@@ -1250,7 +1250,7 @@ def small_files(s):
 def speed_switches(s):
     n = s.mirror()
     p = "/sys/module/ksmbd/parameters/"
-    wish = {"direct_write_signed": "Y", "verify_early": "Y", "recv_batch": "65536", "send_window": "64", "send_rate": "40"}
+    wish = {"direct_write_signed": "Y", "read_pages": "Y", "write_dontcache": "Y", "verify_early": "Y", "recv_batch": "65536", "send_window": "64", "send_rate": "40"}
     there = [k for k in wish if n.ssh(f"[ -e {p}{k} ] && echo yes") == "yes"]
     note("Speed switches in this kernel", ", ".join(there) or "none")
     off = {k: "N" if wish[k] == "Y" else "0" for k in there}

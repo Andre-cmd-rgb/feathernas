@@ -1,0 +1,63 @@
+From ad38b85ebbb3b9b59059b8b0b7b531583d514b8e Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 19:44:09 +0100
+Subject: [PATCH 4/4] net: mv643xx_eth: optionally make room for larger frames
+ than the MTU
+
+Receiving costs this CPU about 12 us per packet, whatever is in it. With frames
+of 3700 bytes a client needs 270 packets for a megabyte, with ordinary ones
+690. In the other direction large frames are a loss, because the chip cannot
+compute checksums for them.
+
+So far that needs a larger MTU, and then the whole system is told about it: TCP
+offers the larger segments to every host in the network, also to one behind a
+switch that drops them, and everything but TCP starts to send large packets.
+
+The chip accepts frames of up to 9700 bytes in any case, only the receive
+buffers follow the MTU. Let them be larger. Nothing else changes by that. A
+single host that is known to have large frames can then be invited to use
+them with a route:
+
+  ip route add HOST/32 dev eth0 mtu 1500 advmss 3660
+
+3700 is a good choice: up to about 3770 bytes the buffer and what the network
+stack adds still fit into one page. Larger ones need two pages in one piece for
+each packet, and after some days of uptime there may be none.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 86bbbc9..ef7579f 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -195,6 +195,11 @@ module_param(rx_build_skb, bool, 0644);
+ MODULE_PARM_DESC(rx_build_skb,
+ 		 "Fill the receive ring with plain buffers and make the sk_buff when a packet has arrived (default: N)");
+ 
++static unsigned int rx_frame_size;
++module_param(rx_frame_size, uint, 0644);
++MODULE_PARM_DESC(rx_frame_size,
++		 "Make room for received IP packets of this size, even if the MTU is smaller, used when the interface is brought up (default: 0)");
++
+ static bool tso_cached_headers;
+ module_param(tso_cached_headers, bool, 0644);
+ MODULE_PARM_DESC(tso_cached_headers,
+@@ -2828,8 +2833,11 @@ static void mv643xx_eth_recalc_skb_size(struct mv643xx_eth_private *mp)
+ 	 * automatically prepends 2 bytes of dummy data to each
+ 	 * received packet), 16 bytes for up to four VLAN tags, and
+ 	 * 4 bytes for the trailing FCS -- 36 bytes total.
++	 *
++	 * The hardware takes frames of up to 9700 bytes in any case. So the
++	 * other side can send larger ones than we do, if there is room.
+ 	 */
+-	skb_size = mp->dev->mtu + 36;
++	skb_size = max_t(int, mp->dev->mtu, min(READ_ONCE(rx_frame_size), 9500U)) + 36;
+ 
+ 	/*
+ 	 * Make sure that the skb size is a multiple of 8 bytes, as
+-- 
+2.56.1.windows.2
+

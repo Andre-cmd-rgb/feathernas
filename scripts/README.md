@@ -29,7 +29,7 @@ These also work with `make`, in front of it (`JOBS=4 make image`) or behind it (
 | Variable | Default | What |
 |---|---|---|
 | `JOBS` | all processors | parallel jobs |
-| `SERIES` | `crypto dataplane shares writes` | kernel patches besides `fixes` |
+| `SERIES` | `crypto dataplane shares writes fast` | kernel patches besides `fixes` |
 | `VERSION` | today, like `2026.12.24` | version of the image |
 | `FEATHER_SSH_KEY` | none | public key that may log in by SSH. Never for a published image |
 | `UPDATE_URL` | none | where the NAS looks for updates |
