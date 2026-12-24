@@ -238,7 +238,7 @@ impl Demo {
         let notes: Vec<Json> = i.notes.iter().map(Json::str).collect();
         let alerts = [
             (i.trouble, "The fan is slower than it should be. Clean it."),
-            (i.failed, "Disk 2 stopped working on 24 December. Replace it, or try it again."),
+            (i.failed, "Disk 2 (serial number ending in 0002) stopped working on 24 December. Replace it, or try it again."),
             (i.readonly, "The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS."),
         ];
         let alerts = alerts.iter().filter(|a| a.0).map(|a| Json::str(a.1));
