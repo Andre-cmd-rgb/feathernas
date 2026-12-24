@@ -2,3 +2,4 @@ feather 900 feather 900 * - - - web page
 feather-net 901 feather-net 901 * - - - network discovery
 feather-files 1000 feather-files 1000 * - - - owner of shared files
 - - feather-owner 1001 * - - - may do everything in folders with rules of their own
+feather-torrents 902 feather-torrents 902 * - - - downloads (torrents)

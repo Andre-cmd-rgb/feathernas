@@ -27,7 +27,7 @@ export VERSION=${VERSION:-$(date -u +%Y.%m.%d)}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -u -d "$(echo "${VERSION%%-*}" | cut -d. -f1-3 | tr . -)" +%s)}
 export KERNEL KERNEL_OUT=${KERNEL_OUT:-} UPDATE_URL=${UPDATE_URL:-} UPDATE_KEY=${UPDATE_KEY:-} BUILDROOT
 export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-} RELEASE=${RELEASE:-}
-export WEB_DIST=${WEB_DIST:-$here/../web/dist} BOOT_DIR=${BOOT_DIR:-$here/../boot}
+export WEB_DIST=${WEB_DIST:-$here/../web/dist} BOOT_DIR=${BOOT_DIR:-$here/../boot} PARTS_DIR=${PARTS_DIR:-$here/../parts}
 mkdir -p "$WORK" "$OUT"
 
 br=$WORK/buildroot-$BUILDROOT
