@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Clean end: programs first, then the file system, then the mirror. The watchdog never stops running:
-# if something hangs for two minutes, or the restart itself does, it resets the box.
+# if nothing moves for two minutes, or the restart itself hangs, it resets the box.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec > /dev/kmsg 2>&1
 echo "stopping"
@@ -12,12 +12,35 @@ sv -w 15 stop ksmbd
 for s in /etc/sv/*; do [ "${s##*/}" = board ] || sv -w 3 force-stop "$s" > /dev/null; done
 sv -w 5 stop board
 watchdog -T 20 -t 5 /dev/watchdog0
-(sleep 120; killall -9 watchdog) &
+# Files that are still on their way to the disks get all the time that they need: only when nothing gets less any more, it hangs
+(
+	still=0 all=0 last=''
+	while [ $still -lt 120 ] && [ $all -lt 1800 ]; do
+		sleep 5
+		left=$(awk '/^(Dirty|Writeback):/ { n += $2 } END { print n }' /proc/meminfo)
+		if [ "$left" = "$last" ]; then still=$((still + 5)); else still=0 last=$left; fi
+		all=$((all + 5))
+	done
+	echo "something hangs, $left KB are not on the disks"
+	killall -9 watchdog
+) &
+# Ends when everything is written, the file systems are closed and the mirror is stopped
 /usr/lib/feather/disks stop
-# The file systems are closed, and whoever writes to a disk without one waits for it. This is only for what nobody thought of
+in_use() { # is there still a file system that can be written to, or a running mirror?
+	! grep -qE '^/dev/[^ ]+ [^ ]+ [^ ]+ rw[, ]' /proc/mounts || return 0
+	for m in /sys/block/md*/md/array_state; do
+		case $(cat "$m" 2> /dev/null) in '' | clear | inactive | readonly | read-auto) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+# So this is only for what nobody thought of, and it also waits for disks that we do not use. Never cut short while ours are in use
 (sync; : > /run/synced) &
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e /run/synced ] || break; sleep 1; done
-[ -e /run/synced ] || echo "a disk does not answer, not waiting for it"
+i=0
+while [ ! -e /run/synced ] && { [ $i -lt 10 ] || in_use; }; do
+	sleep 1
+	i=$((i + 1))
+done
+[ -e /run/synced ] || echo "a disk that is not in use does not answer, not waiting for it"
 echo "stopped"
 if [ ! -e /run/synced ]; then
 	# The kernel would wait for that disk too, for many minutes, and then the watchdog would restart a NAS that shall be off
