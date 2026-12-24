@@ -89,7 +89,7 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             }
             write(env, &s)?;
         }
-        Do::Add { id, share, path } => {
+        Do::Add { id, share, path, link } => {
             if !env.is_mounted(DATA[0]) {
                 return Err(NO_DISK.into());
             }
@@ -100,13 +100,14 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
                 Some(e) if e.stage != Stage::Ready => (e.share, e.path) = (share.clone(), path.clone()),
                 Some(_) => return Err("This is in its folder already.".into()),
                 None if full => return Err(format!("There are {MOST} downloads on the list. Clear those that are ready first.").into()),
-                None => all.push(Entry { id: id.clone(), share: share.clone(), path: path.clone(), added: now(), ..Default::default() }),
+                None => all.push(Entry { id: id.clone(), share: share.clone(), path: path.clone(), added: now(), link: link.clone(), ..Default::default() }),
             }
             store(env, &all)?;
         }
         Do::Take { id } => take(env, id)?,
         Do::Placed { id, size, name } => change(env, id, |e| {
             (e.stage, e.place, e.size, e.finished) = (Stage::Ready, name.clone(), *size, now());
+            e.link.clear();
         })?,
         Do::Forget { id } => {
             let mut all = list(env);
@@ -243,15 +244,15 @@ mod hand {
         Ok(())
     }
 
-    /// What is left of a torrent on our side. Its files in the shared folder have a name of their own there
+    /// What is left of a torrent on our side. Its files in the shared folder have a name of their own there. Transmission has
+    /// deleted its own notes already, if it runs. If not, it would begin again with them at its next start
     pub fn forget(env: &Env, home: &str, id: &str) {
-        let go = || -> io::Result<()> {
-            let files = Dir::top(&env.path(home))?.dir(b"files")?;
-            remove(&files, id.as_bytes(), 0)
-        };
-        match go() {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => log!("feather-ctl: rests of a download stay: {e}"),
-            _ => {}
+        let go = |dir: &str, name: String| -> io::Result<()> { remove(&Dir::top(&env.path(home))?.dir(dir.as_bytes())?, name.as_bytes(), 0) };
+        for (dir, end) in [("files", ""), ("state/torrents", ".torrent"), ("state/torrents", ".magnet"), ("state/resume", ".resume")] {
+            match go(dir, format!("{id}{end}")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => log!("feather-ctl: rests of a download stay: {e}"),
+                _ => {}
+            }
         }
     }
 
