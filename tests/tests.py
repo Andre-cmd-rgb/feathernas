@@ -578,7 +578,7 @@ def files_on_the_page(s, n, b):
         return raw("/get/" + ask("get", path, *what)[-1]["id"], **more)
 
     share = {"user": f"robin%{PW}", "share": "Our photos"}
-    who = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && cat /proc/$p/status; done")
+    who = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && cat /proc/$p/status; done; true")
     of = lambda k: re.search(rf"^{k}:\s*(.*)$", who, re.M).group(1).split()
     check(of("Uid") == ["1000"] * 4 and of("CapEff") == ["0" * 16] and of("NoNewPrivs") == ["1"], f"rights of the file helper: {who}")
     check(of("Seccomp") == ["2"], f"the file helper can start programs: {who}")
@@ -692,7 +692,7 @@ def many_files(s):
             return json.loads(a.read().decode().strip().split("\n")[-1])
 
     def helper():
-        out = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && { echo $p; grep -E 'VmPeak|VmHWM' /proc/$p/status; grep 'Max address space' /proc/$p/limits; }; done")
+        out = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && { echo $p; grep -E 'VmPeak|VmHWM' /proc/$p/status; grep 'Max address space' /proc/$p/limits; }; done; true")
         m = re.fullmatch(r"(\d+)\nVmPeak:\s+(\d+) kB\nVmHWM:\s+(\d+) kB\nMax address space\s+(\d+)\s+(\d+)\s+bytes\s*", out + "\n")
         check(m, f"the file helper: {out}")
         return [int(x) for x in m.groups()]
