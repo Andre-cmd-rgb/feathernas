@@ -1,0 +1,182 @@
+From 7f6199fa6e45d83448995cd04e4f98a205e195b6 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 13:48:42 +0100
+Subject: [PATCH 22/25] net: mv643xx_eth: do not wait forever for the DMA
+
+To reset the port, the driver waits until the queues have stopped and the FIFO
+is empty, without a limit. If the hardware is stuck, which can be the reason
+for the reset, this never ends. On a CPU without a second core and without
+kernel preemption, that is the end of everything else, too.
+
+Wait for up to 0.4 seconds, and sleep meanwhile. That is longer than a pause frame can
+hold a packet at 100 Mb/s. If the DMA is still running then, take the link
+away. The functional specification of the Kirkwood family says that the DMA
+disables all queues by itself when the link is lost, and allows to change these
+bits at any time.
+
+If even that does not help, the DMA may still write to its rings. Do not free
+them, nor the buffers, and refuse to use the port again. Losing some memory
+once is better than to have it overwritten when it belongs to somebody else.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 68 +++++++++++++++++-----
+ 1 file changed, 53 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 18656fc2c..411a128a9 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -44,6 +44,7 @@
+ #include <linux/phy.h>
+ #include <linux/mv643xx_eth.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/interrupt.h>
+ #include <linux/types.h>
+ #include <linux/slab.h>
+@@ -413,6 +414,9 @@ struct mv643xx_eth_private {
+ 
+ 	struct work_struct tx_timeout_task;
+ 
++	/* The DMA could not be stopped, so its memory must not be freed */
++	bool dma_stuck;
++
+ 	struct napi_struct napi;
+ 	u32 int_mask;
+ 	u8 oom;
+@@ -473,6 +477,12 @@ static inline void wrlp(struct mv643xx_eth_private *mp, int offset, u32 data)
+ }
+ 
+ 
++/*
++ * Enough for a packet that is held by a pause frame at 100 Mb/s: 65535 times 512
++ * bits. Usually it is a matter of microseconds.
++ */
++#define STOP_TIMEOUT_US		400000
++
+ /* rxq/txq helper functions *************************************************/
+ static struct mv643xx_eth_private *rxq_to_mp(struct rx_queue *rxq)
+ {
+@@ -490,14 +500,16 @@ static void rxq_enable(struct rx_queue *rxq)
+ 	wrlp(mp, RXQ_COMMAND, 1 << rxq->index);
+ }
+ 
+-static void rxq_disable(struct rx_queue *rxq)
++/* Returns false if it is still running */
++static bool rxq_disable(struct rx_queue *rxq)
+ {
+ 	struct mv643xx_eth_private *mp = rxq_to_mp(rxq);
+ 	u8 mask = 1 << rxq->index;
++	u32 val;
+ 
+ 	wrlp(mp, RXQ_COMMAND, mask << 8);
+-	while (rdlp(mp, RXQ_COMMAND) & mask)
+-		udelay(10);
++	return !readl_poll_timeout(mp->base + RXQ_COMMAND, val, !(val & mask),
++				   10, STOP_TIMEOUT_US);
+ }
+ 
+ static void txq_reset_hw_ptr(struct tx_queue *txq)
+@@ -516,14 +528,16 @@ static void txq_enable(struct tx_queue *txq)
+ 	wrlp(mp, TXQ_COMMAND, 1 << txq->index);
+ }
+ 
+-static void txq_disable(struct tx_queue *txq)
++/* Returns false if it is still running */
++static bool txq_disable(struct tx_queue *txq)
+ {
+ 	struct mv643xx_eth_private *mp = txq_to_mp(txq);
+ 	u8 mask = 1 << txq->index;
++	u32 val;
+ 
+ 	wrlp(mp, TXQ_COMMAND, mask << 8);
+-	while (rdlp(mp, TXQ_COMMAND) & mask)
+-		udelay(10);
++	return !readl_poll_timeout(mp->base + TXQ_COMMAND, val, !(val & mask),
++				   10, STOP_TIMEOUT_US);
+ }
+ 
+ static void txq_maybe_wake(struct tx_queue *txq)
+@@ -2159,6 +2173,9 @@ static void rxq_deinit(struct rx_queue *rxq)
+ 	struct mv643xx_eth_private *mp = rxq_to_mp(rxq);
+ 	int i;
+ 
++	/* See port_reset(). Better lose the memory than have it overwritten */
++	if (mp->dma_stuck)
++		return;
+ 	rxq_disable(rxq);
+ 
+ 	for (i = 0; i < rxq->rx_ring_size; i++) {
+@@ -2315,6 +2332,8 @@ static void txq_deinit(struct tx_queue *txq)
+ {
+ 	struct mv643xx_eth_private *mp = txq_to_mp(txq);
+ 
++	if (mp->dma_stuck)
++		return;
+ 	txq_disable(txq);
+ 	txq_reclaim(txq, txq->tx_ring_size, 1);
+ 
+@@ -2614,6 +2633,9 @@ static int mv643xx_eth_open(struct net_device *dev)
+ 	int err;
+ 	int i;
+ 
++	if (mp->dma_stuck)
++		return -EIO;
++
+ 	wrlp(mp, INT_CAUSE, 0);
+ 	wrlp(mp, INT_CAUSE_EXT, 0);
+ 	rdlp(mp, INT_CAUSE_EXT);
+@@ -2678,24 +2700,40 @@ static int mv643xx_eth_open(struct net_device *dev)
+ 	return err;
+ }
+ 
+-static void port_reset(struct mv643xx_eth_private *mp)
++static bool port_stop_dma(struct mv643xx_eth_private *mp)
+ {
+-	unsigned int data;
++	bool stopped = true;
+ 	int i;
+ 
+ 	for (i = 0; i < mp->rxq_count; i++)
+-		rxq_disable(mp->rxq + i);
++		stopped &= rxq_disable(mp->rxq + i);
+ 	for (i = 0; i < mp->txq_count; i++)
+-		txq_disable(mp->txq + i);
++		stopped &= txq_disable(mp->txq + i);
+ 
+-	while (1) {
+-		u32 ps = rdlp(mp, PORT_STATUS);
++	return stopped;
++}
+ 
+-		if ((ps & (TX_IN_PROGRESS | TX_FIFO_EMPTY)) == TX_FIFO_EMPTY)
+-			break;
+-		udelay(10);
++static void port_reset(struct mv643xx_eth_private *mp)
++{
++	unsigned int data;
++
++	if (!port_stop_dma(mp)) {
++		/* It gives up everything by itself when the link is lost */
++		netdev_warn(mp->dev, "the DMA does not stop, taking the link away\n");
++		data = rdlp(mp, PORT_SERIAL_CONTROL);
++		data &= ~(DO_NOT_FORCE_LINK_FAIL | FORCE_LINK_PASS);
++		wrlp(mp, PORT_SERIAL_CONTROL, data);
++		if (!port_stop_dma(mp)) {
++			mp->dma_stuck = true;
++			netdev_err(mp->dev, "the DMA still does not stop, the port cannot be used until the next boot\n");
++		}
+ 	}
+ 
++	if (readl_poll_timeout(mp->base + PORT_STATUS, data,
++			       (data & (TX_IN_PROGRESS | TX_FIFO_EMPTY)) ==
++			       TX_FIFO_EMPTY, 10, STOP_TIMEOUT_US))
++		netdev_warn(mp->dev, "the transmitter does not get empty\n");
++
+ 	/* Reset the Enable bit in the Configuration Register */
+ 	data = rdlp(mp, PORT_SERIAL_CONTROL);
+ 	data &= ~(SERIAL_PORT_ENABLE		|
+-- 
+2.47.3
+

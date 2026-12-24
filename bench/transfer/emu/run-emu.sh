@@ -38,7 +38,7 @@ do)
   shift; rm -f "$host/out" "$host/rc"; echo "$*" > "$host/cmd.tmp"; mv "$host/cmd.tmp" "$host/cmd"
   for _ in $(seq $((${WAIT:-600} * 5))); do
     [ -f "$host/out" ] && { cat "$host/out"; exit "$(cat "$host/rc")"; }
-    [ -d "/proc/$(cat "$work/qemu.pid" 2>/dev/null)" ] || { echo "guest is gone"; tail -40 "$work/console.log"; exit 1; }
+    kill -0 "$(cat "$work/qemu.pid" 2>/dev/null)" 2>/dev/null || { echo "guest is gone"; tail -40 "$work/console.log"; exit 1; }
     sleep 0.2
   done; echo "no answer from the guest"; exit 1 ;;
 log) cat "$work/console.log" ;;

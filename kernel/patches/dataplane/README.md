@@ -1,7 +1,7 @@
 # Dataplane patches
 
 Faster SMB3 copies on the TS-219P+ (88F6282, one ARMv5 core, two disks in RAID1).
-19 commits for Linux 6.18.71, for `git am` on `v6.18.71` after `kernel/patches/fixes`. `crypto` and `shares` can
+25 commits for Linux 6.18.71, for `git am` on `v6.18.71` after `kernel/patches/fixes`. `crypto` and `shares` can
 be added in any order: eight combinations were tried, and the order makes no difference to the source.
 
 **Always use it together with `kernel/patches/fixes/`.** Without those patches Windows 11 cannot copy files
@@ -45,8 +45,10 @@ In percent of the CPU's whole time at 100 MB/s, assuming it copies 400 to 700 MB
 | 5 | 0015 fewer uncached reads after sending | READ | 3 to 7 % | `mv643xx_eth.tx_reclaim_skb` | **off** |
 | 6 | 0016 TSO headers in cached memory | READ | 2 to 6 %, could also be slower | `mv643xx_eth.tso_cached_headers` | **off** |
 | 7 | 0014 buffer addresses in cached memory | both | 1 to 3 % | none | on |
-| 8 | 0010 fewer wake-ups of the receiver | WRITE | 1 to 3 % | `ksmbd.recv_batch` (bytes, 0 = off) | on |
+| 8 | 0010 and 0020 fewer wake-ups of the receiver | WRITE | 1 to 3 % | `ksmbd.recv_batch` (bytes, e.g. 65536) | **off** |
 | 9 | 0017 receive buffers from the NAPI cache | WRITE | 1 to 3 % | `mv643xx_eth.rx_napi_skb` | **off** |
+| ? | 0024 the PC may pause the NAS, instead of losing packets | READ | no waiting after losses | `ethtool -A eth0 rx on`, boot: `mv643xx_eth.rx_flow_control=1` | **off** |
+| ? | 0025 1024 receive buffers instead of 128 | WRITE | full speed from the start, measured | `ethtool -G eth0 rx N` | on |
 | ? | 0018 L2 cache write-through | either way | unknown, measure | boot: `cache_feroceon_l2.writethrough=1` | off |
 
 Switches are in `/sys/module/<module>/parameters/` or on the kernel command line. `layers.sh switches` lists
@@ -69,6 +71,15 @@ These matter more than speed. 0007, 0008 and 0013 are still open in the tree for
 - **0019** Not wrong data, but a standstill: about once per 20 MB sent from the page cache, the network driver
   asked for up to 64 KiB of contiguous memory without waiting. Without any, nothing more was sent until there was.
 
+- **0020** Not wrong data, but a standstill, and made by 0010 of this series: large copies to the NAS stopped. The
+  receiver waited for 128 KB when only 32532 bytes of the request were left. Seen on the real NAS, reproduced with
+  `bench/transfer/emu/batch.sh`. Now it only waits for what can still come, and never longer than 20 ms at a time.
+- **0021** `ethtool -G` or a new MTU during a copy crashes the kernel, plain Linux too: the network stack goes on sending into
+  memory that is being freed. Found in a review, proven in the emulator.
+- **0022** Waiting for the DMA of the network chip to stop had no limit. With flow control, a PC that has crashed could
+  have frozen the NAS that way. If it does not stop at all, its memory is never given to anybody else.
+- **0023** Packets that were waiting when the link was away stayed where they were until the next one was sent.
+
 QEMU has no caches, so an ordinary test does not notice a mistake in 0007 to 0009. Two tools do:
 `bench/transfer/emu/cachealias.c` follows every access in the emulator and reports stale data, and
 `layers.sh cache` tries the same steps on the real CPU.
@@ -84,6 +95,19 @@ QEMU has no caches, so an ordinary test does not notice a mistake in 0007 to 000
   A WRITE holds network buffers of at most twice the size of its data, otherwise it copies.
 - **a client is hostile.** Tiny segments are copied together. Everything that is not a plain, single WRITE takes
   the old path.
+
+## Flow control (0024)
+
+A network adapter at a USB port has little memory. If the PC is busy, packets are lost, and TCP slows down. Between the
+NAS and such a PC 1 to 3 % were lost. With flow control the adapter asks for a pause instead.
+
+- The NAS only **obeys** pause frames, it never sends any. The chip repeats a pause until the software ends it, so a crash
+  in that moment would block the switch.
+- A PC that has crashed or sleeps can go on asking for a pause. When nothing could be sent for 2 to 4 seconds, the NAS
+  resets its port and does without flow control, until the cable has been out or the PC has been off.
+- It is agreed on when the link comes up, so switching it takes the link down for some seconds. Copies wait and go on.
+- `bench/transfer/emu/pause.sh` tests all of that. In the emulator 972 of 34993 segments had to be sent again without flow
+  control and none with it. The NAS has not been measured yet.
 
 ## Settings wanted in kernel/ts219p.config
 
@@ -110,7 +134,7 @@ vm.dirty_bytes = 134217728            # ... and stop the client before memory is
 # per boot
 echo 4096 > /sys/block/md0/queue/read_ahead_kb
 echo 1 > /sys/block/md0/queue/stable_writes      # before mounting, see "RAID1" below
-ethtool -G eth0 rx 512 tx 1024
+ethtool -G eth0 tx 1024                          # rx has 1024 already
 ethtool -C eth0 rx-usecs 250 tx-usecs 250        # 0 for tx today: one interrupt per ACK
 
 # ksmbd.conf, [global]

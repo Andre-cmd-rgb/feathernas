@@ -3,7 +3,7 @@
 """Hand-made SMB 3.1.1 requests against the data path of ksmbd: wrong lengths, odd pieces,
 broken connections, forged signatures, limits. Needs python3-impacket.
 
-  hostile.py [-p PORT] [-U USER%PASSWORD] [-s SHARE] [test ...]
+  hostile.py [-H ADDRESS] [-p PORT] [-U USER%PASSWORD] [-s SHARE] [-S] [test ...]     -S: sign everything
 
 Rule: a request is carried out completely or refused, nothing else in the file changes, no byte
 that was never in the file comes back, and the server goes on working. The kernel log has to be
@@ -20,6 +20,16 @@ import time
 
 from impacket import crypto, smb3
 from impacket.smb3structs import SMB2_DIALECT_311
+
+try:                                    # a hundred times faster than impacket's own
+    from Cryptodome.Cipher import AES
+    from Cryptodome.Hash import CMAC
+
+    def cmac(key, data):
+        return CMAC.new(key, ciphermod=AES).update(data).digest()
+except ImportError:
+    def cmac(key, data):
+        return crypto.AES_CMAC(key, data, len(data))
 
 TREE, CREATE, CLOSE, FLUSH, READ, WRITE, LOCK, ECHO, CANCEL = 3, 5, 6, 7, 8, 9, 10, 13, 12
 OK, DENIED, EOF, CLOSED, INVALID = 0, 0xC0000022, 0xC0000011, 0xC0000128, 0xC000000D
@@ -42,9 +52,10 @@ class Gone(Exception):
 
 
 class Client:
-    def __init__(self, require=False, share=None, timeout=60):
+    def __init__(self, require=None, share=None, timeout=60):
+        require = opt.S if require is None else require
         user, password = opt.U.split("%")
-        self.s = s = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=opt.p, preferredDialect=SMB2_DIALECT_311,
+        self.s = s = smb3.SMB3(opt.H, opt.H, sess_port=opt.p, preferredDialect=SMB2_DIALECT_311,
                                timeout=timeout)
         s.RequireMessageSigning = require
         s._Connection["RequireSigning"] = True      # only makes impacket derive the signing key
@@ -54,7 +65,7 @@ class Client:
         self.sock.settimeout(timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sign, self.tid = require, 0
-        n = ("\\\\127.0.0.1\\" + (share or opt.s)).encode("utf-16le")
+        n = (f"\\\\{opt.H}\\" + (share or opt.s)).encode("utf-16le")
         r = self.ask(TREE, struct.pack("<HHHH", 9, 0, 72, len(n)) + n)
         assert r[0] == OK, hex(r[0])
         self.tid, = struct.unpack_from("<I", r[1], 36)
@@ -69,7 +80,7 @@ class Client:
         p = struct.pack("<4sHHIHHIIQIIQ16s", b"\xfeSMB", 64, charge, 0, cmd, 256, flags, next, mid, 0xFEFF,
                         self.tid if tid is None else tid, self.sid, b"\0" * 16) + body
         if sign and not forge:
-            p = p[:48] + crypto.AES_CMAC(self.key, p, len(p)) + p[64:]
+            p = p[:48] + cmac(self.key, p) + p[64:]
         elif forge:
             p = p[:48] + os.urandom(16) + p[64:]
         return p
@@ -303,6 +314,74 @@ def t_forged():
             check(st == DENIED, f"READ without a signature: {st:#x}")
 
 
+def t_tampered():
+    """a WRITE with a good signature in which one bit has changed, at every kind of position"""
+    c = Client(True)
+    f = c.open("tampered", disposition=5)
+    old = rnd(M)
+    check(c.write(f, 0, old)[0] == OK, "a good WRITE")
+    r = random.Random(3)
+    left = 0
+    for at in [0, 1, 1343, 1344, 65423, 65424, 131071, 262144, M // 2, M - 17, M - 16, M - 1] + [r.randrange(M) for _ in range(12)]:
+        p = bytearray(c.frame(c.pdu(WRITE, c.b_write(f, 0, rnd(M)))))
+        p[4 + 112 + at] ^= 1 << r.randrange(8)
+        # Slowly, so that a server that starts early has started
+        for i in range(0, len(p), 200000):
+            c.sock.sendall(p[i:i + 200000])
+            time.sleep(0.003)
+        st = c.recv()[0][0]
+        left += st != DENIED
+    check(not left, "24 changed requests refused")
+    check(c.all(f) == old, "the file is unchanged")
+    # The header is part of it, too: offset, file, length
+    for name, at in (("offset", 4 + 64 + 8), ("credits", 4 + 14), ("message id", 4 + 25)):
+        p = bytearray(c.frame(c.pdu(WRITE, c.b_write(f, 0, rnd(300000)))))
+        p[at] ^= 1
+        try:
+            c.sock.sendall(p)
+            st = c.recv()[0][0]
+        except Gone:
+            st = -1
+            c = Client(True)
+            f = c.open("tampered")
+        check(st != OK, f"changed {name}: {st:#x}")
+    check(c.all(f) == old and c.write(f, 0, old[::-1])[0] == OK and c.all(f) == old[::-1], "unchanged, and a good WRITE works")
+
+
+def t_batch():
+    """a request whose data stops for a moment, at every kind of position: the answer must not take long"""
+    c = Client()
+    f = c.open("batch", disposition=5)
+    r = random.Random(4)
+    ref = bytearray(4 * M)
+    size = 4 + 112 + M
+    slow, times = 0, []
+    # 32532 bytes are what was left in the queue when it happened on the real NAS
+    cuts = [[size - 32532], [116, size - 32532], [116, 116 + 1460, size - 32532]]
+    cuts += [[size - n] for n in (1, 412, 1460, 1461, 4096, 16384, 65535, 65536, 131071, 131072, 200000)]
+    cuts += [sorted(r.sample(range(1, size), r.choice([1, 2, 3, 8]))) for _ in range(int(opt.n))]
+    for cut in cuts:
+        d, off = rnd(M), r.randrange(3 * M)
+        p = c.frame(c.pdu(WRITE, c.b_write(f, off, d)))
+        ref[off:off + M] = d
+        for a, b in zip([0] + cut, cut + [size]):
+            if a:
+                time.sleep(r.choice([0.0005, 0.002, 0.005, 0.012, 0.025]))
+            c.sock.sendall(p[a:b])
+        t = time.time()
+        st = c.recv()[0][0]
+        t = time.time() - t
+        times.append(t)
+        slow += t > float(opt.slow)
+        if st != OK:
+            return check(False, f"cut at {cut}: {st:#x}")
+    times.sort()
+    check(not slow, f"{len(cuts)} requests, half of the answers in {times[len(times) // 2] * 1000:.0f} ms, 9 of 10 in "
+          f"{times[len(times) * 9 // 10] * 1000:.0f} ms, all in {times[-1] * 1000:.0f} ms, {slow} more than {opt.slow} s")
+    got = c.all(f)
+    check(got == ref[:len(got)], "all of it is where it belongs")
+
+
 def t_pieces():
     """the same requests in pieces of every kind, and several in one piece"""
     c = Client()
@@ -471,16 +550,18 @@ def t_compound():
     """large requests as part of a compound take the other path"""
     c = Client()
     d = rnd(300000)
-    p1 = c.pdu(CREATE, c.b_create("compound", disposition=5))
-    p1 += bytes(-len(p1) % 8)
-    p1 = p1[:20] + struct.pack("<I", len(p1)) + p1[24:]
+    # The signature of a part covers its padding and the offset of the next one
+    b = c.b_create("compound", disposition=5)
+    b += bytes(-len(b) % 8)
+    p1 = c.pdu(CREATE, b, next=64 + len(b))
     p2 = c.pdu(WRITE, c.b_write(b"\xff" * 16, 0, d), flags=RELATED)
     c.send(p1 + p2)
     r = c.recv()
     check([x[0] for x in r] == [OK, OK], "CREATE and WRITE of 300000 bytes")
     f = r[0][3][128:144]
-    p1 = c.pdu(READ, c.b_read(f, 0, 100001), charge=2) + bytes(7)
-    p1 = p1[:20] + struct.pack("<I", len(p1)) + p1[24:]
+    b = c.b_read(f, 0, 100001)
+    b += bytes(-len(b) % 8)
+    p1 = c.pdu(READ, b, charge=2, next=64 + len(b))
     p2 = c.pdu(CLOSE, struct.pack("<HHI16s", 24, 0, 0, f))
     c.send(p1 + p2)
     r = c.recv()
@@ -519,18 +600,20 @@ def t_flood():
     f = c.open("flood", disposition=5)
     n = 96
     d = [rnd(4096) for _ in range(n)]
+    mids = []
 
     def feed():
         try:
             for i in range(n):
-                c.send(c.pdu(WRITE, c.b_write(f, i * M, d[i] * 256)))
+                p = c.pdu(WRITE, c.b_write(f, i * M, d[i] * 256))
+                mids.append(c.last)
+                c.send(p)
         except OSError:
             pass
 
     t = threading.Thread(target=feed)
     t.start()
     done = {}
-    base = c.mid
     try:
         for _ in range(n):
             for st, mid, _, _ in c.recv():
@@ -541,11 +624,12 @@ def t_flood():
     c2 = Client()
     g = c2.open("flood")
     wrong = 0
-    good = [i for i in range(n) if done.get(base + i * 17) == OK or done.get(base + i * 16) == OK]
+    good = [i for i, mid in enumerate(mids) if done.get(mid) == OK]
     for i in good:
         st, got = c2.read(g, i * M, M)
         wrong += got != d[i] * 256
-    check(not wrong and alive(), f"{sum(v == OK for v in done.values())} of {n} accepted, {len(good)} compared, all right")
+    check(not wrong, f"{sum(v == OK for v in done.values())} of {n} accepted, {len(good)} compared, {wrong} of them wrong")
+    check(alive(), "a new connection works")
 
 
 def t_reads():
@@ -601,10 +685,13 @@ def main():
     global opt
     tests = {k[2:]: v for k, v in globals().items() if k.startswith("t_")}
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("-H", default="127.0.0.1", help="address of the server")
+    a.add_argument("-S", action="store_true", help="sign every request")
     a.add_argument("-p", type=int, default=10445)
     a.add_argument("-U", default="test%test")
     a.add_argument("-s", default="data")
     a.add_argument("-n", default="200", help="rounds of the test 'pipe'")
+    a.add_argument("--slow", default="2", help="seconds an answer may take in the test 'batch'")
     a.add_argument("--max", default="8", help="smb2 max write of the server in MiB")
     a.add_argument("test", nargs="*", help="default: all but keep and kept: " + " ".join(tests))
     opt = a.parse_args()

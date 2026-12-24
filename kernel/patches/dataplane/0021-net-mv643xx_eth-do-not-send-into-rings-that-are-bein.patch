@@ -1,0 +1,50 @@
+From 63888c1028bbd93eb33816667b8cf9aa0c092e1b Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 13:48:41 +0100
+Subject: [PATCH 21/25] net: mv643xx_eth: do not send into rings that are being freed
+
+ethtool -G and a change of the MTU call mv643xx_eth_stop() and then
+mv643xx_eth_open() on an interface that is up. Unlike when the interface is
+taken down, nothing keeps the network stack from sending in between.
+txq_deinit() even invites it, by dropping the packets in the ring: TCP then has
+room for new ones and sends them at once, into memory that is freed a moment
+later. During a transfer this ends in
+
+  kernel BUG at drivers/net/ethernet/marvell/mv643xx_eth.c
+  BUG_ON(txq->tx_used_desc != txq->tx_curr_desc)
+
+or in writes to memory that may belong to somebody else by then.
+
+Stop the queues before the rings are freed. That has to come after
+napi_disable(), because NAPI wakes a queue that has room. Start them again when
+the interface is set up.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 3e31fbca3..18656fc2c 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -2663,6 +2663,7 @@ static int mv643xx_eth_open(struct net_device *dev)
+ 
+ 	wrlp(mp, INT_MASK_EXT, INT_EXT_LINK_PHY | INT_EXT_TX);
+ 	wrlp(mp, INT_MASK, mp->int_mask);
++	netif_tx_wake_all_queues(dev);
+ 
+ 	return 0;
+ 
+@@ -2713,6 +2714,8 @@ static int mv643xx_eth_stop(struct net_device *dev)
+ 	rdlp(mp, INT_MASK);
+ 
+ 	napi_disable(&mp->napi);
++	/* After NAPI, which can wake a queue. The rings are freed below */
++	netif_tx_disable(dev);
+ 
+ 	timer_delete_sync(&mp->rx_oom);
+ 
+-- 
+2.47.3
+
