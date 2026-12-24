@@ -24,7 +24,7 @@ const LOADS = () => {
 	return { state: 'on', text: '', network: 'vpn', vpn: { state: 'up', text: '', country: 'Switzerland', city: 'Zurich', address: '203.0.113.70', servers: 14, server: 'ch-zrh-wg-001', device: 'Happy Seal', provider: 'mullvad', since: 1798100000 }, down: 14e6, up: 2e5, free: 4e11,
 		set: { share: 'Photos', path: '', speed: 0, up: 500, after: 'fair' }, list: [one(1, 'Big Buck Bunny', 'loading', { percent: 62.4, have: 3.1e9, down: 11e6, left: 183 }), one(2, 'A name <b>that</b> somebody has made rather long, longer than any row on this page can be, with all its words', 'loading', { percent: 18, have: 9e8, down: 3e6, left: 5000, path: '2026/Holidays' }),
 			one(3, 'Sintel', 'looking', { size: 0 }), one(4, 'Next', 'waiting'), one(5, 'All of Bach', 'paused', { percent: 41, have: 2e9 }), one(6, 'Tears of Steel', 'checking', { percent: 40 }), one(7, 'Cosmos', 'moving', { percent: 100, have: 5e9 }),
-			one(8, 'Maps', 'problem', { error: 'The folder “Hiking” is gone.' }), one(9, 'Debian', 'shared', { percent: 100, have: 5e9, given: 1.4e9, until: Date.now() / 1000 + 2 * 86400, place: 'Debian' }), one(10, 'LibreOffice', 'ready', { percent: 100, have: 5e9, finished: 1798100000, place: 'LibreOffice' })] };
+			one(8, 'Maps', 'problem', { percent: 100, have: 5e9, error: 'It is complete, but cannot go into its folder. Choose another one.' }), one(9, 'Debian', 'shared', { percent: 100, have: 5e9, given: 1.4e9, until: Date.now() / 1000 + 2 * 86400, place: 'Debian' }), one(10, 'LibreOffice', 'ready', { percent: 100, have: 5e9, finished: 1798100000, place: 'LibreOffice' })] };
 };
 
 // The page once more in a frame, in a window of its own size, with zoom, light or dark. Its pages change without the address, which a
