@@ -18,6 +18,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -1610,7 +1611,6 @@ def update_between(s):
 @test("Update check and download from a server")
 def update_server(s):
     import http.server
-    import threading
     n = s.mirror()
     data = make_update(s, s.image, "2099.02.01")
 
