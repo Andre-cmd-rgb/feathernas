@@ -9,7 +9,7 @@
 use crate::env::Env;
 use crate::ops::CONF;
 use feather_common::conf::Conf;
-use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, MAX_MOVES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, MAX_MOVES, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
@@ -42,7 +42,6 @@ const SEARCH: u64 = 128 * 1024;
 const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
 const DAMAGED: &str = "The NAS could not do that.";
-const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
 const BACK_AS_ONE: &str = "This was in a folder with rules of its own. Put back the whole folder.";
 
 pub fn run(env: &Env) -> Res<String> {
@@ -59,6 +58,10 @@ pub fn run(env: &Env) -> Res<String> {
     let limits = Limits { files: Some(256), memory: Some(64 << 20) };
     kernel::become_user(&env.root, FILE_OWNER, HELPER_GROUP, &limits).map_err(|e| format!("feather-ctl files: {e}"))?;
     kernel::no_umask();
+    // One barrier of several, so a system without it still works
+    if let Err(e) = kernel::refuse_the_rest() {
+        log!("feather-ctl files: runs without seccomp: {e}");
+    }
 
     // A thread for each question, up to a limit. Without questions nothing runs
     let busy = Arc::new((Mutex::new(0), Condvar::new()));

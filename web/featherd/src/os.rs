@@ -38,8 +38,12 @@ impl Drop for StepBack {
 const AWAY: &str = "The NAS cannot make changes right now. Restart it if this stays.";
 
 /// Hands one command to `feather-ctl serve`.
-#[cfg(unix)]
 pub fn ask(root: &Path, cmd: &Cmd, stdin: &str) -> Res<String> {
+    ask_words(root, &cmd.args(), stdin)
+}
+
+#[cfg(unix)]
+pub fn ask_words(root: &Path, words: &[String], stdin: &str) -> Res<String> {
     use feather_common::wire;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -48,7 +52,7 @@ pub fn ask(root: &Path, cmd: &Cmd, stdin: &str) -> Res<String> {
         // Looking at the disks can take a while if they have to wake up
         s.set_read_timeout(Some(Duration::from_secs(90)))?;
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
-        wire::send_request(&mut s, &cmd.args(), stdin)?;
+        wire::send_request(&mut s, words, stdin)?;
         wire::read_answer(&mut s)
     };
     match talk() {
@@ -62,6 +66,6 @@ pub fn ask(root: &Path, cmd: &Cmd, stdin: &str) -> Res<String> {
 }
 
 #[cfg(not(unix))]
-pub fn ask(_: &Path, _: &Cmd, _: &str) -> Res<String> {
+pub fn ask_words(_: &Path, _: &[String], _: &str) -> Res<String> {
     Err(AWAY.into())
 }

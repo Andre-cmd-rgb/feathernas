@@ -2,7 +2,7 @@
 //! single thing and gets an open file, a list or a result. See `common/src/files.rs`.
 
 use crate::files::{Arriving, Content, Done, Entry, How, Moved, Name, Opened, Rights, Spot, Store, Sum, Visit};
-use feather_common::files::{how, Ask, Say, Talk, Word, MAX_MOVES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Say, Talk, Word, MAX_MOVES, OWN_RULES, SOCKET, TAKEN};
 use feather_common::json::Json;
 use feather_common::rules::{self, Folder, People};
 use feather_common::shares::{Access, Level};
@@ -108,7 +108,24 @@ impl NasFiles {
         Ok(r)
     }
 
+    /// Things from a folder with rules of its own need a folder in the recycle bin with the same rules. The helper cannot
+    /// make one, so root does it, and then the helper gets the same question once more
+    fn with_place(&self, up: &Spot, mut go: impl FnMut() -> Res<Vec<u8>>) -> Res<Vec<u8>> {
+        match go() {
+            Err(e) if e == OWN_RULES => {}
+            r => return r,
+        }
+        let path = String::from_utf8(up.inside()).map_err(|_| OWN_RULES)?;
+        let words = ["bin", "prepare", &up.share, &path].map(String::from);
+        if let Err(e) = crate::os::ask_words(&self.root, &words, "") {
+            log!("featherd: no place in the recycle bin: {e}");
+            return Err(OWN_RULES.into());
+        }
+        go()
+    }
+
     fn space(&self, at: &Spot) -> Option<(u64, u64)> {
+
         let b = self.simple(&question(Word::Free, at)).ok()?;
         let (free, room) = b.split_at_checked(8)?;
         Some((u64::from_be_bytes(free.try_into().ok()?), u64::from_be_bytes(room.try_into().ok()?)))
@@ -195,13 +212,15 @@ impl Store for NasFiles {
 
     fn delete(&self, _: &str, at: &Spot, names: &[Name], bin: bool, moved: &mut Vec<Moved>, tell: &mut dyn FnMut(u64) -> bool) -> Res<()> {
         let ask = Ask { flag: bin as u8, names: names.to_vec(), ..question(Word::Delete, at) };
-        let r = self.ask(&ask, None, &mut |_, s| match s {
-            Say::Moved(now, before) => {
-                moved.push((now, before));
-                true
-            }
-            Say::Sum(s) => tell(s.files),
-            _ => true,
+        let r = self.with_place(at, || {
+            self.ask(&ask, None, &mut |_, s| match s {
+                Say::Moved(now, before) => {
+                    moved.push((now, before));
+                    true
+                }
+                Say::Sum(s) => tell(s.files),
+                _ => true,
+            })
         });
         // There may have been more. Half of them back would be worse than nothing
         if moved.len() >= MAX_MOVES {
@@ -286,7 +305,8 @@ impl Arriving for Arrives<'_> {
         };
         // -1 is not a time for the helper
         let ask = Ask { flag, number: time.unwrap_or(-1) as u64, ..question(Word::Finish, &self.at) };
-        match self.files.ask(&ask, Some(&self.file), &mut |_, _| true) {
+        let up = Spot { share: self.at.share.clone(), path: self.at.path[..self.at.path.len() - 1].to_vec() };
+        match self.files.with_place(&up, || self.files.ask(&ask, Some(&self.file), &mut |_, _| true)) {
             Err(e) if e == TAKEN => Ok(Done::Taken),
             r => Ok(Done::Yes(r?)),
         }

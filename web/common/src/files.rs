@@ -19,6 +19,8 @@ pub type Name = Vec<u8>;
 /// Sentences for the page that both sides know
 pub const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
 pub const TAKEN: &str = "There is already something with that name.";
+/// Only root can make a folder in the recycle bin that is open to exactly these people. `featherd` asks for it then
+pub const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
 
 const MAGIC: &[u8; 5] = b"FTHF1";
 /// More moves than this are not told, so one deletion with more of them cannot be undone

@@ -402,6 +402,30 @@ pub fn become_user(root: &Path, user: &str, also: &str, limits: &Limits) -> Resu
     Ok(())
 }
 
+/// Calls that a program for files never needs. Who takes it over cannot start another program, reach the network or look
+/// into other processes, and has less of the kernel to attack
+const REFUSED: [libc::c_long; 22] = [
+    libc::SYS_execve, libc::SYS_execveat, libc::SYS_socket, libc::SYS_connect, libc::SYS_ptrace, libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd, libc::SYS_mount, libc::SYS_umount2, libc::SYS_fsopen,
+    libc::SYS_chroot, libc::SYS_unshare, libc::SYS_bpf, libc::SYS_perf_event_open, libc::SYS_userfaultfd, libc::SYS_io_uring_setup,
+    libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_init_module, libc::SYS_finit_module,
+];
+
+/// From here on the kernel refuses these calls, for this program and all of its threads.
+pub fn refuse_the_rest() -> io::Result<()> {
+    let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
+    // Reads the number of the call and compares it with one after the other. The last two lines are the answers
+    let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+    for (i, n) in REFUSED.iter().enumerate() {
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (REFUSED.len() - i) as u8, *n as u32));
+    }
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW));
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
+    // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
+    ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
+}
+
 /// Files get exactly the mode that is asked for, however the process was started.
 pub fn no_umask() {
     // SAFETY: no preconditions.
@@ -560,8 +584,36 @@ mod tests {
         assert_eq!(reader.join().unwrap(), &data[5..]);
     }
 
+    /// In a process of its own, because nothing can take this back
+    #[test]
+    fn the_kernel_refuses_the_rest() {
+        let mut status = 0;
+        // SAFETY: the child only makes system calls and ends. It has no other threads.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                if refuse_the_rest().is_err() {
+                    libc::_exit(3);
+                }
+                let refused = |r: i64| r == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                let a = refused(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0).into());
+                let b = refused(libc::execve(c"/bin/true".as_ptr(), [std::ptr::null()].as_ptr(), [std::ptr::null()].as_ptr()).into());
+                let c = refused(libc::syscall(libc::SYS_finit_module, -1, c"".as_ptr(), 0) as i64);
+                let d = libc::getpid() > 0 && libc::access(c"/".as_ptr(), 0) == 0;
+                libc::_exit(if a && b && c && d { 0 } else { 1 });
+            }
+            libc::waitpid(pid, &mut status, 0);
+        }
+        match libc::WEXITSTATUS(status) {
+            3 => println!("SKIPPED: this kernel or emulator has no seccomp"),
+            s => assert_eq!(s, 0),
+        }
+    }
+
     #[test]
     fn copies_who_can_use_a_folder() {
+
         let t = Temp::new("access");
         for d in ["a", "b"] {
             fs::create_dir(t.0.join(d)).unwrap();
