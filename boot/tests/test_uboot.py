@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The new boot settings against the NAS's real U-Boot code (see uboot_emu.py).
 
   FEATHER_UBOOT=/path/to/mtd0.bin [FEATHER_ENV=/path/to/mtd4.bin] ./test_uboot.py [quick]
 
-Needs python3-unicorn. Without FEATHER_UBOOT it is skipped: that file is private to the owner.
+Needs python3-unicorn. Without FEATHER_UBOOT it is skipped. That file is U-Boot from the backup of your own NAS, see
+boot/README.md. It cannot be part of this project.
 """
 import itertools
 import multiprocessing

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The last safety net of a start, independent of everything else that watches it. Started once in the
 # background by the first start script, as early as possible:   /usr/lib/feather/start-guard &
 #

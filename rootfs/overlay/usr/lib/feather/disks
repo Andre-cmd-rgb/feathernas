@@ -9,6 +9,8 @@
 #   disks start | stop | changed   for the system itself
 # Rule: a disk is only ever written to when it is named in "setup" or "replace", or when it belongs
 # to the data area in /etc/feather/data.conf.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2010,SC2046 # names of disks: letters and digits only, split into words on purpose
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather conf=/etc/feather/data.conf

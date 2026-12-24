@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # In the guest: count how often the data paths of ksmbd run, to be sure a test
 # has used the path it is meant to test. probes.sh on | show
 t=/sys/kernel/tracing; [ -d $t ] || t=/sys/kernel/debug/tracing

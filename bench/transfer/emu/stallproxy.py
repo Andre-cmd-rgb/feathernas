@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """TCP proxy that misbehaves. stallproxy.py LISTEN_PORT TARGET_PORT MODE [ARG]
 
 stall SECONDS   after every 3 MiB from the server, read nothing for SECONDS

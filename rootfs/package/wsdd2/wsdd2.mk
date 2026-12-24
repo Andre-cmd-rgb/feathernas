@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Netgear no longer publishes the source; Debian keeps it
 WSDD2_VERSION = 1.8.7+dfsg
 WSDD2_SOURCE = wsdd2_$(WSDD2_VERSION).orig.tar.xz

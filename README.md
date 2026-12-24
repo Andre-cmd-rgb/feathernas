@@ -11,7 +11,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 *The page with made-up demo data. The speeds in the picture are not measurements.*
 
 > **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
-> Do not give it the only copy of your files.
+> Do not give it the only copy of your files. **There is no published version yet**, the first one will be v0.8.
 
 ## Is it for you?
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
@@ -38,14 +38,14 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
    power cut in the middle of a start.
 8. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
    it, it takes the featherNAS disk for a new one and erases it without asking.
-   [Wipe the old disk on another computer first](boot/docs/install-plan.md#wipe-a-qnap-disk-on-another-computer).
+   [Wipe the old disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 
 There is no warranty. featherNAS is not made, supported or approved by QNAP.
 
 ## What works
 **On the real NAS:** it starts from the disks and restarts, the setup in the browser made a mirror and a shared folder, and
-Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine. If a start is not
-confirmed, the NAS goes back to QNAP's system by itself.
+Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine. Deleted files went to
+the recycle bin and came back out of it. If a start is not confirmed, the NAS goes back to QNAP's system by itself.
 
 **Tested in an emulator**, where the disks, the network and the start program are not the real ones:
 - setup in the browser: your login, a name, the disks, the first folder
@@ -57,8 +57,6 @@ confirmed, the NAS goes back to QNAP's system by itself.
 
 **Written, but not proven yet:**
 - copying from many computers at once, and very many small files
-- a recycle bin: its [kernel patches](kernel/patches/README.md) passed their tests in the emulator, nobody has used it on
-  the NAS yet
 - the copy button for USB sticks and the fan control: their tests in the emulator have not passed completely
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
@@ -98,8 +96,8 @@ Some things no script can prevent. U-Boot waits for ever if a disk stops answeri
 have to pull the disk out. All known cases are in the
 [failure table](boot/docs/boot-design.md#failure-table).
 
-To install, read the [install plan](boot/docs/install-plan.md) from top to bottom before the first command. It is
-written for people who know what they are doing, and it has been done on one NAS.
+To install, read the [installation guide](docs/install.md) from top to bottom before the first
+command. It has been done on one NAS so far.
 
 ## Try the page without a NAS
 On Windows, macOS or Linux, with [Rust](https://rustup.rs):
@@ -116,35 +114,48 @@ cargo run -p featherd -- --demo=setup    # the first start of a new NAS
 </picture>
 
 ## Build it
-On Debian 13. The build itself needs no root. The packages to install are listed at the top of
-[rootfs/build.sh](rootfs/build.sh) and [tests/run.sh](tests/run.sh), and the web part needs Rust with
-`rustup target add armv5te-unknown-linux-musleabi`. In the folder of this repository:
+On **Debian 13**, also in WSL on Windows. The packages, once:
 
 ```sh
-web/build.sh                                         # the two programs of the web page
-rootfs/build.sh                                      # the system, with Buildroot
-rootfs/kernel-tree.sh ~/linux                        # the kernel source with our fixes
-OUT=~/kernel scripts/build-kernel.sh ~/linux         # the kernel
-rootfs/image.sh ~/linux ~/kernel marvell/kirkwood-ts219-6282.dtb
+# to build
+sudo apt-get install --no-install-recommends bc bison build-essential ccache cmake cpio file flex gcc-arm-linux-gnueabi git \
+    libssl-dev openssh-client python3 rsync rustup unzip wget xz-utils
+rustup default stable
+rustup target add armv5te-unknown-linux-musleabi
+
+# to test as well
+sudo apt-get install --no-install-recommends curl dosfstools e2fsprogs exfatprogs fdisk ipxe-qemu mdadm mtools ntfs-3g openssl \
+    pyflakes3 qemu-system-arm shellcheck smbclient
 ```
 
-The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. To log in to your own image by SSH, set
-`FEATHER_SSH_KEY` to your public key for `rootfs/build.sh`. The first installation needs that. More in
-[rootfs/README.md](rootfs/README.md).
+Then, in the folder of this repository, and without root:
 
-`KERNEL_SRC=~/linux tests/run.sh` builds an image for the emulator and runs all tests.
+```sh
+make check      # quick checks of everything, some minutes
+make image      # the image for the NAS. The first time it builds its own compiler, which takes an hour or two
+make test       # starts the system in an emulator and tests it, about two hours
+```
+
+The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. Everything that is built or downloaded is in
+`~/.cache/feathernas`, up to 15 GB. More about folders and variables: [scripts/README.md](scripts/README.md).
+
+**For your own NAS** set `FEATHER_SSH_KEY` to your public key if you want to log in by SSH. The
+[installation guide](docs/install.md#your-own-build) has the exact commands. You do not have to build anything to install
+featherNAS: a published release does it as well, from v0.8 on.
 
 ## What is where
 | Folder | What is in it |
 |---|---|
-| [docs/](docs/how-it-works.md) | [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
+| [docs/](docs/how-it-works.md) | [installation](docs/install.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
 | [boot/](boot/README.md) | how the NAS starts, the install scripts, and the way back to QNAP |
-| [kernel/](kernel/patches/README.md) | settings and patches for Linux 6.18 |
+| [kernel/](kernel/README.md) | settings and patches for Linux 6.18 |
 | [rootfs/](rootfs/README.md) | the system: programs, start scripts, signing of updates |
 | [web/](web/README.md) | the web page and the helper that makes the changes, in Rust |
-| `scripts/` | build the kernel, for the NAS and for the emulator |
-| `tests/` | start the whole system in an emulator and test it |
-| `bench/` | measure [file transfers](bench/transfer/README.md) and [signing](bench/crypto/README.md) on the NAS |
+| [scripts/](scripts/README.md) | the quick checks and the builds of the kernel |
+| [tests/](tests/README.md) | start the whole system in an emulator and test it |
+| [bench/](bench/README.md) | measure file transfers and signing on the NAS |
+
+What has changed from version to version is in the [changelog](CHANGELOG.md).
 
 Found a hole? [SECURITY.md](SECURITY.md). Want to help? [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2046,SC2155 # the zone has no spaces, and there is always one
 # Copies every USB stick that is plugged in to a new folder with the date in its name.
 # Progress for the web page: /run/feather/usb.json. The stick is only read and can be pulled out as
 # soon as the light at the USB port stops blinking.

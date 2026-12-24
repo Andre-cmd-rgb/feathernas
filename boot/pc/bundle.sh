@@ -5,6 +5,7 @@
 # result holds your unit's own settings. Copy it with
 #   tar -C OUTDIR -cf - . | ssh admin@NAS 'mkdir -p /tmp/f && tar -C /tmp/f -xf -'
 # /tmp on the NAS is RAM: after a restart of QTS the bundle has to be copied again.
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 [ $# = 3 ] || { sed -n '2,7s/^# *//p' "$0" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)

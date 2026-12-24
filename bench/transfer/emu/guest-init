@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # PID 1 of the emulated machine: assemble the mirror, start ksmbd, then run
 # whatever the host puts into /host/cmd and write the output to /host/out.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root

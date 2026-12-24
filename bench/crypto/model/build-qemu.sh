@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Build qemu-system-arm with the CESA model wired into the versatilepb machine.
 # Usage: build-qemu.sh <unpacked qemu-10.0.x source> <build dir>
 # Needs: ninja-build meson libglib2.0-dev libfdt-dev libslirp-dev nettle-dev python3-venv
@@ -9,9 +10,9 @@ out=$2
 
 cp "$here/mv_cesa.c" "$src/hw/misc/mv_cesa.c"
 grep -q mv_cesa.c "$src/hw/misc/meson.build" ||
-  echo "system_ss.add(when: 'CONFIG_VERSATILE', if_true: files('mv_cesa.c'))" >> "$src/hw/misc/meson.build"
+	echo "system_ss.add(when: 'CONFIG_VERSATILE', if_true: files('mv_cesa.c'))" >> "$src/hw/misc/meson.build"
 if ! grep -q mv-cesa "$src/hw/arm/versatilepb.c"; then
-  python3 - "$src/hw/arm/versatilepb.c" <<'EOF'
+	python3 - "$src/hw/arm/versatilepb.c" <<'EOF'
 import sys
 p = sys.argv[1]
 s = open(p).read()
@@ -33,7 +34,7 @@ fi
 mkdir -p "$out"
 cd "$out"
 [ -f build.ninja ] || "$src/configure" --target-list=arm-softmmu,arm-linux-user \
-  --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc \
-  --disable-tools --disable-guest-agent --enable-nettle --disable-gcrypt --enable-slirp --enable-plugins
+	--disable-docs --disable-werror --disable-gtk --disable-sdl --disable-vnc \
+	--disable-tools --disable-guest-agent --enable-nettle --disable-gcrypt --enable-slirp --enable-plugins
 ninja -j"${JOBS:-4}" qemu-system-arm qemu-arm contrib-plugins
 ls -l qemu-system-arm qemu-arm

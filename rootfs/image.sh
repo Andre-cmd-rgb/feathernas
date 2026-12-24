@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # image.sh KERNEL_SOURCE KERNEL_BUILD_DIR DTB_TARGET [OUTPUT]
 # Links the root file system into a kernel that has been configured (and usually built) in
 # KERNEL_BUILD_DIR, and makes one bootable uImage. The build directory is copied first and not changed.

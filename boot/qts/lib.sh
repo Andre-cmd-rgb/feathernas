@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox disable=SC2034,SC2046 # variables for the scripts, words split on purpose
 # Shared by the scripts that run on the NAS while QTS is up. Not a program of its own.
 # Written for QTS's own tools: BusyBox 1.01 and bash 3.2 as /bin/sh. No printf, stat, cmp or head there,
 # and its grep knows neither -x nor -F nor -E.
@@ -10,8 +12,11 @@ FLASH_LINE='mtd4: 00040000 00040000 "U-Boot Config"'
 STOCK_CMD='uart1 0x68;cp.l 0xf8200000 0x800000 0x80000;cp.l 0xf8400000 0xa00000 0x240000;bootm 0x800000'
 STOCK_ARGS='console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816'
 
+# shellcheck source=../common/area.sh
 . "$HERE/area.sh" || exit 1
 INTERNAL=$(bay_disks)
+
+flash_get() { $BB dd if=$FLASH_DEV bs=$ENV_PART_BYTES count=1 2> /dev/null; } # the settings block to stdout
 
 # --- writing: the only place that touches flash ---------------------------------------------------
 flash_put() { # FILE WHAT

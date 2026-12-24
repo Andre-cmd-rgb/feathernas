@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
 . /test/stats.sh
 stats
 echo "--- engine algorithms and their self test result"

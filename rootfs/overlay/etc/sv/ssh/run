@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2174 # the folder above exists
 # Keys only: those from the settings, and one that was put into the image when it was built.
 # Without any key nobody could log in, so nothing listens then
 exec > /dev/kmsg 2>&1

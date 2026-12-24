@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
 # What the crypto self tests cost at boot. Run with QEMU_ARGS="-icount shift=0,sleep=off", then the
 # guest's clock counts instructions, one nanosecond each: exact, but not the time on a real CPU.
 # Compare with the kernel argument cryptomgr.notests=1.

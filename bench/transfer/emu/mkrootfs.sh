@@ -1,9 +1,10 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Build the Debian armel test root for the emulator. Usage: mkrootfs.sh [work dir]
 # Result: rootfs.img (ext4). The data disks are created by run-emu.sh.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-work=${1:-/root/work/dataplane/emu}
+work=${1:-${WORK:-$HOME/.cache/feathernas/transfer}}
 mkdir -p "$work"
 if [ ! -f "$work/rootfs.tar" ]; then
   mmdebstrap --architectures=armel --variant=minbase \

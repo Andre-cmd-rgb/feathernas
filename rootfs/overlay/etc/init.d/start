@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Things that happen once, in order, before the services start. Nothing here waits for the network,
 # and only the settings wait (at most 45 s) for a disk, if that is where they are kept.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

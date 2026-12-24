@@ -3,15 +3,15 @@
 Windows 11 requires signed SMB. This folder measures the options on the real TS-219P+ and holds the
 emulator model used to test the kernel patches in `kernel/patches/crypto/`.
 
-**Nothing here has run on the NAS yet.** Every speed below is an estimate until `bench.sh` has run.
+Whole file copies, signed with the crypto engine, have been [measured on the NAS](../../docs/measurements.md): 50 to
+71 MB/s. The check of the engine, `bench.sh verify`, has passed there. **Every other speed on this page is an estimate.**
 
 ## Measure on the NAS
 
-1. Kernel with the patches from `kernel/patches/crypto/` (`git am kernel/patches/crypto/*.patch` on tag
-   `base`, before or after `kernel/patches/dataplane/`). Recommended in `kernel/ts219p.config`:
-   `CONFIG_CRYPTO_SELFTESTS=y`, see "Safety net". It makes the compressed kernel 177 KB larger.
-2. Build the module against that kernel's output directory, on the PC:
-   `make -C bench/crypto/module KDIR=/root/build/ts219p`
+1. A featherNAS with the `crypto` patches in its kernel, as in every release. `uname -r` contains `+crypto`.
+   `CONFIG_CRYPTO_SELFTESTS=y` is on in `kernel/ts219p.config`, see [Safety net](#safety-net).
+2. Build the module on the PC, against exactly that kernel. After `make image`, or `make kernel`:
+   `make -C bench/crypto/module`
 3. Copy `bench.sh` and `module/cryptobench.ko` into one folder on the NAS. No SMB clients connected.
 4. `./bench.sh verify` first (about a minute). It compares the engine with software on 3,000 random
    messages: odd sizes, scattered memory, vmalloc buffers, several keys, eight at a time. **If this
@@ -76,7 +76,7 @@ cached memory, and handle one interrupt per message or less.
   also offers AES-CMAC, which ksmbd picks.
 - **No SHA-256 on this chip.** The specification of the 88F628x family lists MD5 and SHA-1 only and calls
   the other modes reserved. Linux and FreeBSD both leave it off for the 88F6282 and use it on newer
-  Marvell chips. I found no public document specific to the 88F6282 that says otherwise.
+  Marvell chips. No public document that we know says otherwise about the 88F6282.
 - **No new AES or SHA-256 assembly.** The kernel already has scalar ARM versions of both
   (`arch/arm/crypto/aes-cipher-core.S`, `lib/crypto/arm/sha256-armv4.pl`). A dedicated CBC-MAC loop
   might gain 10 to 15 % on 20 MB/s, which changes nothing.
@@ -111,7 +111,13 @@ early, die or return wrong results on request.
     TESTS=flood model/test-protocol.sh <work> initcall_blacklist=marvell_cesa_init   # without an engine
     model/Test-Windows.ps1                   # the Windows 11 of the PC as the client
 
-The kernel for it is `scripts/build-kernel-qemu.sh` with `EXTRA=bench/crypto/model/qemu-crypto.config`.
+`<work>` is a folder of your choice outside the project. Before the first start it needs, besides `qemu/build`:
+
+| What | How |
+|---|---|
+| `<work>/linux` | `rootfs/kernel-tree.sh <work>/linux crypto` |
+| `<work>/build-qemu` | `OUT=<work>/build-qemu EXTRA=bench/crypto/model/qemu-crypto.config scripts/build-kernel-qemu.sh <work>/linux` |
+| `<work>/rootfs/tree.tar` | a Debian for armel with ksmbd-tools: `mmdebstrap --architectures=armel --variant=minbase --include=ksmbd-tools,iproute2,kmod,passwd trixie <work>/rootfs/tree.tar` |
 
 What it proves: the driver builds chains that follow the specification, handles every message shape,
 queueing and failure, and the results are right. The unchanged driver for AES, DES, MD5 and SHA-1, which is

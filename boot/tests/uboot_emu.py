@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Run the NAS's real U-Boot 1.1.4 machine code against fake disks and a fake flash chip.
 
 What is real:  start_armboot, the environment CRC check and defaults, the autoboot loop, the command
@@ -5,7 +6,7 @@ What is real:  start_armboot, the environment CRC check and defaults, the autobo
 What is fake:  SATA sector transfers, UARTs, delays, the reset line and the SPI read function.
 So this proves what the boot script does. It proves nothing about SATA timing or the kernel.
 
-The U-Boot binary is private to the owner and is never copied. Pass its path (mtd0.bin of the backup).
+The U-Boot binary is not ours to share. Pass the path of your own (mtd0.bin of the backup).
 The addresses below belong to one exact build and are checked with a hash before anything runs.
 """
 import gc
@@ -302,7 +303,7 @@ def flash_image(env, kernel_payload=b"QTSKERNEL" * 1000, rootfs=b"QTSROOTFS" * 1
 
 STOCK_CMD = "uart1 0x68;cp.l 0xf8200000 0x800000 0x80000;cp.l 0xf8400000 0xa00000 0x240000;bootm 0x800000"
 STOCK_ARGS = "console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816"
-# Same variables as the owner's unit; the MAC is made up.
+# The variables of a real TS-219P+; the MAC is made up.
 STOCK_ENV = [
     ("baudrate", "115200"), ("loads_echo", "0"), ("ipaddr", "192.168.0.50"), ("serverip", "192.168.0.1"),
     ("rootpath", "/mnt/ARM_FS/"), ("netmask", "255.255.255.0"), ("run_diag", "yes"),

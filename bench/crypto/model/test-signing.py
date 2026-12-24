@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """What ksmbd accepts and how it signs, tested with hand-made SMB 3.1.1 requests.
 
 Usage: test-signing.py <port> [required|optional|encrypted|flood ...]   (needs python3-impacket)
@@ -15,7 +16,7 @@ import sys
 
 from impacket import crypto, smb3
 from impacket.smb3structs import (SMB2_CLOSE, SMB2_CREATE, SMB2_ECHO, SMB2_FLAGS_SIGNED, SMB2_LOGOFF,
-                                  SMB2_NEGOTIATE_SIGNING_REQUIRED, SMB2_OPLOCK_BREAK, SMB2_QUERY_INFO,
+                                  SMB2_OPLOCK_BREAK, SMB2_QUERY_INFO,
                                   SMB2_READ, SMB2_SESSION_FLAG_ENCRYPT_DATA, SMB2_TREE_CONNECT, SMB2_WRITE,
                                   SMB2_DIALECT_311)
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # sizes.sh TARGET_DIR ROOTFS_XZ: size of each component, unpacked and as its share of the image
 set -euo pipefail
 cd "$1"

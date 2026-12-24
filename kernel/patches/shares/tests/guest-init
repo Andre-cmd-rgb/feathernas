@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # First process of the test machine: disks, two people, shares, file server, and a root shell for the
 # test program on port 9999. The emulator only listens on 127.0.0.1.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin

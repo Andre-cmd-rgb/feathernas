@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Put our image into the boot area of the disks. Run on the NAS under QTS as admin.
 #   sh write-boot-area.sh IMAGE mtd4.bin            shows what would be written
 #   sh write-boot-area.sh IMAGE mtd4.bin --write    does it
@@ -16,7 +17,7 @@ image_ok "$IMAGE" || die "$IMAGE: $WHY"
 say "image: $IMAGE, $IMG_SECTORS sectors, md5 $(file_md5 "$IMAGE"), checksums good"
 
 # On the second run the settings in flash may already be ours, then only the disk part has to fit
-$BB dd if=$FLASH_DEV of="$T/now" bs=262144 count=1 2> /dev/null
+flash_get > "$T/now"
 if env_vars "$T/now" | $BB grep -q '^fn_boot='; then
 	say "U-Boot settings are already ours, skipping the preflight for them"
 else

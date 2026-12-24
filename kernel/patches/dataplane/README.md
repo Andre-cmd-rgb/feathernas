@@ -1,7 +1,7 @@
 # Dataplane patches
 
 Faster SMB3 copies on the TS-219P+ (88F6282, one ARMv5 core, two disks in RAID1).
-19 commits for Linux 6.18.71, for `git am` on tag `base` after `kernel/patches/fixes`. `crypto` and `shares` can
+19 commits for Linux 6.18.71, for `git am` on `v6.18.71` after `kernel/patches/fixes`. `crypto` and `shares` can
 be added in any order: eight combinations were tried, and the order makes no difference to the source.
 
 **Always use it together with `kernel/patches/fixes/`.** Without those patches Windows 11 cannot copy files
@@ -162,7 +162,7 @@ reads should come from sdb: `echo writemostly > /sys/block/md0/md/dev-sda3/state
 
 Set `stable_writes` before mounting. Without it, a page that changes while it is being written can reach the two
 disks in different versions. That is harmless, the page is written again, unless the file is deleted first. Then the
-monthly check reports differences that mean nothing. I saw this on the unpatched kernel, with local programs
+monthly check reports differences that mean nothing. This was seen on the unpatched kernel, with local programs
 only, and it was gone with the setting. After that, a difference found by the check is a real warning.
 
 Those speeds are from the start of the disks. Towards the end a disk like this has about half, and then the

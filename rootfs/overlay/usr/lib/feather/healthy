@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Decides that this start is good: everything needed to reach and use the NAS works for 30 s in a row.
 # Only then the boot tools make this image the one that starts next time as well.
 set -u

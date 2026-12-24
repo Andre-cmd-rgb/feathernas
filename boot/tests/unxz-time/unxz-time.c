@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* How long does this processor need to unpack a kernel image? Uses the kernel's own XZ code in the same
  * one-shot mode as the start of a zImage. The chip's watchdog leaves 21 s for this and the first steps of
  * the kernel. Reads one file, writes nothing.   usage: unxz-time IMAGE

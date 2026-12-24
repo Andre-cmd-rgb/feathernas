@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Readable report of cachealias.so: cachealias-report.py REPORT System.map [function pattern]"""
 import bisect
 import re

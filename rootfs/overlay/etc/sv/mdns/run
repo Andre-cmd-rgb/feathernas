@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Answers to feathernas.local for Windows, macOS and phones
 exec > /dev/kmsg 2>&1
 # It remembers every answer that anybody sends. With this limit nobody can fill the memory through it

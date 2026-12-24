@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Samba's own SMB2 tests, one line per result, to compare two kernels. Usage: samba_tests.sh OUT.txt
 # Many of them fail with every ksmbd 6.18, so only the difference counts:
 #   diff <(sort before.txt) <(sort after.txt)

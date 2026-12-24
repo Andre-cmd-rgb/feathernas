@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Wrap a zImage (with its device tree appended) as the one image file that U-Boot starts.
 
   mkimage.py make  zImage OUT [name]     write OUT: uImage header, zImage, zeros up to a whole sector

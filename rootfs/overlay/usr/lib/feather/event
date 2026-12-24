@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Called by feather-board when something was plugged in or out
 exec > /dev/kmsg 2>&1
 case $1 in

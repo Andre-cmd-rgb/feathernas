@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
 # The benchmark module in the emulator: only the comparison with software means anything here.
 . /test/stats.sh
 p=/sys/module/marvell_cesa/parameters/cmac_min_len

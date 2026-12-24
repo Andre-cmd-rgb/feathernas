@@ -30,7 +30,7 @@ You do not need to report these:
   not ask for it, pull the plug** and plug the NAS in again.
 - **A disk with a QNAP system next to a featherNAS disk is dangerous.** If QNAP's system starts from it, it erases the
   featherNAS disk without asking.
-  [Wipe such a disk on another computer first](boot/docs/install-plan.md#wipe-a-qnap-disk-on-another-computer).
+  [Wipe such a disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 - **The web page is not encrypted.** Whoever can listen in on the network can read the password while you sign in,
   and use your session.
 - **Whether file transfers are signed is up to the PC.** Windows 11 24H2 asks for it. Without signing, somebody in the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 KSMBD_TOOLS_FEATHER_VERSION = 3.5.7
 KSMBD_TOOLS_FEATHER_SOURCE = ksmbd-tools-$(KSMBD_TOOLS_FEATHER_VERSION).tar.gz
 KSMBD_TOOLS_FEATHER_SITE = https://github.com/cifsd-team/ksmbd-tools/releases/download/$(KSMBD_TOOLS_FEATHER_VERSION)

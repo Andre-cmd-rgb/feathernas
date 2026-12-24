@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Shared by Test-Speed.ps1 and Test-Integrity.ps1. Windows PowerShell 5.1. Changes no settings.
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'

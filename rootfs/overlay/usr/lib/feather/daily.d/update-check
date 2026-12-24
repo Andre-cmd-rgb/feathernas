@@ -1,2 +1,3 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 exec /usr/lib/feather/update check > /dev/null

@@ -4,6 +4,7 @@
 #   update install [FILE]    checks and stores FILE (or downloads it), arms one trial start
 #   update status            prints JSON
 #   update rollback          the next start uses the other version
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -u
 run=/run/feather tool=/usr/lib/feather/feather-tool boot=/usr/lib/feather/boot-ctl key=/etc/feather-update.pub
 url=$(sed -n 's/^url *= *//p' /etc/feather/update.conf 2> /dev/null)

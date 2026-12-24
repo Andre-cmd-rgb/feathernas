@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* nasbench - measure one layer of the NAS at a time, with the CPU time it takes.
  *
  *   nasbench read  PATH [-s MiB] [-b KiB] [-c]     sequential read (O_DIRECT, -c: through the page cache)

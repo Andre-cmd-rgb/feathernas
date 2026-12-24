@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The QTS-side scripts, run by QTS's own shell and BusyBox 1.01 against fake disks and flash.
 
   FEATHER_QTS_ROOT=/dir FEATHER_UBOOT=/path/mtd0.bin ./test_qts.py [quick] [native]      (root, Linux)
 
-FEATHER_QTS_ROOT is the unpacked first RAM disk (initrd.boot) of QNAP's public TS-219 firmware. It runs in
+FEATHER_QTS_ROOT is the unpacked first RAM disk of QTS, see boot/README.md. It runs in
 a chroot through qemu-arm-static. Disks and flash are files behind loop devices. After every simulated
 power cut the result is given to the real U-Boot code (if FEATHER_UBOOT is set): it must start QTS or a
 complete image of ours, and the interrupted script must work when it is run again.
@@ -33,7 +34,7 @@ else:
     print("note: FEATHER_UBOOT is not set, results are not checked with U-Boot")
     sys.exit(0)
 
-W = os.environ.get("FEATHER_WORK", "/root/work/boot/qtest")
+W = os.environ.get("FEATHER_WORK", os.path.expanduser("~/.cache/feathernas/boot-qtest"))
 R = W + "/root"
 A = int(L["AREA_LBA"])
 SECTORS = 1953525168
@@ -120,7 +121,7 @@ class Nas:
                 os.mknod(p, 0o60600, os.stat(dev).st_rdev)
             if n in disks:
                 b = R + "/sys/block/" + n
-                host = {"sdb": 2, "sda": 3}[n]                       # as on the owner's NAS: ports 0 and 1
+                host = {"sdb": 2, "sda": 3}[n]                       # ports 0 and 1, named as QTS does
                 os.makedirs(b)
                 os.symlink("../../devices/platform/sata_mv.0/ata%d/host%d/target%d:0:0/%d:0:0:0" % (host + 1, host, host, host), b + "/device")
                 put(b + "/size", "%d\n" % SECTORS)
@@ -220,7 +221,7 @@ class Nas:
         r = u.run()
         if r.how != "BOOT":
             return r.how
-        at, slot = r.regs[3], None
+        at = r.regs[3]
         if bytes(u.uc.mem_read(at, 9)) == b"QTSKERNEL":
             return "QTS"
         return "OURS" if bytes(u.uc.mem_read(at, len(ZIMAGE))) == ZIMAGE else "GARBAGE"
@@ -415,7 +416,7 @@ def one_bay(nas):
 
 
 def review_cases(nas):
-    """Found by the independent review of 24 Dec 2026."""
+    """QTS about to copy its swap, a disk that refuses to be written, settings that somebody else has changed."""
     area, env = "write-boot-area.sh /tmp/f/img /tmp/f/old --write", "write-uboot-env.sh /tmp/f/new /tmp/f/old --write"
     undo = "uninstall.sh /tmp/f/old /tmp/f/new --write"
     nas.reset()

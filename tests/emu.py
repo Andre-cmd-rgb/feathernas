@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The emulated NAS: disks, boot loader, board controller, network neighbour and QEMU itself.
 
 Runs without root. Nothing leaves the emulator: QEMU's user network only passes our own connections in

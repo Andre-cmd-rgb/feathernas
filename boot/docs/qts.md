@@ -5,7 +5,7 @@
 
 | Case | What happens | So |
 |---|---|---|
-| **A disk with a QNAP system is in the NAS too**: from another QNAP, or your own old QTS disk | QTS starts from that disk and takes the other one for a new, empty one. It gives it new partitions **without asking**, about 80 to 95 s after the start in the test, whichever bay it is in | never put such a disk next to a featherNAS disk. [Wipe it on another computer first](install-plan.md#wipe-a-qnap-disk-on-another-computer) |
+| **A disk with a QNAP system is in the NAS too**: from another QNAP, or your own old QTS disk | QTS starts from that disk and takes the other one for a new, empty one. It gives it new partitions **without asking**, about 80 to 95 s after the start in the test, whichever bay it is in | never put such a disk next to a featherNAS disk. [Wipe it on another computer first](../../docs/install.md#wipe-a-qnap-disk-on-another-computer) |
 | **Somebody uses QTS's setup** on its web page | it erases the disks. **It asks for no password**: anybody in the same network can do it while QTS runs | use QTS only with a cable straight from the PC, or in a network where you trust everybody. Set nothing up there. If it appears without your asking, pull the plug |
 
 Looking at the web page and at all pages of the setup wrote nothing.
@@ -63,11 +63,11 @@ found its own system on a disk. That is the first case above.
 
 ## During the install
 While QNAP's own partitions still exist, our area lies inside QTS's swap mirror `md2`.
-Seen on the live NAS:
+Seen on a real NAS:
 - QTS makes `md2` anew at every start, with one disk, then copies that half over the other one (90 to 105 s
   after the start). Both halves hold the same image. The markers may differ, and then one disk's win. That
   cannot break the "once only" rule: the copy happens only while QTS runs, and U-Boot has armed the markers
-  again on the way to QTS anyway. Every combination that can result was tested (`tests/test_uboot.py`).
+  again on the way to QTS anyway. Every combination that can result was tested (`boot/tests/test_uboot.py`).
 - `mdadm` writes its header at sector 1060264 of the partition, our area ends at 1036856. `mkswap` writes the
   first 4 KB.
 - QTS fills swap from the front, our area begins after 442 MB, and none was in use. If QTS ever swapped that
@@ -79,7 +79,7 @@ only one of them set up, the other still holds a QNAP system, and that is the fi
 
 ## Can QTS undo our settings?
 `check_bootcmd.sh` runs at every start and rewrites `bootcmd` if its first word is `cp.b` or `cp.l`. Ours is
-`run`. Checked on the live NAS; the preflight checks it again. QNAP's own tool `ubootcfg` reads our block
+`run`. Checked on a real NAS; the preflight checks it again. QNAP's own tool `ubootcfg` reads our block
 completely and writes it back unchanged. A firmware **update** of QTS was not looked at: do not update it.
 
 ## The rescue system in practice

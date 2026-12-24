@@ -1,5 +1,6 @@
 #!/bin/sh
 # MADE BY boot/pc/join.sh FROM image/boot-ctl.in AND common/area.sh. DO NOT EDIT
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Which image starts next. Runs in our own system, stage 1 (images in the boot area of the disks).
 #   boot-ctl good          this start works: confirm it. Must be called after every good start
 #   boot-ctl good first    the same, by hand, for the very first start on a NAS. See below
@@ -18,6 +19,7 @@
 # reach. Somebody has to log in and say "boot-ctl good first" within 15 minutes, otherwise it restarts, and
 # U-Boot brings QTS back.
 HERE=${0%/*}
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
 # Works with BusyBox 1.01 and bash 3.2 (QTS) as well as with a current BusyBox.
 #

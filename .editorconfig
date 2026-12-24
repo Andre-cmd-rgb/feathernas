@@ -1,0 +1,32 @@
+# https://editorconfig.org. The style in words: CONTRIBUTING.md
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = tab
+
+[*.{py,rs,ps1}]
+indent_style = space
+indent_size = 4
+
+[*.{js,css,html,json,toml,yml,md}]
+indent_style = space
+indent_size = 2
+
+# QEMU has a style of its own, and these become part of it
+[bench/{crypto/model/mv_cesa.c,transfer/emu/nic/mv643xx_eth.c}]
+indent_style = space
+indent_size = 4
+
+[bench/transfer/**.sh]
+indent_style = space
+indent_size = 2
+
+# Made by git. A space at the end of a line means something there
+[*.{patch,diff}]
+trim_trailing_whitespace = false
+insert_final_newline = unset
+indent_style = unset
