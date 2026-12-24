@@ -5,7 +5,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
-  <img src="docs/images/home-light.png" width="640" alt="The home page: everything is fine, storage, processor, memory, network speed, two healthy disks, three folders">
+  <img src="docs/images/home-light.png" width="640" alt="The home page: everything is fine, the network speed as a graph, processor, memory and temperature as rings, the NAS with its two disks and how much is free, three folders">
 </picture>
 
 *The page with made-up demo data. The speeds in the picture are not measurements.*
@@ -19,6 +19,13 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 </picture>
 
 *The files in the browser: look, upload, download, rename, delete and take it back.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/downloads-dark.png">
+  <img src="docs/images/downloads-light.png" width="640" alt="Downloads: a line says that others see an address of the VPN, below it a list of torrents with how far they are, and on the right the folder and the speed for all of them">
+</picture>
+
+*Torrents that the NAS loads by itself, through your VPN.*
 
 ## Is it for you?
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
@@ -121,7 +128,7 @@ cargo run -p featherd -- --demo=setup    # the first start of a new NAS
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-dark.png">
-  <img src="docs/images/setup-light.png" width="640" alt="The setup asks how two disks should work: safe, big or separate">
+  <img src="docs/images/setup-light.png" width="640" alt="The setup asks how two disks should work: safe, big or separate. Beside it stands the NAS with its two disks">
 </picture>
 
 ## Build it
