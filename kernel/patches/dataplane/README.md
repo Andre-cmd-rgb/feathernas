@@ -27,7 +27,7 @@ With the patches:
 | | unsigned | signed | encrypted |
 |---|---|---|---|
 | READ | **0 copies** | 1 copy | 1 copy |
-| WRITE | **1 copy** | 2 copies, unchanged | 2 copies, unchanged |
+| WRITE | **1 copy** | 2 copies, 1 with [`writes`](../writes/README.md) | 2 copies, unchanged |
 
 One copy is the minimum for WRITE: the network chip puts headers and data of each packet into one buffer,
 so the data is never aligned to pages.
@@ -179,8 +179,6 @@ it still fits an 8 KiB buffer. 9000 would need 16 KiB for each packet, in one pi
   clearly ahead on the NAS, it is worth a patch. Guessing is not.
 - **Skipping the second L2 invalidation after DMA**: probably safe on this CPU, small gain, and the price of
   being wrong is corrupt data.
-- **Receiving signed WRITEs without the extra copy**: possible, `ksmbd_sign_smb3_pdu()` already takes a list
-  of buffers. It touches the code of the crypto series, so it is left for later.
 - **The 7.5 change that separates receive and worker threads**: it uses a second CPU core.
 
 ## RAID1
