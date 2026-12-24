@@ -2377,6 +2377,96 @@ def refusing_stretch(s):
     check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
 
 
+@test("The last disk refuses everything, also after the restart: all old files can be read over SMB and on the page, and nothing makes it worse")
+def only_reading(s):
+    """In v15 the data area was not opened at all then: "check that they are plugged in", although everything was still there"""
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 24 << 20, 1)
+    n.smb("mkdir Old; cd Old; put src.bin a.bin; put src.bin b.bin; mkdir Deeper; cd Deeper; put src.bin c.bin")
+    n.sh("sync")
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    n.fault(0, fail=True)
+    n.smb("put src.bin newer.bin")
+    n.sh("sync -f /srv/data", seconds=200)
+    check(n.wait(lambda: s.status()["missing"] == 1 and "failed-sda" in alerts(n), 120, 3), f"{s.status()} {alerts(n)}")
+    # The power fails in the middle of many small files, and from then on the disk refuses everything. So the journal stays as it is:
+    # some folders point to things that are not there
+    n.sh("(cd /srv/data/Files; mkdir small; i=0; while :; do echo $i > small/$i; mkdir -p small/d$((i % 40)); mv small/$i small/d$((i % 40))/; "
+         "rm -rf small/d$(((i + 20) % 40)); i=$((i + 1)); done) > /dev/null 2>&1 &")
+    time.sleep(40)
+    n.kill()
+    everything = {"bad_write": [[0, os.path.getsize(s.b.path) // 512]]}
+    older = hashlib.sha256(s.a.read(AREA_END, 65536)).hexdigest()  # md's notes and the start of the file system
+    spare = s.disk("spare.img")
+    s.boot([spare, s.b], odd={1: everything})
+    s.up(600)
+    check(n.wait(lambda: "readonly: The disk with your files does not accept anything new. Everything on it can still be read" in alerts(n), 120, 3),
+          f"not opened: {alerts(n)} {n.sh('cat /proc/mdstat; grep srv /proc/mounts; dmesg | grep -v Child | tail -20')}")
+    check("before you restart the NAS" in alerts(n) and "Check that they are plugged in" not in alerts(n), f"{alerts(n)}")
+    check(re.search(r" /srv/data ext4 ro,", n.sh("cat /proc/mounts")) and n.sh("cat /sys/block/md0/md/array_state") == "readonly", n.sh("grep srv /proc/mounts; cat /sys/block/md0/md/array_state"))
+    services = lambda: n.sh("pidof ksmbd.mountd; pidof featherd; sv status /etc/sv/files | sed 's/).*//'")
+    before = services()
+
+    def readable(what):
+        for f in ("Old/a.bin", "Old/b.bin", "Old/Deeper/c.bin", "newer.bin"):
+            folder, name = os.path.split(f)
+            out = n.smb(f'cd "{folder or "."}"; get {name} back.bin')
+            check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"{what}: {f} over SMB: {out}")
+    readable("only the disk that refuses")
+    b = owner(n)
+    q = urllib.parse.quote
+
+    def page(path, body=None):
+        r = urllib.request.Request(b.base + path, data=body and body.encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        try:
+            with urllib.request.urlopen(r, timeout=300) as a:
+                return a.read()
+        except urllib.error.HTTPError as e:
+            return e.read()
+    files = lambda body: [json.loads(x) for x in page("/api/files", body).decode().split("\n") if x]
+    names = {x[1] for x in files(f"do=list&path={q('Files/Old')}") if isinstance(x, list)}
+    check(names == {"a.bin", "b.bin", "Deeper"}, f"the list on the page: {names}")
+    got = files(f"do=get&path={q('Files/Old')}&name=a.bin")[-1]
+    check(hashlib.sha256(page("/get/" + got["id"])).hexdigest() == want, f"download on the page: {got}")
+    # Nobody may believe that something was saved
+    for what in ("put src.bin new.bin", "del newer.bin", "rename newer.bin other.bin", "mkdir new"):
+        out = n.smb(what)
+        check("WRITE_PROTECTED" in out, f"{what}: {out}")
+    got = files(f"do=del&path=Files&name={q('newer.bin')}&how=bin")[-1]
+    check(got.get("ok") is False, f"deleted on the page: {got}")
+    out = n.ssh("/usr/lib/feather/disks replace sda") + n.err
+    check("no other one can be filled from it" in out, f"replace: {out}")
+    # What the journal has left behind: an error for this one file at most, and everything goes on
+    out = n.smb("cd small; ls; recurse; ls")
+    n.ssh("find /srv/data/Files/small -type f -exec cat {} + > /dev/null", seconds=200)
+    files(f"do=list&path={q('Files/small')}")
+    note("Damaged entries after the power cut", n.sh("dmesg | grep -c 'EXT4-fs error' || true") + " in the log of the kernel")
+    check(services() == before, f"a service has started again: {before} -> {services()}")
+    readable("after looking into the damaged folder")
+    # The other half is there as well, with older files: it is not taken, and not touched
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    s.boot([s.a, s.b], odd={1: everything})
+    s.up(600)
+    words = r"mirror: Disk 1 has your files as they were on \d+ \w+ at \d\d:\d\d\. If you need those: shut the NAS down, take Disk 2 out and start it again\. Do not erase either of them\."
+    check(n.wait(lambda: re.search(words, alerts(n)) and "readonly: The disk with your files" in alerts(n), 120, 3), f"the older half: {alerts(n)}")
+    readable("with the older half next to it")
+    check(hashlib.sha256(s.a.read(AREA_END, 65536)).hexdigest() == older, "the older half was written")
+    # And if it works again, everything is as before
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    s.boot([None, s.b], odd=True)
+    s.up(600)
+    check(n.wait(lambda: "readonly" not in alerts(n), 60, 3) and "could not store everything" in notes(n), f"it works again: {alerts(n)} {notes(n)}")
+    out = n.smb("put src.bin works.bin")
+    check(n.code == 0 and "NT_STATUS" not in out, f"it works again: {out}")
+    readable("it works again")
+
+
 @test("The last disk refuses only the journal: noticed without another save, and the time in the message is right")
 def refusing_journal(s):
     n = s.mirror()
@@ -2969,6 +3059,11 @@ cat >> /tmp/wl-all.sh <<-'END'
 	cat /tmp/wl/trigger > /dev/null; cat /tmp/wl/store > /dev/null; sleep 1
 	[ -z "$(ls $seen | grep '^busy-')" ] || echo "WRONG: the disk answers, and it still counts as busy"
 	rm $seen/md0.refused; look; [ -z "$(said)" ] || echo "WRONG: mounted again, and still: $(said)"
+	# Opened for reading only: one sentence, no new mark, nothing is stopped again
+	rm -f /tmp/wl/refused $run/disks-refused; : > $run/only-read-md0; look; look
+	grep -q "^The disk with your files does not accept anything new" $alerts/readonly || echo "WRONG: nobody says that it can only be read"
+	[ ! -e /tmp/wl/refused ] && [ -z "$(ls $seen | grep '^busy-')" ] || echo "WRONG: a new mark, or stopped again: $(ls /tmp/wl $seen)"
+	rm $run/only-read-md0; look; [ -z "$(said)" ] || echo "WRONG: opened normally, and still: $(said)"
 	# A look that hangs all the same
 	up > $seen/looked; guard & sleep 7
 	grep -q "^The NAS cannot check itself" $alerts/watch || echo "WRONG: nobody says that a look hangs"

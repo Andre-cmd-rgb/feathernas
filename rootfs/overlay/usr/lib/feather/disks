@@ -179,19 +179,71 @@ start_array() { # device uuid
 	}
 }
 
+# --- When the last disk does not take anything any more ---
+# Everything on it can still be read, but the normal way of opening a file system writes. Then md and ext4 are opened for reading only,
+# without the journal. A file system that is only damaged is repaired, and each start tries the normal way first
+
+hurt() { # md: has a disk refused something since it was opened? With RAID 0 only e2fsck knows
+	[ "$(attr "$1" array_state)" != broken ] && ! grep -q write_error /sys/block/"$1"/md/dev-*/state 2> /dev/null || return 0
+	case $(attr "$1" level):$out in raid0:*"rror writing"* | raid0:*"while writing"* | raid0:*"nput/output error"*) return 0 ;; esac
+	return 1
+}
+refuses() { # md: and does it refuse the next write, too? One bad spot is no reason. In a mirror one disk that takes it is enough
+	hurt "$1" || return 1
+	for m in /sys/block/"$1"/md/dev-*; do
+		grep -q in_sync "$m/state" || continue
+		m=${m##*dev-}
+		if dd if=/dev/zero of="/dev/${m%%[0-9]*}" bs=4096 seek=$(((AREA_LBA + PROBE) / 8)) count=1 conv=notrunc,fsync 2> /dev/null; then
+			[ "$(attr "$1" level)" = raid0 ] || return 1
+		elif [ "$(attr "$1" level)" = raid0 ]; then return 0; fi
+	done
+	[ "$(attr "$1" level)" != raid0 ]
+}
+check_fs() { # option md: e2fsck, but no step further once the disk refuses everything: half a repair can make it worse. Sets out and code
+	out=''
+	e2fsck "$1" "/dev/$2" > $run/e2fsck.out 2>&1 &
+	pid=$!
+	while sleep 0.2 && kill -0 $pid 2> /dev/null; do ! refuses "$2" || kill -9 $pid; done
+	wait $pid
+	code=$?
+	out=$(cat $run/e2fsck.out)
+	echo "$out"
+}
+reopen() { # md [option]: the same disks once more
+	id=$uuid held=$(ls "/sys/block/$1/slaves")
+	[ "$1" = md0 ] || id=$uuid2
+	mdadm --stop "/dev/$1"
+	mdadm --assemble ${2:-} --run "/dev/$1" --uuid="$id" $(for p in $held; do echo "/dev/$p"; done)
+}
+only_read() { # device directory
+	echo "$1 does not take anything any more, it is opened for reading only"
+	! mountpoint -q "$2" || umount "$2"
+	reopen "$1" --readonly
+	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
+	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/$1" "$2" || return 1
+	: > "$run/only-read-$1" # "watch" says it
+	# For the note, as soon as it is opened in the normal way again
+	[ -e /etc/feather/disks-refused ] || { date +%s > /etc/feather/disks-refused; $lib/settings save & }
+}
+
 mount_data() { # device directory
 	mountpoint -q "$2" && return 0
-	out=$(e2fsck -p "/dev/$1" 2>&1)
-	code=$?
-	echo "$out"
+	rm -f "/run/feather/only-read-$1"
+	check_fs -p "$1"
+	if refuses "$1"; then only_read "$1" "$2"; return; fi
+	# md had to give up, but the disk takes the next write: once more from the start
+	[ "$(attr "$1" array_state)" != broken ] || { reopen "$1"; check_fs -p "$1"; }
 	case $out in *"with errors, check forced"*) fault=1 ;; *) fault='' ;; esac
 	# Later in a run it was not the power: the disks were gone for a moment. And a file system that had stopped because of an error
 	# leaves its journal open as well
 	case $c:$fault:$out in start::*"recovering journal"*) $lib/last-end dirty ;; esac
 	if [ $code -ge 4 ]; then
 		echo "$1 needs repair"
-		e2fsck -fy "/dev/$1"
-		[ $? -lt 4 ] || return 1
+		check_fs -fy "$1"
+		if [ $code -ge 4 ]; then
+			hurt "$1" && only_read "$1" "$2" # the last way
+			return
+		fi
 		fault=1
 	fi
 	# While a page is on its way to both disks, nobody may change it. Otherwise each disk may get another version of it, and the
@@ -200,7 +252,8 @@ mount_data() { # device directory
 	rm -f "/run/feather/watch/$1.refused" # "watch" has stopped it because something was lost. This is a new beginning
 	# noatime: reading must not write. commit=15: fewer interruptions of a large copy; what a client
 	# asks to be flushed is on disk at once anyway
-	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2"
+	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2" || hurt "$1" || return 1
+	if ! mountpoint -q "$2" || refuses "$1"; then only_read "$1" "$2"; return; fi
 	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
 	{ [ -z "$fault" ] && [ ! -e /etc/feather/disks-refused ]; } || say_repaired "$2"
 }
@@ -267,6 +320,16 @@ stop() { # md0 md1
 # A disk came back (cable, tray): put it into the mirror again
 readd() {
 	running md0 && [ "$mode" = mirror ] || return 0
+	if [ -e $run/only-read-md0 ]; then
+		# Nothing can be filled from a disk that does not take md's own notes. And never choose the older files, or erase them
+		that=$(ls /sys/block/md0/slaves | head -n 1)
+		for p in $(halves "$uuid"); do
+			[ "$p" != "$that" ] || continue
+			last=$(date -D '%a %b %d %H:%M:%S %Y' -d "$(mdadm --examine "/dev/$p" | sed -n 's/^ *Update Time : //p')" +%s)
+			alert mirror "$($lib/disk-name "${p%%[0-9]*}") has your files as they were on $(stamp "$last"). If you need those: shut the NAS down, take $($lib/disk-name "${that%%[0-9]*}") out and start it again. Do not erase either of them."
+		done
+		return 0
+	fi
 	note_failed
 	mdadm --manage /dev/md0 --remove detached 2> /dev/null
 	degraded md0 || { rm -f /run/feather/alerts/mirror; return 0; }
@@ -473,6 +536,7 @@ replace() {
 	check_disk "$1"
 	case $mode in mirror | single) ;; *) fail "Only a mirror has a second half." ;; esac
 	running md0 || fail "The data area is not running."
+	[ ! -e $run/only-read-md0 ] || fail "The disk with your files does not accept anything new, so no other one can be filled from it. Copy your files to another computer first."
 	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
 	# Not the one that has more. After a restart it is in use, and then the other one can be erased
 	for p in $(own_files "$1"); do

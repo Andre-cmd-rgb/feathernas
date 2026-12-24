@@ -28,6 +28,7 @@ GROUPS = {
     "cuts": {"rules_cut"},
     "disks": {"replace", "late_disk", "extra_disk"},
     "refusing": {"refusing_disk", "refusing_journal"},
+    "reading": {"only_reading"},
     "spots": {"unreadable_spot", "refusing_stripe", "refusing_stretch"},
     "differences": {"bad_spots"},
     "pulled": {"good_disk_pulled", "failed_alone"},
