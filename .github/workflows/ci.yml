@@ -58,6 +58,9 @@ jobs:
         id: rust
         if: ${{ !cancelled() }}
         run: bash .github/scripts/rust.sh
+      - name: Licences of the Rust crates
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: bash .github/scripts/crates.sh "$RUNNER_TEMP/crates"
       - name: Web tests
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         run: bash .github/scripts/checks.sh "Web tests" web

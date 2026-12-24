@@ -32,9 +32,7 @@ cp -R "$WORK/br/legal-info" "$d/buildroot/"
 unknown=$(awk -F'","' 'NR > 1 && ($3 == "unknown" || $4 == "" || $4 == "not saved") {print $1}' "$d/buildroot/legal-info/manifest.csv" | tr -d '"' | tr '\n' ' ')
 [ -z "$unknown" ] || note "Licences" "Buildroot knows no licence text for: $unknown"
 
-(cd "$repo/web" && cargo vendor --locked --quiet "$d/rust-crates" > /dev/null)
-none=$(for c in "$d"/rust-crates/*/; do compgen -G "$c"'[Ll][Ii][Cc][Ee][Nn]*' > /dev/null || basename "$c"; done | tr '\n' ' ')
-[ -z "$none" ] || failed "Sources" "no licence text in the crates: $none"
+bash "$repo/.github/scripts/crates.sh" "$d/rust-crates" || exit
 docs=$(rustup run "$RUST" rustc --print sysroot)/share/doc/rust
 cp -R "$docs/COPYRIGHT-library.html" "$docs/licenses" "$d/rust/" || failed "Sources" "no licence texts of Rust in $docs"
 
