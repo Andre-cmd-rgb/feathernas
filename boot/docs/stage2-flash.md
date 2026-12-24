@@ -47,7 +47,7 @@ another way: a header in the flash that U-Boot uses up at the first start of a n
 | 0x880000 | 6.5 MB | QTS | **copy 2** |
 | 0xf00000 | 512 KB | QTS | our settings, two erase blocks |
 | 0xf80000 | 256 KB | QTS | the first choice: empty means copy 1 |
-| 0xfc0000 | 256 KB | QTS | spare |
+| 0xfc0000 | 256 KB | QTS | one line that says that our system is installed here. Without it nothing of ours writes to any of these places |
 
 An image has 5.7 MB today. **Above 6.5 MB, two copies do not fit.**
 

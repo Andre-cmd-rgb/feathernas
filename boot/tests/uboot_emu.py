@@ -14,8 +14,11 @@ import hashlib
 import struct
 import zlib
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_PROT_ALL
-from unicorn import arm_const as A
+try:
+    from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_PROT_ALL
+    from unicorn import arm_const as A
+except ImportError:                             # the made-up settings and images at the end need no emulator
+    Uc = None
 
 BASE = 0x5FFE00                      # file offset 0 is loaded here (boot header is 0x200 long)
 CODE_END = 0x672628
