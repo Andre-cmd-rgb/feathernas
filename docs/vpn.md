@@ -1,0 +1,90 @@
+# Torrents and the VPN
+
+What it promises, how it is built, and what it cannot do. The names of files and commands are in
+[INTERFACES.md](../rootfs/INTERFACES.md#the-vpn-of-the-torrents), the code is in `web/feather-ctl/src/vpn`.
+
+## Two ways, and no third one
+The owner chooses once how torrents go out. The choice is one word in one file, and only the owner changes it.
+
+| | Through the VPN | Through the normal network |
+|---|---|---|
+| Others in the torrent see | an address of the VPN | the address of the home |
+| The torrent program lives | in a network of its own, "the room", with the tunnel and nothing else | in the normal network, behind firewall rules for its user |
+| If something breaks | nobody is reachable. Torrents wait | |
+| It reaches the home or the NAS itself | no | no, except for the router's name server |
+
+**There is no way from one to the other by accident.** Without the word nothing starts. A word that cannot be read counts as "VPN".
+Changing it is refused while a torrent program runs. A lost key, a deleted setting or signing out leaves the word as it is.
+
+## The room
+A network namespace of Linux. Three things make it tight:
+1. **There is nothing in it but `lo` and `wg0`.** No rule has to forbid anything, because no other way exists. The kernel makes `wg0` directly in
+   the room, but its encrypted packets go out through the network from which it was made. That is how WireGuard was designed.
+2. **One door.** Whoever starts the torrent program calls `world::enter()`, as root, right before `chroot` and the change of the user. It
+   looks at the room itself and refuses if anything is not as it should be: not there, the normal network in its place, another
+   interface in it.
+3. **The room is older than the tunnel and outlives it.** It is there as soon as the NAS starts. The service `vpn` may crash, the
+   server may change, the key may be wrong: the program stays where it is and reaches nobody.
+
+Then two nets below that should never catch anything: every 16 seconds the service looks whether a process of the torrent user is outside
+of the room, and ends it. And private addresses are unreachable in the tunnel too, except for its name server.
+
+## Setting it up
+The NAS needs the WireGuard file of a VPN provider. With Mullvad, on a PC:
+1. Open [mullvad.net/account/wireguard-config](https://mullvad.net/account/wireguard-config) and log in with your account number.
+2. Platform: **Linux**. Then **Generate key**.
+3. Choose a **country**. If you can leave city and server at "All", do that: then the NAS can change the server by itself.
+4. **Download file**. It ends with `.conf` or `.zip`.
+5. Drop it on the page Downloads.
+
+Use this key only for the NAS, not on another device as well. At Mullvad it counts as one of 5 devices. The steps are from Mullvad's guides of
+December 2026. The account number never gets to the NAS.
+
+**What the NAS reads in it:** the private key, address, name server, size of packets, and the servers with their keys. Commands (`PostUp` and so on) are
+never run.
+**Refused** are a server in the home network, also if a name leads there, files with different keys, and a file that sends only a part through the
+VPN. If a server has a name, that name is the only one that is ever looked up outside of the tunnel.
+**A zip** is opened by the browser. The NAS keeps up to 32 servers of one country and takes another one by itself when one does not answer.
+**On its way to the NAS** the content is sealed, because the page is not encrypted: the NAS makes a key for this one time, and the page closes the file with
+it. That helps against somebody who only listens in the Wi-Fi, not against somebody who changes the page on its way.
+
+featherNAS is not made by Mullvad and has nothing to do with them. Their terms allow another WireGuard program together with their files.
+
+## "Is it safe right now?"
+The page shows what the NAS knows itself: what is in the room, whether the torrent program is in it, and the last handshake. To say which
+address others see, the NAS asks `am.i.mullvad.net` **through the tunnel**: after a new server, at most once an hour, and when you press "Check now". So
+Mullvad hears what it knows already. With another provider it is asked only when you press the button.
+
+That question needs TLS. It is done by `ask`, a small C program on mbedTLS in the torrents part. It gets one open connection and one question, becomes
+a user of its own, and from then on the kernel ends it if it does more than read, write and compute. It only accepts certificates from
+Let's Encrypt. Without it everything works, and only the address is not shown.
+
+## The clock
+A WireGuard server refuses a client whose clock is behind its last visit, and certificates have a date. So the tunnel waits until a time server has
+set the clock. If none answers for a minute, the clock chip is enough, as long as it is later than the day this system was built.
+
+## Speed
+WireGuard uses ChaCha20-Poly1305, and this processor has nothing that helps with it.
+**Calculated** from the kernel's assembly: about 850 cycles for 64 bytes of ChaCha20 and 140 for 16 bytes of Poly1305. That is 22 cycles per
+byte, so 70 MB/s if the processor did nothing else. The rest of the work, twice through the network code, comes on top.
+Encryption and the thread that hands the packets over have the lowest priority, so file copies go first (`kernel/patches/vpn`).
+
+## What it does not hide
+- **The VPN provider** sees the address of the home and could see where the traffic goes. Mullvad says that it writes nothing down. It also knows
+  how the account was paid.
+- **The internet provider** sees that a VPN is used, when, and how much.
+- **Whoever watches both ends** can compare times and amounts.
+- **The browser** in which you look for torrents is not in this VPN. That web page sees your address, unless the PC has a VPN of its own.
+- **A private tracker** knows its members by their login.
+- **A file** can be dangerous, wherever it comes from.
+
+"Untraceable" would be a promise that nobody can keep.
+
+## Tests
+`tests/vpn/leaks.py`: the emulated NAS hangs on one cable, and at its other end is a second emulated computer that plays router, a PC at
+home, the internet, a VPN provider with three servers, a tracker and a partner. QEMU records every frame on the cable, outside of the NAS.
+`wire.py` has a short list of what may leave the NAS; everything else is a leak. One case starts the program past the door on purpose, and
+the test fails if the recording does not show it.
+`tests/vpn/escape.c` is a torrent program that was taken over: it tries every way out that we could think of.
+`parts/torrents/ask/test_ask.py`: good and bad certificates. `tests/test_tool.py`: the seal of the page. `tests/vpn/test_page.py`: files and zips in
+the page.
