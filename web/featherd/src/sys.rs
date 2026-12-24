@@ -276,6 +276,8 @@ impl Sys {
             "now": Json::num(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())),
             "conf": self.json("state"),
             "disks": Json::Arr(disks.collect()),
+            // The bay at the left, seen from the front. Null: not known
+            "left": Json::opt(self.set.left_bay()),
             "scan": self.json("disks"),
             "update": self.json("update"),
             "check": self.json("check").get("at").clone(),

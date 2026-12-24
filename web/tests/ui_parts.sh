@@ -2,7 +2,7 @@
 # The page in a real browser. Its own code and style run against a made-up NAS (tests/ui/nas.js), in a wide window,
 # as on a phone and on a large screen. Nothing is shown and nothing leaves this computer: the page is a local file.
 #   tests/ui_parts.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
-#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason)
+#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason), pages (the frame, Settings, Disks)
 #   PAGE=FILE TEST=files tests/ui_parts.sh     only writes the test page. Open it in any browser, the result is at the bottom
 set -eu
 cd "$(dirname "$0")/.."
@@ -26,7 +26,7 @@ page() { # test, style of the result
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 bad=0
-for test in ${TEST:-parts files careful restart looks past bars}; do
+for test in ${TEST:-parts files careful restart looks past bars pages}; do
 	page "$test" hidden > "$t/$test.html"
 	for size in 1280,800 500,740 2560,1440; do
 		dump "$t/$test.html" "$t/dom" 180000 --user-data-dir="$(win "$t/profile-$size")" --window-size=$size || { echo "FAILED: the browser does not start"; exit 1; }

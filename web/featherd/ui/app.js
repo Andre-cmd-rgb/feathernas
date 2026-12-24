@@ -52,8 +52,19 @@ const LINES = {
   down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
+  both: 'M6.5 8L10 4.5 13.5 8M6.5 12l3.5 3.5 3.5-3.5',
+  key: 'M12.5 11a4 4 0 1 0-3.8-2.8L3.5 13.4v3.1h3v-2h2v-2l1.2-1.2a4 4 0 0 0 2.8-.3zM13.5 6.5h.01',
+  leave: 'M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M13 13.5l3.5-3.5L13 6.5M16.5 10H8',
+  colours: 'M10 3.5a6.5 6.5 0 0 0 0 13c1.5 0 1.5-1.2 1-2-.6-1 .2-2 1.3-2H14c1.5 0 2.5-1 2.5-2.5 0-3.7-3-6.5-6.500-6.500zM7 8.500h.01M10 6.500h.01M13 8.500h.01',
+  tag: 'M3.500 4.500a1 1 0 0 1 1-1h5.200l7 7-6.200 6.200-7-7zM7 7h.01',
+  globe: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2 2.800 4.500 2.800 7S12 15 10 17c-2-2-2.800-4.500-2.800-7S8 5 10 3z',
+  newer: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 13.500V7M7.200 9.500L10 6.700l2.800 2.800',
+  before: 'M4.200 11.500A6 6 0 1 0 5.500 6L3.500 8M3.500 4v4h4M10 7v3.300l2.300 1.300',
+  power: 'M10 3v6.500M6.200 5.600a6 6 0 1 0 7.600 0',
+  nas: 'M5 3.500h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.500v13M12 3.500v13',
+  usb: 'M10 17V3.500M7.500 6L10 3.500 12.500 6M10 13.500l-4-2V9M10 11.500l4-2V7',
 };
-const pic = name => s('svg', { class: 'pic', viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
+const pic = (name, cls = '') => s('svg', { class: 'pic ' + cls, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
 
 const num = (n, d) => n.toLocaleString('en', { maximumFractionDigits: d });
 // Disks are sold in units of 1000, but Windows counts free space in units of 1024. Follow both, so
@@ -359,10 +370,12 @@ async function choose(look) {
   if (!r.ok) say(r.text, 'warn');
 }
 // A small picture of each, to click
-const looks = () => choices('look', 'Look', LOOKS.map(look => [look, s('svg', { class: 'mini', viewBox: '0 0 120 62', 'aria-hidden': 'true', 'data-look': look },
-  s('rect', { x: 8, y: 10, width: 44, height: 42, rx: 8 }), s('circle', { cx: 30, cy: 31, r: 12 }), s('circle', { class: 'g', cx: 30, cy: 31, r: 12, 'stroke-dasharray': '48 99', transform: 'rotate(-90 30 31)' }),
-  s('rect', { x: 58, y: 10, width: 54, height: 42, rx: 8 }), s('path', { class: 'u', d: 'M66 45l11-3 14 2 13-6' }), s('path', { d: 'M66 38l9-8 8 4 9-15 12 7' })),
-  h('b', {}, look[0].toUpperCase() + look.slice(1))]), document.documentElement.dataset.look, choose);
+const looks = () => h('fieldset', { class: 'looks' }, h('legend', { class: 'sr' }, 'Look'), LOOKS.map(look => h('label', { class: 'look' },
+  h('input', { type: 'radio', name: 'look', id: 'look-' + look, value: look, checked: look === document.documentElement.dataset.look, onchange: () => { choose(look); } }),
+  h('i', {}, s('svg', { class: 'mini', viewBox: '0 0 120 62', 'aria-hidden': 'true', 'data-look': look },
+    s('rect', { x: 8, y: 10, width: 44, height: 42, rx: 8 }), s('circle', { cx: 30, cy: 31, r: 12 }), s('circle', { class: 'g', cx: 30, cy: 31, r: 12, 'stroke-dasharray': '48 99', transform: 'rotate(-90 30 31)' }),
+    s('rect', { x: 58, y: 10, width: 54, height: 42, rx: 8 }), s('path', { class: 'u', d: 'M66 45l11-3 14 2 13-6' }), s('path', { d: 'M66 38l9-8 8 4 9-15 12 7' }))),
+  h('span', {}, look[0].toUpperCase() + look.slice(1)))));
 
 // --- Parts: windows and dropdowns ----------------------------------------------------------------------------
 
@@ -494,6 +507,20 @@ function pick(title, options, value) {
     show(letter && e.key.toLowerCase());
   });
   return b;
+}
+// A menu: `list` is [text, what it does, key, sign]. `from` has the focus afterwards, `at` is where it opens
+function menu(title, list, from, at) {
+  const items = list.map(([t, go, key, sign]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, sign && pic(sign), t, key && h('small', {}, key)));
+  const d = h('dialog', { class: 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
+    const k = items.indexOf(document.activeElement), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    items.at(to % items.length).focus();
+  } }, items));
+  lift(d, from);
+  if (wide('(min-width: 700px)')) place(d, at);
+  items[0].focus();
+  return d;
 }
 // Under the button if there is room, else above, and never over the edge of the window
 function place(d, r) {
@@ -633,16 +660,16 @@ let tick = [];      // functions that follow the live numbers of the open page
 let timer = 0, quiet = false, known = '';
 
 const main = h('main', { id: 'main', tabindex: -1 });
-const bar = h('header', { class: 'bar' });
+const bar = h('header', { class: 'rail' });
 const run = () => tick.forEach(f => f());
 
-function brand(name) {
-  const box = s('rect', { width: 32, height: 32, rx: 8 }), pen = s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', 'stroke-width': 2.4, 'stroke-linecap': 'round' });
-  box.style.fill = 'var(--main)';
-  pen.style.stroke = 'var(--on-main)';
-  const logo = s('svg', { viewBox: '0 0 32 32', 'aria-hidden': 'true' }, box, pen);
-  logo.style.width = logo.style.height = '1.75rem';
-  return h('strong', { class: 'brand' }, logo, name, me.demo && h('span', { class: 'tag' }, 'Demo'));
+const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 9, fill: 'url(#arc)' }),
+  s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href }, logo(), h('span', {}, name), me.demo && h('span', { class: 'tag' }, 'Demo'));
+const face = name => h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
+async function signOut() {
+  try { await ask('logout', {}); } catch { /* signed out anyway */ }
+  signedOut('');
 }
 function setTitle(t) { document.title = (t ? t + ' · ' : '') + host(); }
 // Properly, so that whoever waits for an answer hears that there is none
@@ -664,7 +691,11 @@ function frame() {
   setTitle(PAGES[page][0]);
   if (fresh || bar.host !== host()) {
     bar.host = host();
-    fill(bar, brand(host()), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))));
+    const you = h('button', { type: 'button', class: 'you', 'aria-haspopup': 'menu', 'aria-label': me.user + ', menu', onclick: () => {
+      you.setAttribute('aria-expanded', 'true');
+      menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect()).addEventListener('close', () => you.removeAttribute('aria-expanded'));
+    } }, face(me.user), h('span', {}, h('b', {}, me.user), h('small', {}, 'Signed in')), pic('both'));
+    fill(bar, brand(host(), '#home'), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))), you);
   }
   bar.querySelectorAll('nav a').forEach(a => a.id === 'nav-' + page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   // Only what is inside the page is drawn again, and the focus stays where it was
@@ -734,7 +765,7 @@ async function poll() {
     live = now;
     if (missed) flow.splice(0, flow.length, ...missed);
     note();
-    if (page === 'home') daily();
+    daily();
     offline(false);
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
@@ -788,10 +819,10 @@ async function recall(day) {
   const size = KEPT.length * (day ? 2 : 1), count = n.length / size;
   return Array.from({ length: count }, (_, i) => ({ at: r.ms - r.age - (count - 1 - i) * r.step, ...read(i * size), top: day && read(i * size + KEPT.length) }));
 }
-// Only while somebody looks at the 24 hours
+// Only while somebody looks at the 24 hours. The page Disks always shows them
 let dayAt = 0;
 async function daily() {
-  if (range <= 600 || (days.length && Math.abs(live.ms - dayAt) < 60000)) return;
+  if (!live || !(page === 'disks' || (page === 'home' && range > 600)) || (days.length && Math.abs(live.ms - dayAt) < 60000)) return;
   dayAt = live.ms;
   try { days.splice(0, days.length, ...await recall(true)); } catch (e) { if (!(e instanceof Gone)) throw e; }
   run();
@@ -948,17 +979,44 @@ function home() {
 const cent = v => Math.round(v * 100) + ' %';
 
 // What the NAS knows and nobody has to ask for: nothing here costs a request
+// Names and values that follow the live numbers. What the NAS does not know is not there
+const follow = lines => h('dl', { class: 'facts' }, lines.map(([t, get]) => {
+  const v = h('dd'), k = h('dt', {}, t);
+  tick.push(() => { const now = get(); k.hidden = v.hidden = !now; if (v.textContent !== now) v.textContent = now || ''; });
+  return [k, v];
+}));
+const cable = () => live?.net && (live.net.link === 0 ? 'Not connected' : !live.net.speed ? 'Connected' : live.net.speed >= 1000 ? live.net.speed / 1000 + ' Gbit/s' : live.net.speed + ' Mbit/s');
+// What the NAS knows and nobody has to ask for: nothing here costs a request
 function thisNas() {
-  const c = conf?.conf || {}, u = conf?.update || {}, speedOf = n => n >= 1000 ? n / 1000 + ' Gbit/s' : n + ' Mbit/s';
-  const lines = [
+  const c = conf?.conf || {}, u = conf?.update || {};
+  return h('section', { class: 'card' }, h('h2', {}, 'This NAS'), follow([
     ['Sent since it is on', () => live?.net && space(live.net.tx)],
     ['Received since then', () => live?.net && space(live.net.rx)],
-    ['Network cable', () => live?.net && (live.net.link === 0 ? 'Not connected' : live.net.speed ? speedOf(live.net.speed) : 'Connected')],
+    ['Network cable', cable],
     ['Disks compared', () => live?.arrays.some(isMirror) && (conf?.check ? day(conf.check) : 'Not yet')],
     ['Updates', () => u.version ? 'One is ready' : u.checked ? 'None on ' + dayOf(u.checked) : null],
-    ['Version', () => c.release || c.version],
-  ].map(([t, get]) => { const v = h('dd'), k = h('dt', {}, t); tick.push(() => { const now = get(); k.hidden = v.hidden = !now; if (v.textContent !== now) v.textContent = now || ''; }); return [k, v]; });
-  return h('section', { class: 'card' }, h('h2', {}, 'This NAS'), h('dl', { class: 'facts' }, lines));
+    ['Version', () => c.release || c.version]]));
+}
+
+// The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message
+const redLight = () => (live?.alerts || []).some(t => !live.notes?.includes(t));
+function scene() {
+  const lamp = (kind, cx, cy, r) => s('circle', { class: 'is-' + kind, cx, cy, r });
+  const slot = (bay, x) => {
+    const d = inside().find(d => d.bay === bay), kind = d && health(d)[0];
+    return [s('rect', { class: d ? 'slot' : 'slot hollow', x, y: 12, width: 35, height: 126, rx: 5 }),
+      ...(d ? [s('path', { class: 'grip', d: `M${x + 9} 22h17M${x + 9} 27h17M${x + 9} 32h17` }), lamp(kind + ' halo', x + 17.5, 126, 6), lamp(kind, x + 17.5, 126, 2.6)] : [])];
+  };
+  const box = s('svg', { class: 'nas', viewBox: '0 0 120 150', 'aria-hidden': 'true' });
+  tick.push(() => {
+    const now = JSON.stringify([inside().map(d => [d.bay, health(d)[0]]), redLight(), live?.net?.link]);
+    if (box.now === now) return;
+    box.now = now;
+    box.replaceChildren(s('rect', { class: 'case', x: 1, y: 1, width: 118, height: 148, rx: 13 }), ...slot(bays()[0], 36), ...slot(bays()[1], 77),
+      lamp(redLight() ? 'bad' : 'good', 18.5, 24, 2.3), lamp(live?.net?.link === 0 ? 'off' : 'good', 18.5, 34, 2.3),
+      s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
+  });
+  return h('div', { class: 'scene' }, box);
 }
 
 // How far back the graphs go, in seconds. All of them the same
@@ -1046,25 +1104,76 @@ function lookAtNew() {
   change(['disks', 'scan']).then(refresh);
 }
 
+// Seen from the front, if the NAS knows it. If not, nobody is sent to the wrong side
+const sideOf = bay => bay > 2 || !conf?.left ? '' : bay === conf.left ? 'left' : 'right';
+const bays = () => conf?.left === 2 ? [2, 1] : [1, 2];
+const spots = n => n ? count(n, 'spot') : 'None';
+// The front of the NAS, as if it was open: what is in each bay. Beside it, what to do and what belongs to both
 function disks() {
   lookAtNew();
-  const scan = conf?.scan || {};
+  const scan = conf?.scan || {}, all = inside();
   const members = new Set((live?.arrays || []).flatMap(a => a.disks));
   const broken = (live?.arrays || []).find(a => isMirror(a) && a.working < a.places);
   const alone = scan.mode === 'single' && scan.data === 'ok';
   const wanted = (broken || alone) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
-  const bays = inside().map(d => d.bay);
-  const sticks = (conf?.disks || []).filter(d => d.usb);
-
-  return [head('Disks', layout(scan)), h('div', { class: 'grid wide' },
-    inside().map(d => oneDisk(d, free(d) && 'Not in use. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing disk.'))),
-    scan.looking ? empty('disks', 'Looking for disks…', 'One can need up to a minute to get going.')
-      : !bays.length ? empty('disks', 'No disks found', 'Push a disk into the NAS until it clicks.')
-        : wanted && [1, 2].filter(b => !bays.includes(b)).map(b => empty('disks', 'No disk ' + b, alone ? 'Push in a second disk to keep a copy of everything.' : 'Push in a new disk, at least as large as the other one.', null, 1)),
-    mirror(),
-    sticks.map(d => h('section', { class: 'card all' }, h('div', { class: 'row fold' }, h('span', {}, h('b', {}, 'USB: ' + (d.model || 'disk')), h('small', {}, label(d.bytes) + '. The button on the front of the NAS does the same.')),
-      work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb')))))];
+  const gone = all.find(gaveUp), fresh = all.find(d => free(d) && !gaveUp(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
+  const [kind, title, text] = gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
+    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan)];
+  const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
+    : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
+  const others = all.filter(d => d.bay > 2).map(tray);
+  return [head(title, text, null, kind && icon(kind, '2.1rem')), h('div', { class: 'two' },
+    h('div', { class: 'front' }, panel(), bays().map(bay => {
+      const d = all.find(d => d.bay === bay);
+      return d ? tray(d) : h('section', { class: 'tray vacant' }, lever(bay), h('div', { class: 'void' }, pic('disks'), vacant(bay)));
+    }), others),
+    h('div', { class: 'col' }, help(gone, fresh, missing, alone), mirror(), storage(), sticks()))];
+}
+const lever = (bay, kind = 'off') => h('div', { class: 'lever' }, h('span', {}, { left: 'Left', right: 'Right' }[sideOf(bay)] || 'Bay ' + bay), h('i', { class: 'lamp is-' + kind }));
+// The lights of the NAS and the place for a USB stick
+function panel() {
+  const lamp = (text, get) => { const i = h('i', { class: 'lamp' }); tick.push(() => { i.className = 'lamp is-' + get(); }); return h('li', {}, i, text); };
+  return h('div', { class: 'panel' }, logo(), h('ul', { class: 'lamps', 'aria-hidden': 'true' }, lamp('NAS', () => redLight() ? 'bad' : 'good'), lamp('Network', () => live?.net?.link === 0 ? 'off' : 'good')),
+    h('div', { class: 'low', 'aria-hidden': 'true' }, h('i', { class: 'port' }), h('span', {}, 'USB and copy button')));
+}
+// One step after the other, for somebody who has never done it
+function help(gone, fresh, missing, alone) {
+  const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
+  const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
+  if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
+    button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' }));
+  const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
+  // About 100 MB/s
+  const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
+  const back = [h('b', {}, 'Come back to this page'), h('small', {}, 'It asks you once, then copies everything by itself' + (hours ? ': about ' + many(hours, 'hour') + ', longer while you use it.' : '.'))];
+  const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
+  // The number on the label is the last word: nobody should take out the good one
+  const onLabel = d => d?.health?.serial ? 'Look at its label: the serial number ends in ' + d.health.serial.slice(-4) + '. ' : '';
+  if (gone) return card(steps([[h('b', {}, 'Pull out ' + at(gone.bay)), h('small', {}, onLabel(gone) + 'The NAS can stay on.' + (other ? ' Your files are safe on disk ' + other.bay + '.' : ''))], [h('b', {}, 'Push in a new disk'), h('small', {}, size)], back]),
+    button('Try the old disk again', () => { retry(gone); }, '', { id: 'again' }));
+  return missing && !alone && card(steps([[h('b', {}, 'Push in a new ' + at(missing)), h('small', {}, size + ' The NAS can stay on.')], back]));
+}
+function storage() {
+  const rows = h('div');
+  tick.push(() => {
+    const v = live?.volumes || [], now = JSON.stringify(v);
+    if (rows.now === now) return;
+    rows.now = now;
+    fill(rows, v.map(([used, all], i) => {
+      const bar = meter('Storage' + (v.length > 1 ? ' ' + (i + 1) : '')).set(all ? Math.min(100, used / all * 100) : 0);
+      bar.classList.toggle('hot', used / all > .9);
+      return [h('div', { class: 'head' }, h('h2', {}, v.length > 1 ? 'Storage ' + (i + 1) : 'Storage'), h('span', { class: 'soft' }, space(used) + ' of ' + space(all) + ' used')), bar];
+    }));
+  });
+  return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
+}
+// The button on the front does the same as the one here
+function sticks() {
+  const all = (conf?.disks || []).filter(d => d.usb);
+  return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, pic('usb'), all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
+    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick and press the copy button below it: everything on it is copied to the NAS.'),
+    all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
 }
 // A button that starts a job shows that it works until the job is over
 function work(b, name) {
@@ -1082,61 +1191,92 @@ function work(b, name) {
 function layout(scan) {
   if (!live?.volumes.length) return 'The disks are not available.';
   const a = live.arrays.find(x => isMirror(x) || x.level === 'raid0');
-  if (a && isMirror(a)) return a.working < a.places ? 'A mirror with one disk missing. There is only one copy of your files.' : 'Safe: both disks hold the same files. One can fail and you lose nothing.';
+  if (a?.work?.kind === 'resync' && !conf?.check) return 'Both disks are being made equal. When that is done, one can fail and you lose nothing.';
+  if (a && isMirror(a)) return a.working < a.places ? 'A mirror with one disk missing. There is only one copy of your files.' : 'Both disks hold the same files. One can fail and you lose nothing.';
   if (a) return 'Big: both disks work as one. If one fails, everything is lost, so keep a copy somewhere else.';
   if (live.volumes.length > 1 || scan.mode === 'separate') return 'Separate: each disk has its own folders. If one fails, you lose what was on it.';
   return 'One disk. If it fails, you lose what is on it.';
 }
 
-const opened = {};
-function oneDisk(d, free) {
-  const i = d.health || {}, gone = gaveUp(d);
-  const list = [
-    ['In use for', i.hours != null && span(i.hours * 3600) + ' (' + num(i.hours, 0) + ' hours)'],
-    ['Bad spots', i.moved != null && (i.moved ? many(i.moved, 'sector') + ' replaced by spare ones' : 'none')],
-    ['Unsure spots', i.waiting ? many(i.waiting, 'sector') : null],
-    ['Model', i.model || d.model], ['Serial number', i.serial],
-  ].filter(x => x[1]);
-  const small = h('small'), said = h('p', { class: 'said', role: 'status' });
-  const test = work(button('Test the speed', async () => {
+const COOL = 15, HOT = 55;
+function tray(d) {
+  const i = d.health || {}, gone = gaveUp(d), kind = health(d)[0];
+  const list = [['In use for', i.hours != null && span(i.hours * 3600)], ['Bad spots', i.moved != null && spots(i.moved)], ['Unsure spots', i.waiting ? spots(i.waiting) : null],
+    ['Model', i.model || d.model], ['Serial number', i.serial && h('code', {}, i.serial)]].filter(x => x[1]);
+  const size = h('small'), said = h('small', { role: 'status' }, gone && 'Since ' + day(gone)), warm = h('p', { class: 'num' }), dot = h('i'), mark = h('span', { class: 'state' });
+  const curve = spark('d' + d.bay, 'Temperature of ' + bayName(d).toLowerCase());
+  const scale = h('div', { class: 'scale' }, h('div', { 'aria-hidden': 'true' }, dot), h('p', { 'aria-hidden': 'true' }, h('span', {}, COOL), h('span', {}, HOT + ' is too hot')));
+  const test = !gone && work(button('Test the speed', async () => {
     const r = await change(['disks', 'speed', d.dev]);
     said.textContent = r.ok ? '' : r.text;
     await poll();
-  }, '', { id: 'speed-' + d.dev }), 'speed');
+  }, 'quiet small', { id: 'speed-' + d.dev }), 'speed');
   tick.push(() => {
-    small.textContent = facts(d);
+    const asleep = live?.sleep?.[d.dev] === 'asleep', filled = live?.arrays.some(a => a.work?.kind === 'recovery' && a.disks.at(-1) === d.dev);
+    size.textContent = label(d.bytes) + (asleep ? ', asleep' : '');
+    const [k, text] = filled && kind !== 'bad' ? ['info', 'Being filled'] : health(d);
+    if (mark.now !== text) { mark.now = text; fill(mark, icon(k), text); }
+    // A disk that sleeps is not asked how warm it is
+    const t = asleep ? null : i.temp;
+    if (warm.now !== t) { warm.now = t; fill(warm, t == null ? '–' : t, h('small', {}, '°C')); dot.style.left = Math.min(100, Math.max(0, (t - COOL) / (HOT - COOL) * 100)) + '%'; }
+    dot.hidden = t == null;
     const r = live?.job?.name === 'speed' && live.job.result;
-    if (r?.dev !== d.dev) return;
-    const avg = Math.round((r.start + r.middle + r.end) / 3);
-    said.textContent = 'Reads ' + avg + ' MB/s on average: ' + r.start + ' at the start, ' + r.end + ' at the end. '
-      + (r.end >= 112 ? 'That is faster than the network cable.' : 'The network cable can carry about 112 MB/s.');
+    if (r?.dev === d.dev) said.textContent = 'Reads ' + Math.round((r.start + r.middle + r.end) / 3) + ' MB/s on average';
   });
-  return h('section', { class: 'card' },
-    h('div', { class: 'row' }, h('div', {}, h('h2', {}, bayName(d)), small), state(...health(d))),
-    (free || gone) && h('div', { class: 'row fold' }, h('span', {}, gone ? 'It stopped working on ' + day(gone) + '. The mirror goes on without it. Replace it, or try it again.' : free),
-      h('div', { class: 'acts' }, gone && button('Try again', () => { retry(d); }, '', { id: 'again' }), free && button('Use this disk', () => { eraser('repair', [d.dev]); }, gone ? '' : 'main', { id: 'repair' }))),
-    h('details', { ontoggle: e => { opened[d.dev] = e.target.open; }, open: opened[d.dev] ?? wide('(min-width: 700px)') },
-      h('summary', { id: 'more-' + d.dev }, 'Details', pic('down')), h('dl', {}, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])), test, said));
+  return h('section', { class: 'tray' + (kind === 'bad' ? ' bad' : ''), 'aria-label': bayName(d) }, lever(d.bay, kind),
+    h('div', { class: 'name' }, h('div', {}, h('h2', {}, bayName(d)), size), mark),
+    h('div', { class: 'heat' }, warm, curve, scale),
+    h('dl', { class: 'facts' }, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    h('div', { class: 'end' }, said, test));
+}
+// The last 24 hours of one value as a small line, without numbers: they stand beside it. Points of a quarter of an hour, so that
+// one degree more or less does not make stairs
+function spark(k, name) {
+  const svg = s('svg', { role: 'img' }), box = h('div', { class: 'plot' }, svg);
+  tick.push(() => {
+    const W = box.clientWidth, H = box.clientHeight, end = live?.ms || 0, sums = new Map();
+    if (!W) return;
+    for (const f of days) if (f[k] != null && f.at <= end) {
+      const at = Math.floor(f.at / 9e5), [n, sum] = sums.get(at) || [0, 0];
+      sums.set(at, [n + 1, sum + f[k]]);
+    }
+    const p = [...sums].map(([at, [n, sum]]) => [at, sum / n]), v = p.map(x => x[1]), low = Math.min(...v), high = Math.max(...v);
+    svg.setAttribute('aria-label', name + (p.length ? ' in the last 24 hours: ' + Math.round(low) + ' to ' + Math.round(high) + ' °C' : ''));
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    if (p.length < 2) return svg.replaceChildren();
+    // At least 4 degrees from top to bottom, or one more or less would look like a mountain
+    const room = Math.max(4, high - low + 1), base = (high + low - room) / 2;
+    const last = p.at(-1)[0], x = at => 2 + (W - 9) * (1 - (last - at) / 96), y = v => 5 + (H - 12) * (1 - (v - base) / room);
+    // Where it slept, the line has a hole
+    const runs = p.reduce((a, q, i) => { i && q[0] - p[i - 1][0] < 3 ? a.at(-1).push(q) : a.push([q]); return a; }, []);
+    const go = r => r.map(([at, v], i) => (i ? 'L' : 'M') + x(at).toFixed(1) + ' ' + y(v).toFixed(1)).join('');
+    svg.replaceChildren(...runs.flatMap(r => [s('path', { class: 'area s1', d: go(r) + 'L' + x(r.at(-1)[0]).toFixed(1) + ' ' + H + 'L' + x(r[0][0]).toFixed(1) + ' ' + H + 'Z' }), s('path', { class: 's1', d: go(r) })]),
+      s('circle', { class: 'now', cx: x(last), cy: y(v.at(-1)), r: 3 }));
+  });
+  return box;
 }
 
 function mirror() {
   if (!live?.arrays.some(isMirror)) return null;
-  const text = h('small');
+  const { evened, evened_time: at } = conf?.scan || {}, even = evened > 0 && at > 0;
+  // By itself on the first Sunday of a month, early in the morning
+  const first = (y, m) => { const d = new Date(y, m, 1, 5); d.setDate(1 + (7 - d.getDay()) % 7); return d; };
+  const now = new Date(), next = [0, 1].map(i => first(now.getFullYear(), now.getMonth() + i)).find(d => d > now);
+  const rest = h('div', {}, h('dl', { class: 'facts' }, [['Last time', conf?.check ? day(conf.check) : 'Not yet'], ['Next time', next.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })], ['Result', conf?.check && !even && !redLight() && 'No difference']]
+    .filter(x => x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])), even && h('p', { class: 'soft note' }, 'On ' + day(at) + ' it evened out ' + count(evened, 'place') + '. That is normal.'));
   const check = button('Compare now', async () => {
     const r = await change(['disks', 'check']);
     if (!r.ok) say(r.text, 'warn');
     await poll();
-  }, '', { id: 'check' });
-  const rest = h('div', { class: 'row fold' }, h('div', {}, h('h2', {}, 'Mirror'), text), check);
-  const el = h('section', { class: 'card all' }, rest, progress(''));
+  }, 'quiet', { id: 'check' });
+  const card = h('section', { class: 'card' }, h('div', { class: 'couple' }, s('svg', { viewBox: '0 0 64 46', 'aria-hidden': 'true' }, [[1, 1], [22, 13]].map(([x, y]) => s('rect', { x, y, width: 40, height: 32, rx: 7 }))),
+    h('div', {}, h('h2', {}, 'Mirror'), h('small', {}, 'Is compared every month by itself'))), rest, check, progress('busy'));
   tick.push(() => {
     const m = live.arrays.find(isMirror);
-    rest.hidden = !!m?.work;
-    el.hidden = !m?.work && !(m?.working >= m?.places);
-    const { evened, evened_time: at } = conf?.scan || {};
-    text.textContent = (conf?.check ? 'Last compared on ' + day(conf.check) + '. ' : '') + (evened > 0 && at > 0 ? 'On ' + day(at) + ' it evened out ' + count(evened, 'place') + '. That is normal. ' : '') + 'The two disks are compared every month by themselves.';
+    rest.hidden = check.hidden = !!m?.work;
+    card.hidden = !m?.work && !(m?.working >= m?.places);
   });
-  return el;
+  return card;
 }
 
 // Lists what will be erased and wants a typed word. After the setup it also wants the password
@@ -1256,7 +1396,7 @@ const visit = path => { location.hash = hashOf(path); };
 const here = () => F.path[F.path.length - 1];
 
 const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
-const heads = h('div', { class: 'file heads' }), rowsBox = h('div', { class: 'rows' });
+const heads = h('div', { class: 'file heads' }), rowsBox = h('div');
 const listBox = h('div', { id: 'files', class: 'list', tabindex: 0, role: 'listbox', 'aria-multiselectable': 'true' }, rowsBox);
 const noneBox = h('div', { class: 'none' });
 const side = h('aside', { class: 'card side', 'aria-label': 'Properties' });
@@ -1537,18 +1677,8 @@ function rowMenu(i, at) {
   if (all.length && small()) list.push(['Properties', () => properties(all)]);
   if (!list.length || !at) return;
   const x = at.clientX ?? at.left + 40, y = at.clientY ?? at.bottom;
-  const items = list.map(([t, go, key]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, t, key && h('small', {}, key)));
-  const title = all.length === 1 ? safe(all[0][1]) : all.length ? all.length + ' selected' : 'Folder';
-  const d = h('dialog', { class: 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
-    const k = items.indexOf(document.activeElement), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: -1 }[e.key];
-    if (to === undefined) return;
-    e.preventDefault();
-    items.at(to % items.length).focus();
-  } }, items));
   listBox.focus();
-  lift(d, listBox);
-  if (wide('(min-width: 700px)')) place(d, { left: x, right: x, top: y, bottom: y, width: 0 });
-  items[0].focus();
+  menu(all.length === 1 ? safe(all[0][1]) : all.length ? all.length + ' selected' : 'Folder', list, listBox, { left: x, right: x, top: y, bottom: y, width: 0 });
 }
 
 function chooseFiles() {
@@ -1709,7 +1839,7 @@ function about(all, sheet) {
   stopCount?.abort();
   const r = all[0], one = all.length === 1, top = !F.path.length;
   const big = (row, name, kind) => [fileIcon(row), !sheet && h('h2', {}, name), h('small', {}, kind)];
-  const list = l => h('dl', {}, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  const list = l => h('dl', { class: 'plain' }, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   if (!all.length) {
     const n = F.rows.filter(x => x[0] !== 'f').length, files = F.rows.length - n;
     const free = top ? (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0) : F.head.free;
@@ -2003,37 +2133,51 @@ const editPerson = (u, own, level) => dialog(u, shut => {
 
 // --- Settings ---------------------------------------------------------------------------------------------------------
 
+// A row that opens something: what it is, what is chosen now, and a sign that there is more
+const entry = (sign, id, title, text, value, go) => h('button', { type: 'button', id, onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); } },
+  pic(sign), h('span', { class: 'grow' }, h('span', {}, title), text && h('small', {}, text)), h('span', { class: 'value' }, value), pic('next', 'enter'));
+const line = (sign, title, text, ...buttons) => h('div', {}, sign, h('span', { class: 'grow' }, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
+const section = (title, ...rows) => h('section', { class: 'part' }, h('h2', {}, title), h('div', { class: 'card rows' }, rows));
+
 function settings() {
   const c = conf?.conf || {}, u = conf?.update || {};
   const old = c.built && conf.now - c.built > 100 * 86400, no = noUpdates();
-  const line = (title, text, ...buttons) => h('div', { class: 'row fold' }, h('span', {}, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
-  const box = (title, ...lines) => h('section', { class: 'card' }, h('h2', {}, title), lines);
   const opener = (id, text, go, cls) => button(text, () => { go(); }, cls, { id });
-  return [head('Settings'), h('div', { class: 'grid wide four' },
-    box('Your login', line(me.user, 'Opens this page and your folders',
-      opener('passwd', 'Change password', changePassword),
-      button('Sign out', async () => { try { await ask('logout', {}); } catch { /* signed out anyway */ } signedOut(''); }, '', { id: 'logout' }))),
+  const on = h('span'), mood = h('p', { class: 'soft' });
+  tick.push(() => {
+    const n = worries().length;
+    on.textContent = live ? 'On for ' + span(live.up) : 'On';
+    mood.textContent = n ? (n > 1 ? n + ' things need' : 'One thing needs') + ' your attention' : 'Everything is fine';
+  });
+  return [head('Settings'), h('div', { class: 'two settings' }, h('div', { class: 'col' },
+    section('You',
+      line(face(me.user), h('b', {}, me.user), 'Opens this page and your folders', button('Sign out', signOut, '', { id: 'logout' })),
+      entry('key', 'passwd', 'Password', '', 'Change', changePassword)),
 
-    box('Network',
-      line('Name', host(), opener('name', 'Change name', changeName)),
-      c.can_address && line('Address', c.network ? c.network[0].split('/')[0] + ', fixed' : me.address + ', chosen automatically', opener('address', 'Change address', changeAddress))),
+    section('Look', line(pic('colours'), 'Colours', 'On all your devices, also for signing in. Dark or light comes from the device.', looks())),
 
-    box('Look of this page', h('p', { class: 'soft' }, 'On all your devices, also for signing in.'), looks()),
+    section('Network',
+      entry('tag', 'name', 'Name of the NAS', '', host(), changeName),
+      c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress)),
 
-    box('Updates',
-      u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
-        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
-      line(c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
+    section('Updates',
+      u.version && line(pic('newer'), h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
+        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')),
+      line(pic(u.version ? 'check' : 'newer'), c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
         c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
-      c.other_version && line('Version before', c.other_version, opener('undo', 'Go back', () =>
+      c.other_version && line(pic('before'), 'Version before', c.other_version, opener('undo', 'Go back', () =>
         sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
 
-    box('Power',
-      line('On', live && 'For ' + span(live.up),
+    section('Power',
+      line(pic('power'), on, '',
         opener('restart', 'Restart', () => sure('Restart the NAS?', 'Copies that are running will stop.', 'Restart', () => power(['power', 'restart'], true))),
         opener('off', 'Shut down', () => sure('Shut down the NAS?', ['Copies that are running will stop.', 'To start it again, press the power button on the NAS.'], 'Shut down', () => power(['power', 'off'], false)))),
-      c.can_rescue && line('QNAP system', 'Starts the original system one time', opener('rescue', 'Start it', () =>
-        sure('Start the QNAP system once?', ['This page and your folders are gone until the next restart. After that, featherNAS starts again.', QNAP_PAGE], 'Start the QNAP system', () => power(['rescue-once'], false))))))];
+      c.can_rescue && line(pic('nas'), 'QNAP system', 'Starts the original system one time', opener('rescue', 'Start it', () =>
+        sure('Start the QNAP system once?', ['This page and your folders are gone until the next restart. After that, featherNAS starts again.', QNAP_PAGE], 'Start the QNAP system', () => power(['rescue-once'], false)))))),
+
+  h('div', { class: 'col stay' }, h('section', { class: 'card device' }, scene(), h('div', { class: 'who' }, h('h2', {}, host()), mood), follow([
+    ['On for', () => live && span(live.up)], ['Network cable', cable], ['Sent', () => live?.net && space(live.net.tx)], ['Received', () => live?.net && space(live.net.rx)],
+    ['Temperature', () => live?.chip && live.chip + ' °C'], ['Version', () => c.release || c.version]]))))];
 }
 
 const changePassword = () => dialog('Change your password', shut => {
@@ -2067,7 +2211,7 @@ function netFields(now) {
   const four = v => !/^\d{1,3}(\.\d{1,3}){3}$/.test(v.trim()) && 'Four numbers with dots, like 192.168.1.20';
   const ip = field('Address', { value: a, inputmode: 'decimal', required: true }, '', four), mask = field('Length of the network part', { value: len, inputmode: 'numeric', maxlength: 2, required: true }, '24 at almost every home');
   const router = field('Router', { value: now ? now[1].replace(/^-$/, '') : near, inputmode: 'decimal' }, '', four), dns = field('Name server', { value: now ? now[2].replace(/^-$/, '') : near, inputmode: 'decimal' }, 'Usually the router', four);
-  const more = h('div', { class: 'two', hidden: !now }, ip, mask, router, dns);
+  const more = h('div', { class: 'pairs', hidden: !now }, ip, mask, router, dns);
   let fixed = !!now;
   const el = h('div', {}, choices('net', 'Address', [['auto', h('b', {}, 'Automatic'), h('small', {}, 'Recommended')], ['fixed', h('b', {}, 'Fixed'), h('small', {}, 'You choose the address')]], now ? 'fixed' : 'auto', v => { fixed = v === 'fixed'; more.hidden = !fixed; }), more);
   el.fixed = () => fixed;
@@ -2161,7 +2305,7 @@ function wizard(to, first, ...kids) {
   const reach = i => me.user && i > 0 && i < 4 && to < 4 && (i <= to || i <= (draft.reach || 0));
   const body = h('main', { class: 'card step' }, kids);
   show(h('div', { class: 'setup' }, brand('featherNAS'),
-    h('ol', { class: 'steps', 'aria-label': 'Steps' }, STEPS.map((t, i) => h('li', {}, h('button', { type: 'button', 'aria-current': i === to && 'step', disabled: i !== to && !reach(i), onclick: () => go(i) }, i + 1 + ' ' + t)))), body));
+    h('ol', { class: 'stages', 'aria-label': 'Steps' }, STEPS.map((t, i) => h('li', {}, h('button', { type: 'button', 'aria-current': i === to && 'step', disabled: i !== to && !reach(i), onclick: () => go(i) }, i + 1 + ' ' + t)))), body));
   draft.reach = Math.max(draft.reach || 0, to);
   const top = body.querySelector('h1');
   top.setAttribute('tabindex', -1);
@@ -2209,7 +2353,7 @@ function stepYou() {
       withCode.append(form(code, h('div', { class: 'acts' }, submit('Go on')), async () => { try { return await claim(); } catch { return SILENT; } }));
       code.input.focus();
     }, 'quiet');
-    const box = [[2, 2, 60, 80, 6], [20, 10, 16, 64, 2], [40, 10, 16, 64, 2]].map(([x, y, width, height, rx]) => s('rect', { x, y, width, height, rx, class: 'box' }));
+    const box = [[2, 2, 60, 80, 6], [20, 10, 16, 64, 2], [40, 10, 16, 64, 2]].map(([x, y, width, height, rx]) => s('rect', { x, y, width, height, rx, class: 'knob' }));
     wizard(0, '', h('h1', {}, 'Press the button on the NAS'), h('p', {}, 'This shows that the NAS is yours and not somebody else’s on the network.'),
       me.first_start && h('p', { class: 'note' }, icon('info', '1.25rem'), h('span', {}, 'This NAS runs featherNAS for the first time. If nobody presses the button within 15 minutes, it goes back to QNAP’s system. Nothing is lost then: restart the NAS to try again.')),
       h('div', { class: 'press' }, s('svg', { width: 64, height: 84, viewBox: '0 0 64 84', 'aria-hidden': 'true' }, box, s('circle', { cx: 11, cy: 62, r: 5, class: 'dot' })),

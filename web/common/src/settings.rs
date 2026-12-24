@@ -30,6 +30,8 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
 pub struct Settings {
     /// Set if the first port of the disk controller is the bay that the case calls 2
     pub swap_bays: bool,
+    /// Is the first port of the disk controller the left bay, seen from the front? `None`: nobody has looked yet
+    pub first_is_left: Option<bool>,
     /// Set if the kernel moves deleted files to the recycle bin
     pub recycle_bin: bool,
     /// More names people use to open the page, such as `nas.example.org`
@@ -44,12 +46,18 @@ impl Settings {
         for (n, k, v) in lines(text) {
             match (k, v) {
                 ("swap_bays", "yes" | "no") => s.swap_bays = v == "yes",
+                ("first_bay", "left" | "right" | "unknown") => s.first_is_left = (v != "unknown").then_some(v == "left"),
                 ("recycle_bin", "yes" | "no") => s.recycle_bin = v == "yes",
                 ("hosts", v) => s.hosts = v.split_whitespace().map(str::to_ascii_lowercase).collect(),
                 _ => bad.push(format!("feather.conf line {n}: not understood, ignored")),
             }
         }
         (s, bad)
+    }
+
+    /// The number on the case of the bay at the left, if somebody has looked
+    pub fn left_bay(&self) -> Option<u8> {
+        self.first_is_left.map(|left| if left == self.swap_bays { 2 } else { 1 })
     }
 
     pub fn load(root: &Path) -> Settings {
@@ -145,7 +153,11 @@ mod tests {
     fn settings() {
         let (s, bad) = Settings::parse("# x\nswap_bays = yes # here\nhosts = NAS.example.org b\n");
         assert!(bad.is_empty());
-        assert!(s.swap_bays);
+        assert!(s.swap_bays && s.left_bay().is_none());
+        for (text, left) in [("first_bay = left", Some(1)), ("first_bay = right", Some(2)), ("first_bay = unknown", None), ("swap_bays = yes\nfirst_bay = left", Some(2)), ("swap_bays = yes\nfirst_bay = right", Some(1))] {
+            assert_eq!(Settings::parse(text).0.left_bay(), left, "{text}");
+        }
+        assert_eq!(Settings::parse("first_bay = top\n").1.len(), 1);
         assert_eq!(s.hosts, ["nas.example.org", "b"]);
         let (s, bad) = Settings::parse("swap_bays = maybe\nzzz\n");
         assert_eq!((s, bad.len()), (Settings::default(), 2));

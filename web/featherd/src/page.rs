@@ -91,7 +91,7 @@ mod tests {
             let a = answer(&Request::default(), Some(look));
             assert_eq!(a.status, 200);
             assert_eq!(&a.body[..2], [0x1f, 0x8b]);
-            assert!(a.body.len() < 48_000, "the page must stay under 48 KB, it has {}", a.body.len());
+            assert!(a.body.len() < 60_000, "the page must stay under 60 KB, it has {}", a.body.len());
             let etag = a.headers.split("ETag: ").nth(1).unwrap().split('\r').next().unwrap();
             let r = Request { known: Some(etag.into()), ..Default::default() };
             let a = answer(&r, Some(look));

@@ -371,6 +371,7 @@ impl Demo {
                 "shares": Json::Arr(list.collect()),
             },
             "disks": Json::Arr(vec![disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)]),
+            "left": Json::num(1),
             "scan": Self::scan(&i),
             "update": obj! {
                 "checked": Json::num(now - 7200), "online": Json::Bool(!i.readonly),
