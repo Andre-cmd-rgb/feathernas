@@ -19,7 +19,7 @@ say() { # state message
 stop() { say failed "$1"; pic usb-off beep-long; exit 1; }
 
 mountpoint -q /srv/data || stop "The disks are not set up yet."
-[ ! -e $run/only-read-md0 ] || stop "The disk with your files does not accept anything new. The stick was not copied."
+[ ! -e $run/only-read-md0 ] || stop "The disk with your files is opened for reading only. The stick was not copied."
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
 to=${to:-USB copies}
 case /$to/ in */../* | *//*) stop "The target folder is not valid." ;; esac
