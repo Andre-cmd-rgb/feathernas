@@ -2,11 +2,12 @@
 
 Two small programs without any runtime:
 
-- **`featherd`** serves the page. It has no rights: it can read `/proc`, `/sys` and `/run`, and nothing else
-  that matters. Folders in the shares are closed to it (0770).
+- **`featherd`** serves the page. It runs as `feather` and can open nothing in the shared folders itself (0770).
 - **`feather-ctl`** runs as root and makes the changes. It also works as a command: `feather-ctl --help`.
+- **`feather-ctl files`**, the file helper, is the same program once more, but as `feather-files` and without other rights. It
+  opens, moves and deletes files for `featherd`. See [The file helper](#the-file-helper).
 
-`featherd` sends every change to `feather-ctl serve` over a Unix socket, as a list of words. Both check it with
+`featherd` sends every change of the settings to `feather-ctl serve` over a Unix socket, as a list of words. Both check it with
 the same code (`common/`), so a mistake in one does not open the other. No shell is involved anywhere.
 
 ## Try it
@@ -22,12 +23,13 @@ button on the front presses itself after 12 seconds; the setup code is `abcd-efg
 ## Build and test
     ./build.sh                                 for the NAS, into dist/ (what the image needs: dist/INSTALL.md)
     cargo test                                 on any computer
-    tests/e2e.sh                               both ARM programs together, needs Linux and qemu-user-static
+    tests/e2e.sh                               both ARM programs together, needs Linux, python3 and qemu-user-static 9.2;
+                                               with a Chromium also the real page in it, against the real servers
     MEASURE=1 tests/e2e.sh                     also size, memory and time per request
     tests/ui_looking.sh                        the setup step "disks" in a real browser, with a slow disk
     tests/ui_parts.sh                          everything else of the page in a real browser, see tests/ui
 
-The last two need Chrome or Chromium and nothing else. For other browsers, `PAGE=FILE tests/ui_parts.sh` writes a page
+The last two run against a made-up NAS. They need Chrome or Chromium and nothing else. For other browsers, `PAGE=FILE tests/ui_parts.sh` writes a page
 that tests itself.
 
 To run the unit tests as ARM code, build them with `cargo test --target armv5te-unknown-linux-musleabi
@@ -40,9 +42,10 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.8 MB together | 0.65 + 0.71 MB, together 0.41 MB compressed with xz |
-| Memory of `featherd` after 100 requests | under 4 MB | 0.66 MB |
-| Memory of `feather-ctl serve` | | 0.72 MB, 8.9 MB for a moment while it checks a password |
+| `featherd` + `feather-ctl` | under 1.8 MB together | 0.77 + 0.83 MB, together 0.49 MB compressed with xz |
+| Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
+| Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
+| Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
 | Whole page, one request | under 48 KB | 40 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
@@ -216,6 +219,24 @@ awake anyway, `drivetemp` is not used because it can keep a disk from sleeping, 
 because counting them would wake the disks. The page asks once per second on Home, every two seconds
 elsewhere, and not at all in a hidden tab. Without a visitor both programs only wait.
 
+## The file helper
+`feather-ctl files` (`feather-ctl/src/files.rs`) is the only part of the page that gets at files. It starts as root, makes the socket
+`/run/feather/files.sock` (0660 root:feather), becomes `feather-files` for good and answers one question per connection. The questions are in
+`common/src/files.rs`, all calls to the kernel in `common/src/kernel.rs`.
+
+| | How |
+|---|---|
+| Paths | Only shared folders of `ksmbd.conf` that are on a data disk. Below them the kernel resolves every path itself (`openat2` with `BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`, `NO_XDEV`), all other calls take one name in an open folder. So nobody can swap in a link between a check and its use |
+| Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
+| Upload | Into a file without a name (`O_TMPFILE`) that gets one when it is complete. If the connection is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
+| Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
+| Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
+| Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
+| Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
+
+New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
+Known limit: folders whose path has more than 4096 bytes can be moved into the bin, but not opened, counted or deleted for good.
+
 ## Security
 **The page uses plain HTTP and is meant for the home network only.** Someone who can listen in on the network,
 for example on a Wi-Fi with a known password, can read the password while you sign in and can take over the
@@ -248,7 +269,10 @@ What is done against the two attackers we planned for:
 
 **If `featherd` itself has a hole**
 - It runs as user `feather` without any capability and cannot gain rights again. It can ask `feather-ctl` for the
-  same things a signed-in person can, and nothing more. It cannot read the files in the shares.
+  same things a signed-in person can, and nothing more.
+- **That includes the files.** Whoever takes over `featherd` can read, change and delete everything in the shared folders through
+  the file helper, also in folders with rules of their own: the owner may do all this on the page, and the helper cannot know who asks.
+  What they cannot do that way: get out of the shared folders, read passwords or settings, or start programs.
 - An update is kept in files that only root can open while it is checked and stored.
 - Disks can only be erased with a token for exactly the disks that were shown, once, within 15 minutes, with the
   word ERASE, and after the setup with the password.

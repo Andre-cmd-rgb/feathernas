@@ -102,7 +102,7 @@ is '"ok":true' "$(post /api/do a=share a=add 'a=Our photos' a=robin=write a=dad=
 [ "$(stat -c '%a %u %g' "$R/srv/data/Our photos")" = "770 1000 1000" ] || fail "owner of the folder"
 if [ "$files" ]; then
 	session=$(awk '$6 == "feather" { print $6 "=" $7 }' "$jar")
-	python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $helper || fail "files"
+	python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $helper $web || fail "files"
 	if setpriv --reuid 65534 --regid 65534 --clear-groups python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$R/run/feather/files.sock" 2> /dev/null; then fail "a stranger can ask for files"; fi
 	echo "ok   nobody but the page can ask the helper"
 else echo "NOT TESTED: the file list, qemu $major.$minor is too old for it"; fi

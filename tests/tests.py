@@ -500,7 +500,7 @@ def files_on_the_page(s, n, b):
     undo = ask("del", "Trip", "one.bin", how="bin")[-1]["undo"]
     check(n.sh(f"ls '{base}/Recycle bin'") == "Trip", "the page has put it somewhere else")
     out = n.smb("cd Trip; del two.bin", **share)
-    check(n.code == 0 and n.sh(f"ls '{base}/Recycle bin' '{base}/Recycle bin/Trip'").split() == [f"/srv/data/Our", "photos/Recycle", "bin:", "Trip", f"/srv/data/Our", "photos/Recycle", "bin/Trip:", "one.bin", "two.bin"],
+    check(n.code == 0 and n.sh(f"ls '{base}/Recycle bin' '{base}/Recycle bin/Trip'").split() == ["/srv/data/Our", "photos/Recycle", "bin:", "Trip", "/srv/data/Our", "photos/Recycle", "bin/Trip:", "one.bin", "two.bin"],
           f"the file server does not take the folder of the page: {out} " + n.sh(f"find '{base}/Recycle bin'"))
     out = n.smb("mkdir Second; cd Second; put src.bin a.bin; put src.bin b.bin; del a.bin", **share)
     ask("del", "Second", "b.bin", how="bin")
