@@ -1,0 +1,46 @@
+Names that Windows can store, also on Linux
+
+The files are opened over SMB. Transmission replaces : ? * and names such as "aux" only when it runs on Windows itself. Here
+always, and from the moment a torrent is added, so that sharing afterwards still finds the files.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/libtransmission/torrent-files.h
++++ b/libtransmission/torrent-files.h
+@@ -157,16 +157,16 @@
+     [[nodiscard]] bool has_any_local_data(std::string_view const* paths, size_t n_paths) const;
+     [[nodiscard]] std::string_view primary_mime_type() const;
+ 
+-    static void sanitize_subpath(std::string_view path, tr_pathbuf& append_me, bool os_specific = true);
++    static void sanitize_subpath(std::string_view path, tr_pathbuf& append_me, bool os_specific = false);
+ 
+-    [[nodiscard]] static auto sanitize_subpath(std::string_view path, bool os_specific = true)
++    [[nodiscard]] static auto sanitize_subpath(std::string_view path, bool os_specific = false)
+     {
+         auto tmp = tr_pathbuf{};
+         sanitize_subpath(path, tmp, os_specific);
+         return std::string{ tmp.sv() };
+     }
+ 
+-    [[nodiscard]] static bool is_subpath_sanitized(std::string_view path, bool os_specific = true)
++    [[nodiscard]] static bool is_subpath_sanitized(std::string_view path, bool os_specific = false)
+     {
+         return sanitize_subpath(path, os_specific) == path;
+     }
+--- a/libtransmission/torrent-files.cc
++++ b/libtransmission/torrent-files.cc
+@@ -483,6 +483,15 @@
+         return is_reserved_char(ch, os_specific) ? '_' : ch;
+     };
+     std::transform(std::begin(in), std::end(in), std::back_inserter(out), add_char);
++
++    // Windows drops periods and spaces at the end of a name and then does not find the file
++    if (!os_specific)
++    {
++        for (auto i = std::size(out); i > 0U && (out[i - 1U] == '.' || out[i - 1U] == ' '); --i)
++        {
++            out[i - 1U] = '_';
++        }
++    }
+ }
+ 
+ } // namespace
