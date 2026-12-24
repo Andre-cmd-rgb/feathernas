@@ -66,10 +66,10 @@ def unrule(path):
 def make(path, *files, clean=True):
     """A folder with files, all as ksmbd would have made them"""
     p = q(f"{DATA}/{path}")
-    # Folders above that are missing are normal ones, too
+    # Folders above that are missing are normal ones, too, also the shared folder itself
     parts = path.split("/")
     above = "".join(f"[ -d {d} ] || install -d -o 990 -g 990 -m 0775 {d}; "
-                    for d in (q(f"{DATA}/{'/'.join(parts[:i])}") for i in range(2, len(parts))))
+                    for d in (q(f"{DATA}/{'/'.join(parts[:i])}") for i in range(1, len(parts))))
     srv(above + (f"rm -rf {p}; " if clean else "") + f"mkdir -p {p}")
     for f in files:
         full = q(f"{DATA}/{path}/{f}")
@@ -765,6 +765,33 @@ def t_sessions():
     check("an old handle in a new session", tried(three.pread, (three.tree("Rules"), h1[1])), GONE | {"INVALID_PARAMETER"})
     rule("Rules/S", anna="write", marc="read")
     check("allowed again, without signing in", tried(two.read, "Rules", "S/a.txt"), b"old a.txt\n")
+
+
+def t_guests():
+    """A share that is open without a password: guests can use it, but not the folders with rules in it"""
+    make("Open/plain", "a.txt")
+    make("Open/closed", "a.txt", "in/b.txt")
+    rule("Open/closed", anna="write")
+    conf = "/etc/ksmbd/ksmbd.conf"
+    again = "ksmbd.control --shutdown; sleep 1; ksmbd.mountd; sleep 1"
+    srv(f"cp {conf} /tmp/conf; sed -i 's/map to guest = never/map to guest = bad user/' {conf}; "
+        f"printf '[Open]\npath = {DATA}/Open\nread only = no\nguest ok = yes\nforce user = files\nforce group = files\n' >> {conf}; {again}")
+    try:
+        g = Client("stranger")
+        check("a guest reads", tried(g.read, "Open", "plain/a.txt"), b"old a.txt\n")
+        check("a guest writes", tried(g.write, "Open", "plain/n.txt", b"x"), "ok")
+        check("a guest sees the name", "closed" in names(g, "Open", ""), True)
+        for what, fn in {"list": lambda: str(names(g, "Open", "closed")), "read": lambda: g.read("Open", "closed/a.txt"),
+                         "read deeper": lambda: g.read("Open", "closed/in/b.txt"), "maximum": lambda: g.open("Open", "closed/a.txt", MAX),
+                         "write": lambda: g.write("Open", "closed/a.txt", b"x"), "new": lambda: g.write("Open", "closed/n.txt", b"x"),
+                         "move in": lambda: g.rename("Open", "plain/n.txt", "closed/n.txt"), "delete": lambda: g.delete("Open", "closed/a.txt"),
+                         "rename the folder": lambda: g.rename("Open", "closed", "c2")}.items():
+            check(f"a guest and the closed folder: {what}", tried(fn), DENIED)
+        # Somebody with an account and no word about them in the share
+        check("anna reads", tried(Client("anna").read, "Open", "closed/in/b.txt"), b"old in/b.txt\n")
+        check("marc does not", tried(Client("marc").read, "Open", "closed/in/b.txt"), DENIED)
+    finally:
+        srv(f"cp /tmp/conf {conf}; {again}")
 
 
 def t_damaged():
