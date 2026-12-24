@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wireguard: let the priority of the encryption be chosen
+
+WireGuard encrypts and decrypts in the workers that belong to each CPU.
+They have the same priority as everything else, and nobody can change
+that. On a NAS with one slow core, a fast download through the tunnel
+then takes its full share of the CPU away from file copies.
+
+Use an unbound workqueue and show it in sysfs. Then its workers can get
+another priority:
+
+  echo 19 > /sys/devices/virtual/workqueue/wg-crypt-wg0/nice
+
+On one core nothing else changes. With several cores the packets of one
+flow could be worked on by a core that is further away.
+
+If the encryption gets no time, its queue (1024 packets) fills up and
+drops packets, and the senders of the download slow down.
+
+The name in sysfs has to be unique, so two interfaces of the same name
+cannot exist at the same time any more, also not in different network
+namespaces. featherNAS has one.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/wireguard/device.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireguard/device.c b/drivers/net/wireguard/device.c
+--- a/drivers/net/wireguard/device.c
++++ b/drivers/net/wireguard/device.c
+@@ -343,8 +343,11 @@ static int wg_newlink(struct net_device *dev,
+ 	if (!wg->handshake_send_wq)
+ 		goto err_destroy_handshake_receive;
+ 
++	/* Unbound and in sysfs, so that somebody can choose its priority:
++	 * /sys/devices/virtual/workqueue/wg-crypt-NAME/nice
++	 */
+ 	wg->packet_crypt_wq = alloc_workqueue("wg-crypt-%s",
+-			WQ_CPU_INTENSIVE | WQ_MEM_RECLAIM | WQ_PERCPU, 0,
++			WQ_UNBOUND | WQ_SYSFS | WQ_MEM_RECLAIM, 0,
+ 			dev->name);
+ 	if (!wg->packet_crypt_wq)
+ 		goto err_destroy_handshake_send;
+-- 
+2.47.3
+
