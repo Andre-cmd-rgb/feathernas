@@ -41,15 +41,16 @@ pub enum Word {
     Taken,
     /// Free bytes, and how many of them an upload may use
     Free,
-    /// Makes a folder
+    /// Makes a folder. `Entry`: there is something with this name, and this is how it is written
     Folder,
     /// Gives something the path in the first name. Never replaces anything
     Rename,
-    /// Deletes the names in this folder, see `delete` for the flags. `Moved` for each thing that is in the recycle bin now,
-    /// `Left` for each one that could not be deleted, `Sum` now and then. `Ask`: nothing was done yet
+    /// Deletes the names in this folder, with the flag into the recycle bin. `Moved` for each thing that is in the recycle bin now,
+    /// `Left` for each one that could not be deleted, `Sum` now and then
     Delete,
     /// From this folder in the recycle bin to the one in the first name. Then three for each thing: how it is called here,
-    /// and there, empty if that is the same, and its number on the disk in decimal, empty if nobody knows it. `Left` for each one that could not be moved, `Ask` if some wait for the flag
+    /// and there, empty if that is the same, and its number on the disk in decimal, empty if nobody knows it. `Left` for each one that could not be moved, `Ask` if some wait for the flag:
+    /// then they may become visible to other people
     Restore,
     /// The entry, together with the open file
     Open,
@@ -62,25 +63,24 @@ pub enum Word {
     Finish,
     /// Owner and access list of each folder on the way, the shared folder first: `Step`
     Steps,
+    /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
+    /// `Sum` now and then
+    Rules,
 }
 
-const WORDS: [Word; 14] = [
+const WORDS: [Word; 15] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
-    Word::Walk, Word::New, Word::Finish, Word::Steps,
+    Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
 ];
-
-pub mod delete {
-    /// Into the recycle bin instead of for good
-    pub const BIN: u8 = 1;
-    /// Also folders with rules of their own
-    pub const SURE: u8 = 2;
-}
 
 /// What `Finish` does if the name is taken
 pub mod how {
     pub const NEW: u8 = 0;
+    /// The old one goes into the recycle bin. Without one, nothing is done
     pub const REPLACE: u8 = 1;
     pub const BOTH: u8 = 2;
+    /// The old one is gone for good, unless there is a recycle bin after all
+    pub const GONE: u8 = 3;
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

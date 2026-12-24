@@ -181,6 +181,8 @@ fn a_place_in_the_bin() {
     for d in ["Open", "Open/Private", "Open/Private/in", "Open/Private/other"] {
         fs::create_dir(top.join(d)).unwrap();
         chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+        // Whatever other tests do to the umask of this process
+        fs::set_permissions(top.join(d), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     t.run("folder|access|A|Open/Private|anna=write", "").unwrap();
     assert!(t.run("bin|prepare|A|Open/Private/in", "").is_err(), "no recycle bin yet");

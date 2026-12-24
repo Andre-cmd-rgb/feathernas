@@ -82,9 +82,8 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
 
 ## Files: what the page and the server say to each other
 The page Folders is a list of files. `featherd/src/files.rs` takes every request apart, checks it and sends the
-answer. Where the files really are is behind the trait `Store` in the same file. **So far only the demo has one**
-(`demo_files.rs`); `App::store()` in `api.rs` says "none" for a real NAS, and the page then says "The files are not
-available."
+answer. Where the files really are is behind the trait `Store` in the same file: `nas_files.rs` for the NAS, which asks the
+file helper for everything, and `demo_files.rs` for the demo.
 
 ### Who may ask
 As for every other change: signed in, our own origin, the token in `X-Feather-Token`. `401` without a login (the page
@@ -100,14 +99,19 @@ shows the login), `403` for another origin or a wrong token. A download needs th
 - To the page: JSON. A byte that is not UTF-8 is `\udc80` to `\udcff` (half a character that UTF-8 cannot have), so nothing
   gets lost and the page can send the same name again. `quote_name` does this.
 - The page shows control characters and marks for the direction of writing as visible signs. Every name can be opened,
-  renamed, downloaded and deleted. New names must also work in Windows: the page refuses `\ / : * ? " < > |`, a dot at
-  the end and more than 240 bytes. The server does not need to.
+  renamed, downloaded and deleted. New names must also work in Windows: the page refuses `\ / : * ? " < > |`, a dot or a
+  space at the end, `CON`, `NUL` and the like, and more than 240 bytes. Of an upload, only such files are left out, and it says so. The server
+  does not check this.
 
 ### `POST /api/files`
 The body is a form, at most 128 KB, with `do=` and the fields below. `name=` may come many times (at most 4096).
 The answer is lines of JSON (`application/json`, one line is one value), sent while the work goes on (`Transfer-Encoding:
 chunked`). Hanging up stops the work. **The last line has `ok`.** `{"ok":false,"text":"One plain sentence."}` is
 shown as it is. An answer without a line with `ok` was cut off. Refused before anything began: the same line with status `400`.
+The page cuts long lists of names into several requests, each under 120 KB.
+
+- **Names that differ only in upper and lower case are the same**, as in Windows. The same file may get other capital letters.
+- **Links** are not followed, listed, counted or downloaded. There are only files and folders.
 
 | `do=` | With | Lines of the answer |
 |---|---|---|
@@ -115,13 +119,29 @@ shown as it is. An answer without a line with `ok` was cut off. Refused before a
 | `count` | `path` | every quarter of a second `{"files":3,"folders":0,"bytes":10}`, at the end the same with `"ok":true`. After 60 s it ends with `"more":true` as well: "more than ..." |
 | `new` | `path` `name` | makes a folder. Fails if the name is taken |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
-| `check` | `path` `name`... | `{"ok":true,"taken":["a.txt"],"free":5000}`: which of these names exist. Asked before an upload |
-| `del` | `path` `name`... `how=bin` or `gone` | `{"n":120}` while it works, then `{"ok":true,"undo":"ID"}`. `bin`: into the recycle bin as the file server does it (kernel series `shares`), `gone`: for good. In the recycle bin everything is for good. If it stops half way, `undo` is there as well, for what was moved |
-| `undo` | `id` | takes back what one `del` has moved. `{"n":5}` while it works. The last 16 deletions are kept, in memory |
-| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made, a name that is taken gets a number |
+| `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. Before an upload |
+| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400`. In the recycle bin everything is for good |
+| `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped |
+| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 
-The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed or deleted.
+The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed, deleted or replaced.
+
+### Deleting, and taking it back
+**One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits
+from `crypto.getRandomValues`, once per deletion. The last 16 deletions are kept, in memory.
+
+The last line of `del`, `undo` and `back`:
+
+| | Means | The page |
+|---|---|---|
+| `"undo":"ID"` | there is something to take back. After an `undo`: something is still in the bin and can be tried again | offers Undo, or "Try again". Without it only after Cancel or a lost connection, when there was no last line |
+| `"left":["a.jpg"]` | these are still in their old place (at most 20 names), everything else is done. `text` says how many and why | shows `text` and reads the list again |
+| `"ask":"One question?"` | needs a yes. Asked before folders with rules of their own are deleted for good (nothing is touched yet), and before something from such a folder is put where more people can use it (the rest is done, `left` waits) | shows it. After a yes, the same request again with `sure=1` |
+
+Deleting and putting back ask for the rights of everything they touch, not only of the folder one is in: if somewhere in it is a folder
+that I may not change, **nothing** is deleted. Nothing goes back into a folder that I may only look at; if it is gone, the next one above counts.
+Folders are never skipped without a word.
 
 ### Who can use a folder
 `rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
@@ -135,10 +155,15 @@ The recycle bin itself (`Recycle bin` in the first level of a share) cannot be r
 | `shut` | for whom a folder above is closed, and which one. Closed above is closed below, whatever the rules here say |
 | `rules` | only with `own`, else `null`: what is stored, also for people in `shut` |
 | `unknown` | entries for people who do not exist any more |
+| `guest` | `true`: everybody can open this folder without a password. Never with `own`, rules of its own shut guests out |
+
+The window shows what is stored **and** what counts: "No access, because Films is closed. Here: Can change". So nothing is stored that
+one does not see.
 
 Changes go through `feather-ctl` like every other one, with `POST /api/do`: `folder access SHARE PATH anna=write tv=none` and `folder same
 SHARE PATH` (back to those of the folder above). `state.conf.can_rules` says whether this system can do it; without it the page
-does not offer it. A folder whose name has control characters or is not UTF-8 needs another name first.
+does not offer it. A folder whose path has control characters or is not UTF-8 needs another name first: this request has text, not bytes, so
+the page must not even send it. It could hit another folder with a similar name.
 
 ### `GET /get/ID`
 One file as it is, anything else as a zip (`zip.rs`: written while it is sent, no compression, zip64, without the recycle
@@ -155,26 +180,29 @@ The body is the file, any size (up to 15 digits), with `Content-Length`. Everyth
 | `how=` | If the name is taken |
 |---|---|
 | `new` | `409`, and nothing changes. The page then asks |
-| `replace` | the old file goes to the recycle bin, if there is one |
+| `replace` | the old file goes to the recycle bin. Without one it is gone for good, and the page says so before. Only a file is replaced: `400` if there is a folder, or for the recycle bin |
 | `both` | the new one becomes `name (2).ext` |
 
-Answer: `{"ok":true,"name":"the name it has now"}`. `400` with a sentence: no right, no space, the disk refuses. After an answer that
-comes before the whole body was read, the server closes the connection. The file has no name until it is complete, so a
-connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before.
+Answer: `{"ok":true,"name":"the name it has now"}`, **only after `fsync` of the file and its folder**: somebody may delete the original next.
+`400` with a sentence: no right, no space, the disk refuses. After an answer that comes before the whole body was read, the server
+reads on for up to 5 s, so that the browser sees the reason, and closes the connection. The file has no name until it is complete, so a
+connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before. An upload counts as use of
+the session, so that a long film does not end it.
 
-### What the server side has to bring
-`Store` with `rights`, `free`, `look`, `list`, `count`, `mkdir`, `rename`, `delete`, `restore`, `open`, `walk` and `create`
-(an `Arriving` that is dropped before `finish` must leave nothing). `me` is the person who is signed in: `count`, `walk` and
-`delete` skip folders that this person may not open. Known gaps that only a real `Store` shows:
-- `delete` returns one pair per thing that was moved. For a folder with very many files it should remember less.
-- `Undo` does not ask for the rights again.
-- The list at the end of a zip stays in memory, at most 24 MB.
+### What stays of all this in the page
+- An action works on exactly the things that were on the screen when its menu, its question or the properties opened.
+- An upload marks what is new, but never changes what is selected. A held key does things once. After Del nothing is selected.
+- `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
+
+`me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
+The list at the end of a zip stays in memory, at most 24 MB.
 
 ### What the demo pretends
 Three shared folders with believable files in memory, `Photos` and `Films` with a recycle bin, `Documents` without one.
 `Photos/Old camera, 100,000 photos` is as large as it says. `Documents/Strange names` has names with HTML, a line break, no UTF-8, a mark
 that turns the direction of writing, and so on. `Films/Private` has rules of its own. Uploads take as long as with 60 MB/s; up to 4 MB of a
-file is kept and comes back, of a larger one only name and size. A download of a made-up file has at most 1 MB. Counting more than 1000 files
+file is kept and comes back, of a larger one only name and size. It asks before folders with rules of their own are deleted for good, but not
+when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Counting more than 1000 files
 takes a second. Everything is as before after a restart of the demo.
 
 ## How it stays quiet

@@ -37,32 +37,37 @@ class Answer:
         lines = top.decode("latin-1").split("\r\n")
         self.status = int(lines[0].split()[1])
         self.headers = {k.lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:])}
-        self.rest, self.body = b, b""
+        self.rest, self.body = bytearray(b), b""
         if head:
             self.whole = True
         elif self.headers.get("transfer-encoding") == "chunked":
-            while True:
-                while b"\r\n" not in self.rest and self.more():
-                    pass
-                if b"\r\n" not in self.rest:
-                    return
-                n, self.rest = self.rest.split(b"\r\n", 1)
-                n = int(n, 16)
-                while len(self.rest) < n + 2 and self.more():
-                    pass
-                if len(self.rest) < n + 2:
-                    return
-                self.body += self.rest[:n]
-                self.rest = self.rest[n + 2:]
-                if n == 0:
-                    self.whole = True
-                    return
+            parts = []
+            self.whole = self.chunks(parts)
+            self.body = b"".join(parts)
         else:
             n = int(self.headers.get("content-length", 0))
             while len(self.rest) < n and self.more():
                 pass
-            self.body = self.rest[:n]
+            self.body = bytes(self.rest[:n])
             self.whole = len(self.body) == n
+
+    def chunks(self, parts):
+        while True:
+            while b"\r\n" not in self.rest and self.more():
+                pass
+            if b"\r\n" not in self.rest:
+                return False
+            end = self.rest.index(b"\r\n")
+            n = int(self.rest[:end], 16)
+            del self.rest[:end + 2]
+            while len(self.rest) < n + 2 and self.more():
+                pass
+            if len(self.rest) < n + 2:
+                return False
+            parts.append(bytes(self.rest[:n]))
+            del self.rest[:n + 2]
+            if n == 0:
+                return True
 
     def more(self):
         x = self.s.recv(1 << 18)
@@ -87,7 +92,7 @@ def connect(small=False, source=None):
 def head(method, target, length=None, who=cookie, **more):
     h = {"Host": HOST, "Cookie": who}
     if method == "POST":
-        h |= {"Origin": f"http://{HOST}", "X-Feather-Token": token, "Content-Length": str(length)}
+        h |= {"Origin": f"http://{HOST}", "X-Feather-Token": token, "Content-Length": None if length is None else str(length)}
     h |= {k.replace("_", "-"): v for k, v in more.items()}
     return (f"{method} {target} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in h.items() if v is not None) + "\r\n").encode()
 
@@ -256,6 +261,12 @@ ok(r.status == 409 and os.path.getsize(on_disk("2026", "new.bin")) == len(big), 
 ok(json.loads(upload(b"other", "2026", "NEW.bin", how="both").body)["name"] == "NEW (2).bin", "keep both")
 ok(upload(b"other", "2026", "new.bin", how="replace").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"other"
    and open(on_disk("Recycle bin", "2026", "new.bin"), "rb").read() == big, "replace, the old one is in the recycle bin", tree())
+os.rename(on_disk("Recycle bin"), on_disk("..", "bin of a moment ago"))
+r = upload(b"third", "2026", "new.bin", how="replace")
+ok(r.status == 400 and "no recycle bin any more" in r.body.decode() and open(on_disk("2026", "new.bin"), "rb").read() == b"other", "replace keeps its promise when the bin was switched off meanwhile", r.body)
+ok(upload(b"third", "2026", "new.bin", how="gone").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"third", "gone does it without a bin")
+os.rename(on_disk("..", "bin of a moment ago"), on_disk("Recycle bin"))
+ok(upload(b"x", "2026", "new.bin", how="somehow").status == 400, "nothing without a clear word")
 ok(upload(b"", "2026", "empty").status == 200 and os.path.getsize(on_disk("2026", "empty")) == 0, "an empty file")
 for n in odd:
     r = upload(n, "2026", n)
@@ -305,7 +316,7 @@ r = Answer(s)
 ok(r.status == 400 and "not enough space" in r.body.decode() and s.recv(1) == b"", "more than there is room for is refused before it is sent", r.body)
 
 # --- Changes ---
-ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"]))["ok"] is False, "a new folder")
+ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"])).get("folder") == "Trip" and "folder" not in last(ask("new", names=["big.bin"])), "a new folder, or the name of the one that is there")
 ok(last(ask("name", names=["Trip"], to="Voyage"))["ok"] and last(ask("name", names=["Voyage"], to="2026"))["ok"] is False and os.path.isdir(on_disk("Voyage")), "another name, but never one that is taken")
 r = last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT", "Deep"]))
 ok(sorted(r["taken"]) == ["A.TXT", "Deep", "a.txt"] and r["folders"] == ["Deep"] and r["free"] > 0, "which names are taken, and by a folder", r)
@@ -396,7 +407,27 @@ if os.stat(on_disk("Recycle bin", "Private")).st_uid == 0:
     ok(r["ok"] is False and r["ask"].endswith("?") and r["left"] == ["b", "sub"] and not os.path.exists(on_disk("Private", "b")), "back to a place that is open to others: a question", r)
     r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"], sure="1"))
 ok(r["ok"] and open(on_disk("Private", "sub", "deep"), "rb").read() == b"deep", "and after a yes it is done", r)
+# "Can open" counts for the owner as well, wherever it is in a folder
+do("folder", "access", SHARE, "Private/sub", "robin=read")
+for how in ("bin", "gone"):
+    r = last(ask("del", names=["Private", "big.bin"], how=how))
+    ok(r["ok"] is False and "You can only open Private/sub" in r["text"] and "ask" not in r and os.path.exists(on_disk("big.bin")), f"nothing is deleted ({how}) if I can only open a part of it", r)
+r = last(ask("del", "Private", "sub", names=["deep"], how="bin"))
+ok(r["ok"] is False and "You can only open this folder" in r["text"], "nor in that part", r)
 do("folder", "access", SHARE, "Private/sub", "robin=write")
+undo = last(ask("del", "Private", "sub", names=["deep"], how="bin"))["undo"]
+do("folder", "access", SHARE, "Private/sub", "robin=read")
+r = last(ask("undo", id=undo))
+ok(r["ok"] is False and "You can only open this folder" in r["text"] and r["left"] == ["deep"] and r["undo"] == undo and not os.path.exists(on_disk("Private", "sub", "deep")), "nothing goes back into it", r)
+r = last(ask("back", "Recycle bin", names=["Private"]))
+ok(r["ok"] is False and not os.path.exists(on_disk("Private", "sub", "deep")), "also not as a part of a folder", r)
+do("folder", "access", SHARE, "Private/sub", "robin=none")
+ok(ask("list", "Private", "sub").lines()[0]["can"] == "read", "the owner sees everything")
+do("folder", "access", SHARE, "Private/sub", "robin=write")
+r = last(ask("undo", id=undo))
+ok(r["ok"] is False and r["ask"] and r["undo"] == undo, "what was closed in the bin stays closed there, so there is a question", r)
+r = last(ask("undo", id=undo, sure="1"))
+ok(r["ok"] and os.path.exists(on_disk("Private", "sub", "deep")), "with the right to change and a yes, the same Undo works", r)
 r = last(ask("del", names=["Private"], how="gone"))
 ok(r["ok"] is False and "sub" in r["ask"] and os.path.exists(on_disk("Private", "sub", "deep")), "rules in a folder that would be gone for good: a question", r)
 ok(last(ask("del", names=["Private"], how="gone", sure="1"))["ok"] and not os.path.exists(on_disk("Private")), "and after a yes it is gone")

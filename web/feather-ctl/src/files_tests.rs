@@ -2,7 +2,7 @@
 
 use crate::env::Env;
 use crate::files::answer;
-use feather_common::files::{delete, how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
+use feather_common::files::{how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -107,7 +107,7 @@ impl Nas {
         let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_string()), |(a, b)| (a.to_string(), b.to_string()));
         let ((from, name), (home, new)) = (split(now), split(to));
         let names = vec![home.into_bytes(), name.into_bytes(), new.into_bytes(), vec![]];
-        let a = self.ask(&Ask { flag: if sure { delete::SURE } else { 0 }, names, ..ask(Word::Restore, "Photos", &from) });
+        let a = self.ask(&Ask { flag: sure as u8, names, ..ask(Word::Restore, "Photos", &from) });
         a.1.clone()?;
         match (question(&a), &left(&a)[..]) {
             (Some(q), _) => Err(format!("?{q}")),
@@ -443,40 +443,31 @@ fn the_bin_keeps_private_things_private() {
     assert_eq!(n.tree("Photos/Rules"), ["a", "b"]);
 }
 
-/// Somebody has once decided who may use a folder. That is worth a question before it is gone for good
+/// Somebody has once decided who may use a folder. The page has to know it before that is gone
 #[test]
-fn asks_before_rules_are_gone() {
+fn finds_rules_inside() {
     let n = Nas::new("ask");
     if !is_root() {
         return;
     }
-    let make = || {
-        for d in ["Mine", "Films/For dad", "Films/x/Private"] {
-            n.put(&format!("Photos/{d}/a"), "a");
-            std::os::unix::fs::chown(n.at("Photos").join(d), Some(1234), None).unwrap();
-        }
-        n.put("Photos/z", "z");
+    let own = |p: &str, uid| std::os::unix::fs::chown(n.at("Photos").join(p), Some(uid), None).unwrap();
+    for (d, uid) in [("Mine", 0), ("Films", 1000), ("Films/For dad", 0), ("Films/x", 1000), ("Films/x/Private", 1234), ("Plain", 1000), ("Plain/sub", 1000)] {
+        n.put(&format!("Photos/{d}/a"), "a");
+        own(d, uid);
+    }
+    let find = |path: &str, names: &[&str]| {
+        let r = n.ask(&Ask { names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Rules, "Photos", path) });
+        r.1.map(|_| {
+            let mut v: Vec<_> = r.0.iter().filter_map(|s| if let Say::Entry(e) = s { Some((String::from_utf8(e.name.clone()).unwrap(), e.folder.as_ref().unwrap().uid)) } else { None }).collect();
+            v.sort();
+            v
+        })
     };
-    let gone = |names: &[&str], sure| {
-        let flag = if sure { delete::SURE } else { 0 };
-        n.ask(&Ask { flag, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, "Photos", "") })
-    };
-    make();
-    assert_eq!(question(&gone(&["Films"], false)), None, "a system without such rules has nothing to ask");
-    make();
-    fs::create_dir_all(n.0.root.join("sys/module/ksmbd/parameters")).unwrap();
-    fs::write(n.0.root.join("sys/module/ksmbd/parameters/folder_rules"), "Y").unwrap();
-    let before = n.tree("Photos");
-    let q = question(&gone(&["z", "Films"], false)).unwrap();
-    assert!(q.starts_with("These folders have rules") && q.contains("For dad") && q.contains("Private"), "{q}");
-    assert!(question(&gone(&["Mine"], false)).unwrap().starts_with("Mine has rules"));
-    assert_eq!(n.tree("Photos"), before, "nothing was touched");
-    assert_eq!(question(&gone(&["z"], false)), None);
-    assert_eq!(question(&n.delete("Photos", "", &["Mine"], true)), None, "into the bin they move along");
-    assert!(question(&n.delete("Photos", "Recycle bin", &["Mine"], true)).is_some(), "there it is for good");
-    let r = gone(&["Films"], true);
-    assert_eq!((question(&r), left(&r)), (None, vec![]));
-    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/Mine/", "Recycle bin/Mine/a"]);
+    let owned = |v: &[(&str, u32)]| Ok(v.iter().map(|(n, u)| (n.to_string(), *u)).collect::<Vec<_>>());
+    assert_eq!(find("", &["Mine", "Films", "Plain", "gone"]), owned(&[("Films/For dad", 0), ("Films/x/Private", 1234), ("Mine", 0)]));
+    assert_eq!(find("Films", &["x"]), owned(&[("x/Private", 1234)]));
+    assert_eq!(find("", &["Plain"]), owned(&[]));
+    assert!(find("", &["../Photos"]).is_err() && find("..", &["Photos"]).is_err());
 }
 
 /// One thing that goes wrong does not stop the others
@@ -524,7 +515,7 @@ fn cancel_forgets_nothing() {
     for i in 0..all {
         fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
     }
-    let mut t = n.start(&Ask { flag: delete::BIN, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
+    let mut t = n.start(&Ask { flag: 1, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
     let (mut told, mut stopped) = (0, false);
     let end = loop {
         match t.said().unwrap() {
@@ -632,7 +623,9 @@ fn uploads() {
     assert!(n.upload("Photos", "dir", b"x", how::REPLACE).unwrap_err().contains("folder with that name"));
     n.upload("Photos", "dir/new", b"x", how::REPLACE).unwrap();
     n.upload("Papers", "p", b"1", how::NEW).unwrap();
-    n.upload("Papers", "p", b"2", how::REPLACE).unwrap();
+    assert!(n.upload("Papers", "p", b"2", how::REPLACE).unwrap_err().contains("no recycle bin any more"));
+    assert_eq!((n.tree("Documents").len(), n.text("Documents/p").as_str()), (1, "1"));
+    n.upload("Papers", "p", b"2", how::GONE).unwrap();
     assert_eq!((n.tree("Documents").len(), n.text("Documents/p").as_str()), (1, "2"));
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/a.jpg", "a (2).jpg", "a.jpg", "dir/", "dir/new"], "nothing is left over");
 
@@ -700,7 +693,7 @@ fn replaces_only_what_was_there() {
         (f, mark)
     };
     let end = |name: &str, (f, mark): &(fs::File, Name)| {
-        all(&mut n.start(&Ask { flag: how::REPLACE, names: vec![mark.clone()], ..ask(Word::Finish, "Papers", name) }, Some(f))).1
+        all(&mut n.start(&Ask { flag: how::GONE, names: vec![mark.clone()], ..ask(Word::Finish, "Papers", name) }, Some(f))).1
     };
     let up = begin("a");
     n.put("Documents/a", "changed by somebody");

@@ -110,8 +110,10 @@ pub struct Sum {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum How {
     New,
-    /// The old file goes to the recycle bin, if there is one
+    /// The old file goes to the recycle bin. Refused if there is none
     Replace,
+    /// The old file is gone for good
+    Gone,
     /// The new one gets a number
     Both,
 }
@@ -208,7 +210,8 @@ pub trait Store {
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
     fn count(&self, me: &str, at: &Spot, tell: &mut dyn FnMut(Sum) -> bool) -> Res<Sum>;
-    fn mkdir(&self, at: &Spot) -> Res<()>;
+    /// `Some`: there is a folder with this name already, and this is how it is written
+    fn mkdir(&self, at: &Spot) -> Res<Option<Name>>;
     /// Never replaces anything
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()>;
     /// Deletes these things in a folder. `moves` gets what is in the recycle bin now, also if it ends with an error.
@@ -337,8 +340,10 @@ fn no(status: u16, text: &str) -> Response {
     Response::json(status, obj! { "ok": Json::Bool(false), "text": Json::str(text) }.text())
 }
 
+pub const TAKEN: &str = "There is already something with that name.";
 const OLD_PAGE: &str = "Load the page again.";
-const NO_CHANGE: &str = "You can only look at this folder.";
+/// Also for the owner, who can change the rules at any time: it protects from mistakes
+pub const NO_CHANGE: &str = "You can only open this folder. Change who can use it first.";
 const NO_LOOK: &str = "You have no access to this folder.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
@@ -451,8 +456,10 @@ impl App {
             "new" => {
                 let name = one()?;
                 let to = a.at.with(name);
-                self.can(me, &a.at, Level::Write)?.mkdir(&to)?;
-                Ok(ok())
+                let Some(there) = self.can(me, &a.at, Level::Write)?.mkdir(&to)? else { return Ok(ok()) };
+                let mut o = format!("{{\"ok\":false,\"text\":{},\"folder\":", Json::str(TAKEN).text());
+                quote_name(&there, &mut o);
+                Ok(Response::json(400, o + "}"))
             }
             "name" => {
                 let (from, to) = (a.at.with(one()?), a.at.with(&a.to));
@@ -560,8 +567,11 @@ impl App {
         for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 3)).unwrap_or_default() {
             match (k.as_str(), &v[..]) {
                 ("path", p) => at = spot(p),
+                ("how", b"new") => {}
                 ("how", b"replace") => how = How::Replace,
+                ("how", b"gone") => how = How::Gone,
                 ("how", b"both") => how = How::Both,
+                ("how", _) => return no(400, OLD_PAGE),
                 ("time", t) => time = std::str::from_utf8(t).ok().and_then(|t| t.parse().ok()),
                 _ => {}
             }
@@ -597,7 +607,7 @@ impl App {
             }
         };
         match go() {
-            Ok(Done::Taken) => no(409, "There is already something with that name."),
+            Ok(Done::Taken) => no(409, TAKEN),
             Ok(Done::Yes(name)) => {
                 let mut o = String::from("{\"ok\":true,\"name\":");
                 quote_name(&name, &mut o);
