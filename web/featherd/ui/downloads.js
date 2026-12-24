@@ -314,7 +314,7 @@
       const step = (name, n) => [n > 0 && pic('next'), n === to.length ? h('b', { tabindex: -1 }, safe(name)) : h('button', { type: 'button', onclick: () => { show(to.slice(0, n)); trail.lastChild.focus(); } }, safe(name))];
       fill(trail, step('Folders', 0), to.map((p, i) => step(p, i + 1)));
       ok.disabled = make.hidden = !to.length;
-      ok.textContent = to.length ? 'Take “' + safe(to.at(-1)) + '”' : 'Take it';
+      fill(ok, h('span', {}, to.length ? 'Take “' + safe(to.at(-1)) + '”' : 'Take it'));
       let names = shares().filter(f => f.custom || f.access[me.user] === 'write').map(f => f.name), r = { ok: true };
       if (to.length) {
         fill(list, h('p', { class: 'start' }, 'Loading…'));
