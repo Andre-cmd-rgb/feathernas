@@ -6,16 +6,18 @@
 | [boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
 | [watchdogs.md](docs/watchdogs.md) | what restarts a system that hangs, kernel messages without a serial console |
 | [qts.md](docs/qts.md) | QTS as the rescue system, what it does to disks that it does not know |
-| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory: a design with its risks, no code |
+| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory: a design with its risks. Parts of the code are here, nothing uses them yet |
 
 | File | Runs on | Does |
 |---|---|---|
 | `layout.conf` | everywhere | the one place for all numbers |
 | `pc/mkimage.py` | PC | makes and checks the image that U-Boot starts |
 | `pc/mkenv.py` | PC | makes the new U-Boot settings from a backup of the old ones |
+| `pc/mkflash.py` | PC | stage 2: U-Boot settings for two copies in the flash memory, and the files for the reset button. Only files |
 | `pc/bundle.sh` | PC | collects everything for the NAS in one folder |
 | `pc/join.sh` | PC | makes `boot-ctl` from `image/boot-ctl.in` and `common/area.sh`. `make check` sees if it was forgotten |
 | `common/area.sh` | QTS, featherNAS | everything that reads or writes the boot area on the disks |
+| `common/flash.sh` | nowhere yet | stage 2: everything that reads or writes the two copies in the flash memory |
 | `qts/preflight.sh` | QTS | checks that this is the expected NAS. Only reads |
 | `qts/write-boot-area.sh` | QTS | puts the image on the disks |
 | `qts/arm.sh` | QTS | decides what the next start does. `pause`: QTS once more on an installed NAS |
