@@ -104,6 +104,12 @@ session=$(awk '$6 == "feather" { print $6 "=" $7 }' "$jar")
 python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $helper || fail "files"
 if setpriv --reuid 65534 --regid 65534 --clear-groups python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$R/run/feather/files.sock" 2> /dev/null; then fail "a stranger can ask for files"; fi
 echo "ok   nobody but the page can ask the helper"
+browser=${BROWSER:-}
+for b in chromium-headless-shell chromium google-chrome; do [ -n "$browser" ] || ! command -v $b > /dev/null || browser=$b; done
+if [ -n "$browser" ]; then
+	is '"ok":true' "$(post /api/do a=share a=add a=Pictures a=robin=write a=dad=read)" "a folder for the test in the browser"
+	python3 "$(dirname "$0")/ui_real.py" "$browser" $url robin 'pä$$ w"ord 1' "$R/srv/data/Pictures" || fail "the page in a browser"
+else echo "NOT TESTED: the page in a browser, there is none"; fi
 else echo "NOT TESTED: the file list, qemu $major.$minor is too old for it"; fi
 is '"ok":true' "$(post /api/do a=setup a=finish)" "end of setup"
 is 'name apply' "$(cat "$R/calls")" "name is applied"
