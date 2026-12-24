@@ -556,6 +556,11 @@ impl Loads for NasLoads {
                 nothing
             }
         };
+        if r.is_ok() {
+            // The page looks again at once, and shall see what it has just done
+            let all = self.ask_all();
+            lock(&self.mind).torrents = all;
+        }
         self.poke();
         r
     }
