@@ -711,7 +711,12 @@ mod with_programs {
         let limit = crate::env::now() - 1;
         fs::rename(t.0.path("/share/holiday"), t.0.path("/bin/holiday")).unwrap();
         t.put("/bin/d/new.txt", "x");
-        let (bin, tidy) = (t.0.path("/bin"), |l| ops::empty(&t.0.path("/bin"), Some(l), ops::MAX_DEPTH).unwrap());
+        let clean = |limit| {
+            let mut done = ops::Emptied { account: ids().0, ..Default::default() };
+            ops::empty(&t.0.path("/bin"), limit, ops::MAX_DEPTH, &mut done).unwrap();
+            done.files
+        };
+        let (bin, tidy) = (t.0.path("/bin"), |l| clean(Some(l)));
         assert_eq!(tidy(limit), 4, "three old files and the link itself");
         assert!(!bin.join("old.txt").exists() && !bin.join("kept").exists() && !bin.join("d/old.txt").exists());
         assert!(bin.join("d/new.txt").exists() && bin.join("holiday/deep/photo").exists());
@@ -748,7 +753,7 @@ mod with_programs {
             });
             let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while std::time::Instant::now() < end && outside.join("keep").exists() {
-                let _ = ops::empty(&bin, None, ops::MAX_DEPTH);
+                let _ = ops::empty(&bin, None, ops::MAX_DEPTH, &mut ops::Emptied { account: ids().0, ..Default::default() });
             }
             stop.store(true, Relaxed);
         });

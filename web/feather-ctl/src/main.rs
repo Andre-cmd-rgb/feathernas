@@ -32,7 +32,7 @@ Shared folders
   share remove NAME                      keeps the files
   share access NAME [USER=none|read|write ...]
   share bin NAME on|off                  recycle bin
-  share empty-bin NAME
+  share empty-bin NAME [sure]             sure: also folders with rules of their own
 Folders in them, PATH such as Holidays/2026
   folder access NAME PATH [USER=none|read|write ...]     rules of its own, others get none
   folder same NAME PATH                  the same as the folder above

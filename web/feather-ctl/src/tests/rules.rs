@@ -157,8 +157,83 @@ fn folders_on_the_disk() {
     assert!(get("Recycle bin/Private").0, "what was deleted while it was private stays private");
     // Emptying the bin and its daily tidying work in there, too
     fs::write(top.join("Recycle bin/Private/old"), "x").unwrap();
-    assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 files"));
+    fs::write(top.join("Recycle bin/old"), "x").unwrap();
+    let said = t.run("share|empty-bin|A", "").unwrap();
+    assert!(said.starts_with("1 files deleted from the recycle bin. These folders have rules of their own and are still there: "), "{said}");
+    assert!(top.join("Recycle bin/Private/old").exists() && !top.join("Recycle bin/old").exists());
+    assert!(t.json("job").get("result").get("ask").as_str().unwrap().ends_with("Delete them for good as well?"));
+    assert_eq!(t.run("share|empty-bin|A|sure", "").unwrap(), "The recycle bin is empty. 1 files deleted.");
     assert_eq!(fs::read_dir(top.join(bin)).unwrap().count(), 0);
+}
+
+/// Somebody who is shut out moves the folder around a closed one into the bin. It must not be deleted because of that
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_folder_in_the_bin_waits_for_the_owner() {
+    use feather_common::rules::FILES;
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("waits");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write", "").unwrap();
+    let top = t.0.path("/srv/data/A");
+    let file = |p: &str, year: &str| {
+        let p = top.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "x").unwrap();
+        for d in p.ancestors().take_while(|d| **d != top) {
+            chown(d, Some(FILES), Some(FILES)).unwrap();
+        }
+        // Only the time of change can be set by hand, not when something has got into the bin. So the limit is in the future
+        assert!(std::process::Command::new("touch").arg("-d").arg(year).arg(&p).status().unwrap().success());
+    };
+    for p in ["P/Secret/s.txt", "P/Secret/in/t.txt", "P/open.txt", "P/sub/u.txt", "Recycle bin/old.txt"] {
+        file(p, "2026-01-02");
+    }
+    t.run("folder|access|A|P/Secret|anna=write", "").unwrap();
+    let secret = |p: &str| (top.join(p).join("s.txt").exists(), top.join(p).join("in/t.txt").exists(), fs::metadata(top.join(p)).unwrap().ctime());
+    fs::rename(top.join("P"), top.join("Recycle bin/P")).unwrap();
+    let was = secret("Recycle bin/P/Secret");
+    let tidy = || {
+        let mut done = ops::Emptied { account: FILES, ..Default::default() };
+        ops::empty(&top.join("Recycle bin"), Some(ops_now() + 1000), ops::MAX_DEPTH, &mut done).unwrap();
+        done
+    };
+    // Also with the trick that makes the folder look as if it had always been there
+    for trick in [false, true] {
+        if trick {
+            fs::write(top.join("Recycle bin/P/new"), "").unwrap();
+            fs::set_permissions(top.join("Recycle bin/P"), fs::Permissions::from_mode(0o775)).unwrap();
+            fs::remove_file(top.join("Recycle bin/P/new")).unwrap();
+        }
+        let done = tidy();
+        assert_eq!(done.with_rules, ["Secret"]);
+        assert_eq!(secret("Recycle bin/P/Secret"), was, "trick: {trick}");
+    }
+    assert!(!top.join("Recycle bin/P/sub").exists() && !top.join("Recycle bin/P/open.txt").exists(), "the rest goes as always");
+    ops::tidy_bins(&t.0);
+    assert_eq!(secret("Recycle bin/P/Secret"), was);
+
+    let said = t.run("share|empty-bin|A", "").unwrap();
+    assert_eq!(said, "0 files deleted from the recycle bin. Secret has rules of its own and is still there.");
+    let ask = "Secret has rules of its own for who can use it. Delete it for good as well?";
+    assert_eq!(t.json("job").get("result").get("ask").as_str(), Some(ask));
+    assert_eq!(secret("Recycle bin/P/Secret"), was);
+    // The way back
+    fs::rename(top.join("Recycle bin/P"), top.join("P")).unwrap();
+    assert_eq!(secret("P/Secret"), was);
+    fs::rename(top.join("P"), top.join("Recycle bin/P")).unwrap();
+    assert_eq!(t.run("share|empty-bin|A|sure", "").unwrap(), "The recycle bin is empty. 2 files deleted.");
+}
+
+fn ops_now() -> u64 {
+    crate::env::now()
 }
 
 /// What the page's file helper needs before it can delete a file in a folder with rules
