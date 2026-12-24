@@ -21,7 +21,7 @@ use crate::sys::Sys;
 use crate::{os, page};
 use feather_common::cmd::Cmd;
 use feather_common::json::Json;
-use feather_common::settings::Settings;
+use feather_common::settings::{self, Settings};
 use feather_common::util::{read_small, wipe};
 use feather_common::{names, obj, password, Res};
 use std::net::IpAddr;
@@ -190,7 +190,7 @@ impl App {
         }
         let get = matches!(r.method, Some(Method::Get | Method::Head));
         if get && r.path == "/" {
-            return (page::answer(r), false);
+            return (page::answer(r, conf.get("look").as_str()), false);
         }
         // Newer browsers say where a request comes from
         if r.fetch_site.as_deref().is_some_and(|s| s != "same-origin") {
@@ -255,6 +255,7 @@ impl App {
             // The page can say that there are 15 minutes for the button
             "first_start": Json::Bool(first),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
+            "look": Json::str(settings::look(conf.get("look").as_str())),
             "address": Json::str(local.to_string()),
             "demo": Json::Bool(self.is_demo()),
             "user": token.and(owner).map_or(Json::Null, Json::str),
@@ -657,6 +658,25 @@ mod tests {
         assert!(j.get("token").as_str().is_some());
         assert_eq!(b.post("/api/claim", &claim).0, 403, "only once");
         assert_eq!(b.post("/api/button", "").0, 403);
+    }
+
+    /// The right colours have to be there with the first byte, also for somebody who is not signed in
+    #[test]
+    fn everybody_gets_the_look_of_the_nas() {
+        let mut b = Browser::new("");
+        let etag = |b: &Browser| b.send(b.request(Method::Get, "/", "")).2.split("ETag: ").nth(1).unwrap().split('\r').next().unwrap().to_string();
+        let standard = etag(&b);
+        assert_eq!(b.get("/api/hello").1.get("look").as_str(), Some(settings::LOOK));
+        assert_eq!(b.post("/api/do", "a=look&a=midnight").0, 401);
+        b.sign_in();
+        assert_eq!(b.post("/api/do", "a=look&a=purple").0, 400);
+        assert_eq!(etag(&b), standard);
+        assert_eq!(b.post("/api/do", "a=look&a=midnight").0, 200);
+        (b.cookie, b.token) = (None, None);
+        assert_eq!(b.get("/api/hello").1.get("look").as_str(), Some("midnight"));
+        assert_ne!(etag(&b), standard, "another page, so that no browser keeps the old one");
+        let old = Request { known: Some(standard), ..b.request(Method::Get, "/", "") };
+        assert_eq!(b.send(old).0, 200);
     }
 
     #[test]

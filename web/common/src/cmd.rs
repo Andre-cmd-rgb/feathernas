@@ -1,7 +1,7 @@
 //! Every change the web page can ask for. The page builds a `Cmd`, the helper builds it again from
 //! the plain arguments, so nothing gets through that does not pass these checks twice.
 
-use crate::settings::Net;
+use crate::settings::{Net, LOOKS};
 use crate::shares::{Access, Level, MAX_SHARES, MAX_USERS};
 use crate::{names, Msg, Res};
 
@@ -75,6 +75,8 @@ pub enum Cmd {
     /// On stdin: current and new password, one line each
     AdminPasswd,
     HostName { name: String },
+    /// How the page looks, on every device: one of `settings::LOOKS`
+    Look { name: String },
     Network { net: Net },
     /// The page was opened at the new fixed address, so it works
     NetworkKeep,
@@ -182,6 +184,7 @@ impl Cmd {
             ["network", "keep"] => Cmd::NetworkKeep,
             ["start", "keep"] => Cmd::StartKeep,
             ["disks", "retry"] => Cmd::DisksRetry,
+            ["look", name] if LOOKS.contains(name) => Cmd::Look { name: name.to_string() },
             ["note", "read", text] if (1..=1000).contains(&text.len()) && !text.contains(char::is_control) => {
                 Cmd::NoteRead { text: text.to_string() }
             }
@@ -261,6 +264,7 @@ impl Cmd {
             Cmd::NetworkKeep => own(&["network", "keep"]),
             Cmd::StartKeep => own(&["start", "keep"]),
             Cmd::DisksRetry => own(&["disks", "retry"]),
+            Cmd::Look { name } => own(&["look", name]),
             Cmd::NoteRead { text } => own(&["note", "read", text]),
             Cmd::DisksScan => own(&["disks", "scan"]),
             Cmd::DisksAdopt { id } => own(&["disks", "adopt", id]),
@@ -343,6 +347,8 @@ mod tests {
             "admin|setup|robin",
             "admin|passwd",
             "name|nas",
+            "look|sunset",
+            "look|midnight",
             "network|auto",
             "network|fixed|192.168.1.20/24|192.168.1.1|-",
             "network|keep",
@@ -382,7 +388,7 @@ mod tests {
             "share|rename|global|x", "user|add|root", "user|add|-a", "user|add|anna|secret", "user|add|anna|../x=read",
             "user|access|anna|x=read|X=write", "power", "power|off|now", "rescue-once|x",
             "--root|/tmp|share|remove|x", "admin|reset", "admin|code", "admin|setup", "admin|setup|root", "listen",
-            "status|publish", "name|NAS", "name|a;b", "network|fixed|1.2.3.4/24|-|-", "network|fixed",
+            "status|publish", "look", "look|", "look|purple", "look|Sunset", "look|../admin", "look|sunset|midnight", "name|NAS", "name|a;b", "network|fixed|1.2.3.4/24|-|-", "network|fixed",
             "disks|plan|safe", "disks|plan|safe|sda|sda", "disks|plan|safe|sda|sdb|sdc", "disks|plan|x|sda",
             "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
             "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",

@@ -396,6 +396,26 @@ mod with_programs {
     }
 
     #[test]
+    fn looks() {
+        use feather_common::settings::LOOK;
+        let t = Tree::new("looks");
+        t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls");
+        let shown = || t.json("state").get("look").as_str().map(str::to_string);
+        // A NAS that was set up before there were looks
+        ops::publish(&t.0).unwrap();
+        assert_eq!(shown().as_deref(), Some(LOOK));
+        t.run("look|midnight", "").unwrap();
+        assert_eq!((t.read("/etc/feather/look").as_str(), shown().as_deref()), ("midnight\n", Some("midnight")));
+        assert_eq!(t.calls(), ["settings save"]);
+        assert!(t.run("look|purple", "").is_err() && t.run("look|", "").is_err());
+        assert_eq!((t.read("/etc/feather/look").as_str(), t.calls().len()), ("midnight\n", 1), "a wrong one changes nothing");
+        // From another version, or damaged
+        t.put("/etc/feather/look", "aurora\n");
+        ops::publish(&t.0).unwrap();
+        assert_eq!(shown().as_deref(), Some(LOOK));
+    }
+
+    #[test]
     fn updates() {
         let t = Tree::new("updates");
         t.tool("/sbin/reboot", "echo reboot >> $R/calls");

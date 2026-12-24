@@ -299,8 +299,41 @@ function toggle(text, hint, on) {
 }
 
 // Cards to choose from: [value, ...content]
-const choices = (name, title, options, value, change) => h('fieldset', { class: 'choices' }, h('legend', { class: 'sr' }, title), options.map(([v, ...kids]) =>
-  h('label', { class: 'choice' }, h('input', { type: 'radio', name, value: v, checked: v === value, onchange: () => change(v) }), kids)));
+const choices = (name, title, options, value, change) => h('fieldset', { class: 'choices ' + name }, h('legend', { class: 'sr' }, title), options.map(([v, ...kids]) =>
+  h('label', { class: 'choice' }, h('input', { type: 'radio', name, id: name + '-' + v, value: v, checked: v === value, onchange: () => change(v) }), kids)));
+
+// --- Looks. The NAS keeps one for all devices, and the page already comes with it. The colours are at the top of app.css ---
+
+const LOOKS = ['sunset', 'midnight'];
+let want = '';     // what was clicked, until the NAS has stored it
+function wear(look) {
+  const root = document.documentElement;
+  if (!look || (want && want !== look) || root.dataset.look === look) return;
+  root.dataset.look = look;
+  // The bars of a phone's browser around the page
+  const card = getComputedStyle(root).getPropertyValue('--card');
+  document.querySelectorAll('[name=theme-color]').forEach(m => { m.content = card; });
+  document.querySelectorAll('[name=look]').forEach(r => { r.checked = r.value === look; });
+}
+async function choose(look) {
+  const first = !want;
+  want = look;
+  wear(look);
+  if (!first) return;
+  let r, sent;
+  while (sent !== want) {
+    r = await change(['look', sent = want]);
+    await refresh();
+  }
+  want = '';
+  wear(r.ok ? sent : conf?.conf.look);
+  if (!r.ok) say(r.text, 'warn');
+}
+// A small picture of each, to click
+const looks = () => choices('look', 'Look', LOOKS.map(look => [look, s('svg', { class: 'mini', viewBox: '0 0 120 62', 'aria-hidden': 'true', 'data-look': look },
+  s('rect', { x: 8, y: 10, width: 44, height: 42, rx: 8 }), s('circle', { cx: 30, cy: 31, r: 12 }), s('circle', { class: 'g', cx: 30, cy: 31, r: 12, 'stroke-dasharray': '48 99', transform: 'rotate(-90 30 31)' }),
+  s('rect', { x: 58, y: 10, width: 54, height: 42, rx: 8 }), s('path', { class: 'u', d: 'M66 45l11-3 14 2 13-6' }), s('path', { d: 'M66 38l9-8 8 4 9-15 12 7' })),
+  h('b', {}, look[0].toUpperCase() + look.slice(1))]), document.documentElement.dataset.look, choose);
 
 // --- Parts: windows and dropdowns ----------------------------------------------------------------------------
 
@@ -649,6 +682,7 @@ function strip() {
 
 async function refresh() {
   try { conf = await ask('state'); } catch { return; }
+  wear(conf.conf?.look);
   // The page is only drawn again if something is different
   const { now, ...rest } = conf;
   const key = JSON.stringify([rest, live?.volumes.length, live?.arrays.map(({ work, ...a }) => a)]);
@@ -702,29 +736,35 @@ function offline(on) {
 // --- Home ----------------------------------------------------------------------------------------------------
 
 const POINTS = 61;
-const flow = [];   // one entry per second: { at, tx: to the PC, rx: to the NAS } in bytes per second
+const flow = [];   // one entry per second: { at, tx: to the PC, rx: to the NAS, in bytes per second, cpu, mem: 0 to 1 }
+const part = (a, b) => b > 0 ? Math.min(1, Math.max(0, a / b)) : 0;
+const load = () => last?.cpu && live.cpu[1] > last.cpu[1] ? part(live.cpu[0] - last.cpu[0], live.cpu[1] - last.cpu[1]) : part(...live.cpu);
 
 function note() {
   // Without an answer before this one, or if the clock of the NAS went back: the old points are from another time
   if (!last) flow.length = 0;
-  if (!last?.net || !live.net) return;
+  if (!last) return;
   const t = (live.ms - last.ms) / 1000;
   // A counter that went back means that the NAS has restarted
-  const rate = k => Math.max(0, (live.net[k] - last.net[k]) / t);
-  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx') });
+  const rate = k => last.net && live.net ? Math.max(0, (live.net[k] - last.net[k]) / t) : 0;
+  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx'), cpu: live.cpu ? load() : 0, mem: live.memory ? part(live.memory[0], live.memory[1]) : 0 });
   while (flow.length && flow[0].at < live.ms - 66000) flow.shift();
 }
 // Always the same unit, so that the number does not jump
 const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 1e6, 0)) + ' MB/s';
 
-// `read` returns { share, text, hot, more: [share, text] }
+// Colours that run from one into another. CSS cannot make them for a line, so they are here once and take the tokens
+const blend = (id, a, b, down) => s('linearGradient', { id, x1: 0, y1: 0, x2: down ? 0 : 1, y2: 1 }, s('stop', { offset: 0, class: a }), s('stop', { offset: 1, class: b }));
+document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('arc', 'g1', 'g2'), blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1)));
+
+// `read` returns { share, text, hot, more: [share, text], say: in the ring instead of per cent, also: one more line }
 function ring(name, read) {
   const C = 2 * Math.PI * 52;
   const arc = cls => s('circle', { class: 'arc ' + cls, cx: 60, cy: 60, r: 52 });
   const a = arc(''), b = arc('more'), t = s('text', { x: 60, y: 61 }, '–');
   const text = h('small'), extra = h('small');
   const drawing = s('svg', { viewBox: '0 0 120 120', role: 'img' }, s('circle', { cx: 60, cy: 60, r: 52 }), b, a, t);
-  const el = h('div', { class: 'ring' }, drawing, h('b', {}, name), text, extra);
+  const el = h('div', { class: 'card ring' }, drawing, h('div', {}, h('b', {}, name), text, extra));
   const set = (c, from, share) => {
     c.setAttribute('stroke-dasharray', C * share + ' ' + C);
     c.setAttribute('stroke-dashoffset', -C * from);
@@ -737,13 +777,13 @@ function ring(name, read) {
     fill(into, key && h('i', { class: 'key ' + key }), now);
   };
   tick.push(() => {
-    const r = read(), p = r && Math.round(r.share * 100) + '%', more = r?.more;
+    const r = read(), p = r && (r.say || Math.round(r.share * 100) + '%'), more = r?.more;
     t.textContent = p || '–';
     set(a, 0, r ? r.share : 0);
     set(b, more ? r.share : 0, more ? more[0] : 0);
     words(text, more && 'one', r ? r.text : 'Not available');
-    words(extra, 'more', more ? more[1] : '');
-    extra.hidden = !more;
+    words(extra, more && 'more', more ? more[1] : r?.also || '');
+    extra.hidden = !more && !r?.also;
     el.classList.toggle('hot', !!r?.hot);
     drawing.setAttribute('aria-label', name + ': ' + (p || 'not available'));
   });
@@ -809,58 +849,77 @@ function home() {
   });
   return [top, list, progress('card work'),
     h('div', { class: 'cols' },
-      h('div', { class: 'stack' },
-        h('section', { class: 'card rings', 'aria-label': 'Now' },
-          ring('Storage', () => {
-            const v = live?.volumes || [];
-            if (!v.length) return null;
-            const used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0);
-            return { share: used / all, text: space(used) + ' of ' + space(all), hot: used / all > .9 };
-          }),
-          ring('Processor', () => {
-            if (!live?.cpu) return null;
-            const d = last?.cpu ? live.cpu[1] - last.cpu[1] : 0;
-            const p = d > 0 ? (live.cpu[0] - last.cpu[0]) / d : live.cpu[0] / live.cpu[1];
-            return { share: Math.min(1, Math.max(0, p)), text: live.chip ? live.chip + ' °C' : 'On for ' + span(live.up) };
-          }),
-          ring('Memory', () => {
-            const [used, all, files] = live?.memory || [];
-            if (!all) return null;
-            // What programs do not need keeps files that were read. Without this, memory looks unused
-            return files ? { share: used / all, text: mb(used) + ' programs', more: [files / all, mb(files) + ' speeds up files'] } : { share: used / all, text: mb(used) + ' of ' + mb(all) };
-          })),
-        graph()),
-      h('div', { class: 'stack' },
-        h('section', { class: 'card' }, h('h2', {}, 'Disks'), inside().map(d => {
-          const small = h('small');
-          tick.push(() => { small.textContent = facts(d); });
-          return h('div', { class: 'row' }, h('span', {}, bayName(d), small), state(...health(d)));
-        }), !inside().length && h('p', { class: 'soft' }, 'No disks found.')),
-        h('section', { class: 'card last' }, h('h2', {}, 'Folders'), shares().slice(0, few).map((f, n) => h('div', { class: 'row' },
-          h('span', {}, h('a', { href: hashOf([f.name]), class: 'plainly' }, f.name), h('small', {}, whoOpens(f))), copyCode(address(f.name), 'the address of ' + f.name, 'copy-' + n))),
-          few && h('div', { class: 'row' }, h('span', { class: 'soft' }, many(shares().length - few, 'more folder')), h('a', { class: 'btn quiet go', href: '#folders' }, 'All folders', pic('next'))),
-          !shares().length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')))))];
+      h('section', { class: 'tiles', 'aria-label': 'Now' },
+        ring('Storage', () => {
+          const v = live?.volumes || [];
+          if (!v.length) return null;
+          const used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0);
+          return { share: used / all, text: space(all - used) + ' free', also: 'of ' + space(all), hot: used / all > .9 };
+        }),
+        ring('Processor', () => {
+          if (!live?.cpu) return null;
+          const all = flow.map(f => f.cpu);
+          return { share: load(), text: 'Average ' + cent(all.reduce((a, b) => a + b, 0) / (all.length || 1)), also: live.chip && live.up ? 'On for ' + span(live.up) : '' };
+        }),
+        ring('Memory', () => {
+          const [used, all, files] = live?.memory || [];
+          if (!all) return null;
+          // What programs do not need keeps files that were read. Without this, memory looks unused
+          return files ? { share: used / all, text: mb(used) + ' programs', more: [files / all, mb(files) + ' speeds up files'] } : { share: used / all, text: mb(used) + ' of ' + mb(all) };
+        }),
+        ring('Temperature', () => {
+          if (!live?.chip) return null;
+          const t = inside().map(d => d.health?.temp).filter(Boolean);
+          return { share: part(live.chip, 90), say: live.chip + '°', hot: live.chip > 80, text: t.length ? 'Disks ' + and(t.map(x => x + '°')) : 'Processor', also: !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) ? 'Look at the fan' : 'Fan is fine' };
+        })),
+      graph('Network', 'net', 'Network speed in the last minute', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], peak => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= peak) || Math.ceil(peak / 1e8) * 1e8, v => String(v / 1e6), 'now, MB/s'),
+      graph('Processor and memory', 'load', 'Processor and memory in the last minute', [['cpu', 'Processor', cent], ['mem', 'Memory', cent]], () => 1, v => String(v * 100), 'now, %'),
+      h('section', { class: 'card' }, h('h2', {}, 'Disks'), inside().map(d => {
+        const small = h('small');
+        tick.push(() => { small.textContent = facts(d); });
+        return h('div', { class: 'row' }, h('span', {}, bayName(d), small), state(...health(d)));
+      }), h('div', { class: 'row soft' }, inside().length ? h('small', {}, layout(conf?.scan || {})) : 'No disks found.')),
+      h('section', { class: 'card' }, h('h2', {}, 'Folders'), shares().slice(0, few).map((f, n) => h('div', { class: 'row' },
+        h('span', {}, h('a', { href: hashOf([f.name]), class: 'plainly' }, f.name), h('small', {}, whoOpens(f))), copyCode(address(f.name), 'the address of ' + f.name, 'copy-' + n))),
+        few && h('div', { class: 'row' }, h('span', { class: 'soft' }, many(shares().length - few, 'more folder')), h('a', { class: 'btn quiet go', href: '#folders' }, 'All folders', pic('next'))),
+        !shares().length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder'))),
+      thisNas())];
+}
+const cent = v => Math.round(v * 100) + ' %';
+
+// What the NAS knows and nobody has to ask for: nothing here costs a request
+function thisNas() {
+  const c = conf?.conf || {}, u = conf?.update || {}, speedOf = n => n >= 1000 ? n / 1000 + ' Gbit/s' : n + ' Mbit/s';
+  const lines = [
+    ['Sent since it is on', () => live?.net && space(live.net.tx)],
+    ['Received since then', () => live?.net && space(live.net.rx)],
+    ['Network cable', () => live?.net && (live.net.link === 0 ? 'Not connected' : live.net.speed ? speedOf(live.net.speed) : 'Connected')],
+    ['Disks compared', () => live?.arrays.some(isMirror) && (conf?.check ? day(conf.check) : 'Not yet')],
+    ['Updates', () => u.version ? 'One is ready' : u.checked ? 'None on ' + dayOf(u.checked) : null],
+    ['Version', () => c.release || c.version],
+  ].map(([t, get]) => { const v = h('dd'), k = h('dt', {}, t); tick.push(() => { const now = get(); k.hidden = v.hidden = !now; if (v.textContent !== now) v.textContent = now || ''; }); return [k, v]; });
+  return h('section', { class: 'card' }, h('h2', {}, 'This NAS'), h('dl', { class: 'facts' }, lines));
 }
 
-function graph() {
-  const svg = s('svg', { role: 'img', 'aria-label': 'Network speed in the last minute' });
-  const tip = h('div', { id: 'tip', hidden: true });
-  const box = h('div', { id: 'net' }, svg, tip);
-  const tx = h('b', {}, '–'), rx = h('b', {}, '–');
+// The last minute as lines. `lines`: [key in `flow`, name, how to write it], `scale`: the peak -> the top of the graph
+function graph(title, id, label, lines, scale, tag, right) {
+  const svg = s('svg', { role: 'img', 'aria-label': label });
+  const tip = h('div', { class: 'tip', hidden: true });
+  const box = h('div', { id, class: 'plot' }, svg, tip);
+  const shown = lines.map(() => h('b', {}, '–'));
   const L = 30, R = 2, T = 8, B = 22;
   let aim = null;
   const draw = () => {
     const W = box.clientWidth, H = box.clientHeight;
     if (!W) return;
     const now = flow[flow.length - 1];
-    if (now) { tx.textContent = speed(now.tx); rx.textContent = speed(now.rx); }
+    if (now) lines.forEach(([k, , say], i) => { shown[i].textContent = say(now[k]); });
     const end = now ? now.at : 0;
     // Only what belongs into the box, whatever the clock of the NAS did
     const seen = flow.filter(f => f.at <= end && end - f.at <= (POINTS - 1) * 1000);
-    const peak = Math.max(4e6, ...seen.map(f => Math.max(f.tx, f.rx))) / 1e6;
-    const top = [4, 8, 20, 40, 80, 120, 200, 400].find(t => t >= peak) || Math.ceil(peak / 100) * 100;
+    const top = scale(Math.max(0, ...seen.flatMap(f => lines.map(l => f[l[0]]))));
     const x = f => L + (W - L - R) * (1 - (end - f.at) / 1000 / (POINTS - 1));
-    const y = v => T + (H - T - B) * (1 - v / 1e6 / top);
+    const y = v => T + (H - T - B) * (1 - v / top);
     const line = k => seen.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(f[k]).toFixed(1)).join('');
     const both = (k, c) => seen.length > 1 ? [
       s('path', { class: 'area ' + c, d: line(k) + 'L' + x(seen[seen.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(seen[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
@@ -871,23 +930,23 @@ function graph() {
     if (!tip.hidden) {
       const f = seen.reduce((a, b) => Math.abs(x(b) - aim) < Math.abs(x(a) - aim) ? b : a);
       mark = s('line', { class: 'aim', x1: x(f), x2: x(f), y1: T, y2: y(0) });
-      fill(tip, h('div', { class: 'soft' }, Math.round((end - f.at) / 1000) + ' s ago'), h('div', {}, h('i', { class: 'key' }), 'To your PC ', h('b', {}, speed(f.tx))), h('div', {}, h('i', { class: 'key up' }), 'To the NAS ', h('b', {}, speed(f.rx))));
+      fill(tip, h('div', { class: 'soft' }, Math.round((end - f.at) / 1000) + ' s ago'), lines.map(([k, name, say], i) => h('div', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', h('b', {}, say(f[k])))));
       const w = tip.offsetWidth;
       tip.style.left = (x(f) + 12 + w > W ? Math.max(0, x(f) - 12 - w) : x(f) + 12) + 'px';
     }
     svg.replaceChildren(
       // More lines when there is more room
-      ...(H > 350 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v * 1e6), y2: y(v * 1e6) }), s('text', { x: L - 8, y: y(v * 1e6) + 4, 'text-anchor': 'end' }, String(v))]),
-      ...both('tx', 's1'), ...both('rx', 's2'),
-      s('text', { x: L, y: H - 3 }, '1 minute ago'), ...(W > 900 ? [s('text', { x: (L + W - R) / 2, y: H - 3, 'text-anchor': 'middle' }, '30 s ago')] : []), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, 'now, MB/s'), ...[mark].flat());
+      ...(H > 230 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }), s('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, tag(v))]),
+      ...lines.flatMap(([k], i) => both(k, 's' + (i + 1))),
+      s('text', { x: L, y: H - 3 }, '1 minute ago'), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, right), ...[mark].flat());
   };
   const point = e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); };
   box.addEventListener('pointermove', point);
   box.addEventListener('pointerdown', point);
   box.addEventListener('pointerleave', () => { aim = null; draw(); });
   tick.push(draw);
-  return h('section', { class: 'card last netcard' }, h('div', { class: 'line' }, h('h2', {}, 'Network'),
-    h('div', { class: 'legend' }, h('span', {}, h('i', { class: 'key' }), 'To your PC ', tx), h('span', {}, h('i', { class: 'key up' }), 'To the NAS ', rx))), box);
+  return h('section', { class: 'card netcard ' + id }, h('div', { class: 'line' }, h('h2', {}, title),
+    h('div', { class: 'legend' }, lines.map(([, name], i) => h('span', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', shown[i])))), box);
 }
 
 // --- Disks ------------------------------------------------------------------------------------------------------
@@ -1874,6 +1933,8 @@ function settings() {
       line('Name', host(), opener('name', 'Change name', changeName)),
       c.can_address && line('Address', c.network ? c.network[0].split('/')[0] + ', fixed' : me.address + ', chosen automatically', opener('address', 'Change address', changeAddress))),
 
+    box('Look of this page', h('p', { class: 'soft' }, 'On all your devices, also for signing in.'), looks()),
+
     box('Updates',
       u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
         sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
@@ -2086,6 +2147,7 @@ function stepName() {
   const cable = h('span'), sub = h('small');
   const net = netFields(c.network);
   wizard(1, 'input', stepForm([h('h1', {}, 'Name your NAS'), h('p', {}, 'You open it by this name from any device at home.'), name,
+    h('b', { class: 'label gap', 'aria-hidden': 'true' }, 'Look of this page'), looks(),
     h('div', { class: 'row slim fact' }, h('span', {}, h('b', {}, 'Network cable'), sub), cable),
     c.can_address && h('details', { class: 'slim' }, h('summary', {}, 'Advanced', pic('down')), net)], null, 'Next', async () => {
     let r = await change(['name', name.text().toLowerCase()]);
@@ -2263,6 +2325,7 @@ async function start(answer) {
     plain('The NAS does not answer', 'Trying again…');
     return setTimeout(start, 3000);
   }
+  wear(me.look);
   if (me.phase === 'starting') {
     plain('The NAS is starting', 'One moment…');
     return setTimeout(start, 2000);

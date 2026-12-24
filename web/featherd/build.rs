@@ -1,4 +1,4 @@
-//! Puts `ui/index.html`, `app.css` and `app.js` into one file, compresses it and writes the content
+//! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
 //! security policy with the hashes of script and style. No other tools are needed.
 
 use sha2::{Digest, Sha256};
@@ -48,13 +48,20 @@ fn base64(b: &[u8]) -> String {
     o
 }
 
+/// A colour of a look without its `#`. For each look, `app.css` has a block for light and then one for dark
+fn colour<'a>(css: &'a str, look: &str, dark: usize, name: &str) -> &'a str {
+    let block = css.split(&format!("[data-look={look}]{{--page:")).nth(1 + dark).and_then(|b| b.split('}').next());
+    let value = block.and_then(|b| b.split(&format!(";--{name}:#")).nth(1)?.split(';').next());
+    value.unwrap_or_else(|| panic!("app.css has no --{name} for {look}"))
+}
+
 fn main() {
     let css = tight(&slim(&read("app.css"), "/*"));
     let js = slim(&read("app.js"), "//");
     assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
     let html = slim(&read("index.html"), "<!--");
-    let page = html.replace("@CSS@", &css).replace("@JS@", &js);
-    assert!(page.contains(&css) && page.contains(&js));
+    let out = env::var("OUT_DIR").unwrap();
+    let out = Path::new(&out);
 
     let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
     let policy = format!(
@@ -64,14 +71,24 @@ fn main() {
         hash(&css)
     );
 
-    // Tries harder than gzip: 5 % smaller, and any browser can read it
-    let mut gz = vec![];
-    zopfli::compress(zopfli::Options::default(), zopfli::Format::Gzip, page.as_bytes(), &mut gz).unwrap();
-
-    let out = env::var("OUT_DIR").unwrap();
-    let out = Path::new(&out);
-    let tag = Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
-    fs::write(out.join("page.gz"), &gz).unwrap();
     fs::write(out.join("policy.txt"), policy).unwrap();
-    fs::write(out.join("etag.txt"), format!("\"{tag}\"")).unwrap();
+
+    // One ready page for each look, so that the first thing anybody sees has the right colours
+    let mut looks: Vec<&str> = css.split("[data-look=").skip(1).filter_map(|s| s.split(']').next()).collect();
+    looks.sort();
+    looks.dedup();
+    let mut pages = String::from("&[");
+    for look in looks {
+        let page = html.replace("@LOOK@", look).replace("@ICON@", colour(&css, look, 0, "main"));
+        let page = page.replace("@LIGHT@", colour(&css, look, 0, "card")).replace("@DARK@", colour(&css, look, 1, "card"));
+        let page = page.replace("@CSS@", &css).replace("@JS@", &js);
+        assert!(page.contains(&css) && page.contains(&js));
+        // Tries harder than gzip: 5 % smaller, and any browser can read it
+        let mut gz = vec![];
+        zopfli::compress(zopfli::Options::default(), zopfli::Format::Gzip, page.as_bytes(), &mut gz).unwrap();
+        let tag = Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        fs::write(out.join(format!("{look}.gz")), &gz).unwrap();
+        pages += &format!("({look:?}, include_bytes!(\"{look}.gz\"), {:?}), ", format!("\"{tag}\""));
+    }
+    fs::write(out.join("pages.rs"), pages + "]").unwrap();
 }

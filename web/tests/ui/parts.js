@@ -195,8 +195,8 @@ async function test() {
 	// A large screen is used
 	if (innerWidth >= 1700) {
 		await go('home');
-		const net = $('.netcard').getBoundingClientRect(), page = $('main').getBoundingClientRect();
-		ok(innerHeight - net.bottom < 60 && W.scrollHeight <= innerHeight && innerWidth - net.right < 60 && net.height > 300, 'Home fills a large screen and does not scroll', [innerWidth, innerHeight, net.right, net.bottom, net.height, W.scrollHeight]);
+		const net = $('.netcard').getBoundingClientRect(), last = $('.cols').lastElementChild.getBoundingClientRect(), page = $('main').getBoundingClientRect();
+		ok(innerHeight - last.bottom < 60 && W.scrollHeight <= innerHeight && innerWidth - last.right < 60 && net.height > 300, 'Home fills a large screen and does not scroll', [innerWidth, innerHeight, last.right, last.bottom, net.height, W.scrollHeight]);
 		ok(all('main p, main small').every(e => e.getBoundingClientRect().width < 1000) && page.width > innerWidth * .8, 'and no line of text gets too long');
 	}
 

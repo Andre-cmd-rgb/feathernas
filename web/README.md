@@ -36,7 +36,7 @@ that tests itself.
 
 To run the unit tests as ARM code, build them with `cargo test --target armv5te-unknown-linux-musleabi
 --no-run` and start them with `qemu-arm-static`. The front end has no build tools: `featherd/build.rs` puts
-`ui/index.html`, `app.css` and `app.js` into one compressed file.
+`ui/index.html`, `app.css` and `app.js` into one compressed file for each look.
 
 ## Measured on 24 December 2026
 On a PC: size and memory on an emulated ARMv5 machine with Linux 6.18, times with `tests/e2e.sh`. **The times
@@ -44,12 +44,12 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.8 MB together | 0.77 + 0.83 MB, together 0.49 MB compressed with xz |
+| `featherd` + `feather-ctl` | under 1.8 MB together | 0.82 + 0.86 MB |
 | Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
 | Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time in 10 s without visitors | none | 0 ticks, both |
-| Whole page, one request | under 48 KB | 40 KB |
+| Whole page, one request | under 48 KB | 44 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -77,12 +77,18 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
 | Switch, cards to choose from, dropdown | `toggle`, `choices`, `pick` |
 | Window over the page, question before a change | `dialog`, `sure` |
 | Message at the bottom, progress, empty page | `say`, `meter`, `empty` |
+| Pictures of the looks to choose from | `looks` |
 
 - Windows and dropdowns are `<dialog>` elements, so the browser itself keeps everything behind them out of reach. On
   phones they come up from below. All of them work with the keyboard alone, and the focus goes back afterwards.
-- Text has a contrast of at least 4.5 to 1, borders and signs of 3 to 1, in both themes. A test in `page.rs` checks it.
-- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, everything
-  grows with the window, and Home fills it.
+- There are two looks, Sunset and Midnight, each for light and for dark. **The standard is `LOOK` in `common/src/settings.rs`**, for
+  every NAS that has not chosen one. The choice is a setting of the NAS (`/etc/feather/look`), and `featherd` sends the page that
+  was built with it. So the first thing anybody sees has the right colours, also before the login. Another look needs its colours in
+  `app.css` and its name in `LOOKS`, there and in `app.js`.
+- Text has a contrast of at least 4.5 to 1, borders and signs of 3 to 1, in both looks. A test in `page.rs` checks the colours, and
+  `tests/ui/looks.js` measures all text on every page.
+- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, the page is as
+  wide as the window. Its parts stay small, and Home fills the window without scrolling.
 - `state` is asked for only when something changed, and the page is drawn again only if the answer is different.
 
 ## Files: what the page and the server say to each other

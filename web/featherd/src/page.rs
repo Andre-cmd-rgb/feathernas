@@ -1,22 +1,26 @@
-//! The page itself: one compressed file, made by `build.rs` from `ui/`.
+//! The page itself: one compressed file for each look, made by `build.rs` from `ui/`.
 
 use crate::http::{Request, Response};
+use feather_common::settings;
 
-const PAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.gz"));
+/// Look, page and ETag. They only differ in the first lines, but this way nothing has to be put together here
+const PAGES: &[(&str, &[u8], &str)] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
 /// Content-Security-Policy with the hashes of our one script and one style sheet
 const POLICY: &str = include_str!(concat!(env!("OUT_DIR"), "/policy.txt"));
-const ETAG: &str = include_str!(concat!(env!("OUT_DIR"), "/etag.txt"));
 
-pub fn answer(r: &Request) -> Response {
+/// `look` is what the NAS has stored.
+pub fn answer(r: &Request, look: Option<&str>) -> Response {
+    let look = settings::look(look);
+    let (_, page, etag) = PAGES.iter().find(|p| p.0 == look).unwrap_or(&PAGES[0]);
     let headers = format!(
-        "Content-Security-Policy: {POLICY}\r\nETag: {ETAG}\r\nCache-Control: no-cache\r\nContent-Encoding: gzip\r\n\
+        "Content-Security-Policy: {POLICY}\r\nETag: {etag}\r\nCache-Control: no-cache\r\nContent-Encoding: gzip\r\n\
          Permissions-Policy: camera=(), geolocation=(), microphone=()\r\n"
     );
-    if r.known.as_deref() == Some(ETAG) {
+    if r.known.as_deref() == Some(etag) {
         let headers = headers.replace("Content-Encoding: gzip\r\n", "");
         return Response { status: 304, headers, ..Default::default() };
     }
-    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into(), ..Default::default() }
+    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: (*page).into(), ..Default::default() }
 }
 
 #[cfg(test)]
@@ -39,10 +43,14 @@ mod tests {
     #[test]
     fn colours_are_easy_to_read() {
         let css = include_str!("../ui/app.css");
-        let blocks: Vec<&str> = css.split(":root {").skip(1).map(|b| b.split('}').next().unwrap()).collect();
-        assert_eq!(blocks.len(), 2, "light and dark");
-        for (theme, b) in ["light", "dark"].iter().zip(blocks) {
+        for (look, dark) in settings::LOOKS.iter().flat_map(|l| [(l, false), (l, true)]) {
+            let theme = format!("{look}, {}", if dark { "dark" } else { "light" });
+            let start = format!("[data-look={look}] {{\n{}--page: ", if dark { "    " } else { "  " });
+            let b = css.split(&start).nth(1).and_then(|b| b.split('}').next()).unwrap_or_else(|| panic!("no colours for {theme}"));
             let c = |n: &str| {
+                if n == "page" {
+                    return b[..7].to_string();
+                }
                 let l = b.lines().find_map(|l| l.trim().strip_prefix("--")?.strip_prefix(n)?.strip_prefix(": "));
                 l.unwrap_or_else(|| panic!("{n}")).trim_end_matches(';').to_string()
             };
@@ -50,9 +58,11 @@ mod tests {
                 ("text", "card"), ("text", "page"), ("text", "fill"), ("text", "bad-fill"), ("soft", "card"),
                 ("soft", "fill"), ("soft", "page"), ("main", "card"), ("main", "fill"), ("on-main", "main"),
                 ("card", "bad"), ("card", "text"), ("bad", "card"), ("bad", "fill"), ("bad", "bad-fill"), ("warn", "card"),
-                ("warn", "page"), ("main", "page"), ("good", "card"), ("soft", "bad-fill"),
+                ("warn", "page"), ("main", "page"), ("good", "card"), ("soft", "bad-fill"), ("text", "pick"),
+                // The page is not of one colour: these are its brightest places
+                ("text", "glow"), ("soft", "glow"), ("main", "glow"), ("warn", "glow"), ("text", "dusk"), ("soft", "dusk"), ("main", "dusk"),
             ];
-            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
+            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("bad", "glow"), ("good", "glow"), ("edge", "glow"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
             for (want, pairs) in [(4.5, &text[..]), (3.0, &marks[..])] {
                 for (x, y) in pairs {
                     let k = contrast(&c(x), &c(y));
@@ -76,13 +86,30 @@ mod tests {
 
     #[test]
     fn page() {
-        let a = answer(&Request::default());
-        assert_eq!(a.status, 200);
-        assert_eq!(&a.body[..2], [0x1f, 0x8b]);
-        assert!(a.body.len() < 48_000, "the page must stay under 48 KB, it has {}", a.body.len());
         assert!(!POLICY.contains("unsafe") && POLICY.contains("script-src 'sha256-") && POLICY.contains("style-src 'sha256-"));
-        let r = Request { known: Some(ETAG.into()), ..Default::default() };
-        let a = answer(&r);
-        assert_eq!((a.status, a.body.len()), (304, 0));
+        for look in settings::LOOKS {
+            let a = answer(&Request::default(), Some(look));
+            assert_eq!(a.status, 200);
+            assert_eq!(&a.body[..2], [0x1f, 0x8b]);
+            assert!(a.body.len() < 48_000, "the page must stay under 48 KB, it has {}", a.body.len());
+            let etag = a.headers.split("ETag: ").nth(1).unwrap().split('\r').next().unwrap();
+            let r = Request { known: Some(etag.into()), ..Default::default() };
+            let a = answer(&r, Some(look));
+            assert_eq!((a.status, a.body.len()), (304, 0));
+            // Whoever has another look in the cache gets the new one
+            assert!(settings::LOOKS.iter().all(|l| *l == look || answer(&r, Some(l)).status == 200));
+        }
+    }
+
+    /// A look that is missing here would be shown as another one
+    #[test]
+    fn looks() {
+        let mut names: Vec<&str> = PAGES.iter().map(|p| p.0).collect();
+        names.sort_by_key(|n| settings::LOOKS.iter().position(|l| l == n));
+        assert_eq!(names, settings::LOOKS);
+        assert!(include_str!("../ui/app.js").contains(&format!("const LOOKS = [{}];", settings::LOOKS.map(|l| format!("'{l}'")).join(", "))));
+        for look in [None, Some(""), Some("purple")] {
+            assert_eq!(answer(&Request::default(), look).headers, answer(&Request::default(), Some(settings::LOOK)).headers);
+        }
     }
 }
