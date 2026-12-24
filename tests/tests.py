@@ -322,7 +322,7 @@ def restart_twice(s):
         if got == "QTS":
             got = n.start(disks=[a, b])
         check(got == "a" and n.reachable(), f"{why}: start {got}")
-        check("healthy" not in n.sh("ls /run/feather").split(), f"{why}: the test was too slow, it was confirmed already")
+        check("healthy" not in n.sh("ls /run/feather || true").split(), f"{why}: the test was too slow, it was confirmed already")
         action()
         if n.alive():
             n.kill()
@@ -339,7 +339,7 @@ def restart_twice(s):
     def broken():
         n.sh("sv stop web")
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
-        check("healthy" not in n.sh("ls /run/feather").split(), "healthy without a web page")
+        check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
     early(broken, "QTS", "a start whose page stays dead for two minutes")
 
@@ -528,6 +528,12 @@ def files_on_the_page(s, n, b):
     check(ask("count", "")[-1]["files"] >= 3006, "count")
     ask("del", "", "many", how="gone")
     check("many" not in names(), "delete for good")
+    # Everything as before, because this is done again after a restart
+    ask("del", "", "Trip", "Second", how="gone")
+    old = names("Recycle bin")
+    if old:
+        ask("del", "Recycle bin", *old, how="gone")
+    check(set(names()) == {"Recycle bin", "bild.bin"} and not names("Recycle bin"), f"left over: {names()} {old}")
     mem = n.sh("for p in $(pidof feather-ctl featherd); do echo $(tr '\\0' ' ' < /proc/$p/cmdline) $(grep VmRSS /proc/$p/status); done")
     note("Memory of the page's programs", mem.replace("\n", ", "))
     bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if not x.startswith("run:")]
