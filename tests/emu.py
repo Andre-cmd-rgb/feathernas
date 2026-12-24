@@ -120,6 +120,24 @@ class Disk:
             self.write(at, (f"{line} {hashlib.sha256((line + chr(10)).encode()).hexdigest()[:16]}\n".encode() if other else b"").ljust(4096, b"\0"))
         return words[1:5] if good else None
 
+    def md_events(self, new=None):
+        """The number in md's superblock (1.2, 4 KB behind the start of the partition) that says which half is newer. new: writes this one instead"""
+        at = L["AREA_LBA"] + L["AREA_SECTORS"] + 8
+        b = bytearray(self.read(at, 8))
+        assert b[:4] == b"\xfc\x4e\x2b\xa9", "there is no superblock"
+        size = 256 + 2 * int.from_bytes(b[220:224], "little")
+
+        def checksum():
+            total = sum(int.from_bytes(b[i:min(i + 4, size)], "little") for i in range(0, size, 4) if i != 216)
+            return ((total & 0xffffffff) + (total >> 32) & 0xffffffff).to_bytes(4, "little")
+        assert b[216:220] == checksum(), "the checksum is not what it should be"
+        old = int.from_bytes(b[200:208], "little")
+        if new is not None:
+            b[200:208] = new.to_bytes(8, "little")
+            b[216:220] = checksum()
+            self.write(at, bytes(b))
+        return old
+
     # Boot area, see boot/layout.conf
     def make_area(self, image=None, slot="a", settings=None, confirmed=False):
         """As boot/qts/write-boot-area.sh leaves it: inside QNAP's swap partition, on a disk that QTS uses."""

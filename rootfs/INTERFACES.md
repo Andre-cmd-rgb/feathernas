@@ -253,6 +253,8 @@ before anything else, then adds the new disk, then both names. If the disk in us
 halves were running together until the end (`AA`, `Events` at most one apart), missing or old notes are written afresh, for example after an update. In all other cases the
 other disk is left as it is, the page says so, and only "Replace" erases it. If the start leaves out a disk that the one in use names, or something was refused before, the one
 in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
+A half that knows that it was alone (not `AA`) is always started alone, and its partner is taken back afterwards, by the bitmap. Both can have the same number of `Events`, if
+one was lost a moment before the other: md would take both for complete then, and what is missing on one would stay missing.
 **One gap is known:** versions up to v17 do not write these notes. Whoever goes back to one of them and replaces a disk there has two disks that still name each other,
 although they have parted. If the disk in use then fails, the old one is used alone and the failed one comes back, it is filled from the old one, and what was saved on it
 since the replacement is lost. v17 itself does the same. md knows better: a table in its superblock (`dev_roles` at 256, own number `dev_number` at 160) says who was there

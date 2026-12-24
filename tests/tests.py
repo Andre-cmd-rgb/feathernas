@@ -4001,6 +4001,23 @@ def partner_notes(s):
     s.again([s.a, s.b])
     check(n.wait(whole, 120, 3), f"pulled out and put back: {s.status()} {alerts(n)}")
     n.reboot()
+    # The same with equal numbers of md, as in a moment when one disk is lost a little before the other one (test "vanished"). Started together, md
+    # would take both for complete, and what is missing on one of them would stay missing without a word
+    for alone, back in ((s.a, s.b), (s.b, s.a)):
+        s.again([d if d is alone else None for d in (s.a, s.b)])
+        n.sh("head -c 9000000 /dev/urandom > /srv/data/Files/alone; sync")
+        n.reboot()
+        check(back.md_events() < alone.md_events(), f"the numbers: {back.md_events()} {alone.md_events()}")
+        back.md_events(alone.md_events())
+        s.again([s.a, s.b])
+        what = f"equal numbers, the disk in bay {1 if alone is s.a else 2} is newer"
+        check(n.wait(whole, 120, 3) and belong(s.a, s.b), f"{what}: {s.status()} {alerts(n)} {n.sh('cat /proc/mdstat')}")
+        s.synced()
+        n.sh("echo check > /sys/block/md0/md/sync_action")
+        time.sleep(3)
+        s.synced()
+        check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0", f"{what}: something is missing on one of them: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
+        n.reboot()
     # The power fails in "Replace", after the disk was added and before it has its note
     n.is_mirror = False
     new = s.disk("new.img")
