@@ -53,7 +53,7 @@ done
 done_with() { printf %s "$names" >> $seen; }
 
 mountpoint -q /srv/data || stop "The disks are not set up yet, so nothing was copied. Do not empty the stick yet."
-[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
+[ ! -e $run/alerts/readonly ] && [ ! -e $run/only-read-md0 ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
 to=${to:-USB copies}
 case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid, so nothing was copied. Do not empty the stick yet." ;; esac

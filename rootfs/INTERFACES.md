@@ -319,6 +319,11 @@ the message says so. It comes first, because stopping can take long: md tries wh
 gets an answer from the disk. For the message after the restart, `/etc/feather/disks-refused` is stored at once, but on a very slow disk that takes many minutes as well. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
 warning (`spots`), and saving goes on. After a restart it works again, until something is lost again; then the disk has to be replaced.
 
+**If the last disk still refuses everything at the next start,** `disks` opens the data area for reading only: md with `--readonly`, ext4 with `ro,noload`. Everything
+that was there can be read, every other request gets "write protected", and `/run/feather/only-read-md0` is there. What decides is a write to a sector that belongs
+to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
+of the mirror is never taken or filled by itself. Until somebody has copied the files off, the disk does not go to sleep: it may never start again.
+
 **The monthly comparison** of the two disks: if it finds places that are not the same, `watch` evens them out once (`repair` of md) and
 compares again, without a red light. Then `disks status` has `"evened":19,"evened_time":<unix time>` for a calm line on the page. Only if there are
 some again, there is the alert `mismatch`. The state is a setting, `/etc/feather/mirror-check`. Healthy disks should have none, because

@@ -60,6 +60,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   whoever gets a new password or can do less in a folder: until now they could go on until they connected again.
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
+- **If the last disk does not take anything new any more,** everything on it can still be read and copied off, also after a restart.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
   to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
