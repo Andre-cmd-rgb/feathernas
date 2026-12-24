@@ -5,10 +5,17 @@ mod api;
 mod auth;
 #[cfg(any(test, not(target_arch = "arm")))]
 mod demo;
+#[cfg(any(test, not(target_arch = "arm")))]
+mod demo_files;
+mod files;
 mod http;
+#[cfg(target_os = "linux")]
+mod nas_files;
 mod os;
 mod page;
 mod sys;
+mod undo;
+mod zip;
 
 use api::App;
 use feather_common::settings::Settings;
@@ -24,13 +31,15 @@ const MAX_CONNECTIONS: usize = 32;
 const MAX_PER_DEVICE: usize = 12;
 const STACK: usize = 128 * 1024;
 
-const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|copy|trouble]]
+const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|copy|trouble|failed|readonly]]
 
   --demo          made-up data, changes only in memory, listens on 127.0.0.1:8080
   --demo=setup    a NAS that starts for the first time
   --demo=first    the same, freshly installed: 15 minutes for the button
   --demo=copy     the first copy of a new mirror is still running
   --demo=trouble  a NAS that needs attention
+  --demo=failed   a disk stopped working, and there are notes about what happened
+  --demo=readonly the disks refuse to be written, and there is no internet
   --root DIR      uses the files of a system copy in DIR (for tests)";
 
 fn main() -> ExitCode {
@@ -66,7 +75,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let source = match demo {
-        None => api::Source::System(sys::Sys { root, set: set.clone() }),
+        None => api::Source::System(sys::Sys::new(root, set.clone())),
         #[cfg(any(test, not(target_arch = "arm")))]
         Some(kind) => {
             println!("Demo data on http://{listen}/   name: {}   password: {}", demo::NAME, demo::PASSWORD);
@@ -142,17 +151,37 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
     let mut c = http::Conn::new(stream);
     // A limit, so that no single connection lives for ever
     for _ in 0..1000 {
-        match c.next() {
+        // From here on, a flood of strangers cannot push this connection out any more, for example in the middle of a file
+        let known = |r: &http::Request| {
+            let yes = app.is_signed_in(r);
+            trusted.store(yes, Relaxed);
+            yes
+        };
+        match c.next(&known) {
             http::Next::Gone => return,
             http::Next::Refuse(http::Refuse(status)) => {
                 c.send(&http::Response::text(status, "This is not a request the NAS understands.\n").bytes(false, true));
                 return;
             }
             http::Next::Request(r) => {
-                let (answer, signed_in) = app.answer(&r, ip, local);
+                let (answer, signed_in) = app.answer(&r, ip, local, Some(&mut c));
                 trusted.store(signed_in, Relaxed);
                 let head_only = r.method == Some(http::Method::Head);
-                if !c.send(&answer.bytes(head_only, r.close)) || r.close {
+                // What is left of an upload that was refused could be taken for the next request
+                let close = r.close || c.is_stuck();
+                if !c.send(&answer.bytes(head_only, close)) {
+                    return;
+                }
+                if let Some(job) = answer.job.filter(|_| !head_only) {
+                    let mut out = http::Out::new(&mut c, answer.length.is_none());
+                    if app.work(&app.me(), *job, &mut out).and_then(|()| out.end()).is_err() {
+                        return;
+                    }
+                }
+                if c.is_stuck() {
+                    c.linger();
+                }
+                if close {
                     return;
                 }
             }

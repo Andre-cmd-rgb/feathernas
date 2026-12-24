@@ -1,14 +1,15 @@
 //! Made-up data for `--demo` and for tests. Everything is invented and lives in memory. The rules for
 //! names, folders and access are the real ones. Not part of the program for the NAS.
 
+use crate::demo_files::DemoFiles;
 use feather_common::cmd::{secret_lines, Cmd, Mode};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::Net;
 use feather_common::shares::{self, Level, DATA};
-use feather_common::util::{hex, random};
+use feather_common::util::{files, hex, random};
 use feather_common::{names, obj, password, Res};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "robin";
@@ -34,6 +35,13 @@ struct Inner {
     trouble: bool,
     /// Freshly installed: goes back to QNAP's system if nobody presses the button
     first: bool,
+    /// The second disk stopped working, and the mirror goes on without it
+    failed: bool,
+    /// The same disk was taken back and gets everything it has missed
+    healing: Option<Instant>,
+    /// The disks refuse to be written, so the NAS only reads. It has no internet either
+    readonly: bool,
+    notes: Vec<String>,
     conf: Conf,
     users: Vec<String>,
     login: Option<String>,
@@ -58,7 +66,8 @@ struct Inner {
 
 pub struct Demo {
     start: Instant,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    pub files: DemoFiles,
 }
 
 fn sine(ms: u128, period: u64) -> u64 {
@@ -80,11 +89,20 @@ impl Demo {
             let _ = shares::add(&mut conf, "Documents", "/srv/data/Documents", &[user(NAME, Level::Write)]);
             let _ = shares::add(&mut conf, "Films", "/srv/data/Films", &[user(NAME, Level::Write), user("sam", Level::Read)]);
         }
-        Demo {
-            start: Instant::now(),
-            inner: Mutex::new(Inner {
+        let inner = Arc::new(Mutex::new(Inner {
                 trouble: kind == "trouble",
                 first: kind == "first",
+                failed: kind == "failed",
+                healing: None,
+                readonly: kind == "readonly",
+                notes: match kind {
+                    "trouble" => vec!["The NAS restarted by itself on 24 December at 11:23, because the system had crashed.".into()],
+                    "failed" => vec![
+                        "The data area had a fault and was repaired on 24 December at 09:12. Files that were saved shortly before may be missing.".into(),
+                        "File sharing had stopped answering on 24 December at 09:40. It was started again.".into(),
+                    ],
+                    _ => vec![],
+                },
                 conf,
                 users: if fresh { vec![] } else { vec!["dad".into(), NAME.into(), "sam".into()] },
                 login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
@@ -94,7 +112,7 @@ impl Demo {
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
                 work: None,
-                bins: vec!["Photos".into()],
+                bins: vec!["Photos".into(), "Films".into()],
                 update: kind == "trouble",
                 checking: None,
                 copying: (kind == "copy").then(|| (Instant::now(), 310)),
@@ -102,8 +120,14 @@ impl Demo {
                 looked: None,
                 pressed: false,
                 rev: 1,
-            }),
-        }
+        }));
+        let see = inner.clone();
+        let files = DemoFiles::new(move || {
+            let i = see.lock().unwrap();
+            let all = shares::list(&i.conf, &i.users).into_iter();
+            all.map(|s| (i.bins.contains(&s.name), s)).map(|(bin, s)| (s.name, s.path, s.access, bin)).collect()
+        });
+        Demo { start: Instant::now(), inner, files }
     }
 
     /// Also finishes work whose time is over.
@@ -171,7 +195,11 @@ impl Demo {
             }])
         };
         let arrays = match i.mode {
-            "mirror" if i.trouble => array("raid1", 2, 1, &["sda"], Json::Null),
+            "mirror" if i.trouble || i.failed => array("raid1", 2, 1, &["sda"], Json::Null),
+            "mirror" if i.healing.is_some_and(|t| t.elapsed().as_secs() < 100) => {
+                let done = i.healing.map_or(0, |t| t.elapsed().as_secs() * 10);
+                array("raid1", 2, 1, &["sda", "sdb"], work("recovery", done, (1000 - done) * 12 / 100 + 1))
+            }
             "mirror" => {
                 let copied = i.copying.map(|(t, from)| from + t.elapsed().as_secs() / 4).filter(|d| *d < 1000);
                 let w = match (i.checking, copied) {
@@ -186,8 +214,13 @@ impl Demo {
             "single" | "separate" => array("raid1", 1, 1, &["sda"], Json::Null),
             _ => Json::Arr(vec![]),
         };
-        let alerts = ["The fan is slower than it should be. Clean it.", "The NAS restarted by itself on 24 December at 11:23, because the system had crashed."];
-        let alerts = if i.trouble { alerts.map(Json::str).into() } else { vec![] };
+        let notes: Vec<Json> = i.notes.iter().map(Json::str).collect();
+        let alerts = [
+            (i.trouble, "The fan is slower than it should be. Clean it."),
+            (i.failed, "Disk 2 stopped working on 24 December. Replace it, or try it again."),
+            (i.readonly, "The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS."),
+        ];
+        let alerts = alerts.iter().filter(|a| a.0).map(|a| Json::str(a.1));
         let job = i.work.as_ref().map_or(Json::Null, |w| {
             let p = (w.start.elapsed().as_millis() * 100 / w.takes.as_millis().max(1)).min(99);
             obj! {
@@ -210,7 +243,8 @@ impl Demo {
             "chip": Json::num(54),
             "fan": Json::Bool(true),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
-            "alerts": Json::Arr(alerts),
+            "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
+            "notes": Json::Arr(notes),
             "job": job,
             "rev": Json::Str(i.rev.to_string()),
         }
@@ -229,6 +263,7 @@ impl Demo {
                 "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
                 "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
                 "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
+                "failed": if i.failed && bay == 2 { Json::num(1_798_099_200) } else { Json::Null },
             }
         };
         let looking = i.mode.is_empty() && !i.looked.is_some_and(|t| t.elapsed().as_secs() >= 8);
@@ -278,11 +313,12 @@ impl Demo {
                 "can_rescue": Json::Bool(true),
                 "can_update": Json::Bool(true),
                 "can_bin": Json::Bool(true),
+                "can_rules": Json::Bool(true),
                 "can_address": Json::Bool(true),
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
                 "version": Json::str("2026.12.24.7"),
-                "release": Json::str("v0.7"),
+                "release": Json::str("v0.9.0"),
                 "built": Json::num(now - if i.trouble { 130 } else { 5 } * 86400),
                 "users": Json::Arr(i.users.iter().map(Json::str).collect()),
                 "shares": Json::Arr(list.collect()),
@@ -290,9 +326,10 @@ impl Demo {
             "disks": Json::Arr(vec![disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)]),
             "scan": Self::scan(&i),
             "update": obj! {
-                "checked": Json::num(now - 7200), "online": Json::Bool(true),
+                "checked": Json::num(now - 7200), "online": Json::Bool(!i.readonly),
+                "worked": Json::num(now - if i.readonly { 20 * 86400 } else { 7200 }),
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
-                "release": Json::str(if i.update { "v0.8" } else { "" }),
+                "release": Json::str(if i.update { "v0.9.1" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
             },
             "check": if i.copying.is_some() { Json::Null } else { Json::num(now - 23 * 86400) },
@@ -302,6 +339,14 @@ impl Demo {
 
     pub fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
         let secrets = secret_lines(stdin, cmd.secrets())?;
+        // The files look up the shares by themselves, so not while we hold them
+        match cmd {
+            Cmd::FolderAccess { share, path, access } => self.files.set_rules(share, path, Some(access.clone()))?,
+            Cmd::FolderSame { share, path } => self.files.set_rules(share, path, None)?,
+            _ => {}
+        }
+        let (gone, stay) = if let Cmd::ShareEmptyBin { name, sure } = cmd { self.files.empty_bin(name, *sure)? } else { (0, vec![]) };
+        let gone = files(gone);
         let mut i = self.lock();
         i.rev += 1;
         let i = &mut *i;
@@ -326,11 +371,14 @@ impl Demo {
             Cmd::ShareAdd { name, second, access } => {
                 let path = format!("{}/{name}", DATA[*second as usize]);
                 shares::add(&mut i.conf, name, &path, access)?;
+                i.bins.push(name.clone());
                 ok
             }
             Cmd::ShareRename { old, new } => shares::rename(&mut i.conf, old, new).and(ok),
             Cmd::ShareRemove { name } => shares::remove(&mut i.conf, name).and(ok),
             Cmd::ShareAccess { name, access } => shares::set_access(&mut i.conf, name, access).and(ok),
+            // The page of the demo asks for these before it holds the lock
+            Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } => ok,
             Cmd::ShareBin { name, on } => {
                 shares::find(&i.conf, name)?;
                 i.bins.retain(|b| b != name);
@@ -340,7 +388,18 @@ impl Demo {
                 ok
             }
             Cmd::ShareEmptyBin { .. } => {
-                work(i, "bin", "Emptying the recycle bin", 3, false, "The recycle bin is empty. 12 files deleted.", Json::Null, |_| ())
+                let (said, result) = match &stay[..] {
+                    [] => (format!("The recycle bin is empty. {gone} deleted."), Json::Null),
+                    [one] => (
+                        format!("{gone} deleted from the recycle bin. {one} has rules of its own and is still there."),
+                        obj! { "ask": Json::Str(format!("{one} has rules of its own for who can use it. Delete it for good as well?")) },
+                    ),
+                    all => (
+                        format!("{gone} deleted from the recycle bin. These folders have rules of their own and are still there: {}.", all.join(", ")),
+                        obj! { "ask": Json::Str(format!("These folders have rules of their own for who can use them: {}. Delete them for good as well?", all.join(", "))) },
+                    ),
+                };
+                work(i, "bin", "Emptying the recycle bin", 3, false, &said, result, |_| ())
             }
             Cmd::UserAdd { name, access } => {
                 names::password(secrets[0])?;
@@ -448,8 +507,15 @@ impl Demo {
                 i.looked.get_or_insert_with(Instant::now);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::DisksRetry | Cmd::NoteRead { .. } => ok,
-            Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } | Cmd::BinPrepare { .. } => ok,
+            Cmd::DisksRetry => {
+                (i.failed, i.healing) = (false, Some(Instant::now()));
+                ok
+            }
+            Cmd::NoteRead { text } => {
+                i.notes.retain(|n| n != text);
+                ok
+            }
+            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
         }
     }
 }
@@ -460,7 +526,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "first", "copy", "trouble"] {
+        for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));

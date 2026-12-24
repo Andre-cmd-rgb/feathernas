@@ -9,19 +9,20 @@
 | `usr/share/feather/feather.conf` | same path | root:root 0644 |
 
 Both are static ARMv5TE programs without setuid. There is nothing else to install: the page is inside
-`featherd`. The image has no systemd, so there are no units; `rootfs/overlay/etc/sv/web/run` and
-`ctl/run` already start both the right way. The reader for SMART data belongs to the image as well.
+`featherd`. The image has no systemd, so there are no units; `rootfs/overlay/etc/sv/web/run`,
+`ctl/run` and `files/run` already start them the right way. The reader for SMART data belongs to the image as well.
 
 ## Accounts and folders
 | What | Why |
 |---|---|
 | user and group `feather`, not 0, no login | `featherd` starts as root, opens port 80 and then becomes this user for good. It refuses to run if the user is missing |
-| user and group `feather-files` | owner of shared files. Without it, no folder can be added |
+| user and group `feather-files` | owner of shared files. Without it, no folder can be added. `feather-ctl files` becomes this user |
+| group `feather-owner` | may do everything in folders with rules of their own. Only `feather-ctl files` gets it |
 | `/etc/feather` root:feather 0750, or 0755 | `featherd` reads `admin` in it (written 0640 root:feather). `setup-code` is 0600 root |
-| `/run/feather` root:root 0755 | `feather-ctl` makes `ctl.sock` there (0660 root:feather) |
+| `/run/feather` root:root 0755 | `feather-ctl` makes `ctl.sock` and `files.sock` there (0660 root:feather) |
 | `/srv/data`, `/srv/data2` | mount points |
 
-Start order does not matter. Without `ctl` the page says that the NAS is starting.
+Start order does not matter. Without `ctl` the page says that the NAS is starting, without `files` that the files are not available.
 
 ## Files the two programs write
 | File | Content |

@@ -541,7 +541,7 @@ def port_open(port):
             return False
 
 
-def after_setup(s, n, b):
+def after_setup(s, n, b, older=False):
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 5 << 20, 2)
     out = n.smb("put src.bin bild.bin; get bild.bin back.bin", user=f"robin%{PW}", share="Our photos")
@@ -551,6 +551,117 @@ def after_setup(s, n, b):
     check("Our photos" in json.dumps(j), f"state: {j}")
     j = b.ask("/api/live")[1]
     check(j, "live")
+    if not older:
+        files_on_the_page(s, n, b)
+
+
+def files_on_the_page(s, n, b):
+    """The file list and Windows look at the same files. What counts here is a real kernel for a 32-bit ARM."""
+    q = urllib.parse.quote
+
+    def raw(path, body=None, **more):
+        r = urllib.request.Request(b.base + path, data=body, headers={"Cookie": b.cookie, **{k.replace("_", "-"): v for k, v in more.items()}})
+        if body is not None:
+            r.add_header("Origin", b.base)
+            r.add_header("X-Feather-Token", b.token)
+        try:
+            with urllib.request.urlopen(r, timeout=300) as a:
+                return a.status, a.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def ask(word, path="", *names, **more):
+        at = "/".join(q(p) for p in ["Our photos", *filter(None, path.split("/"))])
+        body = f"do={word}&path={at}" + "".join(f"&name={q(x)}" for x in names) + "".join(f"&{k}={q(v)}" for k, v in more.items())
+        code, text = raw("/api/files", (body if word != "undo" else f"do=undo&id={more['id']}").encode())
+        lines = [json.loads(x) for x in text.decode().split("\n") if x]
+        check(lines and lines[-1].get("ok") is True, f"page: {word} {path} {names}: {code} {lines[-1:]}")
+        return lines
+
+    def names(path=""):
+        return {x[1]: x for x in ask("list", path) if isinstance(x, list)}
+
+    def get(path, *what, **more):
+        return raw("/get/" + ask("get", path, *what)[-1]["id"], **more)
+
+    share = {"user": f"robin%{PW}", "share": "Our photos"}
+    who = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && cat /proc/$p/status; done; true")
+    of = lambda k: re.search(rf"^{k}:\s*(.*)$", who, re.M).group(1).split()
+    check(of("Uid") == ["1000"] * 4 and of("CapEff") == ["0" * 16] and of("NoNewPrivs") == ["1"], f"rights of the file helper: {who}")
+    check(of("Seccomp") == ["2"], f"the file helper can start programs: {who}")
+
+    if "Recycle bin" not in names():
+        # Made by a version that knew no recycle bin. The page must know that, and one can switch it on there
+        check(ask("list")[0]["bin"] is False, "the page offers a recycle bin that is not there")
+        text = raw("/api/files", f"do=del&path={q('Our photos')}&name=bild.bin&how=bin".encode())[1].decode()
+        check("no recycle bin" in text and "bild.bin" in names(), f"deleted although there is no recycle bin: {text}")
+        b.do("share", "bin", "Our photos", "on")
+        check(ask("list")[0]["bin"] is True and "Recycle bin" in names(), "the recycle bin was not switched on")
+
+    src = os.path.join(n.work, "src.bin")
+    want = open(src, "rb").read()
+    out = n.smb("mkdir Trip; cd Trip; put src.bin one.bin; put src.bin two.bin; put src.bin three.bin; put src.bin four.bin", **share)
+    check(n.code == 0, out)
+    check(names()["bild.bin"][3] == len(want) and set(names("Trip")) == {"one.bin", "two.bin", "three.bin", "four.bin"}, f"the page does not see what came over SMB: {names()}")
+    check(get("Trip", "one.bin")[1] == want, "download differs")
+    check(get("Trip", "one.bin", Range="bytes=1000000-1000099") == (206, want[1000000:1000100]), "part of a file")
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(get("Trip")[1]))
+    check(z.testzip() is None and z.read("Trip/two.bin") == want, f"zip: {z.namelist()}")
+
+    # Upload, read it over SMB. Same owner and mode as a file that came over SMB
+    up = lambda name, how="new": raw("/api/put", want, X_Feather_File=f"path={q('Our photos')}/Trip/{q(name)}&how={how}&time=1700000000")
+    code, text = up("Größe €.bin")
+    check(code == 200, f"upload: {code} {text}")
+    out = n.smb("cd Trip; get \"Größe €.bin\" back.bin", **share)
+    check(n.code == 0 and open(os.path.join(n.work, "back.bin"), "rb").read() == want, f"what was uploaded cannot be read over SMB: {out}")
+    base = "/srv/data/Our photos"
+    check(n.sh(f"stat -c '%U:%G %Y' '{base}/Trip/Größe €.bin'") == "feather-files:feather-files 1700000000", "owner and time of an upload")
+    note("Mode of a file from SMB and from the page", n.sh(f"stat -c %a '{base}/Trip/one.bin' '{base}/Trip/Größe €.bin' | tr '\\n' ' '"))
+
+    # Both must use the same folder in the recycle bin, whoever was there first
+    undo = ask("del", "Trip", "one.bin", how="bin")[-1]["undo"]
+    check(n.sh(f"ls '{base}/Recycle bin'") == "Trip", "the page has put it somewhere else")
+    out = n.smb("cd Trip; del two.bin", **share)
+    check(n.code == 0 and n.sh(f"ls '{base}/Recycle bin' '{base}/Recycle bin/Trip'").split() == ["/srv/data/Our", "photos/Recycle", "bin:", "Trip", "/srv/data/Our", "photos/Recycle", "bin/Trip:", "one.bin", "two.bin"],
+          f"the file server does not take the folder of the page: {out} " + n.sh(f"find '{base}/Recycle bin'"))
+    out = n.smb("mkdir Second; cd Second; put src.bin a.bin; put src.bin b.bin; del a.bin", **share)
+    ask("del", "Second", "b.bin", how="bin")
+    check(n.sh(f"ls '{base}/Recycle bin'").split() == ["Second", "Trip"], "the page does not take the folder of the file server: " + n.sh(f"find '{base}/Recycle bin'"))
+    ask("undo", id=undo)
+    check("one.bin" in names("Trip"), "undo")
+    code, text = up("three.bin", "replace")
+    check(code == 200 and "three.bin" in names("Recycle bin/Trip"), f"replace: {code} {text}")
+    ask("del", "", "Trip", how="bin")
+    check("Trip" not in names() and {"one.bin", "two.bin", "four.bin"} <= set(names("Recycle bin/Trip")), f"a whole folder: {names('Recycle bin/Trip')}")
+    out = n.smb("cd \"Recycle bin\\Trip\"; get one.bin back.bin", **share)
+    check(n.code == 0 and open(os.path.join(n.work, "back.bin"), "rb").read() == want, f"deleted files over SMB: {out}")
+    ask("back", "Recycle bin", "Trip")
+    check(set(names()) == {"Recycle bin", "bild.bin", "Second", "Trip"} and "two.bin" in names("Trip"), f"put back: {names()}")
+
+    # More than 2 GB, which a program with 32 bits only can open if it says so
+    n.sh(f"dd if=/dev/zero of='{base}/large' bs=1 count=0 seek=2500M 2> /dev/null; printf end >> '{base}/large'; chown feather-files:feather-files '{base}/large'")
+    check(names()["large"][3] == 2_621_440_003 and get("", "large", Range="bytes=2621440000-") == (206, b"end"), "a file with more than 2 GB")
+    ask("del", "", "large", how="gone")
+
+    n.sh(f"mkdir '{base}/many'; cd '{base}/many'; i=0; while [ $i -lt 3000 ]; do : > $i.jpg; i=$((i + 1)); done; chown -R feather-files:feather-files .", seconds=300)
+    began = time.time()
+    check(len(names("many")) == 3000, "3000 files")
+    note("List of 3000 files on the page", f"{time.time() - began:.1f} s, emulator")
+    check(ask("count", "")[-1]["files"] >= 3006, "count")
+    ask("del", "", "many", how="gone")
+    check("many" not in names(), "delete for good")
+    # Everything as before, because this is done again after a restart
+    ask("del", "", "Trip", "Second", how="gone")
+    old = names("Recycle bin")
+    if old:
+        ask("del", "Recycle bin", *old, how="gone")
+    check(set(names()) == {"Recycle bin", "bild.bin"} and not names("Recycle bin"), f"left over: {names()} {old}")
+    mem = n.sh("for p in $(pidof feather-ctl featherd); do echo $(tr '\\0' ' ' < /proc/$p/cmdline) $(grep VmRSS /proc/$p/status); done")
+    note("Memory of the page's programs", mem.replace("\n", ", "))
+    bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if not x.startswith("run:")]
+    check(not bad, f"services not running: {bad}")
 
 
 @test("Setup in the browser with two blank disks")
@@ -578,6 +689,57 @@ def web_blank(s):
     code, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
     check(code == 200 and j.get("ok"), f"login: {code} {j}")
     after_setup(s, n, b)
+
+
+@test("Undo for 120,000 files, with the real limits of the file helper")
+def many_files(s):
+    """The helper may use 64 MB of addresses. The emulator for single programs ignores that, so this needs a whole system."""
+    n = s.fresh("many")
+    n.seed_flash(s.seed())
+    # The NAS makes one inode for each 256 KB, and this needs 195,000 of them. The images stay small, empty space is not stored
+    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=56 << 30) for d in ("a.img", "b.img")])
+    check(n.reachable(), "SSH")
+    b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 56 GB of nothing need not be copied to the other disk
+    q, count, base = urllib.parse.quote, 120_000, "/srv/data/Our photos"
+    free = int(n.sh("stat -f -c %d /srv/data"))
+    check(free > 200_000, f"room for only {free} files")
+
+    def ask(body):
+        r = urllib.request.Request(b.base + "/api/files", data=body.encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        with urllib.request.urlopen(r, timeout=1800) as a:
+            return json.loads(a.read().decode().strip().split("\n")[-1])
+
+    def helper():
+        out = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && { echo $p; grep -E 'VmPeak|VmHWM' /proc/$p/status; grep 'Max address space' /proc/$p/limits; }; done; true")
+        m = re.fullmatch(r"(\d+)\nVmPeak:\s+(\d+) kB\nVmHWM:\s+(\d+) kB\nMax address space\s+(\d+)\s+(\d+)\s+bytes\s*", out + "\n")
+        check(m, f"the file helper: {out}")
+        return [int(x) for x in m.groups()]
+    here = lambda: int(n.sh(f"ls '{base}/Many' 2> /dev/null | wc -l"))
+    pid, _, _, soft, hard = helper()
+    check(soft == hard == 64 << 20, f"limit of the file helper: {soft} {hard}")
+    # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
+    n.sh(f"cd '{base}' && mkdir -p 'Recycle bin/Many' Many && chown feather-files:feather-files 'Recycle bin/Many' Many && chmod 775 'Recycle bin/Many' Many && "
+         f": > 'Recycle bin/Many/first' && cd Many && awk 'BEGIN {{ for (i = 1; i <= {count}; i++) printf \"IMG_%06d.jpg\\n\", i }}' | xargs touch && chown -R feather-files:feather-files . && sync", seconds=1800)
+    check(here() == count, "the files for the test")
+    ids, times = ["ab" * 16, "cd" * 16], []
+    for i in ids:
+        for what in (f"do=del&path={q('Our photos')}&name=Many&how=bin&id={i}", f"do=undo&id={i}"):
+            began = time.time()
+            r = ask(what)
+            times.append(f"{time.time() - began:.0f}")
+            check(r.get("ok") is True, f"{what}: {r}, {helper()}, {n.ssh('dmesg | tail -5')}")
+            check(here() == (count if "undo" in what else 0), f"{what}: {here()} files are there")
+    now = helper()
+    check(now[0] == pid, "the file helper ended and was started again")
+    note("Files put into the bin and taken back one by one", f"{count}, twice: {', '.join(times)} s, emulator")
+    note("The file helper needed at most", f"{now[2] / 1024:.1f} MB of memory, {now[1] / 1024:.0f} of {soft >> 20} MB of addresses")
+    # What does not fit into its memory is refused with a sentence
+    n.sh(f"mkdir '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | xargs mkdir && chown -R feather-files:feather-files .", seconds=1800)
+    r = ask(f"do=count&path={q('Our photos')}/wide")
+    check(r.get("ok") is False and "too many folders" in r["text"], f"more folders than the helper can keep in mind: {r}")
+    check(helper()[0] == pid and n.ssh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", "the file helper does not live on")
+    check(ask(f"do=list&path={q('Our photos')}").get("ok") is True, "a list afterwards")
 
 
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
@@ -1762,7 +1924,7 @@ def from_four(s):
         check(n.reachable(), "SSH")
         if finished:
             b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
-            after_setup(s, n, b)
+            after_setup(s, n, b, older=True)
             name = "wohnzimmer"
         else:
             name = "feathernas"
@@ -1785,7 +1947,7 @@ def from_four(s):
             b = Browser(n)
             c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
             check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
-            after_setup(s, n, b)
+            after_setup(s, n, b, older=image is old)
             check(s.status()["state"] == "ok", f"{s.status()}")
         check(n.start(disks=disks) == "b", "the new version was not started")
         second = now(s.image, "b", disks, name, True)

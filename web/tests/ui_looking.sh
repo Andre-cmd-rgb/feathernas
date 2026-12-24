@@ -4,10 +4,9 @@
 #   tests/ui_looking.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
 set -eu
 cd "$(dirname "$0")/.."
-browser=${1:-}
-for b in chromium chromium-browser google-chrome "/c/Program Files/Google/Chrome/Application/chrome.exe" "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"; do
-	[ -n "$browser" ] || ! command -v "$b" > /dev/null || browser=$b
-done
+# shellcheck source=ui/browser.sh
+. tests/ui/browser.sh
+find_browser "${1:-}"
 [ -n "$browser" ] || { echo "SKIPPED: no browser"; exit 0; }
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
@@ -40,10 +39,7 @@ X
 	cat featherd/ui/app.js
 	echo '</script>'
 } > "$t/page.html"
-page=$t/page.html
-! command -v cygpath > /dev/null || page=$(cygpath -m "$page")
-"$browser" --headless --disable-gpu --no-first-run --no-sandbox --user-data-dir="$(! command -v cygpath > /dev/null && echo "$t/profile" || cygpath -m "$t/profile")" \
-	--virtual-time-budget=40000 --dump-dom "file:///${page#/}" 2> /dev/null | tr -d '\r' > "$t/dom"
+dump "$t/page.html" "$t/dom" 40000 --user-data-dir="$(win "$t/profile")" || { echo "FAILED: the browser does not start"; exit 1; }
 sed -n '/<pre id="log">/,/^END/p' "$t/dom" | sed 's/<[^>]*>//g' > "$t/log"
 grep -o '<title>ERROR[^<]*' "$t/dom" || true
 fail() { echo "FAILED: $*"; cat "$t/log"; exit 1; }
