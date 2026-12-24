@@ -42,7 +42,7 @@ The number is a group of Linux. ksmbd gives every request the groups of its user
   the bin that have the name of the folder, too, also those with a number. It never opens anything there: `Docs (2)` in the bin may
   belong to `Docs` or to a folder that is really called `Docs (2)`. So it can happen that people get at a deleted file only through
   the page, which can look into everything. If a folder was renamed after something was deleted from it, its old place in the
-  bin keeps the old rules until it is emptied, after 30 days at the latest.
+  bin keeps the old rules until somebody empties it.
 - **A folder with rules in the bin** is not emptied after 30 days, only by people who may change it, or on the page after a question. Whoever may
   change the folder around a closed one can move both into the bin, and nothing on the disk tells for certain whether something in there is
   such a folder or a place that the kernel has made for deleted files.
