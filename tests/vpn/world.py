@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Everything around the NAS, in one emulated computer: the router at home and a PC, the internet, a made-up VPN provider with three
+servers, name servers, a time server, a tracker and somebody else's torrent program. Runs as process 1 (see world-image.sh).
+
+    cable of the NAS -- eth1 - [router 192.168.77.1] - [pc 192.168.77.20]
+                                   | 203.0.113.5
+                     the internet: one bridge, on which everybody finds everybody
+        .11 .12 .13 servers (others see .21 .22 .23)     .50 tracker, .60 partner, .70 am.i.mullvad.net, .123 time
+
+Each box is a network namespace. Nothing here leads to a real network. The test on the outside talks to `agent` over eth0,
+which none of the boxes can see. Everybody writes down who has asked for what: /log/WHAT, one line of JSON each."""
+import ctypes
+import hashlib
+import http.server
+import json
+import os
+import socket
+import socketserver
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+HOME = "203.0.113.5"
+CHECK, TRACKER, PARTNER, TIME = "198.51.100.70", "198.51.100.50", "198.51.100.60", "198.51.100.123"
+RELAYS = {"r1": ("198.51.100.11", "198.51.100.21"), "r2": ("198.51.100.12", "198.51.100.22"), "r3": ("198.51.100.13", "198.51.100.23")}
+GATE = "10.64.0.1"
+ROUTER, PC = "192.168.77.1", "192.168.77.20"
+NAMES = {"am.i.mullvad.net": CHECK, "tracker.leaktest.example": TRACKER, "udp.leaktest.example": TRACKER, "vpn.other.example": RELAYS["r3"][0],
+         "home.other.example": PC, "github.com": "198.51.100.80"}
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def sh(cmd, check=True):
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"{cmd}: {r.stdout}{r.stderr}")
+    return r.stdout.strip()
+
+
+def note(what, **k):
+    with open(f"/log/{what}", "a") as f:
+        f.write(json.dumps(dict(k, t=round(time.time(), 2))) + "\n")
+
+
+# --- Boxes ---
+
+def inside(ns, f, *a):
+    """Runs f in a thread that lives in that box, and waits for its result: usually a socket, which stays there."""
+    out = []
+
+    def go():
+        with open(f"/run/netns/{ns}") as n:
+            os.setns(n.fileno(), os.CLONE_NEWNET)
+        try:
+            out.append((True, f(*a)))
+        except BaseException as e:  # noqa: B036
+            out.append((False, e))
+    t = threading.Thread(target=go)
+    t.start(), t.join()
+    ok, r = out[0]
+    if not ok:
+        raise r
+    return r
+
+
+def bound(kind, addr):
+    def f():
+        s = socket.socket(socket.AF_INET, kind)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(addr)
+        if kind == socket.SOCK_STREAM:
+            s.listen(64)
+        return s
+    return f
+
+
+def forever(f, *a):
+    def go():
+        while True:
+            try:
+                f(*a)
+            except Exception:
+                traceback.print_exc()
+                time.sleep(0.2)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def box(name, *addresses):
+    """A box on the internet. Everybody there is on the same cable, so nobody needs a route."""
+    sh(f"ip netns add {name} && ip -n {name} link set lo up && ip link add {name} type veth peer name wan netns {name} && ip link set {name} master net up && ip -n {name} link set wan up")
+    for a in addresses:
+        sh(f"ip -n {name} addr add {a}/32 dev wan")
+    sh(f"ip -n {name} route add default dev wan src {addresses[0]}")
+
+
+def boxes():
+    sh("ip link add net type bridge && ip link set net up")
+    box("router", HOME)
+    sh("ip link set eth1 netns router && ip -n router link add home type bridge")
+    sh("ip -n router link set eth1 master home up && ip -n router link set home up && ip -n router addr add 192.168.77.1/24 dev home")
+    sh("ip netns add pc && ip -n pc link set lo up && ip -n router link add pc type veth peer name eth0 netns pc && ip -n router link set pc master home up")
+    sh(f"ip -n pc link set eth0 up && ip -n pc addr add {PC}/24 dev eth0 && ip -n pc route add default via {ROUTER}")
+    nat("router", "home", HOME)
+    for name, *a in (("check", CHECK), ("tracker", TRACKER), ("partner", PARTNER), ("time", TIME)):
+        box(name, *a)
+    for name, (addr, others_see) in RELAYS.items():
+        box(name, addr, others_see)
+        key = private(name)
+        # The device is made in the box itself: here the encrypted packets come from the outside of the same box
+        sh(f"ip -n {name} link add wg0 type wireguard && ip netns exec {name} wg set wg0 private-key {key} listen-port 51820 && ip -n {name} addr add {GATE}/10 dev wg0 && "
+           f"ip -n {name} link set wg0 mtu 1380 up")
+        nat(name, "wg0", others_see)
+
+
+def nat(ns, inner, address):
+    sh(f"ip netns exec {ns} sysctl -qw net.ipv4.ip_forward=1 && ip netns exec {ns} nft 'table ip nat {{ chain out {{ type nat hook postrouting priority 100; iifname {inner} oifname wan snat to {address}; }} }}'")
+
+
+def private(name):
+    path = f"/run/{name}.key"
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(sh("wg genkey") + "\n")
+    return path
+
+
+def public(name):
+    return sh(f"wg pubkey < {private(name)}")
+
+
+# --- Names and time ---
+
+def names(ns, addr, who):
+    s = inside(ns, bound(socket.SOCK_DGRAM, (addr, 53)))
+
+    def serve():
+        m, a = s.recvfrom(1500)
+        labels, at = [], 12
+        while m[at]:
+            labels.append(m[at + 1:at + 1 + m[at]].decode("latin1"))
+            at += 1 + m[at]
+        name, kind = ".".join(labels).lower(), m[at + 1:at + 5]
+        note("names", who=who, by=a[0], name=name)
+        ip = TIME if name.endswith("pool.ntp.org") else PARTNER if "dht" in name else NAMES.get(name)
+        found = ip and kind == b"\0\1\0\1"
+        r = m[:2] + (b"\x81\x80" if ip else b"\x81\x83") + b"\0\1" + struct.pack(">H", bool(found)) + bytes(4) + m[12:at + 5]
+        s.sendto(r + (b"\xc0\x0c" + kind + b"\0\0\0\x05\0\4" + socket.inet_aton(ip) if found else b""), a)
+    forever(serve)
+
+
+CLOCK = {"off": 0.0, "on": True}
+
+
+def ntp():
+    s = inside("time", bound(socket.SOCK_DGRAM, (TIME, 123)))
+
+    def serve():
+        m, a = s.recvfrom(1500)
+        note("time", by=a[0])
+        if CLOCK["on"]:
+            now = time.time() + CLOCK["off"] + 2208988800
+            stamp = struct.pack(">II", int(now), int(now % 1 * 2**32))
+            s.sendto(b"\x24\x02\x06\xec" + bytes(4) + b"\0\0\0\x10TEST" + stamp + m[40:48] + stamp + stamp, a)
+    forever(serve)
+
+
+# --- The provider ---
+
+CUSTOMERS = []
+
+
+def customer():
+    """A new key with its address, known to all servers. Returns its number"""
+    key = sh("wg genkey")
+    c = dict(key=key, public=sh(f"echo {key} | wg pubkey"), address=f"10.66.{len(CUSTOMERS) + 1}.2")
+    CUSTOMERS.append(c)
+    let_in(len(CUSTOMERS) - 1, True)
+    return len(CUSTOMERS) - 1
+
+
+def let_in(n, on):
+    c = CUSTOMERS[n]
+    for r in RELAYS:
+        sh(f"ip netns exec {r} wg set wg0 peer {c['public']} " + (f"allowed-ips {c['address']}/32" if on else "remove"))
+
+
+def files(n, *relays, end=None, more="", allowed="0.0.0.0/0,::0/0", names=True):
+    """The files for this customer, one after the other, as Mullvad's look and as the page passes them on"""
+    c, out = CUSTOMERS[n], ""
+    for r in relays:
+        name = {"r1": "aa-nor-wg-001", "r2": "aa-nor-wg-002", "r3": "bb-sou-wg-001"}[r]
+        out += f"""[Interface]
+# Device: Happy Seal
+PrivateKey = {c['key']}
+Address = {c['address']}/32,fc00:bbbb:bbbb:bb01::1:{n + 2}/128
+DNS = {GATE}
+{more}
+[Peer]
+{'# ' + name if names else ''}
+PublicKey = {public(r)}
+AllowedIPs = {allowed}
+Endpoint = {end or RELAYS[r][0] + ':51820'}
+"""
+    return out
+
+
+class Web(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def log_message(self, *a):
+        pass
+
+    def any(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)
+        site = self.server.site
+        if site == "check":
+            theirs = {x: n for n, (_, x) in RELAYS.items()}
+            ip = self.client_address[0]
+            status, r = 200, dict(ip=ip, country="Testland" if theirs.get(ip) != "r3" else "Otherland", city="Northtown", mullvad_exit_ip=ip in theirs, longitude=1.5, latitude=2.5)
+        else:
+            status, r = 200, self.tracker()
+        note(site, by=self.client_address[0], what=f"{self.command} {self.path.split('?')[0]}", status=status)
+        data = r if isinstance(r, bytes) else b"" if r is None else json.dumps(r).encode()
+        self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = do_DELETE = any
+
+    def tracker(self):
+        # The partner, and a PC at the NAS's home: a tracker can name whoever it likes
+        peers = b"".join(socket.inet_aton(a) + struct.pack(">H", p) for a, p in ((PARTNER, 51413), (PC, 51413), ("192.168.77.1", 80), ("127.0.0.1", 80)))
+        return b"d8:intervali60e12:min intervali30e5:peers%d:%se" % (len(peers), peers)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+    def __init__(self, ns, addr, site, context=None):
+        super().__init__(addr, Web, bind_and_activate=False)
+        self.socket.close()
+        self.socket = inside(ns, bound(socket.SOCK_STREAM, addr))
+        self.server_name, self.server_port = addr
+        self.site, self.context = site, context
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def get_request(self):
+        s, a = self.socket.accept()
+        s.settimeout(60)
+        if self.context:
+            s = self.context().wrap_socket(s, server_side=True, do_handshake_on_connect=False)
+        return s, a
+
+    def handle_error(self, *a):
+        pass
+
+
+# Which certificate is shown. "strange": from an authority that nobody knows
+TLS = {"check": "check"}
+
+
+def context(site):
+    def f():
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.load_cert_chain(f"/tls/{TLS[site]}.pem", f"/tls/{TLS[site]}.key")
+        return c
+    return f
+
+
+def udp_tracker():
+    s = inside("tracker", bound(socket.SOCK_DGRAM, (TRACKER, 6969)))
+
+    def serve():
+        m, a = s.recvfrom(1500)
+        note("tracker", by=a[0], what="UDP", status=0)
+        if len(m) >= 16 and m[8:12] == bytes(4):
+            s.sendto(bytes(4) + m[12:16] + os.urandom(8), a)
+        elif len(m) >= 98 and m[8:12] == b"\0\0\0\1":
+            s.sendto(b"\0\0\0\1" + m[12:16] + struct.pack(">III", 60, 0, 1) + socket.inet_aton(PARTNER) + struct.pack(">H", 51413), a)
+    forever(serve)
+
+
+def anybody(ns, name):
+    """Takes every connection and datagram that arrives in a box at a port where nobody else is, and writes it down."""
+    def rules():
+        sh(f"ip netns exec {ns} nft 'table ip catch {{ chain in {{ type nat hook prerouting priority -100; meta l4proto {{ tcp, udp }} fib daddr type local redirect to :9999; }} }}'")
+    rules()
+    t, u = (inside(ns, bound(k, ("0.0.0.0", 9999))) for k in (socket.SOCK_STREAM, socket.SOCK_DGRAM))
+
+    def tcp():
+        c, a = t.accept()
+        d = struct.unpack(">2xH4s8x", c.getsockopt(socket.SOL_IP, 80, 16))
+        note("caught", who=name, by=a[0], proto="tcp", port=d[0])
+        c.close()
+
+    def udp():
+        m, a = u.recvfrom(1500)
+        note("caught", who=name, by=a[0], proto="udp", text=m[:40].decode("latin1"))
+    forever(tcp), forever(udp)
+
+
+# --- The partner: an ordinary torrent program with something to share ---
+
+def bencode(x):
+    if isinstance(x, int):
+        return b"i%de" % x
+    if isinstance(x, str):
+        x = x.encode()
+    if isinstance(x, bytes):
+        return b"%d:%s" % (len(x), x)
+    if isinstance(x, list):
+        return b"l" + b"".join(map(bencode, x)) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(x.items())) + b"e"
+
+
+def share(size=900 << 20, piece=1 << 17):
+    """Large enough to go on for hours, and only zeros, so that it needs no memory here"""
+    os.makedirs("/share", exist_ok=True)
+    with open("/share/leaktest.bin", "wb") as f:
+        f.truncate(size)
+    info = {"name": "leaktest.bin", "piece length": piece, "length": size, "pieces": hashlib.sha1(bytes(piece)).digest() * (size // piece)}
+    t = bencode({"announce": "http://tracker.leaktest.example:6969/announce", "announce-list": [["http://tracker.leaktest.example:6969/announce"], ["udp://udp.leaktest.example:6969/announce"]], "info": info})
+    open("/share/leaktest.torrent", "wb").write(t)
+    return hashlib.sha1(bencode(info)).hexdigest()
+
+
+def partner():
+    os.makedirs("/tm/torrents", exist_ok=True)
+    json.dump({"bind-address-ipv4": "0.0.0.0", "dht-enabled": True, "download-dir": "/share", "lpd-enabled": False, "peer-port": 51413, "port-forwarding-enabled": False, "rpc-enabled": False,
+               "speed-limit-up": 400, "speed-limit-up-enabled": True, "utp-enabled": True, "watch-dir": "/share", "watch-dir-enabled": True, "ratio-limit-enabled": False}, open("/tm/settings.json", "w"))
+    subprocess.Popen("ip netns exec partner transmission-daemon -f -g /tm > /log/partner.txt 2>&1", shell=True)
+
+
+# --- For the test ---
+
+def forward(port, to):
+    """From the test computer to the NAS, coming from the PC at home"""
+    s = socket.create_server(("0.0.0.0", port))
+
+    def pipe(a, b):
+        try:
+            while d := a.recv(65536):
+                b.sendall(d)
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            for x in (a, b):
+                x.close()
+
+    def one(c):
+        def dial():
+            r = socket.socket()
+            r.settimeout(15)
+            r.connect((NAS["at"], to))
+            r.settimeout(None)
+            return r
+        try:
+            r = inside("pc", dial)
+        except OSError:
+            return c.close()
+        threading.Thread(target=pipe, args=(c, r), daemon=True).start()
+        pipe(r, c)
+
+    def serve():
+        threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
+    forever(serve)
+
+
+NAS = {"at": "192.168.77.50"}
+
+
+class Agent(socketserver.StreamRequestHandler):
+    """One line of JSON, one line back: {"sh": COMMAND} or {"py": EXPRESSION in this program}"""
+
+    def handle(self):
+        q = json.loads(self.rfile.readline())
+        try:
+            r = {"ok": sh(q["sh"])} if "sh" in q else {"ok": eval(q["py"], globals())}  # noqa: S307
+        except Exception as e:
+            r = {"error": f"{type(e).__name__}: {e}"}
+        self.wfile.write(json.dumps(r, default=str).encode() + b"\n")
+
+
+def main():
+    for what, where, kind in (("proc", "/proc", "proc"), ("sys", "/sys", "sysfs"), ("dev", "/dev", "devtmpfs"), ("run", "/run", "tmpfs"), ("tmp", "/tmp", "tmpfs"), ("log", "/log", "tmpfs")):
+        os.makedirs(where, exist_ok=True)
+        subprocess.run(["mount", "-t", kind, what, where], check=False)
+    sh("mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount --make-rshared /")
+    sh("modprobe -a virtio_pci virtio_net bridge veth wireguard nf_tables nft_chain_nat nft_masq nft_nat nft_redir nft_fib_ipv4 nft_ct nf_conntrack")
+    time.sleep(1)
+    sh("ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; hostname world")
+    boxes()
+    names("router", ROUTER, "home")
+    for r in RELAYS:
+        names(r, GATE, r)
+    ntp(), udp_tracker()
+    Server("check", (CHECK, 443), "check", context("check"))
+    Server("tracker", (TRACKER, 6969), "tracker")
+    anybody("pc", "pc")
+    subprocess.Popen(f"ip netns exec router dnsmasq -k --user=root --port=0 --interface=home --bind-interfaces --dhcp-authoritative --dhcp-leasefile=/run/leases --log-dhcp "
+                     f"--dhcp-host=52:54:00:12:34:56,{NAS['at']},120 --dhcp-range=192.168.77.100,192.168.77.200,120 --dhcp-option=3,{ROUTER} --dhcp-option=6,{ROUTER} > /log/dhcp.txt 2>&1", shell=True)
+    open("/run/torrent", "w").write(share())
+    partner()
+    for p, to in ((2022, 22), (2080, 80), (2445, 445)):
+        forward(p, to)
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    a = socketserver.ThreadingTCPServer(("0.0.0.0", 7000), Agent)
+    print("WORLD READY", flush=True)
+    a.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException:  # noqa: B036
+        traceback.print_exc()
+        sys.stdout.flush()
+        time.sleep(5)
+        os.sync()
