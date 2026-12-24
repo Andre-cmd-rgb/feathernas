@@ -1,0 +1,193 @@
+From 5aa989be016bb8aee102219ab30100e5116959bc Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 10:52:53 +0100
+Subject: [PATCH 1/2] ksmbd: copy signed WRITE data once, too
+
+Windows 11 signs everything it sends, so the direct path for WRITE requests is
+never used with it. Each byte is copied into a buffer of a megabyte, the
+crypto engine reads it from there, and then it is copied to the page cache.
+Finding a megabyte of contiguous memory for every request also keeps
+kcompactd busy.
+
+The signature is computed over a list of memory areas, and the socket buffers
+are nothing else. Keep the data of signed requests in them as well, verify the
+signature over the header and these buffers, and let the file system copy
+from there only after that. The order is the same as before: a request
+with a wrong signature is refused before anything looks at the file. The memory
+that has been verified is the memory that is written. Nobody else has a
+reference that allows to change it.
+
+This is for SMB3 only. SMB2 uses HMAC-SHA256, which takes one buffer and
+which no engine on the CPUs that need this can compute.
+
+It is off until direct_write_signed is set.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/connection.c | 22 +++++++++----
+ fs/smb/server/smb2pdu.c    | 67 +++++++++++++++++++++++++++++++++-----
+ 2 files changed, 75 insertions(+), 14 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index 41e72d7a1..760ca20f8 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -21,6 +21,11 @@ module_param(direct_write, bool, 0644);
+ MODULE_PARM_DESC(direct_write,
+ 		 "Copy the data of large unsigned WRITE requests once instead of twice (default: Y)");
+ 
++static bool direct_write_signed;
++module_param(direct_write_signed, bool, 0644);
++MODULE_PARM_DESC(direct_write_signed,
++		 "The same for signed WRITE requests of SMB3, if direct_write is on (default: N)");
++
+ /* Below this, handling the socket buffers does not pay off against copying */
+ #define KSMBD_WRITE_PAYLOAD_MIN_IO_SIZE	SZ_64K
+ 
+@@ -465,18 +470,23 @@ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
+ 
+ /*
+  * The data of a WRITE request can stay where it is if nothing needs to look at
+- * it but the file system: not for a signature, nor as part of a compound.
+- * Encrypted requests start with a transform header and do not get here.
++ * it but the file system and smb3_check_sign_req(), so not if it is part of a
++ * compound. Encrypted requests start with a transform header and do not get
++ * here.
+  */
+-static bool ksmbd_is_plain_write(const struct smb2_write_req *req,
++static bool ksmbd_is_plain_write(const struct ksmbd_conn *conn,
++				 const struct smb2_write_req *req,
+ 				 unsigned int pdu_size)
+ {
++	if ((req->hdr.Flags & SMB2_FLAGS_SIGNED) &&
++	    (conn->dialect < SMB30_PROT_ID || !READ_ONCE(direct_write_signed)))
++		return false;
++
+ 	return req->hdr.ProtocolId == SMB2_PROTO_NUMBER &&
+ 	       req->hdr.StructureSize == SMB2_HEADER_STRUCTURE_SIZE &&
+ 	       req->hdr.Command == SMB2_WRITE &&
+ 	       !req->hdr.NextCommand &&
+-	       !(req->hdr.Flags & (SMB2_FLAGS_SIGNED |
+-				   SMB2_FLAGS_RELATED_OPERATIONS |
++	       !(req->hdr.Flags & (SMB2_FLAGS_RELATED_OPERATIONS |
+ 				   SMB2_FLAGS_SERVER_TO_REDIR)) &&
+ 	       req->Channel == SMB2_CHANNEL_NONE &&
+ 	       le16_to_cpu(req->DataOffset) == sizeof(*req) &&
+@@ -601,7 +611,7 @@ int ksmbd_conn_handler_loop(void *p)
+ 			size = t->ops->read(t, (char *)&head, head_len, 2);
+ 			if (size != head_len)
+ 				break;
+-			if (ksmbd_is_plain_write(&head, pdu_size)) {
++			if (ksmbd_is_plain_write(conn, &head, pdu_size)) {
+ 				if (ksmbd_conn_read_write_req(conn, hdr_buf,
+ 							      &head, pdu_size))
+ 					break;
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 32a2a9bd4..e01ad5a22 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -9678,6 +9678,40 @@ void smb2_set_sign_rsp(struct ksmbd_work *work)
+ 	memcpy(hdr->Signature, signature, SMB2_SIGNATURE_SIZE);
+ }
+ 
++/*
++ * Describe the message of a WRITE request whose data is still in the socket
++ * buffers. The file system gets exactly this memory after the signature has been
++ * found right, and nobody writes to it anymore.
++ */
++static struct kvec *smb2_write_payload_kvec(struct ksmbd_work *work, void *hdr,
++					    size_t len, int *n_vec)
++{
++	struct ksmbd_write_payload *payload = work->write_payload;
++	struct kvec *iov;
++	unsigned int i;
++
++	iov = kvmalloc_array(payload->nr_bvecs + 1, sizeof(*iov),
++			     KSMBD_DEFAULT_GFP);
++	if (!iov)
++		return NULL;
++
++	iov[0].iov_base = hdr;
++	iov[0].iov_len = len - payload->len;
++	for (i = 0; i < payload->nr_bvecs; i++) {
++		struct bio_vec *bv = &payload->bvec[i];
++
++		if (PageHighMem(bv->bv_page)) {
++			/* It has no permanent address */
++			kvfree(iov);
++			return NULL;
++		}
++		iov[i + 1].iov_base = bvec_virt(bv);
++		iov[i + 1].iov_len = bv->bv_len;
++	}
++	*n_vec = payload->nr_bvecs + 1;
++	return iov;
++}
++
+ /**
+  * smb3_check_sign_req() - handler for req packet sign processing
+  * @work:   smb work containing notify command buffer
+@@ -9692,7 +9726,8 @@ int smb3_check_sign_req(struct ksmbd_work *work)
+ 	struct channel *chann;
+ 	char signature_req[SMB2_SIGNATURE_SIZE];
+ 	char signature[SMB2_CMACAES_SIZE];
+-	struct kvec iov[1];
++	struct kvec one, *iov = &one;
++	int n_vec = 1, ret = 0;
+ 	size_t len;
+ 
+ 	hdr = smb_get_msg(work->request_buf);
+@@ -9722,27 +9757,43 @@ int smb3_check_sign_req(struct ksmbd_work *work)
+ 		return 0;
+ 	}
+ 
++	if (work->write_payload) {
++		iov = smb2_write_payload_kvec(work, hdr, len, &n_vec);
++		if (!iov) {
++			iov = &one;
++			if (smb2_linearize_write(work))
++				return 0;
++			hdr = smb_get_msg(work->request_buf);
++		}
++	}
++
+ 	memcpy(signature_req, hdr->Signature, SMB2_SIGNATURE_SIZE);
+ 	memset(hdr->Signature, 0, SMB2_SIGNATURE_SIZE);
+-	iov[0].iov_base = (char *)&hdr->ProtocolId;
+-	iov[0].iov_len = len;
++	if (iov == &one) {
++		one.iov_base = (char *)&hdr->ProtocolId;
++		one.iov_len = len;
++	}
+ 
+-	if (ksmbd_sign_smb3_pdu(conn, signing_key, iov, 1, signature))
+-		return 0;
++	if (ksmbd_sign_smb3_pdu(conn, signing_key, iov, n_vec, signature))
++		goto out;
+ 
+ 	if (crypto_memneq(signature, signature_req, SMB2_SIGNATURE_SIZE)) {
+ 		/* A broken crypto engine must not lock clients out */
+-		if (ksmbd_sign_smb3_pdu_sw(conn, signing_key, iov, 1,
++		if (ksmbd_sign_smb3_pdu_sw(conn, signing_key, iov, n_vec,
+ 					   signature) ||
+ 		    crypto_memneq(signature, signature_req,
+ 				  SMB2_SIGNATURE_SIZE)) {
+ 			pr_err("bad smb2 signature\n");
+-			return 0;
++			goto out;
+ 		}
+ 		ksmbd_sign_engine_wrong();
+ 	}
+ 
+-	return 1;
++	ret = 1;
++out:
++	if (iov != &one)
++		kvfree(iov);
++	return ret;
+ }
+ 
+ /**
+-- 
+2.47.3
+
