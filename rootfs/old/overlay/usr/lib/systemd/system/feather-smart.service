@@ -1,9 +1,0 @@
-[Unit]
-Description=Read disk health
-# Started by feather-board every 30 minutes, only while a disk is awake
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/feather/smart
-Nice=10
-TimeoutStartSec=60

@@ -1,0 +1,116 @@
+# rootfs: the system of featherNAS
+
+One read-only image for the QNAP TS-219P+: Linux 6.18 with everything the NAS needs linked into it. It is
+unpacked into RAM at every start, so it does not matter whether it came from a disk or from flash, and
+the disks hold nothing but data.
+
+| File | What |
+|---|---|
+| `build.sh` | builds the root file system (Buildroot, without root rights) |
+| `image.sh` | links it into a kernel and makes the one file that U-Boot starts |
+| `sign.sh` | makes the signed update file. The key comes from `FEATHER_SIGNING_KEY` |
+| `versions.sh` | pinned versions and checksums |
+| `configs/`, `busybox.config`, `dropbear-options.h`, `package/` | what is in it |
+| `overlay/` | our scripts and settings |
+| `package/feather-tools/src/` | our two C programs: `board.c` (fan, light, buttons, disk sleep, watchdog), `tool.c` (SMART, partition table, signature check, USB copy) |
+| `INTERFACES.md`, `BOOT-NEEDS.md` | agreements with `web/` and `boot/` |
+
+## Build
+```sh
+rootfs/build.sh                                         # root file system
+rootfs/kernel-tree.sh /tmp/linux                        # kernel source plus kernel/patches/fixes
+rootfs/kernel-tree.sh /tmp/linux crypto dataplane       # ... or with more patch series, in this order
+OUT=/tmp/kernel scripts/build-kernel.sh /tmp/linux      # kernel for the NAS
+rootfs/image.sh /tmp/linux /tmp/kernel marvell/kirkwood-ts219-6282.dtb      # the image
+FEATHER_SIGNING_KEY="$(cat key.pem)" rootfs/sign.sh IMAGE IMAGE.fth "What is new"
+KERNEL_SRC=/tmp/linux tests/run.sh                      # emulator image and all tests
+```
+The head of `build.sh` lists the variables. The important ones: `VERSION`, `UPDATE_URL`, `UPDATE_KEY` (public
+key of the updates) and `FEATHER_SSH_KEY` (a public key that may log in as root; never for published images).
+Without it, SSH does not even listen until the owner stores a key.
+
+## Decisions
+**Buildroot, not Debian and not a build of our own.** 13 MB rule out Debian. Buildroot's long-term branch
+2025.02 is maintained until 2028 and had 21 maintenance releases in 22 months, the last one a week before
+this was written. It pins and checks the hash of every source and can list known CVEs of exactly our
+packages (`make pkg-stats`). To take over security fixes: change two lines in `versions.sh`, build, test.
+Its packages that were too old or missing are in `package/`: ksmbd-tools 3.5.7, wsdd2, our own tools.
+
+**musl, not glibc.** The whole C library is 0.69 MB, and nothing in the image needs glibc.
+
+**BusyBox init and runit, not systemd.** Debian's `systemd` package alone unpacks to 12.7 MB, our whole root file
+system to 6.1 MB. What we need is small: start programs, restart them when they die, stop them in order.
+`runsv` does that and is part of BusyBox, which is there anyway.
+
+**Everything in RAM, no overlay, no squashfs.** An unpacked system costs RAM once, but no program ever has to
+be read from a disk or decompressed again, so sleeping disks stay asleep. Unused parts can move to the
+compressed swap.
+
+**Settings are one small block, stored twice in turn** (`settings`). A power cut while saving costs at most the
+last change. Only listed files are kept, so the system cannot drift.
+
+**No sleep timer inside the disks.** `feather-board` sends them to sleep after 20 minutes without any access. The
+disks' own timers are ignored by some models and restarted by every SMART query. SMART values are only read
+while a disk is awake.
+
+**Mirror halves are never merged after they were used separately.** Each half records whether it ran alone. If
+both did, the one used most is started, the other stays untouched and the owner decides.
+
+**No connection tracking in the firewall.** It would cost CPU time on every packet. The rules let in new
+connections only on the ports in use and only from private addresses.
+
+**IPv4 only.** Saves space in the kernel and half of the attack surface. A home network always has it.
+
+**ksmbd limits.** 1 MB per request and 32 MB in flight per client, because the defaults (4 MB and 512 MB) do not fit
+a box with 512 MB. The reasons are next to each value in `overlay/usr/share/feather/ksmbd-global.conf`.
+
+**Own SMART reader** (150 lines) instead of smartmontools, which needs the C++ library.
+
+## Start
+`/init` (fan to high, time limit) → `/etc/init.d/start` (settings, firewall, swap) → services in `/etc/sv` → data
+disks in the background → `healthy`. SSH and the web page do not wait for the disks.
+
+| If this happens | Then |
+|---|---|
+| start hangs before the services | restart after 180 s |
+| nobody confirms the very first start, or no disk is found | restart after 15 minutes (`boot-ctl`) |
+| the start is not confirmed after 25 minutes, for any reason | restart (`start-guard`) |
+| system hangs later | the chip's watchdog resets after 20 s |
+| no program can be started for 5 minutes | no more feeding, watchdog |
+| kernel crash | restart after 10 s; its last messages are in `/run/feather/last-crash` |
+| new version is not healthy after 10 minutes | restart, boot loader takes the old one |
+| fan program dies, or no temperature is known | fan goes to high |
+| a disk is missing | mirror starts with the other one after 20 s |
+| data disks do not start | everything else runs, red light, message on the page, file server stays off |
+
+## Sizes
+The image for the NAS is **5,564,416 bytes**, 5.6 of the 6.9 MB that would fit twice into the flash. The kernel
+alone is 3,586,048 bytes of it. Root file system by component, in bytes:
+
+| Component | Unpacked | Compressed alone |
+|---|---|---|
+| C library (musl) | 685,736 | 315,720 |
+| BusyBox: init, supervision, shell, DHCP, time | 805,396 | 329,364 |
+| ksmbd-tools with the parts of glib and libnl it uses | 441,816 | 105,844 |
+| mdadm | 467,752 | 179,272 |
+| mke2fs and e2fsck with libraries | 1,020,500 | 352,568 |
+| nftables | 811,496 | 227,192 |
+| dropbear (SSH) | 256,396 | 99,592 |
+| Name discovery (wsdd2, mdnsd) | 60,940 | 20,896 |
+| Board daemon and `feather-tool` | 47,860 | 20,308 |
+| Web page (`featherd`) | 625,140 | 262,360 |
+| Web helper (`feather-ctl`) | 697,588 | 266,100 |
+| **Root file system, everything** | **6,055,301** | **2,000,648** |
+
+`build.sh` writes this table for every build to `$OUT/sizes.txt`.
+
+## Tests
+`tests/run.sh` builds an image for QEMU's ARMv5 board and runs everything without root. Results of the last run
+are in [`tests/REPORT.md`](../tests/REPORT.md). `tests/test_tool.py` checks the C tool on the PC with the address
+sanitizer.
+
+`tests/serve_for_windows.py` offers the emulated NAS to a real Windows 11, with `bench/crypto/model/Test-Windows.ps1`
+as the client. smbclient does not notice some errors that Windows refuses.
+
+What the emulator cannot show: the board controller's real answers (temperatures, buttons), the Marvell chips
+(SATA, network, crypto, clock, watchdog), disk sleep of real disks, and any speed.

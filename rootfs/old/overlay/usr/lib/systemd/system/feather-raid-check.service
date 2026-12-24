@@ -1,7 +1,0 @@
-[Unit]
-Description=Compare both halves of the mirrors
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/feather/raid check
-TimeoutStartSec=infinity

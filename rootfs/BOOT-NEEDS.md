@@ -1,4 +1,4 @@
-# Contract between rootfs/ and boot/ (version 3, 24 Dec)
+# Contract between rootfs/ and boot/ (version 4, 24 Dec, as built and tested)
 
 I follow `boot/layout.conf`: the raw 64 MB area at its fixed place on the disk, header, flags, two
 slots, two settings blocks. The file is packed into the image as `/usr/lib/feather/layout.conf`.
@@ -14,16 +14,15 @@ one file, one checksum, one `bootm`, no `root=`, no initrd address. It does not 
 ## Kernel command line words
 | Word | Meaning |
 |---|---|
-| `feather.slot=a` or `b` | which copy was started. Needed for updates |
+| `feather.slot=a` or `b`, `feather.disk=0` or `1` | which copy was started, and from which bay |
 | `feather.settings=disk` | stage 1: settings blocks in the boot area of every disk that has the header |
 | `feather.settings=mtd:<name>` | stage 2: settings in this flash partition: 64 KB at offset 0 and 64 KB at its middle |
 | `feather.pic=/dev/ttyS1` | only needed in the emulator |
 
 ## Settings block (64 KB)
 512 bytes `FEATHER1 <number> <bytes> <sha256>\n` padded with zeros, then a gzip tar of at most 65024 bytes.
-Odd numbers go to `SETTINGS_1`, even ones to `SETTINGS_0`; the highest valid number wins. To seed a new
-box with an SSH key, write such a block with number 1 that holds `root/.ssh/authorized_keys`:
-`tests/make-settings.sh` does it.
+Odd numbers go to `SETTINGS_1`, even ones to `SETTINGS_0`; the highest valid number wins. A way in for a new box is built into the
+image with `FEATHER_SSH_KEY`; no settings block has to be prepared.
 
 ## Data disks
 `disks setup` writes an MBR with partition 1 = the boot area (type `da`, at `AREA_LBA`) and partition 2 = data
@@ -39,22 +38,28 @@ box with an SSH key, write such a block with number 1 that holds `root/.ssh/auth
 | `boot-ctl state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: version in the other slot |
 | `boot-ctl disk sdb` | copies the whole boot area to a disk that has none |
 
-Until yours exists the tests use `tests/boot-ctl`, a small version of the same with your flag words.
+`boot-ctl`, `image/start-guard`, `image/rescue-once` and `layout.conf` are copied into `/usr/lib/feather/` by the build. The
+tests check that the files in the image are exactly those in `boot/`. `boot-ctl bays` is the only source for which disks
+`disks` and `settings` may use.
 
 ## Order of events in a start
 1. The kernel unpacks the image. `/init`: fan high, the PIC's own watchdog off (`0x67`, as Debian's qcontrol
-   does on the TS-219P II), chip watchdog on (20 s; the chip's limit is 21 s).
+   does on the TS-219P II). The kernel keeps feeding the chip's watchdog that U-Boot has armed. A time limit
+   of 180 s restarts the box if the start gets stuck. `feather-board` then opens the watchdog (20 s) and
+   nothing ever switches it off again: at a shutdown the next program takes it over, and the restart itself
+   has the last 20 s.
 2. Settings loaded, services started. SSH and web page come up **with or without disks**.
 3. If the settings name a data area, it is started (with one disk if the other is missing).
 4. When SSH (if there is a key), the web page and the network work, and the file server if there is a data
-   area, for 30 s in a row: `boot-ctl good`, then `/run/feather/healthy`.
+   area, for 30 s in a row: `boot-ctl good`, then `/run/feather/healthy`. On the very first start `good`
+   refuses: no alert, the light keeps blinking green, and `healthy` appears after `boot-ctl good first`.
 5. Not healthy after 10 minutes on a **trial** start: restart, which gets the old version.
    Kernel crash: restart after 10 s. Hang: the watchdog resets.
 
 ## Kernel options
 Needed: `RD_XZ` (only for a separate initrd), `BLK_DEV_INITRD`, `KERNEL_XZ`, `TMPFS`, `TMPFS_XATTR`, `DEVTMPFS`,
 `INPUT_EVDEV`, `MAGIC_SYSRQ`, `RTC_HCTOSYS`, `RTC_SYSTOHC`, `WATCHDOG_HANDLE_BOOT_ENABLED`, `IP_MULTICAST`,
-`PSTORE_CONSOLE`, `NF_TABLES`, `NF_TABLES_INET`, `MD_RAID0`, `MD_RAID1`, `MTD_BLOCK` (settings in stage 2).
+`PSTORE_CONSOLE`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`), `MD_RAID0`, `MD_RAID1`, `MTD_BLOCK` (settings in stage 2).
 For USB sticks: `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1`.
 Please build in (`=y`): `SMB_SERVER`, `ZRAM`, `NF_TABLES`, the USB file systems and the crypto they need. Modules
 also work (`KERNEL_OUT` for `build.sh`) but cost more space.

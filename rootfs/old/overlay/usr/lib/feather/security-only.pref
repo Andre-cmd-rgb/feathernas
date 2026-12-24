@@ -1,9 +1,0 @@
-Explanation: Used by the nightly update. Below 100 means: never upgrade an installed package to this,
-Explanation: but allow it as a new dependency of a security fix.
-Package: *
-Pin: release l=Debian
-Pin-Priority: 90
-
-Package: *
-Pin: release l=Debian-Security
-Pin-Priority: 990

@@ -89,11 +89,13 @@ static struct disk disks[MAX_DISKS];
 
 static void say(const char *fmt, ...)
 {
+	char line[256]; // one write per message, or the kernel log splits it
 	va_list ap;
 	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
+	vsnprintf(line, sizeof line - 1, fmt, ap);
 	va_end(ap);
-	fputc('\n', stderr);
+	strcat(line, "\n");
+	if (write(2, line, strlen(line)) < 0) return;
 }
 
 static time_t now(void)
@@ -360,7 +362,7 @@ static const char *choose_light(void)
 	was_degraded = degraded;
 	was_healthy = healthy;
 	if (fan_errors >= 3) return "status-red-2hz";
-	if (any_alert() || (!healthy && now() > BOOT_GRACE)) return "status-red";
+	if (any_alert() || (!healthy && now() > BOOT_GRACE && !exists(RUN_DIR "/first-start"))) return "status-red";
 	if (degraded) return rebuilding ? "status-both-1hz" : "status-red-1hz";
 	return healthy ? "status-green" : "status-green-2hz";
 }
@@ -536,8 +538,7 @@ static int run(void)
 		check_link();
 		write_state(fan, light);
 	}
-	// Stopped on purpose. During a shutdown /etc/init.d/stop puts its own time limit on the rest
-	if (watchdog >= 0 && write(watchdog, "V", 1) != 1) say("the watchdog stays on");
+	// The watchdog is closed without the "V" that would switch it off: whoever comes next has 20 s
 	send_pic("power-1hz");
 	tcdrain(pic);
 	return 0;

@@ -1,3 +1,4 @@
 #!/bin/sh
 exec > /dev/kmsg 2>&1
+[ ! -s /etc/TZ ] || export TZ="$(cat /etc/TZ)"
 exec crond -f -c /etc/crontabs -l 8

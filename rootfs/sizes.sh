@@ -17,7 +17,7 @@ row 'musl C library' lib/libc.so
 row 'BusyBox (init, supervision, shell, DHCP, NTP)' bin/busybox
 row 'ksmbd-tools (with glib, libnl)' usr/libexec/ksmbd.tools
 row 'mdadm' sbin/mdadm usr/sbin/mdadm
-row 'e2fsprogs (mke2fs, e2fsck, tune2fs)' usr/sbin/{mke2fs,e2fsck,tune2fs,resize2fs,fsck} sbin/{mke2fs,e2fsck,tune2fs,resize2fs} **/lib{ext2fs,com_err,e2p,ss,blkid,uuid}.so.*
+row 'e2fsprogs (mke2fs, e2fsck)' usr/sbin/{mke2fs,e2fsck,tune2fs,resize2fs,fsck} sbin/{mke2fs,e2fsck,tune2fs,resize2fs} **/lib{ext2fs,com_err,e2p,ss,blkid,uuid}.so.*
 row 'nftables (firewall)' usr/sbin/nft **/lib{nftables,nftnl,mnl,gmp}.so.*
 row 'dropbear (SSH)' usr/sbin/dropbear **/libz.so.*
 row 'discovery (wsdd2, mdnsd)' usr/sbin/{wsdd2,mdnsd}

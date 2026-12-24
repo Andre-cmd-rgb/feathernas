@@ -9,11 +9,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$1 built=$2 dtb=$3
 WORK=${WORK:-$HOME/.cache/feathernas} OUT=${OUT:-$WORK/out}
 version=$(sed -n 's/^VERSION=//p' "$WORK/br/target/etc/feather-release")
-load=$(sed -n 's/^IMAGE_LOAD=//p' "$here/../boot/layout.conf")
 image=${4:-$OUT/feathernas-$version.uimg}
 kdir=$WORK/kernel-$(basename "$dtb" .dtb)
 mkdir -p "$kdir"
-rsync -a --delete "$built/" "$kdir/"
+rsync -a --delete --exclude "/usr/initramfs*" "$built/" "$kdir/"
 SOURCE_DATE_EPOCH=$(sed -n 's/^BUILT=//p' "$WORK/br/target/etc/feather-release")
 export SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH" KBUILD_BUILD_USER=feathernas KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
 mk() { make -s -C "$src" O="$kdir" ARCH=arm CROSS_COMPILE="${CROSS_COMPILE:-ccache arm-linux-gnueabi-}" "$@"; }
@@ -24,5 +23,4 @@ mk olddefconfig
 grep -q '^CONFIG_KERNEL_XZ=y' "$kdir/.config"
 mk -j"${JOBS:-$(nproc)}" zImage "$dtb"
 cat "$kdir/arch/arm/boot/zImage" "$kdir/arch/arm/boot/dts/$dtb" > "$kdir/zImage-dtb"
-mkimage -A arm -O linux -T kernel -C none -a "$(printf 0x%x "$load")" -e "$(printf 0x%x "$load")" -n "feathernas-$version" -d "$kdir/zImage-dtb" "$image" > /dev/null
-ls -l "$image"
+python3 "$here/../boot/pc/mkimage.py" make "$kdir/zImage-dtb" "$image" "feathernas-$version"

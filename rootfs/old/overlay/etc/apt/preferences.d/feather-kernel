@@ -1,4 +1,0 @@
-Explanation: The kernel and boot files of this box come from featherNAS only. Debian's must never be installed.
-Package: src:linux linux-image-* linux-headers-* linux-base initramfs-tools* dracut* flash-kernel u-boot-* grub-* kexec-tools
-Pin: release *
-Pin-Priority: -1

@@ -1,13 +1,16 @@
 #!/bin/sh
-# Clean end: programs first, then the file system, then the mirror. If something hangs, the box still
-# restarts: the watchdog runs again for the whole stop.
+# Clean end: programs first, then the file system, then the mirror. The watchdog never stops running:
+# if something hangs for two minutes, or the restart itself does, it resets the box.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec > /dev/kmsg 2>&1
 echo "stopping"
+sleep 2 # whoever asked for this on the web page still gets an answer
 sv -w 15 stop ksmbd
 for s in /etc/sv/*; do [ "${s##*/}" = board ] || sv -w 3 force-stop "$s" > /dev/null; done
 sv -w 5 stop board
-[ ! -c /dev/watchdog0 ] || watchdog -T 20 -t 60 /dev/watchdog0 # fed once, now and never again
+watchdog -T 20 -t 5 /dev/watchdog0
+(sleep 120; killall -9 watchdog) &
 /usr/lib/feather/disks stop
 sync
 echo "stopped"
+killall -9 watchdog # not fed any more: 20 s for the restart

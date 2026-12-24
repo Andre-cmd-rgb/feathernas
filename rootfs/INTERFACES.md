@@ -14,7 +14,8 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 | Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
 | Runtime state | `/run/feather/` (0755) |
 | Log | kernel log only: `/bin/dmesg`. After a crash: `/run/feather/last-crash` |
-| Daily job | an executable in `/usr/lib/feather/daily.d/` runs at 04:10 (for example: empty old recycle bins) |
+| Timed jobs | first Sunday of the month 04:30: `feather-ctl disks check`. Daily 04:10: every executable in `/usr/lib/feather/daily.d/` |
+| SSH | keys only: `/root/.ssh/authorized_keys` (a setting) and the key given at build time (`FEATHER_SSH_KEY`, not a setting) |
 
 ## Settings
 Only these files survive a restart. After changing one, call **`/usr/lib/feather/settings save`** (root;
@@ -69,15 +70,17 @@ A returning disk goes back into the mirror by itself, unless it was used alone i
 | Data area (ext4) | `/srv/data`, one folder per share: `/srv/data/<share>` |
 | Owner of all shared files | user and group `feather-files` (1000), set as `force user` / `force group` in `[global]` |
 | Config, accounts | `/etc/ksmbd/ksmbd.conf` (0644), `/etc/ksmbd/ksmbdpwd.db` (0600), tool `/usr/sbin/ksmbd.adduser` (ksmbd-tools 3.5.7) |
-| First share | `Files`, created by `disks setup`, open to every account. No account exists until the page makes one |
+| Shares and accounts | none until the page makes them. A share without a user list is open to every account |
 
 ## Copy button and USB
 The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call
 **`/usr/lib/feather/usb-copy`** (returns when finished; run it in the background). It copies all sticks to a
-new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=Files/USB` in
+new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=USB copies` in
 `/etc/feather/board.conf`. Progress in `/run/feather/usb.json`:
-`{"state":"copying","files":12,"skipped":0,"bytes":1048576,"total":2097152,"message":""}`, `state` is
-`copying`, `done` or `failed` (then `message` says why).
+`{"state":"copying","files":12,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
+`copying`, `done` or `failed` (then `message` says why). `failed` counts files on the stick that could not be
+read; the copy goes on, and with `done` the `message` names the first five. `skipped` are links and devices.
+2 % of the disk, at most 4 GB, always stay free; the copy stops with a message before that.
 
 ## Status files
 | File | Content |
@@ -97,7 +100,7 @@ new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=Fil
 | `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
 | `update rollback` | the next start uses the other version |
 
-Upload to a file in `/tmp` (RAM, up to 96 MB). An update that does not become healthy is undone by itself.
+Upload to a file in `/tmp` (RAM, up to 96 MB); it is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.

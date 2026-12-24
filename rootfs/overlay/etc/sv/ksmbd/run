@@ -2,6 +2,4 @@
 # File sharing. Never without the data area: nobody shall fill the RAM by accident
 exec > /dev/kmsg 2>&1
 mountpoint -q /srv/data || { sleep 3; exit; }
-# After a crash the kernel side is still busy with the old process
-ksmbd.control --shutdown 2> /dev/null
 exec ksmbd.mountd --nodetach

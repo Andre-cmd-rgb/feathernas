@@ -23,9 +23,9 @@ start)
     -append "console=ttyAMA0 root=/dev/vda rw init=/sbin/guest-init panic=10 oops=panic ${KARGS:-}" \
     -drive file="$work/rootfs.img",if=none,id=r,format=raw,cache=unsafe -device virtio-blk-pci,drive=r \
     -drive file="$work/diskb.img",if=none,id=b,format=raw,cache=unsafe -device virtio-blk-pci,drive=b \
-    -drive file="$work/diskc.img",if=none,id=c,format=raw,cache=unsafe -device virtio-blk-pci,drive=c \
+    -drive file="$work/diskc.img",if=none,id=c,format=raw,cache=unsafe${SLOWC:+,throttling.bps-write=$SLOWC} -device virtio-blk-pci,drive=c \
     -virtfs local,path="$host",mount_tag=host,security_model=none \
-    -netdev user,id=n,hostfwd=tcp:127.0.0.1:"$port"-:445 ${NICARGS:--device virtio-net-pci,netdev=n} \
+    ${NICARGS:--netdev user,id=n,hostfwd=tcp:127.0.0.1:$port-:445 -device virtio-net-pci,netdev=n} \
     -no-reboot -pidfile "$work/qemu.pid" > "$work/console.log" 2>&1 < /dev/null &
   for _ in $(seq 600); do
     [ -f "$host/ready" ] && { grep -a "GUEST READY" "$work/console.log" || true; exit 0; }

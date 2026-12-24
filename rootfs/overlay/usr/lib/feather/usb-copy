@@ -18,7 +18,7 @@ stop() { say failed "$1"; pic usb-off beep-long; exit 1; }
 
 mountpoint -q /srv/data || stop "The disks are not set up yet."
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
-to=${to:-Files/USB}
+to=${to:-USB copies}
 case /$to/ in */../* | *//*) stop "The target folder is not valid." ;; esac
 
 sticks=''

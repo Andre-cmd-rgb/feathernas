@@ -11,12 +11,13 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
 mount -t tmpfs -o nosuid,nodev,noexec,size=1M shm /dev/shm
 mount -t tmpfs -o mode=1777,nosuid,nodev,size=96M tmp /tmp
+$lib/start-guard & # restarts a start that never gets confirmed, whatever else is broken
 sysctl -q -p /etc/sysctl.conf
 
 # Compressed swap in RAM: half of the memory, at most 256 MB
 modprobe -q zram
 if [ -e /sys/block/zram0 ]; then
-	kb=$(awk '/^MemTotal/{k = int($2 / 2); print k > 262144 ? 262144 : k}' /proc/meminfo)
+	kb=$(awk '/^MemTotal/{k = int($2 / 2); print (k > 262144 ? 262144 : k)}' /proc/meminfo)
 	echo "${kb}K" > /sys/block/zram0/disksize && mkswap /dev/zram0 > /dev/null && swapon -p 100 /dev/zram0
 fi
 
@@ -43,3 +44,4 @@ cp /etc/feather/network $run/network 2> /dev/null
 
 $lib/disks start &
 $lib/healthy &
+touch $run/started

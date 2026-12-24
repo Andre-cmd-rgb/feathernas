@@ -1,5 +1,9 @@
 #!/bin/sh
-# Keys only. Without a key nobody could log in, so nothing listens then
+# Keys only: those from the settings, and one that was put into the image when it was built.
+# Without any key nobody could log in, so nothing listens then
 exec > /dev/kmsg 2>&1
-[ -s /root/.ssh/authorized_keys ] || { sleep 5; exit; }
-exec dropbear -F -E -r /etc/dropbear/dropbear_ed25519_host_key -I 3600 -K 60
+keys=/run/feather/ssh
+mkdir -p -m 700 $keys
+cat /root/.ssh/authorized_keys /usr/share/feather/authorized_keys > $keys/authorized_keys 2> /dev/null
+[ -s $keys/authorized_keys ] || { sleep 5; exit; }
+exec dropbear -F -E -D $keys -r /etc/dropbear/dropbear_ed25519_host_key -I 3600 -K 60

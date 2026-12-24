@@ -10,7 +10,8 @@ mkdir -p /run/feather/alerts
 
 # Fan first. The board controller also has a watchdog of its own that would cut the power
 timeout 5 /usr/lib/feather/feather-board pic fan-high watchdog-off status-green-2hz
-# The chip's watchdog guards the start. The service "board" takes it over
-[ ! -c /dev/watchdog0 ] || watchdog -T 20 -t 5 /dev/watchdog0
+# U-Boot has armed the chip's watchdog and the kernel feeds it until the service "board" opens it. That
+# does not notice a start that hangs in between, so there is a time limit for getting that far
+(sleep 180; [ -e /run/feather/started ] || { echo "start took too long" > /dev/kmsg; reboot -f; }) &
 
 exec /sbin/init

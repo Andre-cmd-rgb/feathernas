@@ -7,7 +7,7 @@ work=${1:-/root/work/dataplane/emu}
 mkdir -p "$work"
 if [ ! -f "$work/rootfs.tar" ]; then
   mmdebstrap --architectures=armel --variant=minbase \
-    --include=ksmbd-tools,mdadm,iproute2,procps,e2fsprogs,xfsprogs,ethtool,kmod,util-linux \
+    --include=ksmbd-tools,dmsetup,mdadm,iproute2,procps,e2fsprogs,xfsprogs,ethtool,kmod,util-linux \
     trixie "$work/rootfs.tar" http://deb.debian.org/debian
 fi
 rm -rf "$work/root"; mkdir "$work/root"

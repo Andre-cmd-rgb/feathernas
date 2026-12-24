@@ -1,4 +1,4 @@
 #!/bin/sh
-# Whatever the reason it stopped: the fan goes to high, and the watchdog is not left alone
+# Whatever the reason it stopped: the fan goes to high
 /usr/lib/feather/feather-board pic fan-high > /dev/kmsg 2>&1
 sleep 1

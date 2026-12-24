@@ -1,8 +1,0 @@
-[Unit]
-Description=Put returning disks back into their mirrors
-# Started by udev when a disk with a mirror half appears
-After=multi-user.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/feather/raid readd

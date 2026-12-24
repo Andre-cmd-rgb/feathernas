@@ -1,3 +1,5 @@
 #!/bin/sh
+# After a crash the kernel side is still busy with the old process
+mountpoint -q /srv/data || exit 0
 ksmbd.control --shutdown > /dev/kmsg 2>&1
 sleep 1

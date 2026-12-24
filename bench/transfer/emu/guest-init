@@ -5,13 +5,13 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 mount -t proc proc /proc; mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts; mount -t devpts pts /dev/pts
 mount -t tmpfs run /run; mount -t tmpfs tmp /tmp
-mount -t debugfs dbg /sys/kernel/debug 2>/dev/null
+mount -t debugfs dbg /sys/kernel/debug 2>/dev/null; mount -t tracefs trace /sys/kernel/tracing 2>/dev/null
 mount -o remount,rw /
 mkdir -p /host /srv/data; mount -t 9p -o trans=virtio,version=9p2000.L,msize=131072 host /host
 . /host/env 2>/dev/null
 ip link set lo up
 nic=$(ls /sys/class/net | grep -v lo | grep -v sit | head -1)
-ip link set "$nic" up; ip addr add 10.0.2.15/24 dev "$nic"; ip route add default via 10.0.2.2
+ip link set "$nic" up; ip addr add "${ADDR:-10.0.2.15/24}" dev "$nic"; ip route add default via "${GW:-10.0.2.2}"
 [ -n "${MTU:-}" ] && ip link set "$nic" mtu "$MTU"
 
 if [ -b /dev/vdc ]; then

@@ -16,8 +16,7 @@ where=$(sed -n 's/.*feather\.settings=\([^ ]*\).*/\1/p' /proc/cmdline)
 places() {
 	case $where in
 	disk)
-		for d in /dev/sd[a-z]; do
-			[ -b "$d" ] || continue
+		for d in $(/usr/lib/feather/boot-ctl bays | sed 's|.* |/dev/|'); do
 			case $(dd if="$d" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) echo "disk:$d" ;; esac
 		done ;;
 	mtd:*) sed -n "s/^mtd\([0-9]*\):.*\"${where#mtd:}\"\$/mtd:\1/p" /proc/mtd ;;
@@ -67,7 +66,7 @@ load)
 	echo $best > $run/settings.number
 	if [ $best -gt 0 ]; then
 		mkdir -p $tmp.d
-		tar -C $tmp.d -xzf $tmp.best
+		gunzip -c < $tmp.best | tar -C $tmp.d -xf - || echo "settings: number $best cannot be unpacked"
 		for f in $files; do
 			[ -e "$tmp.d/$f" ] || continue
 			mkdir -p "/$(dirname "$f")"
@@ -89,9 +88,13 @@ save)
 	all=$(places)
 	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; exit 0; }
 	number=$(($(cat $run/settings.number 2> /dev/null || echo 0) + 1))
-	tar -C / -czf $tmp.new $(present)
+	mkdir -p $tmp.d
+	tar -C / -cf - $(present) | tar -C $tmp.d -xf - || exit 1
+	# While a new network address is on trial, the last good one is stored
+	[ ! -e $run/network.good ] || cp $run/network.good $tmp.d/etc/feather/network
+	tar -C $tmp.d -cf - . | gzip -9 > $tmp.new
 	size=$(stat -c %s $tmp.new)
-	[ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; exit 1; }
+	[ "$size" -gt 100 ] && [ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; exit 1; }
 	{ echo "FEATHER1 $number $size $(sha256sum < $tmp.new | cut -c1-64)" | dd bs=512 conv=sync 2> /dev/null; cat $tmp.new; } > $tmp.block
 	good=0 bad=0
 	for p in $all; do
@@ -104,7 +107,7 @@ save)
 	rm -f /run/feather/alerts/settings
 	echo $number > $run/settings.number
 	[ $bad -gt 0 ] || echo "$now" > $run/settings.sum
-	echo loaded > $run/settings
+	[ "$(cat $run/settings 2> /dev/null)" != nowhere ] || echo new > $run/settings
 	;;
 *) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
 esac

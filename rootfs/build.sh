@@ -10,8 +10,10 @@
 #   KERNEL_OUT kernel build directory, only if the kernel has modules that must be on board
 #   UPDATE_URL where the NAS looks for new images (default: none, updates by upload only)
 #   UPDATE_KEY public key for updates, 64 hex digits (default: rootfs/update.pub)
+#   FEATHER_SSH_KEY public key (its text, or a file outside the repo) that may log in as root.
+#              Default: none. Leave it out for images that are published
 #
-# Needs on Debian or Ubuntu: build-essential bc bison cpio file flex git libssl-dev python3 rsync
+# Needs on Debian or Ubuntu: build-essential bc bison cmake cpio file flex git libssl-dev python3 rsync
 # unzip wget xz-utils
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -21,8 +23,8 @@ export OUT=${OUT:-$WORK/out}
 export VERSION=${VERSION:-$(date -u +%Y.%m.%d)}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -u -d "$(echo "${VERSION%%-*}" | cut -d. -f1-3 | tr . -)" +%s)}
 export KERNEL KERNEL_OUT=${KERNEL_OUT:-} UPDATE_URL=${UPDATE_URL:-} UPDATE_KEY=${UPDATE_KEY:-} BUILDROOT
+export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-}
 export WEB_DIST=${WEB_DIST:-$here/../web/dist} BOOT_DIR=${BOOT_DIR:-$here/../boot}
-export BOOT_CTL=${BOOT_CTL:-$BOOT_DIR/boot-ctl}
 mkdir -p "$WORK" "$OUT"
 
 br=$WORK/buildroot-$BUILDROOT
@@ -42,12 +44,12 @@ export BR2_DL_DIR=${BR2_DL_DIR:-$WORK/dl}
 [ "$(id -u)" -ne 0 ] || export FORCE_UNSAFE_CONFIGURE=1
 mk() { env -u CC -u CFLAGS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make -C "$br" O="$WORK/br" BR2_EXTERNAL="$tree" BR2_JLEVEL="${JOBS:-$(nproc)}" "$@"; }
 mk -s feathernas_defconfig
-missing=$(grep -E '^BR2_' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
+missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 [ "${1:-}" != toolchain ] || { mk toolchain; exit; }
 # These are local or configured by files that Buildroot does not watch
 if [ -d "$WORK/br/build" ]; then
-	mk feather-tools-dirclean busybox-reconfigure > "$WORK/reconfigure.log" 2>&1 || { tail -30 "$WORK/reconfigure.log"; exit 1; }
+	mk feather-tools-dirclean dropbear-dirclean busybox-reconfigure > "$WORK/reconfigure.log" 2>&1 || { tail -30 "$WORK/reconfigure.log"; exit 1; }
 fi
 mk
 

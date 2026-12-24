@@ -12,3 +12,4 @@ config.local
 .work/
 /bench/**/*.ko
 *.o
+__pycache__/

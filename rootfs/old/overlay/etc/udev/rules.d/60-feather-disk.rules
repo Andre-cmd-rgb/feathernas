@@ -1,5 +1,0 @@
-# A disk that belongs to a mirror came back (cable, tray): put it back in
-ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="linux_raid_member", TAG+="systemd", ENV{SYSTEMD_WANTS}+="feather-raid-readd.service"
-# Large sequential reads: read ahead 1 MB. mq-deadline keeps writes from starving reads
-ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="mq-deadline", ATTR{queue/read_ahead_kb}="1024"
-ACTION=="add|change", KERNEL=="md*", ATTR{queue/read_ahead_kb}="1024"

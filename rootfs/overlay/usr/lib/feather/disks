@@ -23,11 +23,12 @@ attr() { cat "/sys/block/$1/md/$2" 2> /dev/null; }
 running() { case $(attr "$1" array_state) in '' | clear | inactive) return 1 ;; esac; }
 degraded() { [ "$(attr "$1" degraded || echo 0)" -gt 0 ]; }
 examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : *\([^ ]*\).*/\1/p"; }
-ata_disks() { for d in /sys/block/sd?; do [ "$(cut -c1-3 "$d/device/vendor" 2> /dev/null)" != ATA ] || echo "${d##*/}"; done; }
+# Only the two bays: disks at the USB or eSATA ports are never offered and never touched
+bays=$($lib/boot-ctl bays | sed 's/.* //')
 parts() { for p in /sys/block/"$1"/"$1"*[0-9]; do [ ! -e "$p" ] || echo "${p##*/}"; done; }
 in_use() { ls /sys/block/"$1"/holders /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md' || grep -q "^/dev/$1" /proc/mounts; }
 halves() { # uuid -> partitions
-	for d in $(ata_disks); do
+	for d in $bays; do
 		for p in $(parts "$d"); do [ "$(examine "/dev/$p" 'Array UUID')" != "$1" ] || echo "$p"; done
 	done
 }
@@ -125,7 +126,7 @@ describe() { # disk -> "state detail"
 
 list() {
 	free=0 sep='' out=''
-	for d in $(ata_disks); do
+	for d in $bays; do
 		set -- $(describe "$d")
 		state=$1; shift
 		[ "$state" = member ] || free=$((free + 1))
@@ -157,7 +158,7 @@ status() {
 # --- Setting up: everything below may erase ---
 
 check_disk() {
-	ata_disks | grep -qx "$1" || fail "$1 is not an internal disk."
+	echo "$bays" | grep -qx "$1" || fail "$1 is not a disk in one of the two bays."
 	! in_use "$1" || fail "$1 is in use."
 }
 
@@ -168,7 +169,6 @@ plan() {
 	n2=$((($(cat "/sys/block/$1/size") - 409600 - s2) / 2048 * 2048))
 	[ $n2 -gt 1048576 ] || fail "$1 is too small."
 }
-has_area() { case $(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) ;; *) return 1 ;; esac; }
 
 partition() { # disk sectors-for-data
 	plan "$1"
@@ -178,7 +178,7 @@ partition() { # disk sectors-for-data
 	# Traces of whatever was there before
 	dd if=/dev/zero of="/dev/${1}2" bs=1M count=8 conv=fsync 2> /dev/null
 	dd if=/dev/zero of="/dev/${1}2" bs=1M seek=$(($2 / 2048 - 2)) count=2 conv=fsync 2> /dev/null
-	has_area "$1" || [ ! -x $lib/boot-ctl ] || $lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
+	$lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
 }
 
 make_fs() { # device label
@@ -231,10 +231,6 @@ setup() {
 	remember
 	start
 	mountpoint -q /srv/data || fail "The new data area cannot be used."
-	mkdir -p /srv/data/Files
-	chown feather-files:feather-files /srv/data/Files
-	chmod 2775 /srv/data/Files
-	grep -qi '^\[Files\]' /etc/ksmbd/ksmbd.conf || printf '\n[Files]\n\tpath = /srv/data/Files\n\tread only = no\n' >> /etc/ksmbd/ksmbd.conf
 	sv restart ksmbd > /dev/null
 	$lib/settings save
 }
@@ -286,7 +282,7 @@ setup | adopt | replace)
 	flock -n 8 || fail "The disks are busy."
 	[ $# -ge 1 ] || fail "Which disk?"
 	$c "$@" ;;
-start) flock 8; start ;;
+start) flock 8; start; readd ;;
 changed) flock 8; start; readd ;;
 stop)
 	for m in /srv/data /srv/data2; do

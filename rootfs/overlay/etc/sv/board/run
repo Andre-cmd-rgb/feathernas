@@ -1,5 +1,4 @@
 #!/bin/sh
-# Fan, light, buttons, disk sleep, watchdog
+# Fan, light, buttons, disk sleep, watchdog. Do not stop this one: 20 s later the box resets
 exec > /dev/kmsg 2>&1
-killall -q watchdog
 exec /usr/lib/feather/feather-board run

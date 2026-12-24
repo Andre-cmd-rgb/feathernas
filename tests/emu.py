@@ -1,8 +1,8 @@
 """The emulated NAS: disks, boot loader, board controller, network neighbour and QEMU itself.
 
-Runs without root. Nothing leaves this computer: the emulated network is QEMU's user network plus a
-neighbour made of raw Ethernet frames in this file. In particular the address 169.254.100.100 used by
-the emulated NAS is never contacted through the real network.
+Runs without root. Nothing leaves the emulator: QEMU's user network only passes our own connections in
+(restrict=on), and the other computers on the cable are raw Ethernet frames made in this file. In
+particular the address 169.254.100.100 of the emulated NAS is never contacted through the real network.
 """
 import hashlib
 import io
@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import threading
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,28 +78,31 @@ class Disk:
             f.write(data)
 
     def digest(self):
-        """Hash of the whole disk. Holes are read as zeros, quickly."""
+        """Hash of the content. Holes and zeros count the same and are skipped quickly."""
         h = hashlib.sha256()
+        step = 1 << 20
         with open(self.path, "rb") as f:
             end = f.seek(0, 2)
             pos = 0
             while pos < end:
                 try:
-                    pos = os.lseek(f.fileno(), pos, os.SEEK_DATA)
+                    pos = os.lseek(f.fileno(), pos, os.SEEK_DATA) // step * step
                 except OSError:
                     break
-                stop = os.lseek(f.fileno(), pos, os.SEEK_HOLE)
                 f.seek(pos)
-                while pos < stop:
-                    b = f.read(min(1 << 20, stop - pos))
-                    if b.count(0) != len(b):
-                        h.update(struct.pack("<Q", pos) + b)
-                    pos += len(b)
+                b = f.read(step)
+                if b.count(0) != len(b):
+                    h.update(struct.pack("<Q", pos) + b)
+                pos += step
         return h.hexdigest()
 
     # Boot area, see boot/layout.conf
     def make_area(self, image=None, slot="a", settings=None):
+        """As boot/qts/write-boot-area.sh leaves it: inside QNAP's swap partition, on a disk that QTS uses."""
         a = L["AREA_LBA"]
+        end = os.path.getsize(self.path) // SECTOR
+        subprocess.run(["sfdisk", "-q", "--no-reread", self.path], check=True, text=True, env=dict(os.environ, PATH=os.environ["PATH"] + ":/usr/sbin:/sbin"),
+                       input=f"label: dos\n40,1060256,fd\n1060296,1060284,fd\n2120580,{end - 2120580 - 1100000},fd\n{end - 1000000},900000,fd\n")
         self.write(a + L["HEAD"], (L["AREA_MAGIC"] + "\n").encode().ljust(SECTOR, b"\0"))
         if image:
             self.write(a + L["SLOT_" + slot], image)
@@ -123,17 +127,24 @@ class Disk:
 
 
 def boot_loader(disks):
-    """What U-Boot does with the settings of boot/: first choice, second choice, next disk, else QTS.
-    A slot is marked as tried before it is started."""
-    for d in disks:
-        if not d or not d.has_area():
-            continue
-        for armed, tried in (("FN1+", "FN1-"), ("FN2+", "FN2-")):
-            for s in "ab":
-                if d.flag(s) == armed:
-                    d.flag(s, tried)
-                    return s, d.slot(s)
-    return None, None
+    """The same decisions as the U-Boot settings made by boot/pc/mkenv.py (boot/tests runs the real ones).
+    First choice, then second choice, from either disk; marked as tried on both before the start.
+    Returns slot, number of the disk, image. Nothing armed: arm again for next time, start QTS."""
+    ours = [d for d in disks if d and d.has_area()]
+    for armed, tried in (("FN1+", "FN1-"), ("FN2+", "FN2-")):
+        for s in "ab":
+            for d in ours:
+                image = d.slot(s) if d.flag(s) == armed else None
+                if image and zlib.crc32(image[64:]) == struct.unpack(">I", image[24:28])[0]:
+                    for x in ours:
+                        if x.flag(s) == armed:
+                            x.flag(s, tried)
+                    return s, ours.index(d), image
+    for d in ours:
+        for s in "ab":
+            if d.flag(s) in ("FN1-", "FN2-"):
+                d.flag(s, d.flag(s)[:3] + "+")
+    return None, 0, None
 
 
 # --- The board controller (PIC) on the second serial port ---
@@ -213,6 +224,7 @@ class Neighbour(threading.Thread):
         self.lease = None             # address to give out, None = no DHCP server
         self.syn_ack, self.reset, self.udp = set(), set(), []
         self.discovers = 0
+        self.clock = None             # answer DNS and NTP; the time is off by this many seconds
         self.lock = threading.Lock()
         self.start()
 
@@ -257,6 +269,8 @@ class Neighbour(threading.Thread):
                 sport, dport = struct.unpack(">HH", p[:4])
                 if dport == 67:
                     self.dhcp(f[6:12], p[8:])
+                elif self.clock is not None and dst in self.mine and dport in (53, 123):
+                    self.serve(f[6:12], src, sport, dst, dport, p[8:])
                 else:
                     self.udp.append((src, sport, dst, dport, p[8:]))
 
@@ -272,6 +286,18 @@ class Neighbour(threading.Thread):
                  + bytes([53, 1, 2 if kind == 1 else 5]) + b"\x36\x04" + ip4(server) + b"\x33\x04\x00\x00\x0e\x10\x01\x04\xff\xff\xff\x00\x03\x04"
                  + ip4(server) + b"\x06\x04" + ip4(server) + b"\xff")
         self.send_ip(b"\xff" * 6, server, "255.255.255.255", 17, struct.pack(">HHHH", 67, 68, 8 + len(reply), 0) + reply)
+
+    def serve(self, mac, src, sport, dst, dport, m):
+        if dport == 53:  # every name is this computer
+            name = m[12:m.index(b"\0", 12) + 1]
+            kind = m[12 + len(name):16 + len(name)]
+            answer = b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04" + ip4(dst) if kind[:2] == b"\0\x01" else b""
+            r = m[:2] + b"\x81\x80\0\x01" + (b"\0\x01" if answer else b"\0\0") + bytes(4) + name + kind + answer
+        else:
+            now = time.time() + self.clock + 2208988800
+            stamp = struct.pack(">II", int(now), int(now % 1 * 2**32))
+            r = b"\x24\x02\x06\xec" + bytes(4) + b"\0\0\0\x10" + b"TEST" + stamp + m[40:48] + stamp + stamp
+        self.send_ip(mac, dst, src, 17, struct.pack(">HHHH", dport, sport, 8 + len(r), 0) + r)
 
     def send_ip(self, mac, src, dst, proto, body):
         h = struct.pack(">BBHHHBBH", 0x45, 0, 20 + len(body), 1, 0, 64, proto, 0) + ip4(src) + ip4(dst)
@@ -349,18 +375,22 @@ class Nas:
         self.console_path = None
 
     def seed_flash(self, block):
-        # Partition "settings" of 128 KB in front (64 KB blocks at 0 and at its middle), see cmdline
+        # Partition "settings", 512 KB: one block at its start, one at its middle
         with open(self.flash, "r+b") as f:
-            f.write(b"\xff" * (256 << 10))
+            f.write(b"\xff" * (512 << 10))
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, extra=""):
-        """image: bytes of a uImage. None = let the boot loader choose from the disks."""
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra=""):
+        """image: bytes of a uImage. None = let the boot loader choose from the disks.
+        host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
+        would take the frames of the neighbour for connections to the real network."""
+        assert not (host and neighbour)
         self.starts += 1
         self.disks = list(disks)
+        number = 0
         if image is None:
-            slot, image = boot_loader(self.disks)
+            slot, number, image = boot_loader(self.disks)
             if image is None:
                 return "QTS"
         self.slot_started = slot
@@ -375,8 +405,10 @@ class Nas:
         self.near = Neighbour(os.path.join(run, "net.sock")) if neighbour else None
         self.ports = {p: free_port() for p in (22, 80, 445)}
         where = "disk" if settings == "disk" else "mtd:settings"
-        cmdline = (f"console=ttyAMA0 panic=10 feather.slot={slot} feather.settings={where} feather.pic=/dev/ttyAMA1 "
-                   f"mtdparts=34000000.flash:512k(settings),-(rest) {extra}").strip()
+        # Stage 2 (flash) has no slot on a disk
+        started = f"feather.slot={slot} feather.disk={number} " if settings == "disk" else ""
+        cmdline = (f"console=ttyAMA0 panic=10 {started}feather.settings={where} feather.pic=/dev/ttyAMA1 "
+                   "mtdparts=34000000.flash:512k(settings),-(rest) " + extra)
         q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", "-no-reboot",
              "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
              "-serial", f"file:{self.console_path}", "-serial", f"unix:{run}/pic.sock",
@@ -387,12 +419,15 @@ class Nas:
             if d:
                 q += ["-drive", f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap",
                       "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200"]
+        if self.usb:
+            q += ["-device", "pci-ohci,id=ohci"]
         for i, path in enumerate(self.usb):
             q += ["-drive", f"if=none,id=u{i},file={path},format=raw,readonly=on", "-device", f"usb-storage,drive=u{i},removable=on"]
-        q += ["-device", "virtio-net-pci,netdev=nic,mac=52:54:00:12:34:56", "-netdev", "hubport,id=nic,hubid=0"]
+        if nic:
+            q += ["-device", "virtio-net-pci,netdev=nic,mac=52:54:00:12:34:56", "-netdev", "hubport,id=nic,hubid=0"]
         if dhcp:
             fwd = ",".join(f"hostfwd=tcp:127.0.0.1:{h}-:{g}" for g, h in self.ports.items())
-            q += ["-netdev", f"user,id=user,{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
+            q += ["-netdev", f"user,id=user,restrict={'off' if host else 'on'},{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
         if neighbour:
             q += ["-netdev", f"stream,id=near,server=off,addr.type=unix,addr.path={run}/net.sock", "-netdev", "hubport,id=hub2,hubid=0,netdev=near"]
         self.began = time.time()
@@ -425,8 +460,11 @@ class Nas:
         self.qmp.sendall((json.dumps({"execute": name, "arguments": args}) + "\n").encode())
 
     def console(self):
-        with open(self.console_path, "rb") as f:
-            return f.read().decode("utf-8", "replace")
+        try:
+            with open(self.console_path, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except FileNotFoundError:  # QEMU has only just started
+            return ""
 
     def alive(self):
         return self.proc and self.proc.poll() is None
@@ -478,7 +516,7 @@ class Nas:
         while time.time() < end:
             if not self.alive():
                 return "reset"
-            if re.search(r"reboot: (Power down|System halted)", self.console()[-3000:]):
+            if re.search(r"reboot: (Power down|System halted|Power off not available)", self.console()[-3000:]):
                 self.kill()
                 return "off"
             time.sleep(0.5)

@@ -15,26 +15,45 @@ elif [ -s "$BR2_EXTERNAL_FEATHER_PATH/update.pub" ]; then cp "$BR2_EXTERNAL_FEAT
 else rm -f etc/feather-update.pub; echo "WARNING: no update key, this image cannot be updated" >&2; fi
 echo "$UPDATE_URL" > etc/feather-update.url
 
+# A way in for whoever builds the image. Published images have none
+rm -f usr/share/feather/authorized_keys
+if [ -n "$FEATHER_SSH_KEY" ]; then
+	case $FEATHER_SSH_KEY in
+	ssh-* | ecdsa-* | sk-*) echo "$FEATHER_SSH_KEY" ;;
+	*) cat "$FEATHER_SSH_KEY" ;;
+	esac > usr/share/feather/authorized_keys
+	! grep -q PRIVATE usr/share/feather/authorized_keys || { echo "FEATHER_SSH_KEY is a private key" >&2; exit 1; }
+fi
+
+# No account has a password, not even an unusable default one
+! cut -d: -f2 etc/shadow | grep -qv '^[*!]*$' || { echo "etc/shadow has a password" >&2; exit 1; }
+
 # Web page and boot tools come from other parts of the project
 mkdir -p usr/lib/feather
 [ ! -s "$WEB_DIST/featherd" ] || install -m 755 "$WEB_DIST/featherd" usr/bin/featherd
 [ ! -s "$WEB_DIST/feather-ctl" ] || install -m 755 "$WEB_DIST/feather-ctl" usr/lib/feather/feather-ctl
+[ ! -d "$WEB_DIST/usr" ] || cp -R "$WEB_DIST/usr" .
 install -m 644 "$BOOT_DIR/layout.conf" usr/lib/feather/layout.conf
-[ ! -s "$BOOT_CTL" ] || install -m 755 "$BOOT_CTL" usr/lib/feather/boot-ctl
+install -m 755 "$BOOT_DIR/boot-ctl" "$BOOT_DIR/image/rescue-once" "$BOOT_DIR/image/start-guard" usr/lib/feather/
 
 # Only programs that something here calls
-rm -f usr/sbin/mdmon sbin/mdmon usr/sbin/e4crypt usr/sbin/e2freefrag usr/sbin/filefrag usr/sbin/mklost+found \
-	usr/sbin/logsave usr/sbin/uuidd usr/sbin/e2undo usr/sbin/e4defrag usr/sbin/dumpe2fs usr/sbin/e2label \
-	usr/bin/chattr.e2fsprogs usr/bin/uuidgen usr/bin/compile_et usr/bin/mk_cmds usr/bin/dbclient usr/bin/pcre2* \
-	usr/bin/gapplication usr/bin/gdbus* usr/bin/gio* usr/bin/glib-* usr/bin/gobject-query usr/bin/gresource \
-	usr/bin/gsettings usr/bin/gtester* usr/bin/nl-* usr/bin/genl-* usr/sbin/nl-* usr/sbin/genl-* \
-	usr/sbin/mkfs.ext2 usr/sbin/mkfs.ext3 usr/sbin/mkfs.ext4 usr/sbin/fsck.ext2 usr/sbin/fsck.ext3 usr/sbin/fsck.ext4
+for f in mdmon e4crypt e2freefrag filefrag mklost+found logsave uuidd e2undo e4defrag dumpe2fs e2label badblocks e2mmpstatus \
+	fsck tune2fs findfs blkid.e2fsprogs mkfs.ext2 mkfs.ext3 mkfs.ext4 fsck.ext2 fsck.ext3 fsck.ext4 chattr.e2fsprogs lsattr.e2fsprogs \
+	uuidgen compile_et mk_cmds dbclient gapplication gresource gsettings gobject-query; do
+	for d in sbin bin usr/sbin usr/bin; do
+		# BusyBox has a "findfs" and "fsck" of its own as links: those may stay
+		[ -L "$d/$f" ] && case $(readlink "$d/$f") in *busybox) continue ;; esac
+		rm -f "$d/$f"
+	done
+done
+rm -f usr/bin/pcre2* usr/bin/gdbus* usr/bin/gio* usr/bin/gi-* usr/bin/glib-* usr/bin/gtester* usr/bin/nl-* usr/bin/genl-* usr/sbin/nl-* usr/sbin/genl-*
 rm -rf usr/share/glib-2.0 usr/share/gdb usr/share/nftables usr/share/et usr/share/ss usr/share/bash-completion \
 	usr/lib/libnl usr/lib/gio usr/lib/glib-2.0 usr/libexec/gio-launch-desktop usr/share/locale usr/share/udhcpc \
 	etc/libnl etc/nftables etc/mdns.d/http.service.example etc/network etc/init.d/S* usr/lib/modules media opt mnt \
 	etc/dropbear etc/mke2fs.conf.d
-mkdir -p etc/dropbear etc/feather srv/data srv/data2 run tmp root/.ssh
+mkdir -p etc/dropbear etc/feather srv/data srv/data2 run tmp var root/.ssh
 chmod 700 root/.ssh etc/dropbear
+chmod 755 var srv etc
 
 # Libraries that no remaining program uses
 while :; do

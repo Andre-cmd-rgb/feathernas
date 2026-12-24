@@ -1,0 +1,17 @@
+mdadm.h: basename() for musl
+
+musl 1.2.5 no longer declares the GNU basename() in string.h.
+
+--- a/mdadm.h	2026-12-24 02:20:19.883785900 +0100
++++ b/mdadm.h	2026-12-24 02:20:19.889631364 +0100
+@@ -46,6 +46,10 @@
+ #include	<stdio.h>
+ #include	<errno.h>
+ #include	<string.h>
++#ifndef __GLIBC__
++/* The GNU version, which never changes its argument. musl only has the POSIX one */
++#define basename(p) (strrchr((p), '/') ? strrchr((p), '/') + 1 : (char *)(p))
++#endif
+ #include	<syslog.h>
+ #include	<stdbool.h>
+ #include	<signal.h>
