@@ -298,6 +298,8 @@ function frame() {
     notice && h('div', { class: 'strip' }, h('div', {}, notice), h('button', { class: 'btn small', onclick: e => { notice = ''; e.target.parentNode.remove(); } }, 'OK')),
     main));
   if (moved) { notice = ''; scrollTo(0, 0); }
+  // What is on the disks may have changed since the NAS last looked
+  if (moved && page === 'disks') change(['disks', 'scan']).then(refresh);
   if (focus) document.getElementById(focus)?.focus();
   strip();
   tick.forEach(f => f());
@@ -507,6 +509,7 @@ function disks() {
   const sticks = (conf?.disks || []).filter(d => d.usb);
 
   return [h('h1', {}, 'Disks'), h('p', {}, layout(scan)),
+    scan.looking && h('p', { class: 'soft' }, 'Looking for disks… One can need up to a minute to get going.'),
     h('section', {}, inside().map(d => oneDisk(d))),
     (broken || alone) && !(broken?.work) && free.map(d => {
       const item = h('div', { class: 'item' });
@@ -985,7 +988,9 @@ function stepName() {
 
 const usable = b => b * .983;
 
+let look = 0;
 function stepDisks(looked) {
+  const mine = ++look;
   const scan = conf?.scan || {};
   const found = (scan.disks || []).filter(d => d.bay);
   const title = t => h('h1', {}, t);
@@ -996,11 +1001,26 @@ function stepDisks(looked) {
   if (scan.data === 'ok' || scan.data === 'degraded') {
     return wizard(2, title('Your disks are ready'), h('p', {}, layoutName(scan) + (live?.volumes.length ? ' ' + space(live.volumes.reduce((a, v) => a + v[1], 0)) + ' of space.' : '')), foot(1, 'Next', () => stepFolder()));
   }
-  // The NAS may have looked before a disk was put in
-  if (!looked && !draft.looked) {
-    draft.looked = 1;
-    change(['disks', 'scan']).then(refresh).then(() => { if (step === 2) stepDisks(true); });
-    return wizard(2, title('Looking at the disks…'), h('p', {}, 'They may have to wake up first.'), foot(1));
+  // Each time this step opens: the NAS may have looked before a disk was there
+  const lookAgain = async () => {
+    if (step !== 2 || mine !== look) return;
+    await change(['disks', 'scan']);
+    await refresh();
+    if (step !== 2 || mine !== look) return;
+    const now = conf?.scan || {};
+    // Draw again only when there is something new to say
+    if (looked && now.looking && (now.disks || []).filter(d => d.bay).length === found.length) setTimeout(lookAgain, 3000);
+    else stepDisks(true);
+  };
+  if (!looked) {
+    wizard(2, title('Looking at the disks…'), h('p', {}, 'They may have to wake up first.'), foot(1));
+    return lookAgain();
+  }
+  // One disk can take much longer to start than the other. Nothing is offered before the NAS knows what is there
+  if (scan.looking) {
+    wizard(2, title('Looking for disks…'), h('p', {}, (found.length ? 'One disk is ready. ' : '') + 'A disk can need up to a minute to get going.'),
+      h('p', { class: 'soft' }, 'If this takes longer than two minutes, pull out the disk that does not start.'), foot(1));
+    return setTimeout(lookAgain, 3000);
   }
   if (!found.length) return wizard(2, title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), h('div', {}, again), foot(1));
 

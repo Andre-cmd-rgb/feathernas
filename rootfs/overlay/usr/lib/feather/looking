@@ -1,0 +1,9 @@
+#!/bin/sh
+# Exit code 0 while a disk in one of the two bays may still show up. Disks need up to half a minute to
+# get going, and one can take much longer than the other.
+[ "$(/usr/lib/feather/boot-ctl bays | grep -c .)" -lt 2 ] || exit 1
+# The kernel is working on a connection right now ("link is slow to respond")
+for h in /sys/class/scsi_host/host*; do
+	[ "$(cat "$h/state" 2> /dev/null)" != recovery ] || exit 0
+done
+[ "$(cut -d. -f1 /proc/uptime)" -lt 40 ]

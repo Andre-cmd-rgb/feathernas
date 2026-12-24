@@ -24,7 +24,8 @@ running() { case $(attr "$1" array_state) in '' | clear | inactive) return 1 ;; 
 degraded() { [ "$(attr "$1" degraded || echo 0)" -gt 0 ]; }
 examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : *\([^ ]*\).*/\1/p"; }
 # Only the two bays: disks at the USB or eSATA ports are never offered and never touched
-bays=$($lib/boot-ctl bays | sed 's/.* //')
+look() { bays=$($lib/boot-ctl bays | sed 's/.* //'); }
+look
 parts() { for p in /sys/block/"$1"/"$1"*[0-9]; do [ ! -e "$p" ] || echo "${p##*/}"; done; }
 in_use() { ls /sys/block/"$1"/holders /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md' || grep -q "^/dev/$1" /proc/mounts; }
 halves() { # uuid -> partitions
@@ -35,14 +36,17 @@ halves() { # uuid -> partitions
 
 # --- Starting ---
 
-start_array() { # device uuid seconds
+start_array() { # device uuid
 	running "$1" && return 0
-	left=$3
+	# Wait for a slow disk as long as one may still come, at most a minute
+	waited=0
 	while :; do
+		look
 		members=$(halves "$2")
 		want=$(examine "/dev/$(echo "$members" | head -n 1)" 'Raid Devices')
-		[ "$(echo "$members" | grep -c .)" -lt "${want:-1}" ] && [ "$left" -gt 0 ] || break
-		left=$((left - 1))
+		[ "$(echo "$members" | grep -c .)" -lt "${want:-1}" ] && [ $waited -lt 60 ] || break
+		[ $waited -lt 3 ] || $lib/looking || break
+		waited=$((waited + 1))
 		sleep 1
 	done
 	[ -n "$members" ] || return 1
@@ -79,10 +83,10 @@ mount_data() { # device directory
 
 start() {
 	[ -n "$uuid" ] || return 0
-	if start_array md0 "$uuid" 20 && mount_data md0 /srv/data; then rm -f /run/feather/alerts/data
+	if start_array md0 "$uuid" && mount_data md0 /srv/data; then rm -f /run/feather/alerts/data
 	else alert data "The data disks cannot be started. Check that they are plugged in."; fi
 	[ -n "$uuid2" ] || return 0
-	if start_array md1 "$uuid2" 2 && mount_data md1 /srv/data2; then rm -f /run/feather/alerts/data2
+	if start_array md1 "$uuid2" && mount_data md1 /srv/data2; then rm -f /run/feather/alerts/data2
 	else alert data2 "The second disk cannot be started. Check that it is plugged in."; fi
 }
 
@@ -137,7 +141,9 @@ list() {
 	if [ "$(state)" = none ] || [ "$(state)" = failed ]; then
 		case $free in 0) ;; 1) modes='"single"' ;; *) modes='"mirror","separate","stripe","single"' ;; esac
 	fi
-	printf '{"data":"%s","mode":"%s","modes":[%s],"disks":[%s]}\n' "$(state)" "$mode" "$modes" "$out"
+	looking=false
+	! $lib/looking || looking=true
+	printf '{"data":"%s","mode":"%s","looking":%s,"modes":[%s],"disks":[%s]}\n' "$(state)" "$mode" $looking "$modes" "$out"
 }
 
 state() {

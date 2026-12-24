@@ -47,6 +47,8 @@ for f in mdmon e4crypt e2freefrag filefrag mklost+found logsave uuidd e2undo e4d
 	done
 done
 rm -f usr/bin/pcre2* usr/bin/gdbus* usr/bin/gio* usr/bin/gi-* usr/bin/glib-* usr/bin/gtester* usr/bin/nl-* usr/bin/genl-* usr/sbin/nl-* usr/sbin/genl-*
+# ksmbd-tools installs its example, with /tmp as a share, also as the real configuration
+rm -f etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbd.conf.example
 rm -rf usr/share/glib-2.0 usr/share/gdb usr/share/nftables usr/share/et usr/share/ss usr/share/bash-completion \
 	usr/lib/libnl usr/lib/gio usr/lib/glib-2.0 usr/libexec/gio-launch-desktop usr/share/locale usr/share/udhcpc \
 	etc/libnl etc/nftables etc/mdns.d/http.service.example etc/network etc/init.d/S* usr/lib/modules media opt mnt \

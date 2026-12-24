@@ -743,7 +743,11 @@ fn rescue(env: &Env) -> Res<String> {
     not_busy(env)?;
     match env.run("rescue-once", &[], Duration::from_secs(60)) {
         None => Err("This system cannot start the QNAP system.".into()),
-        Some(r) if r.ok() => reboot_now(env, "reboot"),
+        Some(r) if r.ok() => {
+            // Tells the image's stop script not to choose our own system again
+            env.write("/run/feather/rescue", "", 0o644, None)?;
+            reboot_now(env, "reboot")
+        }
         Some(r) => Err(r.why("The QNAP system could not be prepared. Nothing was changed, the NAS keeps running.")),
     }
 }

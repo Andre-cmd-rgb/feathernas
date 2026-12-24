@@ -10,7 +10,8 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | Reload the file server after a config change | `/usr/sbin/ksmbd.control --reload` |
-| Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror) |
+| Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror). Within the first two minutes they also keep a version that was confirmed before as the one to start |
+| QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |
 | Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
 | Runtime state | `/run/feather/` (0755) |
 | Log | kernel log only: `/bin/dmesg`. After a crash: `/run/feather/last-crash` |
@@ -28,7 +29,8 @@ returns when it is stored and read back; does nothing if nothing changed). Limit
 to store them yet: changes are lost at restart until the disks are set up).
 
 In `ksmbd.conf` the `[global]` section is **replaced by the image's own at every start**
-(`/usr/share/feather/ksmbd-global.conf`), so that updates can improve it. Shares are kept as they are.
+(`/usr/share/feather/ksmbd-global.conf`), so that updates can improve it. Shares are kept as they are, except
+those whose path is not inside `/srv/data/` or `/srv/data2/`: they are removed at every start.
 `/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
 names of USB copies. None = UTC.
 
@@ -47,7 +49,7 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":""}]}` |
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":""}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
@@ -56,6 +58,10 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 | `disks replace sdb` | **ERASES** sdb and makes it the second half |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0}` |
 
+`looking` is true while a disk may still show up: during the first 40 s, and whenever the kernel is working on a
+connection. **Do not offer a setup then, say "Looking for disks".** `feather-ctl disks scan` is called by the
+image after every change of the disks, and once more 45 s after the start; also call it when the setup or
+the Disks page opens.
 `data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `failed` (was set up,
 cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
 `recover` (new disk is filled), `check` (monthly comparison).

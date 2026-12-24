@@ -3,5 +3,10 @@
 exec > /dev/kmsg 2>&1
 case $1 in
 link) sv restart net > /dev/null ;; # maybe another network now
-disks) exec /usr/lib/feather/disks changed ;;
+disks)
+	/usr/lib/feather/disks changed
+	/usr/lib/feather/settings save # a disk with a boot area that came late gets them as well
+	/usr/lib/feather/feather-tool smart
+	[ ! -x /usr/lib/feather/feather-ctl ] || /usr/lib/feather/feather-ctl disks scan > /dev/null
+	;;
 esac

@@ -290,6 +290,45 @@ def unconfirmed(s):
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
 
+@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
+def restart_twice(s):
+    n = s.fresh("twice")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    n.sh("/usr/lib/feather/boot-ctl good first")
+
+    def early(action, want, why):
+        """A confirmed version starts, something happens before "healthy": what starts next?"""
+        n.reboot() if n.alive() else None
+        got = n.start(disks=[a, b])
+        if got == "QTS":
+            got = n.start(disks=[a, b])
+        check(got == "a" and n.reachable(), f"{why}: start {got}")
+        check("healthy" not in n.sh("ls /run/feather").split(), f"{why}: the test was too slow, it was confirmed already")
+        action()
+        if n.alive():
+            n.kill()
+        got = n.start(disks=[a, b])
+        check(got == want, f"{why}: {got} came next, expected {want}")
+        if got == "QTS":
+            check(n.start(disks=[a, b]) == "a", f"{why}: the start after QTS must be ours")
+        s.up()
+    early(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
+    early(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
+    early(n.kill, "QTS", "power cut")
+    early(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
+
+    def broken():
+        n.sh("sv stop web")
+        check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
+        check("healthy" not in n.sh("ls /run/feather").split(), "healthy without a web page")
+        n.reboot()
+    early(broken, "QTS", "a start whose page stays dead for two minutes")
+
+
 # --- The page, as a browser uses it ---
 
 class Browser:
@@ -479,6 +518,64 @@ def extra_disk(s):
     s.up()
     n.sh(f"/usr/lib/feather/disks adopt {uuid}")
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "adopt")
+
+
+@test("The second disk comes 15 s late: setup waits, mirror waits, settings reach it")
+def late_disk(s):
+    n = s.fresh("late")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    a.make_area(s.image, "a", s.seed())
+    b.make_area(s.image, "a", s.seed())
+    disks = "/usr/lib/feather/disks "
+    published = lambda: json.loads(n.sh("cat /run/feather/disks.json 2> /dev/null || echo '{\"disks\":[]}'"))
+
+    def start():
+        check(n.start(disks=[a, None], late=b) == "a", "boot loader")
+        # 15 s of the NAS's own time after its first program, as on the real one
+        check(n.wait(lambda: "Run /init" in n.console(), 100, 0.2), "no start")
+        time.sleep(15)
+        n.plug()
+    start()
+    check(n.reachable(), "SSH")
+    check(n.wait(lambda: len(published()["disks"]) == 2, 60, 2), f"the page still sees one disk: {published()}")
+    d = json.loads(n.sh(disks + "list"))
+    check(d["looking"] is False and d["modes"][0] == "mirror" and published()["modes"][0] == "mirror", f"{d} {published()}")
+    s.up()
+    n.sh("/usr/lib/feather/boot-ctl good first")
+    n.sh(disks + "setup mirror sda sdb", seconds=400)
+    check(n.wait(lambda: s.status()["action"] == "idle", 600, 3), "first copy")
+    n.reboot()
+    start()
+    s.up()
+    check(s.status()["missing"] == 0, f"the mirror did not wait for the late disk: {s.status()}")
+    check("missing a disk" not in n.sh("dmesg"), "the mirror started with one half")
+    check("re-add" not in n.sh("dmesg") and "recovery" not in n.sh("cat /proc/mdstat"), "the late half was filled again")
+    note("Start with a disk that is 15 s late", "complete mirror, nothing copied again")
+    n.reboot()
+    # Really missing: goes on without it, and stops looking
+    n.start(disks=[a, None])
+    t = s.up()
+    check(s.status()["state"] == "degraded", f"{s.status()}")
+    check(n.wait(lambda: json.loads(n.sh(disks + "list"))["looking"] is False, 60, 3), "looks for ever")
+    note("Start with a mirror whose second disk is really gone", f"{t} s, emulator")
+
+
+@test("Only folders in the data area are ever shared, also from old settings")
+def no_example(s):
+    n = s.mirror()
+    # ksmbd makes the last two itself: a random identifier of this server, and the accounts
+    extra = set(n.sh("ls /etc/ksmbd").split()) - {"ksmbd.conf", "ksmbd.subauth", "ksmbdpwd.db"}
+    check(not extra, f"extra files: {extra}")
+    shares = lambda: subprocess.run(["smbclient", "-g", "-L", "//127.0.0.1", "-p", str(n.ports[445]), "-U", f"nas%{PW}", "-m", "SMB3"], capture_output=True, text=True, timeout=60).stdout
+    disks_ = lambda: sorted(re.findall(r"^Disk\|([^|]*)", shares(), re.M))
+    check(disks_() == ["Files"], f"shares: {shares()}")
+    n.sh("printf '\\n[example]\\n\\tpath = /tmp\\n[Etc]\\n path=/etc\\n[Up]\\n\\tpath = /srv/data/../../etc\\n[Second]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; /usr/lib/feather/settings save")
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    check(n.sh("grep '^\\[' /etc/ksmbd/ksmbd.conf") == "[global]\n[Files]\n[Second]", n.sh("grep '^\\[' /etc/ksmbd/ksmbd.conf"))
+    check(disks_() == ["Files", "Second"], f"shares: {shares()}")
+    check("example" not in n.sh("cat /run/feather/state.json"), "the page still lists it")
 
 
 @test("Setup of a mirror, share, services")
@@ -768,11 +865,20 @@ def update(s):
     good = make_update(s, s.image, "2099.01.01")
     # The running image trusts another key; for this test it gets ours. Root's file system is only RAM
     use_key = f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub"
-    n.sh(use_key)
 
     def install(data, name="u.img"):
         n.sh(f"cat > /tmp/{name}", data=data)
         return n.ssh(f"/usr/lib/feather/update install /tmp/{name}; code=$?; rm -f /tmp/{name}; exit $code", seconds=200) + n.err
+    # The image as it is delivered: it has the owner's key and takes nothing that this test has signed
+    key = open(os.path.join(HERE, "..", "rootfs", "update.pub")).read().strip()
+    check(n.sh("cat /etc/feather-update.pub") == key, "the key in the image is not rootfs/update.pub")
+    slot_b = s.a.read(emu.L["AREA_LBA"] + emu.L["SLOT_b"], 16)
+    before = n.sh("/usr/lib/feather/update status")
+    out = install(good)
+    check(n.code != 0 and "signature is wrong" in out, f"an image signed with another key was accepted: {out}")
+    check(before == n.sh("/usr/lib/feather/update status") and slot_b == s.a.read(emu.L["AREA_LBA"] + emu.L["SLOT_b"], 16), "something was written all the same")
+    note("Update signed with the test key, against the key in the image", "refused, nothing written")
+    n.sh(use_key)
     bad = bytearray(good)
     bad[5000] ^= 1
     out = install(bytes(bad))
@@ -1004,13 +1110,16 @@ def fixed(s):
     s.up()
     near = n.near
     check(near.who_has("10.0.2.15", "10.0.2.77"), "no ARP answer")
-    wrong = "printf 'mode = fixed\\naddress = 192.168.50.5/24\\ngateway = -\\ndns = -\\n' > /etc/feather/network; /usr/lib/feather/network apply"
+    # In the background: the change takes away the address that this SSH connection uses
+    apply = "(sleep 1; /usr/lib/feather/network apply) > /dev/null 2>&1 < /dev/null &"
+    wrong = "printf 'mode = fixed\\naddress = 192.168.50.5/24\\ngateway = -\\ndns = -\\n' > /etc/feather/network; " + apply
     n.sh(wrong)
     check(n.wait(lambda: near.who_has("192.168.50.5", "192.168.50.9", 1), 30), "the fixed address is not used")
     check(near.who_has("169.254.100.100", "169.254.7.7"), "169.254.100.100 is missing")
     check(n.wait(lambda: near.who_has("10.0.2.15", "10.0.2.77", 1), 180), "did not go back")
     check(n.reachable(60) and "auto" in n.sh("cat /etc/feather/network"), "old settings are not back")
-    n.sh("printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = 10.0.2.77\\n' > /etc/feather/network; /usr/lib/feather/network apply")
+    n.sh("printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = 10.0.2.77\\n' > /etc/feather/network; " + apply)
+    check(n.wait(lambda: "fixed address 10.0.2.15" in n.ssh("dmesg"), 40), "the right address was not set")
     check(n.reachable(60), "not reachable under the right fixed address")
     n.sh("/usr/lib/feather/network confirm")
     # DNS and NTP through the firewall: the clock jumps to the time of the server, three days ahead

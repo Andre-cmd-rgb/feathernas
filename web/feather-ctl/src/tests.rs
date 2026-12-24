@@ -318,9 +318,11 @@ mod with_programs {
         t.tool("/usr/lib/feather/rescue-once", "echo 'flag not written' >&2; exit 3");
         assert!(t.run("rescue-once", "").unwrap_err().contains("keeps running"));
         assert_eq!(t.calls().last().unwrap(), "poweroff", "no restart after a failed hook");
+        assert!(!t.0.has("/run/feather/rescue"), "a failed hook leaves no mark");
         t.tool("/usr/lib/feather/rescue-once", "exit 0");
         t.run("rescue-once", "").unwrap();
         assert_eq!(t.calls().last().unwrap(), "reboot");
+        assert!(t.0.has("/run/feather/rescue"), "the stop script must know");
         let n = t.calls().len();
         let held = t.0.try_lock("job").unwrap().unwrap();
         for c in ["power|off", "power|restart", "rescue-once", "updates|undo"] {
@@ -408,7 +410,7 @@ mod with_programs {
     }
 
     const DISKS: &str = r#"case $1 in
-        list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"disks":[
+        list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"looking":'$(cat $R/looking)',"disks":[
             {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
             {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":""}]}';;
         *) echo "$@" >> $R/calls;;
@@ -422,8 +424,28 @@ mod with_programs {
         t.put("/mode", "");
         t.put("/serial", "S1");
         t.put("/sdb", "blank");
+        t.put("/looking", "false");
         t.tool("/usr/lib/feather/disks", DISKS);
         t
+    }
+
+    #[test]
+    fn a_disk_may_still_be_starting() {
+        let t = with_disks("looking");
+        let published = |t: &Tree| {
+            t.run("disks|scan", "").unwrap();
+            Json::parse(&t.read("/run/feather/disks.json")).unwrap().get("looking").as_bool()
+        };
+        t.put("/looking", "true");
+        assert_eq!(published(&t), Some(true), "the page can say so");
+        assert!(t.run("disks|plan|single|sda", "").unwrap_err().contains("still be starting"));
+        assert!(t.run("disks|plan|safe|sda|sdb", "").is_ok(), "both are there");
+        t.put("/looking", "false");
+        assert_eq!(published(&t), Some(false));
+        let k = token(&t, "disks|plan|single|sda");
+        t.put("/looking", "true");
+        assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").is_err(), "also at the last moment");
+        assert!(t.calls().is_empty());
     }
 
     fn token(t: &Tree, plan: &str) -> String {

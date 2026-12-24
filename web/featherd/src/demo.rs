@@ -46,6 +46,8 @@ struct Inner {
     update: bool,
     checking: Option<Instant>,
     waiting: Option<Instant>,
+    /// First look at the disks during the setup. The second disk of the demo starts slowly
+    looked: Option<Instant>,
     pressed: bool,
     rev: u64,
 }
@@ -91,6 +93,7 @@ impl Demo {
                 update: kind == "trouble",
                 checking: None,
                 waiting: None,
+            looked: None,
                 pressed: false,
                 rev: 1,
             }),
@@ -215,12 +218,18 @@ impl Demo {
                 "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
             }
         };
-        let modes: &[&str] = if i.mode.is_empty() { &["mirror", "separate", "stripe", "single"] } else { &[] };
+        let looking = i.mode.is_empty() && !i.looked.is_some_and(|t| t.elapsed().as_secs() >= 8);
+        let modes: &[&str] = match (i.mode, looking) {
+            ("", true) => &["single"],
+            ("", false) => &["mirror", "separate", "stripe", "single"],
+            _ => &[],
+        };
         obj! {
             "data": Json::str(if i.mode.is_empty() { "none" } else if i.trouble { "degraded" } else { "ok" }),
             "mode": Json::str(i.mode),
             "modes": Json::Arr(modes.iter().map(|m| Json::str(*m)).collect()),
-            "disks": Json::Arr(vec![disk(1), disk(2)]),
+            "looking": Json::Bool(looking),
+            "disks": Json::Arr(if looking { vec![disk(1)] } else { vec![disk(1), disk(2)] }),
         }
     }
 
@@ -420,7 +429,11 @@ impl Demo {
             Cmd::PowerRestart | Cmd::PowerOff | Cmd::RescueOnce | Cmd::UpdatesUndo => {
                 Err("This is only a demo, there is no NAS to restart.".into())
             }
-            Cmd::DisksScan | Cmd::DisksAdopt { .. } | Cmd::NetworkKeep => ok,
+            Cmd::DisksScan => {
+                i.looked.get_or_insert_with(Instant::now);
+                ok
+            }
+            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep => ok,
         }
     }
 }

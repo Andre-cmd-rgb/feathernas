@@ -188,7 +188,9 @@ static int cmd_smart(void)
 	if (dir) closedir(dir);
 	qsort(names, n, sizeof *names, by_name);
 
-	FILE *out = fopen(RUN_DIR "/smart.json.new", "we");
+	char part[64]; // two of these may run at the same time
+	snprintf(part, sizeof part, RUN_DIR "/smart.json.%d", (int)getpid());
+	FILE *out = fopen(part, "we");
 	if (!out) return die(RUN_DIR);
 	fprintf(out, "{\"updated\":%lld,\"disks\":[", (long long)time(NULL));
 	for (int i = 0; i < n; i++) {
@@ -203,7 +205,7 @@ static int cmd_smart(void)
 		if (t > hottest) hottest = t;
 	}
 	fprintf(out, "]}\n");
-	if (fclose(out) || rename(RUN_DIR "/smart.json.new", RUN_DIR "/smart.json")) return die(RUN_DIR "/smart.json");
+	if (fclose(out) || rename(part, RUN_DIR "/smart.json")) return die(RUN_DIR "/smart.json");
 	if (hottest > 0 && (out = fopen(RUN_DIR "/disk-temp", "we"))) {
 		fprintf(out, "%d\n", hottest);
 		fclose(out);

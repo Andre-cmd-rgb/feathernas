@@ -5,6 +5,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec > /dev/kmsg 2>&1
 echo "stopping"
 sleep 2 # whoever asked for this on the web page still gets an answer
+/usr/lib/feather/rearm
 sv -w 15 stop ksmbd
 for s in /etc/sv/*; do [ "${s##*/}" = board ] || sv -w 3 force-stop "$s" > /dev/null; done
 sv -w 5 stop board

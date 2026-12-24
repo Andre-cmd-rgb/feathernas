@@ -43,6 +43,8 @@ pub fn scan(env: &Env) -> Res<Json> {
         "data": Json::str(j.get("data").as_str().unwrap_or("none")),
         "mode": Json::str(j.get("mode").as_str().unwrap_or("")),
         "modes": j.get("modes").clone(),
+        // A disk may still show up: the page says so and offers nothing yet
+        "looking": Json::Bool(j.get("looking").as_bool() == Some(true)),
         "disks": Json::Arr(list.collect()),
     };
     env.publish(LIST, &k.text())?;
@@ -73,6 +75,9 @@ fn pick(all: &Json, mode: Mode, disks: &[String]) -> Res<Vec<Json>> {
         return Err("The disks are already set up.".into());
     } else if !modes.iter().any(|m| m.as_str() == Some(word(mode))) {
         return Err("This system cannot do that yet.".into());
+    } else if mode == Mode::Single && all.get("looking").as_bool() == Some(true) {
+        // One disk can take much longer to start than the other
+        return Err("Another disk may still be starting. Wait a moment and look again.".into());
     }
     disks
         .iter()

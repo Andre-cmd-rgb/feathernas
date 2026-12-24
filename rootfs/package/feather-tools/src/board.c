@@ -40,6 +40,7 @@
 #define PIC_TEMP_MAX_AGE 900   // the PIC's temperature is stale after this
 #define SMART_EVERY 1800
 #define RECENT_IO 600          // a disk used this recently is certainly awake
+#define DISKS_SETTLED 45       // no disk is expected any more after this
 #define BOOT_GRACE 600         // not healthy after this long: show a fault
 #define WATCHDOG_TIMEOUT 20    // the chip can do 21 s at most
 #define CANARY_EVERY 60        // try to start a program this often...
@@ -400,7 +401,7 @@ static void sleep_disk(struct disk *d)
 
 static bool check_disks(void) // true when a disk was used recently
 {
-	static bool started;
+	static bool settled;
 	bool recent = false, changed = false;
 	DIR *dir = opendir("/sys/block");
 	struct dirent *e;
@@ -434,8 +435,8 @@ static bool check_disks(void) // true when a disk was used recently
 			memset(&disks[i], 0, sizeof disks[i]);
 			changed = true;
 		}
-	if (changed && started) event("disks");
-	started = true;
+	if (!settled && now() >= DISKS_SETTLED) settled = changed = true; // "looking for disks" ends
+	if (changed) event("disks");
 	return recent;
 }
 

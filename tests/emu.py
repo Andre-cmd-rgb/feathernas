@@ -381,11 +381,12 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra=""):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
         assert not (host and neighbour)
+        # late: a disk that appears only when plug() is called
         self.starts += 1
         self.disks = list(disks)
         number = 0
@@ -419,6 +420,8 @@ class Nas:
             if d:
                 q += ["-drive", f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap",
                       "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200"]
+        if late:
+            q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback"]
         if self.usb:
             q += ["-device", "pci-ohci,id=ohci"]
         for i, path in enumerate(self.usb):
@@ -458,6 +461,9 @@ class Nas:
 
     def command(self, name, **args):
         self.qmp.sendall((json.dumps({"execute": name, "arguments": args}) + "\n").encode())
+
+    def plug(self):
+        self.command("device_add", driver="scsi-hd", bus="late.0", drive="late0", id="latedisk", vendor="ATA", product="LATE-DISK", serial="LATE", rotation_rate=7200)
 
     def console(self):
         try:

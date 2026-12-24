@@ -383,6 +383,7 @@ try() { # SLOT
 rescue() {
 	[ -n "$DISKS" ] || die "no disk with a boot area"
 	local d s w bad=
+	[ "$WRITE" != 1 ] || { $BB mkdir -p /run/feather && $BB touch /run/feather/rescue; } # rootfs/ must not arm us again at the restart
 	for d in $DISKS; do
 		for s in a b; do
 			w=$(flag_get "$d" $s)

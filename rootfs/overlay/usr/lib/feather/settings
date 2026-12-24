@@ -48,13 +48,8 @@ check() {
 	dd if="$1" bs=512 skip=1 2> /dev/null | head -c "$bytes" > $tmp.tgz
 	[ "$(sha256sum < $tmp.tgz | cut -c1-64)" = "$sum" ] && echo "$number" || echo 0
 }
-present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
-fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; places) | sha256sum; }
-
-case ${1:-} in
-load)
-	i=0
-	while [ "$where" = disk ] && [ -z "$(places)" ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+# Unpacks the newest settings of all places into $tmp.d and sets best to their number, 0 if there are none
+newest() {
 	best=0
 	for p in $(places); do
 		for s in 0 1; do
@@ -63,10 +58,30 @@ load)
 			[ "$n" -gt $best ] && best=$n && mv $tmp.tgz $tmp.best
 		done
 	done
+	[ $best -gt 0 ] || return 0
+	rm -rf /run/feather/settings.tmp.d
+	mkdir -p $tmp.d
+	gunzip -c < $tmp.best | tar -C $tmp.d -xf - || echo "settings: number $best cannot be unpacked"
+}
+present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
+fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; places) | sha256sum; }
+
+case ${1:-} in
+load)
+	# Wait for the disks, at most 45 s. One is enough, unless its settings say that there are two: the
+	# other one may have newer settings
+	i=0
+	while [ "$where" = disk ] && [ $i -lt 45 ] && /usr/lib/feather/looking; do
+		if [ -n "$(places)" ]; then
+			newest
+			grep -qE '^mode=(mirror|stripe|separate)' $tmp.d/etc/feather/data.conf 2> /dev/null || break
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	newest
 	echo $best > $run/settings.number
 	if [ $best -gt 0 ]; then
-		mkdir -p $tmp.d
-		gunzip -c < $tmp.best | tar -C $tmp.d -xf - || echo "settings: number $best cannot be unpacked"
 		for f in $files; do
 			[ -e "$tmp.d/$f" ] || continue
 			mkdir -p "/$(dirname "$f")"
@@ -87,7 +102,12 @@ save)
 	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || exit 0
 	all=$(places)
 	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; exit 0; }
-	number=$(($(cat $run/settings.number 2> /dev/null || echo 0) + 1))
+	# Above every number that exists, also on a disk that came later
+	newest
+	number=$(cat $run/settings.number 2> /dev/null || echo 0)
+	[ $best -le "$number" ] || number=$best
+	number=$((number + 1))
+	rm -rf /run/feather/settings.tmp.d
 	mkdir -p $tmp.d
 	tar -C / -cf - $(present) | tar -C $tmp.d -xf - || exit 1
 	# While a new network address is on trial, the last good one is stored

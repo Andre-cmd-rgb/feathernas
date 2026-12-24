@@ -11,7 +11,12 @@ short=$(echo "$name" | tr a-z A-Z | cut -c1-15)
 # [global] always comes from the image, so updates can improve it. The shares are the owner's
 {
 	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/" /usr/share/feather/ksmbd-global.conf
-	awk 'BEGIN{skip = 1} /^\[/{skip = tolower($0) ~ /^\[global\]/} !skip' /etc/ksmbd/ksmbd.conf 2> /dev/null
+	# Only folders in the data area can be shares, whatever else the stored file says
+	awk 'function out() { if (keep && !global) printf "%s", text }
+		/^[ \t]*\[/ { out(); text = ""; keep = 0; global = tolower($0) ~ /^[ \t]*\[global\]/ }
+		/^[ \t]*path[ \t]*=[ \t]*\/srv\/data2?\/./ && !/\/\.\.(\/|[ \t]*$)/ { keep = 1 }
+		{ text = text $0 "\n" }
+		END { out() }' /etc/ksmbd/ksmbd.conf 2> /dev/null
 } > /etc/ksmbd/ksmbd.conf.new
 chmod 644 /etc/ksmbd/ksmbd.conf.new
 mv /etc/ksmbd/ksmbd.conf.new /etc/ksmbd/ksmbd.conf

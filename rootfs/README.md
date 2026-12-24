@@ -80,7 +80,8 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | kernel crash | restart after 10 s; its last messages are in `/run/feather/last-crash` |
 | new version is not healthy after 10 minutes | restart, boot loader takes the old one |
 | fan program dies, or no temperature is known | fan goes to high |
-| a disk is missing | mirror starts with the other one after 20 s |
+| a disk is slow | settings and mirror wait for it, until 40 s after the start of the kernel, longer while the kernel is still working on the connection (at most a minute) |
+| a disk is missing | the mirror then starts with the other one |
 | data disks do not start | everything else runs, red light, message on the page, file server stays off |
 
 ## Sizes
