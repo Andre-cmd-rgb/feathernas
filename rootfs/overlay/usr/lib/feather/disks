@@ -290,7 +290,8 @@ only_read() { # device directory [unread|damaged]
 	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
 	# If it is the superblock: ext4 has a copy, 128 MB behind it (the number counts in 1 KB)
 	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/$1" "$2" || mount -t ext4 -o ro,noload,nosuid,nodev,noexec,sb=131072 "/dev/$1" "$2" || return 1
-	ls "$2" > /dev/null || { umount "$2"; return 1; } # without the uppermost folder nothing can be found
+	# Without the uppermost folder nothing can be found. BusyBox shows nothing then, without an error. There is always "lost+found"
+	[ -n "$(ls -A "$2")" ] || { umount "$2"; return 1; }
 	# For the note, as soon as it is opened in the normal way again
 	[ $why != refused ] || [ -e /etc/feather/disks-refused ] || { date +%s > /etc/feather/disks-refused; $lib/settings save & }
 }
