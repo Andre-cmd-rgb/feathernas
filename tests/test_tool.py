@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests feather-tool on the PC, compiled with the PC's own compiler: partition tables, update
 signatures and the copy of USB sticks. Usage: test_tool.py MONOCYPHER_TAR [TEST]..."""
+import base64
 import json
 import os
 import random
@@ -907,10 +908,50 @@ def goes_wrong():
         shutil.rmtree(s.nas)
 
 
+def seals():
+    """What the web page seals (web/featherd/ui/seal.js), and only that, can be opened. Needs node"""
+    js = open(os.path.join(HERE, "..", "web", "featherd", "ui", "seal.js"), encoding="utf-8").read()
+
+    def key():
+        return run(tool, "seal-key", check=True).stdout.split()
+
+    def seal(public, text):
+        code = js + "\nprocess.stdout.write(seal(process.argv[1], process.argv[2]));"
+        s = run("node", "-e", code, public, text, check=True).stdout
+        assert re.fullmatch("s:[A-Za-z0-9_-]+", s), s
+        assert len(text) < 9 or text.encode() not in base64.urlsafe_b64decode(s[2:] + "==="), s
+        return s[2:]
+
+    def unseal(private, sealed):
+        return run(tool, "unseal", input=f"{private} {sealed}\n")
+    if not shutil.which("node"):
+        print("SKIPPED: no node, so the seal of the page was not tested")
+        return
+    r = random.Random(3)
+    for text in ("1234 5678 1234 5678", "x", "ä€😀 " * 9, "y" * 63, "y" * 64, "y" * 65, "[Interface]\nPrivateKey = " + "z" * 4400):
+        for _ in range(4):
+            private, public = key()
+            s = seal(public, text)
+            x = unseal(private, s)
+            assert x.returncode == 0 and x.stdout == text, (text, x)
+            assert seal(public, text) != s, "twice the same seal"
+            i = r.randrange(len(s))
+            bad = s[:i] + ("A" if s[i] != "A" else "B") + s[i + 1:]
+            # The highest bit of a public key means nothing. That is part of X25519, but our seal covers it all the same
+            for wrong in (bad, s[:-4], s + "AAAA", "", "A" * 64, "A" * 80, s[:64], s + "="):
+                x = unseal(private, wrong)
+                assert x.returncode == 1 and not x.stdout, (text, wrong[:80], x)
+            x = unseal(key()[0], s)
+            assert x.returncode == 1 and not x.stdout, "opened with another key"
+    # RFC 7748, section 6.1: the same arithmetic as everybody else
+    k = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"
+    assert unseal(k, seal("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "abc")).stdout == "abc"
+
+
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong):
+        for f in (partitions, signatures, seals, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()

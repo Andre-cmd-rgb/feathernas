@@ -12,6 +12,8 @@
 //                                              new file OUT. What is checked is what was written
 //   feather-tool part KEYFILE KIND FILE [OUT]  the same two for a part of the system, such as KIND torrents-1
 //   feather-tool copy STATUS TO FROM ID HOW NAME   brings what is new on a USB stick to the NAS, see usb.c
+//   feather-tool seal-key                      a key for one secret from the web page: "PRIVATE PUBLIC"
+//   feather-tool unseal                        reads "PRIVATE SEALED" and prints what the page has sealed
 //
 // KEYFILE holds public keys, one per line, 64 hex digits each. A signature from any of them is good.
 //
@@ -494,6 +496,73 @@ static int cmd_verify(const char *keyfile, const char *path, bool only_head, con
 	return 0;
 }
 
+// --- Secrets from the web page ---
+// The page is not encrypted. So that nobody who listens can read a secret, the page seals it for a key that the NAS has just
+// made and uses once: public key of the page (32 bytes), Poly1305 (16), then the text in ChaCha20. The key for both comes
+// from X25519 and HChaCha20, as in crypto_box of NaCl. No nonce is needed, because every page makes its own key as well.
+// The other half is web/featherd/ui/seal.js.
+
+static void print_hex(const uint8_t *p, int n)
+{
+	while (n--) printf("%02x", *p++);
+}
+
+static int cmd_seal_key(void)
+{
+	uint8_t private[32], public[32];
+	if (!random_bytes(private, 32)) return die("random");
+	crypto_x25519_public_key(public, private);
+	print_hex(private, 32);
+	putchar(' ');
+	print_hex(public, 32);
+	putchar(10);
+	crypto_wipe(private, 32);
+	return 0;
+}
+
+// base64 for addresses of web pages, without filling signs. Returns the length, 0 = damaged
+static size_t base64(const char *in, uint8_t *out)
+{
+	static const char signs[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+	uint32_t bits = 0;
+	size_t have = 0, n = 0;
+	for (; *in; in++) {
+		const char *s = strchr(signs, *in);
+		if (!s) return 0;
+		bits = bits << 6 | (s - signs);
+		if ((have += 6) >= 8) out[n++] = bits >> (have -= 8);
+	}
+	return bits & ((1u << have) - 1) ? 0 : n;
+}
+
+static int cmd_unseal(void)
+{
+	static char in[8192];
+	static uint8_t box[sizeof in], text[sizeof in];
+	static const uint8_t zero[32];
+	uint8_t private[32], shared[32], key[32], both[64];
+	size_t n = fread(in, 1, sizeof in - 1, stdin);
+	while (n && in[n - 1] == 10) in[--n] = 0;
+	int bad = 1;
+	size_t len = n > 65 && in[64] == ' ' && hex(in, private, 32) ? base64(in + 65, box) : 0;
+	if (len > 48) {
+		len -= 48;
+		memcpy(both, box, 32);
+		crypto_x25519_public_key(both + 32, private);
+		crypto_x25519(shared, private, box);
+		crypto_chacha20_h(key, shared, zero);
+		// All zero: somebody has sent a key that gives the same result with every other
+		if (crypto_verify32(shared, zero) && !crypto_aead_unlock(text, box + 32, key, zero, both, 64, box + 48, len))
+			bad = fwrite(text, 1, len, stdout) != len;
+		crypto_wipe(text, sizeof text);
+	}
+	crypto_wipe(in, sizeof in);
+	crypto_wipe(private, 32);
+	crypto_wipe(shared, 32);
+	crypto_wipe(key, 32);
+	return bad ? refuse("this cannot be opened") : 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *c = argc > 1 ? argv[1] : "";
@@ -503,6 +572,8 @@ int main(int argc, char **argv)
 	if (argc == 7 && !strcmp(c, "partition")) return cmd_partition(argv + 2);
 	if (argc == 4 && !strcmp(c, "verify")) return cmd_verify(argv[2], argv[3], false, NULL);
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
+	if (argc == 2 && !strcmp(c, "seal-key")) return cmd_seal_key();
+	if (argc == 2 && !strcmp(c, "unseal")) return cmd_unseal();
 	if (argc >= 8 && argc % 4 == 0 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
 	if (argc == 3 && !strcmp(c, "unclean")) return usb_unclean(argv[2]);
 	if (argc == 4 && !strcmp(c, "idle")) return usb_idle(argv[2], argv[3]);
