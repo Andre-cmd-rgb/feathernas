@@ -19,6 +19,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 | QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |
 | Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
 | Which disks are in the bays | `/usr/lib/feather/bays`: like `boot-ctl bays`, but does not wake sleeping disks |
+| What a disk is called | `/usr/lib/feather/disk-name sda`: "Disk 1 (serial number ending in 1A2B)". `swap_bays` in `/usr/share/feather/feather.conf`, then in `/etc/feather/feather.conf` (the last one wins) says which port is which bay. The page reads the same, in `web/common/src/settings.rs`. Nobody else may number the bays: somebody pulls out a disk because of it |
 | Runtime state | `/run/feather/` (0755) |
 | Log | kernel log only: `/bin/dmesg`. After a crash: `/run/feather/last-crash` |
 | Timed jobs | first Sunday of the month 04:30: `feather-ctl disks check`. Daily 04:10: every executable in `/usr/lib/feather/daily.d/` |

@@ -111,8 +111,9 @@ used_more() { # half: more than the disk that is in use now?
 differs() { # half that is not in use
 	p=$1 this=$($lib/disk-name "${1%%[0-9]*}") that='the other disk'
 	for x in /sys/block/md0/slaves/*; do [ ! -e "$x" ] || { x=${x##*/} that=$($lib/disk-name "${x%%[0-9]*}"); }; done
-	if used_more "$p"; then alert mirror "$this was used longer than $that and has files that $that does not have. Restart the NAS, then it uses $this. Do not erase it."
-	else alert mirror "$this was used alone for a while and has files that $that, the disk in use, does not have. To see them, shut the NAS down, take $that out and start it again. If you need nothing from $this any more, add it again as a new disk, which erases it."; fi
+	# The serial number once is enough
+	if used_more "$p"; then alert mirror "$this was used longer than $that and has files that ${that%% (*} does not have. Restart the NAS, then it uses ${this%% (*}. Do not erase it."
+	else alert mirror "$this was used alone for a while and has files that $that, the disk in use, does not have. To see them, shut the NAS down, take ${that%% (*} out and start it again. If you need nothing from ${this%% (*} any more, add it again as a new disk, which erases it."; fi
 }
 forget_failed() { # disk
 	[ -n "$(gave_up "$1")" ] || return 0
@@ -476,7 +477,8 @@ replace() {
 	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
 	# Not the one that has more. After a restart it is in use, and then the other one can be erased
 	for p in $(own_files "$1"); do
-		! used_more "$p" || fail "$($lib/disk-name "$1") was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses $($lib/disk-name "$1")."
+		name=$($lib/disk-name "$1")
+		! used_more "$p" || fail "$name was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses ${name%% (*}."
 	done
 	need=$(cat "/sys/class/block/$(ls /sys/block/md0/slaves | head -n 1)/size")
 	plan "$1"

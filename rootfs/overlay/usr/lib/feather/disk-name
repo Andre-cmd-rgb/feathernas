@@ -1,16 +1,30 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# disk-name sda            "Disk 1", as on the page and on the case
+# disk-name sda            "Disk 1 (serial number ending in 1A2B)": the number that the page and the case have, and what is on its label.
+#                          Somebody will pull out a disk because of this name, so both have to be right
 # disk-name known sda      the same, but only from what is known already. For "watch": a disk that has just come is asked for up to
 #                          20 s otherwise
 # disk-name serial sda     its serial number, from the kernel's memory: does not ask the disk
+serial() { tail -c +5 "/sys/block/$1/device/vpd_pg80" 2> /dev/null | tr -cd 'A-Za-z0-9_-'; }
 if [ "$1" = serial ]; then
-	tail -c +5 "/sys/block/$2/device/vpd_pg80" 2> /dev/null | tr -cd 'A-Za-z0-9_-'
+	serial "$2"
 	exit
 fi
 if [ "$1" = known ]; then
 	shift
 	port=$(sed -n "2,\$ s/ $1\$//p" /run/feather/bays 2> /dev/null)
 else port=$(/usr/lib/feather/bays all | sed -n "s/ $1\$//p"); fi
-case $port in [01]) ;; *) echo "Disk $1"; exit ;; esac
-if grep -q '^ *swap_bays *= *yes' /etc/feather/board.conf 2> /dev/null; then echo "Disk $((2 - port))"; else echo "Disk $((port + 1))"; fi
+# Which port is which bay: the same setting from the same two files as for the page, "Settings::load" in web/common/src/settings.rs.
+# First the one of the image, then the one of this NAS: the last line that says yes or no counts
+swapped=$(cat /usr/share/feather/feather.conf /etc/feather/feather.conf 2> /dev/null |
+	sed -n 's/#.*//; s/^[[:space:]]*swap_bays[[:space:]]*=[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' | grep -x -e yes -e no | tail -n 1)
+case $port$swapped in
+0yes) name=2 ;;
+1yes) name=1 ;;
+0*) name=1 ;;
+1*) name=2 ;;
+*) name=$1 ;;
+esac
+sn=$(serial "$1")
+end=${sn#"${sn%????}"} # the last four signs
+echo "Disk $name${sn:+ (serial number ending in ${end:-$sn})}"
