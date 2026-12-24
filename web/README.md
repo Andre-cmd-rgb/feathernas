@@ -16,6 +16,8 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
     cargo run -p featherd -- --demo=first      the same, freshly installed: there are 15 minutes for the button
     cargo run -p featherd -- --demo=copy       a new mirror, the first copy of the disks still runs
     cargo run -p featherd -- --demo=trouble    a NAS that needs attention
+    cargo run -p featherd -- --demo=failed     a disk stopped working, with notes about what happened
+    cargo run -p featherd -- --demo=readonly   the disks refuse to be written, and there is no internet
 
 The demo invents its data, says so on the page and works on Windows, macOS and Linux. In the setup demo the
 button on the front presses itself after 12 seconds; the setup code is `abcd-efgh-jkmn-pqrs`.

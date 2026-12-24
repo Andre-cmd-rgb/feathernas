@@ -35,6 +35,13 @@ struct Inner {
     trouble: bool,
     /// Freshly installed: goes back to QNAP's system if nobody presses the button
     first: bool,
+    /// The second disk stopped working, and the mirror goes on without it
+    failed: bool,
+    /// The same disk was taken back and gets everything it has missed
+    healing: Option<Instant>,
+    /// The disks refuse to be written, so the NAS only reads. It has no internet either
+    readonly: bool,
+    notes: Vec<String>,
     conf: Conf,
     users: Vec<String>,
     login: Option<String>,
@@ -85,6 +92,17 @@ impl Demo {
         let inner = Arc::new(Mutex::new(Inner {
                 trouble: kind == "trouble",
                 first: kind == "first",
+                failed: kind == "failed",
+                healing: None,
+                readonly: kind == "readonly",
+                notes: match kind {
+                    "trouble" => vec!["The NAS restarted by itself on 24 December at 11:23, because the system had crashed.".into()],
+                    "failed" => vec![
+                        "The data area had a fault and was repaired on 24 December at 09:12. Files that were saved shortly before may be missing.".into(),
+                        "File sharing had stopped answering on 24 December at 09:40. It was started again.".into(),
+                    ],
+                    _ => vec![],
+                },
                 conf,
                 users: if fresh { vec![] } else { vec!["dad".into(), NAME.into(), "sam".into()] },
                 login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
@@ -177,7 +195,11 @@ impl Demo {
             }])
         };
         let arrays = match i.mode {
-            "mirror" if i.trouble => array("raid1", 2, 1, &["sda"], Json::Null),
+            "mirror" if i.trouble || i.failed => array("raid1", 2, 1, &["sda"], Json::Null),
+            "mirror" if i.healing.is_some_and(|t| t.elapsed().as_secs() < 100) => {
+                let done = i.healing.map_or(0, |t| t.elapsed().as_secs() * 10);
+                array("raid1", 2, 1, &["sda", "sdb"], work("recovery", done, (1000 - done) * 12 / 100 + 1))
+            }
             "mirror" => {
                 let copied = i.copying.map(|(t, from)| from + t.elapsed().as_secs() / 4).filter(|d| *d < 1000);
                 let w = match (i.checking, copied) {
@@ -192,8 +214,13 @@ impl Demo {
             "single" | "separate" => array("raid1", 1, 1, &["sda"], Json::Null),
             _ => Json::Arr(vec![]),
         };
-        let alerts = ["The fan is slower than it should be. Clean it.", "The NAS restarted by itself on 24 December at 11:23, because the system had crashed."];
-        let alerts = if i.trouble { alerts.map(Json::str).into() } else { vec![] };
+        let notes: Vec<Json> = i.notes.iter().map(Json::str).collect();
+        let alerts = [
+            (i.trouble, "The fan is slower than it should be. Clean it."),
+            (i.failed, "Disk 2 stopped working on 24 December. Replace it, or try it again."),
+            (i.readonly, "The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS."),
+        ];
+        let alerts = alerts.iter().filter(|a| a.0).map(|a| Json::str(a.1));
         let job = i.work.as_ref().map_or(Json::Null, |w| {
             let p = (w.start.elapsed().as_millis() * 100 / w.takes.as_millis().max(1)).min(99);
             obj! {
@@ -216,7 +243,8 @@ impl Demo {
             "chip": Json::num(54),
             "fan": Json::Bool(true),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
-            "alerts": Json::Arr(alerts),
+            "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
+            "notes": Json::Arr(notes),
             "job": job,
             "rev": Json::Str(i.rev.to_string()),
         }
@@ -235,6 +263,7 @@ impl Demo {
                 "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
                 "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
                 "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
+                "failed": if i.failed && bay == 2 { Json::num(1_798_099_200) } else { Json::Null },
             }
         };
         let looking = i.mode.is_empty() && !i.looked.is_some_and(|t| t.elapsed().as_secs() >= 8);
@@ -297,7 +326,8 @@ impl Demo {
             "disks": Json::Arr(vec![disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)]),
             "scan": Self::scan(&i),
             "update": obj! {
-                "checked": Json::num(now - 7200), "online": Json::Bool(true),
+                "checked": Json::num(now - 7200), "online": Json::Bool(!i.readonly),
+                "worked": Json::num(now - if i.readonly { 20 * 86400 } else { 7200 }),
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
                 "release": Json::str(if i.update { "v0.9.1" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
@@ -477,7 +507,15 @@ impl Demo {
                 i.looked.get_or_insert_with(Instant::now);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::DisksRetry | Cmd::NoteRead { .. } | Cmd::BinPrepare { .. } => ok,
+            Cmd::DisksRetry => {
+                (i.failed, i.healing) = (false, Some(Instant::now()));
+                ok
+            }
+            Cmd::NoteRead { text } => {
+                i.notes.retain(|n| n != text);
+                ok
+            }
+            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
         }
     }
 }
@@ -488,7 +526,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "first", "copy", "trouble"] {
+        for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
