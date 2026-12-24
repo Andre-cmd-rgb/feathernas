@@ -14,6 +14,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
   to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
+- **A dying disk** that refuses to be written no longer makes all copies stand still for minutes. The NAS goes on with the other one.
 - **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
   was started again. They come without the red light. A few stay until you have read them.
 - File sharing, the page and the list of files are started again when they hang.

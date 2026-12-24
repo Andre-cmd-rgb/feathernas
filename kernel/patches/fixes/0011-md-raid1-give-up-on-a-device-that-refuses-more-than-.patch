@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 19:30:00 +0100
+Subject: [PATCH] md/raid1: give up on a device that refuses more than a bad
+ spot
+
+When a device refuses a write, raid1 writes the request again in blocks
+of 512 bytes to find the bad ones, up to 2048 for 1 MB, one after the
+other. It does that in the thread of the array, so nothing else reaches
+any of the devices until it is done. A dying disk refuses all of them,
+and each one can take it half a minute with all the tries. In a test the
+array stood still for 400 seconds, although the other disk was fine. The
+loop even went on after the device had been thrown out.
+
+Stop when the device is out already, or when it was the last one and the
+array does not take writes any more: everything that waits in line would
+begin the same again. And stop after 16 refused blocks, or after the
+second one if that has taken more than 15 seconds. The caller then
+reports the device as failed. With another one in sync, writing goes on,
+and the bitmap says what is missing when the device comes back. Without
+one, the array is broken, and whoever writes gets an error at once.
+
+One bad spot shall not be a reason. So use blocks of 4 KB at least:
+most disks have such sectors inside, also if they offer 512 bytes, and
+one bad sector is then one refused block instead of eight. File systems
+use 4 KB as well, so nothing is gained by saving a part of that. It also
+makes the search eight times shorter.
+
+The idea and the tests with dying disks are from the stability audit.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
+--- a/drivers/md/raid1.c
++++ b/drivers/md/raid1.c
+@@ -2480,13 +2480,19 @@
+ 	sector_t sector;
+ 	int sectors;
+ 	int sect_to_write = r1_bio->sectors;
++	unsigned long begun = jiffies;
++	int refused = 0;
+ 	bool ok = true;
+ 
+ 	if (rdev->badblocks.shift < 0)
+ 		return false;
+ 
++	/* At least 4 KB. Most disks that offer 512 bytes have 4 KB inside,
++	 * so one bad spot would refuse eight blocks, one after the other.
++	 */
+ 	block_sectors = roundup(1 << rdev->badblocks.shift,
+-				bdev_logical_block_size(rdev->bdev) >> 9);
++				max(bdev_logical_block_size(rdev->bdev),
++				    4096U) >> 9);
+ 	sector = r1_bio->sector;
+ 	sectors = ((sector + block_sectors)
+ 		   & ~(sector_t)(block_sectors - 1))
+@@ -2494,6 +2500,19 @@
+ 
+ 	while (sect_to_write) {
+ 		struct bio *wbio;
++
++		/* Nothing else is written to the array meanwhile. So do not
++		 * go on if it does not matter any more: the device is out,
++		 * or it was the last one. And a device that refuses many
++		 * blocks, or a second one while each takes seconds, has more
++		 * than a bad spot. A single one is never a reason.
++		 */
++		if (test_bit(Faulty, &rdev->flags) ||
++		    test_bit(MD_BROKEN, &mddev->flags) ||
++		    refused >= 16 ||
++		    (refused > 1 && time_after(jiffies, begun + 15 * HZ)))
++			return false;
++
+ 		if (sectors > sect_to_write)
+ 			sectors = sect_to_write;
+ 		/* Write at 'sector' for 'sectors'*/
+@@ -2514,11 +2533,13 @@
+ 		bio_trim(wbio, sector - r1_bio->sector, sectors);
+ 		wbio->bi_iter.bi_sector += rdev->data_offset;
+ 
+-		if (submit_bio_wait(wbio) < 0)
++		if (submit_bio_wait(wbio) < 0) {
+ 			/* failure! */
++			refused++;
+ 			ok = rdev_set_badblocks(rdev, sector,
+ 						sectors, 0)
+ 				&& ok;
++		}
+ 
+ 		bio_put(wbio);
+ 		sect_to_write -= sectors;

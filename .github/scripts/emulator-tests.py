@@ -29,6 +29,7 @@ GROUPS = {
     "disks": {"replace", "late_disk", "extra_disk"},
     "refusing": {"refusing_disk", "refusing_journal"},
     "spots": {"unreadable_spot", "refusing_stripe", "refusing_stretch"},
+    "dying": {"dying_disk"},
     "differences": {"bad_spots"},
     "pulled": {"good_disk_pulled", "failed_alone"},
     "failed": {"failed_disk", "separate_pulled"},
