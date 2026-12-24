@@ -82,18 +82,21 @@ phones understand. Older versions of SMB and guests without a password are refus
 
 - For each folder you choose who can open it and who can change it. Everybody with a login sees the names of all
   folders.
+- Any folder inside can have rules of its own: who can change it, who can open it, and for whom it is closed. They hold for everything
+  below it, at once, on the page and in Windows. [How](../kernel/patches/shares/rules.md).
 - The NAS shows up under its name in Windows and on a Mac.
 - Our [kernel patches](../kernel/patches/README.md) come in four series. `fixes` is always there: without it, Windows 11
   refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, and for a
-  recycle bin.
+  recycle bin and rules for single folders.
 - Encrypted SMB is switched off if the kernel does not have the `dataplane` series. Without it, encryption is not safe
   on this processor.
 
 ## The web page
-Two small programs in Rust:
+Two small programs in Rust, one of them in two roles:
 
-- `featherd` shows the page. It has no rights and cannot read your files.
+- `featherd` shows the page. It cannot open your files itself.
 - `feather-ctl` runs as root and makes the changes. It accepts a short list of commands and checks each one again.
+- `feather-ctl files` opens, moves and deletes files for the page. It has no rights except for the shared folders.
 
 The page is one file with no parts from elsewhere, 22 KB on the wire. It asks for new numbers only while somebody looks
 at it.

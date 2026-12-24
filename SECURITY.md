@@ -41,8 +41,12 @@ You do not need to report these:
   it back.
 - **Passwords for file sharing are stored as NT hashes**, because SMB needs them. Only root can read them, but whoever
   gets them can use them.
-- **A taken-over web server can do what you can do on the page**, except erase disks, which needs your password.
-- **New access rules count from the next connection.** Somebody who is connected keeps the old rights until then.
+- **A taken-over web server can do what you can do on the page**, except erase disks, which needs your password. That includes reading,
+  changing and deleting all files in the shared folders, also in folders that you have closed for others.
+- **New access rules for a whole shared folder count from the next connection.** Somebody who is connected keeps the old rights until then.
+  The rules of a folder inside count at once, and for files that are open after about one second.
+- **A folder that is closed for somebody still shows its name** in the folder above, and a file that got a second name (hard link)
+  elsewhere over SSH or with an older version can still be reached through that name.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.
 - **The processor is old.** It cannot forbid running data as code, a protection that newer ones have.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new

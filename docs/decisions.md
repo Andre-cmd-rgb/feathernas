@@ -50,6 +50,10 @@ on the NAS yet. The price: a mistake in ksmbd is a mistake in the kernel, so its
 
 **All files belong to one account.** Who may do what is decided for each folder, not for each file.
 
+**The rules of a folder are only on the folder itself.** With an access list on every file, as Windows does it, a file that is moved would
+keep its old rights, and new rules for a large folder would take long and could stop half-way. With a list in our settings, an older version
+or a lost setting would leave private folders open. This way they are closed then.
+
 ## The web page
 **The button on the front makes you the owner.** A default password would be the same everywhere, and without any
 proof, the first one in your network to open the page would own the NAS.

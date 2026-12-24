@@ -13,6 +13,13 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 > **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
 > Do not give it the only copy of your files. **There is no published version yet**, the first one will be v0.9.0.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/files-dark.png">
+  <img src="docs/images/files-light.png" width="640" alt="The files of a shared folder as a list, like in the Windows Explorer: names, who can use them, date and size, and on the right the properties of the folder that is selected">
+</picture>
+
+*The files in the browser: look, upload, download, rename, delete and take it back.*
+
 ## Is it for you?
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
   try it on another one, also not on a TS-219P or TS-219P II.
@@ -56,11 +63,12 @@ the recycle bin and came back out of it. If a start is not confirmed, the NAS go
 - disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
 
 **Written, but not proven yet:**
+- the files in the browser, and rules for single folders: tested with the programs for the NAS in an emulator, not on the NAS
 - copying from many computers at once, and very many small files
 - the copy button for USB sticks and the fan control: their tests in the emulator have not passed completely
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
-IPv6, apps. What may come is in the [roadmap](docs/roadmap.md).
+IPv6, apps. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
 
 ## Measured
 On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies with all kernel patches, the rest with the
