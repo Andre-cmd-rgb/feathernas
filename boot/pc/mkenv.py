@@ -69,7 +69,12 @@ def script():
         ("fn_mk", "ide write $(fn_z) $(fn_f) 1;ide read 1000800 $(fn_f) 1;cmp.l $(fn_z) 1000800 80"),
         # the other disk is marked too, but only if its sector holds our armed marker
         ("fn_go", "run fn_$(fn_o) fn_ck fn_mk;setenv bootargs console=ttyS0,115200 feather.slot=$(fn_s) "
-                  "feather.disk=$(fn_d) feather.settings=disk;bootm 3000000"),
+                  "feather.disk=$(fn_d) feather.settings=disk panic=10 watchdog.open_timeout=120;"
+                  "run fn_wd;bootm 3000000;run fn_wo"),
+        # The chip's watchdog resets the board 21 s after this unless the kernel's orion_wdt driver takes
+        # over. 3 = U-Boot's own timer as it is, 10 = watchdog runs, f1020108 bit 1 = it may reset the board
+        ("fn_wd", "mw.l f1020300 3;mw.l f1020324 ffffffff;mw.l f1020108 2;mw.l f1020300 13"),
+        ("fn_wo", "mw.l f1020300 3;mw.l f1020108 0"),
         ("fn_try", "run fn_$(fn_d) fn_ck fn_ld fn_mk fn_go"),
         ("fn_all", "run fn_a fn_p0 fn_try;run fn_a fn_p1 fn_try;run fn_b fn_p0 fn_try;run fn_b fn_p1 fn_try"),
         # nothing could be started: turn "tried" back into "armed" for the next power-on

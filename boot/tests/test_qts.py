@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """The QTS-side scripts, run by QTS's own shell and BusyBox 1.01 against fake disks and flash.
 
-  FEATHER_QTS_ROOT=/dir [FEATHER_UBOOT=/path/mtd0.bin] ./test_qts.py [quick]      (root, Linux)
+  FEATHER_QTS_ROOT=/dir FEATHER_UBOOT=/path/mtd0.bin ./test_qts.py [quick] [native]      (root, Linux)
 
 FEATHER_QTS_ROOT is the unpacked first RAM disk (initrd.boot) of QNAP's public TS-219 firmware. It runs in
 a chroot through qemu-arm-static. Disks and flash are files behind loop devices. After every simulated
 power cut the result is given to the real U-Boot code (if FEATHER_UBOOT is set): it must start QTS or a
 complete image of ours, and the interrupted script must work when it is run again.
+"native" uses this PC's BusyBox instead of QTS's own: ten times faster, for the many power cuts.
 """
+import hashlib
 import os
 import random
 import shutil
@@ -37,6 +39,9 @@ A = int(L["AREA_LBA"])
 SECTORS = 1953525168
 PART = {1: (40, 1060250), 2: (1060296, 1060284), 3: (2120584, 1950387386), 4: (1952507976, 996024)}
 failed = []
+NATIVE = "native" in sys.argv[1:]
+BUSYBOX = os.environ.get("FEATHER_BUSYBOX", "/usr/bin/busybox")         # must be a static one (busybox-static)
+GETCFG = '#!/bin/sh\ncase "$2" in Model) echo TS-219 ;; Version) echo 4.1.3 ;; esac\n'
 
 
 def check(name, ok, detail=""):
@@ -69,7 +74,7 @@ class FileDisk(Disk):
             f.seek(lba * 512)
             f.write(data)
             f.flush()
-            os.fsync(f.fileno())
+            pass
 
 
 class Nas:
@@ -82,6 +87,11 @@ class Nas:
             shutil.rmtree(R + "/" + d, ignore_errors=True)
             os.makedirs(R + "/" + d)
         os.rename(R + "/bin/busybox", R + "/bin/busybox.real")
+        if NATIVE:
+            shutil.copy(BUSYBOX, R + "/bin/busybox.real")
+            os.unlink(R + "/bin/sh")
+            os.symlink("busybox.real", R + "/bin/sh")
+            put(R + "/sbin/getcfg", GETCFG)
         subprocess.run(["gcc", "-O2", "-static", "-o", R + "/bin/busybox", HERE + "/fakebox.c"], check=True)
         shutil.copy("/usr/bin/qemu-arm-static", R + "/usr/bin/")
         for n, minor in (("null", 3), ("zero", 5)):
@@ -91,7 +101,9 @@ class Nas:
                 f.truncate(size)
             dev = subprocess.run(["losetup", "-f", "--show", W + "/" + n], check=True, capture_output=True, text=True).stdout.strip()
             self.loops[n] = dev
-        put(R + "/sbin/getcfg", '#!/bin/sh\ncase "$2" in Model) echo TS-219 ;; Version) echo 4.1.3 ;; esac\n')
+        if os.path.lexists(R + "/sbin/getcfg"):
+            os.unlink(R + "/sbin/getcfg")
+        put(R + "/sbin/getcfg", GETCFG)
         os.chmod(R + "/sbin/getcfg", 0o755)
 
     def reset(self, disks=("sda", "sdb"), layout="qnap"):
@@ -108,12 +120,20 @@ class Nas:
                 os.mknod(p, 0o60600, os.stat(dev).st_rdev)
             if n in disks:
                 b = R + "/sys/block/" + n
+                host = {"sdb": 2, "sda": 3}[n]                       # as on the owner's NAS: ports 0 and 1
+                os.makedirs(b)
+                os.symlink("../../devices/platform/sata_mv.0/ata%d/host%d/target%d:0:0/%d:0:0:0" % (host + 1, host, host, host), b + "/device")
                 put(b + "/size", "%d\n" % SECTORS)
                 put(b + "/queue/logical_block_size", "512\n")
                 parts = PART if layout == "qnap" else {1: (A, int(L["AREA_SECTORS"])), 2: (2097152, 1951428016)} if layout == "own" else {1: (2048, 1953521664)}
                 for i, (s, c) in parts.items():
                     put("%s/%s%d/start" % (b, n, i), "%d\n" % s)
                     put("%s/%s%d/size" % (b, n, i), "%d\n" % c)
+        for h, name in ((0, "ahci"), (1, "ahci"), (2, "sata_mv"), (3, "sata_mv")):
+            put(R + "/sys/class/scsi_host/host%d/proc_name" % h, name + "\n")
+        # an eSATA disk that even has our partitions: must never be touched
+        os.makedirs(R + "/sys/block/sdc")
+        os.symlink("../../devices/pci0000:00/0000:00:01.0/ata1/host0/target0:0:0/0:0:0:0", R + "/sys/block/sdc/device")
         for n in ("sda", "sdb"):
             with open(self.loops[n], "r+b") as f:            # garbage where the area goes, like old swap
                 f.seek(A * 512)
@@ -123,18 +143,51 @@ class Nas:
         put(R + "/proc/mtd", 'dev:    size   erasesize  name\nmtd0: 00080000 00040000 "U-Boot"\nmtd1: 00200000 00040000 "Kernel"\n'
             'mtd2: 00900000 00040000 "RootFS1"\nmtd3: 00300000 00040000 "RootFS2"\nmtd4: 00040000 00040000 "U-Boot Config"\n'
             'mtd5: 00140000 00040000 "NAS Config"\n')
-        put(R + "/proc/cpuinfo", "Processor\t: Feroceon 88F6282 rev 1 (v5l) @ 1.6 GHz\n")
+        put(R + "/proc/cpuinfo.nas", "Processor\t: Feroceon 88F6282 rev 1 (v5l) @ 1.6 GHz\n")
         put(R + "/proc/meminfo", "MemTotal: 505000 kB\nMemFree: 90000 kB\nCached: 150000 kB\n")
         put(R + "/proc/swaps", "Filename\t\t\t\tType\t\tSize\tUsed\tPriority\n/dev/md2                                partition\t530044\t1200\t-1\n")
         put(R + "/proc/mdstat", "Personalities : [raid1]\nmd0 : active raid1 sda3[0] sdb3[1]\n      975193600 blocks [2/2] [UU]\n\n"
             "md2 : active raid1 sdb2[1] sda2[0]\n      530048 blocks super 1.0 [2/2] [UU]\n\nunused devices: <none>\n")
         put(R + "/proc/sys/vm/drop_caches", "0\n")
-        for f in os.listdir(HERE + "/../qts"):
-            put(R + "/tmp/f/" + f, open(HERE + "/../qts/" + f, "rb").read(), "wb")
-        put(R + "/tmp/f/layout.conf", open(HERE + "/../layout.conf", "rb").read(), "wb")
+        put(R + "/proc/uptime", "412.05 380.11\n")
+        for n in ("sda", "sdb"):
+            self.readonly(n, False)
+        for f, data in SCRIPTS.items():
+            put(R + "/tmp/f/" + f, data, "wb")
         put(R + "/tmp/f/old", OLD, "wb")
         put(R + "/tmp/f/new", NEW, "wb")
         put(R + "/tmp/f/img", IMG, "wb")
+
+    def readonly(self, n, on=True):
+        subprocess.run(["blockdev", "--setro" if on else "--setrw", self.loops[n]], check=True)
+        self.ro = (getattr(self, "ro", set()) | {n}) if on else (getattr(self, "ro", set()) - {n})
+
+    def save(self):
+        out = [self.flash(), open(R + "/proc/swaps").read()]
+        for n in ("sda", "sdb"):
+            with open(self.loops[n], "rb") as f:
+                f.seek(A * 512)
+                out.append(f.read(4 << 20))
+        return out
+
+    def restore(self, s):
+        for f in os.listdir(R + "/tmp"):
+            if f != "f":
+                shutil.rmtree(R + "/tmp/" + f)
+        self.flash(s[0])
+        put(R + "/proc/swaps", s[1])
+        for n, data in zip(("sda", "sdb"), s[2:]):
+            if data is None:
+                continue
+            with open(self.loops[n], "r+b") as f:
+                f.seek(A * 512)
+                f.write(data)
+
+    def md2_copy(self, a, b):
+        """What QTS does about 90 s after each start."""
+        with open(self.loops[a], "rb") as f, open(self.loops[b], "r+b") as g:
+            f.seek(A * 512), g.seek(A * 512)
+            g.write(f.read(4 << 20))
 
     def flash(self, data=None):
         if data is None:
@@ -159,7 +212,10 @@ class Nas:
 
     def start(self):
         """What happens at the next power-on."""
-        disks = [FileDisk(self.loops[n]) if n in self.disks else None for n in ("sda", "sdb")]
+        disks = [FileDisk(self.loops[n]) if n in self.disks else None for n in ("sdb", "sda")]
+        for d, n in zip(disks, ("sdb", "sda")):
+            if d and n in self.ro:
+                d.fault = "write"
         u = UBoot(UB, flash_image(self.flash()), disks)
         r = u.run()
         if r.how != "BOOT":
@@ -174,6 +230,8 @@ class Nas:
             subprocess.run(["losetup", "-d", dev])
 
 
+SCRIPTS = {f: open("%s/../%s/%s" % (HERE, d, f), "rb").read() for d in ("qts", "common") for f in os.listdir("%s/../%s" % (HERE, d))}
+SCRIPTS["layout.conf"] = open(HERE + "/../layout.conf", "rb").read()
 rnd = random.Random(7)
 ZIMAGE = rnd.randbytes(0x24) + b"\x18\x28\x6f\x01" + rnd.randbytes(300001)
 IMG = mkimage.header(ZIMAGE, "test", 0) + ZIMAGE
@@ -190,21 +248,35 @@ def flow(nas):
         check("dry run writes nothing: " + c.split("/")[0], nas.sh(c) == 0 and not nas.log, nas.out)
     check("  and says where it would write", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old") == 0 and
           "would write  /dev/sdb  sector %d to %d  image a" % (A + 2048, A + 2048 + len(IMG) // 512 - 1) in nas.out, nas.out)
-    check("boot area written", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0 and "BOOT AREA VERIFIED on: sda sdb" in nas.out, nas.out)
+    check("boot area written", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0 and "BOOT AREA VERIFIED on: sdb sda" in nas.out, nas.out)
     lo, hi = A * 512, (A + int(L["AREA_SECTORS"])) * 512
     check("every write was inside the boot area", all(x.split()[1] in ("/dev/sda", "/dev/sdb") and lo <= int(x.split()[2]) and
           int(x.split()[2]) + int(x.split()[3]) <= hi for x in nas.log) and len(nas.log) == 10, nas.log)
     check("next start: QTS", nas.start() == "QTS")
-    check("marker set to probe", nas.sh("arm.sh probe --write") == 0, nas.out)
+    check("marker set to probe, a word of its own for each port", nas.sh("arm.sh probe --write") == 0 and
+          "sda: image a FN1-, image b off" in nas.out and "sdb: image a FN2-, image b off" in nas.out, nas.out)
     check("settings dry run writes nothing", nas.sh("write-uboot-env.sh /tmp/f/new /tmp/f/old") == 0 and not nas.log and "would write  /dev/mtdblock4" in nas.out, nas.out)
     check("settings written and verified", nas.sh("write-uboot-env.sh /tmp/f/new /tmp/f/old --write") == 0 and nas.flash() == NEW and
           [x.split()[1:] for x in nas.log] == [["/dev/mtdblock4", "0", "262144"]], nas.out)
     check("a second run does nothing", nas.sh("write-uboot-env.sh /tmp/f/new /tmp/f/old --write") == 0 and not nas.log, nas.out)
     check("first start with the new settings: QTS", nas.start() == "QTS")
-    nas.sh("arm.sh show")
-    check("  and U-Boot has armed the image on both disks", nas.out.count("image a FN1+, image b off") == 2, nas.out)
-    check("second start: our image", nas.start() == "OURS")
-    check("third start, nothing confirmed: QTS", nas.start() == "QTS")
+    check("  U-Boot wrote both disks", nas.sh("arm.sh result") == 0 and nas.out.count("reads and writes this disk") == 2, nas.out)
+    saved = nas.save()
+    for a, b, port in (("sda", "sdb", 1), ("sdb", "sda", 0)):
+        nas.restore(saved)
+        nas.md2_copy(a, b)
+        check("  after QTS copied %s over %s: an answer for port %d only" % (a, b, port), nas.sh("arm.sh result") == 0 and
+              "port %d: U-Boot reads and writes this disk\nthe other port: not known" % port in nas.out, nas.out)
+        check("  and the next starts are fine: ours, QTS", [nas.start(), nas.start()] == ["OURS", "QTS"])
+    nas.restore(saved)
+    check("arm on makes both equal", nas.sh("arm.sh on --write") == 0 and nas.out.count("image a FN1+, image b off") == 2, nas.out)
+    check("next start: our image", nas.start() == "OURS")
+    check("the one after, nothing confirmed: QTS", nas.start() == "QTS")
+    put(R + "/proc/mdstat", "Personalities : [raid1]\nmd2 : active raid1 sdb2[2] sda2[0]\n      530128 blocks super 1.0 [2/1] [U_]\n"
+        "      [=>...]  recovery =  9.0% (48000/530128) finish=0.1min speed=48000K/sec\n\nunused devices: <none>\n")
+    for c in ("arm.sh on --write", "arm.sh result", "write-boot-area.sh /tmp/f/img /tmp/f/old --write"):
+        check("refuses while QTS copies md2: " + c.split()[0] + " " + c.split()[1][-6:], nas.sh(c) == 1 and not nas.log and "until 3 minutes" in nas.out, nas.out)
+    put(R + "/proc/mdstat", "Personalities : [raid1]\nmd2 : active raid1 sdb2[2] sda2[0]\n      530128 blocks super 1.0 [2/2] [UU]\n\nunused devices: <none>\n")
     check("reinstall of the image with our settings in flash", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0, nas.out)
     check("next start: QTS", nas.start() == "QTS")
     check("arm", nas.sh("arm.sh on --write") == 0, nas.out)
@@ -227,14 +299,14 @@ def refusals(nas):
     refuse("other flash table", both, edit("/proc/mtd", "00900000", "00c00000"))
     refuse("mtd4 is something else", both + ["uninstall.sh /tmp/f/old /tmp/f/new --write"],
            edit("/proc/mtd", 'mtd4: 00040000 00040000 "U-Boot Config"', 'mtd4: 00140000 00040000 "NAS Config"'))
-    refuse("other processor", both, edit("/proc/cpuinfo", "88F6282", "88F6281"))
+    refuse("other processor", both, edit("/proc/cpuinfo.nas", "88F6282", "88F6281"))
     refuse("other QTS version", both, edit("/sbin/getcfg", "4.1.3", "4.2.6"))
     refuse("QTS script that repairs our bootcmd too", both, edit("/etc/init.d/check_bootcmd.sh", '"x$cmd" == "xcp.b"', '"x$cmd" != "xuart1"'))
     shutil.copy(QTS + "/etc/init.d/check_bootcmd.sh", R + "/etc/init.d/check_bootcmd.sh")
-    put(R + "/sbin/getcfg", '#!/bin/sh\ncase "$2" in Model) echo TS-219 ;; Version) echo 4.1.3 ;; esac\n')
+    put(R + "/sbin/getcfg", GETCFG)
     refuse("flash is not what the backup says", both, lambda: nas.flash(env_block(STOCK_ENV + [("x", "1")])))
     refuse("damaged settings in flash", both, lambda: nas.flash(OLD[:100] + b"!" + OLD[101:]))
-    refuse("mirror is rebuilding", both, edit("/proc/mdstat", "[2/2] [UU]\n\nunused", "[2/1] [U_]\n  [=>..]  recovery = 5.0%\n\nunused"))
+    refuse("swap mirror is rebuilding", both, edit("/proc/mdstat", "[2/2] [UU]\n\nunused", "[2/1] [U_]\n  [=>..]  recovery = 5.0%\n\nunused"))
     refuse("swap is full", both, edit("/proc/swaps", "\t1200\t", "\t300000\t"))
     refuse("write-protected flash", both, edit("/sys/class/mtd/mtd4/flags", "0xc00", "0x0"))
     refuse("damaged image", both[:1], lambda: put(R + "/tmp/f/img", IMG[:5000] + b"!" + IMG[5001:], "wb"))
@@ -244,6 +316,11 @@ def refusals(nas):
     refuse("new settings without a boot area", both[1:], lambda: None)
     refuse("new settings that change something else", both[1:],
            lambda: put(R + "/tmp/f/new", mkenv.build([(n, "9" if n == "bootdelay" else v) for n, v in mkenv.parse(NEW)[0]])[0], "wb"))
+    sums = "".join("%s *%s\n" % (hashlib.md5(d).hexdigest(), f) for f, d in SCRIPTS.items())
+    refuse("a script was damaged on the way", both, lambda: put(R + "/tmp/f/MD5SUMS", sums.replace("arm.sh", "area.sh")))
+    nas.reset()
+    put(R + "/tmp/f/MD5SUMS", sums)
+    check("a complete bundle passes", nas.sh("preflight.sh /tmp/f/old") == 0 and "all files of the bundle are intact" in nas.out, nas.out)
     refuse("damaged backup", both, lambda: put(R + "/tmp/f/old", OLD[:-1], "wb"))
     nas.reset()
     nas.sh(both[0])
@@ -295,17 +372,20 @@ def cuts(nas, quick):
             ("reinstall over an armed image", [area, probe, env, on], area, {"QTS", "OURS"}),
             ("uninstall", [area, probe, env, on], undo, {"QTS", "OURS"})):
         k, bad = 0, []
+        nas.reset()
+        for c in before:
+            nas.start() if c == "START" else nas.sh(c)
+        saved = nas.save()
         while True:
             k += 1
-            is_flash = None
+            is_flash = hit = None
             for mode in disk_modes + [m for m in flash_modes if m not in disk_modes]:
                 if is_flash is not None and mode not in (flash_modes if is_flash else disk_modes):
                     continue
-                nas.reset()
-                for c in before:
-                    nas.start() if c == "START" else nas.sh(c)
+                nas.restore(saved)
                 nas.sh(cmd, cut=(k, mode))
-                if not nas.cut:
+                hit = nas.cut
+                if not hit:
                     break
                 is_flash = "mtdblock4" in nas.log[-1]
                 total += 1
@@ -313,14 +393,73 @@ def cuts(nas, quick):
                 if not set(got) <= may | ({"OURS"} if NEW == nas.flash() else set()) or "QTS" not in got:
                     bad.append((k, mode, nas.log[-1], got))
                 rc = nas.sh(cmd)
-                if rc and not (cmd == env and "is armed" in nas.out):
+                if rc and cmd == env and "damaged block" in nas.out:
+                    rc = nas.sh(undo) or nas.flash() != OLD or nas.sh(probe) or nas.sh(cmd) or nas.flash() != NEW
+                if rc:
                     bad.append((k, mode, "second run failed", nas.out[-300:]))
                 if nas.start() not in ("QTS", "OURS"):
                     bad.append((k, mode, "bad start after the second run"))
-            if not nas.cut:
+            if not hit:
                 break
         check("%s: power cut at each of %d writes" % (name, k - 1), k > 1 and not bad, bad[:3])
     print("      %d power cuts simulated" % total)
+
+
+def one_bay(nas):
+    """Only the disk that QTS calls sda is there: that is port 1."""
+    nas.reset(disks=("sda",))
+    check("one disk only", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0 and nas.sh("arm.sh probe --write") == 0 and
+          nas.sh("write-uboot-env.sh /tmp/f/new /tmp/f/old --write") == 0 and nas.start() == "QTS" and nas.sh("arm.sh result") == 0 and
+          "port 1: U-Boot reads and writes" in nas.out and [nas.start() for _ in range(2)] == ["OURS", "QTS"], nas.out)
+    check("  arm.sh names the port", nas.sh("arm.sh show") == 0 and 'sda is "ide device 1" in U-Boot' in nas.out and "sdc" not in nas.out, nas.out)
+
+
+def review_cases(nas):
+    """Found by the independent review of 24 Dec 2026."""
+    area, env = "write-boot-area.sh /tmp/f/img /tmp/f/old --write", "write-uboot-env.sh /tmp/f/new /tmp/f/old --write"
+    undo = "uninstall.sh /tmp/f/old /tmp/f/new --write"
+    nas.reset()
+    good = open(R + "/proc/mdstat").read()
+    early = good.replace("sdb2[1] sda2[0]", "sda2[0]").replace("[2/2] [UU]\n\nunused", "[1/1] [U]\n\nunused")
+    assert early != good
+    put(R + "/proc/mdstat", early)
+    check("refuses before QTS starts its copy: md2 is [1/1] [U]", nas.sh(area) == 1 and not nas.log and "until 3 minutes" in nas.out, nas.out)
+    put(R + "/proc/mdstat", good)
+    put(R + "/proc/uptime", "70.10 3.00\n")
+    check("refuses in the first 3 minutes of QTS", nas.sh(area) == 1 and not nas.log and "until 3 minutes" in nas.out, nas.out)
+    put(R + "/proc/uptime", "412.05 380.11\n")
+    for c in (area, "arm.sh probe --write", env, "arm.sh on --write"):
+        assert nas.sh(c) == 0, nas.out
+    saved = nas.save()
+    for bad, ok in (("sdb", "sda"), ("sda", "sdb")):
+        nas.restore(saved)
+        nas.readonly(bad)
+        rc = nas.sh("arm.sh off --write")
+        check("%s refuses writes: arm.sh off still switches %s, and says so" % (bad, ok), rc == 1 and "could not be switched: " + bad in nas.out and
+              ok + ": image a off, image b off" in nas.out, (rc, nas.out))
+        nas.restore([saved[0], saved[1]] + [None, None])
+        rc = nas.sh(undo)
+        check("  uninstall still restores the flash", rc == 0 and nas.flash() == OLD and "WARNING: " + bad in nas.out and nas.start() == "QTS", (rc, nas.out))
+        nas.readonly(bad, False)
+    nas.restore(saved)
+    changed = mkenv.build([(n, "3" if n == "bootdelay" else v) for n, v in mkenv.parse(NEW)[0]])[0]
+    nas.flash(changed)
+    check("uninstall when a tool has changed a variable", nas.sh(undo) == 0 and nas.flash() == OLD and "bootdelay=3" in nas.out, nas.out)
+    nas.flash(env_block([("bootcmd", "something else")]))
+    check("uninstall refuses settings of somebody else", nas.sh(undo) == 1 and not any("mtdblock4" in x for x in nas.log), nas.out)
+    nas.restore(saved)
+    put(R + "/ctl/otherdev", "")
+    check("refuses if /dev/mtdblock4 is another partition", nas.sh(undo) == 1 and not nas.log and "not flash partition 4" in nas.out, nas.out)
+    os.unlink(R + "/ctl/otherdev")
+    # the tests replace "dd" for writing, so run the real one once: on a disk and on the flash
+    nas.reset()
+    before = FileDisk(nas.loops["sda"]).read(A + 2040, 700)
+    for c in ("dd if=/tmp/f/img of=/dev/sda bs=512 seek=%d count=%d conv=notrunc" % (A + 2048, len(IMG) // 512),
+              "dd if=/tmp/f/new of=/dev/mtdblock4 bs=262144 count=1 conv=notrunc"):
+        subprocess.run(["/usr/sbin/chroot", R, "/bin/busybox.real", *c.split()], capture_output=True, check=True, env={"PATH": "/bin"})
+    after = FileDisk(nas.loops["sda"]).read(A + 2040, 700)
+    check("the real dd writes exactly the right sectors", nas.flash() == NEW and after[4096:4096 + len(IMG)] == IMG and
+          after[:4096] == before[:4096] and after[4096 + len(IMG):] == before[4096 + len(IMG):])
 
 
 def shells(nas):
@@ -335,7 +474,7 @@ def shells(nas):
 def lint():
     """Only one line in all of boot/ may write flash, and only one may write a disk."""
     hits = {"flash": [], "disk": []}
-    for top in ("qts", "image", "pc"):
+    for top in ("qts", "common", "image", "pc"):
         for d, _, fs in os.walk(os.path.join(HERE, "..", top)):
             for f in fs:
                 if f.endswith(".pyc"):
@@ -350,16 +489,21 @@ def lint():
                     if 'of="/dev/$' in code or "of=/dev/sd" in code:
                         hits["disk"].append("%s:%d" % (f, i))
     check("one place writes flash, and it is mtd4", len(hits["flash"]) == 1 and hits["flash"][0].startswith("lib.sh"), hits["flash"])
-    check("one place per side writes disks", [h.split(":")[0] for h in hits["disk"]] in (["lib.sh"], ["lib.sh", "boot-ctl"]), hits["disk"])
+    check("one place writes disks", [h.split(":")[0] for h in hits["disk"]] == ["area.sh"], hits["disk"])
 
 
 if __name__ == "__main__":
     quick = "quick" in sys.argv[1:]
     lint()
+    joined = subprocess.run(["sh", HERE + "/../pc/join.sh", W + ".joined"], capture_output=True)
+    check("boot-ctl is up to date with its two sources", open(W + ".joined").read() == open(HERE + "/../boot-ctl").read(), joined.stderr)
     nas = Nas()
     try:
         flow(nas)
-        shells(nas)
+        one_bay(nas)
+        review_cases(nas)
+        if not NATIVE:
+            shells(nas)
         refusals(nas)
         flash_faults(nas)
         cuts(nas, quick)

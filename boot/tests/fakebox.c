@@ -42,6 +42,14 @@ int main(int argc, char **argv)
 		fclose(p);
 		return 0;
 	}
+	if (argc > 1 && !strcmp(argv[1], "sync")) return 0; // would flush the whole PC; everybody here reads the same cache
+	if (argc > 2 && !strcmp(argv[1], "uname") && !strcmp(argv[2], "-r")) { puts("3.4.6"); return 0; }
+	if (argc > 3 && !strcmp(argv[1], "ls") && !strcmp(argv[3], "/dev/mtdblock4")) { // a loop device here
+		printf("brw-------    1 0        0         31,   %d Dec 24 00:00 /dev/mtdblock4\n", access("/ctl/otherdev", F_OK) ? 4 : 2);
+		return 0;
+	}
+	for (int i = 1; i < argc; i++) // qemu-arm-static answers /proc/cpuinfo itself
+		if (!strcmp(argv[i], "/proc/cpuinfo")) argv[i] = "/proc/cpuinfo.nas";
 	const char *in = 0, *out = 0;
 	long bs = 512, seek = 0, count = -1;
 	if (argc > 1 && !strcmp(argv[1], "dd"))
@@ -54,7 +62,7 @@ int main(int argc, char **argv)
 		}
 	int flash = out && !strncmp(out, "/dev/mtd", 8);
 	if (!out || (!flash && strncmp(out, "/dev/sd", 7))) {
-		argv[0] = "busybox";
+		if (strstr(argv[0], "busybox")) argv[0] = "busybox"; // else: started under the name of a tool
 		execv("/bin/busybox.real", argv);
 		_exit(127);
 	}
@@ -80,7 +88,6 @@ int main(int argc, char **argv)
 	long flips = flash ? num("/ctl/fault", 0) : 0;
 	if (flips > 0) { buf[777] ^= 4; setnum("/ctl/fault", flips - 1); }
 	if (pwrite(fo, buf, done, (off_t)seek * bs) != done) return 1;
-	fsync(fo);
 	if (at == n) power_off();
 	return 0;
 }

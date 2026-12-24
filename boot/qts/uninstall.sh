@@ -25,16 +25,24 @@ case $(now) in
 "$(file_md5 "$NEW")") done=0 ;;
 *)
 	# A block with a bad checksum is what a power cut during a write leaves behind
-	env_ok "$T/now" && die "flash holds settings that are neither the backup nor ours. Nothing was changed"
-	say "flash holds a damaged block"
+	if ! env_ok "$T/now"; then
+		say "flash holds a damaged block"
+	elif env_vars "$T/now" | $BB grep -q '^fn_boot='; then
+		say "flash holds our settings, but something has changed them since:"
+		env_vars "$NEW" > "$T/a"
+		env_vars "$T/now" | while read -r line; do has_line "$line" < "$T/a" || say "  $line"; done
+	else
+		die "flash holds settings that are neither the backup nor ours. Nothing was changed"
+	fi
 	done=0
 	;;
 esac
 
-for d in sda sdb; do
+for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
-	flag_put $d a off
-	flag_put $d b off
+	# With the stock settings the markers do not matter, so a failing disk must not stop this
+	(flag_put $d a off) || say "WARNING: $d could not be switched off"
+	(flag_put $d b off) || say "WARNING: $d could not be switched off"
 done
 [ $done = 0 ] || { say "UNINSTALLED"; exit 0; }
 

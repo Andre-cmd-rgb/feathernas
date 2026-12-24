@@ -8,6 +8,7 @@ So this proves what the boot script does. It proves nothing about SATA timing or
 The U-Boot binary is private to the owner and is never copied. Pass its path (mtd0.bin of the backup).
 The addresses below belong to one exact build and are checked with a hash before anything runs.
 """
+import gc
 import hashlib
 import struct
 import zlib
@@ -19,7 +20,7 @@ BASE = 0x5FFE00                      # file offset 0 is loaded here (boot header
 CODE_END = 0x672628
 CODE_SHA256 = "18aa3aabb9ce5a1c5edbf9bdc26c4390f5d63a768765be48acb67ae36634b626"
 SECTOR = 512
-RAM = 512 * 1024 * 1024
+RAM = 128 * 1024 * 1024                # enough for everything the boot script touches
 FLASH = 0xF8000000
 ENV_OFF = 0x80000
 
@@ -50,16 +51,18 @@ class Result:
         self.how, self.regs, self.console, self.uart1, self.ide = None, None, "", [], []
         self.atags, self.flash_writes = {}, 0
         self.mem = None
+        self.timer_writes, self.watchdog = [], False
 
 
 class UBoot:
-    def __init__(self, path, flash, disks, button=False, fast_crc=True, power_cut_at=None):
+    def __init__(self, path, flash, disks, button=False, fast_crc=True, fast_cp=False, power_cut_at=None):
         blob = open(path, "rb").read()
         got = hashlib.sha256(blob[0x200:CODE_END - BASE]).hexdigest()
         if got != CODE_SHA256:
             raise SystemExit("this is not the U-Boot build these tests were written for: " + got)
         self.code_hash = got
         assert len(flash) == 16 * 1024 * 1024
+        gc.collect()                                           # frees the memory of earlier machines
         self.disks, self.button, self.r = disks, button, Result()
         self.power_cut_at, self.ide_writes = power_cut_at, 0
         uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -71,6 +74,8 @@ class UBoot:
         uc.mmio_map(0xF1000000, 0x100000, self._mmio_r, None, self._mmio_w, None)
         uc.mem_write(0x600000, blob[0x200:CODE_END - BASE])
         self._hooks(fast_crc)
+        if fast_cp:
+            self._fn(0x630178, self._cp)
         self._ide_init()
 
     # --- register file -------------------------------------------------------------------------
@@ -83,6 +88,8 @@ class UBoot:
 
     def _mmio_w(self, uc, off, size, val, _):
         self.mmio[off & ~3] = val
+        if off in (0x20300, 0x20324, 0x20108):
+            self.r.timer_writes.append((off, val))
 
     # --- helpers -------------------------------------------------------------------------------
     def reg(self, n):
@@ -103,6 +110,7 @@ class UBoot:
 
     def _stop(self, how):
         self.r.how = how
+        self.r.watchdog = bool(self.mmio.get(0x20300, 0) & 0x10 and self.mmio.get(0x20108, 0) & 2)
         self.r.regs = [self.reg("r%d" % i) for i in range(4)]
         self.uc.emu_stop()
 
@@ -159,6 +167,14 @@ class UBoot:
         if self.power_cut_at == ("after", self.ide_writes):
             return self._stop("POWERCUT")
         return n
+
+    def _cp(self):
+        """cp.l SOURCE TARGET COUNT: the 11 MB copy of the QTS system takes most of the time otherwise."""
+        a = [self.cstr(self.u32(self.reg("r3") + 4 * i), 64) for i in range(4)]
+        assert a[0] == "cp.l"
+        src, dst, n = (int(x, 16) for x in a[1:])
+        self.uc.mem_write(dst, bytes(self.uc.mem_read(src, n * 4)))
+        return 0
 
     # --- everything else that touches hardware ---------------------------------------------------
     def _hooks(self, fast_crc):

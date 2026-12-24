@@ -24,8 +24,10 @@ else
 	say "preflight passed"
 fi
 
+md2_quiet || die "QTS may still copy its swap mirror (md2), wait until 3 minutes after its start"
+
 DISKS=
-for d in sda sdb; do
+for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) DISKS="$DISKS $d" ;; esac
 done
 [ -n "$DISKS" ] || die "no usable disk"

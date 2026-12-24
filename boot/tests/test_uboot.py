@@ -105,12 +105,14 @@ VALID = [dict(a=True, b=True), dict(a=False, b=True), dict(a=True, b=False), dic
 def one(case):
     disks = [None if c is None else mkdisk(n, *c) for n, c in enumerate(case)]
     before = [flags_of(d) for d in disks]
-    r = start(NEW, disks)
+    r = start(NEW, disks, fast_cp=True)
     want, flags = model(case)
     after = [flags_of(d) for d in disks]
     errs = []
     if r.what != want or after != flags:
         errs.append("got %s %s, expected %s %s" % (r.what, after, want, flags))
+    if r.watchdog != (want != "QTS"):
+        errs.append("watchdog on: %s" % r.watchdog)
     if r.flash_writes:
         errs.append("a flash command was run")
     for n, d in enumerate(disks):
@@ -145,7 +147,7 @@ def explore(quick):
     cases.append((None, None))
     if quick:
         cases = random.Random(1).sample(cases, 150)
-    with multiprocessing.Pool(4, maxtasksperchild=50) as p:
+    with multiprocessing.Pool(int(os.environ.get("JOBS", "2")), maxtasksperchild=25) as p:
         errs = [e for r in p.imap_unordered(one, cases, 10) for e in r]
     check("%d combinations of markers, good and bad images, missing disks" % len(cases), not errs, errs[:3])
 
@@ -166,6 +168,18 @@ def termination():
         worst = max(worst, n)
         if f0 == f1:
             in_step = max(in_step, n)
+    # While QTS runs it may copy one disk's area over the other. The result is one of the states above, so the
+    # same limit holds again: it cannot give more tries than any other state
+    for f0, f1 in itertools.product(both, both):
+        for side in (0, 1):
+            d = [(f0, VALID[0]), (f1, VALID[0])]
+            while model(d)[0] != "QTS":
+                d = [(x, VALID[0]) for x in model(d)[1]]
+            keep = model(d)[1][side]
+            d, n = [(keep, VALID[0]), (dict(keep), VALID[0])], 0
+            while model(d)[0] != "QTS":
+                d, n = [(x, VALID[0]) for x in model(d)[1]], n + 1
+            worst = max(worst, n + 2)                       # both disks are equal now: at most 2
     check("unconfirmed starts before QTS: at most 2 with equal disks, at most 4 in any state",
           worst <= 4 and in_step <= 2, (worst, in_step))
 
@@ -244,6 +258,20 @@ def images():
     check("a kernel + ramdisk multi image also works", m.what == "IMG-mult" and "initrd" in m.atags, m.what)
 
 
+def watchdog():
+    d = lambda: [mkdisk(n, dict(a="FN1+", b="FN2-"), VALID[0]) for n in (0, 1)]
+    r = start(NEW, d())
+    check("our image starts with the watchdog at its maximum, U-Boot's own timer untouched", r.what == "IMG-0a" and r.watchdog and
+          r.timer_writes == [(0x20300, 3), (0x20324, 0xFFFFFFFF), (0x20108, 2), (0x20300, 0x13)], r.timer_writes)
+    refused = d()
+    for x in refused:
+        x.write(SLOT["a"], pad(uimage(b"IMG-arch" * 99, LOAD, LOAD, arch=5)))
+    r = start(NEW, refused)
+    check("bootm refuses the image after that: watchdog off again before QTS starts", r.what == "QTS" and not r.watchdog and r.timer_writes[4:] == [(0x20300, 3), (0x20108, 0)], r.timer_writes)
+    r = start(NEW, [None, None])
+    check("nothing to start: the watchdog registers are never touched", r.what == "QTS" and not r.timer_writes, r.timer_writes)
+
+
 def prior_art_claim():
     """Its docs say a damaged second image (bootm KERNEL INITRD) falls through to QTS. It resets instead."""
     env = [(n, "ide read 3000000 %x 10;bootm 3000000 3800000;run fn_stock" % SLOT["a"] if n == "bootcmd" else v) for n, v in STOCK_ENV]
@@ -261,6 +289,43 @@ def recovery():
     broken[0x200000:0x200040] = b"\xff" * 64
     r = UBoot(UB, bytes(broken), [None, None]).run()
     check("without a valid QTS kernel in flash U-Boot stops and waits (so mtd1 must never be touched)", r.how == "PROMPT", r.how)
+
+
+def stage2():
+    """QNAP's boot command copies 2 MB and then 9 MB, and both ends meet: in flash and in RAM. So one image of
+    up to 11 MB at 0x200000 starts without any change to the settings, even when they are destroyed."""
+    big = bytes(random.Random(5).getrandbits(8) for _ in range(1 << 16)) * 176
+
+    def flash(env, size):
+        f = bytearray(flash_image(env))
+        img = uimage(b"IMG-flash" + big[:size - 73], LOAD, LOAD)
+        f[0x200000:0x200000 + len(img)] = img
+        return bytes(f)
+
+    def go(env, size, disks=(None, None)):
+        u = UBoot(UB, flash(env, size), list(disks))
+        r = u.run()
+        ok = r.how == "BOOT" and bytes(u.uc.mem_read(r.regs[3], 9)) == b"IMG-flash" and bytes(u.uc.mem_read(r.regs[3] + 9, size - 73)) == big[:size - 73]
+        return "flash" if ok else r.how
+    limit = 11 << 20
+    off = [mkdisk(n, dict(a="\0\0\0\0", b="\0\0\0\0"), VALID[0]) for n in (0, 1)]
+    names = {"stock settings": (OLD, (None, None)), "erased settings": (b"\xff" * len(OLD), (None, None)),
+             "our settings, no disks": (NEW, (None, None)), "our settings, disks with markers off": (NEW, off)}
+    for name, (env, disks) in names.items():
+        check("stage 2: an 11 MB image in flash starts with %s" % name, go(env, limit, disks) == "flash", go(env, limit, disks))
+    check("stage 2: one byte more does not", go(NEW, limit + 1) == "PROMPT", go(NEW, limit + 1))
+    armed = [mkdisk(n, dict(a="FN1+", b="FN2+"), VALID[0]) for n in (0, 1)]
+    u = UBoot(UB, bytes(flash(NEW, limit)[:0x500000]) + b"\xff" * (11 << 20), armed)
+    r = u.run()
+    # In daily use: a good start from flash leaves the disk markers on "tried". U-Boot arms them on its way to
+    # the flash image, so the start after an unconfirmed one comes from the disk
+    tried, got = [mkdisk(n, dict(a="FN1-", b="\0\0\0\0"), VALID[0]) for n in (0, 1)], []
+    for _ in range(4):
+        v = UBoot(UB, flash(NEW, limit), tried)
+        q = v.run()
+        got.append(bytes(v.uc.mem_read(q.regs[3], 6)) if q.how == "BOOT" else q.how)
+    check("stage 2: unconfirmed starts go flash, disk, flash, disk", got == [b"IMG-fl", b"IMG-0a"] * 2, got)
+    check("stage 2: half-written flash with an armed copy on a disk: starts from the disk", r.how == "BOOT" and bytes(u.uc.mem_read(r.regs[3], 6)) == b"IMG-0a", r.how)
 
 
 def owner_block():
@@ -283,12 +348,17 @@ def slow_crc():
 
 if __name__ == "__main__":
     quick = "quick" in sys.argv[1:]
+    if "stage2" in sys.argv[1:]:
+        stage2()
+        sys.exit(bool(failed))
     owner_block()
+    stage2()
     slow_crc()
     torn_settings()
     faults()
     cuts()
     images()
+    watchdog()
     prior_art_claim()
     recovery()
     termination()

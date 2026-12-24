@@ -1,0 +1,425 @@
+#!/bin/sh
+# MADE BY boot/pc/join.sh FROM image/boot-ctl.in AND common/area.sh. DO NOT EDIT
+# Which image starts next. Runs in our own system, stage 1 (images in the boot area of the disks).
+#   boot-ctl good          this start works: confirm it. Must be called after every good start
+#   boot-ctl good first    the same, by hand, for the very first start on a NAS. See below
+#   boot-ctl state         prints: default=a next=a trial=0 failed=0 other=2026.11.30
+#   boot-ctl write b FILE  put a checked image into the slot that is not running, and read it back
+#   boot-ctl try b         start b once. If it is not confirmed, the start after that uses the old one
+#   boot-ctl rescue        the next start is QNAP's own system, the one after that ours again
+#   boot-ctl disk sdb      give a new disk (with our partitions) a copy of everything, so it can start too
+#   boot-ctl bays          one line "PORT DISK" for each disk in the two bays. Never eSATA or USB
+# "boot-ctl -n ..." only prints what would be written.
+#
+# How a start works: U-Boot takes the first armed marker (FN1+ = first choice, FN2+ = second choice), turns
+# it into "tried" (FN1- / FN2-) on both disks and only then starts the image. "good" arms it again.
+#
+# The very first start on a NAS cannot confirm itself. It may look fine from the inside and still be out of
+# reach. Somebody has to log in and say "boot-ctl good first" within 15 minutes, otherwise it restarts, and
+# U-Boot brings QTS back.
+HERE=${0%/*}
+# The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
+# Works with BusyBox 1.01 and bash 3.2 (QTS) as well as with a current BusyBox.
+#
+# Only disk_put writes to a disk: only to the disks named in INTERNAL, only inside the boot area, and it
+# only prints what it would do unless WRITE=1. Nothing in this file knows about flash.
+#
+# The caller sets HERE (the directory with layout.conf).
+
+BB=/bin/busybox
+WRITE=0
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+. "$HERE/layout.conf" || exit 1
+
+T=/tmp/feather.$$
+umask 077
+$BB mkdir "$T" || exit 1
+trap '$BB rm -rf "$T"' 0
+trap 'exit 1' 1 2 15
+
+die() { echo "STOPPED: $*" >&2; exit 1; }
+say() { echo "$*"; }
+
+# --- reading ------------------------------------------------------------------------------------
+hex() { $BB hexdump -v -e '1/1 "%02x"'; }
+md5() { $BB md5sum | $BB cut -d' ' -f1; }
+bytes() { set -- $($BB ls -ln "$1"); echo "$5"; }
+
+# CRC-32 of stdin as 8 hex digits, high byte first. gzip stores it at the end of its output.
+crc32() {
+	set -- $($BB gzip -c | $BB tail -c 8 | $BB hexdump -v -e '1/1 "%02x "')
+	echo "$4$3$2$1"
+}
+
+# Is this exact line in stdin?
+has_line() { $BB awk -v s="$1" '$0 == s { found = 1 } END { exit !found }'; }
+
+# Reads must come from the device, not from memory
+fresh() { $BB sync; $BB sync; echo 3 > /proc/sys/vm/drop_caches; }
+
+disk_get() { # DISK START COUNT: sectors of the boot area to stdout
+	$BB dd if="/dev/$1" bs=512 skip=$((AREA_LBA + $2)) count="$3" 2> /dev/null
+}
+
+file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
+
+# --- writing: the only place that touches a disk --------------------------------------------------
+disk_put() { # DISK START COUNT FILE WHAT
+	case " $INTERNAL " in *" $1 "*) ;; *) die "disk_put: $1 is not a built-in disk" ;; esac
+	[ "$2" -ge 0 ] && [ "$3" -gt 0 ] && [ $(($2 + $3)) -le "$AREA_SECTORS" ] || die "disk_put: $2+$3 is outside the boot area"
+	[ -b "/dev/$1" ] && [ -f "$4" ] || die "disk_put: /dev/$1 or $4 is missing"
+	[ "$(bytes "$4")" -le $(($3 * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
+	if [ "$WRITE" != 1 ]; then
+		say "would write  /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+		return 0
+	fi
+	say "writing      /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+	$BB dd if="$4" of="/dev/$1" bs=512 seek=$((AREA_LBA + $2)) count="$3" conv=notrunc 2> /dev/null || die "writing /dev/$1 failed"
+}
+
+# A legacy uImage for this board, padded with zeros to whole sectors, with our load address
+image_ok() { # FILE. Sets IMG_SECTORS, or WHY
+	WHY="not found"
+	[ -f "$1" ] || return 1
+	local n h size full rest
+	n=$(bytes "$1")
+	WHY="size $n is not a multiple of 512, or larger than a slot"
+	[ $((n % 512)) = 0 ] && [ "$n" -gt 512 ] && [ $((n / 512)) -le "$SLOT_SECTORS" ] || return 1
+	h=$($BB dd if="$1" bs=64 count=1 2> /dev/null | hex)
+	WHY="this is not a uImage"
+	[ "$(echo "$h" | $BB cut -c1-8)" = 27051956 ] || return 1
+	WHY="load address or entry point is not $IMAGE_LOAD (0x02000000)"
+	[ $((0x$(echo "$h" | $BB cut -c33-40))) = "$IMAGE_LOAD" ] && [ $((0x$(echo "$h" | $BB cut -c41-48))) = "$IMAGE_LOAD" ] || return 1
+	WHY="not an uncompressed ARM Linux kernel image"
+	[ "$(echo "$h" | $BB cut -c57-64)" = 05020200 ] || return 1
+	WHY="the header checksum is wrong"
+	{ $BB dd if="$1" bs=4 count=1; $BB dd if=/dev/zero bs=4 count=1; $BB dd if="$1" bs=8 skip=1 count=7; } 2> /dev/null > "$T/head"
+	[ "$(crc32 < "$T/head")" = "$(echo "$h" | $BB cut -c9-16)" ] || return 1
+	size=$((0x$(echo "$h" | $BB cut -c25-32)))
+	WHY="the file does not have the size that its header says"
+	[ $((size + 64)) -le "$n" ] && [ $((size + 64 + 511)) -ge "$n" ] || return 1
+	WHY="the data checksum is wrong"
+	full=$((size / 64)) rest=$((size % 64))
+	{
+		$BB dd if="$1" bs=64 skip=1 count=$full
+		[ $rest = 0 ] || $BB dd if="$1" bs=1 skip=$((64 + full * 64)) count=$rest
+	} 2> /dev/null > "$T/data"
+	[ "$(crc32 < "$T/data")" = "$(echo "$h" | $BB cut -c49-56)" ] || return 1
+	$BB rm -f "$T/data"
+	IMG_SECTORS=$((n / 512)) WHY=
+}
+
+# --- disks --------------------------------------------------------------------------------------
+# Disk names say nothing: on this board QTS calls port 0 "sdb", and eSATA and USB disks get names too. The
+# two bays are the two ports of the sata_mv controller. The kernel numbers its hosts in port order, and
+# U-Boot's "ide device" is the port number: both use the registers at f1082000 for 0 and f1084000 for 1.
+mv_hosts() {
+	local h
+	for h in /sys/class/scsi_host/host*; do
+		[ "$($BB cat "$h/proc_name" 2> /dev/null)" = sata_mv ] && echo "${h##*/host}"
+	done | $BB sort -n
+}
+bays() { # one line "PORT DISK" for every disk in a bay
+	local d h x n hosts
+	hosts=$(mv_hosts)
+	# On this board no sata_mv means no bays. Anything else could take an eSATA disk for one
+	[ -n "$hosts" ] || ! $BB grep -qi 'kirkwood\|88f6282\|feroceon' /proc/cpuinfo || return 0
+	n=0
+	for d in /sys/block/sd*; do
+		if [ -z "$hosts" ]; then
+			# Not this board at all (emulator): every ATA disk that is not on USB
+			case $($BB ls -l "$d") in */usb*) continue ;; esac
+			case $($BB cat "$d/device/vendor" 2> /dev/null) in ATA*) echo "$n ${d##*/}"; n=$((n + 1)) ;; esac
+			continue
+		fi
+		# "device" points to .../HOST:0:0:0. What comes before that differs between kernels
+		h=$($BB ls -l "$d/device" 2> /dev/null | $BB sed -n 's|.*/\([0-9]*\):[0-9]*:[0-9]*:[0-9]*$|\1|p')
+		n=0
+		for x in $hosts; do
+			[ "$x" = "$h" ] && echo "$n ${d##*/}"
+			n=$((n + 1))
+		done
+	done | $BB sort -n
+}
+bay_disks() { bays | $BB cut -d' ' -f2 | $BB tr '\n' ' '; }
+
+part() { $BB cat "/sys/block/$1/$1$2/$3" 2> /dev/null; } # DISK NUMBER start|size
+
+# Where may the boot area go on this disk? "swap" = unused end of QNAP's swap partition,
+# "own" = partition 1 of our layout. Anything else: hands off.
+area_place() { # DISK
+	[ -b "/dev/$1" ] || { echo missing; return; }
+	[ "$($BB cat "/sys/block/$1/queue/logical_block_size" 2> /dev/null)" = 512 ] || { echo unknown; return; }
+	if [ "$(part "$1" 1 start)" = "$AREA_LBA" ] && [ "$(part "$1" 1 size)" = "$AREA_SECTORS" ]; then
+		echo own
+	elif [ "$(part "$1" 2 start)" = 1060296 ] && [ "$(part "$1" 2 size)" = 1060284 ]; then
+		echo swap
+	else
+		echo unknown
+	fi
+}
+
+area_is_ours() { # DISK: is there already a boot area of ours?
+	[ "$(disk_get "$1" "$HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$AREA_MAGIC" ]
+}
+
+flag_file() { # WORD: makes a marker sector, prints its file name. "off" = zeros
+	if [ "$1" = off ]; then
+		$BB dd if=/dev/zero of="$T/flag" bs=512 count=1 2> /dev/null
+	else
+		$BB awk 'BEGIN { for (i = 0; i < 128; i++) printf "%s", "'"$1"'" }' > "$T/flag"
+	fi
+	[ "$(bytes "$T/flag")" = 512 ] || die "cannot make a marker"
+	echo "$T/flag"
+}
+
+flag_get() { # DISK a|b: FN1+ FN1- FN2+ FN2- off damaged
+	local at w
+	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	disk_get "$1" "$at" 1 > "$T/sector"
+	w=$($BB dd if="$T/sector" bs=4 count=1 2> /dev/null | $BB tr -d '\000')
+	case " $FLAG_WORDS " in *" $w "*) ;; *) w=off ;; esac
+	[ "$(file_md5 "$(flag_file "$w")")" = "$(file_md5 "$T/sector")" ] || w=damaged
+	echo "$w"
+}
+
+flag_put() { # DISK a|b WORD, written and read back
+	local at
+	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
+	[ "$WRITE" = 1 ] || return 0
+	fresh
+	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
+}
+
+show_markers() {
+	local d
+	bays | $BB sed 's/^\([0-9]*\) \(.*\)/\2 is "ide device \1" in U-Boot/'
+	for d in $INTERNAL; do
+		case $(area_place $d) in
+		missing) say "$d: no disk" ;;
+		unknown) say "$d: unknown partitions, not touched" ;;
+		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b)"; else say "$d: no boot area yet"; fi ;;
+		esac
+	done
+}
+
+INTERNAL=$(bay_disks)
+WRITE=1
+say() { [ "$WRITE" = 1 ] || echo "$*"; }
+[ "$1" = -n ] && { WRITE=0; shift; }
+
+other() { [ "$1" = a ] && echo b || echo a; }
+word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+at() { eval "echo \$$1_$2"; } # FLAG|INFO|SLOT a|b
+head_of() { disk_get "$1" "$(at SLOT "$2")" 1 | md5; } # identifies an image: size, date and checksum are in it
+
+info() { # DISK SLOT confirmed|fails: a number
+	local v
+	v=$(disk_get "$1" "$(at INFO "$2")" 1 | $BB tr '\000' '\n' | $BB sed -n "s/^$3=\([0-9]\)\$/\1/p")
+	echo "${v:-0}"
+}
+info_put() { # DISK SLOT CONFIRMED FAILS
+	[ "$(info "$1" "$2" confirmed) $(info "$1" "$2" fails)" = "$3 $4" ] && return
+	$BB dd if=/dev/zero of="$T/info" bs=512 count=1 2> /dev/null
+	{ echo "confirmed=$3"; echo "fails=$4"; } | $BB dd of="$T/info" conv=notrunc 2> /dev/null
+	disk_put "$1" "$(at INFO "$2")" 1 "$T/info" "note: image $2 confirmed=$3 fails=$4"
+}
+mark() { [ "$(flag_get "$1" "$2")" = "$3" ] || flag_put "$1" "$2" "$3"; } # no write if nothing changes
+
+copy_slot() { # FROM TO SLOT. The marker of the target stays off
+	mark "$2" "$3" off
+	disk_get "$1" "$(at SLOT "$3")" "$SLOT_SECTORS" > "$T/slot"
+	disk_put "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" "$T/slot" "image $3, copied from $1"
+	if [ "$WRITE" = 1 ]; then
+		fresh
+		[ "$(disk_get "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" | md5)" = "$(file_md5 "$T/slot")" ] || die "$2: image $3 reads back differently"
+	fi
+	$BB rm -f "$T/slot"
+	info_put "$2" "$3" "$(info "$1" "$3" confirmed)" "$(info "$1" "$3" fails)"
+}
+
+slot_ok() { # DISK SLOT: is there a complete image? Reads all of it
+	disk_get "$1" "$(at SLOT "$2")" 1 > "$T/first"
+	local size
+	[ "$($BB dd if="$T/first" bs=4 count=1 2> /dev/null | hex)" = 27051956 ] || return 1
+	size=$((0x$($BB dd if="$T/first" bs=4 skip=3 count=1 2> /dev/null | hex)))
+	[ "$size" -gt 0 ] && [ "$size" -le $((SLOT_SECTORS * 512 - 64)) ] || return 1
+	disk_get "$1" "$(at SLOT "$2")" $(((size + 64 + 511) / 512)) > "$T/slot"
+	image_ok "$T/slot"
+}
+
+# Disks with a boot area of ours, and the one this system was started from
+DISKS= FROM=
+for d in $INTERNAL; do
+	case $(area_place "$d") in swap | own) area_is_ours "$d" && DISKS="$DISKS $d" ;; esac
+done
+RUN=$(word feather.slot)
+case $RUN in a | b) ;; *) RUN= ;; esac
+FROM=$(bays | $BB sed -n "s/^$(word feather.disk) //p")
+case " $DISKS " in *" ${FROM:-none} "*) ;; *) FROM= ;; esac
+# The disk may have been pulled since. Then any disk that was marked "tried" for this start will do
+[ -n "$FROM" ] || for d in $DISKS; do
+	case $(flag_get "$d" "${RUN:-a}") in *-) FROM=$d ;; esac
+done
+need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started from a boot area"; }
+
+first_start() { [ "$(info "$FROM" a confirmed)$(info "$FROM" b confirmed)" = 00 ]; }
+
+# Restart in 15 minutes unless somebody confirms by hand. Only once per start
+last_chance() {
+	[ "$WRITE" = 1 ] && [ ! -e /run/feather/first-start ] || return 0
+	$BB mkdir -p /run/feather
+	$BB touch /run/feather/first-start
+	$BB setsid $BB sh -c "$BB sleep ${FIRST_WAIT:-900} && [ ! -e /run/feather/confirmed ] || exit
+		echo 'nobody confirmed this start: back to QTS' > /dev/kmsg
+		/sbin/reboot; $BB sleep 90; echo b > /proc/sysrq-trigger" < /dev/null > /dev/null 2>&1 &
+}
+
+settle() { # DISK: brings one disk to the state that "good" has decided on
+	local s
+	# A disk with other images (it was away during an update) gets ours first
+	[ "$1" = "$FROM" ] || for s in $RUN $o; do
+		[ "$(head_of "$1" $s)" = "$(head_of "$FROM" $s)" ] || copy_slot "$FROM" "$1" $s
+	done
+	# In this order one of the two is armed at any moment
+	if [ $case = retry ]; then
+		info_put "$1" "$o" 1 "$n"
+		mark "$1" "$RUN" FN2+
+		mark "$1" "$o" FN1+
+	else
+		info_put "$1" "$RUN" 1 0
+		mark "$1" "$RUN" FN1+
+		[ $case != replace ] || info_put "$1" "$o" 0 1
+		mark "$1" "$o" "$back"
+	fi
+}
+
+good() { # [first]
+	[ -n "$RUN" ] || die "this system was not started from a boot area"
+	if [ -z "$FROM" ]; then
+		# U-Boot has read this system from a disk a moment ago, so a kernel without that disk is broken
+		last_chance
+		die "the disk this system came from cannot be found. Restart in 15 minutes. To look around: touch /run/feather/confirmed"
+	fi
+	if first_start && [ "$1" != first ]; then
+		last_chance
+		die "first start on this NAS. Say \"$0 good first\" by hand within 15 minutes, or it goes back to QTS"
+	fi
+	local o d n case=normal back=off done= bad=
+	o=$(other "$RUN")
+	case "$(flag_get "$FROM" "$RUN") $(flag_get "$FROM" "$o")" in
+	FN2?\ FN1?)
+		# We are the second choice: the first one was tried and not confirmed. If it has worked before,
+		# probably somebody pulled the plug, and it gets another chance. Otherwise we replace it
+		case=replace
+		n=$(($(info "$FROM" "$o" fails) + 1))
+		[ "$(info "$FROM" "$o" confirmed)" = 1 ] && [ $n -le 2 ] && case=retry
+		;;
+	*)
+		# We are the first choice. The other image is the way back, if it ever worked
+		[ "$(info "$FROM" "$o" confirmed)" != 1 ] || back=FN2+
+		;;
+	esac
+	# Our own disk first. One failing disk must not keep the other from being confirmed
+	for d in $FROM $DISKS; do
+		case " $done $bad " in *" $d "*) continue ;; esac
+		if (settle "$d"); then done="$done $d"; else bad="$bad $d"; echo "WARNING: $d could not be updated, it may be failing" >&2; fi
+	done
+	[ -n "$done" ] || die "no disk could be written, this start is not confirmed"
+	[ "$WRITE" != 1 ] || { $BB mkdir -p /run/feather && $BB touch /run/feather/confirmed; }
+}
+
+state() {
+	[ -n "$RUN" ] || { echo "trial=0 failed=0"; return; }
+	# Started from a disk that the kernel does not see: never call that a good system
+	[ -n "$FROM" ] || { echo "trial=1 failed=0"; return; }
+	local o fo def next trial=0 failed=0 name=
+	o=$(other "$RUN") def=$RUN next=$RUN
+	fo=$(flag_get "$FROM" "$o")
+	[ "$(info "$FROM" "$RUN" confirmed)" = 1 ] || trial=1
+	[ "$trial$(info "$FROM" "$o" confirmed)" != 11 ] || def=$o
+	[ "$fo" != FN1+ ] || next=$o
+	# The other one was the first choice, never worked, and is not waiting for its first try
+	case "$(info "$FROM" "$o" confirmed)$(info "$FROM" "$o" fails) $fo" in 0?\ FN1- | 01\ off) failed=1 ;; esac
+	disk_get "$FROM" "$(at SLOT "$o")" 1 > "$T/first"
+	[ "$($BB dd if="$T/first" bs=4 count=1 2> /dev/null | hex)" != 27051956 ] ||
+		name=$($BB dd if="$T/first" bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-')
+	echo "default=$def next=$next trial=$trial failed=$failed other=${name#feathernas-}"
+}
+
+write() { # SLOT FILE
+	case $1 in a | b) ;; *) die "slot a or b" ;; esac
+	[ -n "$DISKS" ] || die "no disk with a boot area"
+	[ "$1" != "$RUN" ] || die "slot $1 is running now"
+	image_ok "$2" || die "$2: $WHY"
+	local d want
+	want=$(file_md5 "$2")
+	for d in $DISKS; do mark "$d" "$1" off; done
+	for d in $DISKS; do
+		info_put "$d" "$1" 0 0
+		disk_put "$d" "$(at SLOT "$1")" "$IMG_SECTORS" "$2" "image $1"
+	done
+	[ "$WRITE" = 1 ] || return 0
+	fresh
+	for d in $DISKS; do
+		[ "$(disk_get "$d" "$(at SLOT "$1")" "$IMG_SECTORS" | md5)" = "$want" ] || die "$d: the image reads back differently"
+	done
+}
+
+try() { # SLOT
+	need_run
+	[ "$1" = "$(other "$RUN")" ] || die "slot $1 is running now, or there is no such slot"
+	[ "$(info "$FROM" "$RUN" confirmed)" = 1 ] || die "the running system is not confirmed yet"
+	local d
+	for d in $DISKS; do slot_ok "$d" "$1" || die "$d: slot $1 has no complete image: $WHY"; done
+	# New one first: whatever happens in between, one of the two is armed
+	for d in $DISKS; do info_put "$d" "$1" 0 0; mark "$d" "$1" FN1+; done
+	for d in $DISKS; do mark "$d" "$RUN" FN2+; done
+}
+
+rescue() {
+	[ -n "$DISKS" ] || die "no disk with a boot area"
+	local d s w bad=
+	for d in $DISKS; do
+		for s in a b; do
+			w=$(flag_get "$d" $s)
+			case $w in *+) (mark "$d" $s "${w%+}-") || bad="$bad $d" ;; esac
+		done
+	done
+	[ -z "$bad" ] || die "could not be switched:$bad. The next start may be featherNAS again"
+}
+
+disk() { # DISK
+	case " $INTERNAL " in *" $1 "*) ;; *) die "$1 is not a built-in disk" ;; esac
+	[ "$(area_place "$1")" = own ] || die "$1 does not have our partitions"
+	[ "$1" != "$FROM" ] || return 0
+	local s d
+	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done
+	if ! area_is_ours "$1"; then
+		$BB dd if=/dev/zero of="$T/zero" bs=512 count="$SLOT_a" 2> /dev/null
+		disk_put "$1" 0 "$SLOT_a" "$T/zero" "zeros: clears markers and settings"
+		if [ -z "$FROM" ]; then
+			# No other disk to copy from: an empty area, which can at least hold settings and updates
+			echo "$AREA_MAGIC" | $BB dd of="$T/zero" conv=notrunc 2> /dev/null
+			disk_put "$1" "$HEAD" "$SLOT_a" "$T/zero" "name of the area"
+			return
+		fi
+		disk_get "$FROM" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) > "$T/set"
+		disk_put "$1" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) "$T/set" "settings, copied from $FROM"
+	fi
+	[ -n "$FROM" ] || return 0
+	for s in a b; do copy_slot "$FROM" "$1" $s; done
+	disk_get "$FROM" "$HEAD" 1 > "$T/name"
+	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
+	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
+}
+
+case "$1 $#" in
+"good 1" | "state 1" | "rescue 1" | "bays 1") "$1" ;;
+"good 2" | "try 2" | "disk 2" | "write 3") "$@" ;;
+*) $BB sed -n '3,12s/^#   //p' "$0" >&2; exit 2 ;;
+esac
+$BB sync

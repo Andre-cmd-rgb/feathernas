@@ -4,7 +4,8 @@
 #   sh write-uboot-env.sh NEW mtd4.bin --write    does it
 # NEW comes from boot/pc/mkenv.py, mtd4.bin is the backup it was made from. Keep both on the PC as well.
 # Refuses unless flash holds exactly the backup. Reads back and puts the backup back if anything differs.
-# A power cut during the write is safe: U-Boot then finds a bad checksum and starts QTS by itself.
+# A power cut during the write is safe: U-Boot then finds a bad checksum and starts QTS by itself. After
+# that, uninstall.sh puts the backup back, and this script can run again.
 case $0 in */*) HERE=${0%/*} ;; *) HERE=. ;; esac
 HERE=$(cd "$HERE" && pwd)
 . "$HERE/lib.sh"
@@ -26,6 +27,10 @@ if [ "$(now)" = "$new_md5" ]; then
 	exit 0
 fi
 
+$BB dd if=$FLASH_DEV of="$T/now" bs=262144 count=1 2> /dev/null
+env_ok "$T/now" || die "flash holds a damaged block, probably a write that was cut off. Put the backup back first:
+  sh uninstall.sh $OLD $NEW --write"
+
 sh "$HERE/preflight.sh" "$OLD" > "$T/pre" || { $BB cat "$T/pre"; die "preflight failed"; }
 say "preflight passed, flash holds exactly the backup"
 
@@ -39,7 +44,7 @@ say "new settings: every stock variable unchanged, way back to QTS present"
 
 # The first start with new settings must end in QTS, so no image may be armed yet
 n=0
-for d in sda sdb; do
+for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
 	n=$((n + 1))
 	case "$(flag_get $d a) $(flag_get $d b)" in

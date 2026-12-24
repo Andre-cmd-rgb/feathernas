@@ -1,0 +1,4 @@
+#!/bin/sh
+# Next start: QNAP's own system from flash, once. The power-on after that starts featherNAS again.
+# Called by the web page. Does not restart by itself: call /sbin/reboot afterwards.
+exec "${0%/*}/boot-ctl" rescue
