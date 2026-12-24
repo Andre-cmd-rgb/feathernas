@@ -210,6 +210,9 @@ async function test() {
 	await go('home');
 	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 200), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
 
+	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
+	ok(phone || W.scrollHeight <= innerHeight, 'a short page does not scroll', [W.scrollHeight, innerHeight]);
+
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
 	for (const first of [true, false]) {
 		Object.assign(nas.hello, { phase: 'claim', first_start: first, user: null, token: null });

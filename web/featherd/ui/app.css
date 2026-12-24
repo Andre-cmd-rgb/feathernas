@@ -82,6 +82,8 @@ small, .soft { color: var(--soft); }
 code { font: .867rem/1.4 "Cascadia Mono", Consolas, ui-monospace, monospace; }
 svg { display: block; flex: none; }
 .pic { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* Only for screen readers. At the end of the page it would make it one pixel too high */
+body > .sr { top: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* --- Frame: name and pages above, on wide screens at the side, on phones the pages are at the bottom --- */
