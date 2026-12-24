@@ -10,6 +10,7 @@
 #   boot-ctl rescue        the next start is QNAP's own system, the one after that ours again
 #   boot-ctl disk sdb      give a new disk (with our partitions) a copy of everything, so it can start too
 #   boot-ctl bays          one line "PORT DISK" for each disk in the two bays. Never eSATA or USB
+#   boot-ctl spare         puts a copy of this version into the second slot if that is empty. "good" does it later
 # "boot-ctl -n ..." only prints what would be written.
 #
 # How a start works: U-Boot takes the first armed marker (FN1+ = first choice, FN2+ = second choice), turns
@@ -71,13 +72,22 @@ slot_ok() { # DISK SLOT: is there a complete image? Reads all of it
 # one. "borrowed": from another NAS, but its settings are in use because there were no others
 JUDGED=/run/feather/foreign
 judged() { $BB sed -n "s/^$1 $($BB cat "/sys/block/$1/diskseq" 2> /dev/null) //p" $JUDGED 2> /dev/null; }
+# A disk that is there but answers no read would hold up everything. The start of the system finds such disks and lists
+# them in this file, a line "DISK NUMBER" for each. They count as absent
+SILENT=/run/feather/silent
+listed() { $BB grep -qx "$1 $($BB cat "/sys/block/$1/diskseq" 2> /dev/null)" "$2" 2> /dev/null; } # DISK FILE
+silent() { listed "$1" $SILENT; }
 # May COMMAND use this disk? What writes waits up to a minute for a disk that has only just appeared
 WAITED=0
 usable() { # DISK COMMAND
 	local v
+	if silent "$1"; then
+		case $2 in good | write | try | spare | rescue) echo "$1 is left alone: it does not answer" >&2 ;; esac
+		return 1
+	fi
 	v=$(judged "$1")
 	case $2 in
-	good | write | try)
+	good | write | try | spare)
 		while [ -z "$v" ] && [ $WAITED -lt 60 ]; do
 			$BB sleep 1
 			WAITED=$((WAITED + 1))
@@ -86,7 +96,7 @@ usable() { # DISK COMMAND
 	esac
 	case $2:$v in
 	*:own | good:borrowed | try:borrowed) return 0 ;;
-	good:* | write:* | try:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
+	good:* | write:* | try:* | spare:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
 	*:foreign) return 1 ;;
 	esac
 }
@@ -105,14 +115,40 @@ FROM=$(bays | $BB sed -n "s/^$(word feather.disk) //p")
 GUEST=
 [ "$(judged "${FROM:-none}")" != foreign ] || GUEST=1
 case " $DISKS " in *" ${FROM:-none} "*) ;; *) FROM= ;; esac
-# The disk may have been pulled since. Then any disk that was marked "tried" for this start will do
+# The disk may have been pulled since, or it answers no more. Then any disk that was marked "tried" for this start will
+# do, or one that "good" has brought in line with this system since then
+IN_LINE=/run/feather/boot-ctl.disks
 [ -n "$FROM" ] || for d in $DISKS; do
-	case $GUEST:$(flag_get "$d" "${RUN:-a}"):$(info "$d" "${RUN:-a}" confirmed) in
+	f=$(flag_get "$d" "${RUN:-a}")
+	if listed "$d" $IN_LINE && [ "$1:$f" != good:FN2+ ]; then FROM=$d; fi
+	case $GUEST:$f:$(info "$d" "${RUN:-a}" confirmed) in
 	:*-:? | 1:*-:1 | 1:FN1+:1) FROM=$d ;;
 	1:FN2+:1) [ "$1" = good ] || FROM=$d ;; # a new version of ours still waits for its trial: "good" must not end that
 	esac
 done
 need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started from a boot area"; }
+
+# Everything that writes holds this lock until it ends. Only "spare" takes long. Whoever has to wait for it, stops it: it
+# starts again after the next start of the NAS. Its number is in the file. A "dd" that still writes holds the lock as well
+LOCK=/run/feather/boot-ctl.lock
+lock() { # SECONDS to wait at most
+	[ -d /run/feather ] && (: >> $LOCK) 2> /dev/null || return 0
+	exec 7<> $LOCK
+	local i=0 pid
+	while :; do
+		$BB flock -n 7 2> /dev/null
+		case $? in
+		0) : > $LOCK; return 0 ;;
+		1) ;;
+		*) return 0 ;; # this BusyBox cannot lock
+		esac
+		[ $i -lt "$1" ] || return 1
+		pid=$($BB cat $LOCK)
+		[ -z "$pid" ] || kill "$pid" 2> /dev/null
+		$BB sleep 1
+		i=$((i + 1))
+	done
+}
 
 first_start() { [ "$(info "$FROM" a confirmed)$(info "$FROM" b confirmed)" = 00 ]; }
 
@@ -123,7 +159,7 @@ last_chance() {
 	$BB touch /run/feather/first-start
 	$BB setsid $BB sh -c "$BB sleep ${FIRST_WAIT:-900} && [ ! -e /run/feather/confirmed ] || exit
 		echo 'nobody confirmed this start: back to QTS' > /dev/kmsg
-		/sbin/reboot; $BB sleep 90; echo b > /proc/sysrq-trigger" < /dev/null > /dev/null 2>&1 &
+		/sbin/reboot; $BB sleep 90; echo b > /proc/sysrq-trigger" < /dev/null > /dev/null 2>&1 7>&- &
 }
 
 settle() { # DISK: brings one disk to the state that "good" has decided on
@@ -177,7 +213,108 @@ good() { # [first]
 		if (settle "$d"); then done="$done $d"; else bad="$bad $d"; echo "WARNING: $d could not be updated, it may be failing" >&2; fi
 	done
 	[ -n "$done" ] || die "no disk could be written, this start is not confirmed"
-	[ "$WRITE" != 1 ] || { $BB mkdir -p /run/feather && $BB touch /run/feather/confirmed; }
+	[ "$WRITE" = 1 ] || return 0
+	$BB mkdir -p /run/feather && $BB touch /run/feather/confirmed
+	for d in $done; do echo "$d $($BB cat "/sys/block/$d/diskseq" 2> /dev/null)"; done > $IN_LINE
+	spare_later
+}
+
+# With one version only, a single power cut during a start would lead to QNAP's system. So an EMPTY second slot gets a
+# copy of the confirmed version. It is written without its first sector, read back on every disk, and only then come
+# the first sector, which makes it an image, and after one more comparison the marker. So a power cut leaves an empty
+# slot or a complete copy, and nobody starts either before the marker is there.
+spare_later() { # in the background: nothing waits for it
+	[ "${SPARE_WAIT:-60}" != never ] || return 0
+	local log=/dev/null
+	[ ! -c /dev/kmsg ] || log=/dev/kmsg
+	$BB setsid $BB sh -c "$BB sleep ${SPARE_WAIT:-60}; exec $BB sh $HERE/boot-ctl spare" < /dev/null > $log 2>&1 7>&- 8>&- 9>&- & # nor may it keep a lock of whoever called us
+}
+
+NOTE=/run/feather/notes/spare # the page shows it, without the red light
+
+looks() { # DISK SLOT: empty, copy (of $T/copy), other or damaged
+	disk_get "$1" "$(at SLOT "$2")" 1 > "$T/first"
+	[ "$(bytes "$T/first")" = 512 ] || { echo damaged; return; }
+	if [ "$($BB dd if="$T/first" bs=4 count=1 2> /dev/null | hex)" = 27051956 ]; then
+		slot_ok "$1" "$2" || { echo damaged; return; }
+		[ "$(file_md5 "$T/slot")" = "$(file_md5 "$T/copy")" ] && echo copy || echo other
+	# No header. But the kernel behind it, or a note about it, says that there was an image
+	elif [ "$($BB dd if="$T/first" bs=4 skip=25 count=1 2> /dev/null | hex)" = 18286f01 ] || [ "$(info "$1" "$2" confirmed)$(info "$1" "$2" fails)" != 00 ]; then
+		echo damaged
+	else
+		echo empty
+	fi
+}
+
+fill() { # DISK SLOT: $T/copy without its first sector, in pieces, so that others get at the disk
+	local p=1 n
+	while [ $p -lt "$IMG_SECTORS" ]; do
+		n=$((IMG_SECTORS - p))
+		[ $n -le 2048 ] || n=2048
+		$BB dd if="$T/copy" of="$T/part" bs=512 skip=$p count=$n 2> /dev/null
+		disk_put "$1" $(($(at SLOT "$2") + p)) $n "$T/part" "image $2" > /dev/null
+		p=$((p + n))
+		$BB sleep "${SPARE_PAUSE:-1}"
+	done
+}
+
+reads_back() { # DISK SLOT FIRST: is everything from sector FIRST on the same as in $T/copy?
+	[ "$(disk_get "$1" $(($(at SLOT "$2") + $3)) $((IMG_SECTORS - $3)) | md5)" = "$($BB dd if="$T/copy" bs=512 skip="$3" 2> /dev/null | md5)" ]
+}
+
+spare() {
+	need_run
+	[ "$WRITE" != 1 ] || {
+		$BB renice -n 19 -p $$ > /dev/null 2>&1
+		lock 0 || return 0 # somebody else is writing
+		echo $$ > $LOCK
+	}
+	local o d look= empty= full= ok= bad=
+	o=$(other "$RUN")
+	for d in $DISKS; do
+		# Only where this version is confirmed and the first choice, and the other slot is not in use
+		[ "$(info "$d" "$RUN" confirmed) $(flag_get "$d" "$RUN") $(flag_get "$d" "$o")" = "1 FN1+ off" ] && look="$look $d"
+	done
+	[ -n "$look" ] || return 0
+	slot_ok "$FROM" "$RUN" || die "the running version cannot be read back from $FROM: $WHY" # sets IMG_SECTORS
+	$BB mv "$T/slot" "$T/copy"
+	for d in $look; do
+		case $(looks "$d" "$o") in
+		empty) empty="$empty $d" ;;
+		copy) full="$full $d" ;; # a power cut came before the marker, or it failed to start and still is the same
+		damaged)
+			bad="$bad $d"
+			echo "$d: slot $o holds a damaged version. It is left alone" ;;
+		esac
+	done
+	if [ "$WRITE" = 1 ] && [ -n "$bad" ]; then
+		$BB mkdir -p "${NOTE%/*}"
+		echo "The second copy of the system on the disks is damaged. The next update replaces it." > $NOTE
+	fi
+	[ -n "$empty$full" ] || return 0
+	$BB dd if="$T/copy" of="$T/header" bs=512 count=1 2> /dev/null
+	if [ "$WRITE" != 1 ]; then
+		for d in $empty; do disk_put "$d" "$(at SLOT "$o")" "$IMG_SECTORS" "$T/copy" "image $o, a copy of image $RUN"; done
+		for d in $empty $full; do info_put "$d" "$o" 1 0; mark "$d" "$o" FN2+; done
+		return
+	fi
+	for d in $empty; do (fill "$d" "$o") && ok="$ok $d"; done
+	fresh
+	empty=$ok ok=
+	for d in $empty; do
+		if reads_back "$d" "$o" 1; then ok="$ok $d"; else echo "$d: the copy in slot $o reads back differently. It is not used"; fi
+	done
+	for d in $ok; do (disk_put "$d" "$(at SLOT "$o")" 1 "$T/header" "first sector of image $o, a copy of image $RUN") && full="$full $d"; done
+	fresh
+	ok=
+	for d in $full; do
+		if reads_back "$d" "$o" 0; then ok="$ok $d"; else echo "$d: the copy in slot $o reads back differently. It is not used"; fi
+	done
+	full=
+	for d in $ok; do
+		if (info_put "$d" "$o" 1 0 && mark "$d" "$o" FN2+); then full="$full $d"; else echo "$d: the marker for the copy could not be written"; fi
+	done
+	[ -z "$full" ] || echo "slot $o has a copy of this version now, as the second choice:$full"
 }
 
 state() {
@@ -195,6 +332,8 @@ state() {
 	disk_get "$FROM" "$(at SLOT "$o")" 1 > "$T/first"
 	[ "$($BB dd if="$T/first" bs=4 count=1 2> /dev/null | hex)" != 27051956 ] ||
 		name=$($BB dd if="$T/first" bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-')
+	# A copy of the running version is no other version, and no update that has failed
+	[ "$(file_md5 "$T/first")" != "$(head_of "$FROM" "$RUN")" ] || name= failed=0
 	echo "default=$def next=$next trial=$trial failed=$failed other=${name#feathernas-}"
 }
 
@@ -215,6 +354,7 @@ write() { # SLOT FILE
 	for d in $DISKS; do
 		[ "$(disk_get "$d" "$(at SLOT "$1")" "$IMG_SECTORS" | md5)" = "$want" ] || die "$d: the image reads back differently"
 	done
+	$BB rm -f $NOTE
 }
 
 try() { # SLOT
@@ -243,6 +383,7 @@ rescue() {
 
 disk() { # DISK
 	case " $INTERNAL " in *" $1 "*) ;; *) die "$1 is not a built-in disk" ;; esac
+	! silent "$1" || die "$1 does not answer"
 	[ "$(area_place "$1")" = own ] || die "$1 does not have our partitions"
 	[ "$(judged "$1")" != foreign ] || die "$1 belongs to another NAS. First: settings take $1"
 	[ "$1" != "$FROM" ] || return 0
@@ -267,9 +408,15 @@ disk() { # DISK
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
 }
 
+if [ "$WRITE" = 1 ]; then
+	case $1 in
+	good | rescue) lock 30 || echo "WARNING: another boot-ctl still writes" >&2 ;;
+	write | try | disk) lock 30 || die "another boot-ctl still writes" ;;
+	esac
+fi
 case "$1 $#" in
-"good 1" | "state 1" | "rescue 1" | "bays 1") "$1" ;;
+"good 1" | "state 1" | "rescue 1" | "bays 1" | "spare 1") "$1" ;;
 "good 2" | "try 2" | "disk 2" | "write 3") "$@" ;;
-*) $BB sed -n '3,12s/^#   //p' "$0" >&2; exit 2 ;;
+*) $BB sed -n '3,13s/^#   //p' "$0" >&2; exit 2 ;;
 esac
 $BB sync

@@ -2,14 +2,16 @@
 // Stands in for /bin/busybox in the test chroot. Everything goes to the real one, except:
 //  - "dd of=/dev/sd? or /dev/mtdblock4" is counted and logged, and can lose power at any point
 //  - "swapoff" edits the fake /proc/swaps
+//  - a "dd" that reads or writes the disk named in /ctl/silent takes 100 s and fails, as with a disk that answers nothing
 // Files in /ctl: cut "N MODE" (power fails at write N), fault "N" (the next N flash writes flip a bit),
-// n (write counter), log, off (power is off: nothing works any more)
+// rot N (disk write N stores a wrong bit), n (write counter), log, off (power is off: nothing works any more)
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static char buf[64 << 20];
@@ -44,6 +46,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc > 1 && !strcmp(argv[1], "sync")) return 0; // would flush the whole PC; everybody here reads the same cache
+	if (argc > 3 && !strcmp(argv[1], "flock")) return flock(atoi(argv[3]), LOCK_EX | LOCK_NB) != 0; // not in Debian's static one
 	if (argc > 2 && !strcmp(argv[1], "uname") && !strcmp(argv[2], "-r")) { puts("3.4.6"); return 0; }
 	if (argc > 3 && !strcmp(argv[1], "ls") && !strcmp(argv[3], "/dev/mtdblock4")) { // a loop device here
 		printf("brw-------    1 0        0         31,   %d Dec 24 00:00 /dev/mtdblock4\n", access("/ctl/otherdev", F_OK) ? 4 : 2);
@@ -61,6 +64,10 @@ int main(int argc, char **argv)
 			if (!strncmp(argv[i], "seek=", 5)) seek = atol(argv[i] + 5);
 			if (!strncmp(argv[i], "count=", 6)) count = atol(argv[i] + 6);
 		}
+	char silent[16] = "-";
+	FILE *s = fopen("/ctl/silent", "r");
+	if (s) { if (fscanf(s, "%15s", silent) != 1) {} fclose(s); }
+	if ((in && !strcmp(in, silent)) || (out && !strcmp(out, silent))) { sleep(100); return 1; }
 	int flash = out && !strncmp(out, "/dev/mtd", 8);
 	if (!out || (!flash && strncmp(out, "/dev/sd", 7))) {
 		if (strstr(argv[0], "busybox")) argv[0] = "busybox"; // else: started under the name of a tool
@@ -88,6 +95,7 @@ int main(int argc, char **argv)
 	}
 	long flips = flash ? num("/ctl/fault", 0) : 0;
 	if (flips > 0) { buf[777] ^= 4; setnum("/ctl/fault", flips - 1); }
+	if (!flash && num("/ctl/rot", 0) == n) buf[len / 2] ^= 4;
 	if (pwrite(fo, buf, done, (off_t)seek * bs) != done) return 1;
 	if (at == n) power_off();
 	return 0;

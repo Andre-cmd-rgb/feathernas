@@ -21,6 +21,21 @@ one step on, and nobody gets stuck in a system that does not work.**
 U-Boot 1.1.4 has no `if`. The script relies on one property of this exact build, checked in its machine
 code: `run a b c` stops at the first part that fails, a list with `;` goes on. See `pc/mkenv.py`.
 
+## The second copy
+With only one version on the disks, a single power cut during a start would already lead to QTS. So `boot-ctl good` looks
+at the second slot, a minute after the start was confirmed and with the lowest priority. If the slot is **empty**, it
+gets a copy of the running version, as the second choice.
+
+- The copy is written without its first sector and read back from every disk. Then comes the first sector, another
+  comparison, and the marker last. So a power cut leaves an empty slot or a complete copy, and U-Boot starts nothing before
+  the marker is there. The next start of the NAS finishes the work.
+- It never goes over another image, also not over a damaged one. For a damaged one there is a note on the page, until
+  the next update replaces it.
+- An update goes over the copy, and the version before stays as the way back, as without a copy. After an update that did
+  not work, its image stays in the slot. So there is no copy then, until the next update.
+- `boot-ctl state` does not call the copy another version, so the page does not offer to go back to it.
+- Only one `boot-ctl` writes at a time. One that has to wait for a copy stops it first.
+
 ## The boot area
 64 MB that end exactly at 1 GB (sector 1966080, 131072 sectors), numbers in `layout.conf`. In QNAP's layout
 that is the unused end of the swap partition (QTS fills swap from the front, and used none of it). In our
@@ -53,8 +68,8 @@ Rules, all tested:
 | What happens | What you see | What to do |
 |---|---|---|
 | **Power cut** while running | NAS starts again as before | nothing |
-| Power cut during a start | the previous version starts once, then the current one again. With only one version: QNAP's page once | nothing, or unplug, plug in |
-| Power cut during an update | old or new version, never half of one | nothing |
+| Power cut during a start | the second choice starts once, then the first again. The second choice is the version before, or a copy of the same one. If there is none (just installed, or an update has not worked): QNAP's page once | nothing, or unplug, plug in |
+| Power cut during an update | old or new version, never half of one | nothing. If a half one is left in the second slot, the page says so. Then update again |
 | Power cut while the U-Boot settings are written | U-Boot finds a bad checksum, uses its built-in settings and starts QTS, maybe under another address (it makes up a network address of its own; look at 169.254.100.100 too) | `uninstall.sh` (puts the backup back), then the script again |
 | Power cut in any other install step | QTS | run the script again |
 | **One disk dead** (does not answer at all, or refuses to be written) | our system starts from the other one, light red | replace the disk |
