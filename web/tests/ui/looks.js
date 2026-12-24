@@ -96,6 +96,7 @@ function contrasts(W) {
 		if (!text.trim() || !box.width || !box.height || s.visibility === 'hidden' || e.closest('script, style, .sr, [aria-busy=true]') || !e.checkVisibility()) return;
 		let [c] = colours(e.closest('svg') ? s.fill : s.color), dim = 1;
 		for (let p = e; p; p = p.parentElement) dim *= W.getComputedStyle(p).opacity;
+		if (!dim) return;
 		c = [...c.slice(0, 3), c[3] * dim];
 		const worst = behind(e).map(b => { const [x, y] = [light(blend(c, b)), light(b)]; return [(Math.max(x, y) + .05) / (Math.min(x, y) + .05), b]; }).sort((a, b) => a[0] - b[0])[0];
 		out.push([text.trim(), worst[0], [c.map(x => Math.round(x)).join(), worst[1].map(Math.round).join()]]);

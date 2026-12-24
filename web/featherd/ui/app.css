@@ -176,7 +176,7 @@ button, summary, label.choice, .look, [role=option], [role=switch] { cursor: poi
   ::-webkit-scrollbar-thumb { min-height: 3rem; border: .25rem solid transparent; border-radius: 99px; background: color-mix(in srgb, var(--edge) 60%, transparent) content-box; }
   ::-webkit-scrollbar-thumb:hover { background: var(--edge) content-box; }
   /* As much room as at the left side of the list */
-  .list::-webkit-scrollbar, .heads::-webkit-scrollbar { width: .45rem; }
+  .list::-webkit-scrollbar { width: .45rem; }
   .list::-webkit-scrollbar-thumb { border-width: .1rem; }
 }
 ::selection { background: var(--main); color: var(--on-main); }
@@ -383,6 +383,8 @@ dialog { position: fixed; inset: 0; margin: auto; padding: 0; width: min(32rem, 
 dialog[open] { display: flex; flex-direction: column; animation: rise var(--slow) var(--ease); }
 dialog::backdrop { background: color-mix(in srgb, var(--night) var(--veil), transparent); animation: fade var(--slow); }
 dialog:not(.menu) ~ dialog:not(.menu)::backdrop { background: color-mix(in srgb, var(--night) 35%, transparent); }
+/* Of two windows only the upper one can be seen */
+dialog:not(.menu):has(~ dialog[open]:not(.menu)) { opacity: 0; }
 @keyframes rise { from { opacity: 0; transform: translateY(.7rem); } }
 @keyframes fade { from { opacity: 0; } }
 @keyframes grow { from { opacity: 0; transform: scale(.97); } }
@@ -681,8 +683,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .seek { width: 15rem; min-height: var(--tall); padding-left: .85rem; }
 .seek input { padding-left: .6rem; }
 .seek .pic { width: 1.15rem; height: 1.15rem; color: var(--soft); }
-/* "auto" for Safari: with "hidden" it leaves no room for the scroll bar that the list below may have */
-.heads { height: 2.5rem; flex: none; margin-left: .45rem; overflow: hidden auto; scrollbar-gutter: stable; color: var(--soft); font-size: .867rem; }
+.heads { height: 2.5rem; flex: none; margin-left: .45rem; overflow: hidden; color: var(--soft); font-size: .867rem; }
 .heads button { display: inline-flex; align-items: center; gap: .25rem; min-height: 1.8rem; margin: 0 -.5rem; padding: 0 .5rem; border-radius: .6rem; justify-self: start; }
 .heads button.size { justify-self: end; }
 .heads button:hover { background: var(--fill); color: var(--text); }
@@ -760,7 +761,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .next small { display: block; }
 
 /* --- Signing in and setup --- */
-.alone { min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; padding: 1.5rem 1rem; }
+.alone { min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; padding: 1.5rem 1rem var(--below); }
 .alone .card { width: min(25rem, 100%); padding: 0 2rem 2rem; overflow: hidden; }
 .alone .scene { --tall-box: 8rem; margin: 0 -2rem; padding: 2.2rem 0 1.3rem; }
 .alone h1, .alone p { text-align: center; overflow-wrap: anywhere; }
@@ -771,6 +772,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .alone form { margin-top: 1.4rem; }
 .alone form .btn.main { width: 100%; min-height: 2.8rem; margin-top: .5rem; }
 .alone form + p { margin-top: 1.2rem; }
+@media (max-height: 600px) { .alone .scene { display: none; } .alone .card { padding-top: 1.75rem; } }
 .setup { max-width: 66rem; margin: 0 auto; padding: 4vh 1.5rem var(--below); }
 .setup .brand { margin-bottom: 1.25rem; }
 .stages { display: flex; gap: .25rem; flex-wrap: wrap; margin: 0 0 1.25rem; }

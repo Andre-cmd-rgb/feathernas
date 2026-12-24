@@ -779,6 +779,9 @@ async function poll() {
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
       if (!conf || over || (old && old.rev !== live.rev)) await refresh();
+      // What the mirror does changes what the pages say about how safe the files are
+      const doing = l => l?.arrays.map(a => a.work?.kind).join();
+      if (old && doing(old) !== doing(live)) frame();
       if (over && live.job?.name === 'bin' && page === 'folders' && inBin()) loadFiles();
       if (over && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
       strip();
@@ -1615,6 +1618,8 @@ function drawRows() {
   const real = rowsBox.firstChild?.getBoundingClientRect().height;
   if (real && real !== F.H) { F.H = real; return drawRows(); }
   F.drawn = a;
+  // As much room as the scroll bar takes, or the names would not stand above their columns
+  heads.style.marginRight = listBox.offsetWidth - listBox.clientWidth + 'px';
   if (F.rows[F.at]) listBox.setAttribute('aria-activedescendant', 'file-' + F.at); else listBox.removeAttribute('aria-activedescendant');
 }
 const faces = f => { const can = folks().filter(u => (f.access[u] || 'none') !== 'none'); return !f.guest && can.length > 0 && h('span', { class: 'faces' }, can.slice(0, 4).map(face)); };
