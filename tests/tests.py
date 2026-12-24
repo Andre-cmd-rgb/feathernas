@@ -588,6 +588,14 @@ def files_on_the_page(s, n, b):
     check(of("Uid") == ["1000"] * 4 and of("CapEff") == ["0" * 16] and of("NoNewPrivs") == ["1"], f"rights of the file helper: {who}")
     check(of("Seccomp") == ["2"], f"the file helper can start programs: {who}")
 
+    if "Recycle bin" not in names():
+        # Made by a version that knew no recycle bin. The page must know that, and one can switch it on there
+        check(ask("list")[0]["bin"] is False, "the page offers a recycle bin that is not there")
+        text = raw("/api/files", f"do=del&path={q('Our photos')}&name=bild.bin&how=bin".encode())[1].decode()
+        check("no recycle bin" in text and "bild.bin" in names(), f"deleted although there is no recycle bin: {text}")
+        b.do("share", "bin", "Our photos", "on")
+        check(ask("list")[0]["bin"] is True and "Recycle bin" in names(), "the recycle bin was not switched on")
+
     src = os.path.join(n.work, "src.bin")
     want = open(src, "rb").read()
     out = n.smb("mkdir Trip; cd Trip; put src.bin one.bin; put src.bin two.bin; put src.bin three.bin; put src.bin four.bin", **share)
@@ -686,7 +694,7 @@ def many_files(s):
     """The helper may use 64 MB of addresses. The emulator for single programs ignores that, so this needs a whole system."""
     n = s.fresh("many")
     n.seed_flash(s.seed())
-    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=5 << 30) for d in ("a.img", "b.img")])  # 3 GB have too few inodes
     check(n.reachable(), "SSH")
     b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
     q, count, base = urllib.parse.quote, 120_000, "/srv/data/Our photos"
