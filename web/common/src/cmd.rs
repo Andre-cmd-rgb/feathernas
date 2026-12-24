@@ -70,6 +70,12 @@ pub enum Cmd {
     Network { net: Net },
     /// The page was opened at the new fixed address, so it works
     NetworkKeep,
+    /// Somebody has reached this system from the network and is its owner: a very first start may stay
+    StartKeep,
+    /// Takes a disk back into the mirror that had stopped working
+    DisksRetry,
+    /// Somebody has read this note and does not want to see it again
+    NoteRead { text: String },
     /// Looks at what is on the disks
     DisksScan,
     /// Goes on with the data of an earlier featherNAS. Erases nothing
@@ -145,6 +151,11 @@ impl Cmd {
             ["network", "auto"] => Cmd::Network { net: Net::Auto },
             ["network", "fixed", a, g, d] => Cmd::Network { net: Net::fixed(a, g, d)? },
             ["network", "keep"] => Cmd::NetworkKeep,
+            ["start", "keep"] => Cmd::StartKeep,
+            ["disks", "retry"] => Cmd::DisksRetry,
+            ["note", "read", text] if (1..=1000).contains(&text.len()) && !text.contains(char::is_control) => {
+                Cmd::NoteRead { text: text.to_string() }
+            }
             ["disks", "scan"] => Cmd::DisksScan,
             ["disks", "plan", mode, rest @ ..] if (1..=2).contains(&rest.len()) => {
                 let disks: Vec<String> =
@@ -215,6 +226,9 @@ impl Cmd {
                 Some([a, g, d]) => own(&["network", "fixed", &a, &g, &d]),
             },
             Cmd::NetworkKeep => own(&["network", "keep"]),
+            Cmd::StartKeep => own(&["start", "keep"]),
+            Cmd::DisksRetry => own(&["disks", "retry"]),
+            Cmd::NoteRead { text } => own(&["note", "read", text]),
             Cmd::DisksScan => own(&["disks", "scan"]),
             Cmd::DisksAdopt { id } => own(&["disks", "adopt", id]),
             Cmd::DisksPlan { mode, disks } => {
@@ -261,6 +275,20 @@ pub fn secret_lines(stdin: &str, n: usize) -> Res<Vec<&str>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_longest_note_fits() {
+        // From say_repaired in rootfs/overlay/usr/lib/feather/disks, with the longest month
+        let note = "The disks could not store everything on 24 September at 23:59. Files that were saved shortly before may be missing, \
+            although the PC has shown no error. Parts of files were found, they are in the folder lost+found of the data area.";
+        assert!(note.len() > 200);
+        let c = super::Cmd::NoteRead { text: note.to_string() };
+        let mut wire = vec![];
+        crate::wire::send_request(&mut wire, &c.args(), "").expect("too long for the socket");
+        let (args, _) = crate::wire::read_request(&mut wire.as_slice()).unwrap();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!(super::Cmd::parse(&args).unwrap(), c);
+    }
+
     use super::*;
 
     const T: &str = "0123456789abcdef0123456789abcdef";

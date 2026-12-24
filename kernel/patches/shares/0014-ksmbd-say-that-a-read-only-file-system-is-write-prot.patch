@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 12:10:00 +0100
+Subject: [PATCH] ksmbd: say that a read-only file system is write protected
+
+When a disk refuses to be written, ext4 becomes read-only. Clients then got
+"unexpected I/O error" when they opened a file, "invalid handle" when they
+wrote to an open one, and "invalid info class" for a rename. Windows calls
+the first one an unexpected network error, and people try the network cable.
+
+Use STATUS_MEDIA_WRITE_PROTECTED for -EROFS, and STATUS_IO_DEVICE_ERROR
+when a write fails with -EIO.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 10 +
+ 1 file changed, 10 insertions(+)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -4050,6 +4050,8 @@ err_out2:
+ 			rsp->hdr.Status = STATUS_INSUFFICIENT_RESOURCES;
+ 		else if (rc == -ENOSPC)
+ 			rsp->hdr.Status = STATUS_DISK_FULL;
++		else if (rc == -EROFS)
++			rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
+ 		if (!rsp->hdr.Status)
+ 			rsp->hdr.Status = STATUS_UNEXPECTED_IO_ERROR;
+ 
+@@ -7155,6 +7157,8 @@ err_out:
+ 		rsp->hdr.Status = STATUS_OBJECT_NAME_COLLISION;
+ 	else if (rc == -ENOSPC)
+ 		rsp->hdr.Status = STATUS_DISK_FULL;
++	else if (rc == -EROFS)
++		rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
+ 	else if (rsp->hdr.Status == 0 || rc == -EOPNOTSUPP)
+ 		rsp->hdr.Status = STATUS_INVALID_INFO_CLASS;
+ 	smb2_set_err_rsp(work);
+@@ -7879,6 +7883,10 @@ out:
+ 		rsp->hdr.Status = STATUS_FILE_LOCK_CONFLICT;
+ 	else if (err == -ENOSPC || err == -EFBIG)
+ 		rsp->hdr.Status = STATUS_DISK_FULL;
++	else if (err == -EROFS)
++		rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
++	else if (err == -EIO)
++		rsp->hdr.Status = STATUS_IO_DEVICE_ERROR;
+ 	else if (err == -ENOENT)
+ 		rsp->hdr.Status = STATUS_FILE_CLOSED;
+ 	else if (err == -EACCES)
+@@ -8586,6 +8594,8 @@ static int fsctl_copychunk(struct ksmbd_
+ 			rsp->hdr.Status = STATUS_INVALID_HANDLE;
+ 		else if (ret == -EFBIG || ret == -ENOSPC)
+ 			rsp->hdr.Status = STATUS_DISK_FULL;
++		else if (ret == -EROFS)
++			rsp->hdr.Status = STATUS_MEDIA_WRITE_PROTECTED;
+ 		else if (ret == -EINVAL)
+ 			rsp->hdr.Status = STATUS_INVALID_PARAMETER;
+ 		else if (ret == -EISDIR)
+--
+2.47.3
+

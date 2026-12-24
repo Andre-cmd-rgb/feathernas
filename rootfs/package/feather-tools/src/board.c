@@ -128,12 +128,23 @@ static ssize_t read_file(const char *path, char *buf, size_t size)
 
 static bool exists(const char *path) { return access(path, F_OK) == 0; }
 
-static bool any_alert(void)
+static bool later(struct timespec a, struct timespec b)
+{
+	return a.tv_sec > b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec > b.tv_nsec);
+}
+
+// Is there an alert, and when was the newest one written? Whoever writes one changes the file only when the words are new
+static bool look_at_alerts(struct timespec *newest)
 {
 	DIR *dir = opendir(RUN_DIR "/alerts");
 	struct dirent *e;
+	struct stat st;
 	bool any = false;
-	while (dir && (e = readdir(dir))) any |= e->d_name[0] != '.';
+	while (dir && (e = readdir(dir))) {
+		if (e->d_name[0] == '.' || fstatat(dirfd(dir), e->d_name, &st, 0)) continue;
+		any = true;
+		if (later(st.st_mtim, *newest)) *newest = st.st_mtim;
+	}
 	if (dir) closedir(dir);
 	return any;
 }
@@ -305,6 +316,7 @@ static void read_input(struct pollfd *p)
 		snprintf(path, sizeof path, "/etc/feather/buttons/%s", name);
 		if (access(path, X_OK) && e.code == KEY_COPY) strcpy(path, "/usr/lib/feather/button-copy");
 		bool run = access(path, X_OK) == 0;
+		if (run) beep("beep-short"); // noticed
 		say("%s button pressed%s", name, run ? "" : ", nothing to do");
 		if (run) spawn((const char *const[]){ path, NULL });
 	}
@@ -357,7 +369,12 @@ static int choose_fan(void)
 
 static const char *choose_light(void)
 {
-	static bool was_degraded, was_healthy;
+	static bool was_degraded, was_healthy, was_waiting;
+	static struct timespec old_alert;
+	struct timespec newest = {0};
+	bool alerts = look_at_alerts(&newest);
+	if (later(newest, old_alert)) beep("beep-long"); // once for each new one
+	old_alert = newest;
 	bool degraded = false, rebuilding = false;
 	DIR *dir = opendir("/sys/block");
 	struct dirent *e;
@@ -376,13 +393,16 @@ static const char *choose_light(void)
 		beep("beep-long");
 	} else if (!degraded && was_degraded)
 		say("the mirror is complete again");
-	if (healthy && !was_healthy) beep("beep-short");
+	// The very first start waits for a person at the NAS who has its page open
+	bool waiting = !healthy && exists(RUN_DIR "/first-start") && !exists(RUN_DIR "/confirmed");
+	if ((healthy && !was_healthy) || (waiting && !was_waiting)) beep("beep-short");
 	was_degraded = degraded;
 	was_healthy = healthy;
+	was_waiting = waiting;
 	if (fan_errors >= 3) return "status-red-2hz";
-	if (any_alert() || (!healthy && now() > BOOT_GRACE && !exists(RUN_DIR "/first-start"))) return "status-red";
+	if (alerts || (!healthy && now() > BOOT_GRACE && !exists(RUN_DIR "/first-start"))) return "status-red";
 	if (degraded) return rebuilding ? "status-both-1hz" : "status-red-1hz";
-	return healthy ? "status-green" : "status-green-2hz";
+	return healthy ? "status-green" : waiting ? "status-green-1hz" : "status-green-2hz";
 }
 
 // --- Disk sleep ---

@@ -1,0 +1,325 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox
+# Is it still true that everything is fine? Looks again and again, as long as the NAS runs. Each problem is one file in
+# alerts/: red light, one long beep, and a sentence on the page until it is over.
+#
+# Asks only the kernel's memory and our own programs, never a disk: a disk that does not answer would hold it up, and
+# reading would wake one that sleeps. It is a service of its own, so nothing else waits for it (see the rule in board.c).
+# The idea and the first draft came from the stability audit of 24 Dec 2026.
+set -u
+exec > /dev/kmsg 2>&1
+run=/run/feather alerts=/run/feather/alerts
+every=${WATCH_EVERY:-20} # seconds
+seen=$run/watch # what we saw when we looked the last time
+mkdir -p $seen
+
+# What the loop keeps from one look to the next. Everything else is local in its function: two of them once used the same name,
+# and a number stood on the page as a note
+stuck=''      # not empty: nothing can be stored any more
+pause=0       # how long it has slept before this look
+share_down=0  # for how many seconds the file server has not answered
+share_tries=0 # how often it was started again without success
+share_note='' # what the page will say when it works again
+page_down=0
+was_out=''    # disks that were thrown out at the last look
+
+tell() { # name text. No text: it is over
+	if [ -z "$2" ]; then
+		[ ! -e "$alerts/$1" ] || { rm -f "$alerts/$1"; echo "watch: $1 is over"; }
+	elif [ "$2" != "$(cat "$alerts/$1" 2> /dev/null)" ]; then
+		echo "watch: $2"
+		echo "$2" > "$alerts/$1"
+	fi
+}
+value() { v=''; [ ! -e "$1" ] || read -r v < "$1"; echo "$v"; } 2> /dev/null
+# "ro" from the start, or "emergency_ro" after an error: ext4 then still says "rw" as well
+read_only() { grep -qE " - ext4 /dev/$1 (ro|([^ ]*,)?emergency_ro)(,|\$)" /proc/self/mountinfo; }
+mounted() { grep -q " - ext4 /dev/$1 " /proc/self/mountinfo; }
+
+# --- 1. Nothing new is stored ---
+# A PC hears "done" as soon as a file is in the memory of the NAS. If the disks then refuse it, the file is lost and nobody
+# has told the PC. So at the first refusal the file system is stopped: from then on every copy fails at once, Windows
+# says "write protected", and everything that is on the disks can still be read
+refuses() { # md: did something just not get onto the disks? An old file that cannot be read any more is no reason to stop
+	local m left n filling errors error d p old
+	m=/sys/block/$1/md
+	[ "$(value "$m/array_state")" != broken ] || return 0 # the kernel itself refuses every write then
+	left='' n=0 filling='' errors=''
+	for d in "$m"/dev-*; do
+		p=${d##*dev-}
+		errors="$errors $(value "/sys/block/${p%%[0-9]*}/device/ioerr_cnt")"
+		case ",$(value "$d/state")," in *,in_sync,*) left="$left $d" n=$((n + 1)) ;; *,spare,*) filling=1 ;; esac
+	done
+	for d in $left; do
+		old=$seen/$1.${d##*dev-}
+		cat "$d/bad_blocks" > $seen/new 2> /dev/null
+		# "write_error": md sets it at the first refused write, never for a spot that only cannot be read, and it stays
+		error=''
+		case ",$(value "$d/state")," in *,write_error,*) error=1 ;; esac
+		# With two disks no spot is a reason to stop. And what this one had given up before the other one was gone says
+		# nothing about now. None of this needs the lines of the kernel about I/O errors: it writes at most 10 of them in 5
+		# seconds for all disks together, and the other disk, which has just died, may have used them up
+		if [ $n -eq 1 ] && [ -e "$old" ]; then
+			[ -z "$error" ] || [ -e "$old.error" ] || return 0
+			# The last disk gives up spots only where it could not write: what it cannot read, md does not note then. While
+			# a new disk is filled it does, for both of them. In doubt stop
+			if more $seen/new "$old"; then
+				if [ -z "$filling" ] || [ -n "$error" ] || lost "${d##*dev-}" $seen/new "$old"; then return 0; fi
+			fi
+		fi
+		cp $seen/new "$old"
+		if [ -n "$error" ]; then : > "$old.error"; else rm -f "/run/feather/watch/$1.${d##*dev-}.error"; fi
+	done
+	unwritten "$1" "$errors"
+}
+more() { # file-with-the-spots file-with-the-old-spots: is there a new one? Some may also be gone, because writing worked again
+	{ sed 's/^/old /' "$2"; sed 's/^/new /' "$1"; } | awk '
+		BEGIN { n = 0 }
+		$1 == "old" { a[n] = $2; b[n++] = $2 + $3 }
+		$1 == "new" {
+			hit = 0
+			for (i = 0; i < n; i++) if ($2 >= a[i] && $2 + $3 <= b[i]) hit = 1
+			if (!hit) found = 1
+		}
+		END { exit !found }'
+}
+# The other signs work for every kind of array. The data of a file could not be written: only seen after the disk was asked again
+# and again. Or the journal has given up: then the file system stops by itself, but not before somebody saves something again. Only a
+# new line counts, and only since the last mount: after both disks were gone for a moment, the old ones are still in the log
+unwritten() { # md errors-of-its-disks. The log is only read when a number has changed, and at the two looks after that
+	local now looks line
+	now="$(value "/sys/fs/ext4/$1/warning_count") $2"
+	looks=$(value "$seen/$1.looks")
+	if [ "$now" != "$(cat "$seen/$1.warnings" 2> /dev/null)" ]; then looks=3; fi
+	[ "${looks:-0}" -gt 0 ] || return 1
+	echo $((looks - 1)) > "$seen/$1.looks"
+	echo "$now" > "$seen/$1.warnings"
+	line=$(dmesg | awk -v fs="$1" '
+		index($0, "EXT4-fs (" fs "): mounted") { found = "" }
+		index($0, "EXT4-fs warning (device " fs "): ext4_end_bio") && index($0, "I/O error") && index($0, "writing to inode") { found = $0 }
+		index($0, "Aborting journal on device " fs "-") { found = $0 }
+		index($0, "JBD2: I/O error when updating journal superblock for " fs "-") { found = $0 }
+		END { print found }')
+	[ -n "$line" ] && [ "$line" != "$(cat "$seen/$1.line" 2> /dev/null)" ] || return 1
+	echo "$line" > "$seen/$1.line"
+}
+# While a new disk is filled: was writing the reason for a new spot? The kernel writes at most 10 such lines in 5 seconds, so the one
+# for exactly this spot may be missing. But the request that failed first began at most 1280 KB before it
+lost() { # sda2 file-with-the-spots file-with-the-old-spots
+	local disk
+	disk=${1%%[0-9]*}
+	{
+		sed 's/^/old /' "$3"
+		sed 's/^/new /' "$2"
+		# Also "critical target error" and others: it depends on what the disk answers
+		dmesg | sed -n "s|.* error, dev $disk, sector \([0-9]*\) op 0x[0-9a-f]*:(WRITE.*|try \1|p"
+	} | awk -v base="$(value "/sys/block/$disk/$1/start")" '
+		BEGIN { no = nn = 0 } # the spots are counted from the start of the partition
+		$1 == "old" { a[no] = $2; b[no++] = $2 + $3 }
+		$1 == "new" {
+			known = 0
+			for (i = 0; i < no; i++) if ($2 >= a[i] && $2 + $3 <= b[i]) known = 1
+			if (!known) { c[nn] = $2; d[nn++] = $2 + $3 }
+		}
+		$1 == "try" {
+			at = $2 - base
+			for (i = 0; i < nn; i++) if (at > c[i] - 2560 && at < d[i]) found = 1
+		}
+		END { exit !found }'
+}
+stored() {
+	local md
+	stuck=''
+	for md in md0 md1; do
+		mounted $md || continue
+		if ! read_only $md && refuses $md; then
+			echo "watch: files could not be written to $md, the file system is stopped"
+			echo "the disks refuse to be written" > /sys/fs/ext4/$md/trigger_fs_error
+		fi
+		! read_only $md || stuck=1
+	done
+	if [ -n "$stuck" ] && [ ! -e $run/disks-refused ]; then
+		date +%s | tee $run/disks-refused > /etc/feather/disks-refused
+		/usr/lib/feather/settings save & # may work, the settings have a place of their own. "disks" tells the time after a repair
+	fi
+	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS. If this message comes back, the disk has to be replaced."
+	tell readonly "$stuck"
+}
+
+# --- 2. Spots that md has given up ---
+# On all disks at the same place: what was there is damaged. Only on one: the other disk still has it
+# On the last disk a place that cannot be read is not even in that list. There is only a line in the log of the kernel. What was
+# in the log before the other disk was gone does not count, the other one has repaired it
+unread() { # md disks-in-use partition: does it have such a place?
+	local disk now
+	if [ "$2" -gt 1 ] && [ "$(value "/sys/block/$1/md/level")" = raid1 ]; then
+		cut -d' ' -f1 /proc/uptime > "$seen/$1.since"
+		rm -f "/run/feather/watch/$1.$3.unread"
+		return 1
+	fi
+	[ ! -e "$seen/$1.$3.unread" ] || return 0
+	disk=${3%%[0-9]*}
+	now=$(value "/sys/block/$disk/device/ioerr_cnt") # so that the log is only read when there is something new
+	[ "$now" != "$(value "$seen/$1.$3.errors")" ] || return 1
+	echo "$now" > "$seen/$1.$3.errors"
+	dmesg | awk -v fs="$1" -v disk="$disk" -v since="$(value "$seen/$1.since")" -v base="$(value "/sys/block/$disk/$3/start")" -v size="$(value "/sys/block/$disk/$3/size")" '
+		index($0, "EXT4-fs (" fs "): mounted") { found = 0 }
+		index($0, " error, dev " disk ", sector ") && index($0, ":(READ)") {
+			t = substr($0, index($0, "[") + 1) + 0
+			at = substr($0, index($0, ", sector ") + 9) + 0
+			if (t > since + 0 && at >= base + 0 && at < base + size) found = 1
+		}
+		END { exit !found }' && : > "$seen/$1.$3.unread"
+}
+spots() {
+	local damaged alone single many m md n disks d
+	damaged='' alone='' single='' many=''
+	for m in /sys/block/md*/md; do
+		md=${m%/md} md=${md##*/}
+		n=0 disks=''
+		rm -f /run/feather/watch/all
+		for d in "$m"/dev-*; do
+			case ",$(value "$d/state")," in *,in_sync,*) ;; *) continue ;; esac
+			n=$((n + 1))
+			[ -z "$(value "$d/bad_blocks")" ] || disks="$disks ${d##*dev-}"
+			sed "s/\$/ $n/" "$d/bad_blocks" >> $seen/all 2> /dev/null
+		done
+		for d in "$m"/dev-*; do
+			case ",$(value "$d/state")," in *,in_sync,*) ! unread "$md" $n "${d##*dev-}" || alone=1 ;; esac
+		done
+		[ -n "$disks" ] || continue
+		# Lines "FIRST COUNT DISK": is there a sector that is bad on every working disk?
+		if [ $n -eq 1 ]; then
+			alone=1
+		elif sort -n $seen/all | awk '{ if (NR > 1 && $1 < end && $3 != disk) hit = 1; if ($1 + $2 > end) { end = $1 + $2; disk = $3 } } END { exit !hit }'; then
+			damaged=1
+		else
+			for d in $disks; do
+				[ -z "$single" ] || many=1
+				single="$single${single:+ and }$(/usr/lib/feather/disk-name "${d%%[0-9]*}")"
+			done
+		fi
+	done
+	rm -f /run/feather/watch/all
+	if [ -n "$stuck" ]; then tell spots "" # one message is enough, and the other one is urgent
+	elif [ -n "$alone" ]; then tell spots "Some spots on the disk cannot be used any more. Files on them are damaged. Copy what is important to another computer and replace the disk soon."
+	elif [ -n "$damaged" ]; then tell spots "Some spots could not be copied to the new disk. Files on them are damaged. Do not throw the old disk away yet."
+	elif [ -n "$many" ]; then tell spots "$single have spots that they cannot store any more. What belongs there is only on the other disk. Replace them soon, one after the other."
+	elif [ -n "$single" ]; then tell spots "$single has spots that it cannot store any more. What belongs there is only on the other disk. Replace $single soon."
+	else tell spots ""; fi
+}
+
+# --- 3. The two halves of the mirror differ ---
+# Seen by the monthly comparison. Some are no fault: without "stable_writes" (see "disks") a page that changed on its way to the
+# disks could arrive in two versions. So the first time they are evened out without a word, and everything is compared again. For
+# each place the kernel takes the disk that can read it. Only if there are some again, something is wrong.
+# All of that takes hours, and a restart can come in between. So the state is a setting, "STAGE PLACES TIME":
+#   evening = being evened out, again = compared once more, done = all the same afterwards, bad = some again
+checked=/etc/feather/mirror-check
+stage_is() { # STAGE PLACES
+	echo "watch: comparison of the two disks: $1, $2 places"
+	echo "$1 $2 $(date +%s)" > $checked
+	/usr/lib/feather/settings save
+}
+compared() {
+	local m stage places rest found last
+	m=/sys/block/md0/md stage='' places=0
+	[ ! -e $checked ] || read -r stage places rest < $checked
+	# Only a complete mirror, and nothing else going on
+	if [ "$(value $m/level) $(value $m/raid_disks) $(value $m/degraded) $(value $m/sync_action)" = "raid1 2 0 idle" ]; then
+		found=$(value $m/mismatch_cnt)
+		found=$(((found + 127) / 128)) # it counts sectors, in steps of 64 KB
+		last=$(value $m/last_sync_action)
+		case $last:$stage in
+		check:again) if [ $found -gt 0 ]; then stage_is bad $found; else stage_is 'done' "$places"; fi ;;
+		check:bad) [ $found -gt 0 ] || stage_is 'done' "$places" ;;
+		check: | check:done)
+			if [ $found -gt 0 ]; then
+				stage_is evening $found
+				echo repair > $m/sync_action
+			fi ;;
+		repair:evening)
+			stage_is again "$places"
+			echo check > $m/sync_action ;;
+		recover:evening | recover:again | recover:bad) # a new disk, filled from the other one
+			rm -f /etc/feather/mirror-check
+			/usr/lib/feather/settings save ;;
+		*:evening | *:again) # there was a restart. Not in its first minutes, there is enough to do
+			if [ "$(cut -d. -f1 /proc/uptime)" -gt 300 ]; then
+				if [ "$stage" = evening ]; then echo repair; else echo check; fi > $m/sync_action
+			fi ;;
+		esac
+		[ ! -e $checked ] || read -r stage places rest < $checked
+	fi
+	if [ "$stage" = bad ]; then tell mismatch "The two disks do not hold the same in $places places, although this was put right just before. One of the disks, its cable or the memory may be failing. Copy what is important to another computer."
+	else tell mismatch ""; fi
+}
+
+# --- 4. The file server must answer a real question, see the script "sharing" ---
+# Something that is only starting does not answer either. So do nothing before it has been silent for 15 seconds
+clock() { # for people
+	[ ! -s /etc/feather/timezone ] || { read -r TZ < /etc/feather/timezone; export TZ; }
+	date '+%e %B at %H:%M' | sed 's/^ *//'
+}
+longer() { [ "$1" -gt 0 ] && echo $(($1 + pause)) || echo 1; } # seconds so far -> seconds now
+sharing() {
+	if ! mounted md0 || /usr/lib/feather/sharing; then
+		share_down=0 share_tries=0
+		# First the note, then the alert goes: nobody shall see neither of them
+		[ -z "$share_note" ] || { mkdir -p $run/notes; echo "$share_note" > $run/notes/sharing; share_note=''; }
+		tell sharing ""
+		return
+	fi
+	share_down=$(longer $share_down)
+	[ "$share_down" -ge 15 ] || return 0
+	share_down=0
+	tell sharing "File sharing does not answer and is started again. If this message stays, restart the NAS."
+	share_tries=$((share_tries + 1))
+	[ $share_tries -le 3 ] || return 0 # if it did not help three times, it only cuts copies that may still work
+	echo "watch: starting the file server again, $share_tries of 3"
+	share_note="File sharing had stopped answering on $(clock). It was started again."
+	sv -w 5 force-restart ksmbd > /dev/null
+}
+
+# --- 5. A disk that the kernel has thrown out although it is still there ---
+# At two looks: while a disk is pulled out, it can be both for a moment. "disks" then remembers it
+thrown_out() {
+	local out d
+	out=''
+	for d in /sys/block/md0/md/dev-*; do
+		case ",$(value "$d/state")," in *,faulty,*) ;; *) continue ;; esac
+		d=${d##*dev-} d=${d%%[0-9]*}
+		[ ! -e "/sys/block/$d" ] || out="$out $d"
+	done
+	# Not waiting for it: it stores the setting, and a disk that is dying takes its time
+	[ -z "$out" ] || [ "$out" != "$was_out" ] || /usr/lib/feather/disks faulty &
+	was_out=$out
+}
+
+# --- 6. The page itself. If it does not answer, only the light can say so ---
+page() {
+	[ -x /usr/bin/featherd ] || return 0
+	if printf 'GET / HTTP/1.0\r\nHost: %s\r\n\r\n' "$(hostname)" | timeout 10 nc 127.0.0.1 80 2> /dev/null | head -n 1 | grep -q '^HTTP/1'; then
+		page_down=0
+		tell page ""
+		return
+	fi
+	page_down=$(longer $page_down)
+	[ "$page_down" -ge 15 ] || return 0
+	page_down=0
+	tell page "The web page did not answer and is started again."
+	sv -w 5 force-restart web > /dev/null
+}
+
+while :; do
+	stored
+	spots
+	compared
+	sharing
+	thrown_out
+	page
+	# With one disk of a mirror gone, every second counts
+	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
+	sleep "$pause"
+done

@@ -14,8 +14,7 @@ good() {
 	why="SSH is not running"
 	[ ! -s $run/ssh/authorized_keys ] || listens 22 || return 1
 	why="file server is not running"
-	# The kernel answers at port 445 by itself; the program behind it knows the accounts and the folders
-	! mountpoint -q /srv/data || { listens 445 && pidof ksmbd.mountd > /dev/null; } || return 1
+	! mountpoint -q /srv/data || /usr/lib/feather/sharing || return 1
 	why=
 }
 slot() { grep -q 'feather\.slot=' /proc/cmdline; }
@@ -36,9 +35,17 @@ echo "ready after $(cut -d. -f1 /proc/uptime) s"
 /usr/lib/feather/settings judge # "good" writes only to disks that were judged, and waits for it
 if slot && ! /usr/lib/feather/boot-ctl good; then
 	if [ -e $run/first-start ]; then
-		# The very first start on a NAS: a person has to say "boot-ctl good first", or it restarts.
-		# Until then this is neither good nor a fault
-		while [ ! -e $run/confirmed ]; do sleep 5; done
+		# The very first start on a NAS: a person has to confirm it, or it restarts. Until then this is neither
+		# good nor a fault. "reached" is made when somebody has opened the page from the network and has pressed the
+		# button or signed in (see INTERFACES.md). By hand: boot-ctl good first
+		while [ ! -e $run/confirmed ]; do
+			if [ -e $run/reached ] && ! /usr/lib/feather/boot-ctl good first; then
+				echo "This first start could not be confirmed, so QNAP's system comes back soon. A disk may be failing." > $run/alerts/boot
+				rm -f /run/feather/reached # the next press tries again
+			fi
+			sleep 1
+		done
+		rm -f /run/feather/alerts/boot
 	else
 		echo "The next start may use an older version, because this one could not be confirmed." > $run/alerts/boot
 	fi

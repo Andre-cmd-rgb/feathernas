@@ -1,0 +1,84 @@
+mountd: do not lose a signal before waiting
+
+The worker let signals in, and only then called select(). A signal between the two set its flag, and then
+select() waited all the same, for the next question of the kernel. So changed accounts and shares were not
+read again before somebody tried to log in, and that one was still judged by the old ones: a new account was refused
+once, and a removed one was let in once more. pselect() lets the signals in only while it waits.
+
+--- a/mountd/ipc.c
++++ b/mountd/ipc.c
+@@ -211,7 +211,7 @@
+ 	return ret;
+ }
+ 
+-int ipc_process_event(void)
++int ipc_process_event(const sigset_t *sigmask)
+ {
+ 	fd_set rfds;
+ 	int sk_fd, ret;
+@@ -221,7 +221,8 @@
+ 	sk_fd = nl_socket_get_fd(sk);
+ 	FD_SET(sk_fd, &rfds);
+ 
+-	if (select(sk_fd + 1, &rfds, NULL, NULL, NULL) < 0) {
++	/* Signals are let in only while waiting, so none can come in between */
++	if (pselect(sk_fd + 1, &rfds, NULL, NULL, NULL, sigmask) < 0) {
+ 		if (errno != EINTR) {
+ 			ret = -errno;
+ 			pr_err("Can't wait on netlink socket: %m\n");
+--- a/mountd/mountd.c
++++ b/mountd/mountd.c
+@@ -216,9 +216,9 @@
+ 
+ static int worker_init(void)
+ {
+-	sigset_t sigset;
++	sigset_t sigset, waitmask;
+ 	pid_t pid;
+-	int fds[2], ret;
++	int fds[2], ret, signo;
+ 
+ 	sigemptyset(&sigset);
+ 	sigaddset(&sigset, SIGIO);
+@@ -255,17 +255,17 @@
+ 
+ 	close(fds[0]);
+ 	worker_init_sa_handler(sigset);
++	pthread_sigmask(SIG_SETMASK, NULL, &waitmask);
++	for (signo = 1; signo < _NSIG; signo++)
++		if (sigismember(&sigset, signo))
++			sigdelset(&waitmask, signo);
+ 
+ 	ret = load_config(global_conf.pwddb, global_conf.smbconf);
+ 	if (ret)
+ 		goto out;
+ 
+ 	for (;;) {
+-		pthread_sigmask(SIG_UNBLOCK, &sigset, NULL);
+-
+-		ret = ipc_process_event();
+-
+-		pthread_sigmask(SIG_BLOCK, &sigset, NULL);
++		ret = ipc_process_event(&waitmask);
+ 
+ 		if (ret || !(ksmbd_health_status & KSMBD_HEALTH_RUNNING))
+ 			goto out;
+--- a/include/ipc.h
++++ b/include/ipc.h
+@@ -7,6 +7,7 @@
+ 
+ #ifndef __KSMBD_IPC_H__
+ #define __KSMBD_IPC_H__
++#include <signal.h>
+ 
+ /*
+  * Older [prior to 4.9] kernels had max NL recv msg size of 16k.
+@@ -31,7 +32,7 @@
+ 
+ int ipc_msg_send(struct ksmbd_ipc_msg *msg);
+ 
+-int ipc_process_event(void);
++int ipc_process_event(const sigset_t *sigmask);
+ void ipc_destroy(void);
+ void ipc_init(void);
+ 
