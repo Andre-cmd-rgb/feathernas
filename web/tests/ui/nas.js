@@ -5,13 +5,13 @@ window.T = { sent, asked, log };
 const disk = n => ({ dev: 'sd' + 'ab'[n - 1], seq: String(n), bytes: 1e12, model: 'ST1000VX000', bay: n, usb: false, health: { health: 'good', hours: 100, temp: 30, moved: 0, waiting: 0 } });
 const nas = {
 	slow: 0, says: () => ({ ok: true, text: '' }),
-	hello: { ok: true, phase: 'ready', first_start: false, name: 'nas', address: '10.0.0.5', user: 'robin', token: 't' },
+	hello: { ok: true, phase: 'ready', first_start: false, name: 'nas', look: 'sunset', address: '10.0.0.5', user: 'robin', token: 't' },
 	live: { up: 9e5, cpu: [10, 100], memory: [63488, 507904, 399000], net: { rx: 0, tx: 0, link: 1, speed: 1000 }, volumes: [[2e11, 9e11]], chip: 50, fan: true,
 		arrays: [{ name: 'md0', level: 'raid1', places: 2, working: 2, failed: [], disks: ['sda', 'sdb'], work: { kind: 'resync', done: 315, minutes: 122 } }],
 		sleep: {}, alerts: [], job: null, rev: '1' },
 	state: { now: 1798110000, check: null, trial: false, update: {}, disks: [disk(1), disk(2)],
 		scan: { data: 'ok', mode: 'mirror', modes: [], looking: false, disks: [{ ...disk(1), state: 'member' }, { ...disk(2), state: 'member' }] },
-		conf: { owner: 'robin', ready: true, name: 'nas', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
+		conf: { owner: 'robin', ready: true, name: 'nas', look: 'sunset', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
 			shares: [{ name: 'Photos', path: '/srv/data/Photos', editable: true, custom: false, guest: false, bin: true, access: { dad: 'read', robin: 'write' } }] } },
 };
 T.nas = nas;

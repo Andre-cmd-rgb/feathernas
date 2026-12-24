@@ -52,6 +52,7 @@ Disks
   disks check                            compares both halves of the mirror
 System
   name NAME
+  look sunset|midnight                   of the page, on every device
   network auto | fixed ADDRESS/PREFIX ROUTER DNS | keep       - stands for none
   updates check|install|undo
   usb copy                               copies a USB stick to the NAS

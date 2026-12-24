@@ -88,6 +88,11 @@ want=$(printf 'pä$$ w"ord 1' | iconv -t UTF-16LE | openssl dgst -provider legac
 is "robin:$want" "$(cat "$R/etc/ksmbd/ksmbdpwd.db")" "real ksmbd.adduser stored exactly this password"
 [ "$(stat -c '%a %g' "$R/etc/feather/admin")" = "640 990" ] || fail "rights of the password file"
 is '"ok":true' "$(post /api/do a=name a=my-nas)" "name"
+is 'data-look="sunset"' "$(curl -s $url/ | gunzip)" "the page has its look from the first line"
+is '"ok":true' "$(post /api/do a=look a=midnight)" "another look"
+is 'midnight' "$(cat "$R/etc/feather/look")" "it is a setting of the NAS"
+is 'data-look="midnight"' "$(curl -s $url/ | gunzip)" "everybody gets it, also without a login"
+is '"ok":false' "$(post /api/do a=look a=purple)" "no look that does not exist"
 r=$(post /api/do a=disks a=plan a=safe a=sda a=sdb)
 is 'ntfs' "$r" "plan lists what is on the disks"
 plan=$(echo "$r" | sed 's/.*token\\":\\"\([0-9a-f]*\).*/\1/')

@@ -15,14 +15,14 @@ trap 'rm -rf "${t:?}"' EXIT
 <!doctype html><meta charset="utf-8"><div id="app"></div><pre id="log"></pre>
 <script>
 // The NAS: one disk at first, the second one from the fourth look on
-let looks = 0;
+let times = 0;
 const seen = [], sent = [];
 const disk = n => ({ dev: 'sd' + 'ab'[n - 1], seq: String(n), bytes: 1e12, model: 'ST31000524AS', serial: 'S' + n, bay: n, state: 'blank', detail: '' });
 const answer = (path, body) => {
 	if (path === 'hello') return { ok: true, phase: 'setup', name: 'nas', address: '10.0.0.5', user: 'robin', token: 't' };
-	if (path === 'do') { const a = new URLSearchParams(body).getAll('a').join(' '); sent.push(a); if (a === 'disks scan') looks++; return { ok: true, text: '' }; }
+	if (path === 'do') { const a = new URLSearchParams(body).getAll('a').join(' '); sent.push(a); if (a === 'disks scan') times++; return { ok: true, text: '' }; }
 	if (path === 'live') return { ms: Date.now(), volumes: [], arrays: [], alerts: [], temps: {}, net: { link: 1, speed: 1000 }, rev: '1' };
-	const late = looks < 4;
+	const late = times < 4;
 	return { scan: { data: 'none', mode: '', looking: late, modes: late ? ['single'] : ['mirror', 'separate', 'stripe', 'single'], disks: late ? [disk(1)] : [disk(1), disk(2)] },
 		disks: [], shares: [], people: [], users: [], network: [], name: 'nas' };
 };
@@ -31,7 +31,7 @@ try { sessionStorage.setItem('draft', '{"reach":2}'); } catch { /* the test fail
 new MutationObserver(() => {
 	const now = [...document.querySelectorAll('main h1, main legend, main .choice b, main p')].map(e => e.textContent).join(' | ');
 	if (now && seen.at(-1) !== now) seen.push(now);
-	document.getElementById('log').textContent = 'LOOKS ' + looks + '\n' + seen.map(s => 'SCREEN ' + s).join('\n') + '\nEND';
+	document.getElementById('log').textContent = 'TIMES ' + times + '\n' + seen.map(s => 'SCREEN ' + s).join('\n') + '\nEND';
 }).observe(document.getElementById('app'), { childList: true, subtree: true });
 addEventListener('error', e => { document.title = 'ERROR ' + e.message; });
 </script><script>

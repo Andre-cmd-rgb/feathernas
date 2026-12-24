@@ -6,7 +6,7 @@ use crate::{disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
-use feather_common::settings::{Net, Settings};
+use feather_common::settings::{self, Net, Settings};
 use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
 use feather_common::util::{files, random, same};
 use feather_common::{names, obj, password, Msg, Res};
@@ -24,6 +24,7 @@ const NET: &str = "/etc/feather/network";
 /// can never be what the NAS starts with
 const WANTED: &str = "/etc/feather/network.wanted";
 const HOST: &str = "/etc/hostname";
+const LOOK: &str = "/etc/feather/look";
 /// Written when somebody presses the button on the front during setup
 pub const CLAIM: &str = "/run/feather/claim";
 pub const CLAIM_SECONDS: u64 = 300;
@@ -57,6 +58,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::AdminSetup { name } => admin_setup(env, name, secrets[0], secrets[1]),
         Cmd::AdminPasswd => admin_passwd(env, secrets[0], secrets[1]),
         Cmd::HostName { name } => host_name(env, name),
+        Cmd::Look { name } => env.write(LOOK, &format!("{name}\n"), 0o644, None).map(|()| String::new()),
         Cmd::Network { net } => network(env, net),
         Cmd::NetworkKeep => match env.run("network", &["confirm"], SHORT) {
             Some(r) if !r.ok() => Err(r.why("The new address could not be stored.")),
@@ -1005,6 +1007,7 @@ pub fn publish(env: &Env) -> Res<()> {
         "owner": Json::opt_str(admin(env).map(|a| a.0)),
         "ready": Json::Bool(env.has(DONE)),
         "name": Json::str(env.read(HOST).unwrap_or_default().trim()),
+        "look": Json::str(settings::look(env.read(LOOK).as_deref())),
         "network": net.map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
         "sharing": Json::Bool(env.tool("ksmbd.adduser").is_some()),
         "bad_line": Json::opt(c.bad_line()),

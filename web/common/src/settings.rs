@@ -2,10 +2,21 @@
 //! `feather.conf` describes the machine: `/usr/share/feather/feather.conf` comes with the image, and
 //! `/etc/feather/feather.conf` can change single lines of it. `/etc/feather/network` belongs to the
 //! web page.
+//! `/etc/feather/look` is a single word: the look of the page, see `look`.
 
 use crate::Res;
 use std::net::Ipv4Addr;
 use std::path::Path;
+
+/// The look of the page on every NAS where nobody has chosen one. This is the only place to change it
+pub const LOOK: &str = "sunset";
+/// All looks. Their colours are at the top of `featherd/ui/app.css`, for light and for dark
+pub const LOOKS: [&str; 2] = ["sunset", "midnight"];
+
+/// Nothing stored, or a look that only another version knows: the standard.
+pub fn look(stored: Option<&str>) -> &'static str {
+    LOOKS.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&LOOK)
+}
 
 fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
     text.lines().enumerate().filter_map(|(i, l)| {
@@ -122,6 +133,13 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks() {
+        assert!(LOOKS.contains(&LOOK));
+        assert_eq!((look(None), look(Some("")), look(Some("purple"))), (LOOK, LOOK, LOOK));
+        assert!(LOOKS.iter().all(|l| look(Some(&format!("{l}\n"))) == *l));
+    }
 
     #[test]
     fn settings() {

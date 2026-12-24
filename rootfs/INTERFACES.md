@@ -26,7 +26,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 ## Settings
 Only these files survive a restart. After changing one, call **`/usr/lib/feather/settings save`** (root;
 returns when it is stored and read back; does nothing if nothing changed). Limit 63 KB compressed.
-- everything in `/etc/feather/` (admin password hash, `board.conf`, `data.conf`, `network`, ...)
+- everything in `/etc/feather/` (admin password hash, `board.conf`, `data.conf`, `network`, `look` of the page, ...)
 - `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`, `/etc/ksmbd/ksmbd.subauth` (random identifier of this server)
 - `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
 

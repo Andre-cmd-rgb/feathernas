@@ -5,7 +5,7 @@ use crate::demo_files::DemoFiles;
 use feather_common::cmd::{secret_lines, Cmd, Mode};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
-use feather_common::settings::Net;
+use feather_common::settings::{self, Net};
 use feather_common::shares::{self, Level, DATA};
 use feather_common::util::{files, hex, random};
 use feather_common::{names, obj, password, Res};
@@ -47,6 +47,7 @@ struct Inner {
     login: Option<String>,
     ready: bool,
     host: String,
+    look: String,
     net: Net,
     /// `mirror`, `stripe`, `separate`, `single`, or empty before the setup
     mode: &'static str,
@@ -108,6 +109,7 @@ impl Demo {
                 login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
                 ready: !fresh,
                 host: if fresh { "feathernas" } else { "nas" }.into(),
+                look: settings::LOOK.into(),
                 net: Net::Auto,
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
@@ -307,6 +309,7 @@ impl Demo {
                 "owner": Json::opt_str(i.login.as_ref().and_then(|l| Some(l.split_once(':')?.0))),
                 "ready": Json::Bool(i.ready),
                 "name": Json::str(&i.host),
+                "look": Json::str(&i.look),
                 "network": i.net.words().map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
                 "sharing": Json::Bool(true),
                 "bad_line": Json::Null,
@@ -444,6 +447,10 @@ impl Demo {
             }
             Cmd::HostName { name } => {
                 i.host = name.clone();
+                ok
+            }
+            Cmd::Look { name } => {
+                i.look = name.clone();
                 ok
             }
             Cmd::Network { net } => {
