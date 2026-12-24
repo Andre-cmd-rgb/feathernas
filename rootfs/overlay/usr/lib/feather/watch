@@ -154,10 +154,15 @@ lost() { # sda2 file-with-the-spots file-with-the-old-spots
 }
 stop_writing() { echo "the disks refuse to be written" > "/sys/fs/ext4/$1/trigger_fs_error"; }
 stored() {
-	local md
-	stuck=''
+	local md reading
+	stuck='' reading=''
 	for md in md0 md1; do
 		mounted $md || continue
+		# "disks" has opened it for reading only: the disk had refused everything already before
+		if [ -e $run/only-read-$md ]; then
+			reading="The disk with your files does not accept anything new. Everything on it can still be read. Copy it to another computer now, before you restart the NAS. Files that were saved last may be missing."
+			continue
+		fi
 		# Once is enough, until "disks" mounts it again. The file system itself says "read-only" only when the disk has answered: md
 		# tries what was refused again, each 512 bytes alone, and meanwhile nobody else gets an answer. That can take an hour
 		if ! read_only $md && [ ! -e $seen/$md.refused ] && refuses $md; then
@@ -167,8 +172,11 @@ stored() {
 		if read_only $md || [ -e $seen/$md.refused ]; then stuck=1; fi
 	done
 	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer first: after a restart the files may not be reachable. Then restart the NAS. If this message comes back, the disk has to be replaced."
-	tell readonly "$stuck"
-	[ -n "$stuck" ] || return 0
+	tell readonly "${stuck:-$reading}"
+	if [ -z "$stuck" ]; then
+		stuck=$reading # one message is enough, see "spots"
+		return 0
+	fi
 	if [ ! -e $run/disks-refused ]; then
 		date +%s | tee $run/disks-refused > /etc/feather/disks-refused
 		/usr/lib/feather/settings save & # may work, the settings have a place of their own. "disks" tells the time after a repair
