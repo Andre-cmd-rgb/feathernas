@@ -1,0 +1,398 @@
+From 764efb0e4a1e0d1244b1ab176293ac24a7f6c761 Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:37:15 +0100
+Subject: [PATCH] crypto: arm/ghash - add a scalar implementation
+
+There is no GHASH for ARM CPUs without NEON except the generic one, which
+multiplies byte by byte with 64-bit arithmetic that these CPUs do not
+have. AES-GCM, as used by SMB3 encryption, executes more instructions
+there than in AES.
+
+Process two bytes per step, with one 4 KB table for each of them. This
+halves the number of shifts of the 128-bit state, and the 16 bits that
+fall out are few enough to be reduced with four XORs.
+
+On an ARMv5 CPU this takes 12 instructions per byte instead of 54. The
+effect on the speed has not been measured on hardware yet.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/crypto/Kconfig             |  17 +++
+ arch/arm/crypto/Makefile            |   2 +
+ arch/arm/crypto/ghash-scalar-core.S | 135 +++++++++++++++++++++
+ arch/arm/crypto/ghash-scalar-glue.c | 174 ++++++++++++++++++++++++++++
+ 4 files changed, 328 insertions(+)
+ create mode 100755 arch/arm/crypto/ghash-scalar-core.S
+ create mode 100755 arch/arm/crypto/ghash-scalar-glue.c
+
+diff --git a/arch/arm/crypto/Kconfig b/arch/arm/crypto/Kconfig
+index c436eec22..454ef28f9 100644
+--- a/arch/arm/crypto/Kconfig
++++ b/arch/arm/crypto/Kconfig
+@@ -2,6 +2,23 @@
+ 
+ menu "Accelerated Cryptographic Algorithms for CPU (arm)"
+ 
++config CRYPTO_GHASH_ARM
++	tristate "Hash functions: GHASH (scalar)"
++	depends on !KERNEL_MODE_NEON
++	default CRYPTO_GHASH if CPU_32v5
++	select CRYPTO_HASH
++	select CRYPTO_LIB_GF128MUL
++	help
++	  GCM GHASH function (NIST SP800-38D)
++
++	  Architecture: arm
++
++	  For CPUs without NEON. It executes about a quarter of the
++	  instructions of the generic implementation and needs 8 KB of
++	  tables per key. Like the generic one, it uses table lookups that
++	  depend on the key and the data, which can leak information about
++	  them to other programs on the same CPU.
++
+ config CRYPTO_GHASH_ARM_CE
+ 	tristate "Hash functions: GHASH (PMULL/NEON/ARMv8 Crypto Extensions)"
+ 	depends on KERNEL_MODE_NEON
+diff --git a/arch/arm/crypto/Makefile b/arch/arm/crypto/Makefile
+index 6346a73ef..9bdf87fcd 100644
+--- a/arch/arm/crypto/Makefile
++++ b/arch/arm/crypto/Makefile
+@@ -6,6 +6,7 @@
+ obj-$(CONFIG_CRYPTO_AES_ARM) += aes-arm.o
+ obj-$(CONFIG_CRYPTO_AES_ARM_BS) += aes-arm-bs.o
+ obj-$(CONFIG_CRYPTO_BLAKE2B_NEON) += blake2b-neon.o
++obj-$(CONFIG_CRYPTO_GHASH_ARM) += ghash-arm.o
+ obj-$(CONFIG_CRYPTO_NHPOLY1305_NEON) += nhpoly1305-neon.o
+ 
+ obj-$(CONFIG_CRYPTO_AES_ARM_CE) += aes-arm-ce.o
+@@ -15,5 +16,6 @@ aes-arm-y	:= aes-cipher-core.o aes-cipher-glue.o
+ aes-arm-bs-y	:= aes-neonbs-core.o aes-neonbs-glue.o
+ blake2b-neon-y  := blake2b-neon-core.o blake2b-neon-glue.o
+ aes-arm-ce-y	:= aes-ce-core.o aes-ce-glue.o
++ghash-arm-y	:= ghash-scalar-core.o ghash-scalar-glue.o
+ ghash-arm-ce-y	:= ghash-ce-core.o ghash-ce-glue.o
+ nhpoly1305-neon-y := nh-neon-core.o nhpoly1305-neon-glue.o
+diff --git a/arch/arm/crypto/ghash-scalar-core.S b/arch/arm/crypto/ghash-scalar-core.S
+new file mode 100755
+index 000000000..d744972ee
+--- /dev/null
++++ b/arch/arm/crypto/ghash-scalar-core.S
+@@ -0,0 +1,135 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * GHASH for CPUs without NEON
++ *
++ * The usual table driven method multiplies the 128-bit state by x^8 for every
++ * byte: shift it by a byte, look up the reduction of the byte that falls out and
++ * add the product of the next byte and H. This does two bytes at a time, with one
++ * 4 KB table for the products of H and another one for those of H * x^8. That
++ * halves the number of shifts, and the 16 bits falling out are few enough to be
++ * reduced with four XORs instead of a table.
++ */
++
++#include <linux/linkage.h>
++#include <asm/assembler.h>
++
++	.text
++	.align		5
++
++	src		.req	r0
++	tab0		.req	r1
++	w		.req	r2
++	tab1		.req	r3
++	za		.req	r4
++	zb		.req	r5
++	zc		.req	r6
++	zd		.req	r7
++	e0		.req	r8
++	e1		.req	r9
++	e2		.req	r10
++	e3		.req	r11
++	mask		.req	ip
++	t		.req	lr
++
++	/* t = table + 16 * (byte \idx of w), counting from the least significant */
++	.macro		entry, tab, idx
++	.if		\idx == 0
++	and		t, mask, w, lsl #4
++	.else
++	and		t, mask, w, lsr #(8 * \idx - 4)
++	.endif
++	add		t, \tab, t
++	.endm
++
++	/*
++	 * z = z * x^16 + H * (byte \lo + 1 of w) + H * x^8 * (byte \lo of w)
++	 *
++	 * za holds the coefficients of x^0 (most significant bit) to x^31, zd
++	 * those of x^96 to x^127. x^128 = 1 + x + x^2 + x^7.
++	 */
++	.macro		step, lo, first=0
++	entry		tab1, \lo
++	.if		\first
++	ldm		t, {za, zb, zc, zd}
++	.else
++	ldm		t, {e0, e1, e2, e3}
++	mov		t, zd, lsl #16
++	eor		e3, e3, zd, lsr #16
++	eor		e2, e2, zc, lsr #16
++	eor		zd, e3, zc, lsl #16
++	eor		e1, e1, zb, lsr #16
++	eor		zc, e2, zb, lsl #16
++	eor		e0, e0, za, lsr #16
++	eor		zb, e1, za, lsl #16
++	eor		e0, e0, t
++	eor		e0, e0, t, lsr #1
++	eor		e0, e0, t, lsr #2
++	eor		za, e0, t, lsr #7
++	.endif
++	entry		tab0, (\lo + 1)
++	ldm		t, {e0, e1, e2, e3}
++	eor		za, za, e0
++	eor		zb, zb, e1
++	eor		zc, zc, e2
++	eor		zd, zd, e3
++	.endm
++
++	.macro		be32, r
++#ifndef CONFIG_CPU_BIG_ENDIAN
++	rev_l		\r, t
++#endif
++	.endm
++
++/*
++ * void ghash_scalar_blocks(u32 state[4], const u32 tables[2][256][4],
++ *			    const u8 *src, size_t blocks);
++ *
++ * src must be 4-byte aligned, blocks must not be zero.
++ */
++ENTRY(ghash_scalar_blocks)
++	push		{r0, r4-r11, lr}
++	ldm		r0, {za, zb, zc, zd}
++	mov		src, r2
++	add		r3, r2, r3, lsl #4
++	push		{r3}				@ end of the data
++	sub		sp, sp, #12			@ words of the block
++	add		tab1, tab0, #4096
++	mov		mask, #0xff0
++
++.Lblock:
++	ldm		src!, {e0, e1, e2, e3}
++	be32		e0
++	be32		e1
++	be32		e2
++	be32		e3
++	eor		za, za, e0
++	eor		zb, zb, e1
++	eor		zc, zc, e2
++	eor		w, zd, e3
++	stm		sp, {za, zb, zc}
++
++	step		0, 1
++	step		2
++	ldr		w, [sp, #8]
++	step		0
++	step		2
++	ldr		w, [sp, #4]
++	step		0
++	step		2
++	ldr		w, [sp]
++	step		0
++	step		2
++
++	ldr		t, [sp, #12]
++	cmp		src, t
++	bne		.Lblock
++
++	/* Do not leave message dependent data behind */
++	mov		t, #0
++	str		t, [sp], #4
++	str		t, [sp], #4
++	str		t, [sp], #8
++	pop		{r0}
++	stm		r0, {za, zb, zc, zd}
++	pop		{r4-r11, pc}
++ENDPROC(ghash_scalar_blocks)
+diff --git a/arch/arm/crypto/ghash-scalar-glue.c b/arch/arm/crypto/ghash-scalar-glue.c
+new file mode 100755
+index 000000000..bd18f05f1
+--- /dev/null
++++ b/arch/arm/crypto/ghash-scalar-glue.c
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GHASH for ARM CPUs without NEON
++ */
++
++#include <crypto/gf128mul.h>
++#include <crypto/ghash.h>
++#include <crypto/internal/hash.h>
++#include <crypto/utils.h>
++#include <linux/linkage.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++
++struct ghash_scalar_tables {
++	u32 t[2][256][4];
++};
++
++struct ghash_scalar_ctx {
++	struct ghash_scalar_tables *tables;
++};
++
++asmlinkage void ghash_scalar_blocks(u32 state[4], const u32 tables[2][256][4],
++				    const u8 *src, size_t blocks);
++
++static int ghash_scalar_init(struct shash_desc *desc)
++{
++	struct ghash_desc_ctx *dctx = shash_desc_ctx(desc);
++
++	memset(dctx, 0, sizeof(*dctx));
++
++	return 0;
++}
++
++static void ghash_scalar_do_blocks(struct shash_desc *desc, const u8 *src,
++				   size_t blocks)
++{
++	struct ghash_scalar_ctx *ctx = crypto_shash_ctx(desc->tfm);
++	struct ghash_desc_ctx *dctx = shash_desc_ctx(desc);
++	u32 state[4];
++	int i;
++
++	for (i = 0; i < 4; i++)
++		state[i] = get_unaligned_be32(dctx->buffer + 4 * i);
++
++	if (IS_ALIGNED((unsigned long)src, sizeof(u32))) {
++		ghash_scalar_blocks(state, ctx->tables->t, src, blocks);
++	} else {
++		u8 buf[8 * GHASH_BLOCK_SIZE] __aligned(sizeof(u32));
++
++		while (blocks) {
++			size_t n = min(blocks, sizeof(buf) / GHASH_BLOCK_SIZE);
++
++			memcpy(buf, src, n * GHASH_BLOCK_SIZE);
++			ghash_scalar_blocks(state, ctx->tables->t, buf, n);
++			src += n * GHASH_BLOCK_SIZE;
++			blocks -= n;
++		}
++		memzero_explicit(buf, sizeof(buf));
++	}
++
++	for (i = 0; i < 4; i++)
++		put_unaligned_be32(state[i], dctx->buffer + 4 * i);
++}
++
++static int ghash_scalar_update(struct shash_desc *desc, const u8 *src,
++			       unsigned int len)
++{
++	ghash_scalar_do_blocks(desc, src, len / GHASH_BLOCK_SIZE);
++
++	return len % GHASH_BLOCK_SIZE;
++}
++
++static int ghash_scalar_finup(struct shash_desc *desc, const u8 *src,
++			      unsigned int len, u8 *out)
++{
++	struct ghash_desc_ctx *dctx = shash_desc_ctx(desc);
++
++	if (len) {
++		u8 buf[GHASH_BLOCK_SIZE] __aligned(sizeof(u32)) = { };
++
++		memcpy(buf, src, len);
++		ghash_scalar_do_blocks(desc, buf, 1);
++		memzero_explicit(buf, sizeof(buf));
++	}
++	memcpy(out, dctx->buffer, GHASH_DIGEST_SIZE);
++
++	return 0;
++}
++
++static int ghash_scalar_setkey(struct crypto_shash *tfm, const u8 *key,
++			       unsigned int keylen)
++{
++	struct ghash_scalar_ctx *ctx = crypto_shash_ctx(tfm);
++	be128 h;
++	int t, i, j;
++
++	if (keylen != GHASH_BLOCK_SIZE)
++		return -EINVAL;
++
++	/* Row t holds i * H * x^(8 * t), bit 7 of i being the constant term */
++	memcpy(&h, key, GHASH_BLOCK_SIZE);
++	for (t = 0; t < 2; t++) {
++		u32 (*row)[4] = ctx->tables->t[t];
++
++		memset(row[0], 0, sizeof(row[0]));
++		for (i = 128; i; i >>= 1) {
++			for (j = 0; j < 4; j++)
++				row[i][j] = get_unaligned_be32((u8 *)&h + 4 * j);
++			gf128mul_x_lle(&h, &h);
++		}
++		for (i = 2; i < 256; i <<= 1)
++			for (j = 1; j < i; j++)
++				crypto_xor_cpy((u8 *)row[i + j], (u8 *)row[i],
++					       (u8 *)row[j], sizeof(row[0]));
++	}
++	memzero_explicit(&h, sizeof(h));
++
++	return 0;
++}
++
++static int ghash_scalar_init_tfm(struct crypto_shash *tfm)
++{
++	struct ghash_scalar_ctx *ctx = crypto_shash_ctx(tfm);
++
++	ctx->tables = kmalloc(sizeof(*ctx->tables), GFP_KERNEL);
++
++	return ctx->tables ? 0 : -ENOMEM;
++}
++
++static void ghash_scalar_exit_tfm(struct crypto_shash *tfm)
++{
++	struct ghash_scalar_ctx *ctx = crypto_shash_ctx(tfm);
++
++	kfree_sensitive(ctx->tables);
++}
++
++static struct shash_alg ghash_scalar_alg = {
++	.digestsize	= GHASH_DIGEST_SIZE,
++	.init		= ghash_scalar_init,
++	.update		= ghash_scalar_update,
++	.finup		= ghash_scalar_finup,
++	.setkey		= ghash_scalar_setkey,
++	.init_tfm	= ghash_scalar_init_tfm,
++	.exit_tfm	= ghash_scalar_exit_tfm,
++	.descsize	= sizeof(struct ghash_desc_ctx),
++	.base		= {
++		.cra_name		= "ghash",
++		.cra_driver_name	= "ghash-arm",
++		.cra_priority		= 150,
++		.cra_flags		= CRYPTO_AHASH_ALG_BLOCK_ONLY,
++		.cra_blocksize		= GHASH_BLOCK_SIZE,
++		.cra_ctxsize		= sizeof(struct ghash_scalar_ctx),
++		.cra_module		= THIS_MODULE,
++	},
++};
++
++static int __init ghash_scalar_mod_init(void)
++{
++	return crypto_register_shash(&ghash_scalar_alg);
++}
++
++static void __exit ghash_scalar_mod_exit(void)
++{
++	crypto_unregister_shash(&ghash_scalar_alg);
++}
++
++module_init(ghash_scalar_mod_init);
++module_exit(ghash_scalar_mod_exit);
++
++MODULE_DESCRIPTION("GHASH hash function for ARM CPUs without NEON");
++MODULE_LICENSE("GPL");
++MODULE_ALIAS_CRYPTO("ghash");
++MODULE_ALIAS_CRYPTO("ghash-arm");
+-- 
+2.47.3
+

@@ -1,0 +1,363 @@
+From b5d0aecd5a996d0e4bc17010a1b2daa890d4a904 Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:50:12 +0100
+Subject: [PATCH 03/11] crypto: marvell/cesa - give up a stalled engine
+
+A TDMA chain raises a single interrupt, after its last descriptor. If the
+engine stops before that, because of a bus error, a descriptor it does
+not like or a hardware bug, nothing happens at all. The requests of the
+chain and every request queued after them stay pending forever, and so do
+the tasks waiting for them.
+
+Check twice a second whether a running chain makes progress. If it has
+not moved since the last check, stop the engine and complete all of its
+requests with an error. Requests that come later fail right away, which
+gives their users a chance to do without the engine.
+
+There is no second chance: nothing would prove that an engine which
+stalled for an unknown reason computes the right thing after a reset, and
+clearing the enable bit of the TDMA only pauses a transfer according to
+the functional specification. Its interrupt stays masked, because there is
+no request left it could complete.
+
+The chain is now started with the lock held, so that the watchdog never
+finds one that is not running yet.
+
+The check costs one test per launched chain while it is pending, and
+nothing when the engine is idle.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/crypto/marvell/cesa/cesa.c | 118 ++++++++++++++++++++++++++++-
+ drivers/crypto/marvell/cesa/cesa.h |  25 ++++++
+ drivers/crypto/marvell/cesa/tdma.c |  65 +++++++++++++++-
+ 3 files changed, 206 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/crypto/marvell/cesa/cesa.c b/drivers/crypto/marvell/cesa/cesa.c
+index 95217280e..9cee123fb 100644
+--- a/drivers/crypto/marvell/cesa/cesa.c
++++ b/drivers/crypto/marvell/cesa/cesa.c
+@@ -16,6 +16,7 @@
+ #include <linux/genalloc.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/kthread.h>
+ #include <linux/mbus.h>
+ #include <linux/platform_device.h>
+@@ -110,6 +111,112 @@ mv_cesa_complete_req(struct mv_cesa_ctx *ctx, struct crypto_async_request *req,
+ 	local_bh_enable();
+ }
+ 
++/* Complete a request the engine did not process, or not completely */
++void mv_cesa_fail_req(struct crypto_async_request *req)
++{
++	struct mv_cesa_ctx *ctx = crypto_tfm_ctx(req->tfm);
++	int res;
++
++	res = ctx->ops->process(req, CESA_SA_INT_ACC0_IDMA_DONE |
++				     CESA_SA_INT_IDMA_OWN_ERR);
++	if (!res)
++		ctx->ops->complete(req);
++
++	mv_cesa_complete_req(ctx, req, res);
++}
++
++/*
++ * Stop an engine for good. Nothing explains why it stalled and nothing would
++ * prove that it computes the right thing after a reset, so do not trust it
++ * again.
++ */
++static void mv_cesa_kill_engine(struct mv_cesa_engine *engine)
++{
++	u32 val;
++	int ret;
++
++	spin_lock_bh(&engine->lock);
++	engine->dead = true;
++	spin_unlock_bh(&engine->lock);
++
++	writel(CESA_SA_CMD_DISABLE_SEC, engine->regs + CESA_SA_CMD);
++	writel(0, engine->regs + CESA_TDMA_CONTROL);
++	ret = readl_poll_timeout(engine->regs + CESA_SA_CMD, val,
++				 !(val & CESA_SA_CMD_EN_CESA_SA_ACCL0),
++				 10, 10000);
++	if (!ret)
++		ret = readl_poll_timeout(engine->regs + CESA_TDMA_CONTROL, val,
++					 !(val & CESA_TDMA_ACT), 10, 10000);
++	/* If it finishes after all, there is no request left to complete */
++	mv_cesa_set_int_mask(engine, 0);
++	writel(0, engine->regs + CESA_SA_CFG);
++	writel(0, engine->regs + CESA_TDMA_ERROR_CAUSE);
++	writel(0, engine->regs + CESA_SA_FPGA_INT_STATUS);
++	writel(0, engine->regs + CESA_SA_INT_STATUS);
++
++	/* It may still read the memory of the requests that are now completed */
++	engine->stuck = ret;
++	dev_err(cesa_dev->dev, "engine %d %s, not using it anymore\n",
++		engine->id, ret ? "does not stop" : "stopped");
++}
++
++/*
++ * The only interrupt a TDMA chain raises is the one at its very end, so a chain
++ * that stops early (bus error, bad descriptor, unknown erratum) would leave its
++ * requests and every later one pending forever. Give up the engine in that case
++ * and complete all requests with an error.
++ */
++static void mv_cesa_watchdog(struct work_struct *work)
++{
++	struct mv_cesa_engine *engine =
++		container_of(to_delayed_work(work), struct mv_cesa_engine,
++			     watchdog);
++	unsigned int launches;
++	u32 cur, byte_cnt;
++	bool busy;
++
++	spin_lock_bh(&engine->lock);
++	busy = engine->chain_hw.first;
++	launches = engine->launches;
++	spin_unlock_bh(&engine->lock);
++
++	/* The next launch rearms the watchdog */
++	if (!busy)
++		return;
++
++	cur = readl(engine->regs + CESA_TDMA_CUR);
++	byte_cnt = readl(engine->regs + CESA_TDMA_BYTE_CNT);
++	if (launches != engine->wd_launches || cur != engine->wd_cur ||
++	    byte_cnt != engine->wd_byte_cnt) {
++		engine->wd_launches = launches;
++		engine->wd_cur = cur;
++		engine->wd_byte_cnt = byte_cnt;
++		goto rearm;
++	}
++
++	/* Keep the interrupt thread away and see if it was just late */
++	disable_irq(engine->irq);
++	if (engine->launches != launches || !engine->chain_hw.first ||
++	    (readl(engine->regs + CESA_SA_INT_STATUS) &
++	     CESA_SA_INT_ACC0_IDMA_DONE)) {
++		enable_irq(engine->irq);
++		goto rearm;
++	}
++
++	dev_err(cesa_dev->dev,
++		"engine %d stalled: TDMA descriptor %#x, error cause %#x, status %#x\n",
++		engine->id, cur, readl(engine->regs + CESA_TDMA_ERROR_CAUSE),
++		readl(engine->regs + CESA_SA_INT_STATUS));
++
++	mv_cesa_kill_engine(engine);
++	mv_cesa_tdma_fail_all(engine);
++	enable_irq(engine->irq);
++	return;
++
++rearm:
++	schedule_delayed_work(&engine->watchdog, CESA_WATCHDOG_PERIOD);
++}
++
+ static irqreturn_t mv_cesa_int(int irq, void *priv)
+ {
+ 	struct mv_cesa_engine *engine = priv;
+@@ -173,6 +280,10 @@ int mv_cesa_queue_req(struct crypto_async_request *req,
+ 	struct mv_cesa_engine *engine = creq->engine;
+ 
+ 	spin_lock_bh(&engine->lock);
++	if (engine->dead) {
++		spin_unlock_bh(&engine->lock);
++		return -EIO;
++	}
+ 	ret = crypto_enqueue_request(&engine->queue, req);
+ 	if ((mv_cesa_req_get_type(creq) == CESA_DMA_REQ) &&
+ 	    (ret == -EINPROGRESS || ret == -EBUSY))
+@@ -541,12 +652,15 @@ static int mv_cesa_probe(struct platform_device *pdev)
+ 		crypto_init_queue(&engine->queue, CESA_CRYPTO_DEFAULT_MAX_QLEN);
+ 		atomic_set(&engine->load, 0);
+ 		INIT_LIST_HEAD(&engine->complete_queue);
++		INIT_DELAYED_WORK(&engine->watchdog, mv_cesa_watchdog);
+ 	}
+ 
+ 	cesa_dev = cesa;
+ 
+ 	ret = mv_cesa_add_algs(cesa);
+ 	if (ret) {
++		for (i = 0; i < caps->nengines; i++)
++			cancel_delayed_work_sync(&cesa->engines[i].watchdog);
+ 		cesa_dev = NULL;
+ 		goto err_cleanup;
+ 	}
+@@ -569,8 +683,10 @@ static void mv_cesa_remove(struct platform_device *pdev)
+ 
+ 	mv_cesa_remove_algs(cesa);
+ 
+-	for (i = 0; i < cesa->caps->nengines; i++)
++	for (i = 0; i < cesa->caps->nengines; i++) {
++		cancel_delayed_work_sync(&cesa->engines[i].watchdog);
+ 		mv_cesa_put_sram(pdev, i);
++	}
+ }
+ 
+ static const struct platform_device_id mv_cesa_plat_id_table[] = {
+diff --git a/drivers/crypto/marvell/cesa/cesa.h b/drivers/crypto/marvell/cesa/cesa.h
+index 50ca1039f..f06b9e386 100644
+--- a/drivers/crypto/marvell/cesa/cesa.h
++++ b/drivers/crypto/marvell/cesa/cesa.h
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/dma-direction.h>
+ #include <linux/dmapool.h>
++#include <linux/workqueue.h>
+ 
+ #define CESA_ENGINE_OFF(i)			(((i) * 0x2000))
+ 
+@@ -201,6 +202,13 @@
+ 
+ #define CESA_SA_SRAM_MSK			(2048 - 1)
+ 
++/*
++ * One TDMA descriptor moves at most 2 KB and one operation covers at most 2 KB,
++ * both take microseconds. An engine that has not moved at all between two
++ * checks this far apart is stuck.
++ */
++#define CESA_WATCHDOG_PERIOD			(HZ / 2)
++
+ #define CESA_MAX_HASH_BLOCK_SIZE		64
+ #define CESA_HASH_BLOCK_SIZE_MSK		(CESA_MAX_HASH_BLOCK_SIZE - 1)
+ 
+@@ -445,6 +453,13 @@ struct mv_cesa_dev {
+  * @chain_sw:		list of the current tdma descriptors that will be
+  *			submitted to the hardware.
+  * @complete_queue:	fifo of the processed requests by the engine
++ * @watchdog:		checks that a running TDMA chain makes progress
++ * @launches:		number of TDMA chains launched so far
++ * @wd_launches:	value of @launches at the last watchdog check
++ * @wd_cur:		current TDMA descriptor at the last watchdog check
++ * @wd_byte_cnt:	TDMA byte count at the last watchdog check
++ * @dead:		the engine has stalled and is not used anymore
++ * @stuck:		it could not even be stopped
+  *
+  * Structure storing CESA engine information.
+  */
+@@ -468,6 +483,13 @@ struct mv_cesa_engine {
+ 	struct mv_cesa_tdma_chain chain_hw;
+ 	struct mv_cesa_tdma_chain chain_sw;
+ 	struct list_head complete_queue;
++	struct delayed_work watchdog;
++	unsigned int launches;
++	unsigned int wd_launches;
++	u32 wd_cur;
++	u32 wd_byte_cnt;
++	bool dead;
++	bool stuck;
+ 	int irq;
+ };
+ 
+@@ -733,6 +755,8 @@ static inline bool mv_cesa_mac_op_is_first_frag(const struct mv_cesa_op_ctx *op)
+ int mv_cesa_queue_req(struct crypto_async_request *req,
+ 		      struct mv_cesa_req *creq);
+ 
++void mv_cesa_fail_req(struct crypto_async_request *req);
++
+ struct crypto_async_request *
+ mv_cesa_dequeue_req_locked(struct mv_cesa_engine *engine,
+ 			   struct crypto_async_request **backlog);
+@@ -846,6 +870,7 @@ void mv_cesa_dma_cleanup(struct mv_cesa_req *dreq);
+ void mv_cesa_tdma_chain(struct mv_cesa_engine *engine,
+ 			struct mv_cesa_req *dreq);
+ int mv_cesa_tdma_process(struct mv_cesa_engine *engine, u32 status);
++void mv_cesa_tdma_fail_all(struct mv_cesa_engine *engine);
+ 
+ 
+ static inline void
+diff --git a/drivers/crypto/marvell/cesa/tdma.c b/drivers/crypto/marvell/cesa/tdma.c
+index 243305354..a59d4492f 100644
+--- a/drivers/crypto/marvell/cesa/tdma.c
++++ b/drivers/crypto/marvell/cesa/tdma.c
+@@ -45,7 +45,11 @@ void mv_cesa_dma_step(struct mv_cesa_req *dreq)
+ 	}
+ 	engine->chain_hw.first = dreq->chain.first;
+ 	engine->chain_hw.last = dreq->chain.last;
+-	spin_unlock_bh(&engine->lock);
++	engine->launches++;
++
++	/* See mv_cesa_tdma_fail_all() */
++	if (engine->dead)
++		goto unlock;
+ 
+ 	writel_relaxed(0, engine->regs + CESA_SA_CFG);
+ 
+@@ -62,6 +66,12 @@ void mv_cesa_dma_step(struct mv_cesa_req *dreq)
+ 	WARN_ON(readl(engine->regs + CESA_SA_CMD) &
+ 		CESA_SA_CMD_EN_CESA_SA_ACCL0);
+ 	writel(CESA_SA_CMD_EN_CESA_SA_ACCL0, engine->regs + CESA_SA_CMD);
++
++	/* Does nothing if it is already pending */
++	schedule_delayed_work(&engine->watchdog, CESA_WATCHDOG_PERIOD);
++unlock:
++	/* The watchdog must not find a chain that has not been started yet */
++	spin_unlock_bh(&engine->lock);
+ }
+ 
+ void mv_cesa_dma_cleanup(struct mv_cesa_req *dreq)
+@@ -199,6 +209,59 @@ int mv_cesa_tdma_process(struct mv_cesa_engine *engine, u32 status)
+ 	return res;
+ }
+ 
++/*
++ * Complete everything that is running or queued after the engine has been given
++ * up. Some of the running requests may have been processed, but nothing tells
++ * how far the engine came, so none of them can be trusted.
++ */
++void mv_cesa_tdma_fail_all(struct mv_cesa_engine *engine)
++{
++	struct crypto_async_request *req = engine->req, *backlog = NULL;
++	struct mv_cesa_tdma_desc *tdma, *next;
++	struct mv_cesa_ctx *ctx;
++
++	while (req) {
++		for (tdma = engine->chain_hw.first; tdma; tdma = next) {
++			next = tdma->next;
++			if (!(tdma->flags & CESA_TDMA_END_OF_REQ))
++				continue;
++
++			if (!req) {
++				spin_lock_bh(&engine->lock);
++				req = mv_cesa_dequeue_req_locked(engine,
++								 &backlog);
++				spin_unlock_bh(&engine->lock);
++			}
++
++			/* The cleanup must not reach into the next request */
++			tdma->next = NULL;
++			mv_cesa_fail_req(req);
++			req = NULL;
++
++			if (backlog)
++				crypto_request_complete(backlog, -EINPROGRESS);
++			backlog = NULL;
++		}
++
++		spin_lock_bh(&engine->lock);
++		engine->chain_hw.first = NULL;
++		engine->chain_hw.last = NULL;
++		req = mv_cesa_dequeue_req_locked(engine, &backlog);
++		engine->req = req;
++		spin_unlock_bh(&engine->lock);
++
++		if (backlog)
++			crypto_request_complete(backlog, -EINPROGRESS);
++		backlog = NULL;
++
++		if (req) {
++			/* This only makes its chain the current one */
++			ctx = crypto_tfm_ctx(req->tfm);
++			ctx->ops->step(req);
++		}
++	}
++}
++
+ static struct mv_cesa_tdma_desc *
+ mv_cesa_dma_add_desc(struct mv_cesa_tdma_chain *chain, gfp_t flags)
+ {
+-- 
+2.47.3
+

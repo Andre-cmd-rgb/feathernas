@@ -2,11 +2,12 @@
 # Boot the test kernel on the QEMU with the CESA model and run a script in it.
 # Usage: run-guest.sh <work dir> <guest script> [extra kernel arguments]
 # The work dir holds qemu/build, build-qemu (kernel output) and rootfs/tree.tar.
-# Env: FILES="a b" are copied to /test, PORT=host port for SMB, LOG=console log, TIMEOUT=seconds
+# Env: FILES="a b" are copied to /test, PORT=host port for SMB, LOG=console log, TIMEOUT=seconds,
+#      KOUT=other kernel output directory, QEMU_ARGS=more QEMU options
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 w=$(cd "$1" && pwd); script=$2; shift 2
-k=$w/build-qemu
+k=${KOUT:-$w/build-qemu}
 src=${SRC:-$w/linux}
 log=${LOG:-$w/guest.log}
 img=$w/rootfs/disk.img
@@ -33,4 +34,4 @@ timeout "${TIMEOUT:-1800}" "$w/qemu/build/qemu-system-arm" -M versatilepb -cpu a
   -append "console=ttyAMA0 root=/dev/vda rw init=/test/init panic=-1 $*" \
   -drive if=none,id=d,file="$img",format=raw,cache=unsafe -device virtio-blk-pci,drive=d \
   -netdev user,id=n,hostfwd=tcp:127.0.0.1:"${PORT:-4450}"-:445 -device virtio-net-pci,netdev=n \
-  -device virtio-rng-pci < /dev/null > "$log" 2>&1 || echo "qemu exit $?"
+  -device virtio-rng-pci ${QEMU_ARGS:-} < /dev/null > "$log" 2>&1 || echo "qemu exit $?"

@@ -20,7 +20,8 @@
  *   0xff10 RO bytes moved SRAM -> DRAM
  *   0xff14 RO completion interrupts raised
  *   0xff20 RW fault to inject: 0 none, 1 stall, 2 stall and ignore the abort,
- *             3 stop early but still signal completion, 4 flip a result bit
+ *             3 stop early but still signal completion, 4 flip a result bit,
+ *             5 flip a bit of every result from now on
  *   0xff24 RW operations to let pass before the fault fires (one shot)
  */
 #include "qemu/osdep.h"
@@ -454,9 +455,11 @@ static void tdma_copy(MvCesaState *s)
     } else if (in_sram(s, s->src, n) && in_dram(s, s->dst, n)) {
         off = s->src - s->sram_addr;
         memcpy(buf, sram(s) + off, n);
-        if (s->fault == 4 && !s->fault_count) {
+        if ((s->fault == 4 || s->fault == 5) && !s->fault_count) {
             buf[n > 0x40 ? 0x40 : 0] ^= 1;
-            s->fault = 0;
+            if (s->fault == 4) {
+                s->fault = 0;
+            }
         }
         address_space_write(&address_space_memory, s->dst,
                             MEMTXATTRS_UNSPECIFIED, buf, n);
@@ -479,7 +482,7 @@ static void complete(MvCesaState *s, uint32_t bits)
 
 static bool fault_hits(MvCesaState *s)
 {
-    if (!s->fault || s->fault == 4) {
+    if (!s->fault || s->fault >= 4) {
         if (s->fault_count && s->fault) {
             s->fault_count--;
         }
@@ -714,6 +717,7 @@ static const Property cesa_props[] = {
     DEFINE_PROP_UINT32("tdma-ps", MvCesaState, tdma_ps, 4000),
     DEFINE_PROP_UINT32("aes-ps", MvCesaState, aes_ps, 8000),
     DEFINE_PROP_UINT32("desc-ns", MvCesaState, desc_ns, 100),
+    DEFINE_PROP_UINT32("fault", MvCesaState, fault, 0),
 };
 
 static void cesa_class_init(ObjectClass *klass, void *data)

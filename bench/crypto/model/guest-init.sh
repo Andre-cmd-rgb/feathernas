@@ -12,5 +12,5 @@ echo "=== guest up: $(uname -r)"
 /bin/sh /test/run.sh
 echo "=== guest done"
 sync
-echo o > /proc/sysrq-trigger
-sleep 60
+echo b > /proc/sysrq-trigger
+while :; do :; done

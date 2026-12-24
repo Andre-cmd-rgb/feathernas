@@ -1,0 +1,36 @@
+From c0c2833043a8c0de57a53c54e5941320f98ff037 Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:50:12 +0100
+Subject: [PATCH 02/11] crypto: marvell/cesa - declare support for DMA segments
+ of any size
+
+The driver splits every scatterlist entry into transfers that fit the
+SRAM of the engine, so there is no limit on the length of an entry. It
+does not tell the DMA API, which assumes 64 KB and complains about larger
+ones when debugging is enabled:
+
+  DMA-API: marvell-cesa: mapping sg segment longer than device claims to
+  support [len=256245] [max=65536]
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/crypto/marvell/cesa/cesa.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/crypto/marvell/cesa/cesa.c b/drivers/crypto/marvell/cesa/cesa.c
+index 9c21f5d83..95217280e 100644
+--- a/drivers/crypto/marvell/cesa/cesa.c
++++ b/drivers/crypto/marvell/cesa/cesa.c
+@@ -469,6 +469,9 @@ static int mv_cesa_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* Segments are split to fit the SRAM anyway */
++	dma_set_max_seg_size(dev, UINT_MAX);
++
+ 	dram = mv_mbus_dram_info_nooverlap();
+ 
+ 	platform_set_drvdata(pdev, cesa);
+-- 
+2.47.3
+

@@ -18,6 +18,7 @@
 #include <crypto/sha2.h>
 #include <crypto/skcipher.h>
 #include <linux/delay.h>
+#include <linux/highmem.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/prandom.h>
@@ -87,14 +88,14 @@ static void meter_report(struct meter *m, const char *what, const char *impl,
 {
 	u64 us = max_t(s64, ktime_us_delta(ktime_get(), m->start), 1);
 	u64 loops = READ_ONCE(soaked) - m->soaked;
-	u64 kbs = div64_u64(bytes * 1000, us);
+	u32 kbs = div64_u64(bytes * 1000, us);
 	u32 busy;
 
 	/* In per mille: loops counted versus loops of an idle CPU */
 	busy = 1000 - min(div64_u64(loops * 1000000, us * soak_per_ms), 1000ULL);
-	pr_info("%-22s %-18s %8u B depth %u: %4llu.%llu MB/s, CPU %3u.%u %%, CPU time %llu ns/KB\n",
-		what, impl, len, depth, div64_u64(kbs, 1000),
-		div64_u64(kbs, 100) % 10, busy / 10, busy % 10,
+	pr_info("%-22s %-18s %8u B depth %u: %4u.%u MB/s, CPU %3u.%u %%, CPU time %llu ns/KB\n",
+		what, impl, len, depth, kbs / 1000,
+		kbs / 100 % 10, busy / 10, busy % 10,
 		bytes ? div64_u64(us * busy * 1024, bytes) : 0);
 }
 
@@ -343,6 +344,7 @@ struct check {
 	bool vmalloced;
 	struct scatterlist sg[VERIFY_SGS];
 	struct ahash_request *req;
+	struct crypto_shash *sw;
 	struct crypto_wait wait;
 	unsigned int len;
 	int ret;
@@ -374,10 +376,18 @@ static void random_sg(struct check *c, struct rnd_state *rnd)
 				l = min(l, 16 * (1 + prandom_u32_state(rnd) % 200));
 		}
 		last = &c->sg[n++];
-		if (c->vmalloced)
+		if (c->vmalloced) {
+			/*
+			 * The buffer is used again and again, so drop what the
+			 * cache has from the linear mapping as well.
+			 */
+			flush_kernel_vmap_range((void *)PAGE_ALIGN_DOWN((unsigned long)p + off),
+						PAGE_SIZE);
+			flush_dcache_page(vmalloc_to_page(p + off));
 			sg_set_page(last, vmalloc_to_page(p + off), l,
 				    offset_in_page(p + off));
-		else
+		}
+		if (!c->vmalloced)
 			sg_set_buf(last, p + off, l);
 		off += l;
 	}
@@ -385,9 +395,17 @@ static void random_sg(struct check *c, struct rnd_state *rnd)
 		sg_mark_end(last);
 }
 
+/* Messages queued together may have different keys, like SMB sessions do */
+#define VERIFY_KEYS	3
+
 static int check_start(struct check *c, struct rnd_state *rnd,
-		       struct crypto_shash *sw)
+		       struct crypto_shash **sws, struct crypto_ahash **hws)
 {
+	unsigned int k = prandom_u32_state(rnd) % VERIFY_KEYS;
+	struct crypto_shash *sw = sws[k];
+
+	c->sw = sw;
+	ahash_request_set_tfm(c->req, hws[k]);
 	switch (prandom_u32_state(rnd) % 4) {
 	case 0:
 		c->len = prandom_u32_state(rnd) % 100;
@@ -444,7 +462,7 @@ static int check_updates(struct check *c, struct rnd_state *rnd, unsigned int i)
 	u8 state[256];
 	int ret;
 
-	if (c->vmalloced || crypto_ahash_statesize(crypto_ahash_reqtfm(c->req)) >
+	if (crypto_ahash_statesize(crypto_ahash_reqtfm(c->req)) >
 			    sizeof(state))
 		return 0;
 
@@ -472,23 +490,27 @@ static int check_updates(struct check *c, struct rnd_state *rnd, unsigned int i)
 static int verify_cmac(void)
 {
 	static const u8 lens[] = { 16, 24, 32 };
-	struct crypto_shash *sw = NULL;
-	struct crypto_ahash *hw = NULL;
+	struct crypto_shash *sw[VERIFY_KEYS] = { };
+	struct crypto_ahash *hw[VERIFY_KEYS] = { };
 	struct check *c[MAX_DEPTH] = { };
 	struct rnd_state rnd;
 	unsigned int i, j, done = 0;
 	int ret = 0, r;
 
-	hw = crypto_alloc_ahash("mv-cmac-aes", 0, 0);
-	if (IS_ERR(hw)) {
-		pr_info("engine AES-CMAC: not available (%ld)\n", PTR_ERR(hw));
-		return 0;
-	}
-	sw = crypto_alloc_shash("cmac(aes)", 0, 0);
-	if (IS_ERR(sw)) {
-		ret = PTR_ERR(sw);
-		sw = NULL;
-		goto out;
+	for (i = 0; i < VERIFY_KEYS; i++) {
+		hw[i] = crypto_alloc_ahash("mv-cmac-aes", 0, 0);
+		if (IS_ERR(hw[i])) {
+			pr_info("engine AES-CMAC: not available (%ld)\n",
+				PTR_ERR(hw[i]));
+			hw[i] = NULL;
+			goto out;
+		}
+		sw[i] = crypto_alloc_shash("cmac(aes)", 0, 0);
+		if (IS_ERR(sw[i])) {
+			ret = PTR_ERR(sw[i]);
+			sw[i] = NULL;
+			goto out;
+		}
 	}
 	for (i = 0; i < MAX_DEPTH; i++) {
 		c[i] = kzalloc(sizeof(*c[i]), GFP_KERNEL);
@@ -496,7 +518,7 @@ static int verify_cmac(void)
 			c[i]->vmalloced = i & 1;
 			c[i]->buf = i & 1 ? vmalloc(VERIFY_MAX) :
 				    kmalloc(VERIFY_MAX, GFP_KERNEL);
-			c[i]->req = ahash_request_alloc(hw, GFP_KERNEL);
+			c[i]->req = ahash_request_alloc(hw[0], GFP_KERNEL);
 		}
 		if (!c[i] || !c[i]->buf || !c[i]->req) {
 			ret = -ENOMEM;
@@ -506,17 +528,18 @@ static int verify_cmac(void)
 
 	prandom_seed_state(&rnd, get_random_u64());
 	while (done < verify && !ret) {
-		unsigned int klen = lens[prandom_u32_state(&rnd) % 3];
 		unsigned int n = 1 + prandom_u32_state(&rnd) % MAX_DEPTH;
 
-		prandom_bytes_state(&rnd, key, klen);
-		ret = crypto_shash_setkey(sw, key, klen) ?:
-		      crypto_ahash_setkey(hw, key, klen);
-		if (ret)
-			break;
+		for (i = 0; i < VERIFY_KEYS && !ret; i++) {
+			unsigned int klen = lens[prandom_u32_state(&rnd) % 3];
+
+			prandom_bytes_state(&rnd, key, klen);
+			ret = crypto_shash_setkey(sw[i], key, klen) ?:
+			      crypto_ahash_setkey(hw[i], key, klen);
+		}
 		for (i = 0; i < n && !ret; i++)
-			ret = check_start(c[i], &rnd, sw);
-		if (ret)
+			ret = check_start(c[i], &rnd, sw, hw);
+		if (ret && i)
 			i--;
 		for (j = 0; j < i; j++) {
 			r = check_finish(c[j], done + j);
@@ -524,10 +547,10 @@ static int verify_cmac(void)
 		}
 		done += n;
 
-		if (!ret && !c[0]->vmalloced) {
+		if (!ret) {
 			ret = check_updates(c[0], &rnd, done) ?:
-			      crypto_shash_tfm_digest(sw, c[0]->buf, c[0]->len,
-						      c[0]->want) ?:
+			      crypto_shash_tfm_digest(c[0]->sw, c[0]->buf,
+						      c[0]->len, c[0]->want) ?:
 			      check_finish(c[0], done);
 			done++;
 		}
@@ -543,9 +566,12 @@ out:
 		kvfree(c[i]->buf);
 		kfree(c[i]);
 	}
-	if (sw)
-		crypto_free_shash(sw);
-	crypto_free_ahash(hw);
+	for (i = 0; i < VERIFY_KEYS; i++) {
+		if (sw[i])
+			crypto_free_shash(sw[i]);
+		if (hw[i])
+			crypto_free_ahash(hw[i]);
+	}
 	return ret;
 }
 

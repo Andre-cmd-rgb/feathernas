@@ -1,0 +1,42 @@
+From e835f90d42e85374a97b1b2ddaba456e72e9d9ba Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:50:12 +0100
+Subject: [PATCH 01/11] crypto: marvell/cesa - do not free the cache buffer of
+ a hash twice
+
+mv_cesa_ahash_dma_free_cache() leaves the pointer to the buffer it frees
+in the request context. The next update of the same hash only sets it
+again if there is cached data. If there is none, its cleanup finds the
+old pointer and returns the buffer to the pool a second time.
+
+The pool then hands out the same buffer to two requests, which overwrite
+each other's data and get wrong hashes. With DMAPOOL_DEBUG the extended
+crypto self tests report it:
+
+  marvell-cesa: pool_block_err cesa_cache, dma 0x02583040 already free
+
+Forget the pointer when the buffer is freed, as it is done for the
+padding.
+
+[feathernas: found independently; newer mainline has the same line.]
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/crypto/marvell/cesa/hash.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/crypto/marvell/cesa/hash.c b/drivers/crypto/marvell/cesa/hash.c
+index 5103d36cd..eff57c19d 100644
+--- a/drivers/crypto/marvell/cesa/hash.c
++++ b/drivers/crypto/marvell/cesa/hash.c
+@@ -65,6 +65,7 @@ mv_cesa_ahash_dma_free_cache(struct mv_cesa_ahash_dma_req *req)
+ 
+ 	dma_pool_free(cesa_dev->dma->cache_pool, req->cache,
+ 		      req->cache_dma);
++	req->cache = NULL;
+ }
+ 
+ static int mv_cesa_ahash_dma_alloc_padding(struct mv_cesa_ahash_dma_req *req,
+-- 
+2.47.3
+

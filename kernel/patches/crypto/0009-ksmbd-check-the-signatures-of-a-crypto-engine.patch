@@ -1,0 +1,198 @@
+From 0a2ec80b287d8f88c4d32b5bfe691bdea0a8a901 Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 03:30:47 +0100
+Subject: [PATCH 09/11] ksmbd: check the signatures of a crypto engine
+
+The self test at boot shows that an engine works, but not that it gets to
+see what ksmbd has written. That depends on the maintenance of the caches
+for buffers from vmalloc(), which no test outside of ksmbd covers and
+which no emulator shows.
+
+A wrong signature is not dangerous, but the client drops the connection,
+and so does it with the next one. Nothing in the server would notice.
+
+Compute the first 64 signatures that come from the engine in software as
+well. If they differ, use the one from software, say so and stop using the
+engine. The number is a parameter, sign_check, that can be written at any
+time, for example to check the next million of messages.
+
+Before a request is refused because of a bad signature, ask the software
+too. If the signature is right, the engine is broken.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/auth.c    | 38 ++++++++++++++++++++++++++++++++------
+ fs/smb/server/auth.h    |  2 ++
+ fs/smb/server/sign.c    | 24 ++++++++++++++++++++++++
+ fs/smb/server/sign.h    |  2 ++
+ fs/smb/server/smb2pdu.c | 12 ++++++++++--
+ 5 files changed, 70 insertions(+), 8 deletions(-)
+
+diff --git a/fs/smb/server/auth.c b/fs/smb/server/auth.c
+index a38df718b..3ddf2a2f0 100644
+--- a/fs/smb/server/auth.c
++++ b/fs/smb/server/auth.c
+@@ -494,7 +494,7 @@ void ksmbd_sign_smb2_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ }
+ 
+ /**
+- * ksmbd_sign_smb3_pdu() - function to generate packet signing
++ * ksmbd_sign_smb3_pdu_sw() - sign a message without a crypto engine
+  * @conn:	connection
+  * @key:	signing key
+  * @iov:        buffer iov array
+@@ -502,15 +502,12 @@ void ksmbd_sign_smb2_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+  * @sig:	signature value generated for client request packet
+  *
+  */
+-int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+-			int n_vec, char *sig)
++int ksmbd_sign_smb3_pdu_sw(struct ksmbd_conn *conn, char *key,
++			   struct kvec *iov, int n_vec, char *sig)
+ {
+ 	struct ksmbd_crypto_ctx *ctx;
+ 	int rc, i;
+ 
+-	if (!ksmbd_sign_cmac_async(key, iov, n_vec, sig))
+-		return 0;
+-
+ 	ctx = ksmbd_crypto_ctx_find_cmacaes();
+ 	if (!ctx) {
+ 		ksmbd_debug(AUTH, "could not crypto alloc cmac\n");
+@@ -547,6 +544,35 @@ int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 	return rc;
+ }
+ 
++/**
++ * ksmbd_sign_smb3_pdu() - function to generate packet signing
++ * @conn:	connection
++ * @key:	signing key
++ * @iov:        buffer iov array
++ * @n_vec:	number of iovecs
++ * @sig:	signature value generated for client request packet
++ *
++ */
++int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
++			int n_vec, char *sig)
++{
++	char engine_sig[SMB2_CMACAES_SIZE];
++	int rc;
++
++	if (ksmbd_sign_cmac_async(key, iov, n_vec, engine_sig))
++		return ksmbd_sign_smb3_pdu_sw(conn, key, iov, n_vec, sig);
++
++	if (!ksmbd_sign_check_due()) {
++		memcpy(sig, engine_sig, sizeof(engine_sig));
++		return 0;
++	}
++
++	rc = ksmbd_sign_smb3_pdu_sw(conn, key, iov, n_vec, sig);
++	if (!rc && crypto_memneq(sig, engine_sig, sizeof(engine_sig)))
++		ksmbd_sign_engine_wrong();
++	return rc;
++}
++
+ struct derivation {
+ 	struct kvec label;
+ 	struct kvec context;
+diff --git a/fs/smb/server/auth.h b/fs/smb/server/auth.h
+index 6d351d61b..75ee85960 100644
+--- a/fs/smb/server/auth.h
++++ b/fs/smb/server/auth.h
+@@ -56,6 +56,8 @@ void ksmbd_sign_smb2_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 			 int n_vec, char *sig);
+ int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 			int n_vec, char *sig);
++int ksmbd_sign_smb3_pdu_sw(struct ksmbd_conn *conn, char *key,
++			   struct kvec *iov, int n_vec, char *sig);
+ int ksmbd_gen_smb30_signingkey(struct ksmbd_session *sess,
+ 			       struct ksmbd_conn *conn);
+ int ksmbd_gen_smb311_signingkey(struct ksmbd_session *sess,
+diff --git a/fs/smb/server/sign.c b/fs/smb/server/sign.c
+index cbb5b6077..d64b87ed4 100644
+--- a/fs/smb/server/sign.c
++++ b/fs/smb/server/sign.c
+@@ -27,6 +27,11 @@ module_param(sign_offload, bool, 0644);
+ MODULE_PARM_DESC(sign_offload,
+ 		 "Sign large messages with a crypto engine if there is one (default: Y)");
+ 
++static unsigned int sign_check = 64;
++module_param(sign_check, uint, 0644);
++MODULE_PARM_DESC(sign_check,
++		 "Compare this many more signatures from the engine with software (default: 64)");
++
+ /*
+  * Handing a message to an engine and waiting for it takes about as much CPU time
+  * as signing 1 KB in software.
+@@ -310,6 +315,25 @@ int ksmbd_sign_cmac_async(const char *key, struct kvec *iov, int n_vec,
+ 	return rc;
+ }
+ 
++/* Whether to compute a signature that came from the engine in software as well */
++bool ksmbd_sign_check_due(void)
++{
++	unsigned int left = READ_ONCE(sign_check);
++
++	/* It does not matter if two messages count as one */
++	if (left)
++		WRITE_ONCE(sign_check, left - 1);
++	return left;
++}
++
++/* The engine and software do not agree: do without the engine */
++void ksmbd_sign_engine_wrong(void)
++{
++	WRITE_ONCE(cmac_pool.unavailable, true);
++	wake_up(&cmac_pool.wait);
++	pr_err("the crypto engine computed a wrong signature, not using it anymore\n");
++}
++
+ static void sign_pool_init(struct sign_pool *pool, unsigned int max)
+ {
+ 	spin_lock_init(&pool->lock);
+diff --git a/fs/smb/server/sign.h b/fs/smb/server/sign.h
+index 83da7bed7..426e1e3bd 100644
+--- a/fs/smb/server/sign.h
++++ b/fs/smb/server/sign.h
+@@ -12,6 +12,8 @@ struct kvec;
+ 
+ int ksmbd_sign_cmac_async(const char *key, struct kvec *iov, int n_vec,
+ 			  char *sig);
++bool ksmbd_sign_check_due(void);
++void ksmbd_sign_engine_wrong(void);
+ void ksmbd_sign_init(void);
+ void ksmbd_sign_exit(void);
+ 
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index c5b3ed4e4..bec6fd0b8 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -21,6 +21,7 @@
+ #include "smbacl.h"
+ 
+ #include "auth.h"
++#include "sign.h"
+ #include "asn1.h"
+ #include "connection.h"
+ #include "transport_ipc.h"
+@@ -9528,8 +9529,15 @@ int smb3_check_sign_req(struct ksmbd_work *work)
+ 		return 0;
+ 
+ 	if (crypto_memneq(signature, signature_req, SMB2_SIGNATURE_SIZE)) {
+-		pr_err("bad smb2 signature\n");
+-		return 0;
++		/* A broken crypto engine must not lock clients out */
++		if (ksmbd_sign_smb3_pdu_sw(conn, signing_key, iov, 1,
++					   signature) ||
++		    crypto_memneq(signature, signature_req,
++				  SMB2_SIGNATURE_SIZE)) {
++			pr_err("bad smb2 signature\n");
++			return 0;
++		}
++		ksmbd_sign_engine_wrong();
+ 	}
+ 
+ 	return 1;
+-- 
+2.47.3
+

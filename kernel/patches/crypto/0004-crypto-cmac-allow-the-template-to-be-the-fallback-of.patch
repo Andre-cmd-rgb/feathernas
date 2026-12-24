@@ -1,0 +1,39 @@
+From b63d22fa5a81f9974f691600ee2c3d25f0baba0c Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:50:13 +0100
+Subject: [PATCH 04/11] crypto: cmac - allow the template to be the fallback of
+ a driver
+
+For a driver that sets CRYPTO_ALG_NEED_FALLBACK, the ahash core allocates
+a software implementation of the same algorithm with CRYPTO_ALG_REQ_VIRT
+in both type and mask. If "cmac(aes)" has not been instantiated before,
+this asks the cmac template for it, and crypto_check_attr_type() refuses
+because CRYPTO_ALG_TYPE_SHASH alone does not have that flag. The
+allocation fails with -EINVAL, and with it that of the driver's
+algorithm.
+
+Every shash algorithm has CRYPTO_ALG_REQ_VIRT set, see
+shash_prepare_alg(). Say so when checking the type.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ crypto/cmac.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/crypto/cmac.c b/crypto/cmac.c
+index 1b03964ab..09cef8f85 100644
+--- a/crypto/cmac.c
++++ b/crypto/cmac.c
+@@ -180,7 +180,8 @@ static int cmac_create(struct crypto_template *tmpl, struct rtattr **tb)
+ 	u32 mask;
+ 	int err;
+ 
+-	err = crypto_check_attr_type(tb, CRYPTO_ALG_TYPE_SHASH, &mask);
++	err = crypto_check_attr_type(tb, CRYPTO_ALG_TYPE_SHASH |
++					 CRYPTO_ALG_REQ_VIRT, &mask);
+ 	if (err)
+ 		return err;
+ 
+-- 
+2.47.3
+

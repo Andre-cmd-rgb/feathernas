@@ -1,0 +1,125 @@
+From 2c07b07a9296e9ae5722d23a98882d9d094cc752 Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 03:30:47 +0100
+Subject: [PATCH 11/11] ksmbd: enforce signing required by the session
+
+ksmbd verifies the signature of a request if the request says that it has
+one. A request without SMB2_FLAGS_SIGNED is simply executed, even if the
+server or the client requires signing. Someone who can modify the traffic
+only has to clear the flag.
+
+MS-SMB2 3.3.5.2.4: "If the session is found and Session.SigningRequired is
+equal to TRUE, the server MUST fail this request with STATUS_ACCESS_DENIED."
+The section only applies to messages that are not encrypted.
+
+An acknowledgment of an oplock break is subject to the same rule. So far
+its signature was not even looked at, and the response was not signed
+either unless the session signs everything.
+
+Clients that follow the specification are not affected: 3.2.4.1.1 tells
+them to sign every request of such a session unless it is encrypted.
+SESSION_SETUP and ECHO get here without a session and are not checked,
+as before.
+
+This is upstream commit 2bebf2470af1 ("ksmbd: enforce signing required by
+the session") by Namjae Jeon, with one difference. ksmbd clears sess->sign
+if the client is able to encrypt, whether or not it does. With the default
+"smb3 encryption = auto" the check would therefore never apply to clients
+like Windows 11. Remember the requirement separately. Later upstream
+versions have the same field, but only use it for reauthentication.
+
+Link: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/85df1680-2ee7-4d25-a916-a982371ddc75
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/mgmt/user_session.h |  2 ++
+ fs/smb/server/server.c            | 15 ++++++++++++++-
+ fs/smb/server/smb2pdu.c           | 11 +++++++----
+ 3 files changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/fs/smb/server/mgmt/user_session.h b/fs/smb/server/mgmt/user_session.h
+index 10132a3f1..e10710a73 100644
+--- a/fs/smb/server/mgmt/user_session.h
++++ b/fs/smb/server/mgmt/user_session.h
+@@ -40,6 +40,8 @@ struct ksmbd_session {
+ 	unsigned int			flags;
+ 
+ 	bool				sign;
++	/* Kept when encryption was negotiated, which clears @sign */
++	bool				sign_required;
+ 	bool				enc;
+ 	bool				is_anonymous;
+ 
+diff --git a/fs/smb/server/server.c b/fs/smb/server/server.c
+index ba625b52c..4c6bf57fc 100644
+--- a/fs/smb/server/server.c
++++ b/fs/smb/server/server.c
+@@ -110,6 +110,7 @@ static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
+ {
+ 	struct smb_version_cmds *cmds;
+ 	u16 command;
++	bool signed_req;
+ 	int ret;
+ 
+ 	if (check_conn_state(work))
+@@ -136,7 +137,19 @@ static int __process_request(struct ksmbd_work *work, struct ksmbd_conn *conn,
+ 		return SERVER_HANDLER_ABORT;
+ 	}
+ 
+-	if (work->sess && conn->ops->is_sign_req(work, command)) {
++	signed_req = conn->ops->is_sign_req &&
++		     conn->ops->is_sign_req(work, command);
++	/*
++	 * MS-SMB2 3.3.5.2.4. The flag is under the control of the sender, so it
++	 * does not tell whether there should have been a signature.
++	 */
++	if (work->sess && work->sess->sign_required && !work->encrypted &&
++	    !signed_req) {
++		conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
++		return SERVER_HANDLER_ABORT;
++	}
++
++	if (work->sess && signed_req) {
+ 		ret = conn->ops->check_sign_req(work);
+ 		if (!ret) {
+ 			conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index a26c590c5..e71a40230 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -1552,8 +1552,10 @@ static int ntlm_authenticate(struct ksmbd_work *work,
+ 
+ 	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+ 	     (conn->sign || server_conf.enforced_signing)) ||
+-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))
++	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+ 		sess->sign = true;
++		sess->sign_required = true;
++	}
+ 
+ 	if (smb3_encryption_negotiated(conn) &&
+ 			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+@@ -1651,8 +1653,10 @@ static int krb5_authenticate(struct ksmbd_work *work,
+ 
+ 	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
+ 	    (conn->sign || server_conf.enforced_signing)) ||
+-	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED))
++	    (req->SecurityMode & SMB2_NEGOTIATE_SIGNING_REQUIRED)) {
+ 		sess->sign = true;
++		sess->sign_required = true;
++	}
+ 
+ 	if (smb3_encryption_negotiated(conn) &&
+ 	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
+@@ -9398,8 +9402,7 @@ bool smb2_is_sign_req(struct ksmbd_work *work, unsigned int command)
+ 
+ 	if ((rcv_hdr2->Flags & SMB2_FLAGS_SIGNED) &&
+ 	    command != SMB2_NEGOTIATE_HE &&
+-	    command != SMB2_SESSION_SETUP_HE &&
+-	    command != SMB2_OPLOCK_BREAK_HE)
++	    command != SMB2_SESSION_SETUP_HE)
+ 		return true;
+ 
+ 	return false;
+-- 
+2.47.3
+

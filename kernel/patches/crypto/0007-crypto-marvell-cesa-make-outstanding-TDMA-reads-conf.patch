@@ -1,0 +1,52 @@
+From c5423b5b31b7bc04ba792aa59e073c510a3b1e3d Mon Sep 17 00:00:00 2001
+From: featherNAS crypto <crypto@feathernas.invalid>
+Date: Thu, 24 Dec 2026 02:50:14 +0100
+Subject: [PATCH 07/11] crypto: marvell/cesa - make outstanding TDMA reads
+ configurable
+
+The TDMA can have two reads from the DRAM in flight. According to the
+functional specification of the 88F6281 this requires the DRAM controller
+to return the data in order, and the driver never uses it. FreeBSD
+enables it on the same SoCs.
+
+Reading is all the TDMA does for a CMAC, so this may matter more than it
+did before. Add a parameter to find out. It can be changed at any time
+and applies to the next chain. The default does not change.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/crypto/marvell/cesa/tdma.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/crypto/marvell/cesa/tdma.c b/drivers/crypto/marvell/cesa/tdma.c
+index a59d4492f..6195721b2 100644
+--- a/drivers/crypto/marvell/cesa/tdma.c
++++ b/drivers/crypto/marvell/cesa/tdma.c
+@@ -10,8 +10,15 @@
+  * Sebastian Andrzej Siewior < sebastian at breakpoint dot cc >
+  */
+ 
++#include <linux/moduleparam.h>
++
+ #include "cesa.h"
+ 
++static bool tdma_outstanding_reads;
++module_param(tdma_outstanding_reads, bool, 0644);
++MODULE_PARM_DESC(tdma_outstanding_reads,
++		 "Let the TDMA have two DRAM reads in flight (default: N)");
++
+ bool mv_cesa_req_dma_iter_next_transfer(struct mv_cesa_dma_iter *iter,
+ 					struct mv_cesa_sg_dma_iter *sgiter,
+ 					unsigned int len)
+@@ -55,6 +62,8 @@ void mv_cesa_dma_step(struct mv_cesa_req *dreq)
+ 
+ 	mv_cesa_set_int_mask(engine, CESA_SA_INT_ACC0_IDMA_DONE);
+ 	writel_relaxed(CESA_TDMA_DST_BURST_128B | CESA_TDMA_SRC_BURST_128B |
++		       (READ_ONCE(tdma_outstanding_reads) ?
++			CESA_TDMA_OUT_RD_EN : 0) |
+ 		       CESA_TDMA_NO_BYTE_SWAP | CESA_TDMA_EN,
+ 		       engine->regs + CESA_TDMA_CONTROL);
+ 
+-- 
+2.47.3
+
