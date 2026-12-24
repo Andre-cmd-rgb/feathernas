@@ -54,6 +54,7 @@ jobs:
     needs: check
     permissions:
       contents: read
+      actions: write # image.yml ends older runs of the same work with it, on try/ branches
     uses: ./.github/workflows/image.yml
     with:
       release: ${{ needs.check.outputs.release }}

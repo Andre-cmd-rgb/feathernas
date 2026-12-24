@@ -4,8 +4,9 @@
 # image.sh emulator              the same system with the emulator's kernel
 # image.sh emulator-kernel       only that kernel
 # image.sh pack DIR              what the test jobs need
-# image.sh test GROUP DIR        runs one group of the emulator tests on it (emulator-tests.py)
-# image.sh report DIR REPORT     one report of all groups
+# image.sh both                  both images at the same time
+# image.sh test PLAN JOB DIR OUT the tests of one computer (emulator-tests.py)
+# image.sh report PLAN LOGS REPORT RESULTS     one report of all
 # Env: WORK, OUT, VERSION as for rootfs/build.sh; KERNEL_SRC, KERNEL_BUILD, KERNEL_QEMU for the images
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -50,9 +51,17 @@ emulator)
 	# One of the tests looks at the unpacked system
 	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/$key"
 	export OUT=$OUT/test
-	bash "$0" emulator-kernel
+	[ "${KERNELS_READY:-}" ] || bash "$0" emulator-kernel
 	bash rootfs/image.sh "$KERNEL_SRC" "$KERNEL_QEMU" arm/versatile-pb.dtb "$OUT/emulator.uimg" || failed "Emulator image" "does not build"
 	passed "Image for the emulator" "$(stat -c %s "$OUT/emulator.uimg") bytes"
+	;;
+both)
+	bash "$0" emulator > /tmp/emulator-image.log 2>&1 &
+	r=0
+	bash "$0" board || r=1
+	wait $! || r=1
+	cat /tmp/emulator-image.log
+	exit $r
 	;;
 pack)
 	# What the test jobs need: the image, its throwaway key, and the parts of the unpacked system that a test reads
@@ -62,23 +71,20 @@ pack)
 	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
 	;;
 test)
-	group=$2 from=$(cd "$3" && pwd)
+	plan=$2 job=$3 from=$(cd "$4" && pwd) to=$5
 	tar -C "$WORK" -xzf "$from/work.tar.gz"
-	mkdir -p "$OUT"
-	r=0
-	python3 .github/scripts/emulator-tests.py run "$group" "$from/emulator.uimg" "$WORK/tests" "$OUT/report.md" || r=$?
-	result=$(grep -m 1 '^Result' "$OUT/report.md" 2> /dev/null) || result="stopped with an error, see the log"
-	[ $r = 0 ] || failed "Emulator tests, $group" "$result"
-	passed "Emulator tests, $group" "$result"
+	python3 .github/scripts/emulator-tests.py run "$plan" "$job" "$from/emulator.uimg" "$WORK/tests" "$to" || failed "Emulator tests, computer $job" "see the log"
 	;;
 report)
-	r=0
-	python3 .github/scripts/emulator-tests.py merge "$2" "$3" || r=$?
-	result=$(grep -m 1 '^Result' "$3" 2> /dev/null) || result="no report"
-	[ ! -s "$3" ] || { cat "$3" >> "$summary"; say ""; }
-	grep -oE '^\| [^|]* \| \*\*not tested\*\*[^|]*' "$3" | while IFS='|' read -r _ title why; do not_tested "Emulator:$title" "${why//\*/}"; done || true
+	plan=$2 from=$3 to=$4 results=$5 r=0
+	mkdir -p "$(dirname "$results")"
+	image=$(basename "$(dirname "$to")"/*.uimg)
+	IMAGE_NAME=$image python3 .github/scripts/emulator-tests.py report "$plan" "$from" "$to" "$results" || r=$?
+	result=$(grep -m 1 '^Result' "$to" 2> /dev/null) || result="no report"
+	[ ! -s "$to" ] || { cat "$to" >> "$summary"; say ""; }
+	grep -oE '^\| [^|]* \| \*\*not tested\*\*[^|]*' "$to" | while IFS='|' read -r _ title why; do not_tested "Emulator:$title" "${why//\*/}"; done || true
 	[ $r = 0 ] || failed "Emulator tests" "$result"
 	passed "Emulator tests" "$result"
 	;;
-*) sed -n '2,9s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,10s/^# *//p' "$0"; exit 2 ;;
 esac

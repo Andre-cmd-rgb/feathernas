@@ -9,12 +9,32 @@
 
 **To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
-what everybody may see. These runs use what `main` keeps for later runs, and keep nothing themselves.
+what everybody may see.
 
-**How long Image takes:** the build, then 28 groups of tests, 20 at a time. Most answers are there about 20 minutes after
-the build, all after about 40. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
-a bad update. A new test runs in the last group of `.github/scripts/emulator-tests.py` until it gets a place there. No
-group should need more than 20 minutes.
+**How long it takes:** with all tests about 42 minutes from the push to the answer, 26 of them for everything but the tests that
+wait in real time. On a `try/` branch only the tests run that a change can matter for: 10 minutes for the page alone, up to 20 for
+most other things, because the longest of these tests takes 13. A release takes about an hour
+and a half. A new push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run.
+
+**Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
+what, and which test depends on what.
+- **On `try/`** a test is left out only if an earlier run has passed it with exactly the same input: its own code, and every file
+  that it depends on. The report then says "not tested, unchanged since run NUMBER", with a link. Four tests run every time.
+- **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
+- **On `main`** every test must have passed with exactly these files (documents do not count). If a `try/` run had the same files,
+  its results count, with a link.
+- **A release** believes nothing: everything is built from the sources, and every test runs.
+
+**A new test** needs one line in the table `TESTS`: how many seconds it takes, and what it depends on besides the base system, in the
+words of `KINDS` just above. Without a line it still runs, after every change of anything, and **Plan** shows a warning. A new
+file that fits no line of `KINDS` counts for every test.
+
+**How they run:** four emulators on each computer, each test by itself. First one NAS is set up, with a mirror and an account, and put
+aside while it runs. The tests that only need such a NAS go on from there, which takes a second instead of two minutes. A few always
+make their own, see `FROM_SCRATCH`. The slowest one waits 25 minutes in real time until the NAS gives up on a bad update.
+
+**What branches share:** finished packages and compiled kernels, by a key of everything that they are made from (`shared.sh`). Never
+used for a release.
 
 **The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
 - **2026.12.24.4**, the oldest one that is still on a NAS, built from its commit.

@@ -1,136 +1,474 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""tests/tests.py in groups, each on a computer of its own, and one report of all.
+"""tests/tests.py on many computers, several emulated NASes on each, and one report of all.
 
-  emulator-tests.py run GROUP IMAGE WORK REPORT     runs the tests of one group
-  emulator-tests.py merge FOLDER REPORT             FOLDER/*/report.md -> one report; fails if a test failed
-                                                    or if any test of tests.py is in none of them
+  emulator-tests.py plan OUT [KNOWN...]          which tests run, and where. KNOWN: results.json of earlier runs
+                                                 Env: EVERYTHING=why  every test runs, for this reason
+  emulator-tests.py run PLAN JOB IMAGE WORK OUT  the tests of one computer -> OUT/JOB/*.json and the logs of failed ones
+  emulator-tests.py some IMAGE WORK OUT NAME...  the same without a plan, for single tests anywhere. "all" is every test
+  emulator-tests.py report PLAN FOLDER REPORT RESULTS   FOLDER/*/*.json -> report.md and results.json.
+                                                 Fails if a test failed, did not finish, or has no result at all
+  emulator-tests.py check                        does the table below name every test, and only those that there are?
 
-Side by side on one small computer the emulated NAS gets too slow for the times that some tests expect.
+A test may be left out only if an earlier run has passed it with exactly the same input: its own code, and all files
+that it depends on (KINDS and TESTS below). The report then says "not tested, unchanged since run NUMBER".
+A few tests run every time.
 """
+import ast
+import concurrent.futures
 import glob
+import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-TESTS = os.path.join(REPO, "tests", "tests.py")
-# Function names, up to about 15 minutes each and each on a runner of its own, so that results come early. Three cannot be
-# shorter, they wait in real time: way_back 34 minutes, idle 7 and twice IDLE_MINUTES, fifteen_minutes 17.
-# The longest first: GitHub runs 20 jobs at a time, the others begin when the first ones have finished.
-# Tests of one group follow each other on the same emulated NAS where they can, which saves its setup
-GROUPS = {
-    "way-back": {"way_back"},
-    "idle": {"idle"},
-    "cuts": {"rules_cut"},
-    "disks": {"replace", "late_disk", "extra_disk"},
-    "refusing": {"refusing_disk", "refusing_journal"},
-    "spots": {"unreadable_spot", "refusing_stripe", "refusing_stretch"},
-    "differences": {"bad_spots"},
-    "pulled": {"good_disk_pulled", "failed_alone"},
-    "failed": {"failed_disk", "separate_pulled"},
-    "fifteen": {"fifteen_minutes"},
-    "quiet": {"silent_disk", "sleep"},
-    "mute": {"mute_from_start"},
-    "first": {"first_button", "second_copy", "accounts"},
-    "usb": {"usb", "folder_rules"},
-    "helpers": {"hung_server", "dead_services", "vanished", "watch_logic", "same_on_both"},
-    "start": {"no_disks", "built_in_key", "no_secrets", "no_example", "no_dhcp", "foreign_disks", "boot_tools"},
-    "web": {"web_blank", "web_qnap", "late_settings"},
-    "mirror": {"degraded", "split"},
-    "many": {"many_files"},
-    "from-older": {"from_four", "update_between"},
-    "faults": {"watchdog", "crash", "supervise", "no_programs", "smart", "board", "buttons"},
-    "foreign": {"foreign_settings"},
-    "moved": {"moved_disks", "no_address"},
-    "sharing": {"setup", "smb", "small_files", "ports", "names", "restart", "power_cut", "full", "hostile"},
-    "update": {"update", "update_server"},
-    "first-start": {"unconfirmed"},
-    "restarts": {"restart_twice", "crash_report"},
-    "network": {"flicker", "fixed"},
+CODE = os.path.join(REPO, "tests", "tests.py")
+
+# --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
+KINDS = [
+    # Not in the image, and no test of the emulator reads them
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
+             r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
+    ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
+    ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
+    ("page", r"web/featherd/(ui/|build\.rs$)"),
+    ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
+    ("web", r"web/|rootfs/overlay/etc/sv/(web|ctl)/"),
+    ("boot", r"boot/"),
+    ("shares", r"kernel/patches/shares/|rootfs/package/ksmbd-tools|rootfs/overlay/(etc/sv/ksmbd/|usr/share/feather/ksmbd)"),
+    ("watch", r"rootfs/overlay/(usr/lib/feather/(watch|sharing)$|etc/sv/watch/)"),
+    ("disks", r"rootfs/overlay/usr/lib/feather/(disks|bays|looking|disk-name)$"),
+    ("settings", r"rootfs/overlay/usr/lib/feather/settings$"),
+    ("network", r"rootfs/overlay/(usr/lib/feather/(network|dhcp|name|event)$|etc/sv/(net|mdns|discover|time)/)|rootfs/package/(wsdd2|mdnsd)/"),
+    ("update", r"rootfs/overlay/usr/lib/feather/(update$|daily\.d/)|rootfs/(update\.pub|sign\.sh)$|rootfs/package/feather-tools/src/tool\.c$"),
+    ("start", r"rootfs/overlay/(usr/lib/feather/(healthy|rearm|last-end)$|sbin/)"),
+    ("usb", r"rootfs/overlay/usr/lib/feather/(usb-copy|button-copy)$"),
+    ("board", r"rootfs/package/feather-tools/src/board\.c$|rootfs/overlay/etc/sv/board/"),
+]
+
+# --- The tests: how long they take in seconds (24 Dec 2026), and what they depend on besides "base" ---
+# CORE runs every time. APART needs the images of older versions
+CORE = {"setup", "smb", "web_blank", "restart"}
+APART = {"from_four_new", "from_four_used", "update_between"}
+# These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
+FROM_SCRATCH = {"setup", "smb", "degraded"}
+TESTS = {
+    "no_disks": (125, "boot settings network web start"),
+    "built_in_key": (43, "settings"),
+    "no_secrets": (73, "settings"),
+    "foreign_disks": (136, "boot disks settings web"),
+    "boot_tools": (180, "boot"),
+    "unconfirmed": (618, "boot settings web start board"),
+    "first_button": (315, "boot settings web start board network"),
+    "restart_twice": (657, "boot settings watch start"),
+    "second_copy": (249, "boot disks settings start update"),
+    "crash_report": (277, "boot web start"),
+    "fifteen_minutes": (998, "boot start board"),
+    "way_back": (2061, "boot watch settings start update network"),
+    "web_blank": (276, "disks settings shares web files"),
+    "web_qnap": (210, "disks settings shares web files"),
+    "many_files": (1253, "shares files"),
+    "folder_rules": (252, "shares settings web files usb"),
+    "rules_cut": (446, "shares settings web files"),
+    "accounts": (156, "shares settings web files"),
+    "setup": (142, "disks settings shares web"),
+    "smb": (40, "shares"),
+    "small_files": (9, "shares"),
+    "ports": (76, "network shares web"),
+    "names": (10, "network web"),
+    "hostile": (19, "network shares web"),
+    "restart": (71, "boot disks settings shares start"),
+    "power_cut": (317, "disks settings shares"),
+    "full": (49, "shares disks"),
+    "no_example": (120, "shares settings web"),
+    "degraded": (563, "disks watch settings web"),
+    "split": (327, "disks watch settings web"),
+    "replace": (400, "disks watch web board"),
+    "late_disk": (289, "disks settings web"),
+    "extra_disk": (264, "disks web"),
+    "foreign_settings": (637, "boot disks settings network web"),
+    "moved_disks": (274, "boot disks settings network web shares"),
+    "no_address": (296, "boot settings network web"),
+    "late_settings": (148, "boot disks settings web"),
+    "update": (583, "boot disks settings update start"),
+    "update_server": (219, "update web settings"),
+    "update_between": (340, "boot settings update shares"),
+    "from_four_new": (400, "boot disks settings update shares web files network start"),
+    "from_four_used": (660, "boot disks settings update shares web files network start"),
+    "board": (258, "board web"),
+    "buttons": (5, "board usb web"),
+    "watchdog": (78, "board boot"),
+    "no_programs": (329, "board boot"),
+    "crash": (73, "boot"),
+    "supervise": (11, "web"),
+    "smart": (5, "board web"),
+    "silent_disk": (515, "disks watch board web"),
+    "sleep": (436, "disks watch board web"),
+    "mute_from_start": (900, "boot disks watch board start settings"),
+    "refusing_disk": (656, "disks watch board web shares"),
+    "refusing_journal": (116, "disks watch shares"),
+    "refusing_stretch": (520, "disks watch board web shares settings"),
+    "unreadable_spot": (304, "disks watch shares"),
+    "refusing_stripe": (151, "disks watch shares"),
+    "bad_spots": (700, "disks watch shares"),
+    "hung_server": (185, "watch shares board web"),
+    "dead_services": (456, "watch shares board web files"),
+    "vanished": (98, "disks watch shares"),
+    "failed_disk": (664, "disks watch web"),
+    "good_disk_pulled": (486, "disks watch web shares"),
+    "failed_alone": (463, "disks watch web shares"),
+    "separate_pulled": (127, "disks watch shares"),
+    "same_on_both": (160, "disks watch shares"),
+    "watch_logic": (8, "watch disks"),
+    "no_dhcp": (64, "network"),
+    "flicker": (136, "network"),
+    "fixed": (257, "network settings web"),
+    "usb": (509, "usb disks board web shares"),
+    "idle": (800, "disks watch board settings start network"),
+    "idle_new": (800, "disks watch board settings start network"),
 }
-# Where a test goes that is not named above, for example a new one
-REST = "network"
-# This one waits for the older versions, so it is a job of its own in image.yml
-APART = "from-older"
-# A group that takes longer hangs. It is stopped, so that its log comes soon
-LIMIT = 50  # minutes, and for idle also its waiting
+# So many emulators run on one computer with 4 processors. Measured on 24 Dec 2026, a start and the way to a finished mirror:
+# one emulator 60 and 115 s, four 59 and 132 s. GitHub also has older computers, where three need 62 and 190 s
+LANES = 4
+LANES_OLD = 3
 
 
-def all_tests():
-    """Function name -> (title, what it needs that is not there or None)."""
-    text = open(TESTS, encoding="utf-8").read()
-    found = re.findall(r"^@test\(\"(.*)\"\)\n(?:@.*\n)*def (\w+)\(.*\n((?:(?:[ \t].*)?\n)*)", text, re.M)
-    tests = {}
-    for title, name, body in found:
-        need = [x for x in re.findall(r"environ\.get\(\"(\w+_IMAGE)\"\)", body) if not os.environ.get(x)]
-        tests[name] = (title, need[0] if need else None)
-    if not found or len(tests) != len(found) or len(found) != len(re.findall(r"^@test\(", text, re.M)):
-        sys.exit("tests.py looks different than expected, not every test was found")
-    return tests
-
-
-def run(group, image, work, report):
-    named = set().union(*GROUPS.values())
-    tests = {k: v for k, v in all_tests().items() if k in GROUPS[group] or (group == REST and k not in named)}
-    names = [k for k, (_, need) in tests.items() if not need]
-    with open(os.path.join(os.path.dirname(report), "not-tested.txt"), "w", encoding="utf-8") as f:
-        f.writelines(f"| {title} | **not tested**, needs a second image ({need}) | |\n" for title, need in tests.values() if need)
-    p = subprocess.Popen([sys.executable, "-u", "-X", "faulthandler", TESTS, image, "--work", work, "--report", report, "--only", f"^({'|'.join(names)})$"])
-    minutes = LIMIT + ("idle" in tests and 2 * int(os.environ.get("IDLE_MINUTES", 0)))
+def lanes():
+    if os.environ.get("LANES"):
+        return int(os.environ["LANES"])
     try:
-        sys.exit(p.wait(minutes * 60))
-    except subprocess.TimeoutExpired:
-        print(f"FAILED {group}: stopped after {minutes} minutes. This is where it was:", flush=True)
-        p.send_signal(signal.SIGABRT)  # faulthandler prints the lines of the program
-        p.wait()
-        sys.exit(1)
+        with open("/proc/cpuinfo", encoding="ascii", errors="replace") as f:
+            return LANES_OLD if "EPYC 7763" in f.read() else LANES
+    except OSError:
+        return LANES
 
 
-def section(text, title):
-    """The table rows below a heading, without the head of the table."""
-    part = re.split(r"^## ", text, flags=re.M)
-    part = part[0] if title is None else next((x for x in part if x.startswith(title)), "")
-    return [x for x in part.splitlines() if x.startswith("| ")][1:]
+AIM = 660  # so long each lane should take
+MOST = 14  # computers
+LIMIT = 50  # minutes for one test, and for idle also its waiting. A test that takes longer hangs, and says where
 
 
-def merge(folder, report):
-    texts = [open(r, encoding="utf-8").read() for r in sorted(glob.glob(os.path.join(folder, "*", "report.md")))]
-    if not texts:
-        sys.exit("no group has a report")
-    tests = all_tests()
-    skipped = [row for p in sorted(glob.glob(os.path.join(folder, "*", "not-tested.txt"))) for row in open(p, encoding="utf-8").read().splitlines()]
-    want = len(tests) - len(skipped)
-    results = [row for x in texts for row in section(x, None)]
-    failed = [row for row in results if "| ok |" not in row]
-    # A test that skips something says so in its notes. That is no pass either
-    quiet = [row for x in texts for row in section(x, "Measured") if "SKIPPED" in row]
-    summary = f"**{len(results) - len(failed)} of {len(tests)} passed**"
-    if len(results) != want:
-        summary += f", {want - len(results)} did not finish"
-    if skipped or quiet:
-        summary += f", {len(skipped) + len(quiet)} not tested"
-    head = re.sub(r"\*\*\d+ of \d+ passed\*\*", summary, texts[0].split("\n| Test |")[0])
-    out = [head, "| Test | Result | Time |", "|---|---|---|", *failed, *skipped, *(r for r in results if r not in failed), "",
-           "## Measured along the way", "", "| What | Value |", "|---|---|", *(row for x in texts for row in section(x, "Measured"))]
-    sizes = re.search(r"^## Sizes in bytes.*", texts[0], re.M | re.S)
+def git(*args):
+    return subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, *args], check=True, capture_output=True, text=True).stdout
+
+
+# --- What a test depends on ---
+
+def functions():
+    """tests.py taken apart: name of a function, class or constant -> its text and the names that it uses. And the tests: name -> (title, image that it needs)"""
+    text = open(CODE, encoding="utf-8").read()
+    parts, tests, rest = {}, {}, []
+    for node in ast.parse(text).body:
+        uses = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        source = ast.get_source_segment(text, node) or ""
+        names = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [n.id for t in getattr(node, "targets", []) for n in ast.walk(t) if isinstance(n, ast.Name)]
+        for d in getattr(node, "decorator_list", []):
+            if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "test":
+                tests[node.name] = ast.literal_eval(d.args[0])
+                source = ast.get_source_segment(text, d) + source
+        for name in names:
+            parts[name] = (parts.get(name, ("", set()))[0] + source, parts.get(name, ("", set()))[1] | uses)
+        if not names:
+            rest.append(source)
+    if len(tests) != len(re.findall(r"^@test\(", text, re.M)):
+        sys.exit("tests.py looks different than expected, not every test was found")
+    for name, title in tests.items():
+        need = re.findall(r"environ\.get\(\"(\w+_IMAGE)\"\)", code_of(name, parts))
+        tests[name] = (title, need[0] if need else None)
+    return parts, tests, "\n".join(rest)
+
+
+def code_of(name, parts):
+    """The text of a function and of all that it uses in this file, also over others"""
+    seen, todo = {}, [name]
+    while todo:
+        n = todo.pop()
+        if n in parts and n not in seen:
+            seen[n] = parts[n][0]
+            todo += parts[n][1]
+    return "\n".join(seen[n] for n in sorted(seen))
+
+
+def kind(path):
+    return next((k for k, pattern in KINDS if re.match(pattern, path)), "base")
+
+
+def keys():
+    """test -> hash of everything that its result can depend on. The tests. And a hash of all files that any test can depend on"""
+    parts, tests, rest = functions()
+    files = {}
+    for line in git("ls-tree", "-r", "HEAD").splitlines():
+        about, path = line.split("\t", 1)
+        files.setdefault(kind(path), []).append(f"{about} {path}")
+    # The container has the emulator and the tools of the tests
+    boxes = sorted(set(re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, ".github/workflows/image.yml"), encoding="utf-8").read())))
+    out = {}
+    for name in tests:
+        # A test that is not in the table depends on everything
+        kinds = {"base", *TESTS[name][1].split()} if name in TESTS else set(files) - {"none", "tests.py"}
+        unknown = kinds - {k for k, _ in KINDS} - {"base"}
+        if unknown:
+            sys.exit(f"{name}: there is nothing called {unknown}")
+        h = hashlib.sha256((rest + code_of(name, parts)).encode())
+        for k in sorted(kinds):
+            h.update("\n".join(files.get(k, [])).encode())
+        h.update(" ".join(boxes).encode())
+        out[name] = h.hexdigest()[:20]
+    everything = hashlib.sha256(" ".join(boxes + [line for k in sorted(files) if k != "none" for line in files[k]]).encode()).hexdigest()[:20]
+    return out, tests, everything
+
+
+# --- Which tests run, and where ---
+
+def seconds(name, known):
+    t = [r["seconds"] for r in known.get(name, []) if r.get("seconds")]
+    return t[0] if t else TESTS.get(name, (400, ""))[0]
+
+
+def plan(out, sources):
+    want, tests, files = keys()
+    known = {}  # test -> [{"key", "run", "commit", "files", "seconds"}], all passed, the newest first
+    for path in sources:
+        with open(path, encoding="utf-8") as f:
+            for name, rows in json.load(f)["passed"].items():
+                known.setdefault(name, []).extend(r for r in rows if r not in known.get(name, []))
+    for rows in known.values():
+        rows.sort(key=lambda r: -int(r["run"]))
+    everything = os.environ.get("EVERYTHING", "")
+    p = {"files": files, "commit": git("rev-parse", "HEAD").strip(), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
+         "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}}
+    chosen = []
+    for name in tests:
+        rows = known.get(name, [])
+        same = next((r for r in rows if r.get("files") == files), None)
+        before = next((r for r in rows if r["key"] == want[name]), None)
+        if everything != "release" and same:
+            p["same"][name] = same  # exactly these files have passed it: that counts
+        elif not everything and before and name not in CORE:
+            p["unchanged"][name] = before
+        else:
+            chosen.append(name)
+    p["apart"] = [n for n in chosen if n in APART]
+    mine = sorted((n for n in chosen if n not in APART), key=lambda n: -seconds(n, known))
+    p["seconds"] = {n: seconds(n, known) for n in chosen}
+    # The longest first, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
+    total = sum(p["seconds"][n] for n in mine)
+    count = max(1, min(MOST, -(-total // (AIM * LANES)))) if mine else 0
+    load = [[150.0, []] for _ in range(count)]
+    for n in mine:
+        least = min(load, key=lambda x: x[0])
+        least[0] += p["seconds"][n]
+        least[1].append(n)
+    p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(p, f, indent=1)
+    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same files, {len(p['unchanged'])} unchanged")
+    for name in chosen:
+        print(f"  run        {name}")
+    for name, r in p["unchanged"].items():
+        print(f"  unchanged  {name}, since run {r['run']}")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\n")
+
+
+# --- One computer: several tests at the same time, each with a program and a folder of its own ---
+
+def some(image, work, out, wanted):
+    tests = functions()[1]
+    names = list(tests) if wanted == ["all"] else wanted
+    wrong = set(names) - set(tests)
+    if wrong:
+        sys.exit(f"no such test: {', '.join(sorted(wrong))}. There are: {' '.join(tests)}")
+    run({"jobs": {"tests": names}, "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i},
+         "seconds": {n: seconds(n, {}) for n in names}}, "tests", image, work, out)
+
+
+def run(p, job, image, work, out):
+    if isinstance(p, str):
+        with open(p, encoding="utf-8") as f:
+            p = json.load(f)
+    image, work, out = os.path.abspath(image), os.path.abspath(work), os.path.abspath(out)
+    names = p["apart"] if job == "apart" else p["jobs"][job]
+    out, width = os.path.join(out, job), lanes()
+    print(f"{len(names)} tests, {width} at a time", flush=True)
+    os.makedirs(out, exist_ok=True)
+    keyfolder = work
+    prepared = os.path.join(work, "prepared")
+    uses = functions()[0]
+    from_mirror = [n for n in names if n not in FROM_SCRATCH and n not in APART and "mirror" in ast_attributes(uses[n][0])]
+    ready = threading.Event()
+    lock = threading.Lock()
+
+    def say(text):
+        with lock:
+            print(text, flush=True)
+
+    def folder(name):
+        d = os.path.join(work, "lane-" + name)
+        os.makedirs(d, exist_ok=True)
+        for k in ("id", "id.pub"):
+            shutil.copy(os.path.join(keyfolder, k), d)
+        return d
+
+    def program(name, *more, minutes=LIMIT):
+        """-> exit code, output. A program that hangs gets a signal and says in which line it is"""
+        d, log = folder(name), os.path.join(out, name + ".txt")
+        with open(log, "wb") as f:
+            q = subprocess.Popen([sys.executable, "-u", "-X", "faulthandler", CODE, image, "--work", d, *more], stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code = q.wait(minutes * 60)
+            except subprocess.TimeoutExpired:
+                q.send_signal(signal.SIGABRT)
+                q.wait()
+                code = 124
+            try:
+                os.killpg(q.pid, signal.SIGKILL)  # emulators that are left
+            except ProcessLookupError:
+                pass
+        return code, open(log, encoding="utf-8", errors="replace").read()
+
+    def prepare():
+        if not from_mirror:
+            return
+        t = time.time()
+        shutil.rmtree(prepared, ignore_errors=True)
+        code, text = program("prepare", "--prepare", prepared, minutes=15)
+        if code:
+            say(f"::warning title=Prepared NAS::it could not be made, every test makes its own. {text[-1500:]}")
+            shutil.rmtree(prepared, ignore_errors=True)
+        else:
+            say(f"      the prepared NAS took {time.time() - t:.0f} s")
+        ready.set()
+
+    def one(name):
+        more = []
+        if name in from_mirror:
+            ready.wait()
+            more = ["--prepared", prepared] if os.path.isdir(prepared) else []
+        result = os.path.join(out, name + ".json")
+        t = time.time()
+        code, text = program(name, "--only", f"^{name}$", "--results", result, *more, minutes=LIMIT + (int(os.environ.get("IDLE_MINUTES", "30")) if name.startswith("idle") else 0))
+        if not os.path.exists(result) or not json.load(open(result, encoding="utf-8")):
+            with open(result, "w", encoding="utf-8") as f:
+                json.dump([{"name": name, "title": p["titles"][name], "ok": False, "why": f"stopped after {(time.time() - t) / 60:.0f} minutes: {text[-500:]}", "seconds": round(time.time() - t), "notes": []}], f)
+        d = os.path.join(work, "lane-" + name)
+        for path in glob.glob(d + "/**/*.log", recursive=True):
+            if os.path.getsize(path) < 4 << 20:
+                to = os.path.join(out, name, os.path.relpath(path, d))
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                shutil.copy(path, to)
+        shutil.rmtree(d, ignore_errors=True)
+        ok = json.load(open(result, encoding="utf-8"))[0]["ok"]
+        say(text.rstrip())
+        return ok
+
+    missing = [n for n in names if p["needs"].get(n) and not os.environ.get(p["needs"][n])]
+    names = [n for n in names if n not in missing]
+    first = [n for n in names if n not in from_mirror]
+    # The prepared NAS and what needs none begin at once. The long ones that wait for it come next, the short ones last
+    with concurrent.futures.ThreadPoolExecutor(width) as pool:
+        making = pool.submit(prepare)
+        early = [pool.submit(one, n) for n in first[:width - 1]]
+        late = [pool.submit(one, n) for n in sorted(from_mirror + first[width - 1:], key=lambda n: -p["seconds"][n])]
+        making.result()
+        good = [f.result() for f in early + late]
+    print(f"Result: **{sum(good)} of {len(good)} passed**" + (f", {len(missing)} not tested" if missing else ""))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(f"- {'✅' if all(good) else '❌'} {sum(good)} of {len(good)} tests passed: {', '.join(names)}\n")
+    sys.exit(not all(good))
+
+
+def ast_attributes(source):
+    return {n.attr for n in ast.walk(ast.parse(source[source.index("def "):])) if isinstance(n, ast.Attribute)}
+
+
+# --- One report ---
+
+def report(plan_file, folder, report_file, results_file):
+    with open(plan_file, encoding="utf-8") as f:
+        p = json.load(f)
+    done = {}
+    for path in glob.glob(os.path.join(folder, "*", "*.json")):
+        with open(path, encoding="utf-8") as f:
+            done.update({r["name"]: r for r in json.load(f)})
+
+    def cell(x):
+        return str(x).replace("|", "\\|").replace("\n", " / ")
+
+    link = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', 'Andre-cmd-rgb/feathernas')}/actions/runs/"
+    failed, untested, unchanged, ok, notes = [], [], [], [], []
+    passed = {n: list(r) for n, r in p["known"].items()}
+    for name, title in p["titles"].items():
+        t = cell(title)
+        r = done.get(name)
+        if r:
+            skipped = [k for k, v in r["notes"] if "SKIPPED" in str(v)]
+            notes += r["notes"]
+            if not r["ok"]:
+                failed.append(f"| {t} | **FAILED** {cell(r['why'])[:600]} | {r['seconds']} s |")
+            elif skipped:  # a test that skips something says so in its notes. That is no pass either
+                untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
+            else:
+                ok.append(f"| {t} | ok | {r['seconds']} s |")
+                passed[name] = [{"key": p["keys"][name], "run": p["run"], "commit": p["commit"], "files": p["files"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
+        elif name in p["same"]:
+            s = p["same"][name]
+            ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same files | {s['seconds']} s |")
+        elif name in p["unchanged"]:
+            s = p["unchanged"][name]
+            unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
+        elif name in p["needs"]:
+            untested.append(f"| {t} | **not tested**, needs a second image ({p['needs'][name]}) | |")
+        else:
+            failed.append(f"| {t} | **FAILED** did not finish, no result came | |")
+    result = f"**{len(ok)} of {len(p['titles'])} passed**"
+    result += f", {len(failed)} failed" if failed else ""
+    result += f", {len(untested)} not tested" if untested else ""
+    result += f", {len(unchanged)} not tested because nothing changed for them" if unchanged else ""
+    image = os.environ.get("IMAGE_NAME", "")
+    out = ["# Emulator test report", "", f"Image: `{image}`, commit {p['commit'][:7]}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
+           "QEMU `versatilepb` (ARM926, 256 MB). **Times and memory are emulator numbers.** They say nothing about the",
+           "speed of the NAS. Board chips (Marvell SATA, network, crypto, clock, real fan) are not emulated.", "",
+           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, "",
+           "## Measured along the way", "", "| What | Value |", "|---|---|", *(f"| {cell(k)} | {cell(v)} |" for k, v in notes)]
+    sizes = next(iter(glob.glob(os.path.join(os.path.dirname(report_file), "sizes.txt"))), None)
     if sizes:
-        out += ["", sizes[0].rstrip()]
-    with open(report, "w", encoding="utf-8", newline="\n") as f:
+        out += ["", "## Sizes in bytes", "", "```", open(sizes, encoding="utf-8").read().rstrip(), "```"]
+    with open(report_file, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out) + "\n")
-    print(summary)
-    sys.exit(bool(failed or len(results) != want))
+    with open(results_file, "w", encoding="utf-8") as f:
+        json.dump({"files": p["files"], "commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
+    print(result)
+    sys.exit(bool(failed))
+
+
+def check():
+    tests = set(functions()[1])
+    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH) - tests)]
+    print("\n".join(wrong) or f"{len(tests)} tests, all in the table")
+    sys.exit(bool(wrong))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["groups"]:
-        print(json.dumps([g for g in GROUPS if g != APART]))
-        sys.exit()
-    if len(sys.argv) == 6 and sys.argv[1] == "run" and sys.argv[2] in GROUPS:
-        run(*sys.argv[2:])
-    if len(sys.argv) == 4 and sys.argv[1] == "merge":
-        merge(*sys.argv[2:])
-    sys.exit(__doc__)
+    what, args = (sys.argv + [""])[1], sys.argv[2:]
+    if what == "plan" and args:
+        plan(args[0], args[1:])
+    elif what == "run" and len(args) == 5:
+        run(*args)
+    elif what == "some" and len(args) > 3:
+        some(*args[:3], args[3:])
+    elif what == "report" and len(args) == 4:
+        report(*args)
+    elif what == "check":
+        check()
+    else:
+        sys.exit(__doc__)
