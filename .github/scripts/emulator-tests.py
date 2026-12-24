@@ -44,6 +44,7 @@ GROUPS = {
     "first": {"first_button", "second_copy", "crash_report", "accounts", "mute_from_start"},
     "way-back": {"way_back"},
     "idle": {"idle"},
+    "cuts": {"rules_cut"},
 }
 
 

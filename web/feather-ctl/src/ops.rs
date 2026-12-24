@@ -602,6 +602,9 @@ fn user_remove(env: &Env, name: &str) -> Res<String> {
         return Err("File sharing did not remove the person.".into());
     }
     apply_people(env)?;
+    // Stored before the connections end: this takes a moment, and if it does not work, the NAS is to be restarted.
+    // The person must not be back then
+    keep(env);
     // Somebody who is signed in would stay so, with the old rights. Only a restart ends the connections
     if env.has("/run/ksmbd.lock") && !env.run("sv", &["restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) {
         return Err(format!("{name} is removed, but may still be connected. Restart the NAS to be sure.").into());
