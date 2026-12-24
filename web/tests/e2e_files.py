@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
 e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
+import hashlib, io, json, os, socket, struct, sys, time, zipfile
 
 port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
