@@ -199,6 +199,12 @@ impl Dir {
         ret(unsafe { libc::lseek(self.as_raw_fd(), 0, libc::SEEK_SET) } as libc::c_long).map(drop)
     }
 
+    /// Returns when the names in this folder are on the disk
+    pub fn sync(&self) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fsync(self.as_raw_fd()) }.into()).map(drop)
+    }
+
     /// Bytes that are free for everybody, and size of the disk
     pub fn space(&self) -> io::Result<(u64, u64)> {
         // SAFETY: all zero is a valid `statvfs`, and the pointer is to it.
@@ -332,6 +338,13 @@ pub fn receive(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Option<File
         }
         Ok((n as usize, file))
     }
+}
+
+/// The other side has said that it will not ask for anything more, or is gone.
+pub fn is_over(s: &UnixStream) -> bool {
+    let mut b = [0u8];
+    // SAFETY: pointer and length describe `b`.
+    unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
 }
 
 /// The user at the other end of a connection

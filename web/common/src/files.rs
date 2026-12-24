@@ -6,7 +6,7 @@
 //!
 //! Names are bytes. An open file travels beside the first byte of a question or piece.
 
-use crate::kernel::{receive, send_with};
+use crate::kernel::{is_over, receive, send_with};
 use crate::rules::Folder;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -23,8 +23,6 @@ pub const TAKEN: &str = "There is already something with that name.";
 pub const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
 
 const MAGIC: &[u8; 5] = b"FTHF1";
-/// More moves than this are not told, so one deletion with more of them cannot be undone
-pub const MAX_MOVES: usize = 5000;
 /// The page sends at most 128 KB, and a name does not get longer on the way
 const MAX_ASK: usize = 256 * 1024;
 const PIECE: usize = 16 * 1024;
@@ -47,9 +45,11 @@ pub enum Word {
     Folder,
     /// Gives something the path in the first name. Never replaces anything
     Rename,
-    /// Deletes the names in this folder. With the flag into the recycle bin: `Moved` for each thing. `Sum` now and then
+    /// Deletes the names in this folder, see `delete` for the flags. `Moved` for each thing that is in the recycle bin now,
+    /// `Left` for each one that could not be deleted, `Sum` now and then. `Ask`: nothing was done yet
     Delete,
-    /// From the recycle bin to the path in the first name, or beside it. The answer is where it is now
+    /// From this folder in the recycle bin to the one in the first name. Then pairs of names: how it is called here, and
+    /// there, empty if that is the same. `Left` for each one that could not be moved, `Ask` if some wait for the flag
     Restore,
     /// The entry, together with the open file
     Open,
@@ -67,6 +67,13 @@ const WORDS: [Word; 14] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps,
 ];
+
+pub mod delete {
+    /// Into the recycle bin instead of for good
+    pub const BIN: u8 = 1;
+    /// Also folders with rules of their own
+    pub const SURE: u8 = 2;
+}
 
 /// What `Finish` does if the name is taken
 pub mod how {
@@ -110,6 +117,10 @@ pub enum Say {
     /// Where something is now, and where it was
     Moved(Name, Name),
     Step(Folder),
+    /// What was not done, and why
+    Left(Name, String),
+    /// A question for the page. With a yes, the same thing is asked again with a flag
+    Ask(String),
     Yes(Vec<u8>),
     No(String),
 }
@@ -285,6 +296,15 @@ impl Talk {
                 put_folder(o, f);
                 b'f'
             }
+            Say::Left(name, why) => {
+                put(o, name)?;
+                put(o, why.as_bytes())?;
+                b'l'
+            }
+            Say::Ask(t) => {
+                o.extend(t.as_bytes());
+                b'a'
+            }
             Say::Yes(b) => {
                 o.extend(b);
                 b'Y'
@@ -321,10 +341,21 @@ impl Talk {
             b's' => Say::Sum(Sum { files: t.u64()?, folders: t.u64()?, bytes: t.u64()? }),
             b'm' => Say::Moved(t.text()?, t.text()?),
             b'f' => Say::Step(take_folder(&mut t)?),
+            b'l' => Say::Left(t.text()?, String::from_utf8_lossy(&t.text()?).into_owned()),
             b'Y' => Say::Yes(b),
+            b'a' => Say::Ask(String::from_utf8_lossy(&b).into_owned()),
             b'N' => Say::No(String::from_utf8_lossy(&b).into_owned()),
             _ => return Err(bad("not an answer")),
         })
+    }
+
+    /// Asks the other side to stop. It still says what it has done until then
+    pub fn stop(&self) {
+        let _ = self.s.shutdown(std::net::Shutdown::Write);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.at == self.buf.len() && is_over(&self.s)
     }
 
     /// `Walk`: asks for the next file, or waits until the other side does
@@ -381,6 +412,8 @@ mod tests {
             Say::Sum(Sum { files: 1, folders: 2, bytes: u64::MAX }),
             Say::Moved(b"now".into(), b"".into()),
             Say::Step(f),
+            Say::Left(b"\xff".into(), "Why.".into()),
+            Say::Ask("Really?".into()),
             Say::No("No.".into()),
         ];
         for s in &all {
@@ -389,6 +422,9 @@ mod tests {
         for s in &all {
             assert_eq!(a.said().unwrap(), *s);
         }
+        assert!(!b.is_stopped());
+        a.stop();
+        assert!(b.is_stopped() && b.say(&Say::Yes(vec![]), None).is_ok() && a.said().is_ok(), "can still answer");
     }
 
     #[test]
