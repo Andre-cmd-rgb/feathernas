@@ -1,10 +1,11 @@
 //! The files of a real NAS. This program cannot open any of them. It asks the file helper, `feather-ctl files`, for each
 //! single thing and gets an open file, a list or a result. See `common/src/files.rs`.
 
-use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
+use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE};
 use crate::undo::{Moves, Portion};
-use feather_common::files::{delete, how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN};
 use feather_common::json::Json;
+use feather_common::kernel::stat_open;
 use feather_common::rules::{self, Folder, People};
 use feather_common::shares::{Access, Level};
 use feather_common::util::{hex, read_small};
@@ -32,6 +33,17 @@ struct Known {
     guest: bool,
     people: People,
     can_rules: bool,
+}
+
+impl Known {
+    /// The owner of the NAS sees everything on the page. To change something, they need the right to do so like everybody
+    /// else, which they can give themselves at any time. That protects from mistakes
+    fn level(&self, me: &str, r: &Rights) -> Level {
+        match r.level(me) {
+            Level::None if !me.is_empty() && self.owner == me => Level::Read,
+            l => l,
+        }
+    }
 }
 
 type Each<'a> = &'a mut dyn FnMut(&mut Talk, Say) -> bool;
@@ -147,6 +159,24 @@ impl NasFiles {
         go()
     }
 
+    /// Folders with rules of their own among these things and below them, and what this person may do in each. Takes as
+    /// long as reading all folders, so a system without such rules is not asked
+    fn rules_inside(&self, me: &str, at: &Spot, names: &[Name], k: &Known, tell: &mut dyn FnMut(u64) -> bool) -> Res<Vec<(Name, Level)>> {
+        if !k.can_rules {
+            return Ok(vec![]);
+        }
+        let (here, mut v) = (self.rights_with(at, k)?, vec![]);
+        self.ask(&Ask { names: names.to_vec(), ..question(Word::Rules, at) }, None, &mut |_, s| match s {
+            Say::Entry(f) => {
+                let folder = f.folder.unwrap_or_default();
+                v.push((f.name.clone(), k.level(me, &here.enter(&f.name, &folder, &k.people))));
+                true
+            }
+            _ => tell(0),
+        })?;
+        Ok(v)
+    }
+
     fn space(&self, at: &Spot) -> Option<(u64, u64)> {
 
         let b = self.simple(&question(Word::Free, at)).ok()?;
@@ -160,13 +190,9 @@ impl Store for NasFiles {
         self.rights_with(at, &self.known(&at.share))
     }
 
-    /// The owner of the NAS sees and changes everything on the page, whatever the rules for Windows say
     fn level(&self, me: &str, at: &Spot) -> Res<Level> {
         let k = self.known(&at.share);
-        if k.share.is_some() && !me.is_empty() && k.owner == me {
-            return Ok(Level::Write);
-        }
-        Ok(self.rights_with(at, &k)?.level(me))
+        Ok(k.level(me, &self.rights_with(at, &k)?))
     }
 
     fn free(&self, at: &Spot) -> Option<u64> {
@@ -225,21 +251,36 @@ impl Store for NasFiles {
         Ok(last)
     }
 
-    fn mkdir(&self, at: &Spot) -> Res<()> {
-        self.simple(&question(Word::Folder, at)).map(drop)
+    fn mkdir(&self, at: &Spot) -> Res<Option<Name>> {
+        let mut there = None;
+        let r = self.ask(&question(Word::Folder, at), None, &mut |_, s| {
+            if let Say::Entry(f) = s {
+                there = Some(f).filter(|f| f.dir).map(|f| f.name);
+            }
+            true
+        });
+        if there.is_some() { Ok(there) } else { r.map(|_| None) }
     }
 
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()> {
         self.simple(&Ask { names: vec![to.inside()], ..question(Word::Rename, from) }).map(drop)
     }
 
-    fn delete(&self, _: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
-        let flag = if how.bin { delete::BIN } else { 0 } | if how.sure { delete::SURE } else { 0 };
-        let ask = Ask { flag, names: names.to_vec(), ..question(Word::Delete, at) };
+    fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
         let mut report = Report::default();
+        // Before the first thing is touched
+        let own = self.rules_inside(me, at, names, &self.known(&at.share), tell)?;
+        if let Some((name, _)) = own.iter().find(|o| o.1 != Level::Write) {
+            return Err(format!("Nothing was deleted. You can only open {}. Change who can use it first.", String::from_utf8_lossy(name)).into());
+        }
+        if !how.bin && !how.sure && !own.is_empty() {
+            report.ask = Some(question_for(&own));
+            return Ok(report);
+        }
+        let ask = Ask { flag: how.bin as u8, names: names.to_vec(), ..question(Word::Delete, at) };
         self.with_place(at, || {
             let mut each = |s| match s {
-                Say::Moved(now, before) => moves.push(&at.share, &now, &before),
+                Say::Moved(now, before, ino) => moves.push(&at.share, &now, &before, ino.to_string().as_bytes()),
                 s => report.take(s),
             };
             self.ask_to_the_end(&ask, &mut each, tell)
@@ -247,11 +288,24 @@ impl Store for NasFiles {
         Ok(report)
     }
 
-    fn restore(&self, _: &str, p: &Portion, sure: bool) -> Res<Report> {
-        let pairs = p.names.iter().flat_map(|(now, before)| [now.clone(), before.clone()]);
-        let names = std::iter::once(p.before.clone()).chain(pairs).collect();
-        let flag = if sure { delete::SURE } else { 0 };
-        let ask = Ask { flag, names, ..question(Word::Restore, &Spot::new(&p.share, &p.now)) };
+    fn restore(&self, me: &str, p: &Portion, sure: bool) -> Res<Report> {
+        let (k, home) = (self.known(&p.share), Spot::new(&p.share, &p.before));
+        // The folder may be gone. Then the rules of the nearest one above count
+        let mut near = home.clone();
+        while !near.path.is_empty() && self.look(&near).is_err() {
+            near.path.pop();
+        }
+        let mut closed = self.level(me, &near)? != Level::Write;
+        if !closed && near == home {
+            // A folder that is there already gets what is in the one from the bin, on every level
+            let there: Vec<Name> = p.names.iter().map(|[now, before, _]| if before.is_empty() { now } else { before }.clone()).collect();
+            closed = self.rules_inside(me, &home, &there, &k, &mut |_| true)?.iter().any(|o| o.1 != Level::Write);
+        }
+        if closed {
+            return Err(NO_CHANGE.into());
+        }
+        let names = std::iter::once(&p.before).chain(p.names.iter().flatten()).cloned().collect();
+        let ask = Ask { flag: sure as u8, names, ..question(Word::Restore, &Spot::new(&p.share, &p.now)) };
         let mut report = Report::default();
         self.ask_to_the_end(&ask, &mut |s| report.take(s), &mut |_| true)?;
         Ok(report)
@@ -266,16 +320,23 @@ impl Store for NasFiles {
             true
         })?;
         let (entry, file) = got.ok_or(AWAY)?;
-        Ok(Opened { tag: format!("{:x}-{:x}-{}", entry.size, entry.time, hex(&mark)), entry, content: Content::File(file) })
+        Ok(Opened { tag: hex(&mark), entry, content: Content::File(file, mark) })
     }
 
-    fn walk(&self, _: &str, at: &Spot, visit: &mut Visit) -> io::Result<()> {
-        let mut bad = None;
+    fn walk(&self, _: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>> {
+        let (mut bad, mut missing) = (None, vec![]);
         let r = self.ask(&question(Word::Walk, at), None, &mut |t, s| {
-            let Say::Entry(f) = s else { return true };
+            let f = match s {
+                Say::Entry(f) => f,
+                Say::Left(name, why) => {
+                    missing.push((name, why));
+                    return true;
+                }
+                _ => return true,
+            };
             let e = entry(f);
             let below: Vec<Name> = e.name.split(|b| *b == b'/').filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect();
-            let content = if e.dir { None } else { t.file().map(Content::File) };
+            let content = if e.dir { None } else { t.file().and_then(|f| Some((stat_open(&f).ok()?, f))).map(|(s, f)| Content::File(f, s.mark())) };
             let file = content.is_some();
             let done = if file || e.dir { visit(&below, &e, content) } else { Err(io::ErrorKind::InvalidData.into()) };
             // The next file is opened only now
@@ -284,7 +345,7 @@ impl Store for NasFiles {
         });
         match (bad, r) {
             (Some(e), _) => Err(e),
-            (None, r) => r.map(drop).map_err(|e| {
+            (None, r) => r.map(|_| missing).map_err(|e| {
                 log!("featherd: a download was not complete: {e}");
                 io::Error::other(e)
             }),
@@ -294,11 +355,21 @@ impl Store for NasFiles {
     fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>> {
         let up = Spot { share: at.share.clone(), path: at.path[..at.path.len().saturating_sub(1)].to_vec() };
         let mut file = None;
-        self.ask(&Ask { number: size, ..question(Word::New, &up) }, None, &mut |t, _| {
+        let name = at.path.last().cloned().unwrap_or_default();
+        let old = self.ask(&Ask { number: size, names: vec![name], ..question(Word::New, &up) }, None, &mut |t, _| {
             file = t.file();
             true
         })?;
-        Ok(Box::new(Arrives { files: self, at: at.clone(), file: file.ok_or(AWAY)? }))
+        Ok(Box::new(Arrives { files: self, at: at.clone(), old, file: file.ok_or(AWAY)? }))
+    }
+}
+
+fn question_for(own: &[(Name, Level)]) -> String {
+    let names = own.iter().take(5).map(|o| String::from_utf8_lossy(o.0.rsplit(|b| *b == b'/').next().unwrap_or(b"")).into_owned()).collect::<Vec<_>>();
+    let more = if own.len() > names.len() { format!(" and {} more", own.len() - names.len()) } else { String::new() };
+    match own.len() {
+        1 => format!("{} has rules of its own for who can use it. Delete it for good as well?", names[0]),
+        _ => format!("These folders have rules of their own for who can use them: {}{more}. Delete them for good as well?", names.join(", ")),
     }
 }
 
@@ -316,6 +387,8 @@ impl Report {
 struct Arrives<'a> {
     files: &'a NasFiles,
     at: Spot,
+    /// The mark of the file that had this name when the upload began
+    old: Vec<u8>,
     file: File,
 }
 
@@ -334,10 +407,11 @@ impl Arriving for Arrives<'_> {
         let flag = match how {
             How::New => how::NEW,
             How::Replace => how::REPLACE,
+            How::Gone => how::GONE,
             How::Both => how::BOTH,
         };
         // -1 is not a time for the helper
-        let ask = Ask { flag, number: time.unwrap_or(-1) as u64, ..question(Word::Finish, &self.at) };
+        let ask = Ask { flag, number: time.unwrap_or(-1) as u64, names: vec![self.old.clone()], ..question(Word::Finish, &self.at) };
         let up = Spot { share: self.at.share.clone(), path: self.at.path[..self.at.path.len() - 1].to_vec() };
         match self.files.with_place(&up, || self.files.ask(&ask, Some(&self.file), &mut |_, _| true)) {
             Err(e) if e == TAKEN => Ok(Done::Taken),

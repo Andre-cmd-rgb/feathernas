@@ -5,6 +5,7 @@
 Usage: test_rules.py [part of a test name...]     one line for each check that is wrong, and a sum for each test"""
 import struct
 import sys
+import threading
 import time
 
 import smbtest as S
@@ -66,10 +67,10 @@ def unrule(path):
 def make(path, *files, clean=True):
     """A folder with files, all as ksmbd would have made them"""
     p = q(f"{DATA}/{path}")
-    # Folders above that are missing are normal ones, too
+    # Folders above that are missing are normal ones, too, also the shared folder itself
     parts = path.split("/")
     above = "".join(f"[ -d {d} ] || install -d -o 990 -g 990 -m 0775 {d}; "
-                    for d in (q(f"{DATA}/{'/'.join(parts[:i])}") for i in range(2, len(parts))))
+                    for d in (q(f"{DATA}/{'/'.join(parts[:i])}") for i in range(1, len(parts))))
     srv(above + (f"rm -rf {p}; " if clean else "") + f"mkdir -p {p}")
     for f in files:
         full = q(f"{DATA}/{path}/{f}")
@@ -767,6 +768,219 @@ def t_sessions():
     check("allowed again, without signing in", tried(two.read, "Rules", "S/a.txt"), b"old a.txt\n")
 
 
+# Everything that a client can send to change something. Codes from MS-FSCC and MS-SMB2
+FSCTLS = [
+    0x90000, 0x90004, 0x90008, 0x9000C, 0x90018, 0x9001C, 0x90020, 0x90028, 0x9002C, 0x90058, 0x9005C, 0x90060, 0x90064, 0x90068,
+    0x9006F, 0x90073, 0x90074, 0x90078, 0x90083, 0x90087, 0x9008B, 0x90098, 0x9009C, 0x900A0, 0x900A4, 0x900A8, 0x900AC, 0x900BB,
+    0x900BC, 0x900C0, 0x900C4, 0x900D7, 0x900DF, 0x900E3, 0x900EB, 0x900EF, 0x900F0, 0x98098, 0x980A0, 0x980A4, 0x980C8, 0x980D0,
+    0x98134, 0x98208, 0x9823C, 0x98344, 0x98348, 0x9C040, 0x9C108, 0x9C280, 0x9C2B0, 0x903BC, 0x940CF, 0x9403C, 0x94064, 0x9027C,
+    0x60194, 0x601B0, 0x110018, 0x11001C, 0x11400C, 0x11C017, 0x1401D4, 0x1401FC, 0x140204, 0x1440F2, 0x1480F2, 0x144064, 0x1441BB, 0x140078]
+
+
+def context(tag, data):
+    head = struct.pack("<IHHHHI", 0, 16, 4, 0, 24, len(data)) + tag + bytes(4) + data
+    return head + bytes(-len(head) % 8)
+
+
+def create(c, share, name, access, disposition, options, ctx=b"", attributes=0):
+    """An open with contexts of our own, which the library does not offer"""
+    req = smb3.SMB2Create()
+    path = name.replace("/", "\\").encode("utf-16le")
+    pad = -len(path) % 8
+    req["RequestedOplockLevel"] = 0
+    req["DesiredAccess"], req["ShareAccess"], req["CreateOptions"] = access, S.SHARE_ALL, options
+    req["CreateDisposition"], req["ImpersonationLevel"], req["FileAttributes"] = disposition, 2, attributes
+    req["NameLength"], req["NameOffset"] = len(path), 120
+    req["CreateContextsOffset"], req["CreateContextsLength"] = 120 + len(path) + pad if ctx else 0, len(ctx)
+    req["Buffer"] = (path + bytes(pad) + ctx) or b"\0"
+    tree = c.tree(share)
+    p = c.c.SMB_PACKET()
+    p["Command"], p["TreeID"], p["Data"] = smb3.SMB2_CREATE, tree, req
+    ans = c.c.recvSMB(c.c.sendSMB(p))
+    if ans["Status"]:
+        raise SmbError(ans["Status"])
+    return tree, smb3.SMB2Create_Response(ans["Data"])["FileID"].getData()
+
+
+def send(c, h, command, data):
+    p = c.c.SMB_PACKET()
+    p["Command"], p["TreeID"], p["Data"] = command, h[0], data
+    ans = c.c.recvSMB(c.c.sendSMB(p))
+    if ans["Status"]:
+        raise SmbError(ans["Status"])
+
+
+def drop(c, h):
+    """Close, without the library's own list of open files, which knows each name only once"""
+    send(c, h, 6, struct.pack("<HHI", 24, 0, 0) + h[1])
+
+
+def set_info(c, h, kind, cls, blob, more=0):
+    send(c, h, 0x11, struct.pack("<HBBIHHI", 33, kind, cls, len(blob), 96, 0, more) + h[1] + (blob or b"\0"))
+
+
+def snapshot(path):
+    """All that must stay: names, owners, rights, times of change, attributes, content"""
+    p = q(f"{DATA}/{path}")
+    return srv(f"cd {p} && find . -printf '%p %y %s %m %U:%G %T@ %C@ %i %n\\n' | sort; find . -print0 | sort -z | xargs -0 getfattr -h -d -m . -e hex 2> /dev/null; "
+               "find . -type f -print0 | sort -z | xargs -0 sha256sum")
+
+
+def every_way(c, share, streams, d, out):
+    """c tries everything on the folder d. out: a name outside of it. Returns how many requests, and which writes worked"""
+    d += "/" if d else ""
+    n, worked, handles = 0, [], []
+    accesses = (S.READ, S.WRITE, S.DELETE, S.ATTRS, WRITE_ATTR, WRITE_EA, WRITE_DAC, WRITE_OWNER, MAX, 0x10000000, 0x20000000, 0x40000000,
+                0x80000000, 0x100000, 0x1000000 | S.READ, 0x2, 0x4, 0x40, S.READ | S.WRITE | S.DELETE)
+    objects = [(share, f"{d}a.txt"), (share, d.rstrip("/")), (share, f"{d}d"), (share, f"{d}e/f.txt"), (share, f"{d}new"), (share, f"{d}e/new"),
+               (streams, f"{d}a.txt:new"), (streams, f"{d}s.txt:note"), (streams, f"{d}new:new")]
+    for where, name in objects:
+        for access in accesses:
+            for disposition in range(6):
+                for options in (0, S.DIRECTORY, S.NOT_DIRECTORY, S.DELETE_ON_CLOSE, S.DIRECTORY | S.DELETE_ON_CLOSE):
+                    n += 1
+                    try:
+                        h = c.open(where, name, access, disposition, options)
+                    except SmbError:
+                        continue
+                    if disposition not in (S.OPEN, S.OPEN_IF) or options & S.DELETE_ON_CLOSE or name.endswith("new"):
+                        worked.append(f"open {name} {access:x} {disposition} {options:x}")
+                    if tried(c.pwrite, h, b"X") == "ok":
+                        worked.append(f"write {name} {access:x}")
+                    tried(drop, c, h)
+    ea = struct.pack("<IBBH", 0, 0, 4, 3) + b"mine\0new"
+    for access in (S.READ, S.ATTRS, MAX, S.WRITE):
+        for disposition in range(6):
+            for ctx in (context(b"AlSi", struct.pack("<Q", 1 << 20)), context(b"ExtA", ea), context(b"SecD", sd(everyone=0)),
+                        context(b"MxAc", b"")):
+                for name in ("a.txt", "new"):
+                    n += 1
+                    r = tried(lambda: drop(c, create(c, share, d + name, access, disposition, 0, ctx, 0x3)))
+                    if r == "ok" and (name == "new" or disposition not in (S.OPEN, S.OPEN_IF)):
+                        worked.append(f"create with context {name} {access:x} {disposition}")
+    new = lambda name, replace=0: struct.pack("<B7xQI", replace, 0, 2 * len(name)) + name.replace("/", "\\").encode("utf-16le")  # noqa: E731
+    blobs = [basic(0x3), basic(0x10), eof(0), eof(1), eof(1 << 20), b"\1", b"\1\0\0\0", ea, bytes(64), b"\xff" * 64, new(f"{d}r"), new(f"{d}s.txt", 1),
+             new(out), new(out, 1), new(f"{d}d/r"), new(":r")]
+    known = {4, 10, 11, 13, 15, 19, 20, 39, 40, 64, 65, 66, 67, 68, 71, 72, 74}
+    harmless = {14, 16}  # position and mode belong to the handle
+    for where, name in objects[:4] + [(streams, f"{d}s.txt:note")]:
+        for access in (S.READ, S.ATTRS, MAX):
+            try:
+                handles.append((name, c.open(where, name, access)))
+            except SmbError:
+                pass
+    for name, h in handles:
+        for cls in range(1, 81):
+            for blob in blobs if cls in known else (bytes(64), b"\xff" * 64, eof(1)):
+                n += 1
+                if tried(set_info, c, h, 1, cls, blob) == "ok" and cls not in harmless:
+                    worked.append(f"set info {cls} {name}")
+        for kind, classes in ((2, range(1, 13)), (3, (0,)), (4, (0,))):
+            for cls in classes:
+                for blob in (sd(everyone=0), sd(owner=990)):
+                    for more in (1, 4, 0xFF):
+                        n += 1
+                        if tried(set_info, c, h, kind, cls, blob, more) == "ok":
+                            worked.append(f"set info type {kind} {cls} {name}")
+        for code in FSCTLS:
+            for blob in (b"", b"\1\0", struct.pack("<QQ", 0, 3), h[1] + struct.pack("<QQQ", 0, 0, 3)):
+                n += 1
+                tried(fsctl, c, h, code, blob)
+        for data in (b"X", b"X" * 70000):
+            n += 1
+            if tried(c.pwrite, h, data) == "ok":
+                worked.append(f"write {name}")
+        for name2, src in handles:
+            for code in (COPYCHUNK, COPYCHUNK_WRITE):
+                n += 1
+                if tried(copychunk, c, src, h, code=code) == 1:
+                    worked.append(f"copychunk {name2} to {name}")
+        tried(send, c, h, 7, struct.pack("<HHI", 24, 0, 0) + h[1])
+    for _, h in handles:
+        tried(drop, c, h)
+    for replace in (False, True):
+        for fn, args in ((c.rename, (share, f"{d}a.txt", f"{d}b")), (c.rename, (share, f"{d}a.txt", out)), (c.rename, (share, f"{d}d", f"{d}d2")),
+                         (c.rename, (share, f"{d}a.txt", f"{d}s.txt", replace)), (c.delete, (share, f"{d}a.txt", replace)),
+                         (c.delete, (share, f"{d}d", replace, S.DIRECTORY)), (c.mkdir, (share, f"{d}m")), (c.write, (share, f"{d}w", b"x"))):
+            n += 1
+            if tried(fn, *args) == "ok":
+                worked.append(f"{fn.__name__} {args}")
+    return n, worked
+
+
+def t_every_way_to_write():
+    """Whoever may only open a whole share, or a folder in it, sends everything there is. Nothing may change"""
+    def fill(top, d, **who):
+        make(f"{top}/{d}" if d else top, "a.txt", "s.txt", "e/f.txt", clean=bool(d))
+        p = q(f"{DATA}/{top}/{d}")
+        srv(f"cd {p} && mkdir -p d && chown 990:990 d && setfattr -n user.mine -v old a.txt && setfattr -n user.DosStream.note:\\$DATA -v x s.txt; "
+            "find . -exec touch -h -d '2026-01-02 03:04:05' {} +")
+        if who:
+            rule(f"{top}/{d}", **who)
+    ways = (
+        ("a share that nobody may change, the shared folder itself", "marc", "Look", "LookTwice", "", {}),
+        ("a folder in it", "anna", "Look", "LookTwice", "deep/er", {}),
+        ("a share that others may change", "tv", "Rules", "Twice", "Seen", {}),
+        ("the shared folder itself", "tv", "Rules", "Twice", "", {}),
+        ("a folder with rules in a share that he may change", "marc", "Rules", "Twice", "Ruled", {"marc": "read"}),
+        ("a folder with rules in a share that he may only open", "tv", "Look", "LookTwice", "Ruled", {"tv": "read"}))
+    for _, _, share, _, d, rules in ways:
+        fill(share, d, **rules)
+    before = [snapshot(s) for s in ("Look", "Rules")]
+    result = {}
+
+    def one(what, who, share, streams, d, _):
+        c = Client(who)
+        result[what] = (*every_way(c, share, streams, d, "Ruled/out" if d != "Ruled" else "Ruled/e/out"),
+                        tried(c.read, share, f"{d}/a.txt" if d else "a.txt"))
+    # All at once, because it is mostly waiting. Each has files of their own
+    threads = [threading.Thread(target=one, args=w) for w in ways]
+    for x in threads:
+        x.start()
+    for x in threads:
+        x.join()
+    for what, who, *_ in ways:
+        n, worked, read = result.get(what, (0, ["it has stopped"], None))
+        print(f"    {who}, {what}: {n} requests")
+        check(f"{what}: requests that said ok", sorted(set(worked)), [])
+        check(f"{what}: he can still read", read, b"old a.txt\n")
+    for s, was in zip(("Look", "Rules"), before):
+        now = snapshot(s)
+        check(f"nothing has changed in {s}", now == was, True) or print("      ", [x for x in now.splitlines() if x not in was][:5])
+    # The same requests do work for somebody who may change it. Else this test would prove nothing
+    fill("Rules", "Mine")
+    _, worked = every_way(Client("anna"), "Rules", "Twice", "Mine", "Out-of-it")
+    kinds = {" ".join(w.split()[:2]) if w.startswith("set") else w.split()[0] for w in worked}
+    check("anna can do all of it", kinds >= {"open", "write", "create", "set info", "copychunk"}, True)
+
+
+def t_guests():
+    """A share that is open without a password: guests can use it, but not the folders with rules in it"""
+    make("Open/plain", "a.txt")
+    make("Open/closed", "a.txt", "in/b.txt")
+    rule("Open/closed", anna="write")
+    conf = "/etc/ksmbd/ksmbd.conf"
+    again = "ksmbd.control --shutdown; sleep 1; ksmbd.mountd; sleep 1"
+    srv(f"cp {conf} /tmp/conf; sed -i 's/map to guest = never/map to guest = bad user/' {conf}; "
+        f"printf '[Open]\npath = {DATA}/Open\nread only = no\nguest ok = yes\nforce user = files\nforce group = files\n' >> {conf}; {again}")
+    try:
+        g = Client("stranger")
+        check("a guest reads", tried(g.read, "Open", "plain/a.txt"), b"old a.txt\n")
+        check("a guest writes", tried(g.write, "Open", "plain/n.txt", b"x"), "ok")
+        check("a guest sees the name", "closed" in names(g, "Open", ""), True)
+        for what, fn in {"list": lambda: str(names(g, "Open", "closed")), "read": lambda: g.read("Open", "closed/a.txt"),
+                         "read deeper": lambda: g.read("Open", "closed/in/b.txt"), "maximum": lambda: g.open("Open", "closed/a.txt", MAX),
+                         "write": lambda: g.write("Open", "closed/a.txt", b"x"), "new": lambda: g.write("Open", "closed/n.txt", b"x"),
+                         "move in": lambda: g.rename("Open", "plain/n.txt", "closed/n.txt"), "delete": lambda: g.delete("Open", "closed/a.txt"),
+                         "rename the folder": lambda: g.rename("Open", "closed", "c2")}.items():
+            check(f"a guest and the closed folder: {what}", tried(fn), DENIED)
+        # Somebody with an account and no word about them in the share
+        check("anna reads", tried(Client("anna").read, "Open", "closed/in/b.txt"), b"old in/b.txt\n")
+        check("marc does not", tried(Client("marc").read, "Open", "closed/in/b.txt"), DENIED)
+    finally:
+        srv(f"cp /tmp/conf {conf}; {again}")
+
+
 def t_damaged():
     """The folder belongs to root, but its list is gone or damaged: closed"""
     c = people()
@@ -805,7 +1019,7 @@ def t_damaged():
 def main():
     global bad, total
     all_bad = 0
-    srv(f"rm -rf {DATA}/Rules/[!R]* {DATA}/Rules/R {DATA}/Rules/Rest; dmesg -C")
+    srv(f"rm -rf {DATA}/Rules/[!R]* {DATA}/Rules/R {DATA}/Rules/Rest; dmesg -C; dmesg -n 1")
     for name, fn in list(globals().items()):
         if name.startswith("t_") and (len(sys.argv) == 1 or any(a in name for a in sys.argv[1:])):
             bad = total = 0

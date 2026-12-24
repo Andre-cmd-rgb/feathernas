@@ -81,6 +81,7 @@ both="valid users = anna marc"; wboth="write list = anna marc"
 	share Twice $S/Rules "$own" "$grp" "$all" "$wboth" "vfs objects = streams_xattr"
 	share Inner $S/Rules/Closed/in "$own" "$grp" "$all" "write list = anna marc tv"
 	share Look $S/Look "$own" "$grp" "$all"
+	share LookTwice $S/Look "$own" "$grp" "$all" "vfs objects = streams_xattr"
 	share Quiet $S/Quiet "$own" "$grp" "valid users = anna" "write list = anna"
 } > /etc/ksmbd/ksmbd.conf
 rm -f /etc/ksmbd/ksmbdpwd.db /run/ksmbd.lock

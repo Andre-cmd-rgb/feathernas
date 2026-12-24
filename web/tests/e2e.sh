@@ -1,5 +1,7 @@
 #!/bin/bash
-# Runs the finished ARM programs against each other in a made-up system below a temporary folder.
+# Runs the finished programs against each other in a made-up system below a temporary folder: the ones for the NAS in the
+# emulator, or the ones for this computer as they are. The file list needs qemu 9.2 or newer: older ones do not know the
+# call `openat2`, and then that part is left out.
 # Needs Linux with qemu-arm-static, curl, python3 and the program of ksmbd-tools. Touches no disk and no service.
 #   tests/e2e.sh [FOLDER WITH featherd AND feather-ctl] [ksmbd.tools]
 set -eu
@@ -25,7 +27,7 @@ feather:x:990:990::/:/bin/false
 feather-files:x:1000:1000::/:/bin/false
 nobody:x:65534:65534::/:/bin/false
 X
-printf 'root:x:0:\nfeather:x:990:\nfeather-files:x:1000:\nnogroup:x:65534:\n' > "$R/etc/group"
+printf 'root:x:0:\nfeather:x:990:\nfeather-files:x:1000:\nfeather-owner:x:1001:\nnogroup:x:65534:\n' > "$R/etc/group"
 mount --bind "$R/etc/passwd" /etc/passwd
 mount --bind "$R/etc/group" /etc/group
 echo feathernas > "$R/etc/hostname"
@@ -33,6 +35,7 @@ printf '[global]\n\tforce user = feather-files\n\tforce group = feather-files\n'
 : > "$R/etc/ksmbd/ksmbdpwd.db"
 for f in uptime stat meminfo net/dev; do cat /proc/$f > "$R/proc/$f"; done
 : > "$R/proc/self/mountinfo"
+mkdir -p "$R/sys/module/ksmbd/parameters"; echo Y > "$R/sys/module/ksmbd/parameters/folder_rules" # as a kernel that knows them
 for d in sda sdb; do
 	mkdir -p "$R/sys/block/$d/device"
 	echo 1953525168 > "$R/sys/block/$d/size"; echo 7 > "$R/sys/block/$d/diskseq"; echo TEST > "$R/sys/block/$d/device/model"
@@ -47,12 +50,19 @@ X
 for s in settings name network; do echo "echo $s \$* >> \$R/calls" | script usr/lib/feather/$s; done
 echo 'echo reboot >> $R/calls' | script sbin/reboot
 
-run() { exec qemu-arm-static -B 0x40000000 "$R/$1" --root "$R" "${@:2}"; }
+emu='' files=1
+if [ "$(head -c 20 "$bin/featherd" | od -An -tx1 | tr -d ' \n' | tail -c 4)" = 2800 ]; then
+	emu='qemu-arm-static -B 0x40000000'
+	read -r major minor <<< "$(qemu-arm-static --version | sed -n '1s/.*version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+	[ $((major * 100 + minor)) -ge 902 ] || files=
+fi
+# shellcheck disable=SC2086 # two words
+run() { exec $emu "$R/$1" --root "$R" "${@:2}"; }
 run feather-ctl serve > "$R/ctl.log" 2>&1 & ctl=$!
 for _ in $(seq 100); do [ -s "$R/run/feather/state.json" ] && break; sleep .1; done
-run feather-ctl files > "$R/files.log" 2>&1 & files=$!
+run feather-ctl files > "$R/files.log" 2>&1 & helper=$!
 run featherd --listen 127.0.0.1:$port > "$R/web.log" 2>&1 & web=$!
-pids="$ctl $web $files"
+pids="$ctl $web $helper"
 jar=$R/jar token=
 get() { curl -s -m 60 -b "$jar" -c "$jar" "$url$1"; }
 post() {
@@ -90,11 +100,21 @@ is 'setup mirror sda sdb' "$(cat "$R/erased")" "the script got exactly the shown
 is '"ok":true' "$(post /api/do a=user a=add a=dad s=12345678)" "second person"
 is '"ok":true' "$(post /api/do a=share a=add 'a=Our photos' a=robin=write a=dad=read)" "first folder"
 [ "$(stat -c '%a %u %g' "$R/srv/data/Our photos")" = "770 1000 1000" ] || fail "owner of the folder"
-session=$(awk '$6 == "feather" { print $6 "=" $7 }' "$jar")
-python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $files || fail "files"
-if setpriv --reuid 65534 --regid 65534 --clear-groups python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$R/run/feather/files.sock" 2> /dev/null; then fail "a stranger can ask for files"; fi
-echo "ok   nobody but the page can ask the helper"
+if [ "$files" ]; then
+	session=$(awk '$6 == "feather" { print $6 "=" $7 }' "$jar")
+	python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $helper || fail "files"
+	if setpriv --reuid 65534 --regid 65534 --clear-groups python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$R/run/feather/files.sock" 2> /dev/null; then fail "a stranger can ask for files"; fi
+	echo "ok   nobody but the page can ask the helper"
+else echo "NOT TESTED: the file list, qemu $major.$minor is too old for it"; fi
 is '"ok":true' "$(post /api/do a=setup a=finish)" "end of setup"
+if [ "$files" ]; then
+	browser=${BROWSER:-}
+	for b in chromium-headless-shell chromium google-chrome; do [ -n "$browser" ] || ! command -v $b > /dev/null || browser=$b; done
+	if [ -n "$browser" ]; then
+		is '"ok":true' "$(post /api/do a=share a=add a=Pictures a=robin=write a=dad=read)" "a folder for the test in the browser"
+		python3 "$(dirname "$0")/ui_real.py" "$browser" $url robin 'pä$$ w"ord 1' "$R/srv/data/Pictures" || fail "the page in a browser"
+	else echo "NOT TESTED: the page in a browser, there is none"; fi
+fi
 is 'name apply' "$(cat "$R/calls")" "name is applied"
 is 'settings save' "$(cat "$R/calls")" "settings are stored"
 is '"ok":true' "$(post /api/do a=network a=fixed a=192.168.7.7/24 a=- a=-)" "fixed address"
@@ -129,7 +149,7 @@ if [ "${MEASURE:-}" ]; then
 	for _ in $(seq 200); do get /api/live > /dev/null; done
 	echo "memory featherd: $(mem $web)"
 	echo "memory feather-ctl: $(mem $ctl)"
-	echo "memory feather-ctl files: $(mem $files)"
+	echo "memory feather-ctl files: $(mem $helper)"
 	cpu() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 	a=$(cpu $web) b=$(cpu $ctl); sleep 10
 	echo "processor time in 10 idle seconds: featherd $(($(cpu $web) - a)) ticks, feather-ctl $(($(cpu $ctl) - b)) ticks"

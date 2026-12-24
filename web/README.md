@@ -254,8 +254,9 @@ What is done against the two attackers we planned for:
   word ERASE, and after the setup with the password.
 
 Known limits: file sharing passwords are stored as NT hashes, because SMB needs them that way (readable by root
-only). The first login is also a file sharing login with the same password. Changed access counts from the next
-time a person connects, because ksmbd does not end open connections.
+only). The first login is also a file sharing login with the same password. Changed access to a whole shared folder counts from
+the next time a person connects, because ksmbd does not end open connections. Rules of a folder inside count at once. If a person
+is removed, the file server restarts, which ends all connections.
 
 ## What ksmbd does differently from what one expects
 - An empty list of users means everybody. So a folder that nobody may open gets `valid users = .no-one`, a name

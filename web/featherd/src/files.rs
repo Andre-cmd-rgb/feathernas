@@ -110,8 +110,10 @@ pub struct Sum {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum How {
     New,
-    /// The old file goes to the recycle bin, if there is one
+    /// The old file goes to the recycle bin. Refused if there is none
     Replace,
+    /// The old file is gone for good
+    Gone,
     /// The new one gets a number
     Both,
 }
@@ -129,8 +131,9 @@ pub trait Arriving: Write {
 /// What is in a file. A real one can be sent without going through our memory
 #[derive(Debug)]
 pub enum Content {
+    /// Together with its mark from the moment when it was opened
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    File(std::fs::File),
+    File(std::fs::File, Vec<u8>),
     #[cfg_attr(target_arch = "arm", allow(dead_code))]
     Memory(io::Cursor<Vec<u8>>),
 }
@@ -138,9 +141,24 @@ pub enum Content {
 impl Read for Content {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         match self {
-            Content::File(f) => f.read(to),
+            Content::File(f, _) => f.read(to),
             Content::Memory(c) => c.read(to),
         }
+    }
+}
+
+impl Content {
+    /// Somebody has written to the file since it was opened, so what was read may be half old and half new. Then the
+    /// answer must not look complete
+    pub fn check(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Content::File(f, mark) = self {
+            if feather_common::kernel::stat_open(f)?.mark() != *mark {
+                log!("featherd: a file was changed while it was sent");
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -192,7 +210,8 @@ pub trait Store {
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
     fn count(&self, me: &str, at: &Spot, tell: &mut dyn FnMut(Sum) -> bool) -> Res<Sum>;
-    fn mkdir(&self, at: &Spot) -> Res<()>;
+    /// `Some`: there is a folder with this name already, and this is how it is written
+    fn mkdir(&self, at: &Spot) -> Res<Option<Name>>;
     /// Never replaces anything
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()>;
     /// Deletes these things in a folder. `moves` gets what is in the recycle bin now, also if it ends with an error.
@@ -201,7 +220,8 @@ pub trait Store {
     /// Back to where they were, or beside it if a name is taken again
     fn restore(&self, me: &str, what: &Portion, sure: bool) -> Res<Report>;
     fn open(&self, at: &Spot) -> Res<Opened>;
-    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<()>;
+    /// Returns what could not be read, and why
+    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>>;
     fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>>;
 }
 
@@ -320,8 +340,10 @@ fn no(status: u16, text: &str) -> Response {
     Response::json(status, obj! { "ok": Json::Bool(false), "text": Json::str(text) }.text())
 }
 
+pub const TAKEN: &str = "There is already something with that name.";
 const OLD_PAGE: &str = "Load the page again.";
-const NO_CHANGE: &str = "You can only look at this folder.";
+/// Also for the owner, who can change the rules at any time: it protects from mistakes
+pub const NO_CHANGE: &str = "You can only open this folder. Change who can use it first.";
 const NO_LOOK: &str = "You have no access to this folder.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
@@ -434,8 +456,10 @@ impl App {
             "new" => {
                 let name = one()?;
                 let to = a.at.with(name);
-                self.can(me, &a.at, Level::Write)?.mkdir(&to)?;
-                Ok(ok())
+                let Some(there) = self.can(me, &a.at, Level::Write)?.mkdir(&to)? else { return Ok(ok()) };
+                let mut o = format!("{{\"ok\":false,\"text\":{},\"folder\":", Json::str(TAKEN).text());
+                quote_name(&there, &mut o);
+                Ok(Response::json(400, o + "}"))
             }
             "name" => {
                 let (from, to) = (a.at.with(one()?), a.at.with(&a.to));
@@ -476,7 +500,7 @@ impl App {
                 }
                 let home = Spot { share: a.at.share.clone(), path: a.at.path[1..].to_vec() };
                 let mut moves = Moves::default();
-                a.names.iter().for_each(|n| moves.push(&a.at.share, &a.at.with(n).inside(), &home.with(n).inside()));
+                a.names.iter().for_each(|n| moves.push(&a.at.share, &a.at.with(n).inside(), &home.with(n).inside(), b""));
                 job(Work::Back { moves, sure: a.sure })
             }
             "get" => {
@@ -543,8 +567,11 @@ impl App {
         for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 3)).unwrap_or_default() {
             match (k.as_str(), &v[..]) {
                 ("path", p) => at = spot(p),
+                ("how", b"new") => {}
                 ("how", b"replace") => how = How::Replace,
+                ("how", b"gone") => how = How::Gone,
                 ("how", b"both") => how = How::Both,
+                ("how", _) => return no(400, OLD_PAGE),
                 ("time", t) => time = std::str::from_utf8(t).ok().and_then(|t| t.parse().ok()),
                 _ => {}
             }
@@ -580,7 +607,7 @@ impl App {
             }
         };
         match go() {
-            Ok(Done::Taken) => no(409, "There is already something with that name."),
+            Ok(Done::Taken) => no(409, TAKEN),
             Ok(Done::Yes(name)) => {
                 let mut o = String::from("{\"ok\":true,\"name\":");
                 quote_name(&name, &mut o);
@@ -680,20 +707,27 @@ impl App {
                 let mut z = Zip::new(o);
                 let all = [None];
                 let tops: Vec<Option<&Name>> = if names.is_empty() { all.to_vec() } else { names.iter().map(Some).collect() };
+                let mut missing = vec![];
                 for name in tops {
                     let top = name.map_or(at.clone(), |n| at.with(n));
                     let base = name.or(at.path.last()).cloned().unwrap_or_else(|| at.share.clone().into_bytes());
-                    store.walk(me, &top, &mut |below, e, content| {
+                    let left = store.walk(me, &top, &mut |below, e, content| {
                         // Deleted files are not part of the folder
                         if top.path.is_empty() && below.first().is_some_and(|n| n == BIN.as_bytes()) {
                             return Ok(());
                         }
                         let path = std::iter::once(&base).chain(below).cloned().collect::<Vec<_>>();
                         match content {
-                            Some(mut c) => z.file(&path, e.time, e.size, &mut c),
+                            Some(mut c) => z.file(&path, e.time, e.size, &mut c).and_then(|()| c.check()),
                             None => z.folder(&path, e.time),
                         }
                     })?;
+                    missing.extend(left.into_iter().map(|(n, why)| [&base, &b"/"[..], &n, b": ", why.as_bytes(), b"\r\n"].concat()));
+                }
+                if !missing.is_empty() {
+                    let text = [b"These files could not be read, so they are not in this zip:\r\n\r\n".to_vec(), missing.concat()].concat();
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    z.file(&[b"NOT IN THIS ZIP.txt".to_vec()], now as i64, text.len() as u64, &mut &text[..])?;
                 }
                 z.end()
             }
@@ -706,14 +740,14 @@ fn put_back(store: &dyn Store, me: &str, moves: &Moves, sure: bool, o: &mut Out,
     let (mut all, mut rest, mut n, mut stopped) = (Report::default(), Moves::default(), 0, false);
     for p in moves.portions() {
         let r = if stopped { Err("Stopped.".into()) } else { store.restore(me, &p, sure) };
-        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x.0.clone(), t.to_string())).collect(), ask: None });
+        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x[0].clone(), t.to_string())).collect(), ask: None });
         n += p.names.len().saturating_sub(r.left.len());
         let path = |up: &[u8], n: &[u8]| if up.is_empty() { n.to_vec() } else { [up, n].join(&b'/') };
         // They come in the same order
         let mut left = r.left.iter().peekable();
-        for (now, before) in &p.names {
+        for [now, before, ino] in &p.names {
             if left.next_if(|l| l.0 == *now).is_some() {
-                rest.push(&p.share, &path(&p.now, now), &path(&p.before, if before.is_empty() { now } else { before }));
+                rest.push(&p.share, &path(&p.now, now), &path(&p.before, if before.is_empty() { now } else { before }), ino);
             }
         }
         all.left.extend(r.left);

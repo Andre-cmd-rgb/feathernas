@@ -127,9 +127,9 @@ fn folders_on_the_disk() {
     for (d, own) in [("Private", true), ("private (2)", true), ("Private (2)", true), ("Private (x)", false)] {
         assert_eq!(get(&format!("{bin}/{d}")).0, own, "{d}");
     }
-    // Other rules in place of the first ones. Who is not named gets nothing
+    // Other rules in place of the first ones. Who is not named gets nothing, and nobody gets back what was closed before
     t.run("folder|access|A|Private|marc=read", "").unwrap();
-    assert_eq!((get("Private/in"), get("Recycle bin/Private (2)/in")), ((false, None, Read), (false, None, Read)));
+    assert_eq!((get("Private/in"), get("Recycle bin/Private (2)/in")), ((false, None, Read), (false, None, None)));
     // Rules in a folder that has some
     t.run("folder|access|A|Private/in|anna=write|marc=write", "").unwrap();
     assert_eq!(get("Private/in"), (true, None, Write));
@@ -181,6 +181,8 @@ fn a_place_in_the_bin() {
     for d in ["Open", "Open/Private", "Open/Private/in", "Open/Private/other"] {
         fs::create_dir(top.join(d)).unwrap();
         chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+        // Whatever other tests do to the umask of this process
+        fs::set_permissions(top.join(d), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     t.run("folder|access|A|Open/Private|anna=write", "").unwrap();
     assert!(t.run("bin|prepare|A|Open/Private/in", "").is_err(), "no recycle bin yet");
@@ -218,4 +220,76 @@ fn a_place_in_the_bin() {
     symlink("old", top.join("Recycle bin")).unwrap();
     assert!(t.run("bin|prepare|A|Open/Private/other", "").is_err());
     assert_eq!(all("old/open/Private (2)"), ["in"]);
+}
+
+/// Rules for `Docs` must never open what was deleted from a folder that is really called `Docs (2)`
+#[cfg(target_os = "linux")]
+#[test]
+fn the_bin_is_only_closed_never_opened() {
+    use feather_common::rules::FILES;
+    use feather_common::shares::Level::{self, *};
+    use std::os::unix::fs::{chown, PermissionsExt};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("twins");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(USERS, "anna:AAAA==\nmarc:BBBB==\ntv:CCCC==\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write|tv=read", "").unwrap();
+    let top = t.0.path("/srv/data/A");
+    let make = |d: &str| {
+        fs::create_dir(top.join(d)).unwrap();
+        fs::set_permissions(top.join(d), fs::Permissions::from_mode(0o775)).unwrap();
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+    };
+    for d in ["Docs", "Docs (2)", "Docs (2)/in", "docs (3)", "Other", "Recycle bin", "Recycle bin/Docs", "Recycle bin/Docs (4)"] {
+        make(d);
+    }
+    let access = [("anna".to_string(), Write), ("marc".to_string(), Write), ("tv".to_string(), Read)];
+    let get = |rel: &str| {
+        let r = rules::rights(&top, rel, &access, &rules::people(&t.read(PEOPLE))).unwrap();
+        (r.access[0].1, r.access[1].1, r.access[2].1)
+    };
+    // A real folder with a number in its name, only for anna, and what was deleted from it
+    t.run("folder|access|A|Docs (2)|anna=write", "").unwrap();
+    t.run("bin|prepare|A|Docs (2)/in", "").unwrap();
+    let only_anna: (Level, Level, Level) = (Write, None, None);
+    assert_eq!((get("Docs (2)"), get("Recycle bin/Docs (2)/in")), (only_anna, only_anna));
+
+    // Docs is for everybody. That says nothing about the other one, however often it is said
+    for rules in ["anna=write|marc=write|tv=write", "marc=write|tv=read", "tv=write", "anna=write|marc=write|tv=write"] {
+        t.run(&format!("folder|access|A|Docs|{rules}"), "").unwrap();
+        for d in ["Docs (2)", "Docs (2)/in"] {
+            let (anna, marc, tv) = get(&format!("Recycle bin/{d}"));
+            assert!(anna <= Write && marc == None && tv == None, "{rules} has opened {d}");
+            assert_eq!(get(d), only_anna, "the living folder");
+        }
+    }
+    // Who may only open the share does not get more in the bin, whatever the folder allows
+    assert_eq!(get("Docs"), (Write, Write, Write));
+    assert!(get("Recycle bin/Docs (4)").2 <= Read && get("Recycle bin/Docs").2 <= Read);
+
+    // Files that were deleted under the same rules lie in one place, also those of another folder with that name
+    make("Twin");
+    make("Twin (2)");
+    for d in ["Twin", "Twin (2)"] {
+        t.run(&format!("folder|access|A|{d}|marc=write"), "").unwrap();
+        t.run(&format!("bin|prepare|A|{d}"), "").unwrap();
+    }
+    t.run("folder|access|A|Twin (2)|marc=write|tv=write", "").unwrap();
+    t.run("folder|access|A|Twin|marc=write|tv=read", "").unwrap();
+    for d in ["Twin", "Twin (2)"] {
+        assert_eq!(get(&format!("Recycle bin/{d}")), (None, Write, None), "{d}");
+    }
+    // Closing goes on through several changes: marc is out now, so he is out of everything that may come from there
+    t.run("folder|access|A|Twin|tv=write", "").unwrap();
+    assert_eq!((get("Recycle bin/Twin"), get("Recycle bin/Twin (2)")), ((None, None, None), (None, None, None)));
+    // The files that are deleted now get a place with the new rules, and the page can look into all of them
+    t.run("bin|prepare|A|Twin", "").unwrap();
+    assert_eq!(get("Recycle bin/Twin (3)"), (None, None, Write));
+    assert!(rules::walk(&top, "Recycle bin/Twin").unwrap().pop().unwrap().1.level(Some(rules::HELPER)) == Write);
 }

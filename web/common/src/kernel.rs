@@ -41,6 +41,12 @@ pub struct Stat {
 }
 
 impl Stat {
+    /// Different as soon as somebody has written to the file, or put another one in its place
+    pub fn mark(&self) -> Vec<u8> {
+        let (sec, nsec) = self.time;
+        [&self.ino.to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
+    }
+
     pub fn is_dir(&self) -> bool {
         self.mode & 0o170_000 == 0o040_000
     }
@@ -145,10 +151,18 @@ impl Dir {
         ret(unsafe { libc::unlinkat(self.as_raw_fd(), name.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) }.into()).map(drop)
     }
 
-    /// Gives something another name, also in another folder. `replace` allows that a file takes the place of another.
-    pub fn rename(&self, name: &[u8], to: &Dir, new: &[u8], replace: bool) -> io::Result<()> {
+    /// Gives something another name, also in another folder. Never replaces anything.
+    pub fn rename(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        self.move_to(name, to, new, libc::RENAME_NOREPLACE)
+    }
+
+    /// Swaps two things in this folder in one step.
+    pub fn swap(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+        self.move_to(a, self, b, libc::RENAME_EXCHANGE)
+    }
+
+    fn move_to(&self, name: &[u8], to: &Dir, new: &[u8], flags: libc::c_uint) -> io::Result<()> {
         let (name, new) = (one(name)?, one(new)?);
-        let flags: libc::c_uint = if replace { 0 } else { libc::RENAME_NOREPLACE };
         // SAFETY: both names end with a zero byte.
         let r = unsafe { libc::syscall(libc::SYS_renameat2, self.as_raw_fd(), name.as_ptr(), to.as_raw_fd(), new.as_ptr(), flags) };
         ret(r).map(drop)
@@ -156,19 +170,9 @@ impl Dir {
 
     /// Gives a file from `unnamed` its name. Never replaces anything.
     pub fn name(&self, f: &File, name: &[u8]) -> io::Result<()> {
-        let from = text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?;
-        self.link(libc::AT_FDCWD, &from, name, libc::AT_SYMLINK_FOLLOW)
-    }
-
-    /// A second name for a file of this folder.
-    pub fn second_name(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
-        to.link(self.as_raw_fd(), &one(name)?, new, 0)
-    }
-
-    fn link(&self, dir: RawFd, from: &CStr, name: &[u8], flags: i32) -> io::Result<()> {
-        let name = one(name)?;
+        let (from, name) = (text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?, one(name)?);
         // SAFETY: both names end with a zero byte.
-        ret(unsafe { libc::linkat(dir, from.as_ptr(), self.as_raw_fd(), name.as_ptr(), flags) }.into()).map(drop)
+        ret(unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), self.as_raw_fd(), name.as_ptr(), libc::AT_SYMLINK_FOLLOW) }.into()).map(drop)
     }
 
     /// The next portion of what is in the folder, `None` at the end. In the order of their numbers, so that a disk
@@ -238,9 +242,20 @@ impl Dir {
 
     /// Gives a folder that we have just made the mode and the access lists of another one.
     pub fn set_access(&self, a: &Access) -> io::Result<()> {
-        for (name, l) in LISTS.iter().zip(&a.lists).filter(|(_, l)| !l.is_empty()) {
+        for (name, l) in LISTS.iter().zip(&a.lists) {
             // SAFETY: `name` ends with a zero byte, pointer and length describe `l`.
-            ret(unsafe { libc::fsetxattr(self.as_raw_fd(), name.as_ptr(), l.as_ptr().cast(), l.len(), 0) }.into())?;
+            let r = ret(unsafe {
+                if l.is_empty() {
+                    // A new folder gets lists from the one it is in
+                    libc::fremovexattr(self.as_raw_fd(), name.as_ptr())
+                } else {
+                    libc::fsetxattr(self.as_raw_fd(), name.as_ptr(), l.as_ptr().cast(), l.len(), 0)
+                }
+            }.into());
+            match r {
+                Err(e) if l.is_empty() && matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) => {}
+                r => drop(r?),
+            }
         }
         // SAFETY: no pointers.
         ret(unsafe { libc::fchmod(self.as_raw_fd(), a.mode as libc::mode_t) }.into()).map(drop)
@@ -506,7 +521,7 @@ mod tests {
         assert!(top.file(b"/proc/self/exe").is_err());
         for n in [&b".."[..], b"a/file", b"", b".", b"a\0"] {
             assert!(top.stat(n).is_err() && top.mkdir(n, 0o775).is_err() && top.remove(n, true).is_err());
-            assert!(top.rename(b"a", &top, n, true).is_err() && top.rename(n, &top, b"x", true).is_err());
+            assert!(top.rename(b"a", &top, n).is_err() && top.rename(n, &top, b"x").is_err() && top.swap(b"a", n).is_err());
         }
         assert!(!top.stat(b"up").unwrap().is_dir(), "a link is a link");
         assert!(Dir::top(&t.0.join("share/up")).is_err());
@@ -525,12 +540,17 @@ mod tests {
         assert_eq!(d.name(&f, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         let s = d.stat(b"x\xff").unwrap();
         assert_eq!((s.size, s.mode & 0o7777, s.links, s.is_file()), (3, 0o664, 1, true));
-        d.second_name(b"x\xff", &d, b"y").unwrap();
-        assert_eq!(d.stat(b"y").unwrap().links, 2);
+        let mut f = d.unnamed(0o664).unwrap();
+        f.write_all(b"other").unwrap();
+        d.name(&f, b"y").unwrap();
+        d.swap(b"x\xff", b"y").unwrap();
+        assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
+        assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
+        assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
         d.mkdir(b"dir", 0o775).unwrap();
-        assert_eq!(d.rename(b"y", &d, b"dir", false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(d.rename(b"y", &d, b"x\xff", false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        d.rename(b"y", &d.dir(b"dir").unwrap(), b"z", false).unwrap();
+        assert_eq!(d.rename(b"y", &d, b"dir").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(d.rename(b"y", &d, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        d.rename(b"y", &d.dir(b"dir").unwrap(), b"z").unwrap();
         assert!(d.remove(b"dir", true).is_err(), "not empty");
         assert!(d.space().unwrap().1 > 0);
     }
@@ -655,5 +675,11 @@ mod tests {
         assert_ne!(a.access().unwrap(), b.access().unwrap());
         b.set_access(&a.access().unwrap()).unwrap();
         assert_eq!(a.access().unwrap(), b.access().unwrap());
+        // And the other way round: a folder without lists, copied into one that gives its lists to everything new
+        fs::create_dir(t.0.join("plain")).unwrap();
+        fs::create_dir(t.0.join("a/new")).unwrap();
+        let (plain, new) = (top.dir(b"plain").unwrap(), a.dir(b"new").unwrap());
+        new.set_access(&plain.access().unwrap()).unwrap();
+        assert_eq!(Access { mode: 0, ..plain.access().unwrap() }, Access { mode: 0, ..new.access().unwrap() });
     }
 }

@@ -334,15 +334,15 @@ impl Store for DemoFiles {
         Ok(all)
     }
 
-    fn mkdir(&self, at: &Spot) -> Res<()> {
+    fn mkdir(&self, at: &Spot) -> Res<Option<Name>> {
         let (up, name) = Self::parent(at);
         let time = self.now();
         self.with(&up, |d| {
-            if d.like(name).is_some() {
-                return Err(TAKEN.into());
+            if let Some(k) = d.like(name).map(|i| &d.kids[i]) {
+                return if k.e.dir { Ok(Some(k.e.name.clone())) } else { Err(TAKEN.into()) };
             }
             d.kids.push(Node { e: Entry { name: name.to_vec(), dir: true, time, ..Default::default() }, ..Default::default() });
-            Ok(())
+            Ok(None)
         })
     }
 
@@ -383,7 +383,7 @@ impl Store for DemoFiles {
             let mut into = at.clone();
             into.path.insert(0, BIN.into());
             for (now, before) in self.place(&into, out, false)?.iter().zip(&found) {
-                moves.push(&at.share, &into.with(now).inside(), &at.with(before).inside());
+                moves.push(&at.share, &into.with(now).inside(), &at.with(before).inside(), b"");
             }
         }
         if (1..=names.len() as u64).all(tell) { Ok(Report { left, ask: None }) } else { Err("Stopped.".into()) }
@@ -399,10 +399,10 @@ impl Store for DemoFiles {
         }
         let mut leave = |why: &str, n: &Name| report.left.push((n.clone(), why.to_string()));
         if self.level(me, &near)? != Level::Write {
-            p.names.iter().for_each(|(now, _)| leave("You can only look at the folder it was in.", now));
+            p.names.iter().for_each(|[now, ..]| leave("You can only look at the folder it was in.", now));
             return Ok(report);
         }
-        let mut names: HashMap<&Name, &Name> = p.names.iter().map(|(now, old)| (now, if old.is_empty() { now } else { old })).collect();
+        let mut names: HashMap<&Name, &Name> = p.names.iter().map(|[now, old, _]| (now, if old.is_empty() { now } else { old })).collect();
         let mut out = self.pull(&Spot::new(&p.share, &p.now), &names.keys().copied().collect()).unwrap_or_default();
         for n in &mut out {
             if let Some(old) = names.remove(&n.e.name) {
@@ -410,7 +410,7 @@ impl Store for DemoFiles {
             }
         }
         self.place(&home, out, true)?;
-        p.names.iter().filter(|(now, _)| names.contains_key(now)).for_each(|(now, _)| leave(GONE, now));
+        p.names.iter().filter(|n| names.contains_key(&n[0])).for_each(|[now, ..]| leave(GONE, now));
         Ok(report)
     }
 
@@ -422,7 +422,7 @@ impl Store for DemoFiles {
         })
     }
 
-    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<()> {
+    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>> {
         fn go(me: &str, n: &Node, below: &mut Vec<Name>, visit: &mut Visit) -> io::Result<()> {
             if !n.e.dir {
                 let data = content(n);
@@ -441,7 +441,7 @@ impl Store for DemoFiles {
             Ok(())
         }
         let top = self.with(at, |n| Ok(n.clone())).map_err(io::Error::other)?;
-        go(me, &top, &mut vec![], visit)
+        go(me, &top, &mut vec![], visit).map(|()| vec![])
     }
 
     fn create<'a>(&'a self, at: &Spot, _: u64) -> Res<Box<dyn Arriving + 'a>> {
@@ -496,9 +496,12 @@ impl Arriving for Arrives<'_> {
         let old = self.files.with(&up, |d| Ok(d.like(&name).map(|i| d.kids[i].e.clone())))?;
         match (old, how) {
             (Some(_), How::New) => return Ok(Done::Taken),
-            (Some(e), How::Replace) if e.dir => return Err("There is a folder with that name. A file cannot replace it.".into()),
-            (Some(e), How::Replace) => {
+            (Some(e), How::Replace | How::Gone) if e.dir => return Err("There is a folder with that name. A file cannot replace it.".into()),
+            (Some(e), How::Replace | How::Gone) => {
                 let bin = self.files.share(&self.at)?.2;
+                if !bin && how == How::Replace {
+                    return Err("This folder has no recycle bin any more. Nothing was changed.".into());
+                }
                 self.files.delete("", &up, &[e.name], Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
             }
             _ => {}
@@ -585,7 +588,7 @@ mod tests {
         let (r, m) = delete(&d, "Photos/2024/Norway", &["IMG_0001.jpg"], true);
         assert!(r.is_ok() && names(&d, "Photos/2024/Norway").len() == 311);
         let mut folder = Moves::default();
-        folder.push("Photos", b"Recycle bin/2024", b"2024");
+        folder.push("Photos", b"Recycle bin/2024", b"2024", b"");
         assert!(back(&d, &folder).left.is_empty());
         assert_eq!((names(&d, "Photos/2024").len(), names(&d, "Photos/2024/Norway").len()), (2, 312));
         assert!(!names(&d, "Photos").contains(&"2024 (2)".into()));

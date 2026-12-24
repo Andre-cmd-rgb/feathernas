@@ -2,7 +2,7 @@
 
 use crate::env::Env;
 use crate::files::answer;
-use feather_common::files::{delete, how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
+use feather_common::files::{how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -106,8 +106,8 @@ impl Nas {
     fn back(&self, now: &str, to: &str, sure: bool) -> Result<(), String> {
         let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_string()), |(a, b)| (a.to_string(), b.to_string()));
         let ((from, name), (home, new)) = (split(now), split(to));
-        let names = vec![home.into_bytes(), name.into_bytes(), new.into_bytes()];
-        let a = self.ask(&Ask { flag: if sure { delete::SURE } else { 0 }, names, ..ask(Word::Restore, "Photos", &from) });
+        let names = vec![home.into_bytes(), name.into_bytes(), new.into_bytes(), vec![]];
+        let a = self.ask(&Ask { flag: sure as u8, names, ..ask(Word::Restore, "Photos", &from) });
         a.1.clone()?;
         match (question(&a), &left(&a)[..]) {
             (Some(q), _) => Err(format!("?{q}")),
@@ -144,7 +144,7 @@ fn all(t: &mut Talk) -> Answer {
 
 fn moved(a: &Answer) -> Vec<(String, String)> {
     let s = |n: &Name| String::from_utf8_lossy(n).into_owned();
-    a.0.iter().filter_map(|x| if let Say::Moved(a, b) = x { Some((s(a), s(b))) } else { None }).collect()
+    a.0.iter().filter_map(|x| if let Say::Moved(a, b, _) = x { Some((s(a), s(b))) } else { None }).collect()
 }
 
 fn left(a: &Answer) -> Vec<(String, String)> {
@@ -190,11 +190,11 @@ fn only_what_is_shared() {
             }
         }
         assert!(n.with_name(Word::Rename, "Photos", "a.jpg", p).is_err(), "to {p:?}");
-        for names in [["", p, ""], ["", "a", p], [p, "a", ""]] {
+        for names in [["", p, "", ""], ["", "a", p, ""], [p, "a", "", ""]] {
             let names = names.map(|x| x.as_bytes().to_vec()).to_vec();
             assert!(names[1..].iter().all(|x| x == b"a" || x.is_empty()) || n.ask(&Ask { names, ..ask(Word::Restore, "Photos", "Recycle bin") }).1.is_err(), "back {p:?}");
         }
-        assert!(n.ask(&Ask { names: vec![b"".into(), b"a".into(), b"".into()], ..ask(Word::Restore, "Photos", p) }).1.is_err(), "from {p:?}");
+        assert!(n.ask(&Ask { names: vec![b"".into(), b"a".into(), b"".into(), b"".into()], ..ask(Word::Restore, "Photos", p) }).1.is_err(), "from {p:?}");
         assert!(n.delete("Photos", "", &[p], false).1.is_err(), "{p:?}");
         assert!(n.delete("Photos", "", &[p], true).1.is_err(), "{p:?}");
     }
@@ -285,7 +285,7 @@ fn names_are_bytes() {
         assert!(matches!(&n.ask(&q).0[..], [Say::Entry(e)] if e.name == o && e.size == 1 && !e.dir));
         n.ask(&Ask { names: vec![o.to_vec()], flag: 1, ..ask(Word::Delete, "Photos", "") }).1.unwrap();
         assert!(!got.contains(&b"Recycle bin/x".to_vec()) && n.ask(&q).0.is_empty(), "it is gone");
-        let back = Ask { names: vec![vec![], o.to_vec(), vec![]], ..ask(Word::Restore, "Photos", "Recycle bin") };
+        let back = Ask { names: vec![vec![], o.to_vec(), vec![], vec![]], ..ask(Word::Restore, "Photos", "Recycle bin") };
         let r = n.ask(&back);
         assert_eq!((left(&r), question(&r), r.1), (vec![], None, Ok(vec![])));
         assert_eq!(n.ask(&q).0.len(), 1);
@@ -443,40 +443,31 @@ fn the_bin_keeps_private_things_private() {
     assert_eq!(n.tree("Photos/Rules"), ["a", "b"]);
 }
 
-/// Somebody has once decided who may use a folder. That is worth a question before it is gone for good
+/// Somebody has once decided who may use a folder. The page has to know it before that is gone
 #[test]
-fn asks_before_rules_are_gone() {
+fn finds_rules_inside() {
     let n = Nas::new("ask");
     if !is_root() {
         return;
     }
-    let make = || {
-        for d in ["Mine", "Films/For dad", "Films/x/Private"] {
-            n.put(&format!("Photos/{d}/a"), "a");
-            std::os::unix::fs::chown(n.at("Photos").join(d), Some(1234), None).unwrap();
-        }
-        n.put("Photos/z", "z");
+    let own = |p: &str, uid| std::os::unix::fs::chown(n.at("Photos").join(p), Some(uid), None).unwrap();
+    for (d, uid) in [("Mine", 0), ("Films", 1000), ("Films/For dad", 0), ("Films/x", 1000), ("Films/x/Private", 1234), ("Plain", 1000), ("Plain/sub", 1000)] {
+        n.put(&format!("Photos/{d}/a"), "a");
+        own(d, uid);
+    }
+    let find = |path: &str, names: &[&str]| {
+        let r = n.ask(&Ask { names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Rules, "Photos", path) });
+        r.1.map(|_| {
+            let mut v: Vec<_> = r.0.iter().filter_map(|s| if let Say::Entry(e) = s { Some((String::from_utf8(e.name.clone()).unwrap(), e.folder.as_ref().unwrap().uid)) } else { None }).collect();
+            v.sort();
+            v
+        })
     };
-    let gone = |names: &[&str], sure| {
-        let flag = if sure { delete::SURE } else { 0 };
-        n.ask(&Ask { flag, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, "Photos", "") })
-    };
-    make();
-    assert_eq!(question(&gone(&["Films"], false)), None, "a system without such rules has nothing to ask");
-    make();
-    fs::create_dir_all(n.0.root.join("sys/module/ksmbd/parameters")).unwrap();
-    fs::write(n.0.root.join("sys/module/ksmbd/parameters/folder_rules"), "Y").unwrap();
-    let before = n.tree("Photos");
-    let q = question(&gone(&["z", "Films"], false)).unwrap();
-    assert!(q.starts_with("These folders have rules") && q.contains("For dad") && q.contains("Private"), "{q}");
-    assert!(question(&gone(&["Mine"], false)).unwrap().starts_with("Mine has rules"));
-    assert_eq!(n.tree("Photos"), before, "nothing was touched");
-    assert_eq!(question(&gone(&["z"], false)), None);
-    assert_eq!(question(&n.delete("Photos", "", &["Mine"], true)), None, "into the bin they move along");
-    assert!(question(&n.delete("Photos", "Recycle bin", &["Mine"], true)).is_some(), "there it is for good");
-    let r = gone(&["Films"], true);
-    assert_eq!((question(&r), left(&r)), (None, vec![]));
-    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/Mine/", "Recycle bin/Mine/a"]);
+    let owned = |v: &[(&str, u32)]| Ok(v.iter().map(|(n, u)| (n.to_string(), *u)).collect::<Vec<_>>());
+    assert_eq!(find("", &["Mine", "Films", "Plain", "gone"]), owned(&[("Films/For dad", 0), ("Films/x/Private", 1234), ("Mine", 0)]));
+    assert_eq!(find("Films", &["x"]), owned(&[("x/Private", 1234)]));
+    assert_eq!(find("", &["Plain"]), owned(&[]));
+    assert!(find("", &["../Photos"]).is_err() && find("..", &["Photos"]).is_err());
 }
 
 /// One thing that goes wrong does not stop the others
@@ -495,6 +486,24 @@ fn goes_on_and_tells_what_is_left() {
     assert_eq!(n.back("Recycle bin/nothing", "nothing", false).unwrap_err(), GONE);
 }
 
+/// Undo means what was deleted, not something else that has the same name in the bin by now
+#[test]
+fn undo_knows_what_it_was() {
+    let n = Nas::new("ino");
+    n.put("Photos/a", "one");
+    let one = n.delete("Photos", "", &["a"], true);
+    let ino = |a: &Answer| a.0.iter().find_map(|s| if let Say::Moved(_, _, i) = s { Some(i.to_string().into_bytes()) } else { None }).unwrap();
+    // Somebody keeps the first one open, so that its number is not used again
+    let _open = fs::File::open(n.at("Photos/Recycle bin/a")).unwrap();
+    fs::remove_file(n.at("Photos/Recycle bin/a")).unwrap();
+    n.put("Photos/a", "two");
+    let two = n.delete("Photos", "", &["a"], true);
+    let back = |ino| n.ask(&Ask { names: vec![vec![], b"a".into(), vec![], ino], ..ask(Word::Restore, "Photos", "Recycle bin") });
+    assert_eq!(left(&back(ino(&one))), [("a".to_string(), GONE.to_string())]);
+    assert!(!n.has("Photos/a"));
+    assert_eq!((left(&back(ino(&two))), n.text("Photos/a").as_str()), (vec![], "two"));
+}
+
 /// Cancel in the middle: everything that was moved until then is told, so that it can be undone
 #[test]
 fn cancel_forgets_nothing() {
@@ -506,7 +515,7 @@ fn cancel_forgets_nothing() {
     for i in 0..all {
         fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
     }
-    let mut t = n.start(&Ask { flag: delete::BIN, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
+    let mut t = n.start(&Ask { flag: 1, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
     let (mut told, mut stopped) = (0, false);
     let end = loop {
         match t.said().unwrap() {
@@ -614,7 +623,9 @@ fn uploads() {
     assert!(n.upload("Photos", "dir", b"x", how::REPLACE).unwrap_err().contains("folder with that name"));
     n.upload("Photos", "dir/new", b"x", how::REPLACE).unwrap();
     n.upload("Papers", "p", b"1", how::NEW).unwrap();
-    n.upload("Papers", "p", b"2", how::REPLACE).unwrap();
+    assert!(n.upload("Papers", "p", b"2", how::REPLACE).unwrap_err().contains("no recycle bin any more"));
+    assert_eq!((n.tree("Documents").len(), n.text("Documents/p").as_str()), (1, "1"));
+    n.upload("Papers", "p", b"2", how::GONE).unwrap();
     assert_eq!((n.tree("Documents").len(), n.text("Documents/p").as_str()), (1, "2"));
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/a.jpg", "a (2).jpg", "a.jpg", "dir/", "dir/new"], "nothing is left over");
 
@@ -635,6 +646,66 @@ fn uploads() {
     // More than there is room for
     let r = n.ask(&Ask { number: 1 << 60, ..ask(Word::New, "Photos", "") });
     assert_eq!(r.1.unwrap_err(), "There is not enough space on the disk.");
+}
+
+/// Somebody saves a file at the very moment when it is replaced. Both versions must be somewhere afterwards
+#[test]
+fn replace_loses_no_version() {
+    let n = Nas::new("swap");
+    let (mut late, mut takes) = (0, 3000);
+    for i in 0..400u64 {
+        n.put("Photos/doc", "old");
+        n.put("tmp", &format!("saved {i}"));
+        let (from, to) = (n.at("tmp"), n.at("Photos/doc"));
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                // Spread over the time that an upload takes here, and a little more
+                std::thread::sleep(Duration::from_micros(i * 7919 % (takes * 5 / 4)));
+                fs::rename(from, to).unwrap();
+            });
+            let start = Instant::now();
+            n.upload("Photos", "doc", format!("sent {i}").as_bytes(), how::REPLACE).unwrap();
+            takes = (takes * 7 + start.elapsed().as_micros() as u64) / 8;
+        });
+        let bin: Vec<String> = n.tree("Photos/Recycle bin").iter().map(|f| n.text(&format!("Photos/Recycle bin/{f}"))).collect();
+        let now = n.text("Photos/doc");
+        assert!(now == format!("saved {i}") || (now == format!("sent {i}") && bin.contains(&format!("saved {i}"))), "{i}: {now}, {bin:?}");
+        late += (now == format!("sent {i}")) as u32;
+        for f in n.tree("Photos/Recycle bin") {
+            fs::remove_file(n.at("Photos/Recycle bin").join(f)).unwrap();
+        }
+        assert_eq!(n.tree("Photos"), ["Recycle bin/", "doc"], "nothing is left over");
+    }
+    println!("{late} of 400 saved before the replacement");
+    assert!(late > 0 && late < 400, "the two never met: {late}");
+}
+
+/// Without a bin the old one is gone for good. So it must be the one that the person was asked about
+#[test]
+fn replaces_only_what_was_there() {
+    let n = Nas::new("mark");
+    n.put("Documents/a", "old");
+    let begin = |name: &str| {
+        let mut t = n.start(&Ask { number: 3, names: vec![name.into()], ..ask(Word::New, "Papers", "") }, None);
+        let mark = all(&mut t).1.unwrap();
+        let mut f = t.file().unwrap();
+        f.write_all(b"new").unwrap();
+        (f, mark)
+    };
+    let end = |name: &str, (f, mark): &(fs::File, Name)| {
+        all(&mut n.start(&Ask { flag: how::GONE, names: vec![mark.clone()], ..ask(Word::Finish, "Papers", name) }, Some(f))).1
+    };
+    let up = begin("a");
+    n.put("Documents/a", "changed by somebody");
+    assert!(end("a", &up).unwrap_err().starts_with("Somebody has changed this file"));
+    assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents").len()), ("changed by somebody", 1));
+    let up = begin("b");
+    assert_eq!(up.1, b"");
+    n.put("Documents/b", "was not there before");
+    assert!(end("b", &up).is_err());
+    assert_eq!(n.text("Documents/b"), "was not there before");
+    end("A", &begin("A")).unwrap();
+    assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents")), ("new", vec!["a".to_string(), "b".into()]));
 }
 
 /// A disk of its own with 2 MB. Needs root

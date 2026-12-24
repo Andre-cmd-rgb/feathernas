@@ -14,10 +14,11 @@ const PORTION: usize = 100 * 1024;
 /// How long an Undo waits for the end of its own deletion
 const WAIT: Duration = Duration::from_secs(20);
 
-/// How something is called now, and how it was called before. Empty: the same
-pub type Pair = (Name, Name);
+/// How something is called now, how it was called before (empty: the same), and its number on the disk, so that nothing
+/// else that has got this name in the meantime is taken for it (empty: nobody knows it)
+pub type Thing = [Name; 3];
 
-/// Things that were moved from one folder into another. `names` has both names of each, with a zero byte behind it
+/// Things that were moved from one folder into another. `names` has all of each `Thing`, with a zero byte behind it
 #[derive(Debug, Clone, PartialEq)]
 struct Group {
     share: String,
@@ -34,7 +35,7 @@ pub struct Portion {
     /// The folder where they are now, and the one where they were
     pub now: Name,
     pub before: Name,
-    pub names: Vec<Pair>,
+    pub names: Vec<Thing>,
 }
 
 fn split(path: &[u8]) -> (&[u8], &[u8]) {
@@ -45,16 +46,16 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
 }
 
 impl Moves {
-    pub fn push(&mut self, share: &str, now: &[u8], before: &[u8]) {
+    pub fn push(&mut self, share: &str, now: &[u8], before: &[u8], ino: &[u8]) {
         let ((now, here), (before, there)) = (split(now), split(before));
         if self.0.last().is_none_or(|g| g.share != share || g.now != now || g.before != before) {
             self.0.push(Group { share: share.into(), now: now.into(), before: before.into(), names: vec![] });
         }
         if let Some(g) = self.0.last_mut() {
-            g.names.extend(here);
-            g.names.push(0);
-            g.names.extend(if here == there { b"" } else { there });
-            g.names.push(0);
+            for n in [here, if here == there { b"" } else { there }, ino] {
+                g.names.extend(n);
+                g.names.push(0);
+            }
         }
     }
 
@@ -71,14 +72,14 @@ impl Moves {
         self.0.iter().rev().flat_map(|g| {
             let mut rest = g.names.split(|b| *b == 0).map(<[u8]>::to_vec);
             // `split` also gives what is behind the last zero byte, which is nothing
-            let mut left = g.names.iter().filter(|b| **b == 0).count() / 2;
+            let mut left = g.names.iter().filter(|b| **b == 0).count() / 3;
             std::iter::from_fn(move || {
                 let (mut names, mut size) = (vec![], 0);
                 while size < PORTION && left > 0 {
-                    let pair = (rest.next()?, rest.next()?);
+                    let one = [rest.next()?, rest.next()?, rest.next()?];
                     left -= 1;
-                    size += pair.0.len() + pair.1.len() + 4;
-                    names.push(pair);
+                    size += one.iter().map(|n| n.len() + 2).sum::<usize>();
+                    names.push(one);
                 }
                 (!names.is_empty()).then(|| Portion { share: g.share.clone(), now: g.now.clone(), before: g.before.clone(), names })
             })
@@ -168,21 +169,21 @@ mod tests {
 
     fn moves(n: usize) -> Moves {
         let mut m = Moves::default();
-        (0..n).for_each(|i| m.push("A", format!("Recycle bin/x/{i} name").as_bytes(), format!("x/{i} name").as_bytes()));
+        (0..n).for_each(|i| m.push("A", format!("Recycle bin/x/{i} name").as_bytes(), format!("x/{i} name").as_bytes(), b"1234567"));
         m
     }
 
     #[test]
     fn keeps_every_name() {
         let mut m = Moves::default();
-        m.push("A", b"Recycle bin/a (2)", b"a");
-        m.push("A", b"Recycle bin/\xff\n", b"\xff\n");
-        m.push("A", b"Recycle bin/x/b", b"x/b");
-        m.push("B", b"Recycle bin/x/b", b"x/b");
+        m.push("A", b"Recycle bin/a (2)", b"a", b"7");
+        m.push("A", b"Recycle bin/\xff\n", b"\xff\n", b"");
+        m.push("A", b"Recycle bin/x/b", b"x/b", b"");
+        m.push("B", b"Recycle bin/x/b", b"x/b", b"8");
         let all: Vec<_> = m.portions().map(|p| (p.share, p.now, p.before, p.names)).collect();
-        assert_eq!(all[0], ("B".into(), b"Recycle bin/x".to_vec(), b"x".to_vec(), vec![(b"b".to_vec(), vec![])]));
+        assert_eq!(all[0], ("B".into(), b"Recycle bin/x".to_vec(), b"x".to_vec(), vec![[b"b".to_vec(), vec![], b"8".to_vec()]]));
         assert_eq!((all.len(), &all[1].0[..]), (3, "A"));
-        assert_eq!(all[2].3, [(b"a (2)".to_vec(), b"a".to_vec()), (b"\xff\n".to_vec(), vec![])]);
+        assert_eq!(all[2].3, [[b"a (2)".to_vec(), b"a".to_vec(), b"7".to_vec()], [b"\xff\n".to_vec(), vec![], vec![]]]);
         assert_eq!((&all[2].1[..], &all[2].2[..]), (&b"Recycle bin"[..], &b""[..]));
     }
 
