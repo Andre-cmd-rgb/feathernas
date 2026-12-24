@@ -94,7 +94,7 @@ impl Demo {
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
                 work: None,
-                bins: vec!["Photos".into()],
+                bins: vec!["Photos".into(), "Films".into()],
                 update: kind == "trouble",
                 checking: None,
                 copying: (kind == "copy").then(|| (Instant::now(), 310)),
@@ -288,7 +288,7 @@ impl Demo {
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
                 "version": Json::str("2026.12.24.7"),
-                "release": Json::str("v0.7"),
+                "release": Json::str("v0.9.0"),
                 "built": Json::num(now - if i.trouble { 130 } else { 5 } * 86400),
                 "users": Json::Arr(i.users.iter().map(Json::str).collect()),
                 "shares": Json::Arr(list.collect()),
@@ -298,7 +298,7 @@ impl Demo {
             "update": obj! {
                 "checked": Json::num(now - 7200), "online": Json::Bool(true),
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
-                "release": Json::str(if i.update { "v0.8" } else { "" }),
+                "release": Json::str(if i.update { "v0.9.1" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
             },
             "check": if i.copying.is_some() { Json::Null } else { Json::num(now - 23 * 86400) },
@@ -332,6 +332,7 @@ impl Demo {
             Cmd::ShareAdd { name, second, access } => {
                 let path = format!("{}/{name}", DATA[*second as usize]);
                 shares::add(&mut i.conf, name, &path, access)?;
+                i.bins.push(name.clone());
                 ok
             }
             Cmd::ShareRename { old, new } => shares::rename(&mut i.conf, old, new).and(ok),
