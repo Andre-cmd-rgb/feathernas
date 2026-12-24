@@ -197,7 +197,7 @@ async function test() {
 		await go('home');
 		const net = $('.netcard').getBoundingClientRect(), last = $('.cols').lastElementChild.getBoundingClientRect(), page = $('main').getBoundingClientRect();
 		ok(W.scrollHeight <= innerHeight && net.height > 200 && last.width > 300, 'Home fills a large screen and does not scroll', [innerWidth, innerHeight, last.right, last.bottom, net.height, W.scrollHeight]);
-		ok(all('main p, main small').every(e => e.getBoundingClientRect().width < 1000) && page.width > innerWidth * .6, 'and no line of text gets too long');
+		ok(all('main p, main small').every(e => e.getBoundingClientRect().width < 1000) && page.width > innerWidth * .45, 'and no line of text gets too long');
 	}
 
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not

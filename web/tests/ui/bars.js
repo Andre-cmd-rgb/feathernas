@@ -31,7 +31,8 @@ async function look([w, h], zoom) {
 	run("addPerson(['Photos', 'Films', 'Documents'])"); await wait(200); seen('a window'); D.querySelector('dialog .pick')?.click(); await wait(200); seen('a list'); run('closeAll()');
 	run("me.phase = 'setup'; stepName()"); await wait(200); seen('setup');
 	ok(!bad.length, name + 'no scroll bar without a reason', bad.slice(0, 5));
-	ok(!['sign-in', 'folders', 'folders/Photos', 'people'].some(p => scrolls.includes(p)), name + 'short pages do not scroll' + (scrolls.length ? '. These do: ' + scrolls.join(', ') : ''), scrolls);
+	// In a narrow window the card of a person is below the table
+	ok(!['sign-in', 'folders', 'folders/Photos', w / zoom >= 1200 && 'people'].some(p => scrolls.includes(p)), name + 'short pages do not scroll' + (scrolls.length ? '. These do: ' + scrolls.join(', ') : ''), scrolls);
 	if (zoom === 1 && w > 1000) ok(!scrolls.some(p => p !== 'settings'), name + 'only the Settings are longer than that', scrolls);
 	// A long list has one, and it is thin and in the colours of the look
 	nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: {}, shut: {}, rules: null, unknown: 0 } }, ...Array.from({ length: 200 }, (_, i) => ['f', i + '.jpg', 1798106400, 5]), { ok: true }];

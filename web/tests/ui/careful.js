@@ -71,8 +71,8 @@ async function test() {
 		const real = matchMedia; let width = 1180;
 		window.matchMedia = q => /max-width: 999px/.test(q) ? { matches: width < 1000 } : real(q);
 		const turn = w => { width = w; dispatchEvent(new Event('resize')); };
-		turn(1180); press('a.jpg'); const panel = () => $('.side')?.textContent || ''; ok(/a\.jpg/.test(panel()), 'the panel shows what is selected', panel());
-		turn(820); press('b.jpg'); turn(1180); await wait(50); ok(/b\.jpg/.test(panel()) && !/a\.jpg/.test(panel()), '1: a tablet that was turned shows the right file', panel());
+		turn(1280); press('a.jpg'); const panel = () => $('.side')?.textContent || ''; ok(/a\.jpg/.test(panel()), 'the panel shows what is selected', panel());
+		turn(820); press('b.jpg'); turn(1280); await wait(50); ok(/b\.jpg/.test(panel()) && !/a\.jpg/.test(panel()), '1: a tablet that was turned shows the right file', panel());
 		[...$('.side').querySelectorAll('button')].find(b => b.textContent === 'Delete').click(); await wait(100); ok(dels() === 'b.jpg', '1: and deletes that one', dels()); window.matchMedia = real; dispatchEvent(new Event('resize'));
 	});
 	await one('2 no bin', async () => {

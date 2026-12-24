@@ -62,6 +62,14 @@ const LINES = {
   before: 'M4.200 11.500A6 6 0 1 0 5.500 6L3.500 8M3.500 4v4h4M10 7v3.300l2.300 1.300',
   power: 'M10 3v6.500M6.200 5.600a6 6 0 1 0 7.600 0',
   nas: 'M5 3.500h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.500v13M12 3.500v13',
+  plus: 'M10 4.500v11M4.500 10h11',
+  send: 'M10 16V4.500M5.500 9L10 4.500 14.500 9',
+  Video: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM8.500 7.500v5l4-2.500z',
+  Picture: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM3.500 14l4-4 3.500 3.500 2-2 3.500 3.500M13 8h.01',
+  Music: 'M7.500 14.500V5l8-1.500V13M7.500 14.500a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15.500 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+  read: 'M2.500 10S5 5 10 5s7.500 5 7.500 5-2.500 5-7.500 5-7.500-5-7.500-5zM10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  write: 'M4 16l.8-3.200L13 4.600a1.700 1.700 0 0 1 2.400 2.400L7.200 15.200zM11.500 6l2.500 2.500',
+  none: 'M7 10h6',
   usb: 'M10 17V3.500M7.500 6L10 3.500 12.500 6M10 13.500l-4-2V9M10 11.500l4-2V7',
 };
 const pic = (name, cls = '') => s('svg', { class: 'pic ' + cls, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
@@ -202,6 +210,22 @@ function copyCode(text, what, id) {
   return b;
 }
 
+// The same without words, for an address that stands beside it already
+function copySign(text) {
+  let t;
+  const b = button(pic('copy'), async () => {
+    const ok = await copy(text, b);
+    if (!ok) return say('Copying did not work. The address is ' + text, 'warn', true);
+    speak('Copied');
+    b.classList.add('done');
+    fill(b, pic('check'));
+    clearTimeout(t);
+    t = setTimeout(() => { b.classList.remove('done'); fill(b, pic('copy')); }, 1500);
+  }, 'sign', { 'aria-label': 'Copy ' + text });
+  return b;
+}
+const addr = text => h('div', { class: 'addr' }, h('code', {}, text), copySign(text));
+
 // --- Parts: messages and progress ----------------------------------------------------------------------
 
 const toasts = h('div', { id: 'toasts', popover: 'manual' }), voice = h('div', { class: 'sr', role: 'status' });
@@ -211,7 +235,7 @@ function speak(text) {
   setTimeout(() => { voice.textContent = text; }, 50);
 }
 // A short message at the bottom. Good news goes away by itself, the rest stays until it is closed
-// `act` is [text, what it does], for example to undo what was just done
+// `act` is [text, what it does, for how many seconds], for example to undo what was just done
 function say(text, kind = 'good', stay = kind !== 'good', act) {
   const el = h('div', { class: 'toast' }, icon(kind), h('div', {}, text), act && button(act[0], () => { el.remove(); act[1](); }, 'quiet'), closer(() => el.remove()));
   const go = () => { el.matches(':hover,:focus-within') ? setTimeout(go, 1000) : el.remove(); };
@@ -222,7 +246,7 @@ function say(text, kind = 'good', stay = kind !== 'good', act) {
   el.classList.toggle('acts', !!act);
   overAll(el);
   speak(text);
-  if (!stay) setTimeout(go, act ? 12000 : 3500);
+  if (!stay) setTimeout(go, act ? (act[2] || 12) * 1000 : 3500);
   return el;
 }
 // Also visible over a window that is still open
@@ -556,7 +580,8 @@ const inside = () => (conf?.disks || []).filter(d => d.bay);
 const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.';
 
 function whoOpens(f) {
-  return f.guest ? 'Everybody, without a password' : whoCan(f.access) || 'Nobody yet';
+  const can = whoCan(f.access);
+  return f.guest ? 'Everybody, without a password' : can === me.user ? 'Only you' : can || 'Nobody yet';
 }
 function whoCan(access) {
   const can = Object.keys(access).filter(u => access[u] !== 'none');
@@ -645,6 +670,8 @@ function forget() {
   asked.clear();
   read.clear();
   F.path = null;
+  chosen = '';
+  wished.clear();
   stopList?.abort();
   job?.el.remove();
   // Other disks may be in the NAS by now. So the setup says again if they have files
@@ -666,7 +693,14 @@ const run = () => tick.forEach(f => f());
 const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 9, fill: 'url(#arc)' }),
   s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
 const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href }, logo(), h('span', {}, name), me.demo && h('span', { class: 'tag' }, 'Demo'));
-const face = name => h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
+// Everybody has a colour, the one who is signed in the first
+const TINTS = ['g1', 'up', 'g2', 'good', 'main'];
+const folks = () => [...people()].sort((a, b) => (b === me.user) - (a === me.user) || order(a, b));
+function face(name) {
+  const el = h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
+  el.style.setProperty('--tint', 'var(--' + TINTS[Math.max(0, folks().indexOf(name)) % TINTS.length] + ')');
+  return el;
+}
 async function signOut() {
   try { await ask('logout', {}); } catch { /* signed out anyway */ }
   signedOut('');
@@ -1020,8 +1054,8 @@ function scene() {
 }
 
 // How far back the graphs go, in seconds. All of them the same
-const RANGES = [[60, '1 min', '1 minute'], [600, '10 min', '10 minutes'], [86400, '24 h', '24 hours']];
-let range = RANGES.find(r => r[0] === store.get('range'))?.[0] || 60;
+const RANGES = [[600, '10 min', '10 minutes'], [86400, '24 h', '24 hours']];
+let range = RANGES.find(r => r[0] === store.get('range'))?.[0] || 600;
 function reachBack(v) {
   range = v;
   store.set('range', v);
@@ -1396,12 +1430,13 @@ const visit = path => { location.hash = hashOf(path); };
 const here = () => F.path[F.path.length - 1];
 
 const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
+const zone = h('div', { class: 'zone' }, pic('send'), 'Drag files here to upload them'), sum = h('div', { class: 'sum' }), how = h('section', { class: 'card how' });
 const heads = h('div', { class: 'file heads' }), rowsBox = h('div');
 const listBox = h('div', { id: 'files', class: 'list', tabindex: 0, role: 'listbox', 'aria-multiselectable': 'true' }, rowsBox);
-const noneBox = h('div', { class: 'none' });
+const noneBox = h('div', { class: 'nothing' });
 const side = h('aside', { class: 'card side', 'aria-label': 'Properties' });
-const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'panes' }, h('section', { class: 'card pane' }, heads, listBox, noneBox), side));
-const small = () => wide('(max-width: 999px)');
+const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'two' }, h('div', { class: 'col' }, h('section', { class: 'card pane' }, heads, listBox, noneBox, zone, sum), how), side));
+const small = () => wide('(max-width: 1199px)');
 
 // The page: only draws again what is different, so that the place in the list stays
 function folders() {
@@ -1493,13 +1528,14 @@ function sortFiles(at = framed()) {
 
 const fileIcon = r => {
   // Whoever cannot see it hears what it is
-  const p = pic(r[0] === 'f' ? 'file' : isBin(r) ? 'bin' : 'folders');
+  const kind = kindOf(r), p = pic(r[0] === 'f' ? LINES[kind] ? kind : 'file' : isBin(r) ? 'bin' : 'folders');
   if (r[0] !== 'f' && !isBin(r)) p.classList.add('fold');
   p.removeAttribute('aria-hidden');
   p.setAttribute('role', 'img');
-  p.setAttribute('aria-label', kindOf(r));
+  p.setAttribute('aria-label', kind);
   return p;
 };
+const freeHere = () => F.path.length ? F.head.free : (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0);
 // Who can use something, in one line. A folder without rules of its own has those of the nearest folder above that has some
 const ruled = r => r[0] === 'd' && !isBin(r) && !inBin() && conf?.conf?.can_rules;
 const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
@@ -1507,11 +1543,11 @@ const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoC
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
-  const step = (name, n) => [h('span', { 'aria-hidden': 'true' }, '›'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
+  const step = (name, n) => [pic('next'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
   fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), path.map((p, i) => step(p, i + 1)));
   if (page === 'folders') setTitle(top ? 'Folders' : safe(here()));
-  fill(tools, top ? button('Add a folder', () => { addFolder(); }, 'main', { id: 'add-folder' })
-    : write && !bin && [button('New folder', () => { newFolder(); }, '', { id: 'new' }), button('Upload', chooseFiles, 'main', { id: 'upload' })]);
+  fill(tools, top ? button([pic('plus'), 'Add a folder'], () => { addFolder(); }, 'main', { id: 'add-folder' })
+    : write && !bin && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
   const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
   const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
@@ -1524,6 +1560,14 @@ function drawFiles() {
   heads.classList.toggle('first', top);
   listBox.classList.toggle('first', top);
   fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who'), !top && [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
+  const dirs = rows.filter(r => r[0] !== 'f').length, files = rows.length - dirs, free = freeHere();
+  heads.hidden = listBox.hidden = !rows.length;
+  sum.hidden = !rows.length || F.part;
+  fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
+  zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');
+  how.hidden = !top || !rows.length;
+  if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address line of the Explorer.')),
+    h('div', {}, h('h2', {}, 'On a Mac or an iPhone'), addr(mac('').slice(0, -1)), h('p', { class: 'soft' }, 'In the Finder or in the app Files: Connect to Server.')));
   listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
   fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
     : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
@@ -1539,13 +1583,16 @@ function drawRows() {
   rowsBox.style.height = n * F.H + 'px';
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
-    fileIcon(r), h('b', {}, safe(r[1])), h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
+    r[0] === 's' ? h('span', { class: 'dir' }, fileIcon(r)) : fileIcon(r), h('b', {}, safe(r[1])),
+    r[0] === 's' ? [h('small', { class: 'who' }, faces(r[4]), h('span', {}, whoIn(r))), h('code', {}, address(r[1])), copySign(address(r[1]))] : h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
-  const real = rowsBox.firstChild?.offsetHeight;
+  // With its broken pixels, or the last of many rows would be somewhere else
+  const real = rowsBox.firstChild?.getBoundingClientRect().height;
   if (real && real !== F.H) { F.H = real; return drawRows(); }
   F.drawn = a;
   if (F.rows[F.at]) listBox.setAttribute('aria-activedescendant', 'file-' + F.at); else listBox.removeAttribute('aria-activedescendant');
 }
+const faces = f => { const can = folks().filter(u => (f.access[u] || 'none') !== 'none'); return !f.guest && can.length > 0 && h('span', { class: 'faces' }, can.slice(0, 4).map(face)); };
 function toRow(i) {
   const y = i * F.H, t = listBox.scrollTop, v = listBox.clientHeight;
   if (y < t) listBox.scrollTop = y;
@@ -1589,13 +1636,14 @@ listBox.addEventListener('pointerdown', e => {
   finger = e.pointerType !== 'mouse';
   clearTimeout(held);
   // A long press is the right click of a phone
-  if (finger && !e.target.closest('.dots')) held = setTimeout(() => { held = -1; rowMenu(rowAt(e), e); }, 500);
+  if (finger && !e.target.closest('.dots, .sign')) held = setTimeout(() => { held = -1; rowMenu(rowAt(e), e); }, 500);
 });
 for (const t of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) listBox.addEventListener(t, e => {
   if (held > 0 && (t !== 'pointermove' || Math.hypot(e.movementX, e.movementY) > 3)) { clearTimeout(held); held = 0; }
 });
 listBox.addEventListener('click', e => {
   if (held === -1) return void (held = 0);
+  if (e.target.closest('.sign')) return;
   const i = rowAt(e), r = F.rows[i];
   if (!r) return selectNone();
   if (e.target.closest('.dots')) return rowMenu(i, e);
@@ -1838,19 +1886,19 @@ const properties = all => dialog(all.length === 1 ? safe(all[0][1]) : what(all),
 function about(all, sheet) {
   stopCount?.abort();
   const r = all[0], one = all.length === 1, top = !F.path.length;
-  const big = (row, name, kind) => [fileIcon(row), !sheet && h('h2', {}, name), h('small', {}, kind)];
-  const list = l => h('dl', { class: 'plain' }, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  const big = (row, name, kind) => [h('span', { class: 'dir' }, fileIcon(row)), !sheet && h('h2', {}, name), h('p', { class: 'soft' }, kind)];
+  const list = l => h('dl', { class: 'facts' }, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   if (!all.length) {
     const n = F.rows.filter(x => x[0] !== 'f').length, files = F.rows.length - n;
-    const free = top ? (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0) : F.head.free;
+    const free = freeHere();
     if (F.wrong) return null;
     return [big(['d', ''], top ? 'Shared folders' : safe(here()), top ? count(n, 'folder') : 'Folder'), list([!top && ['Folders', num(n, 0)], !top && ['Files', num(files, 0)], ['Free', free && space(free)]]),
-      top ? n > 0 && h('small', {}, 'In Windows you find them under ' + windows('').slice(0, -1) + ', on a Mac in the Finder.') : F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
+      !top && F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
   }
   // The panel is drawn again after every change. With a name, a button gets the focus back
   const named = t => sheet ? {} : { id: 'side ' + t };
   const buttons = deeds(all).filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
-    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'bad' : '') : 'main', named(t)));
+    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'quiet bad' : '') : 'main', named(t)));
   if (!one) {
     const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
     return [big(r, all.length + ' selected', ''), list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', !dirs && bytes(all.reduce((a, x) => a + x[3], 0))]]), h('div', { class: 'deeds' }, buttons)];
@@ -1862,12 +1910,13 @@ function about(all, sheet) {
     inside.textContent = (s.more ? 'More than ' : '') + count(s.files, 'file');
     size.textContent = bytes(s.bytes);
   });
-  const link = (text, words, go) => h('button', { type: 'button', class: 'link', onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); }, ...named(text) }, h('span', {}, text, h('small', {}, words)), pic('next'));
+  const link = (sign, text, words, go) => entry(sign, named(text).id, text, words, '', go);
+  const links = [(share ? r[4].editable : ruled(r)) && link('people', 'Who can use it', whoIn(r), () => whoWindow(r)),
+    share && r[4].editable && conf.conf.can_bin && link('bin', 'Recycle bin', r[4].bin ? 'Keeps deleted files for 30 days' : 'Off', () => binWindow(r[4]))].filter(Boolean);
   return [big(r, safe(r[1]), kindOf(r)),
     list([['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]]),
-    copyCode(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')), 'the address of ' + safe(r[1])),
-    (share ? r[4].editable : ruled(r)) && link('Who can use it', whoIn(r), () => whoWindow(r)),
-    share && r[4].editable && conf.conf.can_bin && link('Recycle bin', r[4].bin ? 'Keeps deleted files for 30 days' : 'Off', () => binWindow(r[4])),
+    addr(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/'))),
+    links.length > 0 && h('div', { class: 'rows' }, links),
     h('div', { class: 'deeds' }, buttons)];
 }
 // What is inside is counted only for what is selected, and no longer than it is selected
@@ -2098,15 +2147,90 @@ listBox.addEventListener('paste', e => { if (canWrite() && !inBin() && e.clipboa
 
 // --- People ---
 
+// Who may do what, in one table: folders down, people across. A choice counts at once, there is nothing to save
+let chosen = '', spot = '';
+const wished = new Map();   // "folder/person": what was chosen, until the NAS has stored it
+const levelOf = (f, u) => wished.get(f.name + '/' + u) ?? f.access[u] ?? 'none';
+let storing = Promise.resolve();
+function allow(name, u, level, back) {
+  const key = name + '/' + u, was = levelOf(shares().find(x => x.name === name), u);
+  wished.set(key, level);
+  // One after the other. Each time the whole list of this folder goes, with everything that was chosen by then
+  storing = storing.then(async () => {
+    const f = shares().find(x => x.name === name), r = f ? await change(['share', 'access', name, ...people().map(p => p + '=' + levelOf(f, p))]) : { text: SILENT };
+    if (wished.get(key) === level) wished.delete(key);
+    await refresh();
+    if (!r.ok && page === 'people' && me.user) frame();
+    if (!r.ok) return say(r.text, 'warn');
+    const words = LEVELS.find(l => l[0] === level)[1].toLowerCase();
+    say(r.text || (u === me.user ? 'You: ' : u + ': ') + words + ', from the next time ' + (u === me.user ? 'you connect.' : u + ' connects.'), r.text ? 'info' : 'good', !!r.text, back ? undefined : ['Undo', () => {
+      allow(name, u, was, true);
+      if (page === 'people') frame();
+    }, 10]);
+  });
+}
+function cell(f, u, sign) {
+  const now = levelOf(f, u), p = pick(u + ', ' + f.name, LEVELS, now);
+  p.id = 'may ' + u + '/' + f.name;
+  const look = () => { if (sign) { p.className = 'may ' + p.value; fill(p, pic(p.value)); } };
+  look();
+  p.addEventListener('input', () => {
+    const level = p.value;
+    look();
+    if (!f.custom) return allow(f.name, u, level);
+    p.set(now);
+    look();
+    sure('Replace the rules of ' + f.name + '?', 'They were set by hand, and this page cannot show them.', 'Replace', shut => { shut(); p.set(level); look(); allow(f.name, u, level); });
+  });
+  return h('td', { role: 'gridcell' }, p);
+}
+
 function persons() {
-  const own = shares().filter(f => f.editable).map(f => f.name);
-  const level = (u, f) => shares().find(x => x.name === f)?.access[u] || 'none';
-  return [head('People', 'Each person opens the folders with their own name and password.', button('Add a person', () => { addPerson(own); }, 'main', { id: 'add-person' })),
-    h('div', { class: 'grid' }, people().map(u => {
-      const can = own.filter(f => level(u, f) !== 'none');
-      return h('section', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('h2', {}, u, u === me.user && ' (you)'), h('small', {}, can.length ? 'Can open ' + and(can) : 'Cannot open any folder')),
-        button('Change', () => { editPerson(u, own, level); }, '', { id: 'person-' + u, 'aria-label': 'Change ' + u })));
-    }))];
+  const own = shares().filter(f => f.editable), all = folks(), signs = all.length > (wide('(max-width: 699px)') ? 1 : 3);
+  if (!all.includes(chosen)) chosen = all[0];
+  // Nobody but the owner: a list is easier to read than a table with one column
+  const alone = all.length === 1 && h('div', { class: 'rows' }, own.map(f => h('div', {}, h('span', { class: 'dir' }, pic('folders', 'fold')), h('b', { class: 'grow' }, f.name), cell(f, all[0]).firstChild)));
+  const table = h('table', { role: 'grid', 'aria-label': 'Who can use which folder' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Folders'), all.map(u => h('th', { scope: 'col' }, h('button', { type: 'button', id: 'who ' + u, 'aria-pressed': String(u === chosen), onclick: () => {
+      chosen = u;
+      frame();
+      if (small()) dialog(u, shut => h('div', { class: 'body side' }, card(u, shut)));
+    } }, face(u), h('span', {}, u)))))),
+    h('tbody', {}, own.map(f => h('tr', {}, h('th', { scope: 'row' }, h('span', {}, pic('folders', 'fold'), h('b', {}, f.name))), all.map(u => cell(f, u, signs))))));
+  // One stop for the Tab key, and then the arrows: 8 people and 30 folders would be 240 stops
+  const grid = [...table.tBodies[0].rows].map(r => [...r.querySelectorAll('td button')]), flat = grid.flat();
+  const stop = b => { flat.forEach(x => { x.tabIndex = x === b ? 0 : -1; }); };
+  stop(flat.find(b => b.id === spot) || flat[0]);
+  table.addEventListener('focusin', e => { if (flat.includes(e.target)) { spot = e.target.id; stop(e.target); } });
+  table.addEventListener('keydown', e => {
+    const y = grid.findIndex(r => r.includes(e.target)), x = grid[y]?.indexOf(e.target), move = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1], Home: [0, -99], End: [0, 99] }[e.key];
+    if (y < 0 || !move) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const to = (at, by, n) => Math.min(n - 1, Math.max(0, at + by));
+    grid[to(y, move[0], grid.length)][to(x, move[1], all.length)].focus();
+  }, true);
+  const names = own.map(f => f.name);
+  return [head('People', 'Each person opens the folders with their own name and password.', button([pic('plus'), 'Add a person'], () => { addPerson(names); }, 'main', { id: 'add-person' })),
+    h('div', { class: 'two' }, h('div', { class: 'col' },
+      h('section', { class: 'card' }, alone || h('div', { class: 'table' }, table), !own.length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')),
+        signs && own.length > 0 && h('div', { class: 'keys' }, LEVELS.map(([k, t]) => h('span', {}, h('i', { class: 'may ' + k }, pic(k)), t)).reverse())),
+      all.length < 4 && h('button', { type: 'button', class: 'next', id: 'add-next', onclick: () => { addPerson(names); } }, h('span', { class: 'dir' }, pic('plus')),
+        h('span', {}, h('b', {}, 'Add a person'), h('small', {}, 'For somebody at home with a PC, a phone or a TV. You choose which folders they see.')))),
+    !small() && h('aside', { class: 'card side', 'aria-label': chosen }, card(chosen)))];
+}
+// One person, beside the table or in a window
+function card(u, shut) {
+  const self = u === me.user, own = shares().filter(f => f.editable), n = level => own.filter(f => levelOf(f, u) === level).length;
+  const secret = () => { dialog('New password for ' + u, close => {
+    const pw = password('Password', 'new-password', 8);
+    return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
+  }, 'input'); };
+  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'Copies that are running stop for a moment, also those of other people.'], 'Remove', close =>
+    apply(() => { close(); shut?.(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
+  return [face(u), !shut && h('h2', {}, u), h('p', { class: 'soft' }, self ? 'You. Opens this page and your folders' : 'Opens folders'),
+    h('dl', { class: 'facts' }, [['Can change', n('write')], ['Can open', n('read')], ['No access', n('none')]].filter(x => x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, count(v, 'folder'))])),
+    h('div', { class: 'deeds' }, button([pic('key'), 'New password'], self ? () => { changePassword(); } : secret, '', { id: 'new-password' }), !self && button('Remove', remove, 'quiet bad', { id: 'remove' }))];
 }
 
 const addPerson = own => dialog('Add a person', shut => {
@@ -2116,26 +2240,11 @@ const addPerson = own => dialog('Add a person', shut => {
     apply(shut, name.text() + ' is added.', [['user', 'add', name.text(), ...words(picks)], pw.input.value]));
 }, 'input');
 
-const editPerson = (u, own, level) => dialog(u, shut => {
-  const self = u === me.user;
-  const [picks, rows] = accessRows(own, f => level(u, f));
-  const secret = () => { dialog('New password for ' + u, close => {
-    const pw = password('Password', 'new-password', 8);
-    return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
-  }, 'input'); };
-  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'Copies that are running stop for a moment, also those of other people.'], 'Remove', close =>
-    apply(() => { close(); shut(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
-  return form(h('div', { class: 'body' }, h('b', { class: 'label' }, own.length ? 'What can ' + u + ' open?' : 'There are no folders yet.'), rows,
-    own.length > 0 && h('small', {}, 'Counts from the next time ' + (self ? 'you connect.' : u + ' connects.')),
-    h('section', {}, self ? h('small', {}, 'Your password is under Settings.') : button('New password', secret))),
-  windowFoot(shut, submit('Save'), !self && button('Remove', remove, 'quiet bad')), () => apply(shut, 'Saved.', [['user', 'access', u, ...words(picks)]]));
-});
-
 // --- Settings ---------------------------------------------------------------------------------------------------------
 
 // A row that opens something: what it is, what is chosen now, and a sign that there is more
 const entry = (sign, id, title, text, value, go) => h('button', { type: 'button', id, onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); } },
-  pic(sign), h('span', { class: 'grow' }, h('span', {}, title), text && h('small', {}, text)), h('span', { class: 'value' }, value), pic('next', 'enter'));
+  pic(sign), h('span', { class: 'grow' }, h('span', {}, title), text && h('small', {}, text)), value && h('span', { class: 'value' }, value), pic('next', 'enter'));
 const line = (sign, title, text, ...buttons) => h('div', {}, sign, h('span', { class: 'grow' }, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
 const section = (title, ...rows) => h('section', { class: 'part' }, h('h2', {}, title), h('div', { class: 'card rows' }, rows));
 
