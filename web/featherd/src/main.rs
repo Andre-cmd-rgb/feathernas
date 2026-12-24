@@ -1,1 +1,159 @@
-fn main(){}
+//! featherd: the web page of featherNAS. Runs without rights, reads only `/proc`, `/sys` and `/run`,
+//! and asks `feather-ctl` for every change.
+
+mod api;
+mod auth;
+#[cfg(any(test, not(target_arch = "arm")))]
+mod demo;
+mod http;
+mod os;
+mod page;
+mod sys;
+
+use api::App;
+use feather_common::settings::Settings;
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const MAX_CONNECTIONS: usize = 32;
+/// Browsers open up to 6
+const MAX_PER_DEVICE: usize = 12;
+const STACK: usize = 128 * 1024;
+
+const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|trouble]]
+
+  --demo          made-up data, changes only in memory, listens on 127.0.0.1:8080
+  --demo=setup    a NAS that starts for the first time
+  --demo=trouble  a NAS that needs attention
+  --root DIR      uses the files of a system copy in DIR (for tests)";
+
+fn main() -> ExitCode {
+    let mut demo = None;
+    let mut listen: Option<String> = None;
+    let mut root = PathBuf::from("/");
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--listen" => listen = args.next(),
+            "--root" => root = args.next().unwrap_or_default().into(),
+            _ if a == "--demo" || a.starts_with("--demo=") => {
+                demo = Some(a.strip_prefix("--demo=").unwrap_or("").to_string())
+            }
+            _ => {
+                println!("{HELP}");
+                return if a == "--help" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+            }
+        }
+    }
+    let listen = listen.unwrap_or_else(|| if demo.is_some() { "127.0.0.1:8080" } else { "0.0.0.0:80" }.to_string());
+    let listener = match TcpListener::bind(&listen) {
+        Ok(l) => l,
+        Err(e) => {
+            feather_common::log!("featherd: cannot use {listen}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let set = Settings::load(&root);
+    // From here on without any rights
+    if let Err(e) = os::drop_rights(&root) {
+        feather_common::log!("featherd: {e}");
+        return ExitCode::FAILURE;
+    }
+    let source = match demo {
+        None => api::Source::System(sys::Sys { root, set: set.clone() }),
+        #[cfg(any(test, not(target_arch = "arm")))]
+        Some(kind) => {
+            println!("Demo data on http://{listen}/   name: {}   password: {}", demo::NAME, demo::PASSWORD);
+            api::Source::Demo(demo::Demo::new(&kind))
+        }
+        #[cfg(not(any(test, not(target_arch = "arm"))))]
+        Some(_) => {
+            feather_common::log!("featherd: this build has no demo");
+            return ExitCode::FAILURE;
+        }
+    };
+    serve(listener, Arc::new(App::new(source, set)));
+    ExitCode::FAILURE
+}
+
+struct Slot {
+    stream: Arc<TcpStream>,
+    ip: IpAddr,
+    /// Belongs to somebody who is signed in
+    trusted: Arc<AtomicBool>,
+}
+
+/// One small thread per connection. Nobody connected means nothing runs.
+fn serve(listener: TcpListener, app: Arc<App>) {
+    let slots: Arc<Mutex<Vec<Slot>>> = Arc::default();
+    loop {
+        let (stream, peer) = match listener.accept() {
+            Ok(x) => x,
+            Err(e) => {
+                feather_common::log!("featherd: {e}");
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
+        let ip = peer.ip().to_canonical();
+        if !auth::from_home(ip) {
+            continue;
+        }
+        let stream = Arc::new(stream);
+        let trusted = Arc::new(AtomicBool::new(false));
+        {
+            let mut s = slots.lock().unwrap();
+            if s.iter().filter(|x| x.ip == ip).count() >= MAX_PER_DEVICE {
+                continue;
+            }
+            if s.len() >= MAX_CONNECTIONS {
+                // Full: the oldest stranger goes, so that a flood cannot keep the owner out
+                match s.iter().position(|x| !x.trusted.load(Relaxed)) {
+                    Some(i) => drop(s.remove(i).stream.shutdown(std::net::Shutdown::Both)),
+                    None => continue,
+                }
+            }
+            s.push(Slot { stream: stream.clone(), ip, trusted: trusted.clone() });
+        }
+        let (app, slots) = (app.clone(), slots.clone());
+        let done = stream.clone();
+        let r = std::thread::Builder::new().stack_size(STACK).spawn({
+            let slots = slots.clone();
+            move || {
+                connection(&app, &stream, ip, &trusted);
+                slots.lock().unwrap().retain(|x| !Arc::ptr_eq(&x.stream, &stream));
+            }
+        });
+        if r.is_err() {
+            slots.lock().unwrap().retain(|x| !Arc::ptr_eq(&x.stream, &done));
+        }
+    }
+}
+
+fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
+    let _ = stream.set_nodelay(true);
+    let local = stream.local_addr().map(|a| a.ip().to_canonical()).unwrap_or(ip);
+    let mut c = http::Conn::new(stream);
+    // A limit, so that no single connection lives for ever
+    for _ in 0..1000 {
+        match c.next() {
+            http::Next::Gone => return,
+            http::Next::Refuse(http::Refuse(status)) => {
+                c.send(&http::Response::text(status, "This is not a request the NAS understands.\n").bytes(false, true));
+                return;
+            }
+            http::Next::Request(r) => {
+                let (answer, signed_in) = app.answer(&r, ip, local);
+                trusted.store(signed_in, Relaxed);
+                let head_only = r.method == Some(http::Method::Head);
+                if !c.send(&answer.bytes(head_only, r.close)) || r.close {
+                    return;
+                }
+            }
+        }
+    }
+}

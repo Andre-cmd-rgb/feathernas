@@ -1,0 +1,578 @@
+//! What the page can ask, and every check that comes before an answer.
+//!
+//! | Request | Needs | Does |
+//! |---|---|---|
+//! | `GET /` | | the page |
+//! | `GET /api/hello` | | first start, setup or ready; signed in or not |
+//! | `POST /api/button` | same origin | waits for the button on the front (first start only) |
+//! | `POST /api/claim` | same origin | creates the login (first start only) |
+//! | `POST /api/login` | same origin | signs in |
+//! | `GET /api/live`, `/api/state` | session | numbers and settings |
+//! | `POST /api/do`, `/api/logout` | same origin, session, token | one change |
+
+use crate::auth::{self, Button, Claim, Sessions, Throttle};
+#[cfg(any(test, not(target_arch = "arm")))]
+use crate::demo::Demo;
+use crate::http::{form, Method, Request, Response};
+use crate::sys::Sys;
+use crate::{os, page};
+use feather_common::cmd::Cmd;
+use feather_common::json::Json;
+use feather_common::settings::Settings;
+use feather_common::util::{read_small, wipe};
+use feather_common::{names, obj, password, Res};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+
+/// How long a press of the button on the front counts, as in feather-ctl
+const PRESS_SECONDS: u64 = 300;
+
+pub enum Source {
+    System(Sys),
+    #[cfg(any(test, not(target_arch = "arm")))]
+    Demo(Demo),
+}
+
+pub struct App {
+    source: Source,
+    set: Settings,
+    start: Instant,
+    sessions: Mutex<Sessions>,
+    throttle: Mutex<Throttle>,
+    claim: Mutex<Claim>,
+    /// Checking a password takes all of the processor and 32 MB, so only one at a time
+    checking: Mutex<()>,
+    keeping: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn say(status: u16, text: &str) -> Response {
+    Response::json(status, obj! { "ok": Json::Bool(status == 200), "text": Json::str(text) }.text())
+}
+
+fn wait(seconds: u64) -> Response {
+    let s = if seconds == 1 { "1 second".to_string() } else { format!("{seconds} seconds") };
+    let mut r = say(429, &format!("Too many wrong tries. Wait {s}."));
+    r.headers = format!("Retry-After: {seconds}\r\n");
+    r
+}
+
+/// The fields of a form, each at most once and no others.
+fn fields<const N: usize>(body: &[u8], names: [&str; N]) -> Option<[String; N]> {
+    let f = form(body)?;
+    let mut out = [const { String::new() }; N];
+    let mut seen = [false; N];
+    for (k, v) in f {
+        let i = names.iter().position(|n| *n == k)?;
+        if std::mem::replace(&mut seen[i], true) {
+            return None;
+        }
+        out[i] = v;
+    }
+    Some(out)
+}
+
+impl App {
+    pub fn new(source: Source, set: Settings) -> App {
+        App {
+            source,
+            set,
+            start: Instant::now(),
+            sessions: Default::default(),
+            throttle: Default::default(),
+            claim: Default::default(),
+            checking: Default::default(),
+            keeping: Default::default(),
+        }
+    }
+
+    // --- Where data comes from -------------------------------------------------------------------
+
+    fn live(&self) -> Json {
+        let ms = self.start.elapsed().as_millis();
+        match &self.source {
+            Source::System(s) => s.live(ms),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.live(ms),
+        }
+    }
+
+    fn state(&self) -> Json {
+        match &self.source {
+            Source::System(s) => s.state(),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.state(),
+        }
+    }
+
+    fn conf(&self) -> Json {
+        match &self.source {
+            Source::System(s) => s.json("state"),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.state().get("conf").clone(),
+        }
+    }
+
+    fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
+        match &self.source {
+            Source::System(s) => os::ask(&s.root, cmd, stdin),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.run(cmd, stdin),
+        }
+    }
+
+    fn stored_login(&self) -> Option<String> {
+        match &self.source {
+            Source::System(s) => read_small(&s.root.join("etc/feather/admin"), 1024).ok(),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.stored_login(),
+        }
+    }
+
+    fn pressed(&self) -> Option<u64> {
+        match &self.source {
+            Source::System(s) => s.pressed(PRESS_SECONDS),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.pressed(),
+        }
+    }
+
+    fn is_demo(&self) -> bool {
+        match self.source {
+            Source::System(_) => false,
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(_) => true,
+        }
+    }
+
+    // --- Requests --------------------------------------------------------------------------------
+
+    /// The answer, and whether it went to somebody who is signed in.
+    pub fn answer(&self, r: &Request, ip: IpAddr, local: IpAddr) -> (Response, bool) {
+        let conf = self.conf();
+        let name = conf.get("name").as_str().unwrap_or("");
+        if !auth::good_host(&r.host, name, &self.set) {
+            let t = "Open this page with the name or the address of the NAS.\n";
+            return (Response::text(421, t), false);
+        }
+        let get = matches!(r.method, Some(Method::Get | Method::Head));
+        if get && r.path == "/" {
+            return (page::answer(r), false);
+        }
+        // Newer browsers say where a request comes from
+        if r.fetch_site.as_deref().is_some_and(|s| s != "same-origin") {
+            return (say(403, "This request came from another page."), false);
+        }
+        if !get && r.origin.as_deref() != Some(&format!("http://{}", r.host)) {
+            return (say(403, "This request came from another page."), false);
+        }
+        let token = lock(&self.sessions).find(r.cookie.as_deref(), Instant::now());
+        let signed_in = token.is_some();
+        let a = match (r.path.as_str(), get, token) {
+            ("/api/hello", true, token) => Response::json(200, self.hello(&conf, token.as_deref(), local)),
+            ("/api/button", false, _) => self.button(r, ip, &conf),
+            ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
+            ("/api/login", false, _) => self.login(r, ip, local, &conf),
+            ("/api/live" | "/api/state" | "/api/do" | "/api/logout", _, None) => say(401, "Sign in first."),
+            ("/api/live", true, _) => {
+                self.keep_address(&conf, local);
+                Response::json(200, self.live().text())
+            }
+            ("/api/state", true, _) => Response::json(200, self.state().text()),
+            ("/api/do" | "/api/logout", false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
+                say(403, "This page is out of date. Load it again.")
+            }
+            ("/api/do", false, _) => self.change(r, ip),
+            ("/api/logout", false, _) => {
+                lock(&self.sessions).close(r.cookie.as_deref());
+                let mut a = say(200, "");
+                a.headers = cookie("", 0);
+                a
+            }
+            _ => say(404, "There is nothing here."),
+        };
+        (a, signed_in)
+    }
+
+    fn hello(&self, conf: &Json, token: Option<&str>, local: IpAddr) -> String {
+        let owner = conf.get("owner").as_str();
+        let ready = conf.get("ready").as_bool() == Some(true);
+        let phase = match (owner, ready) {
+            // The helper has not written its file yet
+            _ if conf == &Json::Null => "starting",
+            (None, _) => "claim",
+            (_, false) => "setup",
+            _ => "ready",
+        };
+        obj! {
+            "ok": Json::Bool(true),
+            "phase": Json::str(phase),
+            "name": Json::str(conf.get("name").as_str().unwrap_or("")),
+            "address": Json::str(local.to_string()),
+            "demo": Json::Bool(self.is_demo()),
+            "user": token.and(owner).map_or(Json::Null, Json::str),
+            "token": Json::opt_str(token),
+        }
+        .text()
+    }
+
+    /// Opened at the new fixed address: it works, so it may stay.
+    fn keep_address(&self, conf: &Json, local: IpAddr) {
+        #[allow(irrefutable_let_patterns)]
+        let Source::System(s) = &self.source else { return };
+        let fixed = conf.get("network").items().first().and_then(|a| a.as_str()?.split('/').next()?.parse().ok());
+        if fixed == Some(local) && s.trial() && !self.keeping.swap(true, Relaxed) {
+            let _ = self.run(&Cmd::NetworkKeep, "");
+            self.keeping.store(false, Relaxed);
+        }
+    }
+
+    fn button(&self, r: &Request, ip: IpAddr, conf: &Json) -> Response {
+        if conf.get("owner") != &Json::Null {
+            return say(403, "This NAS already has an owner. Sign in.");
+        }
+        let Some([id]) = fields(&r.body, ["id"]) else { return say(400, "Load the page again.") };
+        let id = Some(id).filter(|i| !i.is_empty());
+        match lock(&self.claim).poll(id.as_deref(), ip, self.pressed(), Instant::now()) {
+            Err(_) => say(500, "The NAS has a problem. Restart it."),
+            Ok((id, b)) => {
+                let b = match b {
+                    Button::Waiting => "waiting",
+                    Button::Yours => "yours",
+                    Button::Crowded => "crowded",
+                };
+                Response::json(200, obj! { "ok": Json::Bool(true), "id": Json::Str(id), "button": Json::str(b) }.text())
+            }
+        }
+    }
+
+    fn first_login(&self, r: &Request, ip: IpAddr, local: IpAddr, conf: &Json) -> Response {
+        if conf.get("owner") != &Json::Null {
+            return say(403, "This NAS already has an owner. Sign in.");
+        }
+        let Some([name, password, code, id]) = fields(&r.body, ["name", "password", "code", "id"]) else {
+            return say(400, "Load the page again.");
+        };
+        if let Err(e) = names::user(&name).and_then(|_| names::admin_password(&password)) {
+            return say(400, &e);
+        }
+        if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
+            return wait(s);
+        }
+        let proof = if code.is_empty() {
+            let b = lock(&self.claim).poll(Some(&id), ip, self.pressed(), Instant::now());
+            if !matches!(b, Ok((_, Button::Yours))) {
+                return say(403, "Press the button on the front of the NAS, or type the setup code.");
+            }
+            "button".to_string()
+        } else {
+            match names::setup_code(&code) {
+                Some(c) => c,
+                None => return say(400, "A setup code has 16 letters and numbers."),
+            }
+        };
+        let stdin = format!("{proof}\n{password}\n");
+        wipe(password);
+        let done = self.run(&Cmd::AdminSetup { name }, &stdin);
+        wipe(stdin);
+        match done {
+            Err(e) => {
+                lock(&self.throttle).wrong(ip, Instant::now());
+                say(400, &e)
+            }
+            Ok(_) => {
+                feather_common::log!("featherd: this NAS now belongs to somebody at {ip}");
+                self.welcome(ip, local)
+            }
+        }
+    }
+
+    fn login(&self, r: &Request, ip: IpAddr, local: IpAddr, conf: &Json) -> Response {
+        let Some([name, password]) = fields(&r.body, ["name", "password"]) else {
+            return say(400, "Load the page again.");
+        };
+        // Refuse before any hard work, so that nobody can keep the processor busy with wrong tries
+        if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
+            return wait(s);
+        }
+        let Ok(_one) = self.checking.try_lock() else {
+            return say(429, "Somebody else is signing in right now. Try again.");
+        };
+        let stored = self.stored_login().unwrap_or_default();
+        let (owner, hash) = stored.split_once(':').unwrap_or(("", ""));
+        if owner.is_empty() || conf.get("owner") == &Json::Null {
+            return say(400, "This NAS is not set up yet. Load the page again.");
+        }
+        // Also with a wrong name, so that the time does not tell whether the name was right
+        let ok = password::check(&password, hash);
+        wipe(password);
+        match ok {
+            None => say(500, "The stored password is damaged. On the NAS, run: feather-ctl admin reset"),
+            Some(true) if name.trim().to_ascii_lowercase() == owner => self.welcome(ip, local),
+            Some(_) => {
+                lock(&self.throttle).wrong(ip, Instant::now());
+                feather_common::log!("featherd: wrong password from {ip}");
+                say(403, "Name or password is wrong.")
+            }
+        }
+    }
+
+    fn welcome(&self, ip: IpAddr, local: IpAddr) -> Response {
+        lock(&self.throttle).right(ip);
+        match lock(&self.sessions).open(Instant::now()) {
+            Err(_) => say(500, "The NAS has a problem. Restart it."),
+            Ok((id, token)) => {
+                let mut a = Response::json(200, self.hello(&self.conf(), Some(&token), local));
+                a.headers = cookie(&id, 12 * 3600);
+                a
+            }
+        }
+    }
+
+    fn change(&self, r: &Request, ip: IpAddr) -> Response {
+        let Some(f) = form(&r.body) else { return say(400, "Load the page again.") };
+        let mut args = vec![];
+        let mut secrets = String::new();
+        for (k, v) in f {
+            match k.as_str() {
+                "a" => args.push(v),
+                // A line break would turn one secret into two
+                "s" if !v.contains('\n') => {
+                    secrets.push_str(&v);
+                    secrets.push('\n');
+                    wipe(v);
+                }
+                _ => return say(400, "Load the page again."),
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let cmd = match Cmd::parse(&args) {
+            Ok(Cmd::AdminSetup { .. }) => return say(403, "This NAS already has an owner."),
+            Ok(c) => c,
+            Err(e) => return say(400, &e),
+        };
+        // These check the password of the page once more
+        let guess = matches!(cmd, Cmd::AdminPasswd | Cmd::DisksCreate { .. });
+        if guess {
+            if let Err(s) = lock(&self.throttle).check(ip, Instant::now()) {
+                return wait(s);
+            }
+        }
+        let done = self.run(&cmd, &secrets);
+        wipe(secrets);
+        match done {
+            Ok(t) => {
+                if cmd == Cmd::AdminPasswd {
+                    lock(&self.sessions).close_others(r.cookie.as_deref());
+                }
+                say(200, &t)
+            }
+            Err(e) => {
+                if guess {
+                    lock(&self.throttle).wrong(ip, Instant::now());
+                }
+                say(400, &e)
+            }
+        }
+    }
+}
+
+fn cookie(id: &str, age: u32) -> String {
+    format!("Set-Cookie: {}={id}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict\r\n", auth::COOKIE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo;
+
+    struct Browser {
+        app: App,
+        cookie: Option<String>,
+        token: Option<String>,
+        ip: IpAddr,
+    }
+
+    impl Browser {
+        fn new(kind: &str) -> Browser {
+            let app = App::new(Source::Demo(Demo::new(kind)), Settings::default());
+            Browser { app, cookie: None, token: None, ip: [192, 168, 1, 7].into() }
+        }
+
+        fn request(&self, method: Method, path: &str, body: &str) -> Request {
+            let post = method == Method::Post;
+            Request {
+                method: Some(method),
+                path: path.into(),
+                host: "192.168.1.5".into(),
+                origin: post.then(|| "http://192.168.1.5".to_string()),
+                cookie: self.cookie.clone(),
+                token: self.token.clone().filter(|_| post),
+                body: body.as_bytes().to_vec(),
+                ..Default::default()
+            }
+        }
+
+        fn send(&self, r: Request) -> (u16, Json, String) {
+            let (a, _) = self.app.answer(&r, self.ip, [192, 168, 1, 5].into());
+            let j = Json::parse(std::str::from_utf8(&a.body).unwrap_or("")).unwrap_or(Json::Null);
+            (a.status, j, a.headers)
+        }
+
+        fn get(&self, path: &str) -> (u16, Json) {
+            let (s, j, _) = self.send(self.request(Method::Get, path, ""));
+            (s, j)
+        }
+
+        fn post(&self, path: &str, body: &str) -> (u16, Json) {
+            let (s, j, _) = self.send(self.request(Method::Post, path, body));
+            (s, j)
+        }
+
+        fn sign_in(&mut self) {
+            let body = format!("name={}&password={}", demo::NAME, demo::PASSWORD);
+            let (s, j, h) = self.send(self.request(Method::Post, "/api/login", &body));
+            assert_eq!(s, 200, "{j:?}");
+            assert!(h.contains("HttpOnly") && h.contains("SameSite=Strict"));
+            self.cookie = Some(h["Set-Cookie: ".len()..].split(';').next().unwrap().to_string());
+            self.token = j.get("token").as_str().map(str::to_string);
+        }
+    }
+
+    #[test]
+    fn nothing_without_signing_in() {
+        let mut b = Browser::new("");
+        assert_eq!(b.get("/").0, 200);
+        let (s, hello) = b.get("/api/hello");
+        assert_eq!((s, hello.get("phase").as_str()), (200, Some("ready")));
+        assert_eq!((hello.get("token"), hello.get("user")), (&Json::Null, &Json::Null));
+        for p in ["/api/live", "/api/state"] {
+            assert_eq!(b.get(p).0, 401);
+        }
+        for p in ["/api/do", "/api/logout"] {
+            assert_eq!(b.post(p, "a=power&a=off").0, 401);
+        }
+        assert_eq!(b.get("/api/nothing").0, 404);
+        b.sign_in();
+        assert_eq!(b.get("/api/live").0, 200);
+        assert_eq!(b.get("/api/state").0, 200);
+        assert_eq!(b.get("/api/do").0, 404, "changes only with POST");
+        assert_eq!(b.post("/api/live", "").0, 404);
+        assert_eq!(b.post("/api/logout", "").0, 200);
+        assert_eq!(b.get("/api/live").0, 401);
+    }
+
+    #[test]
+    fn requests_from_other_pages() {
+        let mut b = Browser::new("");
+        b.sign_in();
+        let body = "a=share&a=add&a=Evil";
+        let with = |f: &dyn Fn(&mut Request)| {
+            let mut r = b.request(Method::Post, "/api/do", body);
+            f(&mut r);
+            b.send(r).0
+        };
+        assert_eq!(with(&|r| r.origin = None), 403);
+        assert_eq!(with(&|r| r.origin = Some("null".into())), 403);
+        assert_eq!(with(&|r| r.origin = Some("http://evil.com".into())), 403);
+        assert_eq!(with(&|r| r.origin = Some("http://192.168.1.5:8000".into())), 403, "another program on the NAS");
+        assert_eq!(with(&|r| r.origin = Some("https://192.168.1.5".into())), 403);
+        assert_eq!(with(&|r| r.token = None), 403);
+        assert_eq!(with(&|r| r.token = Some("0".repeat(32))), 403);
+        assert_eq!(with(&|r| r.fetch_site = Some("cross-site".into())), 403);
+        assert_eq!(with(&|r| r.fetch_site = Some("same-site".into())), 403);
+        // DNS rebinding: the attacker's name points at the NAS, so origin and host fit each other
+        assert_eq!(
+            with(&|r| {
+                r.host = "evil.com".into();
+                r.origin = Some("http://evil.com".into());
+            }),
+            421
+        );
+        assert_eq!(b.app.answer(&Request { host: "evil.com".into(), ..b.request(Method::Get, "/", "") }, b.ip, b.ip).0.status, 421);
+        assert!(!b.get("/api/state").1.text().contains("Evil"));
+        assert_eq!(with(&|_| ()), 200);
+        assert!(b.get("/api/state").1.text().contains("Evil"));
+    }
+
+    #[test]
+    fn login_from_another_page_is_refused() {
+        let b = Browser::new("");
+        let mut r = b.request(Method::Post, "/api/login", "name=robin&password=x");
+        r.origin = Some("http://evil.com".into());
+        assert_eq!(b.send(r).0, 403);
+    }
+
+    #[test]
+    fn wrong_passwords_get_slower() {
+        let mut b = Browser::new("");
+        for _ in 0..3 {
+            assert_eq!(b.post("/api/login", "name=robin&password=wrong").0, 403);
+        }
+        let (s, j, h) = b.send(b.request(Method::Post, "/api/login", "name=robin&password=wrong"));
+        assert_eq!(s, 429, "{j:?}");
+        assert!(h.contains("Retry-After: "));
+        let right = format!("name={}&password={}", demo::NAME, demo::PASSWORD);
+        assert_eq!(b.post("/api/login", &right).0, 429, "even the right one has to wait");
+        b.ip = [192, 168, 1, 8].into();
+        assert_eq!(b.post("/api/login", &right.replace("name=", "name=x")).0, 403, "wrong name, right password");
+        b.sign_in();
+    }
+
+    #[test]
+    fn odd_forms() {
+        let mut b = Browser::new("");
+        for body in ["", "name=a", "password=a&password=b", "name=a&password=b&x=c", "%", "name"] {
+            let s = b.post("/api/login", body).0;
+            assert!(s == 400 || s == 403, "{body} {s}");
+        }
+        b.ip = [192, 168, 1, 9].into();
+        b.sign_in();
+        for body in ["", "a", "x=y", "a=share", "a=user&a=add&a=tom&s=12345678%0Asecond", "a=admin&a=setup&a=eve&s=button&s=1234567890"] {
+            let s = b.post("/api/do", body).0;
+            assert!(s == 400 || s == 403, "{body} {s}");
+        }
+    }
+
+    #[test]
+    fn first_start() {
+        let mut b = Browser::new("setup");
+        assert_eq!(b.get("/api/hello").1.get("phase").as_str(), Some("claim"));
+        assert_eq!(b.post("/api/claim", "name=robin&password=1234567890").0, 403, "no proof");
+        assert_eq!(b.post("/api/claim", "name=robin&password=1234567890&code=aaaa").0, 400);
+        assert_eq!(b.post("/api/claim", "name=robin&password=short&code=aaaa").0, 400);
+        let id = b.post("/api/button", "").1.get("id").as_str().unwrap().to_string();
+        let Source::Demo(d) = &b.app.source else { panic!() };
+        d.press();
+        let (_, j) = b.post("/api/button", &format!("id={id}"));
+        assert_eq!(j.get("button").as_str(), Some("yours"));
+        let claim = format!("name=robin&password=1234567890&id={id}");
+        b.ip = [192, 168, 1, 66].into();
+        assert_eq!(b.post("/api/claim", &claim).0, 403, "somebody else with a stolen id");
+        b.ip = [192, 168, 1, 7].into();
+        let (s, j, _) = b.send(b.request(Method::Post, "/api/claim", &claim));
+        assert_eq!((s, j.get("phase").as_str()), (200, Some("setup")));
+        assert!(j.get("token").as_str().is_some());
+        assert_eq!(b.post("/api/claim", &claim).0, 403, "only once");
+        assert_eq!(b.post("/api/button", "").0, 403);
+    }
+
+    #[test]
+    fn password_change_signs_the_others_out() {
+        let mut b = Browser::new("");
+        b.sign_in();
+        let other = b.cookie.clone();
+        b.sign_in();
+        assert_eq!(b.post("/api/do", "a=admin&a=passwd&s=wrong&s=another+long+one").0, 400);
+        let body = format!("a=admin&a=passwd&s={}&s=another+long+one", demo::PASSWORD);
+        assert_eq!(b.post("/api/do", &body).0, 200);
+        assert_eq!(b.get("/api/live").0, 200);
+        b.cookie = other;
+        assert_eq!(b.get("/api/live").0, 401);
+    }
+}

@@ -61,6 +61,6 @@ pub fn type_password(mut cmd: Command, password: &str) -> Res<()> {
     if code == Some(0) && answered == 2 {
         return Ok(());
     }
-    eprintln!("feather-ctl: ksmbd.adduser ended with {code:?}: {}", last_line(&String::from_utf8_lossy(&seen)));
+    feather_common::log!("feather-ctl: ksmbd.adduser ended with {code:?}: {}", last_line(&String::from_utf8_lossy(&seen)));
     Err(Msg::Borrowed("File sharing did not accept the password."))
 }

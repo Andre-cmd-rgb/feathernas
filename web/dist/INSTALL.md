@@ -1,0 +1,53 @@
+# What the image needs from the web part
+
+`web/build.sh` builds the two programs and puts them here. `rootfs/post-build.sh` picks them up.
+
+| From `web/dist/` | In the image | Owner, mode |
+|---|---|---|
+| `featherd` | `/usr/bin/featherd` | root:root 0755 |
+| `feather-ctl` | `/usr/lib/feather/feather-ctl` | root:root 0755 |
+| `usr/share/feather/feather.conf` | same path | root:root 0644 |
+
+Both are static ARMv5TE programs without setuid. There is nothing else to install: the page is inside
+`featherd`. The image has no systemd, so there are no units; `rootfs/overlay/etc/sv/web/run` and
+`ctl/run` already start both the right way. The reader for SMART data belongs to the image as well.
+
+## Accounts and folders
+| What | Why |
+|---|---|
+| user and group `feather`, not 0, no login | `featherd` starts as root, opens port 80 and then becomes this user for good. It refuses to run if the user is missing |
+| user and group `feather-files` | owner of shared files. Without it, no folder can be added |
+| `/etc/feather` root:feather 0750, or 0755 | `featherd` reads `admin` in it (written 0640 root:feather). `setup-code` is 0600 root |
+| `/run/feather` root:root 0755 | `feather-ctl` makes `ctl.sock` there (0660 root:feather) |
+| `/srv/data`, `/srv/data2` | mount points |
+
+Start order does not matter. Without `ctl` the page says that the NAS is starting.
+
+## Files the two programs write
+| File | Content |
+|---|---|
+| `/etc/feather/admin` | `name:scrypt$...`, the login of the page |
+| `/etc/feather/setup-code` | only until the first login exists |
+| `/etc/feather/setup-done` | empty, exists once the setup is finished |
+| `/etc/feather/network`, `/etc/hostname` | as in INTERFACES.md |
+| `/etc/feather/mirror-check` | time of the last mirror comparison |
+| `/etc/ksmbd/ksmbd.conf` | the shares |
+| `/run/feather/state.json`, `disks.json`, `job.json`, `check.json` | what the page may know (0640 root:feather) |
+| `/run/feather/plan.json`, `update-status.json`, `*.lock` | for `feather-ctl` only (0600) |
+| `/run/feather/claim` | time of the last button press during setup |
+
+## Scripts it calls, all in `/usr/lib/feather/` (see `rootfs/INTERFACES.md`)
+`disks list|setup|adopt|replace`, `settings save`, `name apply`, `network apply|confirm`, `usb-copy`,
+`update check|install|status|rollback`, and `rescue-once`. Every one may be missing: the page then hides
+that function or says that it is not there. Also `/sbin/reboot`, `/sbin/poweroff`, `sv restart web`.
+
+They run as root with an empty environment (`PATH`, `LC_ALL=C`), in `/`, with no input. If one fails, the
+last line it wrote to stderr is shown to the user when it ends with a full stop.
+
+`rescue-once` belongs to `boot/`: it prepares one start of the QNAP system and ends with 0 only when that is
+safely done. It must not restart by itself, `feather-ctl` does that afterwards. Limit: 60 s.
+
+## Setup code
+While the NAS has no owner, `feather-ctl serve` prints the setup code at every start, so it is in the kernel
+log. `feather-ctl admin code` shows it again. Normally nobody needs it, the button on the front is enough.
+Forgotten password: `feather-ctl admin reset`. Shares, people and files stay.

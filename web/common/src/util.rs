@@ -2,6 +2,18 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// Like `eprintln!`, but in one single write. The log of the NAS is `/dev/kmsg`, which makes an entry
+/// of its own out of every write.
+#[macro_export]
+macro_rules! log {
+    ($($t:tt)*) => { $crate::util::log_line(format!($($t)*)) };
+}
+
+pub fn log_line(mut s: String) {
+    s.push('\n');
+    let _ = io::stderr().write_all(s.as_bytes());
+}
+
 /// Random bytes from the kernel.
 #[cfg(unix)]
 pub fn random(buf: &mut [u8]) -> io::Result<()> {
@@ -50,13 +62,24 @@ pub fn wipe(mut s: String) {
 }
 
 /// Reads a small text file. Fails if it is larger than `max` or not UTF-8.
+/// Files in `/proc` do not tell their size, and the standard library then feels its way with many
+/// small reads. The page reads some twenty of them per second, so this asks for 4 KB at once.
 pub fn read_small(path: &Path, max: u64) -> io::Result<String> {
-    let mut s = String::new();
-    File::open(path)?.take(max + 1).read_to_string(&mut s)?;
-    if s.len() as u64 > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file is too large"));
+    let mut f = File::open(path)?;
+    let mut part = [0; 4096];
+    let mut all = vec![];
+    loop {
+        match f.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => all.extend_from_slice(&part[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+        if all.len() as u64 > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "file is too large"));
+        }
     }
-    Ok(s)
+    String::from_utf8(all).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not text"))
 }
 
 /// Writes a file so that a reader, or a power cut, sees either the old or the new one, never half.

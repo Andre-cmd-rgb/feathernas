@@ -36,8 +36,11 @@ pub fn good_host(host: &str, name: &str, set: &Settings) -> bool {
         return true;
     }
     // Endings that nobody can register on the internet
+    if name.is_empty() {
+        return false;
+    }
     match bare.strip_prefix(name) {
-        Some("") => !name.is_empty(),
+        Some("") => true,
         Some(end) => [".local", ".lan", ".home", ".internal", ".home.arpa"].contains(&end),
         None => false,
     }
@@ -225,6 +228,8 @@ struct Waiting {
 #[derive(Default)]
 pub struct Claim {
     waiting: Vec<Waiting>,
+    /// Set while more devices ask than we keep track of. Then nobody can win
+    overrun: Option<Instant>,
     /// Time stamp of the last press we have judged, and who it belongs to
     press: Option<(u64, Option<IpAddr>)>,
 }
@@ -238,6 +243,9 @@ pub enum Button {
 }
 
 const STILL_THERE: Duration = Duration::from_secs(8);
+const MAX_WAITING: usize = 16;
+/// Tabs of one device
+const MAX_TABS: usize = 3;
 
 impl Claim {
     /// `press`: time stamp of a press that is still valid.
@@ -246,7 +254,8 @@ impl Claim {
         // Judge a new press before the caller is added: who comes after the press has no part in it
         if let Some(p) = press.filter(|p| self.press.is_none_or(|(old, _)| old != *p)) {
             let first = self.waiting.first().map(|w| w.ip);
-            let alone = first.is_some() && self.waiting.iter().all(|w| Some(w.ip) == first);
+            let quiet = self.overrun.is_none_or(|t| now.duration_since(t) >= STILL_THERE);
+            let alone = first.is_some() && quiet && self.waiting.iter().all(|w| Some(w.ip) == first);
             self.press = Some((p, first.filter(|_| alone)));
         }
         let known = id.and_then(read_id).and_then(|id| self.waiting.iter_mut().find(|w| w.id == id && w.ip == ip));
@@ -262,10 +271,18 @@ impl Claim {
             }
             None => {
                 let id = new_id()?;
-                if self.waiting.len() >= 16 {
-                    self.waiting.remove(0);
+                // One device can only replace itself. If it could push others out of the list, it
+                // would be alone when the button is pressed
+                if self.waiting.iter().filter(|w| w.ip == ip).count() >= MAX_TABS {
+                    if let Some(i) = self.waiting.iter().position(|w| w.ip == ip) {
+                        self.waiting.remove(i);
+                    }
                 }
-                self.waiting.push(Waiting { id, ip, seen: now });
+                if self.waiting.len() < MAX_WAITING {
+                    self.waiting.push(Waiting { id, ip, seen: now });
+                } else {
+                    self.overrun = Some(now);
+                }
                 (id, Button::Waiting)
             }
         };
@@ -394,6 +411,31 @@ mod tests {
         assert_eq!(c.poll(Some(&id), ip(1), Some(100), t + s(2)).unwrap().1, Button::Yours);
         assert_eq!(c.poll(Some(&id), ip(66), Some(100), t + s(2)).unwrap().1, Button::Waiting, "stolen id");
         assert_eq!(c.poll(Some(&id), ip(1), None, t + s(3)).unwrap().1, Button::Waiting, "press is too old");
+    }
+
+    #[test]
+    fn nobody_can_push_the_owner_out() {
+        let t = Instant::now();
+        // Many requests from one device
+        let mut c = Claim::default();
+        let (id, _) = c.poll(None, ip(1), None, t).unwrap();
+        for _ in 0..100 {
+            c.poll(None, ip(66), None, t).unwrap();
+        }
+        assert_eq!(c.poll(None, ip(66), Some(5), t).unwrap().1, Button::Waiting);
+        assert_eq!(c.poll(Some(&id), ip(1), Some(5), t).unwrap().1, Button::Crowded);
+        // Requests from many addresses, all of them before the owner comes
+        let mut c = Claim::default();
+        for n in 100..200 {
+            c.poll(None, ip(n), None, t).unwrap();
+        }
+        let (id, _) = c.poll(None, ip(1), None, t).unwrap();
+        let late = t + Duration::from_secs(7);
+        let (evil, _) = c.poll(None, ip(100), None, late).unwrap();
+        // All but one stranger have gone quiet, but the owner was never on the list
+        let (_, b) = c.poll(Some(&evil), ip(100), Some(5), t + Duration::from_secs(9)).unwrap();
+        assert_ne!(b, Button::Yours);
+        assert_ne!(c.poll(Some(&id), ip(1), Some(5), t + Duration::from_secs(9)).unwrap().1, Button::Yours);
     }
 
     #[test]

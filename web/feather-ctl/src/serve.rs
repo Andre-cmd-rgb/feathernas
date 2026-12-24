@@ -18,7 +18,7 @@ pub fn run(env: &Env) -> Res<String> {
     job::settle(env);
     let path = env.path(SOCKET);
     let _ = std::fs::remove_file(&path);
-    // umask 077 is set, so nobody else can connect before the right owner is in place
+    // Connecting needs the right to write, which only root has until the next step
     let listener = UnixListener::bind(&path).map_err(|e| failed(SOCKET, &e))?;
     let web = env.id("/etc/group", "feather");
     let r = chown(&path, None, web).and_then(|()| {
@@ -35,7 +35,7 @@ pub fn run(env: &Env) -> Res<String> {
     disks::publish_check(env);
     // Fails without the script or without disks, the page copes with both
     if let Err(e) = disks::scan(env) {
-        eprintln!("feather-ctl: {e}");
+        feather_common::log!("feather-ctl: {e}");
     }
     let env2 = env.clone();
     std::thread::spawn(move || chores(&env2));
@@ -45,7 +45,7 @@ pub fn run(env: &Env) -> Res<String> {
         match s {
             Ok(s) => answer(env, s),
             Err(e) => {
-                eprintln!("feather-ctl: {e}");
+                feather_common::log!("feather-ctl: {e}");
                 std::thread::sleep(Duration::from_secs(1));
             }
         }
@@ -70,14 +70,14 @@ fn answer(env: &Env, mut s: UnixStream) {
     let me = unsafe { libc::getuid() };
     let web = env.id("/etc/passwd", "feather");
     if uid.is_none() || !(uid == Some(0) || uid == Some(me) || uid == web) {
-        eprintln!("feather-ctl: refused a request from user {uid:?}");
+        feather_common::log!("feather-ctl: refused a request from user {uid:?}");
         return;
     }
     let limit = Some(Duration::from_secs(3));
     let _ = (s.set_read_timeout(limit), s.set_write_timeout(limit));
     let (args, stdin) = match wire::read_request(&mut s) {
         Ok(r) => r,
-        Err(e) => return eprintln!("feather-ctl: bad request: {e}"),
+        Err(e) => return feather_common::log!("feather-ctl: bad request: {e}"),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let res = if args == [BUTTON] && uid != web {
@@ -86,7 +86,7 @@ fn answer(env: &Env, mut s: UnixStream) {
         Cmd::parse(&args).and_then(|c| {
             // Names have passed the checks, and secrets are never part of the arguments
             if !matches!(c, Cmd::DisksCreate { .. }) {
-                eprintln!("feather-ctl: {}", c.args().join(" "));
+                feather_common::log!("feather-ctl: {}", c.args().join(" "));
             }
             ops::run(env, &c, &stdin)
         })
@@ -97,7 +97,7 @@ fn answer(env: &Env, mut s: UnixStream) {
         Err(m) => (false, m.as_ref()),
     };
     if !ok {
-        eprintln!("feather-ctl: not done: {text}");
+        feather_common::log!("feather-ctl: not done: {text}");
     }
     let _ = wire::send_answer(&mut s, ok, text);
 }

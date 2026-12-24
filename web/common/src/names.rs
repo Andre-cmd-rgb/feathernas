@@ -24,44 +24,44 @@ const USER_RESERVED: &[&str] = &[
 
 pub fn share(s: &str) -> Res<&str> {
     if s.is_empty() {
-        return Err("Give the share a name.".into());
+        return Err("Give the folder a name.".into());
     }
     if s.len() > MAX_SHARE {
-        return Err("That share name is too long. Use 32 letters or fewer.".into());
+        return Err("That folder name is too long. Use 32 letters or fewer.".into());
     }
     let b = s.as_bytes();
     if !b.iter().all(|c| c.is_ascii_alphanumeric() || b" -_.".contains(c)) {
-        return Err("Use only the letters A to Z, numbers, spaces, dots, - and _ in a share name.".into());
+        return Err("Use only the letters A to Z, numbers, spaces, dots, - and _ in a folder name.".into());
     }
     if !b[0].is_ascii_alphanumeric() {
-        return Err("Start the share name with a letter or a number.".into());
+        return Err("Start the folder name with a letter or a number.".into());
     }
     if matches!(b[b.len() - 1], b' ' | b'.') || s.contains("  ") || s.contains("..") {
-        return Err("A share name cannot end with a space or a dot, or have two in a row.".into());
+        return Err("A folder name cannot end with a space or a dot, or have two in a row.".into());
     }
     // Windows also reserves "con.txt" and the like
     let stem = s.split('.').next().unwrap_or(s).trim_end();
     if SHARE_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        return Err("That name is reserved. Choose another share name.".into());
+        return Err("That name is reserved. Choose another folder name.".into());
     }
     Ok(s)
 }
 
 pub fn user(s: &str) -> Res<&str> {
     if s.is_empty() {
-        return Err("Give the user a name.".into());
+        return Err("Give the person a name.".into());
     }
     if s.len() > MAX_USER {
-        return Err("That user name is too long. Use 31 letters or fewer.".into());
+        return Err("That name is too long. Use 31 letters or fewer.".into());
     }
     let b = s.as_bytes();
     if !b[0].is_ascii_lowercase()
         || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_".contains(c))
     {
-        return Err("Use small letters a to z, numbers, - and _ in a user name, and start with a letter.".into());
+        return Err("Use small letters a to z, numbers, - and _ in the name, and start with a letter.".into());
     }
     if USER_RESERVED.contains(&s) {
-        return Err("That name is reserved. Choose another user name.".into());
+        return Err("That name is reserved. Choose another one.".into());
     }
     Ok(s)
 }

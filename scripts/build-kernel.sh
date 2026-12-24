@@ -20,5 +20,6 @@ done < "$repo/kernel/ts219p.config" || true
 [ "${CONFIG_ONLY:-}" ] && exit 0
 mk -j"${JOBS:-$(nproc)}" zImage modules marvell/kirkwood-ts219-6282.dtb
 cat "$out/arch/arm/boot/zImage" "$out/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dtb" > "$out/zImage-dtb"
-mkimage -A arm -O linux -T kernel -C none -a 0x00008000 -e 0x00008000 -n "featherNAS $(cat "$out/include/config/kernel.release")" -d "$out/zImage-dtb" "$out/uImage"
+python3 "$repo/boot/pc/mkimage.py" make "$out/zImage-dtb" "$out/uImage" "featherNAS $(cat "$out/include/config/kernel.release")"
+python3 "$repo/boot/pc/mkimage.py" check "$out/uImage"
 ls -l "$out/uImage" "$out/vmlinux"

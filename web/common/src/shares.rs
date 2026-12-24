@@ -156,11 +156,11 @@ fn rules(access: &[(String, Level)]) -> Res<(String, String)> {
 pub fn add(c: &mut Conf, name: &str, path: &str, access: &[(String, Level)]) -> Res<()> {
     names::share(name)?;
     if c.has(name) {
-        return Err("There is already a share with that name.".into());
+        return Err("There is already a folder with that name.".into());
     }
     let shares = list(c, &[]);
     if shares.len() >= MAX_SHARES {
-        return Err("There are too many shares.".into());
+        return Err("There are too many folders.".into());
     }
     if let Some(s) = shares.iter().find(|s| s.path.trim_end_matches('/') == path) {
         return Err(format!("The folder {name} is already shared as {}.", s.name).into());
@@ -182,7 +182,7 @@ pub fn add(c: &mut Conf, name: &str, path: &str, access: &[(String, Level)]) -> 
 pub fn find(c: &Conf, name: &str) -> Res<()> {
     names::share(name)?;
     if !c.has(name) {
-        return Err("That share does not exist any more.".into());
+        return Err("That folder does not exist any more.".into());
     }
     Ok(())
 }
@@ -191,7 +191,7 @@ pub fn rename(c: &mut Conf, old: &str, new: &str) -> Res<()> {
     find(c, old)?;
     names::share(new)?;
     if c.has(new) && !old.eq_ignore_ascii_case(new) {
-        return Err("There is already a share with that name.".into());
+        return Err("There is already a folder with that name.".into());
     }
     c.rename(old, new)
 }

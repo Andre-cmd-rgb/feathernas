@@ -162,19 +162,19 @@ fn first_login() {
     assert_eq!(code.len(), 19);
     assert_eq!(ops::admin_code(&t.0).unwrap(), shown, "the code must stay the same until it is used");
     assert_eq!(t.json("state").get("owner"), &Json::Null);
-    let setup = "admin|setup|andre";
+    let setup = "admin|setup|robin";
     assert!(t.run(setup, "aaaa-bbbb-cccc-dddd\nlong enough\n").is_err());
     assert!(t.run(setup, "button\nlong enough\n").is_err(), "nobody pressed the button");
     assert!(t.run(setup, &format!("{code}\nshort\n")).is_err());
     t.run(setup, &format!("{}\nlong enough\n", code.to_uppercase())).unwrap();
     assert!(!t.0.has("/etc/feather/setup-code"));
-    assert_eq!(t.json("state").get("owner").as_str(), Some("andre"));
+    assert_eq!(t.json("state").get("owner").as_str(), Some("robin"));
     assert!(t.run(setup, &format!("{code}\nlong enough\n")).is_err(), "only once");
     assert!(t.run("admin|passwd", "wrong\nanother long one\n").is_err());
     t.run("admin|passwd", "long enough\nanother long one\n").unwrap();
     let stored = t.read("/etc/feather/admin");
     let (name, hash) = stored.split_once(':').unwrap();
-    assert_eq!((name, password::check("another long one", hash)), ("andre", Some(true)));
+    assert_eq!((name, password::check("another long one", hash)), ("robin", Some(true)));
     assert!(ops::admin_code(&t.0).unwrap().contains("already has an owner"));
     #[cfg(unix)]
     {
@@ -189,10 +189,10 @@ fn front_button() {
     let t = Tree::new("button");
     ops::button(&t.0).unwrap();
     t.put("/proc/uptime", "1301.0 1.0\n");
-    assert!(t.run("admin|setup|andre", "button\nlong enough\n").is_err(), "too late");
+    assert!(t.run("admin|setup|robin", "button\nlong enough\n").is_err(), "too late");
     ops::button(&t.0).unwrap();
     t.put("/proc/uptime", "1400.0 1.0\n");
-    t.run("admin|setup|andre", "button\nlong enough\n").unwrap();
+    t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
     assert!(!t.0.has(ops::CLAIM));
     // From now on the button copies a USB stick
     assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
@@ -204,7 +204,7 @@ fn finishing_needs_login_and_disks() {
     let t = Tree::new("finish");
     assert!(t.run("setup|finish", "").unwrap_err().contains("login"));
     ops::button(&t.0).unwrap();
-    t.run("admin|setup|andre", "button\nlong enough\n").unwrap();
+    t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
     t.run("name|my-nas", "").unwrap();
     t.put("/proc/self/mountinfo", "");
     assert!(t.run("setup|finish", "").unwrap_err().contains("disks"));
@@ -287,12 +287,12 @@ mod with_programs {
         let t = Tree::new("owner");
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
         ops::button(&t.0).unwrap();
-        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
-        assert!(t.read(USERS).contains("andre:MTIzNDU2Nzg5MA=="));
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        assert!(t.read(USERS).contains("robin:MTIzNDU2Nzg5MA=="));
         t.run("admin|passwd", "1234567890\n0987654321\n").unwrap();
-        assert!(t.read(USERS).contains("andre:MDk4NzY1NDMyMQ=="));
-        assert!(t.run("user|remove|andre", "").unwrap_err().contains("your own"));
-        assert!(t.run("user|passwd|andre", "12345678\n").unwrap_err().contains("your own"));
+        assert!(t.read(USERS).contains("robin:MDk4NzY1NDMyMQ=="));
+        assert!(t.run("user|remove|robin", "").unwrap_err().contains("your own"));
+        assert!(t.run("user|passwd|robin", "12345678\n").unwrap_err().contains("your own"));
     }
 
     #[test]
@@ -371,7 +371,7 @@ mod with_programs {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(t.calls().is_empty(), "during setup, both change only at the end");
         ops::button(&t.0).unwrap();
-        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
         assert_eq!(t.calls(), ["name apply my-nas"], "the answer leaves before the address changes");
         std::thread::sleep(std::time::Duration::from_millis(2500));
@@ -475,7 +475,13 @@ mod with_programs {
         t.put("/data", "ok");
         assert!(t.run("disks|plan|safe|sda|sdb", "").unwrap_err().contains("already set up"));
         t.put("/data", "none");
-        t.put("/etc/feather/feather.conf", "bay_controller = f1080000.sata\n");
+        assert!(t.run("disks|plan|safe|sda|sdb", "").is_ok(), "not our board, so all disks are inside");
+        t.put("/sys/class/scsi_host/host2/proc_name", "sata_mv\n");
+        fs::remove_dir_all(t.0.path("/sys/block/sda")).unwrap();
+        let near = "devices/platform/f1080000.sata/ata3/host2/target2:0:0/2:0:0:0/block/sda";
+        t.put(&format!("/sys/{near}/size"), "1953525168\n");
+        std::os::unix::fs::symlink(format!("../{near}"), t.0.path("/sys/block/sda")).unwrap();
+        assert!(t.run("disks|plan|single|sda", "").is_ok());
         // sdb hangs on another controller: eSATA
         fs::remove_dir_all(t.0.path("/sys/block/sdb")).unwrap();
         let far = "devices/pci0/ata9/host9/block/sdb";
@@ -489,7 +495,7 @@ mod with_programs {
     fn after_setup_the_password_is_needed() {
         let t = with_disks("repair");
         ops::button(&t.0).unwrap();
-        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
         t.put("/data", "degraded");
         let k = token(&t, "disks|plan|repair|sdb");
@@ -554,7 +560,7 @@ mod with_programs {
         let t = Tree::new("stick");
         ops::button(&t.0).unwrap();
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
-        t.run("admin|setup|andre", "button\n1234567890\n").unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
         let status = |s: &str| format!("echo '{{\"state\":\"{s}\",\"files\":12,\"skipped\":0,\"bytes\":5000,\"total\":9000,\"message\":\"\"}}' > $R/run/feather/usb.json");
         t.tool("/usr/lib/feather/usb-copy", "echo There is no USB stick. >&2; exit 1");
@@ -563,7 +569,7 @@ mod with_programs {
         let said = ops::button(&t.0).unwrap();
         assert!(said.contains("12 files") && said.contains("take it out"), "{said}");
         // Only the owner can open the copies
-        assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = andre\n\twrite list = andre\n"), "{}", t.conf());
+        assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
         ops::button(&t.0).unwrap();
         assert_eq!(t.conf().matches("[USB copies]").count(), 1);
     }

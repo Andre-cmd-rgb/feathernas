@@ -4,7 +4,7 @@ use feather_common::util::{read_small, write_atomic};
 use feather_common::{Msg, Res};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,9 +40,6 @@ impl Env {
     }
 
     /// The running system, not a copy for tests
-    pub fn real(&self) -> bool {
-        self.root == Path::new("/")
-    }
 
     pub fn has(&self, abs: &str) -> bool {
         self.path(abs).exists()
@@ -95,7 +92,7 @@ impl Env {
         let code = wait(&mut child, limit);
         let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
         if code != Some(0) {
-            eprintln!("feather-ctl: {tool} {}: ended with {code:?}: {}", args.join(" "), last_line(&err));
+            feather_common::log!("feather-ctl: {tool} {}: ended with {code:?}: {}", args.join(" "), last_line(&err));
         }
         Some(Ran { code, out, err })
     }
@@ -174,7 +171,7 @@ pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
 
 /// Details go to the log, the user gets a sentence they can act on.
 pub fn failed(what: &str, e: &std::io::Error) -> Msg {
-    eprintln!("feather-ctl: {what}: {e}");
+    feather_common::log!("feather-ctl: {what}: {e}");
     match e.kind() {
         std::io::ErrorKind::StorageFull => "There is no space left.".into(),
         std::io::ErrorKind::ReadOnlyFilesystem => "The disk cannot be written to right now.".into(),

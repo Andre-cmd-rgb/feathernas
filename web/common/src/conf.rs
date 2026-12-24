@@ -163,7 +163,7 @@ impl Conf {
             .rev()
             .find(|i| matches!(classify(&self.lines[*i]), Line::Value(..)))
             .or_else(|| self.header(section))
-            .ok_or("That share does not exist.")?;
+            .ok_or("That folder does not exist.")?;
         self.lines.insert(at + 1, line);
         Ok(())
     }

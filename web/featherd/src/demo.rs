@@ -1,0 +1,442 @@
+//! Made-up data for `--demo` and for tests. Everything is invented and lives in memory. The rules for
+//! names, folders and access are the real ones. Not part of the program for the NAS.
+
+use feather_common::cmd::{secret_lines, Cmd, Mode};
+use feather_common::conf::Conf;
+use feather_common::json::Json;
+use feather_common::settings::Net;
+use feather_common::shares::{self, Level, DATA};
+use feather_common::util::{hex, random};
+use feather_common::{names, obj, password, Res};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub const NAME: &str = "robin";
+pub const PASSWORD: &str = "feather-demo";
+const CODE: &str = "abcdefghjkmnpqrs";
+const TB: u64 = 1_000_204_886_016;
+/// The demo presses the button by itself this long after the page began to wait
+const PRESS_AFTER: Duration = Duration::from_secs(12);
+
+struct Work {
+    name: &'static str,
+    text: &'static str,
+    start: Instant,
+    takes: Duration,
+    percent: bool,
+    said: String,
+    result: Json,
+    after: fn(&mut Inner),
+    done: bool,
+}
+
+struct Inner {
+    trouble: bool,
+    conf: Conf,
+    users: Vec<String>,
+    login: Option<String>,
+    ready: bool,
+    host: String,
+    net: Net,
+    /// `mirror`, `stripe`, `separate`, `single`, or empty before the setup
+    mode: &'static str,
+    plan: Option<(String, Mode)>,
+    work: Option<Work>,
+    bins: Vec<String>,
+    update: bool,
+    checking: Option<Instant>,
+    waiting: Option<Instant>,
+    pressed: bool,
+    rev: u64,
+}
+
+pub struct Demo {
+    start: Instant,
+    inner: Mutex<Inner>,
+}
+
+fn sine(ms: u128, period: u64) -> u64 {
+    // 0 to 1000, from a small table: enough to look alive
+    const S: [u64; 13] = [500, 750, 933, 1000, 933, 750, 500, 250, 67, 0, 67, 250, 500];
+    let p = (ms as u64 % period) * 12_000 / period;
+    let (i, f) = ((p / 1000) as usize, p % 1000);
+    (S[i] * (1000 - f) + S[i + 1] * f) / 1000
+}
+
+impl Demo {
+    pub fn new(kind: &str) -> Demo {
+        let fresh = kind == "setup";
+        let mut conf = Conf::parse("[global]\n\tforce user = feather-files\n");
+        let user = |n: &str, l| (n.to_string(), l);
+        if !fresh {
+            let all = [user(NAME, Level::Write), user("dad", Level::Read), user("sam", Level::Write)];
+            let _ = shares::add(&mut conf, "Photos", "/srv/data/Photos", &all);
+            let _ = shares::add(&mut conf, "Documents", "/srv/data/Documents", &[user(NAME, Level::Write)]);
+            let _ = shares::add(&mut conf, "Films", "/srv/data/Films", &[user(NAME, Level::Write), user("sam", Level::Read)]);
+        }
+        Demo {
+            start: Instant::now(),
+            inner: Mutex::new(Inner {
+                trouble: kind == "trouble",
+                conf,
+                users: if fresh { vec![] } else { vec!["dad".into(), NAME.into(), "sam".into()] },
+                login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
+                ready: !fresh,
+                host: if fresh { "feathernas" } else { "nas" }.into(),
+                net: Net::Auto,
+                mode: if fresh { "" } else { "mirror" },
+                plan: None,
+                work: None,
+                bins: vec!["Photos".into()],
+                update: kind == "trouble",
+                checking: None,
+                waiting: None,
+                pressed: false,
+                rev: 1,
+            }),
+        }
+    }
+
+    /// Also finishes work whose time is over.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        let mut i = self.inner.lock().unwrap();
+        let over = i.work.as_ref().is_some_and(|w| !w.done && w.start.elapsed() >= w.takes);
+        if over {
+            let after = i.work.as_ref().map(|w| w.after);
+            if let Some(w) = &mut i.work {
+                w.done = true;
+            }
+            if let Some(f) = after {
+                f(&mut i);
+            }
+            i.rev += 1;
+        }
+        i
+    }
+
+    pub fn stored_login(&self) -> Option<String> {
+        self.lock().login.clone()
+    }
+
+    #[cfg(test)]
+    pub fn press(&self) {
+        self.lock().pressed = true;
+    }
+
+    pub fn pressed(&self) -> Option<u64> {
+        let mut i = self.lock();
+        let since = *i.waiting.get_or_insert_with(Instant::now);
+        (i.pressed || since.elapsed() > PRESS_AFTER).then_some(1)
+    }
+
+    pub fn live(&self, _: u128) -> Json {
+        let ms = self.start.elapsed().as_millis();
+        let i = self.lock();
+        let s = ms / 1000;
+        // Sent and received bytes are sums, so add up what the waves below would have moved
+        let sum = |f: &dyn Fn(u128) -> u64| (0..s).map(|t| f(t * 1000)).sum::<u64>() + f(ms) * (ms % 1000) as u64 / 1000;
+        let down = |t: u128| if (t / 1000 + 20) % 60 < 38 { 58_000_000 + 9_000 * sine(t, 9_000) } else { 300_000 + 900 * sine(t, 7_000) };
+        let up = |t: u128| if (t / 1000 + 31) % 50 < 16 { 24_000_000 + 6_000 * sine(t, 5_000) } else { 2_000_000 + 2_000 * sine(t, 11_000) };
+        let busy: u64 = (0..=s).map(|t| 24 + sine(t * 1000, 13_000) / 40).sum();
+        let volume = |used: u64, total: u64| Json::Arr(vec![Json::num(used), Json::num(total)]);
+        let volumes = match (i.mode, i.ready) {
+            ("", _) => vec![],
+            ("stripe", _) => vec![volume(39_000_000, 1_940_000_000_000)],
+            ("separate", _) => vec![volume(39_000_000, 970_000_000_000), volume(39_000_000, 970_000_000_000)],
+            (_, false) => vec![volume(39_000_000, 970_000_000_000)],
+            _ if i.trouble => vec![volume(921_000_000_000, 970_000_000_000)],
+            _ => vec![volume(242_600_000_000, 970_000_000_000)],
+        };
+        let work = |kind: &str, done: u64, minutes: u64| {
+            obj! { "kind": Json::str(kind), "done": Json::num(done), "minutes": Json::num(minutes) }
+        };
+        let array = |level: &str, places: u32, working: u32, disks: &[&str], work: Json| {
+            Json::Arr(vec![obj! {
+                "name": Json::str("md1"), "level": Json::str(level), "places": Json::num(places), "working": Json::num(working),
+                "failed": Json::Arr(vec![]), "disks": Json::Arr(disks.iter().map(|d| Json::str(*d)).collect()), "work": work,
+            }])
+        };
+        let arrays = match i.mode {
+            "mirror" if i.trouble => array("raid1", 2, 1, &["sda"], Json::Null),
+            "mirror" => {
+                let w = match i.checking {
+                    Some(t) => work("check", t.elapsed().as_secs().min(990), 141),
+                    None if !i.ready => work("resync", 4, 163),
+                    None => Json::Null,
+                };
+                array("raid1", 2, 2, &["sda", "sdb"], w)
+            }
+            "stripe" => array("raid0", 0, 0, &["sda", "sdb"], Json::Null),
+            // As the image builds it: a mirror with one place
+            "single" | "separate" => array("raid1", 1, 1, &["sda"], Json::Null),
+            _ => Json::Arr(vec![]),
+        };
+        let alerts = if i.trouble { vec![Json::str("The fan is slower than it should be. Clean it.")] } else { vec![] };
+        let job = i.work.as_ref().map_or(Json::Null, |w| {
+            let p = (w.start.elapsed().as_millis() * 100 / w.takes.as_millis().max(1)).min(99);
+            obj! {
+                "name": Json::str(w.name),
+                "state": Json::str(if w.done { "done" } else { "run" }),
+                "text": Json::str(if w.done { w.said.as_str() } else { w.text }),
+                "percent": if w.percent && !w.done { Json::num(p) } else { Json::Null },
+                "result": if w.done { w.result.clone() } else { Json::Null },
+                "at": Json::num(w.start.duration_since(self.start).as_millis()),
+            }
+        });
+        obj! {
+            "ms": Json::num(ms),
+            "up": Json::num(1_153_260 + s),
+            "cpu": Json::Arr(vec![Json::num(busy), Json::num((s + 1) * 100)]),
+            "memory": Json::Arr(vec![Json::num(96_000 + sine(ms, 40_000) * 6), Json::num(515_000)]),
+            "net": obj! { "rx": Json::num(sum(&up)), "tx": Json::num(sum(&down)), "link": Json::num(1), "speed": Json::num(1000) },
+            "volumes": Json::Arr(volumes),
+            "arrays": arrays,
+            "chip": Json::num(54),
+            "fan": Json::Bool(true),
+            "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
+            "alerts": Json::Arr(alerts),
+            "job": job,
+            "rev": Json::Str(i.rev.to_string()),
+        }
+    }
+
+    fn scan(i: &Inner) -> Json {
+        let state = |bay: u64| match i.mode {
+            "" => ("foreign", if bay == 1 { "QNAP system" } else { "ntfs" }),
+            "single" if bay == 2 => ("blank", ""),
+            _ if i.trouble && bay == 2 => ("blank", ""),
+            _ => ("member", ""),
+        };
+        let disk = |bay: u64| {
+            let s = state(bay);
+            obj! {
+                "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
+                "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
+                "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
+            }
+        };
+        let modes: &[&str] = if i.mode.is_empty() { &["mirror", "separate", "stripe", "single"] } else { &[] };
+        obj! {
+            "data": Json::str(if i.mode.is_empty() { "none" } else if i.trouble { "degraded" } else { "ok" }),
+            "mode": Json::str(i.mode),
+            "modes": Json::Arr(modes.iter().map(|m| Json::str(*m)).collect()),
+            "disks": Json::Arr(vec![disk(1), disk(2)]),
+        }
+    }
+
+    pub fn state(&self) -> Json {
+        let i = self.lock();
+        let list = shares::list(&i.conf, &i.users).into_iter().map(|s| {
+            let bin = i.bins.contains(&s.name);
+            let Json::Obj(mut o) = s.json() else { return Json::Null };
+            o.push(("bin".into(), Json::Bool(bin)));
+            Json::Obj(o)
+        });
+        let now = 1_798_110_000 + self.start.elapsed().as_secs();
+        let disk = |bay: u64, hours: u64, temp: u64, moved: u64| {
+            obj! {
+                "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
+                "model": Json::str("ST1000VX000-1CU1"), "bay": Json::num(bay), "usb": Json::Bool(false),
+                "health": obj! {
+                    "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
+                    "health": Json::str(if moved > 0 { "watch" } else { "good" }), "hours": Json::num(hours),
+                    "temp": Json::num(temp), "moved": Json::num(moved), "waiting": Json::num(0),
+                },
+            }
+        };
+        obj! {
+            "now": Json::num(now),
+            "conf": obj! {
+                "owner": Json::opt_str(i.login.as_ref().and_then(|l| Some(l.split_once(':')?.0))),
+                "ready": Json::Bool(i.ready),
+                "name": Json::str(&i.host),
+                "network": i.net.words().map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
+                "sharing": Json::Bool(true),
+                "bad_line": Json::Null,
+                "can_rescue": Json::Bool(true),
+                "can_update": Json::Bool(true),
+                "can_bin": Json::Bool(true),
+                "can_address": Json::Bool(true),
+                "update_state": Json::str("good"),
+                "other_version": Json::str("2026.11.30"),
+                "version": Json::str("2026.12.24"),
+                "built": Json::num(now - if i.trouble { 130 } else { 5 } * 86400),
+                "users": Json::Arr(i.users.iter().map(Json::str).collect()),
+                "shares": Json::Arr(list.collect()),
+            },
+            "disks": Json::Arr(vec![disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)]),
+            "scan": Self::scan(&i),
+            "update": obj! {
+                "checked": Json::num(now - 7200), "online": Json::Bool(true),
+                "version": Json::str(if i.update { "2027.01.03" } else { "" }),
+                "notes": Json::str("Newer kernel with security fixes"),
+            },
+            "check": Json::num(now - 23 * 86400),
+            "trial": Json::Bool(false),
+        }
+    }
+
+    pub fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
+        let secrets = secret_lines(stdin, cmd.secrets())?;
+        let mut i = self.lock();
+        i.rev += 1;
+        let i = &mut *i;
+        let work = |i: &mut Inner, name, text, secs, percent, said: &str, result, after| {
+            if i.work.as_ref().is_some_and(|w| !w.done) {
+                return Err("The NAS is still busy with something else. Try again when it is done.".into());
+            }
+            let takes = Duration::from_secs(secs);
+            i.work = Some(Work { name, text, start: Instant::now(), takes, percent, said: said.into(), result, after, done: false });
+            Ok(String::new())
+        };
+        let ok = Ok(String::new());
+        let known = |i: &Inner, n: &str| {
+            if i.users.iter().any(|u| u == n) { Ok(()) } else { Err(format!("{n} does not exist any more.")) }
+        };
+        let owner = i.login.as_ref().and_then(|l| Some(l.split_once(':')?.0.to_string()));
+        let check = |i: &Inner, pw: &str| {
+            let hash = i.login.as_ref().and_then(|l| Some(l.split_once(':')?.1.to_string())).unwrap_or_default();
+            if password::check(pw, &hash) == Some(true) { Ok(()) } else { Err("The password is not right.") }
+        };
+        match cmd {
+            Cmd::ShareAdd { name, second, access } => {
+                let path = format!("{}/{name}", DATA[*second as usize]);
+                shares::add(&mut i.conf, name, &path, access)?;
+                ok
+            }
+            Cmd::ShareRename { old, new } => shares::rename(&mut i.conf, old, new).and(ok),
+            Cmd::ShareRemove { name } => shares::remove(&mut i.conf, name).and(ok),
+            Cmd::ShareAccess { name, access } => shares::set_access(&mut i.conf, name, access).and(ok),
+            Cmd::ShareBin { name, on } => {
+                shares::find(&i.conf, name)?;
+                i.bins.retain(|b| b != name);
+                if *on {
+                    i.bins.push(name.clone());
+                }
+                ok
+            }
+            Cmd::ShareEmptyBin { .. } => {
+                work(i, "bin", "Emptying the recycle bin", 3, false, "The recycle bin is empty. 12 files deleted.", Json::Null, |_| ())
+            }
+            Cmd::UserAdd { name, access } => {
+                names::password(secrets[0])?;
+                if i.users.contains(name) {
+                    return Err("There is already a person with that name.".into());
+                }
+                i.users.push(name.clone());
+                i.users.sort();
+                let users = i.users.clone();
+                shares::set_user_access(&mut i.conf, name, access, &users).and(ok)
+            }
+            Cmd::UserRemove { name } => {
+                known(i, name)?;
+                if owner.as_deref() == Some(name) {
+                    return Err("This is your own login. It cannot be removed.".into());
+                }
+                i.users.retain(|u| u != name);
+                shares::forget_user(&mut i.conf, name).and(ok)
+            }
+            Cmd::UserPasswd { name } => {
+                known(i, name)?;
+                names::password(secrets[0]).and(ok)
+            }
+            Cmd::UserAccess { name, access } => {
+                let users = i.users.clone();
+                shares::set_user_access(&mut i.conf, name, access, &users).and(ok)
+            }
+            Cmd::AdminSetup { name } => {
+                if secrets[0] != "button" && secrets[0] != CODE {
+                    return Err("That setup code is not right.".into());
+                }
+                let h = password::hash_with(names::admin_password(secrets[1])?, 10).map_err(|e| e.to_string())?;
+                i.login = Some(format!("{name}:{h}"));
+                i.users = vec![name.clone()];
+                ok
+            }
+            Cmd::AdminPasswd => {
+                check(i, secrets[0])?;
+                let h = password::hash_with(names::admin_password(secrets[1])?, 10).map_err(|e| e.to_string())?;
+                i.login = Some(format!("{}:{h}", owner.unwrap_or_default()));
+                ok
+            }
+            Cmd::HostName { name } => {
+                i.host = name.clone();
+                ok
+            }
+            Cmd::Network { net } => {
+                i.net = net.clone();
+                ok
+            }
+            Cmd::DisksPlan { mode, disks } => {
+                let mut t = [0; 16];
+                random(&mut t).map_err(|e| e.to_string())?;
+                i.plan = Some((hex(&t), *mode));
+                let all = Self::scan(i);
+                let hit = |d: &&Json| disks.iter().any(|x| d.get("dev").as_str() == Some(x));
+                let picked = all.get("disks").items().iter().filter(hit).cloned().collect();
+                Ok(obj! { "token": Json::Str(hex(&t)), "disks": Json::Arr(picked) }.text())
+            }
+            Cmd::DisksCreate { token } => {
+                if i.ready {
+                    check(i, secrets[0])?;
+                }
+                let (t, mode) = i.plan.take().ok_or("Look at the list of disks again.")?;
+                if t != *token {
+                    return Err("Look at the list of disks again.".into());
+                }
+                let done: fn(&mut Inner) = match mode {
+                    Mode::Safe => |i| i.mode = "mirror",
+                    Mode::Big => |i| i.mode = "stripe",
+                    Mode::Separate => |i| i.mode = "separate",
+                    Mode::Single => |i| i.mode = "single",
+                    Mode::Repair => |i| (i.trouble, i.mode) = (false, "mirror"),
+                };
+                work(i, "disks", "Setting up the disks", 6, false, "", Json::Null, done)
+            }
+            Cmd::DisksSpeed { disk } => {
+                let r = obj! {
+                    "dev": Json::str(disk), "seq": Json::str("1"),
+                    "start": Json::num(171), "middle": Json::num(138), "end": Json::num(82),
+                };
+                work(i, "speed", "Reading from the disk", 5, true, "", r, |_| ())
+            }
+            Cmd::DisksCheck => {
+                i.checking = Some(Instant::now());
+                ok
+            }
+            Cmd::UsbCopy => work(
+                i, "usb", "Copying the USB stick", 9, true,
+                "The USB stick is copied: 214 files, in the folder USB copies. You can take it out.", Json::Null, |_| (),
+            ),
+            Cmd::UpdatesCheck => work(i, "update-check", "Looking for updates", 2, false, "", Json::Null, |i| i.update = true),
+            Cmd::UpdatesInstall => work(
+                i, "update", "Downloading and checking the update", 7, true,
+                "The update is in place. The NAS restarts now.", Json::Null, |i| i.update = false,
+            ),
+            Cmd::SetupFinish => {
+                i.ready = true;
+                ok
+            }
+            Cmd::PowerRestart | Cmd::PowerOff | Cmd::RescueOnce | Cmd::UpdatesUndo => {
+                Err("This is only a demo, there is no NAS to restart.".into())
+            }
+            Cmd::DisksScan | Cmd::DisksAdopt { .. } | Cmd::NetworkKeep => ok,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_valid_json() {
+        for kind in ["", "setup", "trouble"] {
+            let d = Demo::new(kind);
+            for j in [d.live(0), d.state()] {
+                assert_eq!(Json::parse(&j.text()), Some(j));
+            }
+        }
+        assert!((0..20_000).all(|t| sine(t, 9_000) <= 1000));
+    }
+}

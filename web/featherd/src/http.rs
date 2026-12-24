@@ -405,6 +405,46 @@ mod tests {
         assert!(form("a=b&".repeat(101).trim_end_matches('&').as_bytes()).is_none());
     }
 
+    /// A panic would end the program, so nothing that comes in may cause one
+    #[test]
+    fn random_damage() {
+        let good: [&[u8]; 3] = [
+            b"POST /api/do?x HTTP/1.1\r\nHost: nas.local:80\r\nOrigin: http://nas.local\r\nCookie: feather=00112233445566778899aabbccddeeff; a=b\r\nContent-Length: 12\r\nConnection: close\r\n\r\na=b&s=%C3%A4",
+            b"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n",
+            b"a=share&a=add&a=x%20y&s=%C3%A4+1",
+        ];
+        let odd = b"\r\n\0 :;=%&/[].\xff\x80-+0a";
+        let mut seed = 1u32;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let set = feather_common::settings::Settings::default();
+        for i in 0..60_000 {
+            let mut b = good[i % 3].to_vec();
+            for _ in 0..=next(4) {
+                if b.is_empty() {
+                    break;
+                }
+                let at = next(b.len());
+                match next(4) {
+                    0 => b[at] = odd[next(odd.len())],
+                    1 => b.insert(at, odd[next(odd.len())]),
+                    2 => drop(b.remove(at)),
+                    _ => b.truncate(at + 1),
+                }
+            }
+            if let Ok(Some((r, n))) = parse(&b) {
+                assert!(n <= b.len() && r.length <= MAX_BODY);
+                crate::auth::good_host(&r.host, "nas", &set);
+                crate::auth::Sessions::default().find(r.cookie.as_deref(), Instant::now());
+            }
+            let _ = form(&b);
+        }
+    }
+
     #[test]
     fn answers() {
         let b = Response::json(200, "{}".into()).bytes(false, true);

@@ -279,7 +279,7 @@ mod tests {
             "user|remove|anna",
             "user|passwd|anna",
             "user|access|anna|Family videos=read|x=none",
-            "admin|setup|andre",
+            "admin|setup|robin",
             "admin|passwd",
             "name|nas",
             "network|auto",

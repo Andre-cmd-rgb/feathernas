@@ -1,4 +1,6 @@
 //! feather-ctl: the only part of featherNAS's web page that runs as root.
+// On other systems it is only built for its tests
+#![cfg_attr(not(unix), allow(dead_code))]
 
 mod disks;
 mod env;
@@ -58,11 +60,11 @@ Login for the web page
 For the image: serve (service), button copy (front button), status publish";
 
 fn main() -> ExitCode {
-    // New files are for root only until they get their real mode
+    // Every file gets its mode explicitly. This is for the image's scripts that we start
     #[cfg(unix)]
     // SAFETY: umask has no preconditions.
     unsafe {
-        libc::umask(0o077);
+        libc::umask(0o022);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args: Vec<&str> = args.iter().map(String::as_str).collect();

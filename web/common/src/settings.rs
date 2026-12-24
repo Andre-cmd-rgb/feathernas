@@ -1,5 +1,7 @@
 //! Our two small settings files, both `name = value` lines where `#` starts a comment.
-//! `/etc/feather/feather.conf` belongs to the image, `/etc/feather/network` to the web page.
+//! `feather.conf` describes the machine: `/usr/share/feather/feather.conf` comes with the image, and
+//! `/etc/feather/feather.conf` can change single lines of it. `/etc/feather/network` belongs to the
+//! web page.
 
 use crate::Res;
 use std::net::Ipv4Addr;
@@ -15,10 +17,7 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
-    /// Part of the device path of the controller with the disk bays, such as `f1080000.sata`.
-    /// Disks anywhere else (eSATA, USB) are never used in an array. Empty: every SATA disk is inside.
-    pub bay_controller: String,
-    /// Set if the first port of that controller is bay 2
+    /// Set if the first port of the disk controller is the bay that the case calls 2
     pub swap_bays: bool,
     /// Set if the kernel moves deleted files to the recycle bin
     pub recycle_bin: bool,
@@ -33,7 +32,6 @@ impl Settings {
         let mut bad = vec![];
         for (n, k, v) in lines(text) {
             match (k, v) {
-                ("bay_controller", v) => s.bay_controller = v.to_string(),
                 ("swap_bays", "yes" | "no") => s.swap_bays = v == "yes",
                 ("recycle_bin", "yes" | "no") => s.recycle_bin = v == "yes",
                 ("hosts", v) => s.hosts = v.split_whitespace().map(str::to_ascii_lowercase).collect(),
@@ -44,10 +42,14 @@ impl Settings {
     }
 
     pub fn load(root: &Path) -> Settings {
-        let text = crate::util::read_small(&root.join("etc/feather/feather.conf"), 16 * 1024).unwrap_or_default();
+        let mut text = String::new();
+        for dir in ["usr/share/feather", "etc/feather"] {
+            text += &crate::util::read_small(&root.join(dir).join("feather.conf"), 16 * 1024).unwrap_or_default();
+            text.push('\n');
+        }
         let (s, bad) = Settings::parse(&text);
         for b in bad {
-            eprintln!("{b}");
+            crate::log!("{b}");
         }
         s
     }
@@ -123,9 +125,8 @@ mod tests {
 
     #[test]
     fn settings() {
-        let (s, bad) = Settings::parse("# x\nbay_controller = f1080000.sata # bays\nswap_bays = yes\nhosts = NAS.example.org b\n");
+        let (s, bad) = Settings::parse("# x\nswap_bays = yes # here\nhosts = NAS.example.org b\n");
         assert!(bad.is_empty());
-        assert_eq!(s.bay_controller, "f1080000.sata");
         assert!(s.swap_bays);
         assert_eq!(s.hosts, ["nas.example.org", "b"]);
         let (s, bad) = Settings::parse("swap_bays = maybe\nzzz\n");

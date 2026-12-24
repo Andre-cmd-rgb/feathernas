@@ -96,7 +96,7 @@ fn mix(h: u64, b: &[u8]) -> u64 {
 }
 
 /// Files whose change means that the page should ask for `state` again
-const WATCHED: [&str; 6] = ["state", "disks", "smart", "updates", "check", "network-trial"];
+const WATCHED: [&str; 6] = ["state", "disks", "smart", "update", "check", "network.good"];
 
 impl Sys {
     fn read(&self, abs: &str) -> String {
@@ -104,7 +104,7 @@ impl Sys {
     }
 
     fn run_file(&self, name: &str) -> PathBuf {
-        self.root.join("run/feather").join(if name.contains('-') { name.to_string() } else { format!("{name}.json") })
+        self.root.join("run/feather").join(if name.contains('.') { name.to_string() } else { format!("{name}.json") })
     }
 
     pub fn json(&self, name: &str) -> Json {
@@ -122,7 +122,7 @@ impl Sys {
     }
 
     pub fn trial(&self) -> bool {
-        self.run_file("network-trial").exists()
+        self.run_file("network.good").exists()
     }
 
     fn revision(&self, md: &str) -> String {
@@ -204,7 +204,7 @@ impl Sys {
             "conf": self.json("state"),
             "disks": Json::Arr(disks.collect()),
             "scan": self.json("disks"),
-            "updates": self.json("updates"),
+            "update": self.json("update"),
             "check": self.json("check").get("at").clone(),
             "trial": Json::Bool(self.trial()),
         }
@@ -267,7 +267,7 @@ mod tests {
         put("run/feather/alerts/smart-sda", "Disk 1 is failing.\nmore\n");
         put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
         put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");
-        put("run/feather/state.json", "{\"owner\":\"andre\"}");
+        put("run/feather/state.json", "{\"owner\":\"robin\"}");
         put("run/feather/claim", "250\n");
         for (d, m) in [("sda", "ST1000VX000-1CU1"), ("sdb", "OTHER")] {
             put(&format!("sys/block/{d}/size"), "1953525168\n");
@@ -282,7 +282,7 @@ mod tests {
         let t = s.state();
         assert_eq!(t.get("disks").items()[0].get("health").get("health").as_str(), Some("good"));
         assert_eq!(t.get("disks").items()[1].get("health"), &Json::Null);
-        assert_eq!(t.get("conf").get("owner").as_str(), Some("andre"));
+        assert_eq!(t.get("conf").get("owner").as_str(), Some("robin"));
         assert_eq!((s.pressed(300), s.pressed(10)), (Some(250), None));
 
         let before = l.get("rev").clone();

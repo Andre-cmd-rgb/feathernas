@@ -47,7 +47,7 @@ where
         match &r {
             Ok((text, data)) => job.write("done", text, None, data.clone()),
             Err(e) => {
-                eprintln!("feather-ctl: {name}: {e}");
+                feather_common::log!("feather-ctl: {name}: {e}");
                 job.write("failed", e, None, Json::Null);
             }
         }

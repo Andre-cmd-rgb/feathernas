@@ -1,0 +1,68 @@
+//! Puts `ui/index.html`, `app.css` and `app.js` into one file, compresses it and writes the content
+//! security policy with the hashes of script and style. No other tools are needed.
+
+use sha2::{Digest, Sha256};
+use std::{env, fs, path::Path};
+
+fn read(name: &str) -> String {
+    println!("cargo:rerun-if-changed=ui/{name}");
+    fs::read_to_string(Path::new("ui").join(name)).unwrap().replace('\r', "")
+}
+
+/// Drops indentation, empty lines and lines that are only a comment. So no text in the sources may
+/// span several lines.
+fn slim(s: &str, comment: &str) -> String {
+    let keep = |l: &&str| !l.is_empty() && !l.starts_with(comment);
+    s.lines().map(str::trim).filter(keep).collect::<Vec<_>>().join("\n")
+}
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::new();
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            o.push(if i <= c.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    o
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    !b.iter().fold(!0u32, |mut c, x| {
+        c ^= *x as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
+        }
+        c
+    })
+}
+
+fn main() {
+    let css = slim(&read("app.css"), "/*");
+    let js = slim(&read("app.js"), "//");
+    assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
+    let html = slim(&read("index.html"), "<!--");
+    let page = html.replace("@CSS@", &css).replace("@JS@", &js);
+    assert!(page.contains(&css) && page.contains(&js));
+
+    let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
+    let policy = format!(
+        "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; img-src data:; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        hash(&js),
+        hash(&css)
+    );
+
+    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255];
+    gz.extend(miniz_oxide::deflate::compress_to_vec(page.as_bytes(), 10));
+    gz.extend(crc32(page.as_bytes()).to_le_bytes());
+    gz.extend((page.len() as u32).to_le_bytes());
+
+    let out = env::var("OUT_DIR").unwrap();
+    let out = Path::new(&out);
+    let tag = Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    fs::write(out.join("page.gz"), &gz).unwrap();
+    fs::write(out.join("policy.txt"), policy).unwrap();
+    fs::write(out.join("etag.txt"), format!("\"{tag}\"")).unwrap();
+}

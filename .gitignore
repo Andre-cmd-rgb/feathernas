@@ -8,3 +8,7 @@ zImage*
 mtd*.bin
 config.local
 *.key
+
+.work/
+/bench/**/*.ko
+*.o

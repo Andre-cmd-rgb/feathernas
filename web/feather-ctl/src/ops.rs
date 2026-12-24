@@ -79,7 +79,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     };
     // Also after a failure: part of the change may have been made
     if let Err(e) = publish(env) {
-        eprintln!("feather-ctl: {e}");
+        feather_common::log!("feather-ctl: {e}");
     }
     match r {
         Ok(m) if !keep(env) && m.is_empty() => {
@@ -161,7 +161,7 @@ pub fn owner(env: &Env) -> Res<(u32, u32)> {
     match (env.id("/etc/passwd", FILE_OWNER), env.id("/etc/group", FILE_OWNER)) {
         (Some(u), Some(g)) => Ok((u, g)),
         _ => {
-            eprintln!("feather-ctl: the account {FILE_OWNER} is missing");
+            feather_common::log!("feather-ctl: the account {FILE_OWNER} is missing");
             Err("This system is not set up for folders yet.".into())
         }
     }
@@ -210,12 +210,13 @@ fn folder(p: &Path, uid: u32, gid: u32) -> Res<String> {
     }
 }
 
-/// Gives a new folder to the account that owns all shared files.
+/// Gives a new folder to the account that owns all shared files. Nobody else can look inside, also not
+/// the web page.
 #[cfg(unix)]
 pub fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{lchown, PermissionsExt};
     lchown(p, Some(uid), Some(gid))?;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o775))
+    fs::set_permissions(p, fs::Permissions::from_mode(0o770))
 }
 
 #[cfg(not(unix))]
@@ -310,8 +311,8 @@ pub fn tidy_bins(env: &Env) {
             if is_real_dir(&p) {
                 match empty(&p, Some(limit)) {
                     Ok(0) => {}
-                    Ok(n) => eprintln!("feather-ctl: {n} old files removed from the recycle bin of {}", s.name),
-                    Err(e) => eprintln!("feather-ctl: recycle bin of {}: {e}", s.name),
+                    Ok(n) => feather_common::log!("feather-ctl: {n} old files removed from the recycle bin of {}", s.name),
+                    Err(e) => feather_common::log!("feather-ctl: recycle bin of {}: {e}", s.name),
                 }
             }
         }
@@ -429,16 +430,15 @@ fn check_admin(env: &Env, pw: &str) -> Res<String> {
     }
 }
 
-/// The same person also opens the shared folders with the same password.
-fn also_for_files(env: &Env, name: &str, pw: &str) {
-    if env.tool("ksmbd.adduser").is_none() {
-        return;
+/// The same person also opens the shared folders with the same password. Done before the login itself
+/// is stored, so that both change or none.
+fn also_for_files(env: &Env, name: &str, pw: &str) -> Res<()> {
+    if env.tool("ksmbd.adduser").is_some() {
+        let flag = if users(env).iter().any(|u| u == name) { "-u" } else { "-a" };
+        adduser(env, flag, name, Some(pw))?;
+        reload(env);
     }
-    let flag = if users(env).iter().any(|u| u == name) { "-u" } else { "-a" };
-    if let Err(e) = adduser(env, flag, name, Some(pw)) {
-        eprintln!("feather-ctl: file sharing login for {name}: {e}");
-    }
-    reload(env);
+    Ok(())
 }
 
 fn admin_setup(env: &Env, name: &str, proof: &str, pw: &str) -> Res<String> {
@@ -458,7 +458,7 @@ fn admin_setup(env: &Env, name: &str, proof: &str, pw: &str) -> Res<String> {
             return Err("That setup code is not right.".into());
         }
     }
-    also_for_files(env, name, pw);
+    also_for_files(env, name, pw)?;
     store_admin(env, name, pw)?;
     for f in [CODE, CLAIM] {
         let _ = fs::remove_file(env.path(f));
@@ -485,8 +485,8 @@ pub fn button(env: &Env) -> Res<String> {
 fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
     names::admin_password(new)?;
     let name = check_admin(env, old)?;
+    also_for_files(env, &name, new)?;
     store_admin(env, &name, new)?;
-    also_for_files(env, &name, new);
     Ok(String::new())
 }
 
