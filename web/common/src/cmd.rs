@@ -44,6 +44,23 @@ impl Mode {
     }
 }
 
+/// Torrents and the VPN, see `feather-ctl/src/vpn`. A secret comes as one line on stdin, sealed by the page
+#[derive(Debug, Clone, PartialEq)]
+pub enum Vpn {
+    /// Makes a key for one secret and returns its public half
+    Key,
+    /// WireGuard file of a provider on stdin, or several with the same key
+    File,
+    /// Another server, if the files name more than one
+    Next,
+    /// Asks now which address others see
+    Check,
+    /// Forgets the key
+    Forget,
+    /// How torrents go out: through the VPN only, or through the normal network
+    Way { open: bool },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
     /// `second`: on the second disk, when both disks are separate
@@ -107,6 +124,7 @@ pub enum Cmd {
     PowerRestart,
     PowerOff,
     RescueOnce,
+    Vpn(Vpn),
 }
 
 const BAD: Msg = Msg::Borrowed("The NAS did not understand that request.");
@@ -227,6 +245,17 @@ impl Cmd {
             ["power", "restart"] => Cmd::PowerRestart,
             ["power", "off"] => Cmd::PowerOff,
             ["rescue-once"] => Cmd::RescueOnce,
+            ["vpn", rest @ ..] => Cmd::Vpn(match rest {
+                ["key"] => Vpn::Key,
+                ["file"] => Vpn::File,
+                ["next"] => Vpn::Next,
+                ["check"] => Vpn::Check,
+                ["forget"] => Vpn::Forget,
+                ["way", "vpn"] => Vpn::Way { open: false },
+                // Others see the address of the home then. So never by a slip
+                ["way", "open", "sure"] => Vpn::Way { open: true },
+                _ => return Err(BAD),
+            }),
             _ => return Err(BAD),
         })
     }
@@ -284,6 +313,15 @@ impl Cmd {
             Cmd::PowerRestart => own(&["power", "restart"]),
             Cmd::PowerOff => own(&["power", "off"]),
             Cmd::RescueOnce => own(&["rescue-once"]),
+            Cmd::Vpn(v) => match v {
+                Vpn::Key => own(&["vpn", "key"]),
+                Vpn::File => own(&["vpn", "file"]),
+                Vpn::Next => own(&["vpn", "next"]),
+                Vpn::Check => own(&["vpn", "check"]),
+                Vpn::Forget => own(&["vpn", "forget"]),
+                Vpn::Way { open: false } => own(&["vpn", "way", "vpn"]),
+                Vpn::Way { open: true } => own(&["vpn", "way", "open", "sure"]),
+            },
         }
     }
 
@@ -291,6 +329,7 @@ impl Cmd {
     pub fn secrets(&self) -> usize {
         match self {
             Cmd::UserAdd { .. } | Cmd::UserPasswd { .. } | Cmd::DisksCreate { .. } => 1,
+            Cmd::Vpn(Vpn::File) => 1,
             Cmd::AdminSetup { .. } | Cmd::AdminPasswd => 2,
             _ => 0,
         }
@@ -372,6 +411,13 @@ mod tests {
             "power|restart",
             "power|off",
             "rescue-once",
+            "vpn|key",
+            "vpn|file",
+            "vpn|next",
+            "vpn|check",
+            "vpn|forget",
+            "vpn|way|vpn",
+            "vpn|way|open|sure",
         ] {
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Cmd::parse(&v).unwrap().args(), v);
@@ -393,6 +439,8 @@ mod tests {
             "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
             "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",
             "disks|adopt|../x", "share|bin|x", "share|bin|x|maybe", "share|empty-bin|x|yes", "disks|speed|sda/../sdb", "smart|sda", "job|disks", "share|add|x\n[y]",
+            "vpn", "vpn|key|x", "vpn|file|x", "vpn|forget|x",
+            "vpn|way", "vpn|way|open", "vpn|way|open|yes", "vpn|way|vpn|sure", "vpn|run", "vpn|file|/etc/passwd",
         ] {
             let v: Vec<&str> = a.split('|').collect();
             assert!(Cmd::parse(&v).is_err(), "{a:?} must be refused");

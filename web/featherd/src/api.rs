@@ -8,6 +8,7 @@
 //! | `POST /api/claim` | same origin | creates the login (first start only) |
 //! | `POST /api/login` | same origin | signs in |
 //! | `GET /api/live`, `/api/state` | session | numbers and settings |
+//! | `GET /api/vpn` | session | the VPN of the torrents: which way they go, and how the tunnel is |
 //! | `POST /api/do`, `/api/logout` | same origin, session, token | one change |
 //! | `POST /api/files`, `/api/put` | same origin, session, token | files in the shared folders, see `files.rs` |
 //! | `GET /get/ID` | session | a download that was prepared with `/api/files` |
@@ -156,6 +157,14 @@ impl App {
         }
     }
 
+    fn vpn(&self) -> Json {
+        match &self.source {
+            Source::System(s) => s.vpn(),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.vpn(),
+        }
+    }
+
     fn conf(&self) -> Json {
         match &self.source {
             Source::System(s) => s.json("state"),
@@ -230,7 +239,7 @@ impl App {
             ("/api/button", false, _) => self.button(r, ip, &conf),
             ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
             ("/api/login", false, _) => self.login(r, ip, local, &conf),
-            ("/api/live" | "/api/past" | "/api/past/day" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
+            ("/api/live" | "/api/past" | "/api/past/day" | "/api/state" | "/api/vpn" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
             ("/api/live", true, _) => {
                 self.keep_address(&conf, local);
                 Response::json(200, self.live().text())
@@ -238,6 +247,7 @@ impl App {
             ("/api/past", true, _) => Response::json(200, self.past(false).text()),
             ("/api/past/day", true, _) => Response::json(200, self.past(true).text()),
             ("/api/state", true, _) => Response::json(200, self.state().text()),
+            ("/api/vpn", true, _) => Response::json(200, self.vpn().text()),
             ("/api/do" | "/api/logout" | FILES | PUT, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
             }
@@ -550,7 +560,7 @@ mod tests {
         let (s, hello) = b.get("/api/hello");
         assert_eq!((s, hello.get("phase").as_str()), (200, Some("ready")));
         assert_eq!((hello.get("token"), hello.get("user")), (&Json::Null, &Json::Null));
-        for p in ["/api/live", "/api/state", "/api/past", "/api/past/day"] {
+        for p in ["/api/live", "/api/state", "/api/past", "/api/past/day", "/api/vpn"] {
             assert_eq!(b.get(p).0, 401);
         }
         for p in ["/api/do", "/api/logout"] {
