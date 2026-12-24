@@ -9,11 +9,11 @@ async function test() {
 	const top = id => Math.max(...all(`#${id} text[text-anchor=end]`).map(t => +t.textContent || 0));
 	const choose = (id, name) => by(name, $('#' + id).closest('.card')).click();
 	// 300 times 2 seconds: 82 MB/s to the PC, 20 % busy
-	const steady = (n, tx) => Array.from({ length: n }, () => [tx, 2000, 200, 250, 55, 34]);
+	const steady = (n, tx) => Array.from({ length: n }, () => [tx, 2000, 200, 250, 55, 34, null]);
 	nas.ms = 9e7; nas.short = steady(300, 20000);
 	// A day: quiet, with short copies 5 hours ago, and one hour in which the processor was not known
 	const copied = i => Math.abs(i - 1140) < 5;
-	nas.day = Array.from({ length: 1440 }, (_, i) => { const mean = [copied(i) ? 900 : 10, 5, i > 200 && i < 260 ? null : 100, 250, 50, 30]; return [mean, mean.map((x, k) => k === 0 && copied(i) ? 27000 : x)]; }).flat();
+	nas.day = Array.from({ length: 1440 }, (_, i) => { const mean = [copied(i) ? 900 : 10, 5, i > 200 && i < 260 ? null : 100, 250, 50, 30, 31]; return [mean, mean.map((x, k) => k === 0 && copied(i) ? 27000 : x)]; }).flat();
 	await wait(300); await start(); await wait(100);
 
 	await one('first', async () => {

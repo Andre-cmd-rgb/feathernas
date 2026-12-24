@@ -24,7 +24,7 @@ nas.lines = lines => {
 	let i = 0;
 	return new Response(new ReadableStream({ pull(c) { if (i >= b.length) return c.close(); c.enqueue(b.slice(i, i += size)); } }));
 };
-// What it has written down for the graphs: lists of [tx, rx, cpu, mem, chip, disk] as in past.rs, the newest last. null: not known.
+// What it has written down for the graphs: lists of [tx, rx, cpu, mem, chip, d1, d2] as in past.rs, the newest last. null: not known.
 // In `day`, every second one has the highest values
 nas.short = nas.day = [];
 T.past = (points, step) => {

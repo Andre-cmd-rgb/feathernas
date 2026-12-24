@@ -12,9 +12,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+/// Name and temperature of a disk
+type Warm = Option<(String, Option<u64>)>;
+
 pub struct Sys {
     pub root: PathBuf,
     pub set: Settings,
+    /// Of the disks in the two bays, and when that file was written
+    warm: std::sync::Mutex<(Option<std::time::SystemTime>, [Warm; 2])>,
     #[cfg(target_os = "linux")]
     pub files: crate::nas_files::NasFiles,
 }
@@ -111,6 +116,7 @@ impl Sys {
             files: crate::nas_files::NasFiles::new(&root),
             root,
             set,
+            warm: Default::default(),
         }
     }
 
@@ -171,16 +177,31 @@ impl Sys {
         format!("{h:x}")
     }
 
-    /// What the graphs need, every 2 seconds. The hottest disk is what the kernel already knew, see `board.json`
+    /// What the last look at the disks has found, which happens every half an hour. The file is large, so it is only read
+    /// when it is a new one. A disk that sleeps is not asked, and what it had before says nothing about now
+    fn warmth(&self, board: &Json) -> [Option<u64>; 2] {
+        let mut warm = self.warm.lock().unwrap_or_else(|e| e.into_inner());
+        let written = fs::metadata(self.run_file("smart")).and_then(|m| m.modified()).ok();
+        if warm.0 != written {
+            let (smart, disks) = (self.json("smart"), disk::list(&self.root, &self.set));
+            let temp = |dev: &str| health::summary(smart.get("disks").items().iter().find(|j| health::device(j) == Some(dev))?).get("temp").as_u64();
+            *warm = (written, [1, 2].map(|bay| disks.iter().find(|d| d.place == Place::Bay(bay)).map(|d| (d.dev.clone(), temp(&d.dev)))));
+        }
+        [0, 1].map(|i| {
+            let (dev, temp) = warm.1[i].as_ref()?;
+            temp.filter(|_| board.get("disks").get(dev).as_str() != Some("asleep"))
+        })
+    }
+
+    /// What the graphs need, every 2 seconds. Nothing here asks a disk
     pub fn numbers(&self) -> Raw {
         let board = self.json("board");
-        let temp = |k: &str| board.get(k).as_u64().filter(|t| *t > 0);
         Raw {
             cpu: cpu(&self.read("proc/stat")),
             net: network(&self.read("proc/net/dev")).map(|(_, rx, tx)| (tx, rx)),
             memory: memory(&self.read("proc/meminfo")).map(|(used, all, _)| (used, all)),
-            chip: temp("temp_cpu"),
-            disk: temp("temp_disk"),
+            chip: board.get("temp_cpu").as_u64().filter(|t| *t > 0),
+            disks: self.warmth(&board),
         }
     }
 
@@ -221,8 +242,7 @@ impl Sys {
             "volumes": Json::Arr(volumes.collect()),
             "arrays": Json::Arr(arrays.iter().map(array).collect()),
             "chip": temp("temp_cpu"),
-            // The hottest one
-            "disk": temp("temp_disk"),
+
             "fan": Json::Bool(board.get("fan_ok").as_bool() != Some(false)),
             "sleep": board.get("disks").clone(),
             // The notes are in both lists, for pages that do not know the second one
@@ -305,7 +325,7 @@ mod tests {
         assert_eq!((l.get("cpu"), l.get("net")), (&Json::Null, &Json::Null));
         assert!(l.get("arrays").items().is_empty() && l.get("volumes").items().is_empty());
         let n = s.numbers();
-        assert!(n.cpu.is_none() && n.net.is_none() && n.memory.is_none() && n.chip.is_none() && n.disk.is_none());
+        assert!(n.cpu.is_none() && n.net.is_none() && n.memory.is_none() && n.chip.is_none() && n.disks == [None; 2]);
         let t = s.state();
         assert_eq!(Json::parse(&t.text()), Some(t.clone()));
         assert!(t.get("disks").items().is_empty());
@@ -343,7 +363,7 @@ mod tests {
         assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing."), Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
         assert_eq!(l.get("notes").items(), [Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
         let n = s.numbers();
-        assert_eq!((n.cpu, n.net, n.chip, n.disk), (Some((3529626, 4534929)), Some((1771708, 530766555)), Some(55), None));
+        assert_eq!((n.cpu, n.net, n.chip, n.disks), (Some((3529626, 4534929)), Some((1771708, 530766555)), Some(55), [None; 2]));
         assert!(s.unconfirmed() && !s.first_start());
         put("run/feather/first-start", "");
         assert!(s.first_start());
@@ -363,7 +383,15 @@ mod tests {
         assert_eq!(t.get("update").get("release").as_str(), Some("v0.9.1"));
         assert_eq!((s.pressed(300), s.pressed(10)), (Some(250), None));
 
-        let before = l.get("rev").clone();
+        // Temperatures of the disks: sda sleeps, sdb is awake
+        let disks = ["sda", "sdb"].map(|d| format!("{{\"device\":{{\"name\":\"/dev/{d}\"}},\"temperature\":{{\"current\":31}}}}")).join(",");
+        put("run/feather/smart.json", &format!("{{\"updated\":2,\"disks\":[{disks}]}}"));
+        fs::File::options().write(true).open(root.join("run/feather/smart.json")).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        assert_eq!(s.numbers().disks, [None, Some(31)]);
+        put("run/feather/board.json", "{\"disks\":{\"sda\":\"awake\",\"sdb\":\"asleep\"}}");
+        assert_eq!(s.numbers().disks, [Some(31), None], "without a new file");
+
+        let before = s.live(1).get("rev").clone();
         assert_eq!(s.live(2).get("rev"), &before);
         put("sys/block/sdc/size", "0\n");
         assert_ne!(s.live(3).get("rev"), &before);

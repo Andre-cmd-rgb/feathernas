@@ -562,7 +562,7 @@ mod tests {
         assert_eq!(b.get("/api/state").0, 200);
         for (p, step, points) in [("/api/past", 2000, 300), ("/api/past/day", 60_000, 2 * 1440)] {
             let (s, j) = b.get(p);
-            assert_eq!((s, j.get("step").as_u64(), j.get("data").as_str().map(str::len)), (200, Some(step), Some(points * 16)));
+            assert_eq!((s, j.get("step").as_u64(), j.get("data").as_str().map(str::len)), (200, Some(step), Some(points * 14 * 4 / 3)));
             assert!(j.get("age").as_u64().unwrap() < step);
         }
         assert_eq!(b.get("/api/do").0, 404, "changes only with POST");

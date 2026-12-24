@@ -14,9 +14,10 @@ const DAY: usize = 1440;
 /// Points of `short` in one of `day`
 const PER_MINUTE: u64 = 60_000 / STEP;
 
-/// Speed to the PC and to the NAS in units of 4 KB/s, processor and memory in thousandths, temperature of the processor and
-/// of the hottest disk in degrees. `NONE`: not known
-pub type Point = [u16; 6];
+const KINDS: usize = 7;
+/// Speed to the PC and to the NAS in units of 4 KB/s, processor and memory in thousandths, temperature of the processor, of
+/// disk 1 and of disk 2 in degrees. `NONE`: not known
+pub type Point = [u16; KINDS];
 pub const NONE: u16 = u16::MAX;
 const UNIT: u64 = 4096;
 
@@ -28,7 +29,7 @@ pub struct Raw {
     /// Used and all
     pub memory: Option<(u64, u64)>,
     pub chip: Option<u64>,
-    pub disk: Option<u64>,
+    pub disks: [Option<u64>; 2],
 }
 
 pub struct Past {
@@ -39,8 +40,8 @@ pub struct Past {
     count: u64,
     /// The number of the 2 seconds that the first point belongs to
     first: u64,
-    sum: [u32; 6],
-    known: [u16; 6],
+    sum: [u32; KINDS],
+    known: [u16; KINDS],
     high: Point,
     before: Option<(u64, Raw)>,
 }
@@ -52,13 +53,13 @@ const SIZE: usize = SHORT * size_of::<Point>() + DAY * 2 * size_of::<Point>();
 impl Default for Past {
     fn default() -> Past {
         Past {
-            short: vec![[NONE; 6]; SHORT].into(),
-            day: vec![[[NONE; 6]; 2]; DAY].into(),
+            short: vec![[NONE; KINDS]; SHORT].into(),
+            day: vec![[[NONE; KINDS]; 2]; DAY].into(),
             count: 0,
             first: 0,
-            sum: [0; 6],
-            known: [0; 6],
-            high: [NONE; 6],
+            sum: [0; KINDS],
+            known: [0; KINDS],
+            high: [NONE; KINDS],
             before: None,
         }
     }
@@ -82,7 +83,7 @@ impl Past {
             Some((at, old)) => Some((ms - at, old)),
             None => None,
         };
-        let mut p = [NONE; 6];
+        let mut p = [NONE; KINDS];
         if let Some((passed, old)) = old {
             if let (Some(a), Some(b)) = (raw.net, old.net) {
                 (p[0], p[1]) = (speed(a.0, b.0, passed), speed(a.1, b.1, passed));
@@ -95,7 +96,9 @@ impl Past {
         if let Some((used, all)) = raw.memory {
             p[3] = share(used, all, 1000);
         }
-        (p[4], p[5]) = (raw.chip.map_or(NONE, |t| t as u16), raw.disk.map_or(NONE, |t| t as u16));
+        for (to, t) in p[4..].iter_mut().zip([raw.chip, raw.disks[0], raw.disks[1]]) {
+            *to = t.map_or(NONE, |t| t as u16);
+        }
         // The first look only knows where the counters are
         if old.is_some() {
             self.add(ms / STEP, p);
@@ -122,12 +125,12 @@ impl Past {
     }
 
     fn new_minute(&mut self) {
-        (self.sum, self.known, self.high) = ([0; 6], [0; 6], [NONE; 6]);
+        (self.sum, self.known, self.high) = ([0; KINDS], [0; KINDS], [NONE; KINDS]);
     }
 
     fn minute(&mut self, minute: u64, p: Point) {
         let out = &mut self.day[(minute % DAY as u64) as usize];
-        for i in 0..6 {
+        for i in 0..KINDS {
             if p[i] != NONE {
                 self.sum[i] += p[i] as u32;
                 self.known[i] += 1;
@@ -199,13 +202,13 @@ mod tests {
             b.extend([(n >> 16) as u8, (n >> 8) as u8, n as u8]);
         }
         b.truncate(t.trim_end_matches('=').len() * 3 / 4);
-        assert_eq!(b.len() % 12, 0);
+        assert_eq!(b.len() % (2 * KINDS), 0);
         let n: Vec<u16> = b.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        n.chunks(6).map(|c| c.try_into().unwrap()).collect()
+        n.chunks(KINDS).map(|c| c.try_into().unwrap()).collect()
     }
 
     fn raw(tx: u64, busy: u64, all: u64) -> Raw {
-        Raw { cpu: Some((busy, all)), net: Some((tx, tx / 2)), memory: Some((250, 1000)), chip: Some(55), disk: None }
+        Raw { cpu: Some((busy, all)), net: Some((tx, tx / 2)), memory: Some((250, 1000)), chip: Some(55), disks: [None, Some(31)] }
     }
 
     #[test]
@@ -217,15 +220,15 @@ mod tests {
         p.note(2900, raw(9000, 60, 1010));
         p.note(4010, raw(1000 + 100 * UNIT, 100, 1200));
         let j = p.json(5000, false);
-        assert_eq!(points(&j), [[50, 25, 250, 250, 55, NONE]]);
+        assert_eq!(points(&j), [[50, 25, 250, 250, 55, NONE, 31]]);
         assert_eq!((j.get("age").as_u64(), j.get("step").as_u64()), (Some(1000), Some(2000)));
         // It had to wait for three steps: nothing is lost, and there is no hole
         p.note(10_010, raw(1000 + 700 * UNIT, 100, 1800));
-        assert_eq!(points(&p.json(10_020, false))[1..], [[100, 50, 0, 250, 55, NONE]; 3]);
+        assert_eq!(points(&p.json(10_020, false))[1..], [[100, 50, 0, 250, 55, NONE, 31]; 3]);
         // The counters began again, and something is not there
         p.note(12_010, raw(5, 1, 2));
         p.note(14_010, Raw::default());
-        assert_eq!(points(&p.json(14_020, false))[4..], [[0, 0, NONE, 250, 55, NONE], [NONE; 6]]);
+        assert_eq!(points(&p.json(14_020, false))[4..], [[0, 0, NONE, 250, 55, NONE, 31], [NONE; KINDS]]);
         // More than 268 MB/s does not fit
         assert_eq!(speed(u64::MAX, 0, 2000), NONE - 1);
     }
@@ -235,12 +238,12 @@ mod tests {
         let mut p = Past::default();
         // It begins in the middle of a minute. One point in the 10th minute is a short copy
         for step in 5..3 * 30 * 1440 {
-            p.add(step, [if step == 305 { 3000 } else { 0 }, 7, 100, NONE, (step / 30 % 100) as u16, NONE]);
+            p.add(step, [if step == 305 { 3000 } else { 0 }, 7, 100, NONE, (step / 30 % 100) as u16, NONE, 20]);
             if step == 600 {
                 let day = points(&p.json(600 * STEP + 5, true));
                 assert_eq!(day.len(), 21 * 2);
-                assert_eq!(day[20], [100, 7, 100, NONE, 10, NONE], "the mean of a minute");
-                assert_eq!(day[21], [3000, 7, 100, NONE, 10, NONE], "and the highest value");
+                assert_eq!(day[20], [100, 7, 100, NONE, 10, NONE, 20], "the mean of a minute");
+                assert_eq!(day[21], [3000, 7, 100, NONE, 10, NONE, 20], "and the highest value");
                 assert_eq!(p.json(600 * STEP + 5, true).get("age").as_u64(), Some(5));
             }
         }
@@ -248,8 +251,8 @@ mod tests {
         assert_eq!((short.len(), day.len()), (SHORT, DAY * 2));
         assert_eq!((day[0][4], day[2 * DAY - 1][4]), ((2 * 1440 % 100) as u16, ((3 * 1440 - 1) % 100) as u16));
         // Away for longer than a day: begins again, without going through each step
-        p.add(1 << 40, [1; 6]);
-        assert_eq!(points(&p.json(0, false)), [[1; 6]]);
-        assert_eq!(SIZE, 38_160);
+        p.add(1 << 40, [1; KINDS]);
+        assert_eq!(points(&p.json(0, false)), [[1; KINDS]]);
+        assert_eq!(SIZE, 44_520);
     }
 }

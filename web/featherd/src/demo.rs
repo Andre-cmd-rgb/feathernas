@@ -260,7 +260,7 @@ impl Demo {
             "volumes": Json::Arr(volumes),
             "arrays": arrays,
             "chip": Json::num(54),
-            "disk": Json::num(23),
+
             "fan": Json::Bool(true),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
             "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
@@ -288,6 +288,7 @@ impl Demo {
                 (programs(t) * 1000 / 515_000) as u16,
                 (48 + much * 6 / 100) as u16,
                 (20 + much * 3 / 100) as u16,
+                (19 + much * 3 / 100) as u16,
             ]);
         }
         let Json::Obj(mut o) = past.json(now, day) else { return Json::Null };

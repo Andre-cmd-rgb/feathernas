@@ -779,14 +779,14 @@ function offline(on) {
 
 // What the graphs show. The NAS writes it down all the time, also while nobody looks (past.rs). `flow` has the last 10 minutes, and
 // goes on with what this page sees. `days` has one point a minute of the last 24 hours, with its highest values in `top`.
-// A point is { at, tx: to the PC, rx: to the NAS, in bytes per second, cpu, mem: 0 to 1, chip, disk: °C }. null: not known
+// A point is { at, tx: to the PC, rx: to the NAS, in bytes per second, cpu, mem: 0 to 1, chip, d1, d2: °C }. null: not known
 const flow = [], days = [];
-const KEPT = [['tx', 4096], ['rx', 4096], ['cpu', .001], ['mem', .001], ['chip', 1], ['disk', 1]];
+const KEPT = [['tx', 4096], ['rx', 4096], ['cpu', .001], ['mem', .001], ['chip', 1], ['d1', 1], ['d2', 1]];
 async function recall(day) {
   const r = await ask(day ? 'past/day' : 'past'), n = new Uint16Array(Uint8Array.from(atob(r.data), c => c.charCodeAt(0)).buffer);
   const read = i => Object.fromEntries(KEPT.map(([k, by], j) => [k, n[i + j] === 65535 ? null : n[i + j] * by]));
-  const size = day ? 12 : 6, count = n.length / size;
-  return Array.from({ length: count }, (_, i) => ({ at: r.ms - r.age - (count - 1 - i) * r.step, ...read(i * size), top: day && read(i * size + 6) }));
+  const size = KEPT.length * (day ? 2 : 1), count = n.length / size;
+  return Array.from({ length: count }, (_, i) => ({ at: r.ms - r.age - (count - 1 - i) * r.step, ...read(i * size), top: day && read(i * size + KEPT.length) }));
 }
 // Only while somebody looks at the 24 hours
 let dayAt = 0;
@@ -805,7 +805,9 @@ function note() {
   if (!t || t > 5 || live.ms <= flow.at(-1)?.at) return;
   // A counter that went back means that the NAS has restarted
   const rate = k => last.net && live.net ? Math.max(0, (live.net[k] - last.net[k]) / t) : null;
-  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx'), cpu: live.cpu ? load() : null, mem: live.memory ? part(live.memory[0], live.memory[1]) : null, chip: live.chip, disk: live.disk });
+  // A disk that sleeps is not asked how warm it is
+  const warm = bay => { const d = inside().find(d => d.bay === bay); return d && live.sleep?.[d.dev] !== 'asleep' ? d.health?.temp ?? null : null; };
+  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx'), cpu: live.cpu ? load() : null, mem: live.memory ? part(live.memory[0], live.memory[1]) : null, chip: live.chip, d1: warm(1), d2: warm(2) });
   while (flow[0].at < live.ms - 606000) flow.shift();
 }
 // Always the same unit, so that the number does not jump
