@@ -1,112 +1,132 @@
-# Stage 2: the system in flash (design only)
+# Stage 2: the system in the flash memory (design only)
 
-Nothing in this repository can write mtd1 to mtd3. That stays so until the steps at the [end](#options-and-risk) have been
-done one by one, by somebody who accepts the risk for their own NAS. A summary is in the [roadmap](../../docs/roadmap.md).
+**Nothing in this repository can write the system into the flash memory.** That stays so until the steps at the
+[end](#options-and-risk) have been done one by one, by somebody who accepts the risk for their own NAS. A summary is in the
+[roadmap](../../docs/roadmap.md).
+
+What is called "tested" here ran with the real U-Boot code of one TS-219P+ in an emulator, with files instead of a flash chip.
+**Nothing of it has been tried on a real NAS yet.**
 
 ## What stage 2 would really bring
-The image already runs from RAM in stage 1, so the disks can sleep and are free for data, except for 64 MB
-(and the unused first 960 MB before it, 0.1 % of a 1 TB disk). Stage 2 adds exactly one thing: **the NAS also starts
-without any disk.** It is not faster. The price is that QTS as a rescue system is gone.
+The image already runs from RAM in stage 1, so the disks can sleep and are free for data, except for 64 MB (and the unused first
+960 MB before it, 0.1 % of a 1 TB disk). Stage 2 adds two things:
+- the NAS also starts **without any disk**
+- a disk that hangs can no longer stop the start, because U-Boot does not ask the disks any more
+
+It is not faster. The price is that QTS as a rescue system is gone.
 
 ## The finding that makes it simple
-QNAP's boot command copies 2 MB from flash `0x200000` to RAM `0x800000`, then 9 MB from `0x400000` to
-`0xa00000`. Both ends meet, in flash and in RAM. So **one image of up to 11 MB at `0x200000` starts with the
-command that is already there.** Tested with the real U-Boot code of a TS-219P+ in the emulator:
+QNAP's boot command copies 2 MB from flash `0x200000` to RAM `0x800000`, then 9 MB from `0x400000` to `0xa00000`. Both ends meet,
+in flash and in RAM. So **one image of up to 11 MB at `0x200000` starts with the command that is already there.** Tested:
 
-| U-Boot settings | 11 MB image in flash |
+| U-Boot settings | Image at `0x200000` |
 |---|---|
 | stock | starts |
 | ours from stage 1, no disks, or disk markers off | starts |
-| **destroyed** (U-Boot falls back to its built-in ones) | starts |
+| **damaged** (erased, half written, one wrong bit): U-Boot falls back to its built-in ones | starts |
 | flash only half written, armed copy on a disk | starts from the disk |
 
-So stage 2 needs **no further change to the U-Boot settings**, and a damaged settings block does no harm.
+## Two copies
+An earlier version of this page said that two copies need a U-Boot that writes the flash at every start. **That was wrong.** `bootm`
+checks an image and returns if it is damaged, and then the next command runs. So it takes only new settings:
 
-## Layout
+1. Load the first choice and check it. Damaged: take the other copy.
+2. Arm the chip's watchdog, leave a mark in RAM, start.
+3. A healthy system clears the mark. If the watchdog had to restart the NAS, the mark is still there, and the other copy starts.
+4. If both have failed: the copy on a disk, as in stage 1.
+
+U-Boot writes only RAM for this. It is not proven that RAM survives a restart by the watchdog. If it does not, a copy that hangs needs
+another way: a header in the flash that U-Boot uses up at the first start of a new version.
+
 | Flash | Size | Stage 1 | Stage 2 |
 |---|---|---|---|
 | 0x000000 | 512 KB | U-Boot | **never written** |
-| 0x080000 | 256 KB | U-Boot settings (ours) | not changed |
+| 0x080000 | 256 KB | U-Boot settings (ours) | changed again |
 | 0x0c0000 | 1.25 MB | QTS's settings | not touched, needed for the way back |
-| 0x200000 | 11 MB | QTS kernel, root 1 | **one image**, 11 MB at most. It has 5.6 MB today |
-| 0xd00000 | 512 KB | QTS root 2 | settings: two blocks of 64 KB, each in an erase block of its own (256 KB) |
-| 0xd80000 | 2.5 MB | QTS root 2 | free |
+| 0x200000 | 6.5 MB | QTS | **copy 1**. Damaged settings start only this one |
+| 0x880000 | 6.5 MB | QTS | **copy 2** |
+| 0xf00000 | 512 KB | QTS | our settings, two erase blocks |
+| 0xf80000 | 256 KB | QTS | the first choice: empty means copy 1 |
+| 0xfc0000 | 256 KB | QTS | spare |
 
-The device tree marks everything except the image and the settings read-only.
+An image has 5.7 MB today. **Above 6.5 MB, two copies do not fit.**
 
-Two copies in flash do not work this way: the existing command only starts what is at `0x200000`. See option B.
+Tested with a chip that loses its power at every step, or has a wrong bit or a bad block:
 
-## A start in stage 2
-The disk stays the safety net, with the same markers and without new U-Boot code:
-1. After a good start from flash, our system leaves the marker on the disks as **tried**.
-2. At the next start U-Boot finds nothing armed, turns "tried" into "armed", and starts from flash.
-3. If that start is not confirmed, the next power-on finds the armed marker and starts the copy on the disk.
+| What happens | What starts |
+|---|---|
+| power cut while an update is written, always into the copy that does not run | one of the two copies |
+| one wrong bit in a copy | the other copy |
+| one wrong bit in the first choice or in U-Boot's settings | copy 1 |
+| a copy hangs | the other copy, then the disk |
+| power cut **during the installation or on the way back to QTS** | the disk. **Without an armed disk, almost half of these cuts leave nothing that works**, only the reset button helps |
+| both copies damaged, no disk | nothing. U-Boot waits and does not restart |
 
-Tested in the emulator: unconfirmed starts go flash, disk, flash, disk. Not covered: a hang right after
-U-Boot is not reset by the watchdog here, because QNAP's command does not arm it. It takes a power cycle.
-Without any disk there is no second copy.
-
-Our kernel then gets QNAP's command line: `console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000
-ramdisk=34816`. No `feather.` words means "started from flash", so the image's own command line has to name
-the settings partition. The `initrd=` area lies inside memory that the kernel overwrites; it should notice and
-ignore it. To be tested with the real kernel before stage 2.
-
-## Updates
-1. New image into the free slot **on the disk**, started once from there, with the watchdog: all of stage 1.
-2. Only when it is confirmed, the same image is copied to flash. The disk marker is **armed** during that
-   time. A power cut in the middle: the start comes from the disk, and the copy is made again.
-3. Read back, compare, then the marker goes to "tried".
-
-So flash only ever gets an image that has already run well on this very NAS. Without a disk: no updates.
+## U-Boot's settings: a right checksum is not enough
+A damaged block is harmless, because U-Boot notices it. **A block with a right checksum and a wrong value can be as good as a dead
+U-Boot.** With `MALLOC_len=600`, for example, it crashes before it looks at the reset button, and then only a serial cable helps. So
+nothing in that block may change except `bootcmd`, `autostart` and our own names. `write-uboot-env.sh` has such a check in stage 1
+already. Never use `saveenv` or `resetenv`, and never `bubt`, which replaces U-Boot itself.
 
 ## Can our kernel write this chip?
-Yes, as far as the code can tell. The two reports from other owners look contradictory, but U-Boot explains
-both: at every start it **clears** the write protection of the whole chip (`mvFlash_init`). Only `saveenv` and
-the end of QNAP's recovery switch it on, until the next start. The project that could not write from Linux
-had used `saveenv` at every start; Debian's `flash-kernel` on these boxes never did. Mainline knows the chip
-(`m25p128`, erase block 256 KB) and has no lock support for it, so it will not switch protection on.
+Yes, as far as the code can tell. The two reports from other owners look contradictory, but U-Boot explains both: at every start it
+**clears** the write protection of the whole chip (`mvFlash_init`). Only `saveenv` and the end of QNAP's recovery switch it on, until
+the next start. The project that could not write from Linux had used `saveenv` at every start; Debian's `flash-kernel` on these boxes
+never did. Mainline knows the chip (`m25p128`, erase block 256 KB) and has no lock support for it, so it will not switch protection on.
 
-To prove on a real NAS: rewrite the last 256 KB of mtd3 **with its own content** and
-compare. Also measure the time for one block.
+To prove on a real NAS: rewrite the last 256 KB of **mtd1** with its own content and compare. Also measure the time. On the NAS that
+was looked at, QTS's kernel ends long before, and nothing reads that block. **Do not take mtd3 for this**, as this page once said: its
+last block is in use, and a power cut there would damage QTS.
 
-## Rescue without a serial adapter
-| Way | What the U-Boot code does | Verdict |
-|---|---|---|
-| **Copy on a disk** | same as stage 1 | proven as soon as stage 1 runs. Needs one working disk |
-| **Reset button** | Hold it for 5 s while U-Boot counts down (from the moment the power comes on, about 10 s). It asks for an address by DHCP and for a file by TFTP. When the file is complete, it erases `0x200000` to the end and writes 14 MB from the file. Then it restarts. No disk needed, and it is part of U-Boot, which nobody ever writes | **the way back in every case**, with a PC on the cable. Not proven on a TS-219P+ yet |
-| USB stick | `usb`, `fatload`, `ext2load` are there, but only as commands. QNAP's button does not use them. It would need a second change of the settings, and USB code from 2010 is picky about sticks | not needed |
-| Small second image in flash | nothing in the existing command would start it | only with option B or C |
+## The reset button
+It is in the hole at the back. Hold it from the moment the power comes on until two beeps, at least 5 s while U-Boot counts down. U-Boot
+then asks for an address by DHCP and for a file by TFTP, both only from the network, never from USB. When the transfer is over, it erases
+`0x200000` to the end, writes 14 MB from the file (its first 2 MB are skipped) and restarts. It is part of U-Boot, which nobody ever
+writes, and needs no disk. **Not proven on a TS-219P+ yet.**
 
-Two warnings about the button: it checks **nothing** about the file, and it must not lose power while
-writing (about 3.5 minutes according to Debian's notes). If that happens, repeat it: U-Boot itself is not
-touched.
+- **It checks nothing.** Not the size, not the content. Even an **empty** file makes it erase. Only a refused or broken transfer does not.
+- **The name of the file in the DHCP answer has to begin with `F_TS-219P+`.** U-Boot ignores all other answers, so a home router cannot
+  set anything off.
+- It must not lose power while it writes, about 3.5 minutes according to Debian's notes. If it does, press the button again: U-Boot
+  itself is not touched.
+- So writing QNAP's own files back is not a harmless test: everything is erased first.
 
-File for the button: 16 MB, the first 2 MB are skipped. Name begins with `F_TS-219P+`.
-- back to QTS: `cat mtd0.bin mtd4.bin mtd5.bin mtd1.bin mtd2.bin mtd3.bin` from the backup of this NAS
-- our own: the same, with the last 14 MB replaced by our image, filled up with `0xff`
+**It can also start a system from the PC without writing the flash.** With `autostart=yes` in the settings, U-Boot takes the file for a
+program and starts it before it would erase anything. Tested: our system started from memory and the flash stayed the same, even with both
+copies destroyed. So the way back can be tried before QTS is gone. Two things to know:
+- U-Boot then refuses a file that is no program, or damaged. A file that is meant to be written needs a small program in front that
+  only returns.
+- If the settings were lost in the meantime, the button writes the file. So it has to be a complete system for that case too. One file
+  can be both.
 
-The PC needs a small program that answers DHCP and TFTP. It does not exist yet, and has to be tested first.
+The PC needs a small program that answers DHCP and TFTP. It exists, but it is not in this repository, because it has met no real NAS yet.
 
 ## Options and risk
 | | What | Risk of a dead box | Remarks |
 |---|---|---|---|
-| **0** | Stay in stage 1 | **very low** | disks sleep, QTS as rescue. Lacks only "starts without disks" |
-| **A** | One image in flash, trial and safety copy on the disks | **low once the button is proven, high before** | no new U-Boot code, no second change of the settings |
-| B | Two images in flash, U-Boot picks one by markers in flash | medium to high | new settings, and U-Boot would have to write flash at every start |
-| C | Small permanent starter in flash that starts the real system (kexec) | medium | works without disks and could bring its own rescue page. But kexec is untested on this chip, starts take longer, and a mistake in the starter needs the button |
+| **0** | Stay in stage 1 | **very low** | disks sleep, QTS as rescue |
+| A | One image in flash, trial and safety copy on the disks | low once the button is proven | no second change of the settings. Without a disk there is no second copy, and a hang right after U-Boot needs a hand |
+| **B** | **Two copies in flash**, the disks as a third | **low once the button is proven** | the settings change again |
+| C | Small permanent starter in flash that starts the real system (kexec) | medium | kexec is untested on this chip, starts take longer, and a mistake in the starter needs the button |
 
-**Recommendation:** stay with 0 until stage 1 has run cleanly for weeks. Then A, in this order:
-1. Prove the button, harmless part: answer DHCP but refuse the file. Flash is not touched. Shows that button,
-   network and file name work.
-2. Prove it completely: serve the QTS backup, which writes back what is there already.
-3. Prove that our kernel can write the chip (one block, same content).
-4. Write the image, with armed copies on both disks. First start with the marker on "tried".
-5. Pull both disks, start, put them back.
+**Recommendation:** stay with 0 until stage 1 has run cleanly for weeks. Then B, one step at a time, each one read back and compared:
 
-If step 1 or 2 fails, stage 2 should not be done.
+| | Step | Writes |
+|---|---|---|
+| 1 | read the chip with our own kernel, compare with the backup | nothing |
+| 2 | the button: answer DHCP, but refuse the file | nothing |
+| 3 | does RAM survive a restart by the watchdog? | nothing |
+| 4 | `autostart=yes` in the settings, without disks in the NAS | the settings. After a power cut QTS starts |
+| 5 | the button again: our system starts from memory | nothing |
+| 6 | one block with our own kernel, same content, see above | the last block of mtd1 |
+| 7 | settings for two copies. Nothing changes yet: disks, then QTS | the settings |
+| 8 | copy 2. **From here on QTS cannot start.** Both disks need an armed copy until step 10 is done | from `0x880000` |
+| 9 | copy 1 with a wrong byte on purpose: copy 2 has to start by itself | from `0x200000` |
+| 10 | copy 1. Then a start without disks | from `0x200000` |
+
+If step 2 or 5 fails, stage 2 should not be done. After step 5 one can also stop for good: then there is a better rescue than in stage 1,
+and QTS is still there.
 
 ## The way back to QTS
-- With a running system: arm a disk copy, write `mtd1`, `mtd2`, `mtd3` of the backup to `0x200000`, read back,
-  markers off, restart. Our U-Boot settings still end in QNAP's command, so QTS starts.
-- Without: the button and the first file above.
-- `boot/qts/uninstall.sh` then restores the original U-Boot settings, as in stage 1.
+- With a running system: arm a disk copy, write `mtd1`, `mtd2`, `mtd3` of the backup, `0x200000` last, read back, then the settings.
+- Without: the button, and our system from memory does the same. Or the button writes the backup.

@@ -15,25 +15,31 @@ What comes next, in this order. There are no dates.
 ## Stage 2: running from the flash memory
 Today the system lies on the disks and QNAP's system in the flash memory. Stage 2 would put featherNAS into the flash.
 
-**What it would bring:** the NAS starts without any disk. Nothing else. It would not be faster, and the disks can sleep
-already today.
+**What it would bring:** the NAS starts without any disk, and a disk that hangs cannot stop the start. Nothing else. It would not be
+faster, and the disks can sleep already today.
 
 **What it would cost:** QNAP's system is gone, and with it the way back that works today.
 
+**How:** two copies of the system in the flash. If one is damaged or hangs, the NAS starts the other one, then the copy on the disks.
+U-Boot itself is not changed, only its settings. This works in an emulator with the real U-Boot, also with power cuts at every step.
+
 **The risks:**
-- If the new system in the flash does not start, only a copy on a disk or the reset button can help.
-- The button makes U-Boot fetch a file over the network and write it to the flash. It does not check that file, and
-  the power must not fail during the few minutes that it takes. **Nobody has tried it on a TS-219P+ yet.**
-- It is not proven either that our kernel can write this flash memory.
-- A system that hangs right after the start would not be restarted by the watchdog. You would have to unplug the NAS.
+- **Nothing of it has been tried on a real NAS**: not the button, and not whether our kernel can write this flash memory.
+- If both copies are damaged and no disk has one, only the reset button helps. It makes U-Boot fetch a file from a PC and write it to
+  the flash. U-Boot erases first and does not check the file, not even whether there is anything in it. The power must not fail during
+  the few minutes that it takes, or you have to do it again.
+- The installation and the way back need a disk with a copy that works. Without one, a power cut can leave nothing that starts.
+- A wrong value in U-Boot's settings can make the NAS dead for everybody without a serial cable.
 
 **So these come first:**
 1. weeks with the present system without a problem
-2. a test of the button that writes nothing
-3. a test of the button that writes back what is there already
-4. a test that our kernel can write one block, again with the same content
+2. three tests that write nothing: read the flash memory, press the reset button while the PC refuses the file, and see whether the
+   memory survives a restart by the watchdog
+3. one new setting, with which the reset button starts our system **from the PC, without writing the flash**. Then the way back is
+   tried before it is needed, and QNAP's system is still there
+4. a test that our kernel can write one block that nobody uses, with the same content
 
-If step 2 or 3 fails, stage 2 will not be done. Until then it is a plan only: nothing in this repository can write
+If the button does not work, stage 2 will not be done. Until then it is a plan only: nothing in this repository can write
 those parts of the flash. The details are in [stage2-flash.md](../boot/docs/stage2-flash.md).
 
 ## Not planned
