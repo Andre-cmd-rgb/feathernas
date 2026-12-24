@@ -103,6 +103,11 @@ impl NasFiles {
         })
     }
 
+    /// Puts a finished download into its folder. The answer is the name that it got there
+    pub fn place(&self, a: &Ask) -> Res<Vec<u8>> {
+        self.simple(a)
+    }
+
     fn simple(&self, a: &Ask) -> Res<Vec<u8>> {
         self.ask(a, None, &mut |_, _| true)
     }
