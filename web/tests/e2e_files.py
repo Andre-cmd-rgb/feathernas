@@ -73,8 +73,10 @@ class Answer:
         return [json.loads(l) for l in self.body.decode("utf-8", "surrogatepass").split("\n") if l]
 
 
-def connect(small=False):
+def connect(small=False, source=None):
     s = socket.socket()
+    if source:
+        s.bind((source, 0))
     if small:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     s.settimeout(60)
@@ -143,7 +145,7 @@ def files_open():
 
 
 big = b"".join(struct.pack("<I", i) for i in range(1_500_000))
-odd = [b"caf\xe9", b"two\nlines", b"<b>bold<b>", "x‮gpj.exe".encode(), b"..\\up", b'a"; b=c', "ä \U0001f600 %41&=+".encode()]
+odd = [b"Content-Length: 5", b"caf\xe9", b"two\nlines", b"<b>bold<b>", "x‮gpj.exe".encode(), b"..\\up", b'a"; b=c', "ä \U0001f600 %41&=+".encode()]
 os.makedirs(on_disk("Recycle bin"), exist_ok=True)
 put(big, "big.bin")
 put(b"one", "2026", "a.txt")
@@ -234,6 +236,15 @@ z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026", "big.bin"])).bo
 ok(sorted(i.filename for i in z.infolist()) == ["2026/", "2026/a.txt", "2026/deep/", "2026/deep/b.txt", "big.bin"] and z.testzip() is None, "only what was selected", z.namelist())
 r = send("GET", ticket("2026", names=["a.txt", "gone"]))
 ok(not r.whole, "something that is missing breaks the zip", r.status)
+os.makedirs(on_disk("Content-Length: 5"))
+put(b"x" * 100, "Content-Length: 5", "x")
+ours()
+r = send("GET", ticket(names=["Content-Length: 5"]))
+ok(r.whole and r.headers.get("transfer-encoding") == "chunked" and "content-length" not in r.headers and zipfile.ZipFile(io.BytesIO(r.body)).testzip() is None,
+   "a folder whose name looks like a header", r.headers)
+r = send("GET", ticket(names=["Content-Length: 5", "gone"]))
+ok(r.status == 200 and not r.whole, "and one that was cut off does not look complete", (r.whole, len(r.body)))
+ask("del", names=["Content-Length: 5"], how="gone")
 
 # --- Uploads ---
 r = upload(big, "2026", "new.bin")
@@ -258,6 +269,33 @@ ok(tree() == before, "a file that is on its way cannot be seen")
 s.close()
 time.sleep(0.5)
 ok(tree() == before and not files_open(), "a connection that is cut leaves nothing behind", files_open())
+# Strangers open one connection after the other, from three devices
+s, crowd = connect(), []
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:3_000_000])
+time.sleep(0.3)
+for i in range(36):
+    crowd.append(connect(source=f"127.0.0.{2 + i % 3}"))
+time.sleep(0.3)
+try:
+    s.sendall(big[3_000_000:])
+    r = Answer(s)
+except OSError as e:
+    r = Answer.__new__(Answer)
+    r.status, r.body = 0, str(e)
+ok(r.status == 200 and os.path.getsize(on_disk("2026", "steady")) == 6_000_000, "a crowd without a login does not push out an upload", (r.status, r.body))
+for c in crowd:
+    c.close()
+s = connect()
+s.sendall(head("POST", "/api/files", 100_000, who=None) + b"x" * 1000)
+start, r = time.time(), Answer(s)
+ok(r.status == 401 and time.time() - start < 3, "a stranger cannot send long lists", (r.status, time.time() - start))
+s = connect()
+s.sendall(head("POST", "/api/put", 6_000_000, X_Feather_File=f"path={path('2026', 'steady')}&how=new") + big[:1_000_000])
+time.sleep(0.5)
+s.sendall(big[1_000_000:])
+r = Answer(s)
+ok(r.status == 409 and json.loads(r.body)["text"], "who sends too much still gets the reason", (r.status, r.body))
+os.remove(on_disk("2026", "steady"))
 for where, more in ((["2026", "x", "y"], "not there"), (["Recycle bin"], ""), (["2026", "link", "x"], "")):
     r = upload(b"x", *where)
     ok(r.status in (400, 409) and json.loads(r.body)["ok"] is False, f"no upload to {where}", r.body)
@@ -269,12 +307,38 @@ ok(r.status == 400 and "not enough space" in r.body.decode() and s.recv(1) == b"
 # --- Changes ---
 ok(last(ask("new", names=["Trip"]))["ok"] and oct(os.stat(on_disk("Trip")).st_mode)[-4:] == "0775" and last(ask("new", names=["trip"]))["ok"] is False, "a new folder")
 ok(last(ask("name", names=["Trip"], to="Voyage"))["ok"] and last(ask("name", names=["Voyage"], to="2026"))["ok"] is False and os.path.isdir(on_disk("Voyage")), "another name, but never one that is taken")
-ok(last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT"])) .get("taken", []).sort() is None and sorted(last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT"]))["taken"]) == ["A.TXT", "a.txt"], "which names are taken")
+r = last(ask("check", "2026", names=["a.txt", "nothing", "A.TXT", "Deep"]))
+ok(sorted(r["taken"]) == ["A.TXT", "Deep", "a.txt"] and r["folders"] == ["Deep"] and r["free"] > 0, "which names are taken, and by a folder", r)
 r = last(ask("del", "2026", names=["a.txt", "deep"], how="bin"))
 ok(r["ok"] and not os.path.exists(on_disk("2026", "deep")) and open(on_disk("Recycle bin", "2026", "deep", "b.txt"), "rb").read() == b"two", "into the recycle bin", r)
 r = last(ask("undo", id=r["undo"]))
 ok(r["ok"] and open(on_disk("2026", "deep", "b.txt"), "rb").read() == b"two" and not os.path.exists(on_disk("Recycle bin", "2026", "deep")), "and back", (r, tree()))
-ok(last(ask("undo", id="0" * 32))["ok"] is False, "nothing to undo")
+ok(last(ask("undo", id="0" * 32))["ok"] is False and ask("undo", id="x").status == 400, "nothing to undo")
+ok(ask("del", names=["2026"], how="no").status == 400 and ask("del", names=["2026"]).status == 400 and os.path.isdir(on_disk("2026")), "nothing is deleted without a clear word")
+mine = "ab" * 16
+for i in range(3):
+    put(b"x", "three", str(i))
+ours()
+for i in range(3):
+    r = last(ask("del", "three", names=[str(i), f"gone {i}"], how="bin", id=mine))
+    ok(r["ok"] is False and r["undo"] == mine and r["left"] == [f"gone {i}"] and f"gone {i}" in r["text"], f"part {i + 1} of one deletion, and what did not work", r)
+r = last(ask("undo", id=mine))
+ok(r["ok"] and sorted(os.listdir(on_disk("three"))) == [b"0", b"1", b"2"], "one Undo for all of them", r)
+# Cancel: the page hangs up, and then wants everything back
+os.makedirs(on_disk("Recycle bin", "lots"))
+for i in range(30000):
+    os.makedirs(on_disk("lots"), exist_ok=True) if i == 0 else None
+    open(on_disk("lots", str(i)), "w").close()
+ours()
+s, mine = connect(), "cd" * 16
+body = f"do=del&path={path()}&name=lots&how=bin&id={mine}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+time.sleep(0.7)
+s.close()
+r = last(ask("undo", id=mine))
+n = len(os.listdir(on_disk("lots")))
+ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
+ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
 ok(last(ask("back", "Recycle bin", "2026", names=["a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
 ask("del", "2026", names=["deep"], how="gone")

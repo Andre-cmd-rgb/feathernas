@@ -1,6 +1,7 @@
 //! Made-up files for `--demo` and for tests. They live in memory. Not part of the program for the NAS.
 
-use crate::files::{good_name, Arriving, Content, Done, Entry, How, Moved, Name, Opened, Rights, Spot, Store, Sum, Visit};
+use crate::files::{good_name, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
+use crate::undo::{Moves, Portion};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
 use std::io::{self, Cursor, Write};
@@ -312,28 +313,44 @@ impl Store for DemoFiles {
         self.put(from, to, false).map(|_| ())
     }
 
-    fn delete(&self, _: &str, at: &Spot, names: &[Name], bin: bool, moved: &mut Vec<Moved>, tell: &mut dyn FnMut(u64) -> bool) -> Res<()> {
-        if bin && !self.share(at)?.2 {
+    fn delete(&self, _: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
+        if how.bin && !self.share(at)?.2 {
             return Err("This folder has no recycle bin.".into());
         }
+        fn rules(n: &Node) -> bool {
+            n.rules.is_some() || n.kids.iter().any(rules)
+        }
+        if !how.bin && !how.sure && self.with(at, |d| Ok(d.kids.iter().any(|k| names.contains(&k.e.name) && rules(k))))? {
+            return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), left: vec![] });
+        }
+        let mut report = Report::default();
         for (n, name) in names.iter().enumerate() {
-            if bin {
-                let mut into = at.clone();
-                into.path.insert(0, BIN.into());
-                let now = self.put(&at.with(name), &into.with(name), true)?;
-                moved.push((into.with(&now).inside(), at.with(name).inside()));
+            let mut into = at.clone();
+            into.path.insert(0, BIN.into());
+            let r = if how.bin {
+                self.put(&at.with(name), &into.with(name), true).map(|now| moves.push(&at.share, &into.with(&now).inside(), &at.with(name).inside()))
             } else {
-                self.with(at, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))?;
+                self.with(at, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))
+            };
+            if let Err(e) = r {
+                report.left.push((name.clone(), e.into_owned()));
             }
             if !tell(n as u64 + 1) {
                 return Err("Stopped.".into());
             }
         }
-        Ok(())
+        Ok(report)
     }
 
-    fn restore(&self, share: &str, (now, before): &Moved) -> Res<()> {
-        self.put(&Spot::new(share, now), &Spot::new(share, before), true).map(|_| ())
+    fn restore(&self, _: &str, p: &Portion, _: bool) -> Res<Report> {
+        let mut report = Report::default();
+        for (now, before) in &p.names {
+            let to = Spot::new(&p.share, &p.before).with(if before.is_empty() { now } else { before });
+            if let Err(e) = self.put(&Spot::new(&p.share, &p.now).with(now), &to, true) {
+                report.left.push((now.clone(), e.into_owned()));
+            }
+        }
+        Ok(report)
     }
 
     fn open(&self, at: &Spot) -> Res<Opened> {
@@ -418,7 +435,7 @@ impl Arriving for Arrives<'_> {
         }
         if taken && how == How::Replace {
             let bin = self.files.share(&self.at)?.2 && !self.at.in_bin();
-            self.files.delete("", &up, std::slice::from_ref(&name), bin, &mut vec![], &mut |_| true)?;
+            self.files.delete("", &up, std::slice::from_ref(&name), Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
         }
         let e = Entry { time: time.unwrap_or_else(|| self.files.now()), size: self.size, ..Default::default() };
         self.files.with(&up, |d| {

@@ -2,7 +2,7 @@
 
 use crate::env::Env;
 use crate::files::answer;
-use feather_common::files::{how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
+use feather_common::files::{delete, how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -102,6 +102,20 @@ impl Nas {
         r.map(|b| String::from_utf8(b).unwrap())
     }
 
+    /// From the bin back to `to`. What was left there is an error, a question begins with `?`
+    fn back(&self, now: &str, to: &str, sure: bool) -> Result<(), String> {
+        let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_string()), |(a, b)| (a.to_string(), b.to_string()));
+        let ((from, name), (home, new)) = (split(now), split(to));
+        let names = vec![home.into_bytes(), name.into_bytes(), new.into_bytes()];
+        let a = self.ask(&Ask { flag: if sure { delete::SURE } else { 0 }, names, ..ask(Word::Restore, "Photos", &from) });
+        a.1.clone()?;
+        match (question(&a), &left(&a)[..]) {
+            (Some(q), _) => Err(format!("?{q}")),
+            (None, [(_, why)]) => Err(why.clone()),
+            _ => Ok(()),
+        }
+    }
+
     fn upload(&self, share: &str, path: &str, data: &[u8], how: u8) -> Result<String, String> {
         let up = path.rsplit_once('/').map_or("", |p| p.0);
         let mut t = self.start(&Ask { number: data.len() as u64, ..ask(Word::New, share, up) }, None);
@@ -133,8 +147,26 @@ fn moved(a: &Answer) -> Vec<(String, String)> {
     a.0.iter().filter_map(|x| if let Say::Moved(a, b) = x { Some((s(a), s(b))) } else { None }).collect()
 }
 
+fn left(a: &Answer) -> Vec<(String, String)> {
+    a.0.iter().filter_map(|x| if let Say::Left(n, why) = x { Some((String::from_utf8_lossy(n).into_owned(), why.clone())) } else { None }).collect()
+}
+
+fn question(a: &Answer) -> Option<String> {
+    a.0.iter().find_map(|x| if let Say::Ask(q) = x { Some(q.clone()) } else { None })
+}
+
+fn is_root() -> bool {
+    // SAFETY: no preconditions.
+    let yes = unsafe { libc::getuid() } == 0;
+    if !yes {
+        println!("SKIPPED: needs root");
+    }
+    yes
+}
+
 #[test]
 fn only_what_is_shared() {
+
     let n = Nas::new("shared");
     n.put("Photos/a.jpg", "abc");
     n.put("Documents/b.txt", "b");
@@ -151,13 +183,18 @@ fn only_what_is_shared() {
     }
     let long = "x/".repeat(2000);
     for p in ["..", "/etc/passwd", "../../../secret", "a.jpg/../../../secret", "", "x\0", &long, &"x".repeat(300)] {
-        for w in [Word::Look, Word::Open, Word::Folder, Word::Rename, Word::Restore, Word::Finish] {
+        for w in [Word::Look, Word::Open, Word::Folder, Word::Rename, Word::Finish] {
             if w != Word::Look || !p.is_empty() {
                 let r = n.ask(&Ask { names: vec![b"ok".into()], ..ask(w, "Photos", p) });
                 assert!(r.1.is_err(), "{w:?} {p:?}");
             }
         }
         assert!(n.with_name(Word::Rename, "Photos", "a.jpg", p).is_err(), "to {p:?}");
+        for names in [["", p, ""], ["", "a", p], [p, "a", ""]] {
+            let names = names.map(|x| x.as_bytes().to_vec()).to_vec();
+            assert!(names[1..].iter().all(|x| x == b"a" || x.is_empty()) || n.ask(&Ask { names, ..ask(Word::Restore, "Photos", "Recycle bin") }).1.is_err(), "back {p:?}");
+        }
+        assert!(n.ask(&Ask { names: vec![b"".into(), b"a".into(), b"".into()], ..ask(Word::Restore, "Photos", p) }).1.is_err(), "from {p:?}");
         assert!(n.delete("Photos", "", &[p], false).1.is_err(), "{p:?}");
         assert!(n.delete("Photos", "", &[p], true).1.is_err(), "{p:?}");
     }
@@ -180,7 +217,7 @@ fn links_do_not_exist_and_are_never_followed() {
             assert!(n.ask(&ask(w, "Photos", p)).1.is_err(), "{w:?} {p}");
         }
     }
-    assert!(n.with_name(Word::Restore, "Photos", "Recycle bin/../dir", "z").is_err());
+    assert!(n.back("Recycle bin/../dir", "z", true).is_err());
     // Deleting a folder deletes the links in it, not what they lead to
     n.delete("Photos", "", &["dir", "up", "dead"], false).1.unwrap();
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "etc@", "file@", "inside@"]);
@@ -247,8 +284,11 @@ fn names_are_bytes() {
         let q = Ask { path: o.to_vec(), ..ask(Word::Look, "Photos", "") };
         assert!(matches!(&n.ask(&q).0[..], [Say::Entry(e)] if e.name == o && e.size == 1 && !e.dir));
         n.ask(&Ask { names: vec![o.to_vec()], flag: 1, ..ask(Word::Delete, "Photos", "") }).1.unwrap();
-        let q = Ask { path: [b"Recycle bin/", o].concat(), names: vec![o.to_vec()], ..ask(Word::Restore, "Photos", "") };
-        assert_eq!(n.ask(&q).1.unwrap(), o);
+        assert!(!got.contains(&b"Recycle bin/x".to_vec()) && n.ask(&q).0.is_empty(), "it is gone");
+        let back = Ask { names: vec![vec![], o.to_vec(), vec![]], ..ask(Word::Restore, "Photos", "Recycle bin") };
+        let r = n.ask(&back);
+        assert_eq!((left(&r), question(&r), r.1), (vec![], None, Ok(vec![])));
+        assert_eq!(n.ask(&q).0.len(), 1);
     }
 }
 
@@ -279,8 +319,9 @@ fn makes_and_renames() {
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "new/", "sub/", "sub/b.txt", "sub/ä.txt"]);
 
     let taken = Ask { names: vec![b"B.txt".into(), b"x".into(), b"b.txt".into(), "Ä.txt".into()], ..ask(Word::Taken, "Photos", "sub") };
-    let got: BTreeSet<Name> = n.ask(&taken).0.into_iter().filter_map(|s| if let Say::Entry(e) = s { Some(e.name) } else { None }).collect();
-    assert_eq!(got, [b"B.txt".to_vec(), b"b.txt".to_vec(), "Ä.txt".into()].into());
+    let got = |a: &Ask| n.ask(a).0.into_iter().filter_map(|s| if let Say::Entry(e) = s { Some((e.name, e.dir)) } else { None }).collect::<BTreeSet<_>>();
+    assert_eq!(got(&taken), [(b"B.txt".to_vec(), false), (b"b.txt".to_vec(), false), ("Ä.txt".into(), false)].into());
+    assert_eq!(got(&Ask { names: vec![b"Sub".into(), b"x".into()], ..ask(Word::Taken, "Photos", "") }), [(b"Sub".to_vec(), true)].into());
 }
 
 /// The same layout as `kernel/patches/shares/0012` makes
@@ -290,7 +331,7 @@ fn into_the_bin_and_back() {
     n.put("Photos/2024/Norway/a.jpg", "1");
     fs::set_permissions(n.at("Photos/2024"), fs::Permissions::from_mode(0o750)).unwrap();
     let r = n.delete("Photos", "2024/Norway", &["a.jpg"], true);
-    assert_eq!((r.1.clone(), moved(&r)), (Ok(vec![1]), vec![("Recycle bin/2024/Norway/a.jpg".into(), "2024/Norway/a.jpg".into())]));
+    assert_eq!((r.1.clone(), moved(&r)), (Ok(vec![]), vec![("Recycle bin/2024/Norway/a.jpg".into(), "2024/Norway/a.jpg".into())]));
     assert_eq!(fs::metadata(n.at("Photos/Recycle bin/2024")).unwrap().mode() & 0o7777, 0o750, "open to the same people");
     assert!(n.has("Photos/2024/Norway"));
 
@@ -306,7 +347,7 @@ fn into_the_bin_and_back() {
     n.put("Photos/2024/Norway/Empty/x", "");
     fs::remove_file(n.at("Photos/2024/Norway/Empty/x")).unwrap();
     let r = n.delete("Photos", "", &["2024"], true);
-    assert_eq!(r.1, Ok(vec![1]));
+    assert_eq!((r.1.clone(), left(&r)), (Ok(vec![]), vec![]));
     let bin = ["2024/", "2024/Norway/", "2024/Norway/A (3).jpg", "2024/Norway/Empty/", "2024/Norway/a (2).jpg", "2024/Norway/a (4).JPG", "2024/Norway/a (5).jpg", "2024/Norway/a.jpg", "2024/Norway/deep/", "2024/Norway/deep/er/", "2024/Norway/deep/er/b.jpg"];
     assert_eq!(n.tree("Photos/Recycle bin"), bin);
     assert_eq!(n.tree("Photos").len(), bin.len() + 1);
@@ -316,14 +357,15 @@ fn into_the_bin_and_back() {
 
     // Undo, in the other direction
     for (now, before) in m.iter().rev() {
-        assert_eq!(n.with_name(Word::Restore, "Photos", now, before).as_ref(), Ok(before));
+        n.back(now, before, false).unwrap();
     }
     assert_eq!(n.tree("Photos/2024"), ["Norway/", "Norway/Empty/", "Norway/a.jpg", "Norway/deep/", "Norway/deep/er/", "Norway/deep/er/b.jpg"]);
     assert_eq!(n.text("Photos/2024/Norway/a.jpg"), "5");
     // Back to a name that is taken again
-    assert_eq!(n.with_name(Word::Restore, "Photos", "Recycle bin/2024/Norway/a.jpg", "2024/Norway/a.jpg").unwrap(), "2024/Norway/a (2).jpg");
+    n.back("Recycle bin/2024/Norway/a.jpg", "2024/Norway/a.jpg", false).unwrap();
+    assert!(n.has("Photos/2024/Norway/a (2).jpg"));
     // A folder of the bin back into the one that is still there, and nothing empty is left behind
-    assert_eq!(n.with_name(Word::Restore, "Photos", "Recycle bin/2024/Norway", "2024/Norway").unwrap(), "2024/Norway");
+    n.back("Recycle bin/2024/Norway", "2024/Norway", false).unwrap();
     assert_eq!(n.tree("Photos/Recycle bin"), [""; 0]);
     assert_eq!(n.tree("Photos/2024").len(), 10);
 
@@ -331,7 +373,7 @@ fn into_the_bin_and_back() {
     n.delete("Photos", "", &["2024"], true).1.unwrap();
     n.delete("Photos", "Recycle bin/2024", &["Norway"], true).1.unwrap();
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/2024/"]);
-    assert!(n.with_name(Word::Restore, "Photos", "2024", "x").is_err() && n.with_name(Word::Restore, "Photos", "Recycle bin/2024", "Recycle bin/x").is_err());
+    assert!(n.back("2024", "x", true).is_err() && n.back("Recycle bin/2024", "Recycle bin/x", true).is_err());
 
     // Without a bin, nothing is deleted by mistake
     n.put("Documents/a", "a");
@@ -356,22 +398,132 @@ fn the_bin_keeps_private_things_private() {
     n.delete("Photos", "", &["Private"], true).1.unwrap();
     assert_eq!(n.tree("Photos/Recycle bin"), ["Private (2)/", "Private (2)/a", "Private (2)/b", "Private/"]);
 
-    // SAFETY: no preconditions.
-    if unsafe { libc::getuid() } != 0 {
-        return println!("SKIPPED: needs root");
+    if !is_root() {
+        return;
     }
-    // Rules of its own: the folder belongs to somebody else, and we cannot make another one like it
+    // Rules of its own: the folder belongs to somebody else. Root makes the same one in the bin, see `prepare_bin`
     n.put("Photos/Rules/a", "a");
-    std::os::unix::fs::chown(n.at("Photos/Rules"), Some(1234), None).unwrap();
-    assert!(n.delete("Photos", "Rules", &["a"], true).1.unwrap_err().contains("rules of its own"));
-    assert!(n.has("Photos/Rules/a") && !n.has("Photos/Recycle bin/Rules"));
-    n.delete("Photos", "", &["Rules"], true).1.unwrap();
-    assert_eq!(fs::metadata(n.at("Photos/Recycle bin/Rules")).unwrap().uid(), 1234);
-    assert!(n.with_name(Word::Restore, "Photos", "Recycle bin/Rules/a", "Rules/a").unwrap_err().contains("Put back the whole folder"));
-    assert_eq!(n.with_name(Word::Restore, "Photos", "Recycle bin/Rules", "Rules").unwrap(), "Rules");
-    assert_eq!(fs::metadata(n.at("Photos/Rules")).unwrap().uid(), 1234);
+    let give = |p: &str, uid| std::os::unix::fs::chown(n.at(p), Some(uid), None).unwrap();
+    let owner = |p: &str| fs::metadata(n.at(p)).unwrap().uid();
+    give("Photos/Rules", 1234);
+    crate::files::prepare_bin(&n.0, "Photos", "Rules").unwrap();
+    n.delete("Photos", "Rules", &["a"], true).1.unwrap();
+    assert_eq!((owner("Photos/Recycle bin/Rules"), n.text("Photos/Recycle bin/Rules/a").as_str()), (1234, "a"));
+    let steps = n.ask(&ask(Word::Steps, "Photos", "Rules/a")).1;
+    assert!(steps.is_err(), "it is not there any more");
+    n.back("Recycle bin/Rules/a", "Rules/a", false).unwrap();
     let steps = n.ask(&ask(Word::Steps, "Photos", "Rules/a")).0;
     assert!(matches!(&steps[..], [Say::Step(a), Say::Step(b)] if a.uid == 0 && b.uid == 1234), "{steps:?}");
+
+    // Back to a place that is open to other people now: only after a question
+    let rules_changed: [&dyn Fn(); 3] = [&|| give("Photos/Rules", 0), &|| give("Photos/Rules", 4321), &|| fs::remove_dir(n.at("Photos/Rules")).unwrap()];
+    for change in rules_changed {
+        let _ = fs::create_dir(n.at("Photos/Rules"));
+        give("Photos/Rules", 1234);
+        n.put("Photos/Rules/a", "a");
+        n.delete("Photos", "Rules", &["a"], true).1.unwrap();
+        change();
+        assert!(n.back("Recycle bin/Rules/a", "Rules/a", false).unwrap_err().starts_with("?This comes from a folder with rules"));
+        assert!(n.has("Photos/Recycle bin/Rules/a") && !n.has("Photos/Rules/a"));
+        n.back("Recycle bin/Rules/a", "Rules/a", true).unwrap();
+        assert!(n.has("Photos/Rules/a"));
+        fs::remove_file(n.at("Photos/Rules/a")).unwrap();
+    }
+    // As a whole it takes its rules along. But not if there is another one now that would swallow it
+    give("Photos/Rules", 1234);
+    n.put("Photos/Rules/a", "a");
+    n.delete("Photos", "", &["Rules"], true).1.unwrap();
+    n.back("Recycle bin/Rules", "Rules", false).unwrap();
+    assert_eq!(owner("Photos/Rules"), 1234);
+    n.delete("Photos", "", &["Rules"], true).1.unwrap();
+    n.put("Photos/Rules/b", "b");
+    assert!(n.back("Recycle bin/Rules", "Rules", false).unwrap_err().starts_with('?'));
+    assert_eq!(n.tree("Photos/Rules"), ["b"]);
+    n.back("Recycle bin/Rules", "Rules", true).unwrap();
+    assert_eq!(n.tree("Photos/Rules"), ["a", "b"]);
+}
+
+/// Somebody has once decided who may use a folder. That is worth a question before it is gone for good
+#[test]
+fn asks_before_rules_are_gone() {
+    let n = Nas::new("ask");
+    if !is_root() {
+        return;
+    }
+    let make = || {
+        for d in ["Mine", "Films/For dad", "Films/x/Private"] {
+            n.put(&format!("Photos/{d}/a"), "a");
+            std::os::unix::fs::chown(n.at("Photos").join(d), Some(1234), None).unwrap();
+        }
+        n.put("Photos/z", "z");
+    };
+    let gone = |names: &[&str], sure| {
+        let flag = if sure { delete::SURE } else { 0 };
+        n.ask(&Ask { flag, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, "Photos", "") })
+    };
+    make();
+    assert_eq!(question(&gone(&["Films"], false)), None, "a system without such rules has nothing to ask");
+    make();
+    fs::create_dir_all(n.0.root.join("sys/module/ksmbd/parameters")).unwrap();
+    fs::write(n.0.root.join("sys/module/ksmbd/parameters/folder_rules"), "Y").unwrap();
+    let before = n.tree("Photos");
+    let q = question(&gone(&["z", "Films"], false)).unwrap();
+    assert!(q.starts_with("These folders have rules") && q.contains("For dad") && q.contains("Private"), "{q}");
+    assert!(question(&gone(&["Mine"], false)).unwrap().starts_with("Mine has rules"));
+    assert_eq!(n.tree("Photos"), before, "nothing was touched");
+    assert_eq!(question(&gone(&["z"], false)), None);
+    assert_eq!(question(&n.delete("Photos", "", &["Mine"], true)), None, "into the bin they move along");
+    assert!(question(&n.delete("Photos", "Recycle bin", &["Mine"], true)).is_some(), "there it is for good");
+    let r = gone(&["Films"], true);
+    assert_eq!((question(&r), left(&r)), (None, vec![]));
+    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/Mine/", "Recycle bin/Mine/a"]);
+}
+
+/// One thing that goes wrong does not stop the others
+#[test]
+fn goes_on_and_tells_what_is_left() {
+    let n = Nas::new("left");
+    for b in [true, false] {
+        for f in ["a", "b", "c"] {
+            n.put(&format!("Photos/{f}"), f);
+        }
+        let r = n.delete("Photos", "", &["a", "gone", "b", "gone too", "c"], b);
+        assert_eq!(left(&r), [("gone".to_string(), GONE.to_string()), ("gone too".into(), GONE.into())]);
+        assert_eq!((r.1.clone(), moved(&r).len()), (Ok(vec![]), if b { 3 } else { 0 }));
+        assert!(["a", "b", "c"].iter().all(|f| !n.has(&format!("Photos/{f}"))));
+    }
+    assert_eq!(n.back("Recycle bin/nothing", "nothing", false).unwrap_err(), GONE);
+}
+
+/// Cancel in the middle: everything that was moved until then is told, so that it can be undone
+#[test]
+fn cancel_forgets_nothing() {
+    let n = Nas::new("cancel");
+    n.put("Photos/many/first", "x");
+    n.delete("Photos", "", &["many"], true).1.unwrap();
+    let all = 20_000;
+    fs::create_dir(n.at("Photos/many")).unwrap();
+    for i in 0..all {
+        fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
+    }
+    let mut t = n.start(&Ask { flag: delete::BIN, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
+    let (mut told, mut stopped) = (0, false);
+    let end = loop {
+        match t.said().unwrap() {
+            Say::Moved(..) => told += 1,
+            Say::Sum(_) if !stopped => {
+                t.stop();
+                stopped = true;
+            }
+            Say::Yes(_) => break "yes".to_string(),
+            Say::No(m) => break m,
+            _ => {}
+        }
+    };
+    let (here, there) = (n.tree("Photos/many").len(), n.tree("Photos/Recycle bin/many").len() - 1);
+    println!("{told} of {all} moved, then: {end}");
+    assert_eq!((told, here + there), (there, all));
+    assert!(stopped && end == "Stopped." && here > 0, "{end}");
 }
 
 #[test]

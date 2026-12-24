@@ -13,7 +13,7 @@
 //! | `new` | `path` `name` | makes a folder |
 //! | `name` | `path` `name` `to` | gives another name |
 //! | `check` | `path` `name`... | which of these names are taken, and how much space is free |
-//! | `del` | `path` `name`... `how` | `bin`: to the recycle bin, `gone`: for good |
+//! | `del` | `path` `name`... `how` `id` | `bin`: to the recycle bin, `gone`: for good. The same `id`: one Undo |
 //! | `undo` | `id` | takes back what `del` did |
 //! | `back` | `path` `name`... | from the recycle bin to where it was |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
@@ -26,6 +26,7 @@
 use crate::api::App;
 use crate::http::{raw_form, Conn, Out, Request, Response};
 use crate::os::StepBack;
+use crate::undo::{Moves, Portion, Running, Undo};
 use crate::zip::Zip;
 use feather_common::json::{quote_name, Json};
 pub use feather_common::rules::{good_name, Rights};
@@ -41,10 +42,12 @@ use std::time::{Duration, Instant};
 
 pub type Name = Vec<u8>;
 const MAX_NAMES: usize = 4096;
-/// Downloads that were prepared, and deletions that can be taken back
+/// Downloads that were prepared
 const MAX_KEPT: usize = 16;
-/// Things that all of these deletions together have moved
-const MAX_MOVED: usize = 20_000;
+/// So many names of things that were not done are told
+const MAX_LEFT: usize = 20;
+/// How often a file on its way renews the session
+const STILL_HERE: Duration = Duration::from_secs(300);
 /// Counting stops here. More than this many seconds nobody waits for a number
 const COUNT_FOR: Duration = Duration::from_secs(60);
 /// How often there is news about work that takes longer
@@ -148,8 +151,23 @@ pub struct Opened {
     pub content: Content,
 }
 
-/// Something that was deleted: where it is now and where it was, as paths in the share
-pub type Moved = (Name, Name);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Delete {
+    /// Into the recycle bin. Else for good
+    pub bin: bool,
+    /// Also folders with rules of their own
+    pub sure: bool,
+}
+
+/// What came of a deletion or of its opposite
+#[derive(Debug, Default)]
+pub struct Report {
+    /// What was not done, and why
+    pub left: Vec<(Name, String)>,
+    /// Some of them wait for a yes to this question
+    pub ask: Option<String>,
+}
+
 /// Path below the place where a walk began, the entry, and its content if it is a file
 pub type Visit<'a> = dyn FnMut(&[Name], &Entry, Option<Content>) -> io::Result<()> + 'a;
 
@@ -167,9 +185,9 @@ pub trait Store {
         self.free(at)
     }
     fn look(&self, at: &Spot) -> Res<Entry>;
-    /// Which of these names exist in a folder
-    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<Name>> {
-        Ok(names.iter().filter(|n| self.look(&at.with(n)).is_ok()).cloned().collect())
+    /// Which of these names exist in a folder, and whether each is a folder
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
+        Ok(names.iter().filter_map(|n| Some((n.clone(), self.look(&at.with(n)).ok()?.dir))).collect())
     }
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
@@ -177,10 +195,11 @@ pub trait Store {
     fn mkdir(&self, at: &Spot) -> Res<()>;
     /// Never replaces anything
     fn rename(&self, from: &Spot, to: &Spot) -> Res<()>;
-    /// Deletes these things in a folder. `moved` stays empty if it cannot be undone. `tell` gets how many are done
-    fn delete(&self, me: &str, at: &Spot, names: &[Name], bin: bool, moved: &mut Vec<Moved>, tell: &mut dyn FnMut(u64) -> bool) -> Res<()>;
-    /// Back to where it was, or beside it if the name is taken again
-    fn restore(&self, share: &str, what: &Moved) -> Res<()>;
+    /// Deletes these things in a folder. `moves` gets what is in the recycle bin now, also if it ends with an error.
+    /// `tell` gets how many are done, and stops the work if it returns false
+    fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report>;
+    /// Back to where they were, or beside it if a name is taken again
+    fn restore(&self, me: &str, what: &Portion, sure: bool) -> Res<Report>;
     fn open(&self, at: &Spot) -> Res<Opened>;
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<()>;
     fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>>;
@@ -191,8 +210,9 @@ pub trait Store {
 pub enum Work {
     List { at: Spot },
     Count { at: Spot },
-    Delete { at: Spot, names: Vec<Name>, bin: bool },
-    Undo { share: String, moved: Vec<Moved> },
+    Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
+    Undo { id: String, sure: bool },
+    Back { moves: Moves, sure: bool },
     File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
 }
@@ -244,7 +264,7 @@ struct Ticket {
 
 pub struct Kept {
     tickets: Mutex<VecDeque<Ticket>>,
-    undo: Mutex<VecDeque<(String, String, Vec<Moved>)>>,
+    undo: Undo,
     /// Files on their way, in both directions. A browser has six connections, so two are left for the page
     sending: Turns,
     /// Lists, counting and deleting. The file helper can do a few more things than all of these together
@@ -253,12 +273,17 @@ pub struct Kept {
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { tickets: Mutex::default(), undo: Mutex::default(), sending: Turns::new(6, 4), working: Turns::new(8, 5) }
+        Kept { tickets: Mutex::default(), undo: Undo::default(), sending: Turns::new(6, 4), working: Turns::new(8, 5) }
     }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Made by us, or by the page, which has to know it before the first answer
+fn good_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn new_id() -> Res<String> {
@@ -300,6 +325,39 @@ const NO_CHANGE: &str = "You can only look at this folder.";
 const NO_LOOK: &str = "You have no access to this folder.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
+/// The last line for a deletion or its opposite
+fn end(r: Res<Report>, undo: Option<&str>, what: &str) -> String {
+    let undo = undo.map_or(String::new(), |id| format!(",\"undo\":\"{id}\""));
+    let r = match r {
+        Ok(r) if r.left.is_empty() && r.ask.is_none() => return format!("{{\"ok\":true{undo}}}\n"),
+        Ok(r) => r,
+        Err(t) => return format!("{{\"ok\":false{undo},\"text\":{}}}\n", Json::str(t).text()),
+    };
+    let mut o = format!("{{\"ok\":false{undo}");
+    if let Some(q) = r.ask {
+        o.push_str(&format!(",\"ask\":{}", Json::Str(q).text()));
+    } else if let Some((name, why)) = r.left.first() {
+        let text = match r.left.len() {
+            1 => [name, format!(" could not be {what}. {why}").as_bytes()].concat(),
+            n => [format!("{n} things could not be {what}. ").as_bytes(), name, b": ", why.as_bytes()].concat(),
+        };
+        o.push_str(",\"text\":");
+        quote_name(&text, &mut o);
+    }
+    o.push_str(",\"left\":");
+    quote_names(r.left.iter().take(MAX_LEFT).map(|l| &l.0), &mut o);
+    o + "}\n"
+}
+
+fn quote_names<'a>(names: impl Iterator<Item = &'a Name>, o: &mut String) {
+    o.push('[');
+    for (i, n) in names.enumerate() {
+        o.push_str(if i > 0 { "," } else { "" });
+        quote_name(n, o);
+    }
+    o.push(']');
+}
+
 /// What `POST /api/files` asks for, taken apart
 struct Asked {
     word: String,
@@ -308,11 +366,12 @@ struct Asked {
     to: Name,
     how: String,
     id: String,
+    sure: bool,
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
-        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(),
+        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(), sure: false,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -322,22 +381,12 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "name" => a.names.push(Some(v).filter(|v| good_name(v))?),
             "to" => a.to = Some(v).filter(|v| good_name(v))?,
             "how" => a.how = text(v)?,
-            "id" => a.id = text(v)?,
+            "id" => a.id = text(v).filter(|i| good_id(i))?,
+            "sure" => a.sure = v == b"1",
             _ => return None,
         }
     }
     Some(a)
-}
-
-impl Kept {
-    /// The oldest ones make room, also if the new one is very large
-    fn can_undo(&self, id: String, share: String, moved: Vec<Moved>) {
-        keep(&self.undo, (id, share, moved));
-        let mut q = lock(&self.undo);
-        while q.len() > 1 && q.iter().map(|u| u.2.len()).sum::<usize>() > MAX_MOVED {
-            q.pop_front();
-        }
-    }
 }
 
 impl App {
@@ -366,10 +415,10 @@ impl App {
         let ok = || yes(obj! { "ok": Json::Bool(true) });
         let one = || a.names.first().filter(|_| a.names.len() == 1).ok_or(OLD_PAGE);
         if a.word == "undo" {
-            let mut q = lock(&self.kept.undo);
-            let i = q.iter().position(|(id, _, _)| *id == a.id).ok_or("It is too late to undo this.")?;
-            let (_, share, moved) = q.remove(i).unwrap_or_default();
-            return job(Work::Undo { share, moved });
+            if !self.kept.undo.wait(&a.id) {
+                return Err("It is too late to undo this.".into());
+            }
+            return job(Work::Undo { id: a.id, sure: a.sure });
         }
         // The page never changes the bin itself, only what is in it
         let bin = |names: &[Name]| a.at.path.is_empty() && names.iter().any(|n| n == BIN.as_bytes());
@@ -399,14 +448,12 @@ impl App {
             }
             "check" => {
                 let store = self.can(me, &a.at, Level::Write)?;
-                let mut o = String::from("{\"ok\":true,\"taken\":[");
-                for (i, n) in store.taken(&a.at, &a.names)?.iter().enumerate() {
-                    if i > 0 {
-                        o.push(',');
-                    }
-                    quote_name(n, &mut o);
-                }
-                o.push_str(&format!("],\"free\":{}}}", Json::opt(store.room(&a.at)).text()));
+                let taken = store.taken(&a.at, &a.names)?;
+                let mut o = String::from("{\"ok\":true,\"taken\":");
+                quote_names(taken.iter().map(|t| &t.0), &mut o);
+                o.push_str(",\"folders\":");
+                quote_names(taken.iter().filter(|t| t.1).map(|t| &t.0), &mut o);
+                o.push_str(&format!(",\"free\":{}}}", Json::opt(store.room(&a.at)).text()));
                 Ok(Response::json(200, o))
             }
             "del" => {
@@ -414,7 +461,13 @@ impl App {
                 if bin(&a.names) {
                     return Err("The recycle bin can be switched off in the properties of the folder.".into());
                 }
-                job(Work::Delete { at: a.at, names: a.names, bin: a.how != "gone" })
+                let bin = match a.how.as_str() {
+                    "bin" => !a.at.in_bin(),
+                    "gone" => false,
+                    _ => return Err(OLD_PAGE.into()),
+                };
+                let id = self.kept.undo.start(if a.id.is_empty() { new_id()? } else { a.id });
+                job(Work::Delete { at: a.at, names: a.names, how: Delete { bin, sure: a.sure }, id })
             }
             "back" => {
                 self.can(me, &a.at, Level::Write)?;
@@ -422,8 +475,9 @@ impl App {
                     return Err(OLD_PAGE.into());
                 }
                 let home = Spot { share: a.at.share.clone(), path: a.at.path[1..].to_vec() };
-                let moved = a.names.iter().map(|n| (a.at.with(n).inside(), home.with(n).inside())).collect();
-                job(Work::Undo { share: a.at.share, moved })
+                let mut moves = Moves::default();
+                a.names.iter().for_each(|n| moves.push(&a.at.share, &a.at.with(n).inside(), &home.with(n).inside()));
+                job(Work::Back { moves, sure: a.sure })
             }
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
@@ -480,8 +534,7 @@ impl App {
                 return Response { headers, ..Response::text(416, "") };
             }
         };
-        headers += &format!("Content-Length: {len}\r\n");
-        Response { status, kind, headers, job: Some(Box::new(Job(Work::File { content, from, len }, turn))), ..Default::default() }
+        Response { status, kind, headers, length: Some(len), job: Some(Box::new(Job(Work::File { content, from, len }, turn))), ..Default::default() }
     }
 
     /// `POST /api/put`. What of the body was not read is seen by `Conn::is_stuck`
@@ -509,8 +562,13 @@ impl App {
                 return Err("There is not enough space on the disk.".into());
             }
             let mut file = store.create(&at, r.length)?;
-            let mut buf = vec![0; 64 * 1024];
+            let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
+                // A film can take longer than a session lives without a request
+                if last.elapsed() > STILL_HERE {
+                    self.is_signed_in(r);
+                    last = Instant::now();
+                }
                 let n = c.piece(&mut buf).map_err(|_| "The upload was cut off.")?;
                 if n == 0 {
                     return file.finish(how, time);
@@ -595,32 +653,23 @@ impl App {
                     r => o.write_all(said(r.map(|_| ())).as_bytes()),
                 }
             }
-            Work::Delete { at, names, bin } => {
-                let mut moved = vec![];
-                let r = store.delete(me, &at, &names, bin && !at.in_bin(), &mut moved, &mut |n| {
+            Work::Delete { at, names, how, id } => {
+                let mut moves = Moves::default();
+                let r = store.delete(me, &at, &names, how, &mut moves, &mut |n| {
                     !due() || (!o.is_gone() && writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_ok())
                 });
-                let mut end = said(r);
-                if !moved.is_empty() {
-                    if let Ok(id) = new_id() {
-                        end = end.replacen('{', &format!("{{\"undo\":\"{id}\","), 1);
-                        self.kept.can_undo(id, at.share, moved);
-                    }
-                }
-                o.write_all(end.as_bytes())
+                // Also if nobody waits any more: the page knows the ID and can ask for it later
+                let undo = self.kept.undo.add(&id.1, moves).then_some(&id.1[..]);
+                o.write_all(end(r, undo, "deleted").as_bytes())
             }
-            Work::Undo { share, moved } => {
-                let mut r = Ok(());
-                for (n, what) in moved.iter().rev().enumerate() {
-                    if let Err(e) = store.restore(&share, what) {
-                        r = Err(e);
-                    }
-                    if due() {
-                        writeln!(o, "{{\"n\":{n}}}")?;
-                        o.flush()?;
-                    }
-                }
-                o.write_all(said(r).as_bytes())
+            Work::Undo { id, sure } => {
+                let (r, rest) = put_back(store, me, &self.kept.undo.take(&id), sure, o, &mut due);
+                let undo = self.kept.undo.add(&id, rest).then_some(&id[..]);
+                o.write_all(end(Ok(r), undo, "put back").as_bytes())
+            }
+            Work::Back { moves, sure } => {
+                let r = put_back(store, me, &moves, sure, o, &mut due).0;
+                o.write_all(end(Ok(r), None, "put back").as_bytes())
             }
             Work::File { mut content, from, len } => {
                 let _slow = StepBack::new();
@@ -650,6 +699,30 @@ impl App {
             }
         }
     }
+}
+
+/// Also returns what is still in the recycle bin
+fn put_back(store: &dyn Store, me: &str, moves: &Moves, sure: bool, o: &mut Out, due: &mut dyn FnMut() -> bool) -> (Report, Moves) {
+    let (mut all, mut rest, mut n, mut stopped) = (Report::default(), Moves::default(), 0, false);
+    for p in moves.portions() {
+        let r = if stopped { Err("Stopped.".into()) } else { store.restore(me, &p, sure) };
+        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x.0.clone(), t.to_string())).collect(), ask: None });
+        n += p.names.len().saturating_sub(r.left.len());
+        let path = |up: &[u8], n: &[u8]| if up.is_empty() { n.to_vec() } else { [up, n].join(&b'/') };
+        // They come in the same order
+        let mut left = r.left.iter().peekable();
+        for (now, before) in &p.names {
+            if left.next_if(|l| l.0 == *now).is_some() {
+                rest.push(&p.share, &path(&p.now, now), &path(&p.before, if before.is_empty() { now } else { before }));
+            }
+        }
+        all.left.extend(r.left);
+        all.ask = all.ask.or(r.ask);
+        if !stopped && due() {
+            stopped = o.is_gone() || writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_err();
+        }
+    }
+    (all, rest)
 }
 
 /// Exactly `len` bytes. Less is an error, because the other side was told how much comes
@@ -704,7 +777,8 @@ fn tricky(c: char) -> bool {
 /// Always stored, never shown. The name in both spellings of the standard, without anything that could end the header.
 fn disposition(name: &[u8]) -> String {
     let name: String = String::from_utf8_lossy(name).chars().map(|c| if tricky(c) || c == '/' || c == '\\' { '_' } else { c }).collect();
-    let plain: String = name.chars().map(|c| if c.is_ascii() && !matches!(c, '"' | '%' | ';') { c } else { '_' }).collect();
+    // Only signs that mean nothing in a header. Every newer browser takes the other spelling
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " .-_()+,'!".contains(c) { c } else { '_' }).collect();
     let mut o = format!("Content-Disposition: attachment; filename=\"{plain}\"; filename*=UTF-8''");
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
@@ -731,6 +805,20 @@ mod tests {
         }
         assert!(spot(format!("A/{}", "x".repeat(256)).as_bytes()).is_none());
         assert!(spot(format!("A{}", "/x".repeat(2000)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn last_lines() {
+        let left = |n: usize| (0..n).map(|i| (format!("{i}").into_bytes(), "Why.".to_string())).collect::<Vec<_>>();
+        let r = |left, ask: Option<&str>| Ok(Report { left, ask: ask.map(str::to_string) });
+        assert_eq!(end(r(vec![], None), None, "deleted"), "{\"ok\":true}\n");
+        assert_eq!(end(r(vec![], None), Some("ab"), "deleted"), "{\"ok\":true,\"undo\":\"ab\"}\n");
+        assert_eq!(end(Err("No.".into()), Some("ab"), "deleted"), "{\"ok\":false,\"undo\":\"ab\",\"text\":\"No.\"}\n");
+        let one = vec![(b"\xff".to_vec(), "Why.".to_string())];
+        assert_eq!(end(r(one, None), None, "deleted"), "{\"ok\":false,\"text\":\"\\udcff could not be deleted. Why.\",\"left\":[\"\\udcff\"]}\n");
+        assert_eq!(end(r(left(2), None), None, "put back"), "{\"ok\":false,\"text\":\"2 things could not be put back. 0: Why.\",\"left\":[\"0\",\"1\"]}\n");
+        let t = end(r(left(500), Some("Really?")), None, "put back");
+        assert!(t.starts_with("{\"ok\":false,\"ask\":\"Really?\",\"left\":[\"0\",") && t.ends_with(",\"19\"]}\n"), "{t}");
     }
 
     #[test]
@@ -774,7 +862,7 @@ mod tests {
     fn a_name_cannot_leave_its_header() {
         let d = disposition("a\"; x=\r\nSet-Cookie: b;ü%\u{202e}gpj.exe".as_bytes());
         assert_eq!(d.matches("\r\n").count(), 1);
-        assert!(d.starts_with("Content-Disposition: attachment; filename=\"a__ x=__Set-Cookie: b____gpj.exe\"; filename*=UTF-8''a%22%3B%20"), "{d}");
+        assert!(d.starts_with("Content-Disposition: attachment; filename=\"a__ x___Set-Cookie_ b____gpj.exe\"; filename*=UTF-8''a%22%3B%20"), "{d}");
         assert!(!d.contains("%E2%80%AE"));
         assert!(disposition(b"\xff").contains("%EF%BF%BD"));
     }

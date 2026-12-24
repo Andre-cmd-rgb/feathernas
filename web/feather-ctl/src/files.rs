@@ -11,7 +11,7 @@ use crate::ops::CONF;
 use feather_common::conf::Conf;
 use feather_common::files::{delete, how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
-use feather_common::rules::{good_path, look, Folder, FILES, MAX_PATH};
+use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::util::{hex, random};
 use feather_common::{log, Msg, Res};
@@ -210,6 +210,11 @@ fn ends(p: &[u8]) -> Vec<usize> {
 
 fn join(path: &[u8], name: &[u8]) -> Name {
     if path.is_empty() { name.to_vec() } else { [path, b"/", name].concat() }
+}
+
+/// The same for a name that somebody has sent: one step, never a path
+fn single(path: &[u8], name: &[u8]) -> Do<Name> {
+    if good_name(name) { Ok(join(path, name)) } else { Err(GONE.into()) }
 }
 
 fn first(path: &[u8]) -> &[u8] {
@@ -419,14 +424,15 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             let mut want: Vec<(Name, &Name)> = a.names.iter().map(|n| (fold(n), n)).collect();
             want.sort_unstable();
             let mut found = vec![];
-            names(&root.dir(path)?, |_, n| {
+            let d = root.dir(path)?;
+            names(&d, |kind, n| {
                 let small = fold(n);
                 let from = want.partition_point(|w| w.0 < small);
-                found.extend(want[from..].iter().take_while(|w| w.0 == small).map(|w| w.1));
+                found.extend(want[from..].iter().take_while(|w| w.0 == small).map(|w| (w.1, is_folder(&d, kind, n))));
                 true
             })?;
-            for n in found {
-                t.say(&Say::Entry(Found { name: n.clone(), ..Default::default() }), None)?;
+            for (n, dir) in found {
+                t.say(&Say::Entry(Found { name: n.clone(), dir, ..Default::default() }), None)?;
             }
             nothing
         }
@@ -457,7 +463,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         }
         Word::Delete => {
             for n in &a.names {
-                changeable(&join(path, n))?;
+                changeable(&single(path, n)?)?;
             }
             if a.flag & delete::BIN != 0 && !in_bin(path) {
                 return into_bin(&root, path, &a.names, t);
@@ -483,8 +489,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             }
             reachable(to)?;
             for p in pairs.chunks(2) {
-                reachable(&join(path, &p[0]))?;
-                changeable(&join(to, if p[1].is_empty() { &p[0] } else { &p[1] }))?;
+                reachable(&single(path, &p[0])?)?;
+                changeable(&single(to, if p[1].is_empty() { &p[0] } else { &p[1] })?)?;
             }
             restore(&root, path, to, pairs, a.flag & delete::SURE != 0, t)
         }

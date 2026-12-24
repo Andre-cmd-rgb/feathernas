@@ -172,6 +172,11 @@ impl App {
         }
     }
 
+    /// Also counts as a use of the session
+    pub fn is_signed_in(&self, r: &Request) -> bool {
+        lock(&self.sessions).find(r.cookie.as_deref(), Instant::now()).is_some()
+    }
+
     // --- Requests --------------------------------------------------------------------------------
 
     /// The answer, and whether it went to somebody who is signed in. An upload is read from `conn`.
@@ -211,7 +216,11 @@ impl App {
                 say(403, "This page is out of date. Load it again.")
             }
             (FILES, false, _) => self.files(me, ip, &r.body),
-            (PUT, false, _) => conn.map_or_else(|| say(400, "Load the page again."), |c| self.upload(me, ip, r, c)),
+            (PUT, false, _) => {
+                let a = conn.map_or_else(|| say(400, "Load the page again."), |c| self.upload(me, ip, r, c));
+                self.is_signed_in(r);
+                a
+            }
             (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, ip, &p[5..], r),
             ("/api/do", false, _) => self.change(r, ip),
             ("/api/logout", false, _) => {
