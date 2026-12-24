@@ -181,9 +181,10 @@ mount_data() { # device directory
 	out=$(e2fsck -p "/dev/$1" 2>&1)
 	code=$?
 	echo "$out"
-	# Later in a run it was not the power: the disks were gone for a moment
-	case $c:$out in start:*"recovering journal"*) $lib/last-end dirty ;; esac
 	case $out in *"with errors, check forced"*) fault=1 ;; *) fault='' ;; esac
+	# Later in a run it was not the power: the disks were gone for a moment. And a file system that had stopped because of an error
+	# leaves its journal open as well
+	case $c:$fault:$out in start::*"recovering journal"*) $lib/last-end dirty ;; esac
 	if [ $code -ge 4 ]; then
 		echo "$1 needs repair"
 		e2fsck -fy "/dev/$1"

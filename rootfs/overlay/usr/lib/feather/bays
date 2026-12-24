@@ -11,6 +11,7 @@
 # until it is plugged in again or the NAS restarts: /run/feather/silent, one line "DISK NUMBER". boot-ctl leaves those out, too
 f=/run/feather/bays asked=/run/feather/asked silent=/run/feather/silent
 up() { cut -d. -f1 /proc/uptime; }
+note() { up > "$1.new" && mv "$1.new" "$1"; } # the time into a file. It is never empty, others read it meanwhile
 list() { # everything, or only what answers
 	if [ "$1" = all ]; then sed -n '2,$ {/./p}' $f; return; fi
 	sed -n '2,$ {/./p}' $f | while read -r port d; do
@@ -19,11 +20,11 @@ list() { # everything, or only what answers
 }
 ask() { # disk folder
 	dd if="/dev/$1" bs=4096 count=1 iflag=direct
-	up > "$2/awake"
+	note "$2/awake"
 	dd if="/dev/$1" bs=4096 skip=4096 count=8 iflag=direct # 16 MB further on, one request for each block
 	[ $(($(up) - $(cat "$2/awake"))) -gt 5 ] || : > "$2/answered"
 }
-since() { echo $(($(up) - $(cat "$1" 2> /dev/null || up))); } # file with a time -> seconds
+since() { set -- "$(up)" "$(cat "$1" 2> /dev/null)"; echo $(($1 - ${2:-$1})); } # file with a time -> seconds
 now=''
 mkdir -p $asked
 for d in /sys/block/sd*; do
@@ -32,7 +33,7 @@ for d in /sys/block/sd*; do
 	now="$now$n "
 	case $(readlink -f "$d") in */usb*) continue ;; esac
 	mkdir "$asked/$n" 2> /dev/null || continue # somebody has asked it already
-	up > "$asked/$n/since"
+	note "$asked/$n/since"
 	# Without the locks and the pipe of whoever calls us. The brackets matter: for a function alone, the shell would keep copies of
 	# them, and the caller would wait for the silent disk after all
 	(ask "${d##*/}" "$asked/$n") > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&- &

@@ -2280,6 +2280,7 @@ def refusing_disk(s):
     check(n.sh("sha256sum /srv/data/Files/old.bin").startswith(want), "old.bin is damaged")
     check("readonly" not in alerts(n), f"after the restart: {alerts(n)}")
     want_note = r"The disks could not store everything on \d+ \w+ at \d\d:\d\d\. Files that were saved shortly before may be missing, although the PC has shown no error\."
+    check("lost its power" not in notes(n) and "by itself" not in notes(n), f"the disks were the reason, nothing else: {notes(n)!r}")
     check(re.search(want_note, notes(n)), f"what may be missing: {notes(n)!r} {n.sh('dmesg | grep -i \"fsck\\|data:\\|with errors\" | tail')}")
     check(("lost+found" in notes(n)) == (n.sh("ls -A /srv/data/lost+found") != ""), f"lost+found: {notes(n)}")
     note("After the restart", notes(n).replace("\n", "; "))
@@ -2387,6 +2388,7 @@ def refusing_stretch(s):
     s.boot([s.a, s.b], odd=True)
     s.up()
     check(re.search(r"The disks could not store everything on \d+ \w+ at \d\d:\d\d\. Files that were saved shortly before may be missing", notes(n)), f"nobody says that files may be missing: {notes(n)!r}")
+    check("lost its power" not in notes(n) and "stopped working" not in notes(n), f"another reason next to it: {notes(n)!r}")
     check("readonly" not in alerts(n) and n.sh("sha256sum /srv/data/Files/before.bin").startswith(want), f"after the restart: {alerts(n)}")
     out = n.smb("put src.bin after.bin")
     check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
@@ -2968,6 +2970,14 @@ cat >> /tmp/wl-all.sh <<-'END'
 	up > $seen/looked; guard & sleep 7
 	grep -q "^The NAS cannot check itself" $alerts/watch || echo "WRONG: nobody says that a look hangs"
 	kill $!; look; [ -z "$(said)" ] || echo "WRONG: it goes on, and still: $(said)"
+	# The file with the time may be empty at the moment when somebody reads it. That must not end whoever reads it
+	: > $seen/looked; guard & sleep 3
+	kill -0 $! || echo "WRONG: an empty file has ended the guard"
+	[ -z "$(said)" ] || echo "WRONG: an empty file counts as hanging: $(said)"
+	echo 1 > $seen/looked; sleep 3; [ -e $alerts/watch ] || echo "WRONG: the guard sleeps"
+	kill $!; rm -f $alerts/watch
+	sed -n '/^up()/p; /^since()/p' /usr/lib/feather/bays > /tmp/wl/since; . /tmp/wl/since; : > /tmp/wl/empty
+	[ "$(since /tmp/wl/empty) $(since /tmp/wl/none)" = "0 0" ] || echo "WRONG: a disk that has just answered counts as silent: $(since /tmp/wl/empty)"
 	echo looked
 END
 sh -u /tmp/wl-all.sh 2>&1 | grep -v '^watch: ' > /tmp/wl/out

@@ -23,7 +23,7 @@ newer() { [ "$1" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sor
 # weeks. A restart must not forget it, but storing it wakes the disks: so only when it turns, or after a week, and at
 # most once a day. In RAM it is exact
 kept=/etc/feather/update-state
-known() { worked=0 failing=0; read -r worked failing < $run/update-state || read -r worked failing < $kept; } 2> /dev/null
+known() { read -r worked failing < $run/update-state || read -r worked failing < $kept || worked=0 failing=0; } 2> /dev/null
 remember() { # true|false: did it work this time?
 	known
 	now=$(date +%s)
