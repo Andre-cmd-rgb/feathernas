@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """odd_disk.py FILE SOCKET CONTROL: a disk that can misbehave. Offers FILE to QEMU over the NBD protocol.
 CONTROL is a JSON file that may change at any time: {"silent": true} = no request gets an answer until it is gone
-again, {"delay": seconds} for each request, {"fail": true} = every request ends with an error."""
+again, or an error after 31 s: Linux has given up after 30 s and does not listen any more, but QEMU would stand still
+until there is one. {"delay": seconds} for each request, {"fail": true} = every request ends with an error, {"bad_read": [[sector, count]]} and
+{"bad_write": [[sector, count]]} = only requests that touch these places."""
 import json
 import os
 import socket
@@ -27,6 +29,10 @@ def fault():
     except (OSError, ValueError):
         pass
     return seen["now"]
+
+
+def hit(places, offset, n):
+    return any(first * 512 < offset + n and offset < (first + count) * 512 for first, count in places or [])
 
 
 def get(c, n):
@@ -63,11 +69,13 @@ def serve(c):
     lock = threading.Lock()
 
     def answer(kind, handle, offset, n, data):
-        while fault().get("silent"):
+        came, given_up = time.time(), False
+        while fault().get("silent") and not given_up:
             time.sleep(0.2)
+            given_up = time.time() - came > 31
         time.sleep(fault().get("delay", 0))
         out, error = b"", 0
-        if fault().get("fail"):
+        if given_up or fault().get("fail") or hit(fault().get({0: "bad_read", 1: "bad_write"}.get(kind)), offset, n):
             error = 5
         elif kind == 0:
             out = os.pread(disk, n, offset)

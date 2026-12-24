@@ -124,7 +124,7 @@ judge() {
 		grep -q "^${f##*foreign-} .* foreign" $tmp/foreign || rm -f "$f"
 	done
 	for d in $(sed -n 's/ .* foreign$//p' $tmp/foreign); do
-		say "alerts/foreign-$d" "Disk $d was used in another featherNAS. It is left alone until you choose it on the Disks page."
+		say "alerts/foreign-$d" "$($lib/disk-name "$d") was used in another featherNAS. It is left alone until you choose it on the Disks page."
 	done
 	! cmp -s $tmp/foreign $run/foreign || return 0
 	chmod 644 $tmp/foreign
@@ -163,7 +163,9 @@ load() {
 		who
 		! blocks $(areas) | grep -q "^[0-9]* ${me:-none} " || touch $run/settings.marked
 		judge
-		set -- $(blocks $(places) | tail -n 1)
+		ours=$(places)
+		all=$(blocks $ours)
+		set -- $(echo "$all" | tail -n 1)
 		[ "$where" = disk ] && [ $i -lt 45 ] && $lib/looking || break
 		if [ "${2:-}" = "${me:-none}" ]; then
 			unpack "$3" "$4"
@@ -182,8 +184,11 @@ load() {
 			if [ -d "$tmp/files/$f" ]; then cp -a "$tmp/files/$f/." "/$f/"; else cp -a "$tmp/files/$f" "/$f"; fi
 		done
 		state=loaded
-		# Without a mark yet: not "stored", so the next save adds it
-		if [ "$2" = "$me" ] || [ -z "$me" ]; then fingerprint > $run/settings.sum; fi
+		# Without a mark yet: not "stored", so the next save adds it. The same if one of our disks has only older ones: it
+		# did not work when they were stored, or it was not there
+		old=''
+		for p in $ours; do [ "$(echo "$all" | sed -n "s/^\([0-9]*\) [^ ]* $p [01]\$/\1/p" | tail -n 1)" = "$number" ] || old=1; done
+		if [ -z "$old" ] && { [ "$2" = "$me" ] || [ -z "$me" ]; }; then fingerprint > $run/settings.sum; fi
 	elif [ -n "$(places)" ]; then state=new
 	else
 		set -- $(blocks $(areas) | tail -n 1)
@@ -244,6 +249,7 @@ save() {
 	rm -f /run/feather/alerts/settings /run/feather/settings.taken
 	[ -z "$mark" ] || touch $run/settings.marked
 	echo $number > $run/settings.number
+	echo "settings: stored, number $number" > /dev/kmsg
 	[ $bad -gt 0 ] || echo "$now" > $run/settings.sum
 	[ "$(cat $run/settings 2> /dev/null)" != nowhere ] || say settings new
 }
@@ -271,7 +277,7 @@ load:0 | save:0 | judge:0 | take:[1-9])
 	me=$(cat $run/settings.mark 2> /dev/null)
 	$c "$@"
 	code=$?
-	# Settings that came without a mark get it now
+	# Settings that came without a mark get it now, and disks with older ones the new ones
 	[ $c != load ] || [ "$state" != loaded ] || [ -e $run/settings.sum ] || save
 	rm -rf /run/feather/settings.tmp.d
 	exit $code ;;

@@ -209,9 +209,13 @@ impl App {
             (_, false) => "setup",
             _ => "ready",
         };
+        #[allow(irrefutable_let_patterns)]
+        let first = if let Source::System(s) = &self.source { s.first_start() } else { false };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
+            // The page can say that there are 15 minutes for the button
+            "first_start": Json::Bool(first),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "address": Json::str(local.to_string()),
             "demo": Json::Bool(self.is_demo()),
@@ -232,6 +236,16 @@ impl App {
         }
     }
 
+    /// The owner has reached this system from the network: a very first start may stay. An open page alone does not
+    /// count, because routers and PCs open port 80 by themselves. See "The very first start" in rootfs/INTERFACES.md.
+    fn keep_start(&self, ip: IpAddr) {
+        #[allow(irrefutable_let_patterns)]
+        let Source::System(s) = &self.source else { return };
+        if !ip.is_loopback() && s.unconfirmed() {
+            let _ = self.run(&Cmd::StartKeep, "");
+        }
+    }
+
     fn button(&self, r: &Request, ip: IpAddr, conf: &Json) -> Response {
         if conf.get("owner") != &Json::Null {
             return say(403, "This NAS already has an owner. Sign in.");
@@ -242,9 +256,13 @@ impl App {
             return say(200, "");
         }
         let id = Some(id).filter(|i| !i.is_empty());
-        match lock(&self.claim).poll(id.as_deref(), ip, self.pressed(), Instant::now()) {
+        let answer = lock(&self.claim).poll(id.as_deref(), ip, self.pressed(), Instant::now());
+        match answer {
             Err(_) => say(500, "The NAS has a problem. Restart it."),
             Ok((id, b)) => {
+                if matches!(b, Button::Yours) {
+                    self.keep_start(ip);
+                }
                 let b = match b {
                     Button::Waiting => "waiting",
                     Button::Yours => "yours",
@@ -330,6 +348,7 @@ impl App {
     }
 
     fn welcome(&self, ip: IpAddr, local: IpAddr) -> Response {
+        self.keep_start(ip);
         lock(&self.throttle).right(ip);
         match lock(&self.sessions).open(Instant::now()) {
             Err(_) => say(500, "The NAS has a problem. Restart it."),

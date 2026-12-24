@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# sign.sh IMAGE OUTPUT [NOTES]     makes the update file: 512 byte signed header, then the image
+# sign.sh IMAGE OUTPUT [NOTES] [RELEASE]     makes the update file: 512 byte signed header, then the image
+#   RELEASE: the name that people see, for example v0.7. Versions are still compared by the date in the image
 # sign.sh --new-key FILE           makes a key pair; prints the public key for rootfs/update.pub
 # The private key (PEM, Ed25519) comes from the environment: FEATHER_SIGNING_KEY. It is never stored.
 set -euo pipefail
@@ -10,7 +11,8 @@ if [ "$1" = --new-key ]; then
 	echo
 	exit
 fi
-image=$1 out=$2 notes=${3:-}
+image=$1 out=$2 notes=${3:-} release=${4:-}
+[[ -z $release || $release =~ ^v[0-9]{1,3}([.][0-9]{1,3}){1,2}$ ]] || { echo "$release is not a name like v0.7" >&2; exit 1; }
 : "${FEATHER_SIGNING_KEY:?is not set}"
 version=$(head -c 64 "$image" | tail -c 32 | tr -d '\0')
 case $version in feathernas-*) ;; *) echo "$image is not made by image.sh" >&2; exit 1 ;; esac
@@ -19,6 +21,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 printf 'FEATHERNAS-IMAGE 1\nversion=%s\nbytes=%s\nnotes=%s\nsha512=%s\n' "${version#feathernas-}" "$(stat -c %s "$image")" "$notes" \
 	"$(sha512sum "$image" | cut -d' ' -f1)" > "$tmp/head"
+# Behind the checksum: versions up to 2026.12.24.7 accept one more line only there
+[ -z "$release" ] || echo "release=$release" >> "$tmp/head"
 # The key goes through a pipe, not through a file or the command line
 openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$FEATHER_SIGNING_KEY") -in "$tmp/head" -out "$tmp/sig"
 printf 'signature=%s\n' "$(od -An -v -tx1 "$tmp/sig" | tr -d ' \n')" >> "$tmp/head"

@@ -7,6 +7,7 @@
 #   WORK       build directory, kept between runs (default ~/.cache/feathernas)
 #   OUT        results (default $WORK/out)
 #   VERSION    of the image (default: today, 2026.12.24)
+#   RELEASE    name that people see, for example v0.7 (default: none)
 #   JOBS       parallel jobs (default: all processors)
 #   KERNEL_OUT kernel build directory, only if the kernel has modules that must be on board
 #   UPDATE_URL where the NAS looks for new images (default: none. It can be set later on the
@@ -25,7 +26,7 @@ export OUT=${OUT:-$WORK/out}
 export VERSION=${VERSION:-$(date -u +%Y.%m.%d)}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -u -d "$(echo "${VERSION%%-*}" | cut -d. -f1-3 | tr . -)" +%s)}
 export KERNEL KERNEL_OUT=${KERNEL_OUT:-} UPDATE_URL=${UPDATE_URL:-} UPDATE_KEY=${UPDATE_KEY:-} BUILDROOT
-export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-}
+export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-} RELEASE=${RELEASE:-}
 export WEB_DIST=${WEB_DIST:-$here/../web/dist} BOOT_DIR=${BOOT_DIR:-$here/../boot}
 mkdir -p "$WORK" "$OUT"
 
@@ -49,8 +50,10 @@ mk -s feathernas_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 [ "${1:-}" != toolchain ] || { mk toolchain; exit; }
-# These are local or configured by files that Buildroot does not watch
-if [ -d "$WORK/br/build" ]; then
+ls "$WORK"/br/build/toolchain-buildroot/.stamp_installed > /dev/null 2>&1 || echo "The first build makes the compiler as well. That takes much longer than all the rest."
+# These are local or configured by files that Buildroot does not watch. Not in the first build: there is nothing to
+# throw away yet, and this step would build the compiler without a word
+if ls "$WORK"/br/build/busybox-*/.stamp_built > /dev/null 2>&1; then
 	mk feather-tools-dirclean dropbear-dirclean busybox-reconfigure > "$WORK/reconfigure.log" 2>&1 || { tail -30 "$WORK/reconfigure.log"; exit 1; }
 fi
 mk

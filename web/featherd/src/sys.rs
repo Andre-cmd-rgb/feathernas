@@ -122,6 +122,17 @@ impl Sys {
         (self.uptime().checked_sub(at)? <= limit).then_some(at)
     }
 
+    /// This start is not confirmed yet, and nobody has said that the page was reached
+    pub fn unconfirmed(&self) -> bool {
+        ["healthy", "confirmed", "reached"].iter().all(|f| !self.root.join("run/feather").join(f).exists())
+    }
+
+    /// The very first start on this NAS: without a person it goes back to QNAP's system after 15 minutes
+    pub fn first_start(&self) -> bool {
+        let has = |f: &str| self.root.join("run/feather").join(f).exists();
+        has("first-start") && !has("confirmed")
+    }
+
     pub fn trial(&self) -> bool {
         self.run_file("network.good").exists()
     }
@@ -160,13 +171,20 @@ impl Sys {
         let pair = |p: Option<(u64, u64)>| p.map_or(Json::Null, |(a, b)| Json::Arr(vec![Json::num(a), Json::num(b)]));
         let board = self.json("board");
         let temp = |k: &str| Json::opt(board.get(k).as_i64().filter(|t| *t > 0));
-        let mut alerts: Vec<PathBuf> =
-            fs::read_dir(self.root.join("run/feather/alerts")).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        alerts.sort();
-        let alerts = alerts.iter().take(10).filter_map(|p| read_small(p, 1000).ok()).filter_map(|t| {
-            let l = t.lines().next()?.trim();
-            (!l.is_empty()).then(|| Json::str(l))
-        });
+        // "alerts": something is wrong now, and the light is red. "notes": it is over, but good to know, like a restart that
+        // nobody asked for. Those in /etc stay over restarts until somebody has read them
+        let lines = |dirs: &[&str]| -> Vec<Json> {
+            let mut v: Vec<PathBuf> = vec![];
+            for d in dirs {
+                let mut files: Vec<_> = fs::read_dir(self.root.join(d)).into_iter().flatten().flatten().map(|e| e.path()).collect();
+                files.sort();
+                v.append(&mut files);
+            }
+            let first = |t: String| t.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+            v.iter().take(10).filter_map(|p| read_small(p, 1000).ok().and_then(first)).map(Json::str).collect()
+        };
+        let notes = lines(&["etc/feather/notes", "run/feather/notes"]);
+        let alerts = lines(&["run/feather/alerts"]);
         obj! {
             "ms": Json::num(ms),
             "up": Json::num(self.uptime()),
@@ -178,7 +196,9 @@ impl Sys {
             "chip": temp("temp_cpu"),
             "fan": Json::Bool(board.get("fan_ok").as_bool() != Some(false)),
             "sleep": board.get("disks").clone(),
-            "alerts": Json::Arr(alerts.collect()),
+            // The notes are in both lists, for pages that do not know the second one
+            "alerts": Json::Arr(alerts.into_iter().chain(notes.iter().cloned()).collect()),
+            "notes": Json::Arr(notes),
             "job": self.json("job"),
             "rev": Json::Str(self.revision(&arrays)),
         }
@@ -271,6 +291,8 @@ mod tests {
             put(&format!("sys/block/md1/md/{f}"), &format!("{v}\n"));
         }
         put("run/feather/alerts/smart-sda", "Disk 1 is failing.\nmore\n");
+        put("run/feather/notes/last-end", "The NAS restarted by itself.\n");
+        put("etc/feather/notes/repaired", "Files may be missing.\n");
         put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
         put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");
         put("run/feather/state.json", "{\"owner\":\"robin\"}");
@@ -280,7 +302,16 @@ mod tests {
             put(&format!("sys/block/{d}/device/model"), &format!("{m}\n"));
         }
         let l = s.live(1);
-        assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing.")]);
+        assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing."), Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
+        assert_eq!(l.get("notes").items(), [Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
+        assert!(s.unconfirmed() && !s.first_start());
+        put("run/feather/first-start", "");
+        assert!(s.first_start());
+        for f in ["healthy", "confirmed", "reached"] {
+            put(&format!("run/feather/{f}"), "");
+            assert!(!s.unconfirmed(), "{f}");
+            fs::remove_file(root.join("run/feather").join(f)).unwrap();
+        }
         assert_eq!(l.get("arrays").items()[0].get("failed").items(), [Json::str("sdb")]);
         assert_eq!((l.get("chip").as_u64(), l.get("fan").as_bool()), (Some(55), Some(false)));
         assert_eq!(l.get("net").get("speed").as_u64(), Some(1000));
