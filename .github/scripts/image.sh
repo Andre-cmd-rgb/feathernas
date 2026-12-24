@@ -1,0 +1,76 @@
+#!/bin/bash
+# image.sh system                the root file system (rootfs/build.sh), with the web programs from $WEB_DIST
+# image.sh board                 the image for the NAS, with its size limit
+# image.sh emulator              the same system with the emulator's kernel
+# image.sh pack DIR              what the test jobs need
+# image.sh test GROUP DIR        runs one group of the emulator tests on it (emulator-tests.py)
+# image.sh report DIR REPORT     one report of all groups
+# Env: WORK, OUT, VERSION as for rootfs/build.sh; KERNEL_SRC, KERNEL_BUILD, KERNEL_QEMU for the images
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+cd "$repo" || exit
+case $1 in
+system)
+	for p in featherd feather-ctl; do
+		[ -s "${WEB_DIST:-}/$p" ] || not_tested "Web page in the image" "$p was not built, the image has no $p"
+	done
+	bash rootfs/build.sh || failed "Root file system" "does not build"
+	[ ! -e "$WORK/br/target/usr/share/feather/authorized_keys" ] || failed "Root file system" "somebody's SSH key is in the image"
+	passed "Root file system" "$(stat -c %s "$OUT/rootfs.cpio.xz") bytes compressed"
+	;;
+board)
+	image=$OUT/feathernas-$VERSION.uimg
+	bash rootfs/image.sh "$KERNEL_SRC" "$KERNEL_BUILD" marvell/kirkwood-ts219-6282.dtb "$image" || failed "Image for the NAS" "does not build"
+	size=$(stat -c %s "$image")
+	slot=$(($(sed -n 's/^SLOT_SECTORS=//p' boot/layout.conf) * 512))
+	[ "$size" -le "$slot" ] || failed "Image for the NAS" "$size bytes, but a slot holds only $slot"
+	passed "Image for the NAS" "$size bytes, a slot holds $slot"
+	[ "$size" -le 6900000 ] || note "Size goal" "$size bytes is over the goal of 6,900,000 (two copies in flash, rootfs/BOOT-NEEDS.md)"
+	;;
+emulator)
+	# The tests log in with a throwaway key. It is put behind the finished system as a second archive, so
+	# everything else is byte for byte what goes on the NAS
+	mkdir -p "$WORK/tests" "$OUT/test"
+	ssh-keygen -q -t ed25519 -N '' -C test -f "$WORK/tests/id" <<< y > /dev/null
+	x=$(mktemp -d) key=usr/share/feather/authorized_keys
+	install -D -m 644 "$WORK/tests/id.pub" "$x/$key"
+	{ cat "$OUT/rootfs.cpio"; (cd "$x" && echo "$key" | cpio -o -H newc -R 0:0 --quiet); } > "$OUT/test/rootfs.cpio"
+	cp "$OUT/sizes.txt" "$OUT/test/"
+	rm -rf "$x"
+	# One of the tests looks at the unpacked system
+	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/$key"
+	export OUT=$OUT/test
+	extra=tests/qemu-extra.config
+	[ -s $extra ] || extra=
+	OUT=$KERNEL_QEMU EXTRA=${extra:+$repo/$extra} JOBS=$(nproc) bash scripts/build-kernel-qemu.sh "$KERNEL_SRC" || failed "Emulator kernel" "does not build"
+	bash rootfs/image.sh "$KERNEL_SRC" "$KERNEL_QEMU" arm/versatile-pb.dtb "$OUT/emulator.uimg" || failed "Emulator image" "does not build"
+	passed "Image for the emulator" "$(stat -c %s "$OUT/emulator.uimg") bytes"
+	;;
+pack)
+	# What the test jobs need: the image, its throwaway key, and the parts of the unpacked system that a test reads
+	to=$2
+	mkdir -p "$to"
+	cp "$OUT/test/emulator.uimg" "$OUT/test/sizes.txt" "$to/"
+	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
+	;;
+test)
+	group=$2 from=$(cd "$3" && pwd)
+	tar -C "$WORK" -xzf "$from/work.tar.gz"
+	mkdir -p "$OUT"
+	r=0
+	python3 .github/scripts/emulator-tests.py run "$group" "$from/emulator.uimg" "$WORK/tests" "$OUT/report.md" || r=$?
+	result=$(grep -m 1 '^Result' "$OUT/report.md" 2> /dev/null) || result="stopped with an error, see the log"
+	[ $r = 0 ] || failed "Emulator tests, $group" "$result"
+	passed "Emulator tests, $group" "$result"
+	;;
+report)
+	r=0
+	python3 .github/scripts/emulator-tests.py merge "$2" "$3" || r=$?
+	result=$(grep -m 1 '^Result' "$3" 2> /dev/null) || result="no report"
+	[ ! -s "$3" ] || { cat "$3" >> "$summary"; say ""; }
+	grep -oE '^\| [^|]* \| \*\*not tested\*\*[^|]*' "$3" | while IFS='|' read -r _ title why; do not_tested "Emulator:$title" "${why//\*/}"; done || true
+	[ $r = 0 ] || failed "Emulator tests" "$result"
+	passed "Emulator tests" "$result"
+	;;
+*) sed -n '2,8s/^# *//p' "$0"; exit 2 ;;
+esac

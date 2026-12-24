@@ -1,0 +1,294 @@
+# Builds the whole system image and tests it in the emulator. Results: the image and a readable report
+# under "Artifacts" on the page of the run. Has no secrets and publishes nothing.
+name: Image
+on:
+  push:
+    branches: [main, ci]
+    paths: &paths
+      - 'boot/**'
+      - 'kernel/**'
+      - 'rootfs/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'web/**'
+      - '.github/scripts/**'
+      - '.github/workflows/image.yml'
+      - '.github/*.env'
+      - '!**.md'
+      - '!.github/scripts/upstream*'
+      - '!.github/scripts/release-check.sh'
+      - '!.github/scripts/release-draft.sh'
+      - '!.github/scripts/sources.sh'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version of the image, for example 2026.12.24
+        type: string
+        required: true
+      clean:
+        description: Build everything from the sources, without anything kept from earlier runs
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.clean }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    container:
+      image: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+      # Things for other languages that GitHub puts on every runner. The step "Make room" deletes them
+      volumes:
+        - /usr/local/lib/android:/runner/android
+        - /usr/share/dotnet:/runner/dotnet
+        - /opt/hostedtoolcache:/runner/tools
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
+      CACHES: ${{ inputs.clean && 'none, built from the sources' || 'may contain parts of earlier runs' }}
+      CCACHE_DIR: /root/ccache
+      CCACHE_MAXSIZE: 1200M
+    steps:
+      - name: Make room
+        run: |
+          rm -rf /runner/*/*
+          df -h /root
+      - name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Folders and settings
+        run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - name: Compiler and tools
+        run: bash .github/scripts/deps.sh image
+      - name: Version
+        id: version
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          version=${WANTED:-$(date -u +%Y.%m.%d)}
+          [[ $version =~ ^20[0-9]{2}\.[0-9]{2}\.[0-9]{2}([.][0-9]+)?$ ]] || { echo "::error::$version is not a version like 2026.12.24"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p "$OUT"
+          df -h /root; nproc; free -m
+
+      # --- From earlier runs, never in a clean build ---
+      - name: Which parts can be used again?
+        id: keys
+        run: bash .github/scripts/buildroot.sh keys | tee -a "$GITHUB_OUTPUT"
+      - name: Finished packages from last time
+        id: packages
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /root/feathernas/br
+            /root/feathernas/tree
+          key: packages-${{ steps.keys.outputs.packages }}
+      - name: Compiler for the NAS from last time
+        id: toolchain
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br
+          key: toolchain-${{ steps.keys.outputs.toolchain }}
+      - name: Downloads from last time
+        id: downloads
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/dl
+          key: downloads-${{ steps.keys.outputs.packages }}
+          restore-keys: downloads-
+      - name: Compiled kernel files from last time
+        if: ${{ !inputs.clean }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/ccache
+          key: ccache-image-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-image-
+            ccache-board-
+
+      # --- The system ---
+      - name: Rust
+        run: bash .github/scripts/rust.sh
+      - name: Web programs
+        run: bash .github/scripts/web.sh arm "$WEB_DIST"
+      - name: Compiler for the NAS
+        if: ${{ steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/buildroot.sh toolchain
+      - name: Trim the compiler
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/buildroot.sh trim
+      - name: Keep the compiler
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br
+          key: toolchain-${{ steps.keys.outputs.toolchain }}
+      - name: Root file system
+        run: bash .github/scripts/buildroot.sh restored && bash .github/scripts/image.sh system
+      - name: Trim
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/buildroot.sh trim
+      - name: Keep the packages
+        if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /root/feathernas/br
+            /root/feathernas/tree
+          key: packages-${{ steps.keys.outputs.packages }}
+      - name: Keep the downloads
+        if: ${{ !inputs.clean && steps.downloads.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/dl
+          key: downloads-${{ steps.keys.outputs.packages }}
+
+      # --- Kernels and images ---
+      - name: Kernel source and patches
+        run: bash .github/scripts/kernel-source.sh "$KERNEL_SRC" "$KERNEL_SERIES"
+      - name: Kernel for the NAS
+        run: |
+          bash .github/scripts/kernel.sh config "$KERNEL_SRC"
+          bash .github/scripts/kernel.sh build "$KERNEL_SRC"
+      - name: Image for the NAS
+        run: bash .github/scripts/image.sh board
+      - name: Image for the emulator
+        run: bash .github/scripts/image.sh emulator && ccache -s
+      - name: Keep compiled kernel files
+        if: ${{ !inputs.clean && !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/ccache
+          key: ccache-image-${{ github.sha }}-${{ github.run_id }}
+
+      - name: What it was built from
+        run: |
+          bash .github/scripts/build-info.sh > "$OUT/build-info.txt"
+          mkdir result
+          cp -v "$OUT"/{"feathernas-$VERSION.uimg",sizes.txt,packages.json,build-info.txt} result/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: result/
+          retention-days: 14
+      - name: For the tests
+        run: bash .github/scripts/image.sh pack for-tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: for-tests
+          path: for-tests/
+          retention-days: 3
+      - name: Sources and licences of everything in the image
+        if: ${{ inputs.clean }}
+        run: bash .github/scripts/sources.sh "$PWD/feathernas-$VERSION-sources.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.clean }}
+        with:
+          name: sources
+          path: feathernas-*-sources.tar
+          compression-level: 0
+          retention-days: 14
+
+  test:
+    name: Emulator
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The groups of .github/scripts/emulator-tests.py. The report fails if a test is in none of them
+        group: [base, disks, setup, foreign, update, faults, first-start, way-back, idle]
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      GROUP: ${{ matrix.group }}
+    steps:
+      - name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Folders and settings
+        run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - name: Emulator and tools
+        run: bash .github/scripts/deps.sh test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for-tests
+          path: for-tests
+      - name: Tests
+        run: |
+          mkdir -p "$WORK"
+          bash .github/scripts/image.sh test "$GROUP" for-tests
+      - name: Collect
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "result/$GROUP"
+          cp "$OUT/report.md" "result/$GROUP/" || true
+          (cd "$WORK/tests" && find . -name '*.log' -size -4M -exec cp --parents {} "$GITHUB_WORKSPACE/result/$GROUP/" \;) || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: tested-${{ matrix.group }}
+          path: result/
+          retention-days: 3
+
+  result:
+    name: Report and image
+    needs: [build, test]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+          path: result
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tested-*
+          path: result/log
+          merge-multiple: true
+      - name: One report
+        run: bash .github/scripts/image.sh report result/log result/report.md
+      - name: Rehearse the signing with a throwaway key
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: bash .github/scripts/rehearse-signing.sh result "$VERSION"
+      - name: Upload image and report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feathernas-image
+          path: result/
+          retention-days: 14

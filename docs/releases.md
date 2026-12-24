@@ -1,0 +1,110 @@
+# Builds, tests and releases on GitHub
+
+| Workflow | Starts | Does |
+|---|---|---|
+| **CI** | every push to `main` or `ci`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **Image** | the same, when something in the image changed | the whole image, all emulator tests, a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **Release** | a version tag; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
+| **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
+
+The page of every run has a short summary: ✅ passed, ❌ failed, ⚠️ **not tested**, with the reason.
+Only the emulator is tested here. What needs the real NAS is not covered by a green run.
+
+**Most boot tests** need two private files (the NAS's U-Boot dump and QNAP's firmware) that are never uploaded.
+Their runs say "not tested". Run them on the owner's PC before a release that changes `boot/`.
+
+**What is tested is what is shipped:** the emulator gets the same system file as the NAS, plus a throwaway SSH key
+and a kernel for the emulated machine. Which patch series are in the kernel is `KERNEL_SERIES` in
+`.github/build.env`; `build-info.txt` lists every patch.
+
+## Make a release
+1. `main` must be green in **CI** and **Image**.
+2. Tag it on the owner's PC. The first line of the text is what the NAS shows as news. The version must be higher
+   than what runs on the NAS:
+
+       git tag -a v2026.12.24.5 -m "Faster copying to the NAS"
+       git push origin v2026.12.24.5
+
+3. Wait for the run **Release**. It ends with a draft: image, sources, checksums, test report. Nothing is
+   signed or visible yet.
+4. In Git Bash, with the key at hand:
+
+       scripts/release-sign.sh 2026.12.24.5 /e/feathernas-signing.key
+
+   This builds the same version again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
+   are equal byte for byte. Then it signs, shows what it is about to publish, and asks.
+
+If **Release** fails, there is no draft. Fix it on `main`, delete the tag and set it again:
+
+    git push --delete origin v2026.12.24.5
+    git tag -d v2026.12.24.5
+
+To try everything without a draft: Actions, **Release**, "Run workflow".
+
+## The signing key
+The NAS only accepts updates signed with a key it knows. The public halves are in `rootfs/update.pub`, one per line,
+built into every image. **The private halves never go to GitHub, not even as a secret.** Otherwise a stolen GitHub
+account could put its own system on every NAS. Like this, a thief can hold updates back, but not make one.
+
+- The **first** key signs every release. Keep it on a USB stick or in a password manager, not in the project folder.
+- The **second** is the spare. Never use it, and keep it somewhere else, offline.
+- **First key lost or stolen:** make a new pair (`bash rootfs/sign.sh --new-key FILE`), put its public half in
+  place of the old one, and sign that release with the spare. NASes that install it no longer trust the old key.
+- **Both lost:** no NAS takes updates from us any more; each needs a new installation by hand.
+
+The script only signs tags that were made on this PC, so a tag from a stolen account is refused.
+
+## What a release contains
+| File | For |
+|---|---|
+| `feathernas.img` | the update: 512 bytes signed header, then the image |
+| `feathernas-<version>.uimg` | the same system without the header, for a first installation |
+| `feathernas-<version>-sources.tar` | source and licences of everything in it: Linux, Buildroot packages, Rust crates, this repository |
+| `report.md` | emulator test results |
+| `SHA256SUMS`, `SHA256SUMS.sig`, `update.pub.pem` | checking by hand |
+| `build-info.txt`, `packages.json`, `sizes.txt` | versions of everything inside and of the build tools |
+
+The NAS asks one fixed address once a day:
+`https://github.com/Andre-cmd-rgb/feathernas/releases/latest/download/feathernas.img`. This only works while the
+repository is public. The web page has no button to upload an update; without GitHub, only
+`/usr/lib/feather/update install FILE` over SSH is left.
+
+By hand, in the folder with the files (compare `update.pub.pem` with `rootfs/update.pub` first):
+
+    openssl pkeyutl -verify -pubin -inkey update.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+    sha256sum -c SHA256SUMS
+
+## New versions from others
+**Upstream** checks signatures with the public keys in `.github/keys/` (Linux: Greg Kroah-Hartman or Sasha Levin,
+and kernel.org's list; Buildroot: Arnout Vandecappelle; wsdd2: Debian). ksmbd-tools and Monocypher are not signed by
+their makers: there only the published checksum is compared. It also checks every week that the checksums we
+already use are the official ones. It never merges and never releases. If somebody else commits to its branch
+`upstream/update`, it leaves it alone.
+
+The actions and the Rust crates get pull requests from Dependabot, monthly.
+
+**Not covered:**
+- a new kernel series after 6.18 or a new Buildroot series. The run reminds you
+- the Debian build container, named in `ci.yml`, `image.yml` and `upstream.yml`, the same in all
+- fixes for ksmbd that never reach 6.18. Once a month, look through `fs/smb/server` in mainline Linux
+
+## Settings on GitHub
+Once, by the owner. Settings of the repository unless something else is named.
+
+| Where | What | Why |
+|---|---|---|
+| Your account, Password and authentication | passkey or two-factor login | the account can publish |
+| Rules, Rulesets, new branch ruleset for `main` | block force pushes and deletions | nobody rewrites what was released |
+| Rules, Rulesets, new tag ruleset for `v*` | block updates and deletions, with yourself on the bypass list | a version stays what it was |
+| Actions, General, fork pull request workflows | approval for **all external contributors** | nobody else's code runs before you saw it |
+| Actions, General, Workflow permissions | **read**, and tick "Allow GitHub Actions to create and approve pull requests" | needed by **Upstream**. Without it, its run ends red with a link to open the pull request by hand |
+| Advanced Security | private vulnerability reporting, Dependabot alerts | holes reach you first, and not the public |
+
+There are no secrets to set. Everybody can read the logs and artifacts of a public repository.
+
+## Rules for changes here
+- Actions only by full commit, downloads only with a checksum (`.github/tools.env`, `rootfs/versions.sh`).
+  **CI** refuses an action that is not pinned.
+- `permissions` stay empty at the top of each file. Values from outside go into a script through `env`.
+- A part that is missing says "not tested". It never just passes.
+- No secrets. If something seems to need one, it belongs on the owner's PC.
