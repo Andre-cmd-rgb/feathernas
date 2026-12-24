@@ -3,7 +3,7 @@
 //! all shared files, and the file helper puts them into their folder.
 
 use crate::api::App;
-use crate::downloads::{has_given, is_complete, number, words, Act, Done, Loads, Moment};
+use crate::downloads::{fault, has_given, is_complete, number, reason, words, Act, Done, Loads, Moment, NOT_NOW, NO_ROOM, OFF, RESERVE};
 use crate::files::{Delete, Spot};
 use crate::undo::Moves;
 use feather_common::cmd::Cmd;
@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const SILENT: &str = "The program for the downloads does not answer. Try again in a minute.";
+const THERE: &str = "This is on the list already.";
 /// More than 200 torrents with the longest names. Transmission is not trusted: it speaks with strangers
 const MAX_ANSWER: u64 = 4 << 20;
 /// The page asks every two seconds. After this long without a question nobody looks
@@ -42,6 +43,12 @@ struct Mind {
     moving: Option<String>,
     /// To be checked before they count as complete, because the power failed or the program crashed
     check: Vec<String>,
+    /// On our list with a link, and not in Transmission at the last look
+    missing: Vec<String>,
+    /// Stopped with a fault at the last look, so it is in the log already
+    faults: Vec<String>,
+    /// When something that had no room was tried again
+    tried: Option<Instant>,
     /// Speeds that Transmission knows already
     told: Option<(u32, u32, bool)>,
     /// The sign of the last crash that was taken care of
@@ -49,6 +56,13 @@ struct Mind {
     /// `X-Transmission-Session-Id`. Another one means that it has started again
     session: String,
     poke: bool,
+}
+
+impl Mind {
+    /// Something went wrong with it a short while ago. Then it is not tried again yet
+    fn stuck(&self, id: &str) -> bool {
+        self.trouble.iter().any(|(i, _, since)| i == id && since.elapsed() < AGAIN)
+    }
 }
 
 pub struct NasLoads {
@@ -213,15 +227,14 @@ impl NasLoads {
             (m.torrents, m.told) = (None, None);
             return Duration::from_secs(60);
         }
-        let all = self.ask_all();
-        {
-            let mut m = lock(&self.mind);
-            m.torrents = all.clone();
-        }
-        let Some(all) = all else { return Duration::from_secs(3) };
+        // First this, then the question: what somebody removes in between would come back
         let _turn = lock(&self.turn);
+        let all = self.ask_all();
+        lock(&self.mind).torrents = all.clone();
+        let Some(all) = all else { return Duration::from_secs(3) };
         self.speeds(&ours);
         self.after_a_crash();
+        self.faults(&all);
         let list = self.list();
         let after = ours.get("set").get("after").as_str().and_then(After::parse).unwrap_or_default();
         let mut busy = false;
@@ -233,15 +246,54 @@ impl NasLoads {
                 Some(e) => busy |= self.step(app, t, e, after),
             }
         }
+        let new = self.links(&all, &list);
         let watched = lock(&self.mind).looked.is_some_and(|l| l.elapsed() < LOOKS);
         busy |= all.iter().any(|t| matches!(number(t, "status"), 1..=4));
-        Duration::from_secs(if watched { 2 } else if busy { 15 } else { 120 })
+        Duration::from_secs(if watched || new { 2 } else if busy { 15 } else { 120 })
+    }
+
+    /// Links that came while Transmission was not there, or that it has forgotten. Not at the first look: it may just be reading
+    /// its own list. True if there is one for the next look
+    fn links(&self, all: &[Json], list: &[Entry]) -> bool {
+        let there = |e: &Entry| all.iter().any(|t| t.get("hash_string").as_str() == Some(&e.id));
+        let mut m = lock(&self.mind);
+        let missing: Vec<&Entry> = list.iter().filter(|e| e.can_wait() && !there(e) && !m.stuck(&e.id)).collect();
+        let before = std::mem::replace(&mut m.missing, missing.iter().map(|e| e.id.clone()).collect());
+        drop(m);
+        for e in missing.iter().filter(|e| before.contains(&e.id)) {
+            let r = self.bring(e);
+            let mut m = lock(&self.mind);
+            m.trouble.retain(|(id, ..)| *id != e.id);
+            if let Err(why) = r.or_else(|e| if e == SILENT { Ok(()) } else { Err(e) }) {
+                m.trouble.push((e.id.clone(), why.into_owned(), Instant::now()));
+            }
+        }
+        !missing.is_empty()
+    }
+
+    /// The words of Transmission go into the log once, without the names in them
+    fn faults(&self, all: &[Json]) {
+        let bad: Vec<&Json> = all.iter().filter(|t| number(t, "error") == 3).collect();
+        let id = |t: &Json| t.get("hash_string").as_str().unwrap_or("").to_string();
+        let before = std::mem::replace(&mut lock(&self.mind).faults, bad.iter().map(|t| id(t)).collect());
+        for t in bad.iter().filter(|t| !before.contains(&id(t))) {
+            log!("featherd: transmission has stopped a download: {}", reason(t));
+        }
     }
 
     /// What the next step for this one is. True if there is still something to do
     fn step(&self, app: &Arc<App>, t: &Json, e: &Entry, after: After) -> bool {
         match e.stage {
-            Stage::Loading if is_complete(t) && number(t, "error") != 3 => {
+            Stage::Loading if number(t, "error") == 3 => {
+                // Somebody has made room. Anything else waits for the owner
+                let room = || crate::sys::free(&self.root.join("srv/data")).is_some_and(|f| f > number(t, "left_until_done") + RESERVE);
+                if fault(t) == NO_ROOM && lock(&self.mind).tried.is_none_or(|l| l.elapsed() > AGAIN) && room() {
+                    lock(&self.mind).tried = Some(Instant::now());
+                    let _ = self.for_one("torrent_start", &e.id);
+                }
+                false
+            }
+            Stage::Loading if is_complete(t) => {
                 {
                     let mut m = lock(&self.mind);
                     if m.check.iter().any(|i| *i == e.id) {
@@ -280,7 +332,7 @@ impl NasLoads {
     fn put_away(&self, app: &Arc<App>, t: &Json, e: &Entry) {
         {
             let mut m = lock(&self.mind);
-            if m.moving.is_some() || m.trouble.iter().any(|(id, _, since)| *id == e.id && since.elapsed() < AGAIN) {
+            if m.moving.is_some() || m.stuck(&e.id) {
                 return;
             }
             m.moving = Some(e.id.clone());
@@ -352,7 +404,7 @@ impl NasLoads {
 
     fn adopt(&self, app: &App, id: &str, ours: &Json) {
         let text = |k: &str| ours.get("set").get(k).as_str().unwrap_or("").to_string();
-        if self.tell(app, Do::Add { id: id.into(), share: text("share"), path: text("path") }) {
+        if self.tell(app, Do::Add { id: id.into(), share: text("share"), path: text("path"), link: String::new() }) {
             let _ = self.settle(id);
         }
     }
@@ -370,19 +422,40 @@ impl NasLoads {
         Some((text("share"), text("path"))).filter(|(s, _)| !s.is_empty()).ok_or("Choose a folder for the downloads first.".into())
     }
 
-    fn add(&self, app: &App, what: &str, content: String, id: Option<String>, to: Option<Spot>) -> Res<Done> {
-        const THERE: &str = "This is on the list already.";
-        let (share, path) = to.as_ref().map_or_else(|| self.standard(), words)?;
-        if id.as_ref().is_some_and(|i| self.list().iter().any(|e| e.id == *i)) {
-            return Ok((THERE.into(), id));
+    /// Where a new one goes
+    fn target(&self, to: Option<Spot>) -> Res<(String, String)> {
+        if self.json("downloads.json").get("on").as_bool() != Some(true) {
+            return Err(OFF.into());
         }
+        to.as_ref().map_or_else(|| self.standard(), words)
+    }
+
+    /// Hands a link from our list to Transmission
+    fn bring(&self, e: &Entry) -> Res<()> {
+        let to = Json::Str(format!("/files/{}", e.id));
+        self.rpc("torrent_add", obj! { "filename": Json::str(&e.link), "download_dir": to, "paused": Json::Bool(false) }).map(drop)
+    }
+
+    /// A link goes on our list first. So it can wait there until Transmission is loaded, and the NAS has a way to the internet
+    fn add_link(&self, app: &App, link: &str, to: Option<Spot>) -> Res<Done> {
+        let m = torrents::magnet(link)?;
+        let (share, path) = self.target(to)?;
+        if self.list().iter().any(|e| e.id == m.id) {
+            return Ok((THERE.into(), Some(m.id)));
+        }
+        app.run(&Cmd::Torrents(Do::Add { id: m.id.clone(), share, path, link: m.link }), "")?;
+        // If it does not work now, it is tried again at every look
+        if let Some(e) = self.list().iter().find(|e| e.id == m.id) {
+            let _ = self.bring(e);
+        }
+        Ok((String::new(), Some(m.id)))
+    }
+
+    fn add_file(&self, app: &App, data: &[u8], to: Option<Spot>) -> Res<Done> {
+        let (share, path) = self.target(to)?;
         // Paused in a place of its own, until we know its number and it is on our list
-        let p = Json::Obj(vec![
-            ("paused".into(), Json::Bool(true)),
-            ("download_dir".into(), Json::str("/files/new")),
-            (what.into(), Json::Str(content)),
-        ]);
-        let r = self.rpc("torrent_add", p)?;
+        let p = obj! { "paused": Json::Bool(true), "download_dir": Json::str("/files/new"), "metainfo": Json::Str(base64(data)) };
+        let r = self.rpc("torrent_add", p).map_err(|e| if e == SILENT { NOT_NOW.into() } else { e })?;
         let number = |k: &str| r.get(k).get("hash_string").as_str().filter(|i| torrents::good_id(i)).map(str::to_string);
         if let Some(i) = number("torrent_duplicate") {
             if self.list().iter().any(|e| e.id == i) {
@@ -390,7 +463,7 @@ impl NasLoads {
             }
         }
         let id = number("torrent_added").or_else(|| number("torrent_duplicate")).ok_or(SILENT)?;
-        if let Err(e) = app.run(&Cmd::Torrents(Do::Add { id: id.clone(), share, path }), "") {
+        if let Err(e) = app.run(&Cmd::Torrents(Do::Add { id: id.clone(), share, path, link: String::new() }), "") {
             let _ = self.drop_one(&id);
             return Err(e);
         }
@@ -455,13 +528,18 @@ impl Loads for NasLoads {
                 }
                 helper(Do::Set(all)).and(nothing)
             }
-            Act::Add { link, to } => {
-                let m = torrents::magnet(&link)?;
-                self.add(app, "filename", m.link, Some(m.id), to)
-            }
-            Act::File { data, to } => self.add(app, "metainfo", base64(&data), None, to),
+            Act::Add { link, to } => self.add_link(app, &link, to),
+            Act::File { data, to } => self.add_file(app, &data, to),
             Act::Pause(id) => self.some_or_all("torrent_stop", id).and(nothing),
-            Act::Go(id) => self.some_or_all("torrent_start", id).and(nothing),
+            Act::Go(id) => {
+                // What has stopped with a fault goes on from what is really on the disk
+                let list = self.list();
+                let mine = |t: &Json| list.iter().any(|e| e.stage != Stage::Ready && id.as_ref().is_none_or(|i| *i == e.id) && t.get("hash_string").as_str() == Some(&e.id));
+                for t in self.ask_all().iter().flatten().filter(|t| number(t, "error") == 3 && mine(t)) {
+                    self.for_one("torrent_verify", t.get("hash_string").as_str().unwrap_or(""))?;
+                }
+                self.some_or_all("torrent_start", id).and(nothing)
+            }
             Act::Remove { id, files } => self.remove(app, me, &id, files).and(nothing),
             Act::Clear => {
                 let shared: Vec<Json> = self.ask_all().unwrap_or_default();
@@ -473,7 +551,7 @@ impl Loads for NasLoads {
             }
             Act::Folder { id, to } => {
                 let (share, path) = words(&to)?;
-                helper(Do::Add { id: id.clone(), share, path })?;
+                helper(Do::Add { id: id.clone(), share, path, link: String::new() })?;
                 lock(&self.mind).trouble.retain(|(i, ..)| *i != id);
                 nothing
             }
