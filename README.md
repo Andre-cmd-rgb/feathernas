@@ -32,8 +32,13 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
    NAS is stolen. Keep another copy somewhere else.
 6. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It installs nothing without a
    click. It also gets the time from pool.ntp.org.
-7. **If you ever see a QNAP page, do not set anything up there.** That would erase your disks. Unplug the NAS and
-   plug it in again. This can happen after a power cut in the middle of a start.
+7. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
+   page is there, anybody in your network can erase the disks **without a password**. So install featherNAS with a
+   cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear after a
+   power cut in the middle of a start.
+8. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
+   it, it takes the featherNAS disk for a new one and erases it without asking.
+   [Wipe the old disk on another computer first](boot/docs/install-plan.md#wipe-a-qnap-disk-on-another-computer).
 
 There is no warranty. featherNAS is not made, supported or approved by QNAP.
 

@@ -6,7 +6,28 @@ sets up the disks in it.
 
 Every script shows what it would write and does nothing until it gets `--write`.
 
+## Two ways to lose everything
+Both were seen in a test with this QTS version, see [qts.md](qts.md).
+
+1. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QTS starts from it, it
+   takes the featherNAS disk for a new one and erases it without asking. Wipe it first, see below.
+2. **While QNAP's rescue system runs, anybody in the same network can erase the disks without a password.** QTS is this
+   rescue system as soon as its own disks are wiped. So do the first installation and every rescue with a cable straight
+   from the PC to the NAS, or in a network where you trust everybody. **If a QNAP page appears and you did not ask for
+   it, pull the plug** and plug the NAS in again. Never set anything up on that page.
+
+### Wipe a QNAP disk on another computer
+Everything on the disk is lost. Look at the size twice: the wrong number erases the wrong disk.
+- **Windows:** open `diskpart` as administrator, then `list disk`, `select disk N`, `clean`.
+- **Linux:** find it with `lsblk`, then `sudo wipefs -af /dev/sdX`, with the whole disk and not a partition. Without the
+  `f` it refuses, because Linux joins QNAP's mirrors as soon as the disk is plugged in. Then unplug the disk.
+
+This removes the partitions, so QTS no longer finds its system on the disk. The files themselves can still be recovered.
+Before you give a disk away, overwrite all of it: `clean all` in `diskpart`, or `sudo shred -n 1 /dev/sdX`. That takes
+hours.
+
 ## Before the NAS is touched
+- [ ] The PC is connected straight to the NAS, or everybody in the network is trusted.
 - [ ] The image contains the current `boot/boot-ctl`, `boot/image/rescue-once` and `boot/image/start-guard`, and starts
       `start-guard` in the background at the beginning.
 - [ ] **A way in:** the image was built with an SSH key (`FEATHER_SSH_KEY`), and a login with that key worked in the
@@ -74,9 +95,11 @@ To keep a broken start of ours running for a closer look: `touch /run/feather/co
 ## After step 8, before anything is wiped
 1. `reboot`: our system must come back by itself and confirm itself. Twice.
 2. `/usr/lib/feather/rescue-once; reboot`: QTS must come. `reboot` there: ours again.
-3. Run the test from `qts.md` with the live NAS's own programs.
+3. Decide about **both** disks. A disk that is not set up still holds QTS, and a later start of QTS would erase the one that
+   is. So set up both in one go, or take the other disk out before.
 4. Only now `disks setup` may erase the data disks. From then on QTS starts without its volumes, as a
-   rescue system with the address from DHCP or 169.254.100.100 and QNAP's default login.
+   rescue system with the address from DHCP or 169.254.100.100 and QNAP's default login. From now on the two warnings
+   at the top count.
 
 ## Back to a plain QNAP
 From QTS: `sh uninstall.sh mtd4.bin new.bin`, then again with `--write`. Works without disks, and with a disk

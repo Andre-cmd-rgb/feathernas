@@ -62,6 +62,7 @@ Rules, all tested:
 | Disk on port 0 missing **and** U-Boot does not see port 1 | QNAP's page | put the good disk into the other bay |
 | Either disk missing, disks swapped | our system | nothing |
 | New or foreign disk in one bay | our system, disk is not touched | set it up on the web page |
+| **Disk with a QNAP system in one bay**, ours in the other | our system. But if QTS ever starts now, it **erases our disk by itself**, see `qts.md` | take it out and [wipe it on another computer](install-plan.md#wipe-a-qnap-disk-on-another-computer) |
 | Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out |
 | Both disks missing or foreign | QNAP's page | put a disk back |
 | Disk that blocks U-Boot (never answers) | nothing on the network, also after unplug, plug in | pull that disk out, or both: QTS then starts |
@@ -72,8 +73,9 @@ Rules, all tested:
 | Image on one disk damaged | starts from the other disk | nothing, the next update repairs it |
 | Boot area overwritten by something | QNAP's page | from QTS: `write-boot-area.sh` |
 
-With wiped disks "QNAP's page" is QTS without its volumes, see `qts.md`. **Never click its setup wizard or
-"initialize": that is the one thing in QTS that would erase our disks.**
+With wiped disks "QNAP's page" is QTS without its volumes, see `qts.md`. Two things in QTS erase our disks: **its setup
+wizard**, which asks for no password, so never use it and leave QTS again soon; and **a disk with a QNAP system in the other
+bay**, which makes QTS do it without asking.
 
 ## Prior art
 The idea of loading from the disk and of a marker that is used up before the jump comes from
@@ -96,4 +98,5 @@ Board facts also from [DrMeosch/ts219p-kernel](https://github.com/DrMeosch/ts219
 - The real U-Boot code was run in an emulator, but the disk controller, the watchdog registers and the
   memory chips in it were not real. Step 5 and 7 of the install are the first real runs.
 - U-Boot has no time limit when it reads a disk. A disk that dies in a bad way needs a hand.
-- QTS 4.1.3's handling of foreign disks was tested with QNAP's programs from version 4.3.3, see `qts.md`.
+- What QTS 4.1.3 does with our disks was tested with the owner's own QTS in an emulator, but not on QNAP's kernel, see
+  `qts.md`.
