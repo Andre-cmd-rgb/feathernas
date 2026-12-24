@@ -33,7 +33,7 @@ mk -s torrents_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/torrents_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$o/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 # Buildroot does not notice such changes
-now="$tls $speed $(sha256sum < "$tree/package/transmission-feather/transmission-feather.mk" | cut -c1-12)"
+now="$tls $speed $(cat "$tree"/package/*/* "$tree"/patches/*/* | sha256sum | cut -c1-12)"
 if [ -d "$o/build" ] && [ "$(cat "$o/.made" 2> /dev/null || true)" != "$now" ]; then
 	for p in mbedtls libopenssl zlib libcurl transmission-feather; do mk -s $p-dirclean; done
 fi
