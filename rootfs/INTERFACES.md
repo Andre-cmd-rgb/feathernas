@@ -32,13 +32,30 @@ returns when it is stored and read back; does nothing if nothing changed). Limit
 - `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`, `/etc/ksmbd/ksmbd.subauth` (random identifier of this server)
 - `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
 
-They are stored in the boot area of every disk, as a block of 64 KB: 512 bytes
-`FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes. Two places are used in
-turn, odd numbers in `SETTINGS_1` and even ones in `SETTINGS_0` of `boot/layout.conf`. The highest valid number with our
-mark wins.
+They are stored as a block of 64 KB: 512 bytes
+`FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes. **All places hold the same:**
+- the boot area of every disk, in `SETTINGS_1` (odd numbers) and `SETTINGS_0` (even ones) of `boot/layout.conf`
+- the flash memory, if our system is installed there (stage 2): the partition `settings`, even numbers at its start, odd ones at its middle. It
+  counts only if the partition `head` begins with `FLASH_MAGIC`. Before that, QNAP's files are in that place, and nobody writes there
 
-`/run/feather/settings` says how the start went: `loaded`, `new` (first start) or `nowhere` (no place
-to store them yet: changes are lost at restart until the disks are set up).
+**Nobody tells the system where its settings are.** It looks in all these places at every start, whatever has started it, and the highest valid
+number with our mark wins. A place that has older ones, because of a power cut or because it was not there, gets the newest at the next `save`, and
+every start calls that. The number goes on by one with each change. A NAS without any settings begins with the time in seconds, so a disk from an
+earlier life of the same NAS, which has the same mark, can never win when it comes back.
+
+`/run/feather/settings` says how the start went:
+
+| | Means |
+|---|---|
+| `loaded` | settings found and in use |
+| `new` | a place for them, and nothing of ours: first start, or the start after `settings forget` |
+| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the next start |
+| `nowhere` | no place to store them yet: changes are lost at a restart until the disks are set up |
+| `forgotten` | `settings forget` was called. Nothing is stored any more, restart the NAS |
+
+**`settings forget`** is the clean start for a NAS that gets a new owner or a new beginning. It writes a block with the highest number and nothing in it
+into every place, first into the flash memory, and then once more, so that no old password is left. As soon as the first one is complete, no power cut
+and no disk that comes back later can bring the old login back. Files on the disks stay. Exit code 1 if a place could not be written.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
 `featherNAS settings <address of the network port>\n`.
@@ -324,8 +341,7 @@ disks there is only the uImage.
 | Word on the kernel's command line | Meaning |
 |---|---|
 | `feather.slot=a` or `b`, `feather.disk=0` or `1` | which image was started, and from which bay |
-| `feather.settings=disk` | the settings are in the boot area of the disks |
-| `feather.settings=mtd:<name>` | the settings are in this flash partition, 64 KB at its start and 64 KB at its middle. For stage 2, used in no image yet |
+| `feather.settings=...` | only older versions read it. This one looks for its settings itself |
 | `feather.pic=/dev/ttyS1` | serial port of the board controller, only for the emulator |
 
 What happens, in this order:

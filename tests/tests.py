@@ -213,9 +213,9 @@ def no_disks(s):
 @test("Login with the key that was built in, no other way in")
 def built_in_key(s):
     n = s.fresh("key")
-    n.start(image=s.image, settings="flash")  # an empty flash: nothing seeded
+    n.start(image=s.image, settings="flash")  # no settings in the flash and no disk
     check(n.reachable(), "the key given as FEATHER_SSH_KEY does not work")
-    check(n.sh("cat /run/feather/settings; ls /root/.ssh") == "new", "this start was seeded with something")
+    check(n.sh("cat /run/feather/settings; ls /root/.ssh") == "lost", "this start was seeded with something")
     other = os.path.join(n.work, "other")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
     n.key = other
@@ -3218,6 +3218,80 @@ def late_settings(s):
     s.up()
     n.ssh("/usr/lib/feather/boot-ctl good first")
     check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
+
+
+@test("Settings on the disks and in the flash memory: never a new NAS by mistake")
+def settings_everywhere(s):
+    n = s.mirror()
+    s.synced()
+    n.sh("echo keller > /etc/hostname; echo hello > /srv/data/Files/hello; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
+    top = s.a.settings()[-1][0]
+    check(n.flash_settings() == [], "stage 1 has written to the flash memory")
+    n.reboot()
+    n.is_mirror = False
+    state = lambda: n.sh("cat /etc/hostname /run/feather/settings")
+    phase = lambda: Browser(n).ask("/api/hello")[1]["phase"]
+    numbers = lambda: [x[-1][0] if x else 0 for x in (n.flash_settings(), s.a.settings(), s.b.settings())]
+
+    # The flash memory has none yet: they come from the disks, and it gets them
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state() == "keller\nloaded" and s.status()["state"] == "ok", f"from the disks: {state()} {s.status()}")
+    check(numbers()[0] > top and len(set(numbers())) == 1, f"not the same everywhere: {top} {numbers()}")
+    n.sh("echo one > /etc/feather/some-setting; " + KEEP)
+    n.kill()
+    # No disk at all
+    n.start(image=s.image, settings="flash")
+    s.up()
+    check(state() == "keller\nloaded" and phase() == "ready", f"without disks: {state()} {phase()}")
+    check(n.sh("cat /etc/feather/some-setting") == "one", "the last change is not in the flash memory")
+    n.sh("echo two > /etc/feather/some-setting; " + KEEP)
+    n.reboot()
+    # Now the flash memory has the newest, and the disks come back
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(n.sh("cat /etc/feather/some-setting") == "two" and s.status()["state"] == "ok", f"the disks came back: {s.status()}")
+    check(len(set(numbers())) == 1, f"the disks did not get them: {numbers()}")
+    n.kill()
+    # Both blocks in the flash memory are gone
+    n.seed_flash(b"")
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state() == "keller\nloaded" and len(set(numbers())) == 1, f"flash memory erased: {state()} {numbers()}")
+    n.reboot()
+    # All settings are gone, everywhere. The files are not
+    n.seed_flash(b"")
+    a = emu.L["AREA_LBA"]
+    for d in (s.a, s.b):
+        d.write(a + emu.L["SETTINGS_0"], bytes(256 * 512))
+    before = area(s.a), area(s.b)
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nlost") and phase() == "claim", f"everything lost: {state()} {phase()}")
+    check("Nothing is erased" in n.sh("cat /run/feather/alerts/settings-lost"), "message")
+    n.sh("echo x > /etc/feather/x; " + KEEP)
+    check(before == (area(s.a), area(s.b)) and n.flash_settings() == [], "something was stored before anybody said so")
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nlost"), f"the second start: {state()}")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
+    n.sh("printf 'robin:x' > /etc/feather/admin; /usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
+    check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts") == "", f"after that: {state()} {s.status()}")
+    # A clean start on purpose
+    out = n.sh("/usr/lib/feather/settings forget")
+    check("Restart the NAS now" in out, out)
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nnew") and phase() == "claim" and n.sh("ls /run/feather/alerts") == "", f"a clean start: {state()} {phase()}")
+    check(all("etc/feather/admin" not in b[2] for d in (s.a.settings(), s.b.settings(), n.flash_settings()) for b in d), "the old login is still stored somewhere")
+    note("Settings lost everywhere", "the NAS says so, stores nothing, and the files are used again. After \"settings forget\" it is a new NAS, also without a disk")
 
 
 @test("From version 2026.12.24.4 to this one and back, before the setup")
