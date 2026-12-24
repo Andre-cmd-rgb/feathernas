@@ -41,7 +41,7 @@ crc32() {
 # Is this exact line in stdin?
 has_line() { $BB awk -v s="$1" '$0 == s { found = 1 } END { exit !found }'; }
 
-# Reads must come from the device, not from memory
+# Reads must come from the device, not from memory. This is for QTS. boot-ctl has its own, for single disks
 fresh() { $BB sync; $BB sync; echo 3 > /proc/sys/vm/drop_caches; }
 
 disk_get() { # DISK START COUNT: sectors of the boot area to stdout
@@ -175,7 +175,7 @@ flag_put() { # DISK a|b WORD, written and read back
 	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
 	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
 	[ "$WRITE" = 1 ] || return 0
-	fresh
+	fresh "$1"
 	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
 }
 

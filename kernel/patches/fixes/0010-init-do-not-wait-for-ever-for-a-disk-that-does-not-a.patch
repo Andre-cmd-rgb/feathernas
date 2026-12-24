@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 15:00:00 +0100
+Subject: [PATCH] init: do not wait for ever for a disk that does not answer
+
+Before the kernel starts the first program, it waits for all probes that
+run in the background. The probe of a disk ends with reading the
+partition table. If a disk answers everything but reads, each read takes
+minutes until the error handling gives up, and the partition code tries
+again and again. One failing disk of a mirror kept a NAS from starting
+for more than 15 minutes that way, although the other one was fine.
+
+The only reason for waiting is the memory of the start code, which is
+freed next. So wait for 20 seconds. If a probe is still busy then, keep
+that memory and go on. The disk appears later, if it ever answers.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/include/linux/async.h b/include/linux/async.h
+--- a/include/linux/async.h
++++ b/include/linux/async.h
+@@ -115,6 +115,7 @@
+ }
+ 
+ extern void async_synchronize_full(void);
++extern bool async_synchronize_full_timeout(unsigned long timeout);
+ extern void async_synchronize_full_domain(struct async_domain *domain);
+ extern void async_synchronize_cookie(async_cookie_t cookie);
+ extern void async_synchronize_cookie_domain(async_cookie_t cookie,
+diff --git a/init/main.c b/init/main.c
+--- a/init/main.c
++++ b/init/main.c
+@@ -1446,6 +1446,7 @@
+ 
+ static int __ref kernel_init(void *unused)
+ {
++	bool probed;
+ 	int ret;
+ 
+ 	/*
+@@ -1454,15 +1455,23 @@
+ 	wait_for_completion(&kthreadd_done);
+ 
+ 	kernel_init_freeable();
+-	/* need to finish all async __init code before freeing the memory */
+-	async_synchronize_full();
++	/*
++	 * need to finish all async __init code before freeing the memory. But
++	 * a disk that is there and does not answer keeps its probe busy for
++	 * many minutes, because that reads the partition table. Rather keep the
++	 * memory than wait for it.
++	 */
++	probed = async_synchronize_full_timeout(20 * HZ);
+ 
+ 	system_state = SYSTEM_FREEING_INITMEM;
+ 	kprobe_free_init_mem();
+ 	ftrace_free_init_mem();
+ 	kgdb_free_init_mem();
+ 	exit_boot_config();
+-	free_initmem();
++	if (probed)
++		free_initmem();
++	else
++		pr_warn("Some devices are still not ready, starting without them\n");
+ 	mark_readonly();
+ 
+ 	/*
+diff --git a/kernel/async.c b/kernel/async.c
+--- a/kernel/async.c
++++ b/kernel/async.c
+@@ -284,6 +284,19 @@
+ 	async_synchronize_full_domain(NULL);
+ }
+ EXPORT_SYMBOL_GPL(async_synchronize_full);
++
++/**
++ * async_synchronize_full_timeout - async_synchronize_full(), but not for ever
++ * @timeout: in jiffies
++ *
++ * Return: false if some calls had still not finished when the time was over.
++ */
++bool async_synchronize_full_timeout(unsigned long timeout)
++{
++	return wait_event_timeout(async_done,
++				  lowest_in_progress(NULL) == ASYNC_COOKIE_MAX,
++				  timeout);
++}
+ 
+ /**
+  * async_synchronize_full_domain - synchronize all asynchronous function within a certain domain

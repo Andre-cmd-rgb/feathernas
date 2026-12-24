@@ -56,7 +56,7 @@ the dry run there.
   absent. Only `bays` still lists it. No file means no such disk.
 - Leave sectors 1966080 to 2097151 alone when it divides a disk, and then call `boot-ctl disk sdX`.
 - Have these BusyBox programs: awk, cat, cut, dd, flock, grep, gzip, hexdump, ls, md5sum, mkdir, mv, renice, rm, sed, setsid,
-  sh, sleep, sort, sync, tail, timeout, touch, tr.
+  sh, sleep, sort, sync, tail, timeout, touch, tr. And blockdev, for `boot-ctl` only. `sync` must take the name of a disk.
 
 The command line from U-Boot: `console=ttyS0,115200 feather.slot=a feather.disk=0 feather.settings=disk panic=10
 watchdog.open_timeout=120`. `feather.disk` is the port of the disk controller, 0 or 1.

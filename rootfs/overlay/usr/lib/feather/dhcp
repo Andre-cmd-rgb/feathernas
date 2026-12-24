@@ -1,33 +1,60 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# shellcheck disable=SC2154 # udhcpc sets interface, ip, mask, router and dns
+# shellcheck disable=SC2154 # udhcpc sets interface, ip, mask, router, dns and lease
 # Called by udhcpc with what happened. "leasefail" (nobody answered) comes back every 30 s
 if=$interface
+held=/run/feather/lease # "ADDRESS/BITS UNTIL": what the router has given us, until in seconds since the start
+up() { cut -d. -f1 /proc/uptime; }
 has() { ip -4 -o addr show dev "$if" | grep -q "inet $1"; }
+ours() { # does the lease still run, and is its address in use? Sets addr
+	addr='' until=0
+	[ ! -e $held ] || read -r addr until < $held
+	[ -n "$addr" ] && [ "$until" -gt "$(up)" ] && has "$addr "
+}
+free() { arping -D -q -c 2 -w 2 -I "$if" "$1"; } # does nobody else have this address?
 use() { # address/bits
 	ip addr flush dev "$if"
 	ip addr add "$1" broadcast + dev "$if"
-	ip route add 224.0.0.0/4 dev "$if" # name discovery also without a router
+	# Name discovery also without a router. With "src", or the kernel would send it from 169.254... as soon as that is there as
+	# well. mdnsd then takes its own words for those of another NAS and gives itself one new name after the other
+	ip route add 224.0.0.0/4 dev "$if" src "${1%/*}"
 	echo "network: address $1"
 }
 case $1 in
 deconfig)
-	ip addr flush dev "$if"
 	ip link set "$if" up
+	# This also comes when the cable was out for a moment. As long as the lease runs, the address is ours, and copies go on, also
+	# if the router does not answer. Unless somebody else has it: then this is another network
+	if ours && free "${addr%/*}"; then echo "network: still $addr"
+	else
+		ip addr flush dev "$if"
+		rm -f /run/feather/lease
+	fi
 	;;
 bound | renew)
 	has "$ip/" || { use "$ip/${mask:-24}"; changed=1; }
+	echo "$ip/${mask:-24} $(($(up) + ${lease:-3600} - 5))" > $held
+	for a in $(ip -4 -o addr show dev "$if" | sed -n 's|.*inet \(169\.254\.100\.10[0-2]/16\).*|\1|p'); do ip addr del "$a" dev "$if"; done
 	ip route del default 2> /dev/null
 	for r in $router; do ip route add default via "$r" dev "$if" && break; done
 	for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
 	[ -z "${changed:-}" ] || sv restart mdns discover time > /dev/null
 	;;
 leasefail | nak)
-	# No DHCP server: the NAS hangs directly on a PC. A fixed address that the owner knows
-	has "" && exit
+	[ "$1" != nak ] || rm -f /run/feather/lease # the router says that this address is not ours
+	if ! ours && [ -e $held ]; then # the lease is over
+		ip addr flush dev "$if"
+		rm -f /run/feather/lease
+	fi
+	# No DHCP server: the NAS hangs directly on a PC. A fixed address that the owner knows, next to one whose lease still runs
+	has 169.254.100.10 && exit
+	ours || ! has "" || exit
 	for a in 169.254.100.100 169.254.100.101 169.254.100.102; do
-		arping -D -q -c 2 -w 2 -I "$if" $a || continue # taken
-		use $a/16
+		free $a || continue
+		if ours; then
+			ip addr add $a/16 broadcast + scope link dev "$if"
+			echo "network: address $a as well"
+		else use $a/16; fi
 		sv restart mdns discover > /dev/null
 		break
 	done

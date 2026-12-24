@@ -439,7 +439,7 @@ class Nas:
         assert not (host and neighbour)
         # stay: a restart happens inside QEMU, so the RAM keeps its content. The place for the last messages of the
         # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
-        # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from /init on
+        # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from the start on
         self.starts += 1
         self.disks = list(disks)
         number = 0
@@ -508,8 +508,9 @@ class Nas:
         self.qmp = None
         threading.Thread(target=self.watch_qmp, args=(f"{run}/qmp.sock", self.proc), daemon=True).start()
         if isinstance(odd, dict):
-            # Not before our own first program runs: the kernel reads the partition tables of all disks before that, and waits
-            self.wait(lambda: "Run /init" in self.console(), 60, 0.05)
+            # With the kernel's first word, long before it looks for disks. Not earlier: QEMU itself reads the first sector
+            # of each disk before it starts, and would wait for it
+            self.wait(self.console, 60, 0.02)
             for i, what in odd.items():
                 self.fault(i, **what)
         return slot
@@ -534,6 +535,9 @@ class Nas:
                     self.events.append(e["event"])
         except (OSError, ValueError):
             pass
+
+    def link(self, what, up):
+        self.qmp.sendall((json.dumps({"execute": "set_link", "arguments": {"name": what, "up": up}}) + "\n").encode())
 
     def command(self, name, **args):
         self.qmp.sendall((json.dumps({"execute": name, "arguments": args}) + "\n").encode())

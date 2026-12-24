@@ -241,8 +241,12 @@ compared() {
 # --- 4. The file server must answer a real question, see the script "sharing" ---
 # Something that is only starting does not answer either. So do nothing before it has been silent for 15 seconds
 pause=0 # how long the loop has slept before this look
+clock() { # for people
+	[ ! -s /etc/feather/timezone ] || { read -r TZ < /etc/feather/timezone; export TZ; }
+	date '+%e %B at %H:%M' | sed 's/^ *//'
+}
 longer() { [ "$1" -gt 0 ] && echo $(($1 + pause)) || echo 1; } # seconds so far -> seconds now
-down=0 again='' tries=0
+down=0 again='' tries=0 grace=0
 sharing() {
 	if ! mounted md0 || /usr/lib/feather/sharing; then
 		down=0 tries=0
@@ -250,6 +254,7 @@ sharing() {
 		[ -z "$again" ] || { mkdir -p $run/notes; echo "$again" > $run/notes/sharing; again=''; }
 		return
 	fi
+	[ "$(cut -d. -f1 /proc/uptime)" -ge $grace ] || return 0 # it has just been started again: give it time
 	down=$(longer $down)
 	[ "$down" -ge 15 ] || return 0
 	down=0
@@ -257,9 +262,9 @@ sharing() {
 	tries=$((tries + 1))
 	[ $tries -le 3 ] || return 0 # if it did not help three times, it only cuts copies that may still work
 	echo "watch: starting the file server again, $tries of 3"
-	[ ! -s /etc/feather/timezone ] || { read -r TZ < /etc/feather/timezone; export TZ; }
-	again="File sharing had stopped answering on $(date '+%e %B at %H:%M' | sed 's/^ *//'). It was started again."
+	again="File sharing had stopped answering on $(clock). It was started again."
 	sv -w 5 force-restart ksmbd > /dev/null
+	grace=$(($(cut -d. -f1 /proc/uptime) + 45))
 }
 
 # --- 5. A disk that the kernel has thrown out although it is still there ---
@@ -293,6 +298,21 @@ page() {
 	sv -w 5 force-restart web > /dev/null
 }
 
+# --- 7. The helper behind the list of files on the page ---
+# Its question touches no disk. Nothing is lost when it is started again, so only a calm note
+mute=0
+files() {
+	[ -e /etc/sv/files ] || return 0
+	if /usr/lib/feather/feather-ctl files ping > /dev/null 2>&1; then mute=0; return; fi # answers within 10 s
+	mute=$(longer $mute)
+	[ "$mute" -ge 15 ] || return 0
+	mute=0
+	echo "watch: the list of files does not answer, starting it again"
+	sv -w 5 force-restart files > /dev/null
+	mkdir -p $run/notes
+	echo "The list of files on this page had stopped answering on $(clock). It was started again." > $run/notes/files
+}
+
 while :; do
 	stored
 	spots
@@ -300,6 +320,7 @@ while :; do
 	sharing
 	thrown_out
 	page
+	files
 	# With one disk of a mirror gone, every second counts
 	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
 	sleep "$pause"

@@ -61,7 +61,7 @@ crc32() {
 # Is this exact line in stdin?
 has_line() { $BB awk -v s="$1" '$0 == s { found = 1 } END { exit !found }'; }
 
-# Reads must come from the device, not from memory
+# Reads must come from the device, not from memory. This is for QTS. boot-ctl has its own, for single disks
 fresh() { $BB sync; $BB sync; echo 3 > /proc/sys/vm/drop_caches; }
 
 disk_get() { # DISK START COUNT: sectors of the boot area to stdout
@@ -195,7 +195,7 @@ flag_put() { # DISK a|b WORD, written and read back
 	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
 	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
 	[ "$WRITE" = 1 ] || return 0
-	fresh
+	fresh "$1"
 	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
 }
 
@@ -211,10 +211,20 @@ show_markers() {
 	done
 }
 
+# Brings to the platters what was written to these disks, also past their own cache, and the next read comes from there.
+# Only these: a plain "sync" waits for every disk of the NAS, also for one that is there but answers nothing
+fresh() { # DISK...
+	local d
+	for d; do
+		$BB sync "/dev/$d"
+		$BB blockdev --flushbufs "/dev/$d"
+	done
+}
 INTERNAL=$(bay_disks)
 WRITE=1
 say() { [ "$WRITE" = 1 ] || echo "$*"; }
 [ "$1" = -n ] && { WRITE=0; shift; }
+[ "$1 $#" != "bays 1" ] || { bays; exit; } # without a look at the disks: they may not answer
 
 other() { [ "$1" = a ] && echo b || echo a; }
 word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
@@ -239,7 +249,7 @@ copy_slot() { # FROM TO SLOT. The marker of the target stays off
 	disk_get "$1" "$(at SLOT "$3")" "$SLOT_SECTORS" > "$T/slot"
 	disk_put "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" "$T/slot" "image $3, copied from $1"
 	if [ "$WRITE" = 1 ]; then
-		fresh
+		fresh "$2"
 		[ "$(disk_get "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" | md5)" = "$(file_md5 "$T/slot")" ] || die "$2: image $3 reads back differently"
 	fi
 	$BB rm -f "$T/slot"
@@ -488,13 +498,13 @@ spare() {
 		return
 	fi
 	for d in $empty; do (fill "$d" "$o") && ok="$ok $d"; done
-	fresh
+	fresh $ok
 	empty=$ok ok=
 	for d in $empty; do
 		if reads_back "$d" "$o" 1; then ok="$ok $d"; else echo "$d: the copy in slot $o reads back differently. It is not used"; fi
 	done
 	for d in $ok; do (disk_put "$d" "$(at SLOT "$o")" 1 "$T/header" "first sector of image $o, a copy of image $RUN") && full="$full $d"; done
-	fresh
+	fresh $full
 	ok=
 	for d in $full; do
 		if reads_back "$d" "$o" 0; then ok="$ok $d"; else echo "$d: the copy in slot $o reads back differently. It is not used"; fi
@@ -539,7 +549,7 @@ write() { # SLOT FILE
 		disk_put "$d" "$(at SLOT "$1")" "$IMG_SECTORS" "$2" "image $1"
 	done
 	[ "$WRITE" = 1 ] || return 0
-	fresh
+	fresh $DISKS
 	for d in $DISKS; do
 		[ "$(disk_get "$d" "$(at SLOT "$1")" "$IMG_SECTORS" | md5)" = "$want" ] || die "$d: the image reads back differently"
 	done
@@ -604,8 +614,13 @@ if [ "$WRITE" = 1 ]; then
 	esac
 fi
 case "$1 $#" in
-"good 1" | "state 1" | "rescue 1" | "bays 1" | "spare 1") "$1" ;;
+"good 1" | "state 1" | "rescue 1" | "spare 1") "$1" ;;
 "good 2" | "try 2" | "disk 2" | "write 3") "$@" ;;
 *) $BB sed -n '3,13s/^#   //p' "$0" >&2; exit 2 ;;
 esac
-$BB sync
+# What was written after the last marker. "spare" ends with one
+[ "$WRITE" != 1 ] || case $1 in
+good | write | try | rescue) fresh $DISKS ;;
+disk) fresh $DISKS "$2" ;;
+esac
+exit 0

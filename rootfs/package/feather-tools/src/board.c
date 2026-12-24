@@ -471,11 +471,12 @@ static bool check_disks(void) // true when a disk was used recently
 
 static void check_link(void)
 {
+	// How often the cable has come in. So it is also noticed when it was out for less than a TICK, for example in another PC now
 	static int was = -1;
-	char buf[8];
-	int up = read_file("/sys/class/net/eth0/carrier", buf, sizeof buf) > 0 && buf[0] == '1';
-	if (up && was == 0) event("link");
-	was = up;
+	char buf[16];
+	int times = read_file("/sys/class/net/eth0/carrier_up_count", buf, sizeof buf) > 0 ? atoi(buf) : 0;
+	if (was >= 0 && times > was) event("link");
+	was = times;
 }
 
 // --- State for the web page ---

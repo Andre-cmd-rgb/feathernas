@@ -34,6 +34,8 @@ gets a copy of the running version, as the second choice.
 - An update goes over the copy, and the version before stays as the way back, as without a copy. After an update that did
   not work, its image stays in the slot. So there is no copy then, until the next update.
 - `boot-ctl state` does not call the copy another version, so the page does not offer to go back to it.
+- Before each of these steps the disk has stored the step before, also past its own cache. `boot-ctl` asks only the disks that
+  it uses for this. A plain `sync` would wait for every disk of the NAS, also for one that is there but answers nothing.
 - Only one `boot-ctl` writes at a time. One that has to wait for a copy stops it first.
 
 ## The boot area

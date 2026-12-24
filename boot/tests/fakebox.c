@@ -2,8 +2,10 @@
 // Stands in for /bin/busybox in the test chroot. Everything goes to the real one, except:
 //  - "dd of=/dev/sd? or /dev/mtdblock4" is counted and logged, and can lose power at any point
 //  - "swapoff" edits the fake /proc/swaps
-//  - a "dd" that reads or writes the disk named in /ctl/silent takes 100 s and fails, as with a disk that answers nothing
-// Files in /ctl: cut "N MODE" (power fails at write N), fault "N" (the next N flash writes flip a bit),
+//  - "sync" and "blockdev" are only logged, in /ctl/flush: "number of writes so far, name, disk". "all" = every disk
+//  - whatever has to do with the disk named in /ctl/silent takes 100 s and fails, as with a disk that answers nothing
+// Files in /ctl: cut "N MODE" (power fails at write N. Mode "late": it is done, but everything before it that was still in the
+// cache of a disk is lost), fault "N" (the next N flash writes flip a bit),
 // rot N (disk write N stores a wrong bit), n (write counter), log, off (power is off: nothing works any more)
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -29,6 +31,43 @@ static void setnum(const char *f, long v)
 	if (p) { fprintf(p, "%ld\n", v); fclose(p); }
 }
 
+struct undo { char dev[32]; long long at; long len; }; // what a write has replaced, as long as it may still be lost
+static char old[64 << 20];
+
+static void undo_name(char *f, long n) { sprintf(f, "/ctl/undo.%06ld", n); }
+
+static void undo_save(long n, const char *dev, int fd, long long at, long len)
+{
+	struct undo u = { "", at, len };
+	char f[40];
+	undo_name(f, n);
+	strncpy(u.dev, dev, sizeof u.dev - 1);
+	FILE *p = fopen(f, "w");
+	if (!p || pread(fd, old, len, at) != len) _exit(98);
+	fwrite(&u, sizeof u, 1, p);
+	fwrite(old, len, 1, p);
+	fclose(p);
+}
+
+static void undo(const char *flushed) // flushed: this disk (0: all) has stored everything. "": power is off, all is lost
+{
+	char f[40];
+	struct undo u;
+	for (long n = num("/ctl/n", 0); n > 0; n--) {
+		undo_name(f, n);
+		FILE *p = fopen(f, "r");
+		if (!p) continue;
+		int ok = fread(&u, sizeof u, 1, p) == 1 && fread(old, u.len, 1, p) == 1;
+		fclose(p);
+		if (ok && flushed && !*flushed) {
+			int fd = open(u.dev, O_WRONLY);
+			if (pwrite(fd, old, u.len, u.at) != u.len) _exit(98);
+			close(fd);
+		}
+		if (!flushed || !*flushed || !strcmp(flushed, u.dev)) unlink(f);
+	}
+}
+
 static void power_off(void)
 {
 	setnum("/ctl/off", 1);
@@ -45,7 +84,18 @@ int main(int argc, char **argv)
 		fclose(p);
 		return 0;
 	}
-	if (argc > 1 && !strcmp(argv[1], "sync")) return 0; // would flush the whole PC; everybody here reads the same cache
+	char silent[16] = "-";
+	FILE *s = fopen("/ctl/silent", "r");
+	if (s) { if (fscanf(s, "%15s", silent) != 1) {} fclose(s); }
+	int sync = argc > 1 && !strcmp(argv[1], "sync");
+	if (sync || (argc > 3 && !strcmp(argv[1], "blockdev") && !strcmp(argv[2], "--flushbufs"))) {
+		// The real ones would flush the whole PC, and everybody here reads the same cache
+		const char *dev = argc > 2 ? argv[argc - 1] : 0;
+		if (*silent != '-' && (!dev || !strcmp(dev, silent))) { sleep(100); return 1; }
+		if (sync) undo(dev);
+		if ((s = fopen("/ctl/flush", "a"))) { fprintf(s, "%ld %s %s\n", num("/ctl/n", 0), argv[1], dev ? dev : "all"); fclose(s); }
+		return 0;
+	}
 	if (argc > 3 && !strcmp(argv[1], "flock")) return flock(atoi(argv[3]), LOCK_EX | LOCK_NB) != 0; // not in Debian's static one
 	if (argc > 2 && !strcmp(argv[1], "uname") && !strcmp(argv[2], "-r")) { puts("3.4.6"); return 0; }
 	if (argc > 3 && !strcmp(argv[1], "ls") && !strcmp(argv[3], "/dev/mtdblock4")) { // a loop device here
@@ -64,9 +114,6 @@ int main(int argc, char **argv)
 			if (!strncmp(argv[i], "seek=", 5)) seek = atol(argv[i] + 5);
 			if (!strncmp(argv[i], "count=", 6)) count = atol(argv[i] + 6);
 		}
-	char silent[16] = "-";
-	FILE *s = fopen("/ctl/silent", "r");
-	if (s) { if (fscanf(s, "%15s", silent) != 1) {} fclose(s); }
 	if ((in && !strcmp(in, silent)) || (out && !strcmp(out, silent))) { sleep(100); return 1; }
 	int flash = out && !strncmp(out, "/dev/mtd", 8);
 	if (!out || (!flash && strncmp(out, "/dev/sd", 7))) {
@@ -74,7 +121,7 @@ int main(int argc, char **argv)
 		execv("/bin/busybox.real", argv);
 		_exit(127);
 	}
-	int fi = open(in, O_RDONLY), fo = open(out, O_WRONLY | O_CLOEXEC);
+	int fi = open(in, O_RDONLY), fo = open(out, (flash ? O_WRONLY : O_RDWR) | O_CLOEXEC);
 	if (fi < 0 || fo < 0) return 1;
 	long want = count < 0 ? (long)sizeof buf : count * bs, len = 0, r;
 	while (len < want && (r = read(fi, buf + len, want - len)) > 0) len += r;
@@ -96,6 +143,10 @@ int main(int argc, char **argv)
 	long flips = flash ? num("/ctl/fault", 0) : 0;
 	if (flips > 0) { buf[777] ^= 4; setnum("/ctl/fault", flips - 1); }
 	if (!flash && num("/ctl/rot", 0) == n) buf[len / 2] ^= 4;
+	if (!strcmp(mode, "late")) {
+		if (at == n) undo(""), done = len;
+		else undo_save(n, out, fo, (long long)seek * bs, len);
+	}
 	if (pwrite(fo, buf, done, (off_t)seek * bs) != done) return 1;
 	if (at == n) power_off();
 	return 0;
