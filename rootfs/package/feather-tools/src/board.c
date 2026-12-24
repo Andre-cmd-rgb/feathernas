@@ -57,6 +57,7 @@
 static const struct { const char *name; unsigned char code; } commands[] = {
 	{ "fan-stop", 0x30 }, { "fan-silence", 0x31 }, { "fan-low", 0x32 },
 	{ "fan-medium", 0x33 }, { "fan-high", 0x34 }, { "fan-full", 0x35 },
+	{ "switch-off", 0x41 }, // the whole NAS and at once, like the kernel at the end of "poweroff". "power-off" is only the lamp
 	{ "autopower-on", 0x48 }, { "autopower-off", 0x49 },
 	{ "power-off", 0x4b }, { "power-2hz", 0x4c }, { "power-on", 0x4d }, { "power-1hz", 0x4e },
 	{ "beep-short", 0x50 }, { "beep-long", 0x51 },

@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# /sbin/reboot and /sbin/poweroff, instead of the ones of BusyBox. Those first write what is in memory for all disks ("sync"). A
+# disk that does not answer holds that up for many minutes, and only then would anybody hear that the NAS shall restart. So "-n":
+# not that. "stop" stores everything anyway, and it wants to know what was asked for
+what=${0##*/}
+case " $* " in *" -"*f*) ;; *) echo "$what" > /run/feather/ending ;; esac
+exec /bin/busybox "$what" -n "$@"
