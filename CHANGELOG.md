@@ -13,8 +13,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
   opens its curve.
-- **Downloads:** the NAS loads torrents by itself, your PC can be off. Through your VPN, or without one after a clear question. Magnet links
-  and .torrent files can be dropped on the page.
+- **Downloads:** the NAS loads torrents by itself, your PC can be off. Magnet links and .torrent files can be dropped on the page. It is switched
+  on once the part for the VPN is there.
 - **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
