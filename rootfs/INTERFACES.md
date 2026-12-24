@@ -205,7 +205,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 | `update rollback` | the next start uses the other version |
 
 `/etc/feather-update.pub` holds one public key per line; a signature from any of them is good. The download runs as the user `feather-net` and ends after 14 MB.
-Upload to a file in `/tmp` (RAM, up to 96 MB); it is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
+By hand: put the file into `/tmp` (RAM, 16 MB: room for one version, the largest possible one has 14 MB). It is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
