@@ -2166,7 +2166,7 @@ def mute_from_start(s):
     s.again([s.a, s.b], odd={1: {"silent": True}})
     note("Start with a disk that answers no read", f"ready after {time.time() - t:.0f} s")
     check(s.status()["state"] == "degraded", f"{s.status()}")
-    check("Disk 2 does not answer, or much too slowly, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
+    check(disk_names(n)[1] + " does not answer, or much too slowly, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
     check("starting without them" in n.console(), "the kernel did not have to wait: this test proves nothing")
     check(Browser(n).ask("/api/hello")[0] == 200, "page")
     n.smb("put src.bin mute.bin")
@@ -2202,6 +2202,16 @@ AREA_END = emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]  # here begins the partitio
 
 def alerts(n):
     return n.sh("for f in /run/feather/alerts/*; do [ ! -e $f ] || echo \"${f##*/}: $(cat $f)\"; done")
+
+
+def disk_names(n):
+    """What the messages call the disk sda and the disk sdb. The test "bay_names" compares that with the page"""
+    return [n.sh(f"/usr/lib/feather/disk-name known {d}") for d in ("sda", "sdb")]
+
+
+def short(name):
+    """In a sentence that has the serial number already"""
+    return name.split(" (")[0]
 
 
 def notes(n):
@@ -2276,7 +2286,7 @@ def refusing_disk(s):
     # With two disks, a place that one of them refuses is no danger. But the owner should know
     n.fault(1, bad_write=[[one, 32]])
     n.sh(f"{OVER} seek=500; sync", seconds=300)
-    check(n.wait(lambda: "spots: Disk 2 has spots" in alerts(n), 90, 3), f"no message about the spots: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks /sys/block/md0/md/dev-*/state')}")
+    check(n.wait(lambda: f"spots: {disk_names(n)[1]} has spots" in alerts(n), 90, 3), f"no message about the spots: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks /sys/block/md0/md/dev-*/state')}")
     note("One of two disks refuses a place", alerts(n))
     # Now the good one dies. The other one goes on, although it has given up some spots earlier. "watch" has to look once in between:
     # it cannot know whether what it sees for the first time then is older, and in doubt it stops everything
@@ -2452,7 +2462,7 @@ def unreadable_spot(s):
         check(n.sh(read).startswith(whole), "a file of a full mirror is damaged")
     n.sh(f"{OVER} seek=500; sync", seconds=300)
     mixed = n.sh("sha256sum /srv/data/Files/marked.bin")
-    check(n.wait(lambda: "spots: Disk 2 has spots" in alerts(n), 90, 3), f"no warning about the disk: {alerts(n)}")
+    check(n.wait(lambda: f"spots: {disk_names(n)[1]} has spots" in alerts(n), 90, 3), f"no warning about the disk: {alerts(n)}")
     saves("full-mirror")
     check(alerts(n).count(":") == 1 and s.status()["state"] == "ok", f"more than the warning about the disk: {alerts(n)} {s.status()}")
     note("Full mirror, one disk has a bad place", alerts(n))
@@ -2685,7 +2695,7 @@ def failed_disk(s):
     # It stops working, but is still there
     n.fault(1, fail=True)
     n.sh(fill + " 2> /dev/null", seconds=300)
-    words = r"failed-sdb: Disk 2 stopped working on \d+ \w+\. Replace it, or try it again\."
+    words = "failed-sdb: " + re.escape(disk_names(n)[1]) + r" stopped working on \d+ \w+\. Replace it, or try it again\."
     check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
     note("A disk stops working", alerts(n))
     n.fault(1)  # after a restart it seems to work again
@@ -2716,11 +2726,12 @@ def failed_disk(s):
 
 
 def fail_second(s):
-    """Disk 2 does not do its work, the kernel throws it out. Then it seems to work again, as after a restart"""
+    """The second disk does not do its work, the kernel throws it out. Then it seems to work again, as after a restart"""
     n = s.nas
+    words = "failed-sdb: " + re.escape(disk_names(n)[1]) + r" stopped working on \d+ \w+\. Replace it, or try it again\."
     n.fault(1, fail=True)
     n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync 2> /dev/null; rm /srv/data/Files/w", seconds=300)
-    check(n.wait(lambda: re.search(r"failed-sdb: Disk 2 stopped working on \d+ \w+\. Replace it, or try it again\.", alerts(n)), 150, 3), f"no message: {alerts(n)}")
+    check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)}")
     n.fault(1)
 
 
@@ -2758,7 +2769,7 @@ def good_disk_pulled(s):
 
     # The wrong one
     n.sh(pull_first)
-    check(n.wait(lambda: re.search(r"data: Only Disk \d is there, and it had stopped working before\. Put the other disk in again", alerts(n)), 150, 3), f"{alerts(n)} {s.status()}")
+    check(n.wait(lambda: re.search(r"data: Only Disk \d \([^)]*HER1\) is there, and it had stopped working before\. Put the other disk in again", alerts(n)), 150, 3), f"{alerts(n)} {s.status()}")
     check(s.status()["state"] == "failed", f"it goes on with the old files: {s.status()}")
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     check(d["modes"] == [], f"a new setup is offered, which would erase the disk that is left: {d}")
@@ -2773,19 +2784,22 @@ def good_disk_pulled(s):
     check(n.wait(lambda: s.status()["state"] == "failed" and "data: Only Disk" in alerts(n), 150, 3), f"{s.status()} {alerts(n)}")
     n.sh("/usr/lib/feather/disks start", seconds=200)  # as at the next start
     check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
-    check(re.search(r"failed-sdb: Disk \d had stopped working on \d+ \w+, and it is the only disk in use now\. Newer files may be on the other disk: put that one in and restart the NAS\.", alerts(n)), alerts(n))
+    check(re.search(r"failed-sdb: Disk \d \([^)]*HER1\) had stopped working on \d+ \w+, and it is the only disk in use now\. Newer files may be on the other disk: put that one in and restart the NAS\.", alerts(n)), alerts(n))
     check("Replace" not in alerts(n), f"this disk must not be replaced: {alerts(n)}")
     n.sh("echo side > /srv/data/Files/side; sync")
     n.sh(RESCAN)
-    check(n.wait(lambda: "mirror: Disk 1 was used longer than Disk 2 and has files that Disk 2 does not have. Restart the NAS, then it uses Disk 1. Do not erase it." in alerts(n), 150, 3), alerts(n))
+    check(n.wait(lambda: "mirror: " in alerts(n), 150, 3), alerts(n))
+    first, second = disk_names(n)
+    check("HER0" in first and "HER1" in second, f"{first}, {second}")
+    check(f"mirror: {first} was used longer than {second} and has files that {short(second)} does not have. Restart the NAS, then it uses {short(first)}. Do not erase it." in alerts(n), alerts(n))
     good = n.sh("for d in /sys/block/sd*; do d=${d##*/}; [ -e /sys/block/md0/slaves/${d}2 ] || echo $d; done")
     n.ssh(f"/usr/lib/feather/disks replace {good}", seconds=120)
-    check(n.code == 1 and "Disk 1 was used longer than the disk in use and has files that are nowhere else. Restart the NAS first" in n.err, f"the disk with the newest files would be erased: {n.code} {n.err}")
+    check(n.code == 1 and f"{first} was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses {short(first)}." in n.err, f"the disk with the newest files would be erased: {n.code} {n.err}")
     n.reboot()
     s.boot([s.a, s.b], odd=True)
     s.up()
     check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "after a restart the NAS uses the wrong disk")
-    check(n.wait(lambda: "mirror: Disk 2 was used alone for a while and has files that Disk 1, the disk in use, does not have. To see them, shut the NAS down, take Disk 1 out" in alerts(n), 60, 3), alerts(n))
+    check(n.wait(lambda: f"mirror: {second} was used alone for a while and has files that {first}, the disk in use, does not have. To see them, shut the NAS down, take {short(first)} out" in alerts(n), 60, 3), alerts(n))
     note("Both disks were used alone", alerts(n))
     # Somebody has read that and needs nothing from it
     n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
@@ -2811,7 +2825,7 @@ def failed_alone(s):
     s.up()
     # The disk could not store that it had failed. But it knows when it was used last
     check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
-    check(re.search(r"The NAS has started with Disk \d only\. This disk was last used on \d+ \w+ at \d\d:\d\d\. Files that were saved later are on the other disk\.", notes(n)), f"{notes(n)!r} {alerts(n)}")
+    check(re.search(r"The NAS has started with Disk \d \([^)]*HER1\) only\. This disk was last used on \d+ \w+ at \d\d:\d\d\. Files that were saved later are on the other disk\.", notes(n)), f"{notes(n)!r} {alerts(n)}")
     n.smb("put src.bin weeks.bin")
     use(n, 120)
     # A place that the only disk cannot read. Nothing else was wrong with it before
@@ -2827,9 +2841,65 @@ def failed_alone(s):
     s.boot([s.a, s.b], odd=True)
     s.up()
     check(n.sh("sha256sum /srv/data/Files/weeks.bin 2> /dev/null || true").startswith(want), f"the files of those weeks are gone from view: {alerts(n)}")
-    check(n.wait(lambda: "mirror: Disk 1 was used alone for a while and has files that Disk 2, the disk in use, does not have" in alerts(n), 60, 3), alerts(n))
+    check(n.wait(lambda: "mirror: " in alerts(n), 60, 3), alerts(n))
+    first, second = disk_names(n)
+    check(f"mirror: {first} was used alone for a while and has files that {second}, the disk in use, does not have" in alerts(n), alerts(n))
     check("Replace" not in alerts(n) and "put that one in" not in alerts(n) and "has started with" not in notes(n), alerts(n) + notes(n))
     note("The failed disk was used for a long time, then the other one is back", alerts(n))
+
+
+@test("Disk 1 and Disk 2 are the same ones in the messages, in the list and on the page, whichever port is bay 1")
+def bay_names(s):
+    """Somebody pulls out a disk because of its number. The serial number on its label decides who is right"""
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    fail_second(s)
+
+    def same(what, serials):
+        """The page as a browser gets it, and each message, for the disks with these serial numbers: {serial number: kernel name}"""
+        check(n.wait(lambda: port_open(n.ports[80]), 60), "page")
+        seen = {}
+
+        def there():
+            state = owner(n).ask("/api/state")[1]
+            seen.update({"scan": state["scan"]["disks"], "disks": state["disks"]})
+            return {d["serial"] for d in seen["scan"]} >= set(serials)
+        check(n.wait(there, 60, 3), f"{what}: the page does not know the disks: {seen}")
+        called = {}
+        for serial, dev in serials.items():
+            on_page = {d["bay"] for d in seen["scan"] if d["serial"] == serial} | {d["bay"] for d in seen["disks"] if d["dev"] == dev}
+            check(len(on_page) == 1, f"{what}: the page has two numbers for {serial}: {seen}")
+            called[serial] = f"Disk {on_page.pop()} (serial number ending in {serial[-4:]})"
+            script = n.sh(f"/usr/lib/feather/disk-name {dev}")
+            check(script == called[serial], f"{what}: the page says {called[serial]}, the messages say {script}")
+        return called, [d["serial"] for d in seen["scan"] if d.get("failed")]
+    both = {"FEATHER0": "sda", "FEATHER1": "sdb"}
+    numbers = {}
+    for swap in ("as the image has it", "yes", "no"):
+        # What is not this setting, not "yes" or "no", or a comment does not count, and the file of this NAS comes last
+        text = "" if swap == "as the image has it" else f"# swap_bays = maybe\nswap_bays={swap} # looked\nxswap_bays = other\n"
+        n.sh("cat > /etc/feather/feather.conf; sv restart ctl web", data=text.encode(), seconds=200)
+        called, failed = same(swap, both)
+        check(failed == ["FEATHER1"], f"{swap}: the page shows another disk as failed: {failed}")
+        # The next look at the disks says it again
+        said = f"failed-sdb: {called['FEATHER1']} stopped working on "
+        check(n.wait(lambda: said in n.sh("/usr/lib/feather/disks faulty") + alerts(n), 90, 5), f"{swap}: {called} {alerts(n)}")
+        numbers[swap] = short(called["FEATHER1"])
+    check(numbers["yes"] == "Disk 1" and numbers["no"] == "Disk 2", f"{numbers}")
+    # board.conf has nothing to say about it
+    n.sh("rm /etc/feather/feather.conf; echo 'swap_bays = no' >> /etc/feather/board.conf; sv restart ctl web", seconds=200)
+    check(short(same("board.conf", both)[0]["FEATHER1"]) == numbers["as the image has it"], "board.conf counts")
+    n.sh("sed -i /swap_bays/d /etc/feather/board.conf; /usr/lib/feather/settings save")
+    # The note at a start with the one that had failed
+    n.reboot()
+    s.boot([None, s.b], odd=True)
+    s.up()
+    called, _ = same("one disk", {"FEATHER1": "sda"})
+    check(f"The NAS has started with {called['FEATHER1']} only." in notes(n), f"{called} {notes(n)!r} {alerts(n)}")
+    note("The second disk, by port, page and messages", ", ".join(f"swap_bays {k}: {v}" for k, v in numbers.items()))
 
 
 @test("Two separate disks: when the second one is pulled out, the first goes on")

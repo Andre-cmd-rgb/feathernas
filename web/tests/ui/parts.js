@@ -49,10 +49,10 @@ async function test() {
 
 	// A disk that has stopped working
 	nas.live.arrays[0].working = 1; nas.live.arrays[0].disks = ['sda']; nas.state.scan.disks[1].failed = 1798100000; nas.live.rev = '3a';
-	await say(['Disk 2 stopped working on 24 December. Replace it, or try it again.'], []); await wait(1000);
-	ok($('h1').textContent === 'Disk 2 stopped working on 24 December' && /only one copy/.test($('.top').innerText), 'one message for a disk that failed, not two', $('.top').innerText);
+	await say(['Disk 2 (serial number ending in 1A2B) stopped working on 24 December. Replace it, or try it again.'], []); await wait(1000);
+	ok($('h1').textContent === 'Disk 2 (serial number ending in 1A2B) stopped working on 24 December' && /only one copy/.test($('.top').innerText), 'one message for a disk that failed, not two', $('.top').innerText);
 	sent.length = 0; by('Try again').click(); await wait(50);
-	ok(!sent.length && /It has failed once\. It is safer to replace it\./.test($('dialog').textContent), 'trying it again warns first');
+	ok(!sent.length && /has failed once\. It is safer to replace it\./.test($('dialog').textContent), 'trying it again warns first');
 	key('Escape'); await go('disks'); await wait(300);
 	ok(/Stopped working/.test($('main').innerText) && by('Try again'), 'the disk says so too, with the same button');
 	by('Try again').click(); await wait(50); by('Try again').click(); await wait(300);

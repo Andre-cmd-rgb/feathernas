@@ -493,6 +493,8 @@ const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share
 const shares = () => conf?.conf?.shares || [];
 const people = () => conf?.conf?.users || [];
 const bayName = d => d.bay ? 'Disk ' + d.bay : d.usb ? 'USB disk' : 'External disk';
+// For whoever is going to touch it: with what is on its label, as in the messages of the NAS
+const onLabel = d => bayName(d) + (d.health?.serial ? ' (serial number ending in ' + d.health.serial.slice(-4) + ')' : '');
 // One disk alone is also a RAID 1 array for the kernel, but with a single place
 const isMirror = a => a.level === 'raid1' && a.places > 1;
 const inside = () => (conf?.disks || []).filter(d => d.bay);
@@ -535,8 +537,8 @@ function worries() {
   }
   for (const d of inside()) {
     const [k] = health(d);
-    if (k === 'bad' && !gaveUp(d)) bad.push([bayName(d) + ' is failing. Replace it as soon as you can.', 'disks']);
-    if (k === 'warn') warn.push([bayName(d) + ' has bad spots. Keep a copy of your files somewhere else and plan for a new disk.', 'disks']);
+    if (k === 'bad' && !gaveUp(d)) bad.push([onLabel(d) + ' is failing. Replace it as soon as you can.', 'disks']);
+    if (k === 'warn') warn.push([onLabel(d) + ' has bad spots. Keep a copy of your files somewhere else and plan for a new disk.', 'disks']);
     if (d.health?.temp >= 55) warn.push([bayName(d) + ' is hot. It has ' + d.health.temp + ' °C. Give the NAS more air.', 'disks']);
   }
   live.volumes.forEach(([used, all]) => {
@@ -555,7 +557,7 @@ function worries() {
   }
   return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
-const STOPPED = /^Disk \d stopped working on /, ONE_COPY = 'Your files are fine, but there is only one copy of them.';
+const STOPPED = /^Disk \d( \([^)]*\))? stopped working on /, ONE_COPY = 'Your files are fine, but there is only one copy of them.';
 // Notes are about something that is over. They stay until somebody has read them, on whichever device
 const read = new Set();
 const notes = () => (live?.notes || []).filter(t => !read.has(t));
@@ -569,7 +571,7 @@ function noUpdates() {
   return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
 }
 
-const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', 'It has failed once. It is safer to replace it.', 'Try again', async shut => {
+const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', (d ? onLabel(d) : 'It') + ' has failed once. It is safer to replace it.', 'Try again', async shut => {
   const r = await change(['disks', 'retry']);
   if (!r.ok) return r.text;
   await refresh();

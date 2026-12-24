@@ -15,6 +15,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
   to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
+- **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
+  same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
 - **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
   was started again. They come without the red light. A few stay until you have read them.
