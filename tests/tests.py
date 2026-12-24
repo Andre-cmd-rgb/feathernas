@@ -4567,7 +4567,7 @@ def unreadable_alone(s):
     whole("the superblock can be read again")
 
     # The journal, after a power cut
-    n.sh("echo new > /srv/data/Files/new; sync")
+    n.sh("echo late | dd of=/srv/data/Files/late bs=5 conv=fsync 2> /dev/null")  # not "sync", that writes everything to its place
     n.kill()
     first = int.from_bytes(s.a.read(fs_block(s.a, at, "bmap <8> 0"), 1)[28:32], "big")
     check(first > 0, "the journal is empty, this proves nothing")
@@ -4580,7 +4580,7 @@ def unreadable_alone(s):
     check(s.a.read(place, 8) == old, "the journal was written over")
     start()
     whole("the journal can be read again")
-    check(n.sh("cat /srv/data/Files/new") == "new", "what was only in the journal is lost")
+    check(n.ssh("cat /srv/data/Files/late") == "late", "what was only in the journal is lost")
 
     # In a file: only this one gives an error, everything else goes on
     off()
@@ -5019,7 +5019,7 @@ def good_disk_pulled(s):
     n.sh("/usr/lib/feather/disks start", seconds=200)  # as at the next start
     check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
     check(re.search(r"failed-sdb: Disk \d \([^)]*HER1\) had stopped working on \d+ \w+, and it is the only disk in use now\. Newer files may be on the other disk: put that one in and restart the NAS\.", alerts(n)), alerts(n))
-    check("Replace" not in alerts(n), f"this disk must not be replaced: {alerts(n)}")
+    check("Replace" not in alerts(n) and "mirror:" not in alerts(n), f"this disk must not be replaced or erased, it is the only one: {alerts(n)}")
     n.sh("echo side > /srv/data/Files/side; sync")
     n.sh(RESCAN)
     check(n.wait(lambda: "mirror: " in alerts(n), 150, 3), alerts(n))
