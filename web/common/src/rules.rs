@@ -5,9 +5,9 @@
 //! decides for everything below it, and who is shut out above is shut out below. The kernel enforces this, see
 //! `kernel/patches/shares`. This file only writes such lists and works out what the kernel will say.
 
-use crate::json::Json;
+use crate::json::{quote, quote_name, Json};
 use crate::shares::{Access, Level};
-use crate::{names, obj, Msg, Res};
+use crate::{names, Msg, Res};
 
 /// User and group `feather-files`, the owner of all shared files
 pub const FILES: u32 = 1000;
@@ -151,19 +151,20 @@ impl Folder {
     }
 }
 
-/// What everybody can do in one folder of a share. Start with `share` and go down with `enter`.
-#[derive(Debug, Clone, PartialEq)]
+/// What everybody can do in one folder of a share. Start with `share` and go down with `enter`. Paths are bytes, as names
+/// of files need not be text.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rights {
     /// This folder, as a path in the share. Empty for the shared folder itself
-    pub path: String,
+    pub path: Vec<u8>,
     /// It has rules of its own
     pub own: bool,
     /// The folder whose rules count here
-    pub from: String,
+    pub from: Vec<u8>,
     /// What each person really can do
     pub access: Access,
     /// Who is shut out by a folder above, and by which one
-    pub shut: Vec<(String, String)>,
+    pub shut: Vec<(String, Vec<u8>)>,
     /// What the folder itself says, also for people who do not get this far
     pub rules: Access,
     pub unknown: usize,
@@ -177,20 +178,12 @@ impl Rights {
             let level = if *level != Level::None && folder.has_rules() { folder.level(number(people, name)) } else { *level };
             (name.clone(), level)
         });
-        Rights {
-            path: String::new(),
-            own: false,
-            from: String::new(),
-            access: access.collect(),
-            shut: vec![],
-            rules: vec![],
-            unknown: 0,
-        }
+        Rights { access: access.collect(), ..Rights::default() }
     }
 
     /// The folder `name` in this one
-    pub fn enter(&self, name: &str, folder: &Folder, people: &[(String, u32)]) -> Rights {
-        let path = if self.path.is_empty() { name.to_string() } else { format!("{}/{name}", self.path) };
+    pub fn enter(&self, name: &[u8], folder: &Folder, people: &[(String, u32)]) -> Rights {
+        let path = if self.path.is_empty() { name.to_vec() } else { [&self.path, name].join(&b'/') };
         let mut shut = self.shut.clone();
         for (p, level) in &self.access {
             if *level == Level::None && !shut.iter().any(|(s, _)| s == p) {
@@ -208,17 +201,27 @@ impl Rights {
         Rights { own: true, from: path.clone(), access: access.collect(), shut, unknown: folder.unknown(people), rules, path }
     }
 
-    pub fn json(&self) -> Json {
+    pub fn level(&self, person: &str) -> Level {
+        self.access.iter().find(|(p, _)| p == person).map_or(Level::None, |(_, l)| *l)
+    }
+
+    /// As the page reads it, see "Who can use a folder" in web/README.md
+    pub fn write(&self, o: &mut String) {
         let levels = |a: &Access| Json::Obj(a.iter().map(|(p, l)| (p.clone(), Json::str(l.name()))).collect());
-        let shut = self.shut.iter().map(|(p, by)| (p.clone(), Json::str(by))).collect();
-        obj! {
-            "own": Json::Bool(self.own),
-            "from": Json::str(&self.from),
-            "access": levels(&self.access),
-            "shut": Json::Obj(shut),
-            "unknown": Json::num(self.unknown),
-            "rules": if self.own { levels(&self.rules) } else { Json::Null },
+        o.push_str(&format!("{{\"own\":{},\"from\":", self.own));
+        quote_name(&self.from, o);
+        o.push_str(",\"access\":");
+        levels(&self.access).write(o);
+        o.push_str(",\"shut\":{");
+        for (i, (p, by)) in self.shut.iter().enumerate() {
+            o.push_str(if i > 0 { "," } else { "" });
+            quote(p, o);
+            o.push(':');
+            quote_name(by, o);
         }
+        o.push_str("},\"rules\":");
+        if self.own { levels(&self.rules) } else { Json::Null }.write(o);
+        o.push_str(&format!(",\"unknown\":{}}}", self.unknown));
     }
 }
 
@@ -328,7 +331,7 @@ mod linux {
         let steps = walk(top, rel)?;
         let mut r = Rights::share(&steps[0].1, access, people);
         for (name, (_, f)) in rel.split('/').zip(&steps[1..]) {
-            r = r.enter(name, f, people);
+            r = r.enter(name.as_bytes(), f, people);
         }
         Ok(r)
     }
@@ -442,34 +445,42 @@ mod tests {
     fn nearest_folder_decides() {
         let p = folk();
         let top = Rights::share(&plain(), &access(&[("anna", Write), ("marc", Read), ("tv", None)]), &p);
-        assert_eq!((top.own, top.from.as_str()), (false, ""));
-        let a = top.enter("Videos", &plain(), &p);
-        assert_eq!((a.path.as_str(), a.own, a.from.as_str(), levels(&a)), ("Videos", false, "", vec![Write, Read, None]));
-        assert_eq!(a.shut, [("tv".to_string(), String::new())]);
+        assert!(!top.own && top.from.is_empty());
+        let a = top.enter(b"Videos", &plain(), &p);
+        assert_eq!((&a.path[..], a.own, &a.from[..], levels(&a)), (&b"Videos"[..], false, &b""[..], vec![Write, Read, None]));
+        assert_eq!(a.shut, [("tv".to_string(), vec![])]);
 
         // More for marc, nothing for anna. tv does not get into the share, whatever is said here
-        let b = a.enter("Inbox", &with(&[("marc", Write), ("tv", Write)]), &p);
-        assert_eq!((b.own, b.from.as_str(), levels(&b)), (true, "Videos/Inbox", vec![None, Write, None]));
+        let b = a.enter(b"Inbox", &with(&[("marc", Write), ("tv", Write)]), &p);
+        assert_eq!((b.own, &b.from[..], levels(&b)), (true, &b"Videos/Inbox"[..], vec![None, Write, None]));
         assert_eq!(b.rules, access(&[("anna", None), ("marc", Write), ("tv", Write)]));
-        assert_eq!(b.shut, [("tv".to_string(), String::new())], "anna is shut out here, not above");
+        assert_eq!(b.shut, [("tv".to_string(), vec![])], "anna is shut out here, not above");
 
         // Closed above is closed below
-        let c = b.enter("deep", &plain(), &p);
-        assert_eq!((c.own, c.from.as_str(), levels(&c)), (false, "Videos/Inbox", vec![None, Write, None]));
-        assert!(c.shut.contains(&("anna".to_string(), "Videos/Inbox".to_string())));
-        let d = c.enter("For anna", &with(&[("anna", Write), ("marc", Read)]), &p);
+        let c = b.enter(b"deep", &plain(), &p);
+        assert_eq!((c.own, &c.from[..], levels(&c)), (false, &b"Videos/Inbox"[..], vec![None, Write, None]));
+        assert!(c.shut.contains(&("anna".to_string(), b"Videos/Inbox".to_vec())));
+        let d = c.enter(b"For anna", &with(&[("anna", Write), ("marc", Read)]), &p);
         assert_eq!(levels(&d), [None, Read, None]);
         assert_eq!(d.rules[0].1, Write);
     }
 
     #[test]
-    fn as_json() {
-        let r = Rights::share(&plain(), &access(&[("anna", Write), ("tv", None)]), &folk());
-        let r = r.enter("Private", &with(&[("anna", Write)]), &folk()[1..]);
+    fn as_the_page_reads_it() {
+        let text = |r: &Rights| {
+            let mut o = String::new();
+            r.write(&mut o);
+            o
+        };
+        let top = Rights::share(&plain(), &access(&[("anna", Write), ("tv", None)]), &folk());
+        assert_eq!(text(&top), r#"{"own":false,"from":"","access":{"anna":"write","tv":"none"},"shut":{},"rules":null,"unknown":0}"#);
+        // Names of folders need not be text
+        let r = top.enter(b"A\"b", &plain(), &folk()).enter(b"\xff", &with(&[("anna", Write)]), &folk()[1..]);
         assert_eq!(
-            r.json().text(),
-            r#"{"own":true,"from":"Private","access":{"anna":"none","tv":"none"},"shut":{"tv":""},"unknown":1,"rules":{"anna":"none","tv":"none"}}"#
+            text(&r),
+            r#"{"own":true,"from":"A\"b/\udcff","access":{"anna":"none","tv":"none"},"shut":{"tv":""},"rules":{"anna":"none","tv":"none"},"unknown":1}"#
         );
+        assert_eq!((top.level("anna"), top.level("tv"), top.level("nobody")), (Write, None, None));
     }
 
     #[test]
@@ -507,7 +518,7 @@ mod tests {
         let b = walk(&dir, "a/b").unwrap().pop().unwrap().0;
         set(&b, &encode(&access(&[("anna", Read), ("tv", Write)]), &folk()).unwrap()).unwrap();
         let r = get("a/b/c");
-        assert_eq!((levels(&r), r.from.as_str()), (vec![Read, None, Write], "a/b"));
+        assert_eq!((levels(&r), &r.from[..]), (vec![Read, None, Write], &b"a/b"[..]));
         assert!(get("a/b").own && !get("a").own);
 
         // What the kernel says to a process like that of ksmbd

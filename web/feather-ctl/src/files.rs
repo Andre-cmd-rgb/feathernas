@@ -9,7 +9,7 @@
 use crate::env::Env;
 use crate::ops::CONF;
 use feather_common::conf::Conf;
-use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, MAX_MOVES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
@@ -38,8 +38,6 @@ const NEWS: Duration = Duration::from_millis(200);
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
-/// So many moves of one deletion are told, and can be taken back
-const MAX_MOVES: usize = 5000;
 
 const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
@@ -58,7 +56,7 @@ pub fn run(env: &Env) -> Res<String> {
     std::fs::set_permissions(&path, Permissions::from_mode(if web.is_some() { 0o660 } else { 0o600 })).map_err(failed)?;
     let web = env.id("/etc/passwd", WEB);
 
-    let limits = Limits { files: Some(256), threads: Some(MAX_THREADS as u32 + 8), memory: Some(64 << 20) };
+    let limits = Limits { files: Some(256), memory: Some(64 << 20) };
     kernel::become_user(&env.root, FILE_OWNER, HELPER_GROUP, &limits).map_err(|e| format!("feather-ctl files: {e}"))?;
     kernel::no_umask();
 
@@ -91,7 +89,8 @@ pub fn run(env: &Env) -> Res<String> {
                 done();
             }
         });
-        if r.is_err() {
+        if let Err(e) = r {
+            log!("feather-ctl files: no thread: {e}");
             done();
         }
     }
@@ -141,10 +140,11 @@ impl From<io::Error> for Fail {
                 log!("feather-ctl files: {e}");
                 "The disk could not read this. Look at its health on the page Disks."
             }
+            Some(libc::EINVAL) => "A folder cannot be moved into itself.",
             // The page has gone away
             Some(libc::EPIPE | libc::ECONNRESET | libc::EAGAIN) => "Stopped.",
             _ => {
-                if e.kind() != ErrorKind::UnexpectedEof {
+                if !matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::InvalidInput) {
                     log!("feather-ctl files: {e}");
                 }
                 DAMAGED

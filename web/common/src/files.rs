@@ -21,6 +21,8 @@ pub const GONE: &str = "It is not there any more. Somebody may have moved or del
 pub const TAKEN: &str = "There is already something with that name.";
 
 const MAGIC: &[u8; 5] = b"FTHF1";
+/// More moves than this are not told, so one deletion with more of them cannot be undone
+pub const MAX_MOVES: usize = 5000;
 /// The page sends at most 128 KB, and a name does not get longer on the way
 const MAX_ASK: usize = 256 * 1024;
 const PIECE: usize = 16 * 1024;

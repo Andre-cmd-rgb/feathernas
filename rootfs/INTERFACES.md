@@ -6,9 +6,10 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl web cron log` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web cron log` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
+| `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list |
 | Reload the file server after a config change | `/usr/sbin/ksmbd.control --reload` |
 | Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror). Within the first two minutes they also keep a version that was confirmed before as the one to start |
 | QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |

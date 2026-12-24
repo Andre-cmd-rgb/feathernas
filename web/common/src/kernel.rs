@@ -359,7 +359,6 @@ pub fn id(root: &Path, file: &str, name: &str) -> Option<u32> {
 #[derive(Default)]
 pub struct Limits {
     pub files: Option<u32>,
-    pub threads: Option<u32>,
     pub memory: Option<u32>,
 }
 
@@ -400,7 +399,6 @@ pub fn become_user(root: &Path, user: &str, also: &str, limits: &Limits) -> Resu
             return Err("still has the rights of root".into());
         }
     }
-    set(libc::RLIMIT_NPROC, limits.threads);
     Ok(())
 }
 

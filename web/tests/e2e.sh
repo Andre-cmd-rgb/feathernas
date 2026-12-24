@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the finished ARM programs against each other in a made-up system below a temporary folder.
-# Needs Linux with qemu-arm-static, curl and the program of ksmbd-tools. Touches no disk and no service.
+# Needs Linux with qemu-arm-static, curl, python3 and the program of ksmbd-tools. Touches no disk and no service.
 #   tests/e2e.sh [FOLDER WITH featherd AND feather-ctl] [ksmbd.tools]
 set -eu
 # In a mount namespace of our own, the made-up accounts can stand in for the real ones
@@ -50,8 +50,9 @@ echo 'echo reboot >> $R/calls' | script sbin/reboot
 run() { exec qemu-arm-static -B 0x40000000 "$R/$1" --root "$R" "${@:2}"; }
 run feather-ctl serve > "$R/ctl.log" 2>&1 & ctl=$!
 for _ in $(seq 100); do [ -s "$R/run/feather/state.json" ] && break; sleep .1; done
+run feather-ctl files > "$R/files.log" 2>&1 & files=$!
 run featherd --listen 127.0.0.1:$port > "$R/web.log" 2>&1 & web=$!
-pids="$ctl $web"
+pids="$ctl $web $files"
 jar=$R/jar token=
 get() { curl -s -m 60 -b "$jar" -c "$jar" "$url$1"; }
 post() {
@@ -65,6 +66,7 @@ for _ in $(seq 100); do get /api/hello > /dev/null && break; sleep .1; done
 [ "$(awk '/^Uid/{print $2 $3 $4}' /proc/$web/status)" = 990990990 ] || fail "featherd still has rights"
 echo "ok   featherd runs as user 990, $(awk '/^CapEff/{print "rights " $2}' /proc/$web/status)"
 [ "$(stat -c '%a %g' "$R/run/feather/ctl.sock")" = "660 990" ] || fail "socket rights"
+[ "$(stat -c '%a %g' "$R/run/feather/files.sock")" = "660 990" ] || fail "rights of the socket for files"
 is '"phase":"claim"' "$(get /api/hello)" "first start"
 is 'Press the button' "$(post /api/claim name=robin 'password=long enough')" "no login without proof"
 is 'not right' "$(post /api/claim name=robin 'password=long enough' code=aaaabbbbccccdddd)" "wrong setup code"
@@ -88,6 +90,10 @@ is 'setup mirror sda sdb' "$(cat "$R/erased")" "the script got exactly the shown
 is '"ok":true' "$(post /api/do a=user a=add a=dad s=12345678)" "second person"
 is '"ok":true' "$(post /api/do a=share a=add 'a=Our photos' a=robin=write a=dad=read)" "first folder"
 [ "$(stat -c '%a %u %g' "$R/srv/data/Our photos")" = "770 1000 1000" ] || fail "owner of the folder"
+session=$(awk '$6 == "feather" { print $6 "=" $7 }' "$jar")
+python3 "$(dirname "$0")/e2e_files.py" $port "$session" "$token" "$R/srv/data/Our photos" $files || fail "files"
+if setpriv --reuid 65534 --regid 65534 --clear-groups python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' "$R/run/feather/files.sock" 2> /dev/null; then fail "a stranger can ask for files"; fi
+echo "ok   nobody but the page can ask the helper"
 is '"ok":true' "$(post /api/do a=setup a=finish)" "end of setup"
 is 'name apply' "$(cat "$R/calls")" "name is applied"
 is 'settings save' "$(cat "$R/calls")" "settings are stored"
@@ -123,6 +129,7 @@ if [ "${MEASURE:-}" ]; then
 	for _ in $(seq 200); do get /api/live > /dev/null; done
 	echo "memory featherd: $(mem $web)"
 	echo "memory feather-ctl: $(mem $ctl)"
+	echo "memory feather-ctl files: $(mem $files)"
 	cpu() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 	a=$(cpu $web) b=$(cpu $ctl); sleep 10
 	echo "processor time in 10 idle seconds: featherd $(($(cpu $web) - a)) ticks, feather-ctl $(($(cpu $ctl) - b)) ticks"

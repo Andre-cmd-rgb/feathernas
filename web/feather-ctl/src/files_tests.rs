@@ -236,7 +236,7 @@ fn links_that_change_while_we_look() {
 #[test]
 fn names_are_bytes() {
     let n = Nas::new("bytes");
-    let odd = [&b"caf\xe9"[..], b"two\nlines", b"<b>x</b>", "x\u{202e}gpj.exe".as_bytes(), b"\xed\xb2\x80", b" ", b"...", b"%41+&=", &[0xff; 255]];
+    let odd = [&b"caf\xe9"[..], b"two\nlines", b"<b>x<b>", "x\u{202e}gpj.exe".as_bytes(), b"\xed\xb2\x80", b" ", b"...", b"%41+&=", &[0xff; 255]];
     for o in odd {
         fs::write(n.at("Photos").join(OsStr::from_bytes(o)), "x").unwrap();
     }
@@ -474,7 +474,7 @@ fn uploads() {
 
     // Only our own files without a name get one
     let give = |f: &fs::File| all(&mut n.start(&ask(Word::Finish, "Photos", "stolen"), Some(f))).1;
-    for f in ["../../secret", "a.jpg"] {
+    for f in ["../../../secret", "a.jpg"] {
         assert!(give(&fs::File::open(n.at("Photos").join(f)).unwrap()).is_err());
     }
     assert!(give(&fs::File::open("/dev/null").unwrap()).is_err() && give(&fs::File::open(n.at("Photos")).unwrap()).is_err());

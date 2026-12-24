@@ -1,6 +1,7 @@
 //! A small, strict HTTP/1.1 reader and writer. Anything unusual is refused, not guessed at.
 
-use std::io::{self, Read, Write};
+use crate::files::{copy, Content};
+use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -317,12 +318,12 @@ impl<'a, 'b> Out<'a, 'b> {
         self.conn.is_gone()
     }
 
-    fn all(&mut self, mut b: &[u8]) -> io::Result<()> {
+    fn all(&mut self, mut parts: &mut [IoSlice]) -> io::Result<()> {
         self.conn.stream.set_write_timeout(Some(STALL))?;
-        while !b.is_empty() {
-            match (&mut &*self.conn.stream).write(b) {
+        while !parts.is_empty() {
+            match (&*self.conn.stream).write_vectored(parts) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => b = &b[n..],
+                Ok(n) => IoSlice::advance_slices(&mut parts, n),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
@@ -330,10 +331,53 @@ impl<'a, 'b> Out<'a, 'b> {
         Ok(())
     }
 
+    fn send(&mut self, b: &[u8]) -> io::Result<()> {
+        if b.is_empty() || !self.chunks {
+            return self.all(&mut [IoSlice::new(b)][..!b.is_empty() as usize]);
+        }
+        // Head, data and end in one piece, so that small news leave in one packet
+        let head = format!("{:x}\r\n", b.len());
+        self.all(&mut [IoSlice::new(head.as_bytes()), IoSlice::new(b), IoSlice::new(b"\r\n")])
+    }
+
+    /// A part of a file. Where the system can do it, it does not go through our memory
+    pub fn content(&mut self, c: &mut Content, from: u64, len: u64) -> io::Result<()> {
+        match c {
+            #[cfg(target_os = "linux")]
+            Content::File(f) if !self.chunks => {
+                use feather_common::kernel::{reads_on, send_file};
+                self.flush()?;
+                self.conn.stream.set_write_timeout(Some(STALL))?;
+                reads_on(f);
+                let (mut at, end) = (from, from + len);
+                while at < end {
+                    let left = end - at;
+                    match send_file(self.conn.stream, f, &mut at, left) {
+                        Ok(0) => {
+                            feather_common::log!("featherd: a file got shorter while it was sent");
+                            return Err(io::ErrorKind::UnexpectedEof.into());
+                        }
+                        Err(e) if e.kind() != io::ErrorKind::Interrupted => return Err(e),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            Content::File(f) => {
+                f.seek(SeekFrom::Start(from))?;
+                copy(f, self, len, |_| ())
+            }
+            Content::Memory(c) => {
+                c.set_position(from);
+                copy(c, self, len, |_| ())
+            }
+        }
+    }
+
     /// The end of a complete answer. Without it, the other side knows that something is missing
     pub fn end(mut self) -> io::Result<()> {
         self.flush()?;
-        if self.chunks { self.all(b"0\r\n\r\n") } else { Ok(()) }
+        if self.chunks { self.all(&mut [IoSlice::new(b"0\r\n\r\n")]) } else { Ok(()) }
     }
 }
 
@@ -342,25 +386,17 @@ impl Write for Out<'_, '_> {
         if self.buf.len() + b.len() > PIECE {
             self.flush()?;
         }
-        let n = b.len().min(PIECE);
-        self.buf.extend_from_slice(&b[..n]);
-        Ok(n)
+        if b.len() >= PIECE {
+            self.send(b)?;
+        } else {
+            self.buf.extend_from_slice(b);
+        }
+        Ok(b.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
         let mut b = std::mem::take(&mut self.buf);
-        let r = if self.chunks {
-            // Head, data and end in one piece, so that small news leave in one packet
-            let head = format!("{:x}\r\n", b.len());
-            b.extend_from_slice(b"\r\n");
-            b.splice(..0, head.into_bytes());
-            self.all(&b)
-        } else {
-            self.all(&b)
-        };
+        let r = self.send(&b);
         b.clear();
         self.buf = b;
         r
@@ -385,6 +421,7 @@ fn reason(status: u16) -> &'static str {
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
+        503 => "Service Unavailable",
         505 => "HTTP Version Not Supported",
         _ => "Error",
     }

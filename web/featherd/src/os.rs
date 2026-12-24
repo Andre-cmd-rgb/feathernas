@@ -17,6 +17,24 @@ pub fn drop_rights(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// While this exists, the work of this thread lets everything else go first: the page, and copies from Windows
+pub struct StepBack(());
+
+impl StepBack {
+    pub fn new() -> StepBack {
+        #[cfg(target_os = "linux")]
+        feather_common::kernel::step_back(true);
+        StepBack(())
+    }
+}
+
+impl Drop for StepBack {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        feather_common::kernel::step_back(false);
+    }
+}
+
 const AWAY: &str = "The NAS cannot make changes right now. Restart it if this stays.";
 
 /// Hands one command to `feather-ctl serve`.
