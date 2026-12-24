@@ -39,6 +39,8 @@ if [ ! -s /etc/dropbear/dropbear_ed25519_host_key ]; then
 fi
 hostname -F /etc/hostname
 $lib/name config
+# The file server knows people by a number. It must be there before the file server is
+[ ! -x $lib/feather-ctl ] || $lib/feather-ctl people apply
 ip link set lo up
 [ ! -s /etc/feather/timezone ] || cp /etc/feather/timezone /etc/TZ
 cp /etc/feather/network $run/network 2> /dev/null
