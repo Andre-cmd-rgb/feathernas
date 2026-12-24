@@ -18,8 +18,10 @@ and a half. A new push of the same work (`try/v15` after `try/v14`, with the old
 
 **Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
 what, and which test depends on what.
-- **On `try/`** a test is left out only if an earlier run has passed it with exactly the same input: its own code, and every file
-  that it depends on. The report then says "not tested, unchanged since run NUMBER", with a link. Four tests run every time.
+- **On `try/`** a test is left out only if an earlier run has passed it with exactly the same input: its own code, the code that
+  starts and judges all tests, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
+  with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
+  (`runner` in the table).
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
 - **On `main`** every test must have passed with exactly this image. If a `try/` run has done that, its result counts, with a link. Only
   documents and other tests may have changed since.

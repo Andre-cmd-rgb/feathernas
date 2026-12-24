@@ -36,6 +36,8 @@ KINDS = [
     # Not in the image, and no test of the emulator reads them
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
+    # Decides which tests run, where and how. After a change here, CORE shows that this still works
+    ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
     ("page", r"web/featherd/(ui/|build\.rs$)"),
@@ -162,13 +164,18 @@ def git(*args):
 # --- What a test depends on ---
 
 def functions():
-    """tests.py taken apart: name of a function, class or constant -> its text and the names that it uses. And the tests: name -> (title, image that it needs)"""
+    """tests.py taken apart: name of a function, class, constant or import -> its text and the names that it uses. And the tests: name -> (title, image that it needs)"""
     text = open(CODE, encoding="utf-8").read()
     parts, tests, rest = {}, {}, []
     for node in ast.parse(text).body:
         uses = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
         source = ast.get_source_segment(text, node) or ""
-        names = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [n.id for t in getattr(node, "targets", []) for n in ast.walk(t) if isinstance(n, ast.Name)]
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):  # a new import is no reason to repeat the tests that do not use it
+            names = [(a.asname or a.name).split(".")[0] for a in node.names]
+        else:
+            names = [n.id for t in getattr(node, "targets", []) for n in ast.walk(t) if isinstance(n, ast.Name)]
         for d in getattr(node, "decorator_list", []):
             if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "test":
                 tests[node.name] = ast.literal_eval(d.args[0])
@@ -209,14 +216,20 @@ def keys():
         files.setdefault(kind(path), []).append(f"{about} {path}")
     # The container has the emulator and the tools of the tests
     boxes = sorted(set(re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, ".github/workflows/image.yml"), encoding="utf-8").read())))
+    # What starts and judges the tests, in tests.py: main() and all that it uses. The names of tests in there are only names
+    runner = code_of("main", {n: part for n, part in parts.items() if n not in tests})
+    if "def main(" not in runner:
+        sys.exit("tests.py looks different than expected, there is no main()")
     out = {}
     for name in tests:
         # A test that is not in the table depends on everything
         kinds = {"base", *TESTS[name][1].split()} if name in TESTS else set(files) - {"none", "tests.py"}
+        if name in CORE:
+            kinds.add("runner")
         unknown = kinds - {k for k, _ in KINDS} - {"base"}
         if unknown:
             sys.exit(f"{name}: there is nothing called {unknown}")
-        h = hashlib.sha256((rest + code_of(name, parts)).encode())
+        h = hashlib.sha256((rest + runner + code_of(name, parts)).encode())
         for k in sorted(kinds):
             h.update("\n".join(files.get(k, [])).encode())
         h.update(" ".join(boxes).encode())
@@ -225,13 +238,13 @@ def keys():
 
 
 def same_image(commit, answers={}):
-    """Does this commit make exactly the image that we make now, tested the same way? Only documents and single tests may be different"""
+    """Does this commit make exactly the image that we make now, tested the same way? Only documents, single tests and what chooses them may be different"""
     if commit not in answers:
         try:
             if subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
                 git("fetch", "-q", "--depth=1", "origin", commit)  # its branch is gone, GitHub still has it for a while
             changed = git("diff", "--name-only", "--no-renames", commit, "HEAD").splitlines()
-            answers[commit] = all(kind(path) in ("none", "tests.py") for path in changed)
+            answers[commit] = all(kind(path) in ("none", "runner", "tests.py") for path in changed)
         except subprocess.CalledProcessError:
             answers[commit] = False
     return answers[commit]
