@@ -5,10 +5,14 @@ mod api;
 mod auth;
 #[cfg(any(test, not(target_arch = "arm")))]
 mod demo;
+#[cfg(any(test, not(target_arch = "arm")))]
+mod demo_files;
+mod files;
 mod http;
 mod os;
 mod page;
 mod sys;
+mod zip;
 
 use api::App;
 use feather_common::settings::Settings;
@@ -149,10 +153,21 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
                 return;
             }
             http::Next::Request(r) => {
-                let (answer, signed_in) = app.answer(&r, ip, local);
+                let (answer, signed_in) = app.answer(&r, ip, local, Some(&mut c));
                 trusted.store(signed_in, Relaxed);
                 let head_only = r.method == Some(http::Method::Head);
-                if !c.send(&answer.bytes(head_only, r.close)) || r.close {
+                // What is left of an upload that was refused could be taken for the next request
+                let close = r.close || c.is_stuck();
+                if !c.send(&answer.bytes(head_only, close)) {
+                    return;
+                }
+                if let Some(job) = answer.job.filter(|_| !head_only) {
+                    let mut out = http::Out::new(&mut c, !answer.headers.contains("Content-Length:"));
+                    if app.work(&app.me(), &job, &mut out).and_then(|()| out.end()).is_err() {
+                        return;
+                    }
+                }
+                if close {
                     return;
                 }
             }

@@ -1,6 +1,7 @@
 //! Made-up data for `--demo` and for tests. Everything is invented and lives in memory. The rules for
 //! names, folders and access are the real ones. Not part of the program for the NAS.
 
+use crate::demo_files::DemoFiles;
 use feather_common::cmd::{secret_lines, Cmd, Mode};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
@@ -8,7 +9,7 @@ use feather_common::settings::Net;
 use feather_common::shares::{self, Level, DATA};
 use feather_common::util::{hex, random};
 use feather_common::{names, obj, password, Res};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "robin";
@@ -58,7 +59,8 @@ struct Inner {
 
 pub struct Demo {
     start: Instant,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    pub files: DemoFiles,
 }
 
 fn sine(ms: u128, period: u64) -> u64 {
@@ -80,9 +82,7 @@ impl Demo {
             let _ = shares::add(&mut conf, "Documents", "/srv/data/Documents", &[user(NAME, Level::Write)]);
             let _ = shares::add(&mut conf, "Films", "/srv/data/Films", &[user(NAME, Level::Write), user("sam", Level::Read)]);
         }
-        Demo {
-            start: Instant::now(),
-            inner: Mutex::new(Inner {
+        let inner = Arc::new(Mutex::new(Inner {
                 trouble: kind == "trouble",
                 first: kind == "first",
                 conf,
@@ -102,8 +102,14 @@ impl Demo {
                 looked: None,
                 pressed: false,
                 rev: 1,
-            }),
-        }
+        }));
+        let see = inner.clone();
+        let files = DemoFiles::new(move || {
+            let i = see.lock().unwrap();
+            let all = shares::list(&i.conf, &i.users).into_iter();
+            all.map(|s| (i.bins.contains(&s.name), s)).map(|(bin, s)| (s.name, s.path, s.access, bin)).collect()
+        });
+        Demo { start: Instant::now(), inner, files }
     }
 
     /// Also finishes work whose time is over.

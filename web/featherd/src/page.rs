@@ -14,9 +14,9 @@ pub fn answer(r: &Request) -> Response {
     );
     if r.known.as_deref() == Some(ETAG) {
         let headers = headers.replace("Content-Encoding: gzip\r\n", "");
-        return Response { status: 304, kind: "", headers, body: Default::default() };
+        return Response { status: 304, headers, ..Default::default() };
     }
-    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into() }
+    Response { status: 200, kind: "text/html; charset=utf-8", headers, body: PAGE.into(), job: None }
 }
 
 #[cfg(test)]
