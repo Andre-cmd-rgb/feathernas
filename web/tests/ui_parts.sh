@@ -101,17 +101,47 @@ async function test() {
 
 	// Notes about something that is over
 	const crash = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.', power = 'The NAS had lost its power or was switched off hard. It started again on 25 December at 08:01.';
-	nas.live.alerts = [crash]; await wait(1500);
-	ok($('h1').textContent === 'Everything is fine' && $('main').innerText.includes(crash) && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note', $('.top').innerText);
-	nas.live.alerts = ['The fan is slow. Clean it.', crash, power]; await wait(1500);
+	const say = (alerts, notes) => { Object.assign(nas.live, { alerts: [...alerts, ...notes], notes }); return wait(1500); };
+	const okFor = text => all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && (all('.worry').length < 2 || b.closest('.row').innerText.includes(text)));
+	await say([], [crash]);
+	ok($('h1').textContent === 'Everything is fine' && $('main').innerText.split(crash).length === 2 && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note, shown once', $('.top').innerText);
+	await say(['The fan is slow. Clean it.'], [crash, power]);
 	ok($('h1').textContent === 'One thing needs your attention' && all('.worry').length === 3, 'notes do not count as worries', $('h1').textContent);
-	all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && b.closest('.row').innerText.includes('crashed')).click(); await wait(100);
+	sent.length = 0; nas.slow = 300; okFor('crashed').click(); await wait(100);
 	ok(all('.worry').length === 2 && document.activeElement === $('main'), 'OK puts a note away at once');
-	nas.live.alerts = [crash, power]; await wait(1500);
-	ok(!$('main').innerText.includes('crashed') && $('main').innerText.includes('lost its power'), 'it stays away, the other one does not');
-	all('main button').find(b => /^OK/.test(b.getAttribute('aria-label'))).click(); await wait(100);
+	await wait(500); nas.slow = 0;
+	ok(sent.join() === 'note read ' + crash, 'and the NAS gets exactly this text', sent);
+	nas.says = () => ({ ok: false, text: 'It did not work.' });
+	await say([], [power]); okFor('').click(); await wait(300);
+	ok($('main').innerText.includes('lost its power') && /It did not work/.test($('#toasts').textContent), 'it comes back if the NAS could not delete it');
+	nas.says = () => ({ ok: true, text: '' }); all('#toasts button').forEach(b => b.click());
+	okFor('').click(); await say([], []);
 	ok($('h1').textContent === 'Everything is fine' && /has been on for/.test($('main').innerText), 'and then nothing is left');
-	nas.live.alerts = []; await wait(1500);
+
+	// A disk that has stopped working
+	nas.live.arrays[0].working = 1; nas.live.arrays[0].disks = ['sda']; nas.state.scan.disks[1].failed = 1798100000; nas.live.rev = '3a';
+	await say(['Disk 2 stopped working on 24 December. Replace it, or try it again.'], []); await wait(1000);
+	ok($('h1').textContent === 'Disk 2 stopped working on 24 December' && /only one copy/.test($('.top').innerText), 'one message for a disk that failed, not two', $('.top').innerText);
+	sent.length = 0; by('Try again').click(); await wait(50);
+	ok(!sent.length && /It has failed once\. It is safer to replace it\./.test($('dialog').textContent), 'trying it again warns first');
+	key('Escape'); await go('disks'); await wait(300);
+	ok(/Stopped working/.test($('main').innerText) && by('Try again'), 'the disk says so too, with the same button');
+	by('Try again').click(); await wait(50); by('Try again').click(); await wait(300);
+	ok(sent.filter(s => s !== 'disks scan').join() === 'disks retry' && !$('dialog'), 'and it is tried', sent);
+	nas.live.arrays[0].working = 2; nas.live.arrays[0].disks = ['sda', 'sdb']; nas.state.scan.disks[1].failed = null; nas.live.rev = '3b'; await say([], []); await wait(1500);
+
+	// Looking for updates without internet
+	const looked = async update => { nas.state.update = { version: '', checked: nas.state.now, ...update }; nas.live.rev += 'u'; await wait(2500); return $('main').innerText; };
+	await go('settings');
+	ok(/Nothing newer on 24 December 2026/.test(await looked({ online: true })), 'nothing newer');
+	const day1 = await looked({ online: false, worked: nas.state.now - 5 * 86400 });
+	ok(/Could not look for updates\. Last time it worked: 19 December 2026/.test(day1) && !/Nothing newer/.test(day1), 'without internet it does not say that nothing is newer', day1);
+	ok(/It has never worked so far: the NAS needs internet for this/.test(await looked({ online: false, worked: 0 })), 'never so far');
+	await go('home');
+	ok($('h1').textContent === 'Everything is fine', 'no worry in the first two weeks');
+	await looked({ online: false, worked: nas.state.now - 15 * 86400 });
+	ok($('h1').textContent === 'Could not look for updates' && $('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a warning after that', $('h1').textContent);
+	await looked({});
 
 	// Window and dropdown
 	await go('folders');
