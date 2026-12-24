@@ -703,10 +703,14 @@ def many_files(s):
     """The helper may use 64 MB of addresses. The emulator for single programs ignores that, so this needs a whole system."""
     n = s.fresh("many")
     n.seed_flash(s.seed())
-    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=5 << 30) for d in ("a.img", "b.img")])  # 3 GB have too few inodes
+    # The NAS makes one inode for each 256 KB, and this needs 195,000 of them. The images stay small, empty space is not stored
+    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=56 << 30) for d in ("a.img", "b.img")])
     check(n.reachable(), "SSH")
     b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 56 GB of nothing need not be copied to the other disk
     q, count, base = urllib.parse.quote, 120_000, "/srv/data/Our photos"
+    free = int(n.sh("stat -f -c %d /srv/data"))
+    check(free > 200_000, f"room for only {free} files")
 
     def ask(body):
         r = urllib.request.Request(b.base + "/api/files", data=body.encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
