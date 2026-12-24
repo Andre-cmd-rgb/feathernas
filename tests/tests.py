@@ -2629,7 +2629,7 @@ def dead_services(s):
     light = lambda want, seconds: n.wait(lambda: n.pic.last("status") == want, seconds)
     check(light("status-green", 60), f"light: {n.pic.last('status')}")
     n.sh("cp /usr/sbin/ksmbd.mountd /run/keep; printf '#!/bin/sh\\nexit 1\\n' > /run/bad; chmod 755 /run/bad; mount --bind /run/bad /usr/sbin/ksmbd.mountd 2> /dev/null "
-         "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv -w 60 restart ksmbd || true")
+         "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv -w 60 restart ksmbd || true", seconds=200)  # it may well wait to the end
     check(light("status-red", 150), f"the file server cannot start: light {n.pic.last('status')} {alerts(n)}")
     check("sharing:" in alerts(n) and "started again on" not in notes(n) and "It was started again" not in notes(n), f"{alerts(n)} {notes(n)}")
     # If it does not help, it is not tried for ever: each time cuts what may still work
@@ -2640,7 +2640,7 @@ def dead_services(s):
     # The name is a link to the program behind all "ksmbd." commands, also behind the one that "watch" asks with. And what is just
     # running cannot be unmounted: runsv starts it again and again
     n.sh("sv -w 10 force-stop ksmbd > /dev/null; i=0; while grep -q ksmbd /proc/mounts && [ $i -lt 50 ]; do umount /usr/sbin/ksmbd.mountd 2> /dev/null || sleep 0.2; i=$((i + 1)); done; "
-         "rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv -w 60 start ksmbd")
+         "rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv -w 60 start ksmbd", seconds=200)
     check(n.sh("grep -c ksmbd /proc/mounts || true") == "0", "the test could not take the broken program away")
     check(light("status-green", 120) and n.smb("ls") and n.code == 0,
           f"it works again: {alerts(n)} {n.pic.last('status')} {n.ssh('ksmbd.control --list; echo $?; sv status /etc/sv/ksmbd /etc/sv/watch; ls -l /run/feather/alerts; dmesg | grep -v Child | tail -15')}")
