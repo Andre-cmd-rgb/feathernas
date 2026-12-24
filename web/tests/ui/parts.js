@@ -211,10 +211,10 @@ async function test() {
 		Object.assign(nas.hello, { phase: 'claim', first_start: first, user: null, token: null });
 		await start(); await wait(100);
 		const [name, secret] = all('input');
-		type(name, 'robin'); type(secret, 'long-enough'); by('Next').click(); await wait(100);
+		const high = $('.step').offsetHeight; type(name, 'robin'); type(secret, 'long-enough'); by('Next').click(); await wait(100);
 		const said = $('main').innerText;
 		ok($('h1').textContent === 'Press the button on the NAS' && first === /for the first time\. If nobody presses the button within 15 minutes, it goes back to QNAP’s system\. Nothing is lost then: restart the NAS to try again\./.test(said), first ? 'the very first start says how long there is' : 'a later start does not', said);
-		ok(W.scrollWidth <= W.clientWidth, 'and it fits');
+		ok(W.scrollWidth <= W.clientWidth && (phone || $('.step').offsetHeight === high) && $('.nas .copy').checkVisibility(), 'it fits, stays as high as before, and shows which button', [high, $('.step').offsetHeight]);
 	}
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });

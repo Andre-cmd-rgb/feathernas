@@ -184,20 +184,6 @@ async function copy(text, near) {
   near.focus();
   return ok;
 }
-// An address in a field, with a button that copies it
-function copyable(text, what) {
-  const input = h('input', { readonly: true, value: text, 'aria-label': what, onfocus: e => e.target.select() });
-  let t;
-  const b = button('Copy', async () => {
-    const ok = await copy(text, b);
-    if (!ok) input.focus();
-    b.textContent = ok ? 'Copied' : 'Ctrl+C';
-    speak(ok ? 'Copied' : 'Press Ctrl+C');
-    clearTimeout(t);
-    t = setTimeout(() => { b.textContent = 'Copy'; }, 2000);
-  }, 'quiet', { 'aria-label': 'Copy ' + what });
-  return h('div', { class: 'input' }, input, b);
-}
 // The same without words, for an address that stands beside it already
 function copySign(text, id) {
   let t;
@@ -331,7 +317,7 @@ function form(kids, foot, go, cls) {
       const bad = [...el.querySelectorAll('.field')].filter(f => f.check && !f.closest('[hidden]') && !f.check());
       if (bad.length) return bad[0].input.focus();
       const text = await go();
-      if (text) { err.textContent = text; err.scrollIntoView({ block: 'nearest' }); }
+      if (text) { fill(err, icon('bad'), h('span', {}, text)); err.scrollIntoView({ block: 'nearest' }); }
     });
   } }, kids, err, foot);
   return el;
@@ -1604,7 +1590,7 @@ function drawFiles() {
   zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');
   how.hidden = !top || !rows.length || several;
   filesView.classList.toggle('few', !how.hidden);
-  if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address line of the Explorer.')),
+  if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address bar of the Explorer.')),
     h('div', {}, h('h2', {}, 'On a Mac or an iPhone'), addr(mac('').slice(0, -1)), h('p', { class: 'soft' }, 'In the Finder or in the app Files: Connect to Server.')));
   listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
   fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
@@ -1979,7 +1965,7 @@ const whoWindow = r => r[0] === 's' ? shareWho(r[4])
   : /[\0-\x1f\x7f]|[\ud800-\udfff]/u.test([...F.path, r[1]].join('/')) ? say('Give this folder a name without strange signs first.', 'warn') : folderWho(r);
 // As on the page People: each choice counts at once. So a press beside the window may close it
 const shareWho = f => dialog('Who can use ' + f.name + '?', shut => [
-  h('div', { class: 'body', oninput: e => e.stopPropagation() }, people().map(u => h('div', { class: 'row' }, h('span', {}, u), cell(f, u).firstChild)), h('small', {}, 'Counts from the next time somebody connects.')),
+  h('div', { class: 'body', oninput: e => e.stopPropagation() }, folks().map(u => h('div', { class: 'row' }, h('span', { class: 'someone' }, face(u), u), cell(f, u).firstChild)), h('small', {}, 'Counts from the next time somebody connects.')),
   h('div', { class: 'foot' }, button('Done', shut, 'main'))]);
 // The fields of `now` are explained in web/README.md
 function folderWho(r) {
@@ -2432,7 +2418,12 @@ function login(text) {
   const f = form([name, pw], h('div', {}, submit('Sign in')), async () => {
     try {
       const r = await ask('login', { name: name.text(), password: pw.input.value });
-      if (!r.ok) return r.text;
+      if (!r.ok) {
+        pw.input.setAttribute('aria-invalid', 'true');
+        pw.input.focus();
+        pw.input.select();
+        return r.text;
+      }
       await start(r);
     } catch { return SILENT; }
   });
@@ -2688,9 +2679,9 @@ function stepDone() {
   const to = byNumber ? '/' : 'http://' + (draft.fixed || host() + '.local') + '/';
   const way = (t, text, ...rest) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), rest);
   wizard(4, '', h('h1', {}, 'Your NAS is ready'), h('p', {}, 'Sign in to the folder as ' + me.user + ', with the password you just chose.'),
-    way('Windows', 'Paste this into the address bar of the Explorer.', copyable(windows(f), 'the address for Windows')),
-    way('Mac', 'In the Finder, choose Go, then Connect to Server.', copyable(mac(f), 'the address for Mac')),
-    way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', copyable('smb://' + (ip || host() + '.local'), 'the address for phones')),
+    way('Windows', 'Paste this into the address bar of the Explorer.', addr(windows(f))),
+    way('Mac', 'In the Finder, choose Go, then Connect to Server.', addr(mac(f))),
+    way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', addr('smb://' + (ip || host() + '.local'))),
     warning(QNAP_PAGE),
     draft.fixed && warning('The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.'),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {

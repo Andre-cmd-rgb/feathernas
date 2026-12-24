@@ -57,7 +57,9 @@ async function test() {
 		const now = line(); ok(full(now) && now.length >= 295, 'after a sleep, the NAS tells what happened meanwhile', [now.length, now.map(p => Math.round(p[0])).join()]); ok(new Set(now.slice(0, 20).map(p => Math.round(p[1]))).size === 1, 'and nothing old is left', now.slice(0, 20));
 	});
 	await one('sign-in', async () => {
-		nas.out = true; await wait(2600); ok($('input[type=password]'), 'signed out'); const [name, secret] = all('input'); type(name, 'robin'); type(secret, 'pass-word'); by('Sign in').click(); await wait(500);
+		nas.out = true; await wait(2600); ok($('input[type=password]'), 'signed out'); const [name, secret] = all('input'); type(name, 'robin'); type(secret, 'pass-word');
+		const place = () => by('Sign in').getBoundingClientRect().top, was = place(); nas.wrong = true; by('Sign in').click(); await wait(300); ok(/password is wrong/.test($('.alone .error').textContent) && near(place(), was) && document.activeElement === secret && secret.selectionEnd === 9, 'a wrong password says so, nothing moves, and one can type again', [$('.alone .error').textContent, was, place(), document.activeElement.type]);
+		nas.wrong = false; by('Sign in').click(); await wait(500);
 		const l = line(); ok(full(l) && l.length >= 295, 'after signing in again, the graph is full at once', [l.length, box(), l[0], l.at(-1), Math.max(...l.slice(1).map((p, i) => p[0] - l[i][0])), Math.min(...l.slice(1).map((p, i) => p[0] - l[i][0]))]);
 	});
 	await one('restart', async () => {

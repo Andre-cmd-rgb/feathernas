@@ -284,6 +284,8 @@ b.grow { font-weight: 400; }
 .note svg { margin-top: .1rem; }
 .error { color: var(--bad); font-weight: 600; }
 .error:empty { display: none; }
+.error:has(svg) { display: flex; gap: .45rem; }
+.error svg { margin-top: .15rem; }
 /* Nothing there yet: what it is for, and the first step */
 .empty { display: grid; justify-items: center; gap: .35rem; padding: 3rem 1.5rem 3.2rem; text-align: center; color: var(--soft); }
 .empty .pic { width: 2.2rem; height: 2.2rem; margin-bottom: .4rem; stroke-width: 1.2; }
@@ -329,6 +331,7 @@ b.grow { font-weight: 400; }
 .input .btn { min-height: calc(var(--tall) - .4rem); margin-right: .3rem; }
 .input .btn:not(.sign) { min-width: 4.6rem; }
 .sign[aria-pressed=true] { color: var(--main); }
+.input .sign:focus-visible { outline-offset: -4px; }
 .pick { padding: 0 .85rem 0 .95rem; justify-content: space-between; gap: .5rem; }
 .pick:hover { background: color-mix(in srgb, var(--fill) 80%, var(--card)); }
 .pick .pic { width: 1rem; height: 1rem; color: var(--soft); }
@@ -670,7 +673,11 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .file[aria-selected=true] .face { box-shadow: 0 0 0 2px var(--pick); }
 .faces .face + .face { margin-left: -.45rem; }
 .first .file b { font-weight: 600; }
-.first .file .who { font-size: 1rem; }
+@media (min-width: 700px) {
+  .first .file .who { font-size: 1rem; }
+  /* As high in every step, so the NAS and "Next" stay where they are */
+  .step { min-height: max(29rem, min(36.2rem, 100dvh - 11rem)) !important; }
+}
 .seek { width: 15rem; min-height: var(--tall); padding-left: .85rem; }
 .seek input { padding-left: .6rem; }
 .seek .pic { width: 1.15rem; height: 1.15rem; color: var(--soft); }
@@ -758,14 +765,17 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .alone .scene { --tall-box: 8rem; margin: 0 -2rem; padding: 2.2rem 0 1.3rem; }
 .alone h1, .alone p { text-align: center; overflow-wrap: anywhere; }
 .alone p { color: var(--soft); margin-top: .2rem; }
-.alone p.error { color: var(--bad); margin-top: 1rem; }
+.alone p { text-wrap: balance; }
+/* Its place is always free, so nothing jumps */
+.alone p.error { display: flex; min-height: 1.45em; margin-top: .5rem; color: var(--bad); font-size: .933rem; text-align: left; }
 .alone form { margin-top: 1.4rem; }
-.alone form .btn.main { width: 100%; min-height: 2.8rem; margin-top: 1.1rem; }
+.alone form .btn.main { width: 100%; min-height: 2.8rem; margin-top: .5rem; }
 .alone form + p { margin-top: 1.2rem; }
 .setup { max-width: 66rem; margin: 0 auto; padding: 4vh 1.5rem var(--below); }
 .setup .brand { margin-bottom: 1.25rem; }
 .stages { display: flex; gap: .25rem; flex-wrap: wrap; margin: 0 0 1.25rem; }
 .stages button { background: none; border: 0; border-radius: 99px; min-height: 2.1rem; padding: 0 .8rem; color: var(--soft); }
+.stages button:enabled { color: var(--text); }
 .stages button:enabled:hover { background: var(--fill); }
 .stages button:disabled { cursor: default; }
 .stages button[aria-current] { background: var(--open); color: var(--text); font-weight: 600; box-shadow: var(--rim); }
@@ -789,7 +799,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 /* The button to press */
 .step:has(.press) .copy { fill: var(--main); stroke: color-mix(in srgb, var(--main) 38%, transparent); stroke-width: 6; }
 .way { margin-top: 1.1rem; }
-.way .input { margin-top: .4rem; max-width: 26rem; }
+.way .addr { margin-top: .5rem; max-width: 26rem; }
+.step .foot > .quiet:last-child { margin-right: -1.05rem; }
+.someone { display: flex; align-items: center; gap: .7rem; }
 .start { padding: 1.5rem; color: var(--soft); animation: fade .3s .4s backwards; }
 
 
@@ -903,7 +915,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .shell:has(.files) { display: flex; flex-direction: column; padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
   .shell:has(.files) > main { flex: 1; }
   .shell:has(.files) > .rail { align-self: stretch; }
-  .files .top { display: flex !important; min-height: 2.75rem; margin-bottom: .5rem; }
+  .files .top { display: flex !important; min-height: 2.75rem; row-gap: .6rem; margin-bottom: .5rem; }
   .files .acts { flex: 1; justify-content: flex-end; }
   .files .acts:has(#new, .seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
   #new, #upload { flex: 1; }
@@ -935,9 +947,11 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { transition: none !important; animation: none !important; }
-  .btn[aria-busy=true]::before { border-style: dotted; }
-  .meter.wait i { width: 100%; opacity: .4; }
+  /* Nothing moves, but what is at work can be told from what is finished */
+  .btn[aria-busy=true]::before { border-style: dotted; animation: breathe .8s ease-in-out infinite alternate !important; }
+  .meter.wait i { width: 100%; animation: breathe 1.4s ease-in-out infinite alternate !important; }
 }
+@keyframes breathe { from { opacity: .2; } to { opacity: .75; } }
 @media (forced-colors: active) {
   .meter, .key, .lamp { forced-color-adjust: none; }
   .btn, .card, .input, .choice, dialog, .toast { outline: 1px solid; outline-offset: -1px; }

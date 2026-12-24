@@ -49,6 +49,7 @@ window.fetch = async (url, o) => {
 	if (nas.out && !['hello', 'button', 'login'].includes(path)) return { status: 401, ok: false, json: async () => ({ ok: false, text: 'Sign in first.' }) };
 	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
 	return { status: 200, ok: true, json: async () => {
+		if (path === 'login' && nas.wrong) return { ok: false, text: 'Name or password is wrong.' };
 		if (path === 'login') nas.out = false;
 		if (path === 'hello' || path === 'login') return { ...copy(nas.hello), ...(nas.out && { user: null, token: null }) };
 		if (path === 'button') return { ok: true, id: 'me', button: 'waiting' };
