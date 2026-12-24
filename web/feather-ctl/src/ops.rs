@@ -4,7 +4,7 @@
 use crate::env::{failed, now, Env};
 #[cfg(target_os = "linux")]
 use crate::marks;
-use crate::{again, clock, disks, folders, job};
+use crate::{again, clock, disks, folders, job, torrents};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::files::TICK;
@@ -43,6 +43,10 @@ const SHORT: Duration = Duration::from_secs(20);
 pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     let secrets = secret_lines(stdin, cmd.secrets())?;
     let _lock = env.lock()?;
+    // These have nothing to do with people and file sharing, and one comes for each download
+    if let Cmd::Torrents(d) = cmd {
+        return torrents::run(env, d);
+    }
     let r = match cmd {
         Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
         Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)),
@@ -105,6 +109,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
+        Cmd::Torrents(_) => Ok(String::new()),
     };
     // Accounts can be made in several places. A new one gets its number here, and the file server hears of it
     let r = match apply_people(env) {

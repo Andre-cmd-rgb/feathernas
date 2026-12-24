@@ -3,6 +3,7 @@
 
 use crate::settings::{Net, LOOKS};
 use crate::shares::{Access, Level, MAX_SHARES, MAX_USERS};
+use crate::torrents::Do as Torrents;
 use crate::{names, Msg, Res};
 
 /// What a person must type before disks are erased.
@@ -110,6 +111,8 @@ pub enum Cmd {
     PowerRestart,
     PowerOff,
     RescueOnce,
+    /// Downloads, see `torrents.rs`
+    Torrents(Torrents),
 }
 
 const BAD: Msg = Msg::Borrowed("The NAS did not understand that request.");
@@ -235,6 +238,7 @@ impl Cmd {
             ["power", "restart"] => Cmd::PowerRestart,
             ["power", "off"] => Cmd::PowerOff,
             ["rescue-once"] => Cmd::RescueOnce,
+            ["torrents", rest @ ..] => Cmd::Torrents(Torrents::parse(rest)?),
             _ => return Err(BAD),
         })
     }
@@ -294,6 +298,7 @@ impl Cmd {
             Cmd::PowerRestart => own(&["power", "restart"]),
             Cmd::PowerOff => own(&["power", "off"]),
             Cmd::RescueOnce => own(&["rescue-once"]),
+            Cmd::Torrents(d) => std::iter::once("torrents".to_string()).chain(d.args()).collect(),
         }
     }
 
