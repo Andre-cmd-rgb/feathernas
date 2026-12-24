@@ -19,7 +19,8 @@ SHARE = sys.argv[3] if len(sys.argv) > 3 else "Files"
 PATH = {"Small": "/srv/small/Files", "Xfs": "/srv/xfs/Files"}.get(SHARE, f"/srv/ext4/{SHARE}")
 NAMES = ["a.txt", "b.txt", "c", "d/a.txt", "d/b.txt", "e/f/a.txt", "e/f/c"]
 DIRS = ["d", "e", "e/f"]
-EXPECTED = {"ACCESS_DENIED", "NOT_FOUND", "NAME_INVALID", "PATH_NOT_FOUND", "COLLISION", "SHARING_VIOLATION",
+EXPECTED = {"0xc00000bb",  # hard links, not supported in shares with "force user"
+            "ACCESS_DENIED", "NOT_FOUND", "NAME_INVALID", "PATH_NOT_FOUND", "COLLISION", "SHARING_VIOLATION",
             "DELETE_PENDING", "NOT_EMPTY", "INVALID_PARAMETER", "INVALID_HANDLE", "DISK_FULL", "FILE_CLOSED"}
 
 

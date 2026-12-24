@@ -825,8 +825,8 @@ def every_way(c, share, streams, d, out):
     n, worked, handles = 0, [], []
     accesses = (S.READ, S.WRITE, S.DELETE, S.ATTRS, WRITE_ATTR, WRITE_EA, WRITE_DAC, WRITE_OWNER, MAX, 0x10000000, 0x20000000, 0x40000000,
                 0x80000000, 0x100000, 0x1000000 | S.READ, 0x2, 0x4, 0x40, S.READ | S.WRITE | S.DELETE)
-    objects = [(share, f"{d}a.txt"), (share, d.rstrip("/")), (share, f"{d}d"), (share, f"{d}e/f.txt"), (share, f"{d}new"), (share, f"{d}e/new"),
-               (streams, f"{d}a.txt:new"), (streams, f"{d}s.txt:note"), (streams, f"{d}new:new")]
+    objects = [(share, f"{d}a.txt"), (share, d.rstrip("/")), (share, f"{d}d"), (share, f"{d}e/f.txt"), (share, f"{d}zz-new"), (share, f"{d}e/zz-new"),
+               (streams, f"{d}a.txt:new"), (streams, f"{d}s.txt:note"), (streams, f"{d}zz-new:new")]
     for where, name in objects:
         for access in accesses:
             for disposition in range(6):
@@ -846,10 +846,10 @@ def every_way(c, share, streams, d, out):
         for disposition in range(6):
             for ctx in (context(b"AlSi", struct.pack("<Q", 1 << 20)), context(b"ExtA", ea), context(b"SecD", sd(everyone=0)),
                         context(b"MxAc", b"")):
-                for name in ("a.txt", "new"):
+                for name in ("a.txt", "zz-new"):
                     n += 1
                     r = tried(lambda: drop(c, create(c, share, d + name, access, disposition, 0, ctx, 0x3)))
-                    if r == "ok" and (name == "new" or disposition not in (S.OPEN, S.OPEN_IF)):
+                    if r == "ok" and (name == "zz-new" or disposition not in (S.OPEN, S.OPEN_IF)):
                         worked.append(f"create with context {name} {access:x} {disposition}")
     new = lambda name, replace=0: struct.pack("<B7xQI", replace, 0, 2 * len(name)) + name.replace("/", "\\").encode("utf-16le")  # noqa: E731
     blobs = [basic(0x3), basic(0x10), eof(0), eof(1), eof(1 << 20), b"\1", b"\1\0\0\0", ea, bytes(64), b"\xff" * 64, new(f"{d}r"), new(f"{d}s.txt", 1),
