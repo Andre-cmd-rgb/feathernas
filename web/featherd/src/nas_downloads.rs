@@ -578,6 +578,24 @@ mod tests {
     }
 
     #[test]
+    fn nothing_without_a_way() {
+        let root = std::env::temp_dir().join(format!("featherd-way-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("run/feather")).unwrap();
+        let set = feather_common::settings::Settings::default;
+        let app = App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set());
+        let ask = || (app.downloads().status, app.change_downloads("anna", b"do=on").status, app.loads().and_then(|l| l.loading()));
+        // `feather-ctl` has never written it, or says that there is no way
+        assert_eq!(ask(), (404, 404, None));
+        let list = root.join("run/feather/downloads.json");
+        std::fs::write(&list, "null").unwrap();
+        assert_eq!(ask(), (404, 404, None));
+        // Now there is one. Nobody is there to switch it on in this test
+        std::fs::write(&list, r#"{"on":false,"network":"open","set":{},"list":[]}"#).unwrap();
+        assert_eq!(ask(), (200, 400, None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn answers_of_transmission() {
         let b = b"HTTP/1.1 409 Conflict\r\nServer: T\r\nx-transmission-session-id: abC123\r\n\r\nbody";
         assert_eq!(parse(b), Some((409, Some("abC123".into()), &b"body"[..])));
