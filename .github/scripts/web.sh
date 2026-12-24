@@ -26,7 +26,7 @@ arm)
 		cargo build --locked --release --target $target || failed "Web programs for the NAS" "does not compile"
 		mkdir -p dist && cp target/$target/release/{featherd,feather-ctl} dist/
 	fi
-	limit=1800000 sum=0 sizes=
+	limit=2000000 sum=0 sizes=
 	for p in featherd feather-ctl; do
 		[ -s "dist/$p" ] || failed "Web programs for the NAS" "$p was not built"
 		case $(head -c 20 "dist/$p" | od -An -tx1 | tr -d ' \n') in

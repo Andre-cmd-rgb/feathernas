@@ -44,6 +44,9 @@ KINDS = [
     ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
+    # Downloads: the signed part, its scripts and service, and their side of the web programs
+    ("parts", r"parts/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/(part|torrents)$|etc/sv/torrents/)|web/(common|feather-ctl)/src/(torrents|world)\.rs$"
+              r"|web/featherd/src/(nas_)?downloads\.rs$"),
     ("page", r"web/featherd/(ui/|build\.rs$)"),
     ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
     ("web", r"web/|rootfs/overlay/etc/sv/(web|ctl)/"),
@@ -120,6 +123,7 @@ TESTS = {
     "late_settings": (148, "boot disks settings web"),
     "update": (583, "boot disks settings update start"),
     "update_server": (219, "update web settings"),
+    "downloads": (400, "parts files web network shares"),
     "update_between": (340, "boot settings update shares"),
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
