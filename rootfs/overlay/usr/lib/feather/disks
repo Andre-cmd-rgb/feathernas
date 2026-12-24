@@ -177,6 +177,11 @@ assemble() { # device uuid
 	fi
 	mdadm --assemble --run "/dev/$1" --uuid="$2" $(for h in $members; do echo "/dev/$h"; done)
 }
+newer() { # half other-half. If the numbers are equal, it is the one that knows that it was alone: md takes its number back when the mirror rests, and if
+	# that did not reach the disk that is just being lost, the next note on the other one has the same number
+	set -- "$(examine "/dev/$1" Events)" "$(examine "/dev/$2" Events)" "$(examine "/dev/$1" 'Array State')" "$(examine "/dev/$2" 'Array State')"
+	[ "${1:-0}" -gt "${2:-0}" ] || { [ "$1" = "$2" ] && [ "$3" != AA ] && [ "$4" = AA ]; }
+}
 start_array() { # device uuid
 	running "$1" && return 0
 	# Wait for a slow disk as long as one may still come, at most a minute
@@ -208,15 +213,19 @@ start_array() { # device uuid
 		[ -z "$better" ] || members=$better
 	fi
 	# Two that do not belong together are never merged. Take the complete one, or the one that was used most, and leave the other untouched
-	other=''
+	other='' back=''
 	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 2 ]; then
 		members=$(echo $members)
 		other=${members#* } members=${members% *}
-		if half_filled "$members" || { ! half_filled "$other" && [ "$(examine "/dev/$other" Events)" -gt "$(examine "/dev/$members" Events)" ]; }; then
+		if half_filled "$members" || { ! half_filled "$other" && newer "$other" "$members"; }; then
 			p=$other other=$members members=$p
 		fi
-		if belongs "$members" "$other"; then members="$members $other" other=''
-		else echo "$other does not belong to $members, starting without it"; fi
+		if ! belongs "$members" "$other"; then echo "$other does not belong to $members, starting without it"
+		elif [ "$(examine "/dev/$members" 'Array State')" = AA ]; then members="$members $other" other=''
+		else # It was alone for a while. So the other one has missed something, and "readd" evens that out. Never both at once: with equal
+			# numbers md takes both for complete, and what is missing on one would stay missing without a word
+			back=$other other=''
+		fi
 	fi
 	# It goes on without the other one, for good: also when its numbers have caught up. If nobody takes that, there must not be any new file. Not if
 	# the other one is only marked as failed: "Try again" shall work. And not if the partner is a third disk that is only out for a moment
@@ -227,9 +236,9 @@ start_array() { # device uuid
 		case $mate in '' | '?' | "$(own_name "$other")") note "$members" - "$(last_used "$members")" || note "${other:-$members}" - "$(date +%s)" || unsure=1 ;; esac
 	fi
 	assemble "$1" "$2"
-	if ! running "$1" && [ -n "$other" ] && ! half_filled "$other"; then # better this one than none
+	if ! running "$1" && [ -n "$other$back" ] && ! half_filled "$other$back"; then # better this one than none
 		mdadm --stop "/dev/$1"
-		members=$other
+		members=$other$back
 		assemble "$1" "$2"
 	fi
 	running "$1" || return 1
