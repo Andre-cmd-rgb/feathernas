@@ -41,12 +41,18 @@ pub fn scan(env: &Env) -> Res<Json> {
             "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
         })
     });
+    // Places that the monthly comparison has evened out by itself, and when
+    let mirror = j.get("mode").as_str() == Some("mirror");
+    let now = Some(()).filter(|()| mirror).and_then(|()| env.run("disks", &["status"], Duration::from_secs(20)));
+    let now = now.and_then(|r| Json::parse(r.out.trim())).unwrap_or(Json::Null);
     let k = obj! {
         "data": Json::str(j.get("data").as_str().unwrap_or("none")),
         "mode": Json::str(j.get("mode").as_str().unwrap_or("")),
         "modes": j.get("modes").clone(),
         // A disk may still show up: the page says so and offers nothing yet
         "looking": Json::Bool(j.get("looking").as_bool() == Some(true)),
+        "evened": Json::num(now.get("evened").as_u64().unwrap_or(0)),
+        "evened_time": Json::num(now.get("evened_time").as_u64().unwrap_or(0)),
         "disks": Json::Arr(list.collect()),
     };
     env.publish(LIST, &k.text())?;

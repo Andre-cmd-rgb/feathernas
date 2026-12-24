@@ -9,9 +9,10 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl web watch cron log` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
+| `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list. `feather-ctl files ping` (root) asks it for an answer: exit 0, or 1 after at most 10 s and a sentence. Wakes no disk; if it fails, `sv restart files` |
 | Reload the file server after a config change | `/usr/sbin/ksmbd.control --reload` |
 | Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror). Within the first two minutes they also keep a version that was confirmed before as the one to start |
 | QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |
@@ -160,6 +161,12 @@ long as the NAS waits.
 | Owner of all shared files | user and group `feather-files` (1000), set as `force user` / `force group` in `[global]` |
 | Config, accounts | `/etc/ksmbd/ksmbd.conf` (0644), `/etc/ksmbd/ksmbdpwd.db` (0600), tool `/usr/sbin/ksmbd.adduser` (ksmbd-tools 3.5.7) |
 | Shares and accounts | none until the page makes them. A share without a user list is open to every account |
+| Rules of a single folder | on the folder: owner and group `root`, access list (`system.posix_acl_access`) with `group:<number>` for each person and `group:feather-owner`. Made by `feather-ctl folder access`, read by `web/common/src/rules.rs`. How it works: [rules.md](../kernel/patches/shares/rules.md) |
+| Numbers of the people | `/etc/feather/people`, one line `name number`. A setting. Random, made with the person and removed with the person. `feather-ctl people apply` puts them into `/etc/passwd` and `/etc/group` at each start, but only if the kernel knows such rules (`/sys/module/ksmbd/parameters/folder_rules`) |
+| Group `feather-owner` (1001) | may do everything in folders with rules. Only the file helper of the page has it, never the file server |
+
+Whoever makes folders in the data area as root: a folder that does not belong to `feather-files` counts as a folder with rules.
+Without an access list everybody can open it and nobody can change it, or nobody gets in, as its mode says.
 
 ## Copy button and USB
 The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call

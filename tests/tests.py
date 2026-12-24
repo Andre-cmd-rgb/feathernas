@@ -18,6 +18,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -767,6 +768,238 @@ def smb(s):
     check(got.startswith("feather-files:feather-files 6") and got.endswith("4"), f"wrong owner or mode: {got}")
 
 
+@test("Rules of single folders: people, bin, USB copy, restart, a name that comes back, no kernel for it")
+def folder_rules(s):
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
+        check("no rules for single folders" in n.ssh(ctl + "folder access Family Private anna=write 2>&1; true"), "offered without a kernel for it")
+        note("Rules of single folders", "this kernel does not know them")
+        return
+    for p in ("anna", "marc"):
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write")
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 3 << 20, 5)
+    who = {p: dict(user=f"{p}%{PW}-{p}", share="Family") for p in ("anna", "marc")}
+
+    def fails(p, commands, what):
+        out = n.smb(commands, **who[p])
+        check("NT_STATUS_ACCESS_DENIED" in out, f"{p} {what}: {out}")
+
+    def works(p, commands, what):
+        out = n.smb(commands, **who[p])
+        check(n.code == 0 and "NT_STATUS" not in out, f"{p} {what}: {out}")
+        return out
+    works("anna", "mkdir Private; cd Private; mkdir in; put src.bin a.bin; cd in; put src.bin b.bin", "makes a folder")
+    works("marc", "cd Private; get a.bin back.bin", "opens it")
+    # The page says it, and Windows notices at once
+    n.sh(ctl + "folder access Family Private anna=write marc=none")
+    check(n.sh("stat -c '%u:%g %a' /srv/data/Family/Private") == "0:0 770", "owner and mode")
+    state = json.loads(n.sh("cat /run/feather/state.json"))
+    check(state["can_rules"] is True and {"anna", "marc"} <= set(state["people"]), f"state: {state}")
+    for c in ("ls Private/*", "get Private/a.bin back.bin", "get Private/in/b.bin back.bin", "put src.bin Private/n.bin", "del Private/a.bin", "rename Private P2",
+              "rmdir Private"):
+        fails("marc", c, c)
+    check("Private" in works("marc", "ls", "sees the name"), "the name is gone")
+    works("anna", "cd Private; get a.bin back.bin; put src.bin n.bin; del n.bin; cd in; get b.bin back.bin", "goes on")
+    check(sha(os.path.join(n.work, "back.bin")) == want, "content")
+    # Deleted files, also when the page changes the rules later
+    check(n.ssh("ls '/srv/data/Family/Recycle bin/Private/n.bin'"), "not in the bin: " + n.ssh("find /srv/data/Family"))
+    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "reads a deleted file")
+    # Only open
+    n.sh(ctl + "folder access Family Private anna=write marc=read")
+    works("marc", "cd Private; get a.bin back.bin; cd in; get b.bin back.bin", "may open again")
+    for c in ("put src.bin Private/n.bin", "put src.bin Private/in/b.bin", "del Private/in/b.bin", "mkdir Private/x", "rename Private/a.bin a.bin"):
+        fails("marc", c, c)
+    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "gets back what was closed")
+    check(n.sh("sha256sum /srv/data/Family/Private/in/b.bin").startswith(want), "changed by somebody who may only open it")
+    # The security tab and smbclient's chmod do nothing
+    n.smb("cd Private; setmode a.bin +r; chmod 777 a.bin", **who["marc"])
+    check(n.sh("stat -c '%u %a' /srv/data/Family/Private /srv/data/Family/Private/a.bin").split("\n")[0] == "0 770", "rights changed over SMB")
+    # Copies to a closed folder, as the button on the front makes them
+    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /tmp/stick /srv/data/Family/Private/stick /run/feather/usb.json")
+    n.sh(ctl + "folder access Family Private anna=write")
+    works("anna", "cd Private; cd stick; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
+    fails("marc", "cd Private; cd stick; ls", "sees the copy")
+    # Whoever is shut out moves the folder around it into the bin. Nothing empties it without a question
+    n.sh(ctl + "folder same Family Private")
+    works("anna", "mkdir Around; rename Private Around/Private", "puts it into another folder")
+    n.sh(ctl + "folder access Family Around/Private anna=write")
+    works("marc", 'rename Around "Recycle bin/Around"', "moves both into the bin")
+    n.sh(ctl + "share empty-bin Family", seconds=120)
+    kept = "/srv/data/Family/Recycle bin/Around/Private/in/b.bin"
+    check(n.sh(f"sha256sum '{kept}'").startswith(want), "emptying the bin has deleted a closed folder")
+    works("anna", 'rename "Recycle bin/Around" Around; rename Around/Private Private; rmdir Around', "takes it back")
+    n.smb("hardlink Private/a.bin b.bin", **who["anna"])
+    check(n.ssh("ls /srv/data/Family/b.bin") == "", "a hard link was made")
+    # Somebody else with the same name
+    number = n.sh("grep '^marc ' /etc/feather/people")
+    n.sh(ctl + "folder access Family Private marc=write")
+    works("marc", "cd Private; ls", "before")
+    # marc is connected and copies, and signs in again and again. When the command ends, all of it is over
+    copies = subprocess.Popen(["smbclient", "//127.0.0.1/Family", "-p", str(n.ports[445]), "-U", who["marc"]["user"], "-m", "SMB3", "-c",
+                               "; ".join(["get Private/a.bin copies.bin"] * 2000)], cwd=n.work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    tries, end = [], []
+
+    def knock():
+        while not end or time.monotonic() < end[0] + 3:
+            t = time.monotonic()
+            tries.append((t, "getting file" in n.smb("get Private/a.bin tries.bin", **who["marc"])))
+    knocking = threading.Thread(target=knock)
+    knocking.start()
+    try:
+        check(n.wait(lambda: any(ok for _, ok in tries), 30, 0.2), "marc does not get in before")
+        n.sh(ctl + "user remove marc", seconds=120)
+    finally:
+        end.append(time.monotonic())
+        knocking.join()
+    out = copies.communicate(timeout=30)[0]
+    check(copies.returncode != 0 or "NT_STATUS" in out, "the connection of somebody who is gone goes on")
+    late = [round(t - end[0], 1) for t, ok in tries if ok and t > end[0]]
+    check(not late and tries[-1][0] > end[0], f"got in {late} s after the end")
+    note("Somebody who is removed gets in for the last time", f"{end[0] - max(t for t, ok in tries if ok):.1f} s before the command ends, emulator")
+    check("marc" not in n.sh("cat /etc/group /etc/passwd /etc/feather/people /etc/ksmbd/ksmbdpwd.db"), "traces of a person who is gone")
+    n.sh(f"echo {PW}-marc | {ctl} user add marc Family=write")
+    check(n.sh("grep '^marc ' /etc/feather/people") != number, "the same number again")
+    works("marc", "ls", "the new one")
+    fails("marc", "ls Private/*", "the new one sees the old one's folder")
+    n.sh(ctl + "folder access Family Private anna=write")
+    # Everything stays after a restart
+    check(n.reboot() == "reset", "did not restart")
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    works("anna", "cd Private; get a.bin back.bin", "after the restart")
+    fails("marc", "ls Private/*", "after the restart")
+    # An older version has no numbers, and after lost settings everybody gets a new one. The second may also happen in the middle of the
+    # first: 45 s after a start, "event" runs feather-ctl, which gives numbers to all who have none
+    def restarted(change):
+        # "sv" waits for the new server, "sharing" until it answers
+        n.sh(change + "; sv -w 30 restart ksmbd && i=0 && until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 30 ] || exit 1; sleep 1; done", seconds=200)
+    for what, change in (("without numbers", "cp /etc/group /etc/passwd /etc/feather/people /tmp; rm /etc/feather/people; sed -i '/^p-/d' /etc/group; "
+                                             "sed -i '/featherNAS person/d' /etc/passwd"), ("with new numbers", ctl + "people apply")):
+        restarted(change)
+        for p in who:
+            fails(p, "ls Private/*", what)
+            works(p, "ls", f"{what}, the rest")
+    restarted("cp /tmp/people /etc/feather; cp /tmp/group /tmp/passwd /etc")
+    # Damaged, then made again on the page
+    n.sh("chmod 0 /srv/data/Family/Private")
+    fails("anna", "ls Private/*", "damaged")
+    n.sh(ctl + "folder access Family Private anna=write")
+    works("anna", "cd Private; ls", "repaired")
+    n.sh(ctl + "folder same Family Private")
+    works("marc", "cd Private; get a.bin back.bin", "without rules again")
+    n.sh(ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
+
+
+@test("Power cuts while the rules of folders change: the old or the new ones, and the recycle bin is never more open")
+def rules_cut(s):
+    n = s.mirror()
+    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
+        note("Power cuts while rules change", "this kernel does not know them")
+        return
+    ctl, top = "/usr/lib/feather/feather-ctl ", "/srv/data/Rules"
+    people, rounds, places = ("anna", "marc", "tv"), 15, [""] + [f" ({i})" for i in range(2, 13)]
+    for p in people:
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Rules " + " ".join(p + "=write" for p in people))
+    n.sh(f"mkdir {top}/Both {top}/Turn; echo x | tee {top}/Both/f.txt > {top}/Turn/f.txt; chown -R feather-files:feather-files {top}/*")
+    # "Both" changes between two lists, tv is in neither. "Turn" has rules or none. In each round, one more folder is closed
+    # to marc and tv. It has deleted files in many places in the bin, so that a cut often comes while they are closed
+    steps = ["Both anna=write marc=read", "$c-$r anna=write", "Both anna=read", "Turn anna=write", "Turn"]
+    lines = " ".join(f"{ctl} folder {'access' if '=' in x else 'same'} Rules {x} || exit; echo {i};" for i, x in enumerate(steps))
+    levels = {"Both": [{"anna": "rw", "marc": "r", "tv": ""}, {"anna": "r", "marc": "", "tv": ""}],
+              "Turn": [{"anna": "rw", "marc": "", "tv": ""}, dict.fromkeys(people, "rw")]}
+    with open(os.path.join(n.work, "w.txt"), "w") as f:
+        f.write("w")
+
+    def can(p, commands):
+        out = n.smb(commands, user=f"{p}%{PW}-{p}", share="Rules")
+        check(not set(re.findall(r"NT_STATUS_\w+", out)) - {"NT_STATUS_ACCESS_DENIED"}, f"{p}: {out}")
+        return out
+
+    def opened(out, path):
+        return f"getting file \\{path} of size" in out
+
+    def expected(k):
+        """What everybody may do after k steps of a run"""
+        last = {i: (k - 1 - i) // len(steps) for i in range(len(steps))}  # the round in which step i was done last
+        return {"Both": levels["Both"][0 if last[0] > last[2] else 1], "Turn": levels["Turn"][0 if last[3] > last[4] else 1]}
+
+    def begin(command):
+        return subprocess.Popen(["ssh", "-i", n.key, "-p", str(n.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                                 "-o", "BatchMode=yes", "root@127.0.0.1", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    r, wrong, cuts, half = random.Random(int(os.environ.get("RULES_CUTS_SEED", "1"))), [], int(os.environ.get("RULES_CUTS", "3")), 0
+    for c in range(cuts):
+        bins = " ".join(f"'Recycle bin/{c}-'$r'{x}'" for x in places)
+        n.sh(f"cd {top}; for r in $(seq 0 {rounds - 1}); do for d in {c}-$r {bins}; do mkdir \"$d\"; echo x > \"$d/f.txt\"; done; done; "
+             f"chown -R feather-files:feather-files {c}-* 'Recycle bin'/{c}-*; sync", seconds=200)
+        # Something else writes all the time, so that the disk has more to do
+        p = begin(f"cd {top}; (while :; do dd if=/dev/urandom of=load bs=64k count=32 conv=fsync 2> /dev/null; done) & "
+                  f"c={c}; for r in $(seq 0 {rounds - 1}); do {lines} done")
+        said = [p.stdout.readline().strip() for _ in steps]
+        time.sleep(r.uniform(0.5, 12))
+        n.kill()
+        said += [x for x in p.stdout.read().split("\n") if x.isdigit()]
+        p.wait()
+        done = len(said)
+        check(said == [str(i % len(steps)) for i in range(done)] and done < rounds * len(steps), f"cut {c}: {said[:10]} {said[-10:]} {p.returncode}")
+        s.again([s.a, s.b])
+        check(s.status()["state"] == "ok", f"cut {c}: {s.status()}")
+        check("EXT4-fs error" not in n.ssh("dmesg"), f"cut {c}: file system")
+        got = {}
+        for d in levels:
+            for q in people:
+                out = can(q, f"get {d}/f.txt got; put w.txt {d}/{q}{c}")
+                got.setdefault(d, {})[q] = "r" * opened(out, f"{d}\\f.txt") + "w" * (f"putting file w.txt as \\{d}\\{q}{c}" in out)
+        # What was said to be done is there. The last word may have been lost, and one step was under way
+        if got not in [expected(k) for k in range(done, done + 3)]:
+            wrong.append(f"cut {c} after {done} steps: {got}")
+        rows = range((done + 3) // len(steps) + 1)
+        for q in people:
+            out = can(q, "; ".join(f"get {c}-{i}/f.txt a; " + "; ".join(f'get "Recycle bin/{c}-{i}{x}/f.txt" b' for x in places) for i in rows))
+            for i in rows:
+                own, deleted = opened(out, f"{c}-{i}\\f.txt"), sum(opened(out, f"Recycle bin\\{c}-{i}{x}\\f.txt") for x in places)
+                closed = i * len(steps) + 1 < done
+                if q == "anna" and not (own and deleted == len(places)):
+                    wrong.append(f"cut {c} after {done} steps: anna cannot open {c}-{i}: {own}, deleted files {deleted}")
+                if q != "anna" and (deleted and not own or closed and own):
+                    wrong.append(f"cut {c} after {done} steps: {q} opens {c}-{i}: {own}, deleted files {deleted}")
+                half += q == "marc" and (own and deleted < len(places) or deleted and not own)
+        print(f"      cut {c}: {done} steps, {got}, wrong so far: {len(wrong)}", flush=True)
+        n.sh(f"rm -rf {top}/{c}-* {top}/'Recycle bin'/{c}-* {top}/load", seconds=200)
+    note("Power cuts while rules change", f"{cuts}, {half} of them between the recycle bin and the folder, emulator")
+    # A person who is removed is there with everything, or gone with everything. Who gets the name later gets nothing of it
+    gone = 0
+    n.sh(f"mkdir {top}/Own; echo x > {top}/Own/f.txt; chown -R feather-files:feather-files {top}/Own")
+    for c in range((cuts + 1) // 2):
+        n.sh(f"echo {PW}-kim | {ctl} user add kim Rules=write; {ctl} folder access Rules Own kim=write", seconds=200)
+        check(opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "kim cannot open the folder")
+        p = begin(f"echo go; {ctl} user remove kim && echo done")
+        p.stdout.readline()
+        time.sleep(r.uniform(0, 6))
+        n.kill()
+        said = p.stdout.read()
+        p.wait()
+        s.again([s.a, s.b])
+        there = [int(n.ssh(f"grep -c {x}")) for x in ("'^kim:' /etc/ksmbd/ksmbdpwd.db", "'^kim ' /etc/feather/people", "'users.*kim' /etc/ksmbd/ksmbd.conf", "'^p-kim:' /etc/group")]
+        check(there in ([1, 1, 1, 1], [0, 0, 0, 0]), f"removed halfway: {there}")
+        check(there[0] == 0 or "done" not in said, "kim is back")
+        gone += not there[0]
+        if there[0]:
+            check(opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "kim is there and cannot open the folder")
+            n.sh(ctl + "user remove kim", seconds=200)
+        n.sh(f"echo {PW}-kim | {ctl} user add kim Rules=write", seconds=200)
+        check(not opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "the new kim opens the folder of the old one")
+        n.sh(ctl + "user remove kim", seconds=200)
+    n.is_mirror = True
+    note("Power cuts while a person is removed", f"{(cuts + 1) // 2}, gone after {gone} of them, emulator")
+    check(not wrong, "; ".join(wrong))
+    n.sh(f"{ctl} share remove Rules; rm -rf {top}; " + "; ".join(f"{ctl} user remove {p}" for p in people), seconds=200)
+
+
 @test("Changed accounts and folders count at once, also when two changes come close together")
 def accounts(s):
     n = s.mirror()
@@ -1208,7 +1441,6 @@ def update_between(s):
 @test("Update check and download from a server")
 def update_server(s):
     import http.server
-    import threading
     n = s.mirror()
     data = make_update(s, s.image, "2099.02.01")
 

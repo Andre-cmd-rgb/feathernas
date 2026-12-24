@@ -449,6 +449,7 @@ impl Demo {
                 ok
             }
             Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::DisksRetry | Cmd::NoteRead { .. } => ok,
+            Cmd::FolderAccess { .. } | Cmd::FolderSame { .. } | Cmd::BinPrepare { .. } => ok,
         }
     }
 }

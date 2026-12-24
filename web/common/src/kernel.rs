@@ -1,0 +1,685 @@
+//! System calls for files that the standard library does not offer. All unsafe code of the file helper is here.
+//!
+//! What is below a shared folder is opened with `openat2`: the kernel itself goes down from an open folder, and no
+//! link, no `..` and no other disk can lead out of it, whatever somebody else changes at the same moment. The other
+//! calls take one single name in an open folder, so they have no way to go anywhere else.
+
+use crate::rules::good_name;
+use crate::util::read_small;
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+fn ret(r: libc::c_long) -> io::Result<libc::c_long> {
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
+fn text(s: &[u8]) -> io::Result<CString> {
+    CString::new(s).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+/// One name, never a path
+fn one(name: &[u8]) -> io::Result<CString> {
+    if good_name(name) { text(name) } else { Err(io::ErrorKind::InvalidInput.into()) }
+}
+
+/// What the kernel knows about a file or folder. Links are not followed
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stat {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub links: u32,
+    pub size: u64,
+    pub ino: u64,
+    pub dev: (u32, u32),
+    /// Time of the last change of the content, seconds and nanoseconds
+    pub time: (i64, u32),
+}
+
+impl Stat {
+    /// Different as soon as somebody has written to the file, or put another one in its place
+    pub fn mark(&self) -> Vec<u8> {
+        let (sec, nsec) = self.time;
+        [&self.ino.to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.mode & 0o170_000 == 0o100_000
+    }
+}
+
+fn stat(dir: RawFd, name: &CStr, flags: i32) -> io::Result<Stat> {
+    let flags = flags | libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
+    // SAFETY: all zero is a valid `statx`, `name` ends with a zero byte, and the pointer is to `s`.
+    let s = unsafe {
+        let mut s: libc::statx = std::mem::zeroed();
+        ret(libc::syscall(libc::SYS_statx, dir, name.as_ptr(), flags, libc::STATX_BASIC_STATS, &mut s))?;
+        s
+    };
+    Ok(Stat {
+        mode: s.stx_mode as u32,
+        uid: s.stx_uid,
+        gid: s.stx_gid,
+        links: s.stx_nlink,
+        size: s.stx_size,
+        ino: s.stx_ino,
+        dev: (s.stx_dev_major, s.stx_dev_minor),
+        time: (s.stx_mtime.tv_sec, s.stx_mtime.tv_nsec),
+    })
+}
+
+pub fn stat_open(f: &impl AsRawFd) -> io::Result<Stat> {
+    stat(f.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+}
+
+/// Something in a folder: number, kind (`DT_DIR` and so on) and name
+pub type Item<'a> = (u64, u8, &'a [u8]);
+
+/// An open folder
+#[derive(Debug)]
+pub struct Dir(OwnedFd);
+
+impl AsRawFd for Dir {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl Dir {
+    /// For the places where the disks are mounted. Nobody but the system can change what is on the way there.
+    pub fn top(path: &Path) -> io::Result<Dir> {
+        let mut f = std::fs::OpenOptions::new();
+        f.read(true);
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut f, libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        Ok(Dir(f.open(path)?.into()))
+    }
+
+    /// Opens something below this folder. An empty path is the folder itself.
+    fn open(&self, path: &[u8], flags: i32, mode: u32) -> io::Result<OwnedFd> {
+        let path = text(if path.is_empty() { b"." } else { path })?;
+        // SAFETY: all zero is a valid `open_how`. The pointers are to `path`, which ends with a zero byte, and to `how`.
+        unsafe {
+            let mut how: libc::open_how = std::mem::zeroed();
+            // Without the third one, a processor with 32 bits refuses files of 2 GB and more
+            how.flags = (flags | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_LARGEFILE) as u32 as u64;
+            how.mode = mode as u64;
+            how.resolve =
+                libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_XDEV;
+            let size = std::mem::size_of::<libc::open_how>();
+            let fd = ret(libc::syscall(libc::SYS_openat2, self.as_raw_fd(), path.as_ptr(), &how, size))?;
+            // SAFETY: the kernel has just given us this descriptor.
+            Ok(OwnedFd::from_raw_fd(fd as RawFd))
+        }
+    }
+
+    pub fn dir(&self, path: &[u8]) -> io::Result<Dir> {
+        Ok(Dir(self.open(path, libc::O_RDONLY | libc::O_DIRECTORY, 0)?))
+    }
+
+    /// A file to read. Whether it is one has to be checked afterwards; opening a pipe does not hang.
+    pub fn file(&self, path: &[u8]) -> io::Result<File> {
+        Ok(self.open(path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, 0)?.into())
+    }
+
+    /// A new file without a name. If nobody gives it one, it is gone with its last descriptor.
+    pub fn unnamed(&self, mode: u32) -> io::Result<File> {
+        Ok(self.open(b"", libc::O_WRONLY | libc::O_TMPFILE, mode)?.into())
+    }
+
+    pub fn stat(&self, name: &[u8]) -> io::Result<Stat> {
+        stat(self.as_raw_fd(), &one(name)?, 0)
+    }
+
+    pub fn mkdir(&self, name: &[u8], mode: u32) -> io::Result<()> {
+        let name = one(name)?;
+        // SAFETY: `name` ends with a zero byte.
+        ret(unsafe { libc::mkdirat(self.as_raw_fd(), name.as_ptr(), mode as libc::mode_t) }.into()).map(drop)
+    }
+
+    /// Removes a file or link, or an empty folder.
+    pub fn remove(&self, name: &[u8], folder: bool) -> io::Result<()> {
+        let name = one(name)?;
+        // SAFETY: `name` ends with a zero byte.
+        ret(unsafe { libc::unlinkat(self.as_raw_fd(), name.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) }.into()).map(drop)
+    }
+
+    /// Gives something another name, also in another folder. Never replaces anything.
+    pub fn rename(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        self.move_to(name, to, new, libc::RENAME_NOREPLACE)
+    }
+
+    /// Swaps two things in this folder in one step.
+    pub fn swap(&self, a: &[u8], b: &[u8]) -> io::Result<()> {
+        self.move_to(a, self, b, libc::RENAME_EXCHANGE)
+    }
+
+    fn move_to(&self, name: &[u8], to: &Dir, new: &[u8], flags: libc::c_uint) -> io::Result<()> {
+        let (name, new) = (one(name)?, one(new)?);
+        // SAFETY: both names end with a zero byte.
+        let r = unsafe { libc::syscall(libc::SYS_renameat2, self.as_raw_fd(), name.as_ptr(), to.as_raw_fd(), new.as_ptr(), flags) };
+        ret(r).map(drop)
+    }
+
+    /// Gives a file from `unnamed` its name. Never replaces anything.
+    pub fn name(&self, f: &File, name: &[u8]) -> io::Result<()> {
+        let (from, name) = (text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?, one(name)?);
+        // SAFETY: both names end with a zero byte.
+        ret(unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), self.as_raw_fd(), name.as_ptr(), libc::AT_SYMLINK_FOLLOW) }.into()).map(drop)
+    }
+
+    /// The next portion of what is in the folder, `None` at the end. In the order of their numbers, so that a disk
+    /// can read what it knows about them in one go. `buf` decides how large a portion is.
+    pub fn next<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<Vec<Item<'a>>>> {
+        // SAFETY: pointer and length describe `buf`.
+        let n = ret(unsafe { libc::syscall(libc::SYS_getdents64, self.as_raw_fd(), buf.as_mut_ptr(), buf.len()) })? as usize;
+        if n == 0 {
+            return Ok(None);
+        }
+        let (mut v, mut rest) = (vec![], &buf[..n]);
+        // number(u64) place(i64) length(u16) kind(u8) name, zero bytes
+        while let (Some(ino), Some(len), Some(kind)) = (rest.first_chunk(), rest.get(16..18), rest.get(18)) {
+            let len = u16::from_ne_bytes([len[0], len[1]]) as usize;
+            let Some(name) = rest.get(19..len).and_then(|n| n.split(|b| *b == 0).next()) else { break };
+            if name != b"." && name != b".." {
+                v.push((u64::from_ne_bytes(*ino), *kind, name));
+            }
+            rest = &rest[len..];
+        }
+        v.sort_unstable_by_key(|i| i.0);
+        Ok(Some(v))
+    }
+
+    /// Starts again with the first portion.
+    pub fn rewind(&self) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::lseek(self.as_raw_fd(), 0, libc::SEEK_SET) } as libc::c_long).map(drop)
+    }
+
+    /// Returns when the names in this folder are on the disk
+    pub fn sync(&self) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fsync(self.as_raw_fd()) }.into()).map(drop)
+    }
+
+    /// Bytes that are free for everybody, and size of the disk
+    pub fn space(&self) -> io::Result<(u64, u64)> {
+        // SAFETY: all zero is a valid `statvfs`, and the pointer is to it.
+        let s = unsafe {
+            let mut s: libc::statvfs = std::mem::zeroed();
+            ret(libc::fstatvfs(self.as_raw_fd(), &mut s).into())?;
+            s
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let of = |n| n as u64 * s.f_frsize as u64;
+        Ok((of(s.f_bavail), of(s.f_blocks)))
+    }
+
+    fn list(&self, name: &CStr) -> io::Result<Vec<u8>> {
+        let mut v = vec![0u8; 4096];
+        // SAFETY: `name` ends with a zero byte, pointer and length describe `v`.
+        let r = ret(unsafe { libc::fgetxattr(self.as_raw_fd(), name.as_ptr(), v.as_mut_ptr().cast(), v.len()) } as libc::c_long);
+        match r {
+            Ok(n) => v.truncate(n as usize),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) => v.clear(),
+            Err(e) => return Err(e),
+        }
+        Ok(v)
+    }
+
+    /// Owner, group, mode and both access lists: who can do something here
+    pub fn access(&self) -> io::Result<Access> {
+        let s = stat_open(self)?;
+        Ok(Access { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777, lists: [self.list(LISTS[0])?, self.list(LISTS[1])?] })
+    }
+
+    /// Gives a folder that we have just made the mode and the access lists of another one.
+    pub fn set_access(&self, a: &Access) -> io::Result<()> {
+        for (name, l) in LISTS.iter().zip(&a.lists) {
+            // SAFETY: `name` ends with a zero byte, pointer and length describe `l`.
+            let r = ret(unsafe {
+                if l.is_empty() {
+                    // A new folder gets lists from the one it is in
+                    libc::fremovexattr(self.as_raw_fd(), name.as_ptr())
+                } else {
+                    libc::fsetxattr(self.as_raw_fd(), name.as_ptr(), l.as_ptr().cast(), l.len(), 0)
+                }
+            }.into());
+            match r {
+                Err(e) if l.is_empty() && matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) => {}
+                r => drop(r?),
+            }
+        }
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fchmod(self.as_raw_fd(), a.mode as libc::mode_t) }.into()).map(drop)
+    }
+
+    /// Gives a folder the owner of another one. Only root can do this.
+    pub fn give(&self, a: &Access) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fchown(self.as_raw_fd(), a.uid, a.gid) }.into()).map(drop)
+    }
+}
+
+const LISTS: [&CStr; 2] = [c"system.posix_acl_access", c"system.posix_acl_default"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Access {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    lists: [Vec<u8>; 2],
+}
+
+/// Sends part of a file without copying it through our memory. Returns how much, 0 at the end of the file.
+pub fn send_file(to: &impl AsRawFd, from: &File, at: &mut u64, most: u64) -> io::Result<u64> {
+    let mut place = *at as libc::off_t;
+    // SAFETY: the pointer is to `place`.
+    let n = ret(unsafe { libc::sendfile(to.as_raw_fd(), from.as_raw_fd(), &mut place, most.min(1 << 20) as usize) } as libc::c_long)?;
+    *at += n as u64;
+    Ok(n as u64)
+}
+
+/// Says that this thread will read a file from here to its end, so the disk can read further ahead.
+pub fn reads_on(f: &File) {
+    // SAFETY: no pointers.
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL) };
+}
+
+/// Work of this thread that nobody has to wait for: programs and file sharing go first, on the processor and on the
+/// disk. Going back needs the limit that `become_user` sets.
+pub fn step_back(on: bool) {
+    const THIS_THREAD: libc::c_int = 1;
+    let class = if on { 3 } else { 0 };
+    // SAFETY: no pointers.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, if on { 19 } else { 0 });
+        libc::syscall(libc::SYS_ioprio_set, THIS_THREAD, 0, class << 13);
+    }
+}
+
+/// Room for the head and one descriptor
+type Extra = [u64; 3];
+
+/// Sends bytes, together with an open file.
+pub fn send_with(s: &UnixStream, data: &[u8], file: &impl AsRawFd) -> io::Result<usize> {
+    let mut part = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+    let mut extra: Extra = [0; 3];
+    // SAFETY: all zero is a valid `msghdr`. `extra` is aligned and large enough for one descriptor on every platform,
+    // so the first head lies in it, and everything it points to lives until the call is over.
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = &mut part;
+        m.msg_iovlen = 1;
+        m.msg_control = extra.as_mut_ptr().cast();
+        m.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let c = libc::CMSG_FIRSTHDR(&m);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+        libc::CMSG_DATA(c).cast::<RawFd>().write_unaligned(file.as_raw_fd());
+        ret(libc::sendmsg(s.as_raw_fd(), &m, libc::MSG_NOSIGNAL) as libc::c_long).map(|n| n as usize)
+    }
+}
+
+/// Receives bytes, and the file that came with them.
+pub fn receive(s: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Option<File>)> {
+    let mut part = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+    let mut extra: Extra = [0; 3];
+    // SAFETY: as above. The kernel says in `cmsg_len` how many descriptors it has written. All of them are ours now.
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = &mut part;
+        m.msg_iovlen = 1;
+        m.msg_control = extra.as_mut_ptr().cast();
+        m.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let n = ret(libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC) as libc::c_long)?;
+        let mut file = None;
+        let c = libc::CMSG_FIRSTHDR(&m);
+        if !c.is_null() && (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+            let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
+            for i in 0..count {
+                let fd = libc::CMSG_DATA(c).cast::<RawFd>().add(i).read_unaligned();
+                // More than one closes the ones before
+                file = Some(File::from(OwnedFd::from_raw_fd(fd)));
+            }
+        }
+        Ok((n as usize, file))
+    }
+}
+
+/// The other side has said that it will not ask for anything more, or is gone.
+pub fn is_over(s: &UnixStream) -> bool {
+    let mut b = [0u8];
+    // SAFETY: pointer and length describe `b`.
+    unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
+}
+
+/// The user at the other end of a connection
+pub fn peer(s: &UnixStream) -> Option<u32> {
+    let mut p = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut len = std::mem::size_of_val(&p) as libc::socklen_t;
+    // SAFETY: pointer and length describe `p`.
+    let r = unsafe {
+        let ptr = std::ptr::addr_of_mut!(p).cast();
+        libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, ptr, &mut len)
+    };
+    (r == 0).then_some(p.uid)
+}
+
+pub fn my_uid() -> u32 {
+    // SAFETY: no preconditions.
+    unsafe { libc::getuid() }
+}
+
+/// `name:x:ID:...` in passwd or group
+pub fn id(root: &Path, file: &str, name: &str) -> Option<u32> {
+    let t = read_small(&root.join(file), 256 * 1024).ok()?;
+    let id = t.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next() == Some(name)).then(|| f.nth(1)?.parse().ok())?
+    });
+    id
+}
+
+/// Limits for a process that serves requests. `None`: as it was
+#[derive(Default)]
+pub struct Limits {
+    pub files: Option<u32>,
+    pub memory: Option<u32>,
+}
+
+/// Started as root to open a port or a socket: becomes another user, for good. `also` is a group that it gets as well,
+/// if the system has it. Not started as root, only the limits are set.
+pub fn become_user(root: &Path, user: &str, also: &str, limits: &Limits) -> Result<(), String> {
+    let fail = |what: &str| format!("{what}: {}", io::Error::last_os_error());
+    let ids = (id(root, "etc/passwd", user), id(root, "etc/group", user));
+    let more = id(root, "etc/group", also).filter(|g| *g != 0);
+    let set = |what, most: Option<u32>| {
+        if let Some(n) = most {
+            let l = libc::rlimit { rlim_cur: n.into(), rlim_max: n.into() };
+            // SAFETY: the pointer is to `l`.
+            unsafe { libc::setrlimit(what, &l) };
+        }
+    };
+    // No memory dumps, they could contain a password
+    set(libc::RLIMIT_CORE, Some(0));
+    // A thread that has stepped back may come back to normal, but not further
+    set(libc::RLIMIT_NICE, Some(20));
+    set(libc::RLIMIT_NOFILE, limits.files);
+    set(libc::RLIMIT_AS, limits.memory);
+    // SAFETY: plain system calls without pointers, except for the valid one to `groups`.
+    unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        if libc::getuid() != 0 {
+            return Ok(());
+        }
+        let (Some(uid @ 1..), Some(gid @ 1..)) = ids else {
+            return Err(format!("the user `{user}` is missing, not running as root"));
+        };
+        let groups = [gid, more.unwrap_or(gid)];
+        if libc::setgroups(2, groups.as_ptr()) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
+            return Err(fail(&format!("cannot become `{user}`")));
+        }
+        // If this works, something above did not
+        if libc::setuid(0) == 0 || libc::getuid() == 0 {
+            return Err("still has the rights of root".into());
+        }
+    }
+    Ok(())
+}
+
+/// Calls that a program for files never needs. Who takes it over cannot start another program, reach the network or look
+/// into other processes, and has less of the kernel to attack
+const REFUSED: [libc::c_long; 22] = [
+    libc::SYS_execve, libc::SYS_execveat, libc::SYS_socket, libc::SYS_connect, libc::SYS_ptrace, libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd, libc::SYS_mount, libc::SYS_umount2, libc::SYS_fsopen,
+    libc::SYS_chroot, libc::SYS_unshare, libc::SYS_bpf, libc::SYS_perf_event_open, libc::SYS_userfaultfd, libc::SYS_io_uring_setup,
+    libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_init_module, libc::SYS_finit_module,
+];
+
+/// From here on the kernel refuses these calls, for this program and all of its threads.
+pub fn refuse_the_rest() -> io::Result<()> {
+    let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
+    // Reads the number of the call and compares it with one after the other. The last two lines are the answers
+    let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+    for (i, n) in REFUSED.iter().enumerate() {
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (REFUSED.len() - i) as u8, *n as u32));
+    }
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW));
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
+    // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
+    ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
+}
+
+/// Files get exactly the mode that is asked for, however the process was started.
+pub fn no_umask() {
+    // SAFETY: no preconditions.
+    unsafe { libc::umask(0) };
+}
+
+pub fn only_for_us() {
+    // SAFETY: no preconditions.
+    unsafe { libc::umask(0o077) };
+}
+
+/// Reads exactly one byte
+pub fn one_byte(r: &mut impl Read) -> io::Result<u8> {
+    let mut b = [0];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::PathBuf;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let p = std::env::temp_dir().join(format!("feather-kernel-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Temp(p)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn nothing_leads_out() {
+        let t = Temp::new("out");
+        fs::create_dir_all(t.0.join("share/a/b")).unwrap();
+        fs::write(t.0.join("secret"), "x").unwrap();
+        fs::write(t.0.join("share/a/file"), "x").unwrap();
+        symlink("..", t.0.join("share/up")).unwrap();
+        symlink("/etc", t.0.join("share/etc")).unwrap();
+        symlink("file", t.0.join("share/a/link")).unwrap();
+        let top = Dir::top(&t.0.join("share")).unwrap();
+        assert!(top.dir(b"").is_ok() && top.dir(b"a/b").is_ok() && top.file(b"a/file").is_ok());
+        for p in [&b".."[..], b"a/../..", b"/", b"/etc", b"up", b"up/secret", b"etc", b"etc/passwd", b"a/b/../../../secret"] {
+            assert!(top.dir(p).is_err() && top.file(p).is_err(), "{:?}", String::from_utf8_lossy(p));
+        }
+        assert!(top.file(b"a/link").is_err(), "not even inside the share");
+        assert!(top.file(b"/proc/self/exe").is_err());
+        for n in [&b".."[..], b"a/file", b"", b".", b"a\0"] {
+            assert!(top.stat(n).is_err() && top.mkdir(n, 0o775).is_err() && top.remove(n, true).is_err());
+            assert!(top.rename(b"a", &top, n).is_err() && top.rename(n, &top, b"x").is_err() && top.swap(b"a", n).is_err());
+        }
+        assert!(!top.stat(b"up").unwrap().is_dir(), "a link is a link");
+        assert!(Dir::top(&t.0.join("share/up")).is_err());
+    }
+
+    #[test]
+    fn files_get_their_name_when_they_are_complete() {
+        let t = Temp::new("name");
+        let d = Dir::top(&t.0).unwrap();
+        no_umask();
+        let mut f = d.unnamed(0o664).unwrap();
+        f.write_all(b"abc").unwrap();
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(), 0);
+        assert_eq!(stat_open(&f).unwrap().links, 0);
+        d.name(&f, b"x\xff").unwrap();
+        assert_eq!(d.name(&f, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let s = d.stat(b"x\xff").unwrap();
+        assert_eq!((s.size, s.mode & 0o7777, s.links, s.is_file()), (3, 0o664, 1, true));
+        let mut f = d.unnamed(0o664).unwrap();
+        f.write_all(b"other").unwrap();
+        d.name(&f, b"y").unwrap();
+        d.swap(b"x\xff", b"y").unwrap();
+        assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
+        assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
+        assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
+        d.mkdir(b"dir", 0o775).unwrap();
+        assert_eq!(d.rename(b"y", &d, b"dir").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(d.rename(b"y", &d, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        d.rename(b"y", &d.dir(b"dir").unwrap(), b"z").unwrap();
+        assert!(d.remove(b"dir", true).is_err(), "not empty");
+        assert!(d.space().unwrap().1 > 0);
+    }
+
+    #[test]
+    fn reads_a_folder_in_portions() {
+        let t = Temp::new("list");
+        for i in 0..3000 {
+            fs::write(t.0.join(format!("file number {i}")), "").unwrap();
+        }
+        fs::create_dir(t.0.join("sub")).unwrap();
+        let d = Dir::top(&t.0).unwrap();
+        let mut buf = vec![0; 8192];
+        for _ in 0..2 {
+            let (mut all, mut portions, mut dirs) = (std::collections::BTreeSet::new(), 0, 0);
+            while let Some(v) = d.next(&mut buf).unwrap() {
+                portions += 1;
+                assert!(v.windows(2).all(|w| w[0].0 <= w[1].0));
+                dirs += v.iter().filter(|i| i.1 == libc::DT_DIR).count();
+                all.extend(v.iter().map(|i| i.2.to_vec()));
+            }
+            assert_eq!((all.len(), dirs, portions > 5), (3001, 1, true));
+            d.rewind().unwrap();
+        }
+    }
+
+    #[test]
+    fn hands_over_an_open_file() {
+        let t = Temp::new("fd");
+        fs::write(t.0.join("x"), "content").unwrap();
+        let (a, b) = UnixStream::pair().unwrap();
+        (&a).write_all(b"before").unwrap();
+        assert_eq!(send_with(&a, b"with", &File::open(t.0.join("x")).unwrap()).unwrap(), 4);
+        (&a).write_all(b"after").unwrap();
+        drop(a);
+        let (mut got, mut files, mut buf) = (vec![], 0, [0; 64]);
+        loop {
+            let (n, f) = receive(&b, &mut buf).unwrap();
+            if let Some(mut f) = f {
+                let mut s = String::new();
+                f.read_to_string(&mut s).unwrap();
+                assert_eq!(s, "content");
+                files += 1;
+            }
+            if n == 0 {
+                break;
+            }
+            got.extend(&buf[..n]);
+        }
+        assert_eq!((got, files), (b"beforewithafter".to_vec(), 1));
+        assert_eq!(peer(&b), Some(my_uid()));
+    }
+
+    #[test]
+    fn sends_a_file_in_parts() {
+        let t = Temp::new("send");
+        let data: Vec<u8> = (0..100_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        fs::write(t.0.join("x"), &data).unwrap();
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut v = vec![];
+            b.read_to_end(&mut v).unwrap();
+            v
+        });
+        let f = File::open(t.0.join("x")).unwrap();
+        let mut at = 5;
+        while send_file(&a, &f, &mut at, 300_000).unwrap() > 0 {}
+        assert_eq!(at, 400_000);
+        drop(a);
+        assert_eq!(reader.join().unwrap(), &data[5..]);
+    }
+
+    /// In a process of its own, because nothing can take this back
+    #[test]
+    fn the_kernel_refuses_the_rest() {
+        let mut status = 0;
+        // SAFETY: the child only makes system calls and ends. It has no other threads.
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                if refuse_the_rest().is_err() {
+                    libc::_exit(3);
+                }
+                let refused = |r: i64| r == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                let a = refused(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0).into());
+                let b = refused(libc::execve(c"/bin/true".as_ptr(), [std::ptr::null()].as_ptr(), [std::ptr::null()].as_ptr()).into());
+                let c = refused(libc::syscall(libc::SYS_finit_module, -1, c"".as_ptr(), 0) as i64);
+                let d = libc::getpid() > 0 && libc::access(c"/".as_ptr(), 0) == 0;
+                libc::_exit(if a && b && c && d { 0 } else { 1 });
+            }
+            libc::waitpid(pid, &mut status, 0);
+        }
+        match libc::WEXITSTATUS(status) {
+            3 => println!("SKIPPED: this kernel or emulator has no seccomp"),
+            s => assert_eq!(s, 0),
+        }
+    }
+
+    #[test]
+    fn copies_who_can_use_a_folder() {
+
+        let t = Temp::new("access");
+        for d in ["a", "b"] {
+            fs::create_dir(t.0.join(d)).unwrap();
+        }
+        fs::set_permissions(t.0.join("a"), fs::Permissions::from_mode(0o2750)).unwrap();
+        let top = Dir::top(&t.0).unwrap();
+        let (a, b) = (top.dir(b"a").unwrap(), top.dir(b"b").unwrap());
+        // An access list as ksmbd writes it on every new folder, where the file system knows such lists
+        let mut l = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [(1u16, 7u16, u32::MAX), (2, 7, 4321), (4, 5, u32::MAX), (16, 7, u32::MAX), (32, 0, u32::MAX)] {
+            l.extend(tag.to_le_bytes());
+            l.extend(perm.to_le_bytes());
+            l.extend(id.to_le_bytes());
+        }
+        let with = Access { lists: [l.clone(), l], ..a.access().unwrap() };
+        if let Err(e) = a.set_access(&with) {
+            assert_eq!(e.raw_os_error(), Some(libc::EOPNOTSUPP), "{e}");
+            println!("SKIPPED: no access lists on this file system");
+        }
+        assert_ne!(a.access().unwrap(), b.access().unwrap());
+        b.set_access(&a.access().unwrap()).unwrap();
+        assert_eq!(a.access().unwrap(), b.access().unwrap());
+        // And the other way round: a folder without lists, copied into one that gives its lists to everything new
+        fs::create_dir(t.0.join("plain")).unwrap();
+        fs::create_dir(t.0.join("a/new")).unwrap();
+        let (plain, new) = (top.dir(b"plain").unwrap(), a.dir(b"new").unwrap());
+        new.set_access(&plain.access().unwrap()).unwrap();
+        assert_eq!(Access { mode: 0, ..plain.access().unwrap() }, Access { mode: 0, ..new.access().unwrap() });
+    }
+}

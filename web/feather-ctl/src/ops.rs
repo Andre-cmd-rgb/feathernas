@@ -2,13 +2,13 @@
 //! again, whatever the web page did.
 
 use crate::env::{failed, now, Env};
-use crate::{disks, job};
+use crate::{disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::{Net, Settings};
 use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
-use feather_common::util::{random, same};
+use feather_common::util::{files, random, same};
 use feather_common::{names, obj, password, Msg, Res};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,8 +42,11 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
             known_users(env, access)?;
             edit(env, |c, _| shares::set_access(c, name, access))
         }
+        Cmd::FolderAccess { share, path, access } => folders::set(env, share, path, Some(access)),
+        Cmd::FolderSame { share, path } => folders::set(env, share, path, None),
+        Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
-        Cmd::ShareEmptyBin { name } => bin_empty(env, name),
+        Cmd::ShareEmptyBin { name, sure } => bin_empty(env, name, *sure),
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
         Cmd::UserRemove { name } => user_remove(env, name),
         Cmd::UserPasswd { name } => user_passwd(env, name, secrets[0]),
@@ -84,6 +87,15 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
     };
+    // Accounts can be made in several places. A new one gets its number here, and the file server hears of it
+    let r = match apply_people(env) {
+        Ok(true) => {
+            let warn = reload(env);
+            r.map(|m| if m.is_empty() { warn } else { m })
+        }
+        Ok(false) => r,
+        Err(e) => r.and(Err(e)),
+    };
     // Also after a failure: part of the change may have been made
     if let Err(e) = publish(env) {
         feather_common::log!("feather-ctl: {e}");
@@ -94,6 +106,21 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         }
         r => r,
     }
+}
+
+/// True if something was new, and the file server has to read it.
+fn apply_people(env: &Env) -> Res<bool> {
+    folders::sync_people(env, &users(env))
+}
+
+/// Before the services start. The first time with this version, everybody gets a number.
+pub fn start_people(env: &Env) -> Res<String> {
+    let before = folders::people(env);
+    apply_people(env)?;
+    if before != folders::people(env) {
+        keep(env);
+    }
+    Ok(String::new())
 }
 
 /// Notes are about something that is over. They stay until somebody has read them: those in `/etc` also over restarts.
@@ -168,7 +195,7 @@ fn one(user: &str) -> Access {
     vec![(user.to_string(), Level::Read)]
 }
 
-fn known_users(env: &Env, access: &Access) -> Res<()> {
+pub fn known_users(env: &Env, access: &Access) -> Res<()> {
     let all = users(env);
     match access.iter().find(|(u, _)| !all.contains(u)) {
         Some((u, _)) => Err(format!("{u} does not exist any more.").into()),
@@ -258,15 +285,26 @@ fn has_bin(env: &Env) -> bool {
     env.has("/sys/module/ksmbd/parameters/recycle_bin") || Settings::load(&env.root).recycle_bin
 }
 
-fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
+/// Where a share is on the disk. Only for shares in the data area
+pub fn share_folder(env: &Env, name: &str) -> Res<PathBuf> {
     let c = load(env)?;
     shares::find(&c, name)?;
     let path = c.get(name, "path").unwrap_or("");
     let inside = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/')));
     if !inside || path.contains("/..") {
-        return Err("This folder was set up by hand and has no recycle bin.".into());
+        return Err("This folder was set up by hand, so the page cannot change it.".into());
     }
-    Ok(env.path(path).join(BIN))
+    Ok(env.path(path))
+}
+
+/// Who may do what in a whole share
+pub fn share_access(env: &Env, name: &str) -> Res<Access> {
+    let all = shares::list(&load(env)?, &users(env));
+    all.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)).map(|s| s.access).ok_or("That folder does not exist any more.".into())
+}
+
+fn bin_path(env: &Env, name: &str) -> Res<PathBuf> {
+    share_folder(env, name).map(|p| p.join(BIN))
 }
 
 fn is_real_dir(p: &Path) -> bool {
@@ -292,18 +330,24 @@ fn bin_switch(env: &Env, name: &str, on: bool) -> Res<String> {
     }
 }
 
-fn bin_empty(env: &Env, name: &str) -> Res<String> {
+fn bin_empty(env: &Env, name: &str, sure: bool) -> Res<String> {
     let p = bin_path(env, name)?;
     if !is_real_dir(&p) {
         return Ok(String::new());
     }
+    let (account, _) = owner(env)?;
     job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
-        let n = empty(&p, None, MAX_DEPTH).map_err(|e| failed("recycle bin", &e))?;
-        let left = fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some());
+        let mut done = Emptied { account, rules_too: sure, ..Emptied::default() };
+        empty(&p, None, MAX_DEPTH, &mut done).map_err(|e| failed("recycle bin", &e))?;
+        let (n, left) = (done.files, fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some()));
+        if !done.with_rules.is_empty() {
+            let (which, ask) = done.question();
+            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask) }));
+        }
         let text = if left {
-            format!("{n} files deleted from the recycle bin. The rest could not be deleted.")
+            format!("{} deleted from the recycle bin. The rest could not be deleted.", files(n))
         } else {
-            format!("The recycle bin is empty. {n} files deleted.")
+            format!("The recycle bin is empty. {} deleted.", files(n))
         };
         Ok((text, Json::Null))
     })
@@ -339,13 +383,15 @@ fn renew(p: &Path) -> std::io::Result<()> {
 /// Somebody can also move a whole folder into the bin. Then only the folder itself gets a new time, and what
 /// is in it may look as if it had been deleted long ago. So that counts from now on.
 #[cfg(unix)]
-fn renew_all(dir: &Path, depth: u32) -> std::io::Result<()> {
+fn renew_all(dir: &Path, depth: u32, account: u32) -> std::io::Result<()> {
     let (f, here) = hold(dir)?;
     for e in fs::read_dir(&here)? {
         let p = here.join(e?.file_name());
         let m = fs::symlink_metadata(&p)?;
-        if m.is_dir() && depth > 0 {
-            renew_all(&p, depth - 1)?;
+        if m.is_dir() && has_rules(&m, account) {
+            continue;
+        } else if m.is_dir() && depth > 0 {
+            renew_all(&p, depth - 1, account)?;
         } else if m.is_file() {
             renew(&p)?;
         }
@@ -364,22 +410,70 @@ fn moved(m: &fs::Metadata) -> bool {
 /// Folders inside folders. Each level keeps two files open, and nobody has that many
 pub const MAX_DEPTH: u32 = 100;
 
+/// The folder does not belong to the account of all shared files, see `common/src/rules.rs`
+#[cfg(unix)]
+fn has_rules(m: &fs::Metadata, account: u32) -> bool {
+    std::os::unix::fs::MetadataExt::uid(m) != account
+}
+
+/// What `empty` may do and has done
+#[derive(Default)]
+pub struct Emptied {
+    /// User that owns all shared files
+    pub account: u32,
+    /// Delete folders with rules of their own as well
+    pub rules_too: bool,
+    pub files: u64,
+    /// These are still there
+    pub with_rules: Vec<String>,
+}
+
+impl Emptied {
+    /// A sentence that says what is left, and the question for the page
+    fn question(&self) -> (String, String) {
+        const SHOWN: usize = 5;
+        let all = &self.with_rules;
+        let names = all.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let more = if all.len() > SHOWN { format!(" and {} more", all.len() - SHOWN) } else { String::new() };
+        if let [one] = &all[..] {
+            return (
+                format!("{one} has rules of its own and is still there."),
+                format!("{one} has rules of its own for who can use it. Delete it for good as well?"),
+            );
+        }
+        (
+            format!("These folders have rules of their own and are still there: {names}{more}."),
+            format!("These folders have rules of their own for who can use them: {names}{more}. Delete them for good as well?"),
+        )
+    }
+}
+
 /// Deletes what is in the folder and counts the files. `older` keeps files that were deleted after that
 /// time. People can change the folder meanwhile, so this follows no links and nothing outside can be hit.
 /// What cannot be deleted stays, and does not stop the rest.
-pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64> {
+///
+/// This runs as root, so it gets into folders that are closed for the people who fill the bin. Whoever may change the folder
+/// around such a one can move both into the bin, on purpose or by accident, and nothing on the disk tells for certain
+/// whether it is that one or a place that the kernel has made for deleted files. So a folder with rules is left alone until the
+/// owner says that it may go.
+pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> std::io::Result<()> {
     let (_held, here) = hold(dir)?;
-    let mut n = 0;
+    // The open folder, not its name: that may belong to another one by now
+    #[cfg(unix)]
+    if !done.rules_too && has_rules(&_held.metadata()?, done.account) {
+        done.with_rules.push(dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        return Ok(());
+    }
     for e in fs::read_dir(&here)?.flatten() {
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
             #[cfg(unix)]
-            if older.is_some() && depth > 0 && moved(&m) && renew_all(&p, depth - 1).is_err() {
+            if older.is_some() && depth > 0 && moved(&m) && !has_rules(&m, done.account) && renew_all(&p, depth - 1, done.account).is_err() {
                 continue;
             }
             if depth > 0 {
-                n += empty(&p, older, depth - 1).unwrap_or(0);
+                let _ = empty(&p, older, depth - 1, done);
             }
             // Fails if something is left inside, which is right
             let _ = fs::remove_dir(&p);
@@ -398,15 +492,15 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64>
         #[cfg(not(unix))]
         let keep = older.is_some();
         if !keep && fs::remove_file(&p).is_ok() {
-            n += 1;
+            done.files += 1;
         }
     }
-    Ok(n)
+    Ok(())
 }
 
 /// Deletes files that have been in a bin for 30 days.
 pub fn tidy_bins(env: &Env) {
-    let Ok(c) = load(env) else { return };
+    let (Ok(c), Ok((account, _))) = (load(env), owner(env)) else { return };
     if now() < CLOCK_IS_RIGHT {
         return;
     }
@@ -414,9 +508,10 @@ pub fn tidy_bins(env: &Env) {
     for s in shares::list(&c, &[]) {
         if let Ok(p) = bin_path(env, &s.name) {
             if is_real_dir(&p) {
-                match empty(&p, Some(limit), MAX_DEPTH) {
-                    Ok(0) => {}
-                    Ok(n) => feather_common::log!("feather-ctl: {n} old files removed from the recycle bin of {}", s.name),
+                let mut done = Emptied { account, ..Emptied::default() };
+                match empty(&p, Some(limit), MAX_DEPTH, &mut done) {
+                    Ok(()) if done.files == 0 => {}
+                    Ok(()) => feather_common::log!("feather-ctl: {} old files removed from the recycle bin of {}", done.files, s.name),
                     Err(e) => feather_common::log!("feather-ctl: recycle bin of {}: {e}", s.name),
                 }
             }
@@ -506,7 +601,15 @@ fn user_remove(env: &Env, name: &str) -> Res<String> {
     if users(env).iter().any(|u| u == name) {
         return Err("File sharing did not remove the person.".into());
     }
-    Ok(reload(env))
+    apply_people(env)?;
+    // Stored before the connections end: this takes a moment, and if it does not work, the NAS is to be restarted.
+    // The person must not be back then
+    keep(env);
+    // Somebody who is signed in would stay so, with the old rights. Only a restart ends the connections
+    if env.has("/run/ksmbd.lock") && !env.run("sv", &["restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) {
+        return Err(format!("{name} is removed, but may still be connected. Restart the NAS to be sure.").into());
+    }
+    Ok(String::new())
 }
 
 // --- The page's own login --------------------------------------------------------------------
@@ -873,8 +976,8 @@ fn usb_copy(env: &Env) -> Res<String> {
         }
         let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
         let text = match n("skipped") {
-            0 => format!("The USB stick is copied: {} files, in the folder {COPIES}. You can take it out.", n("files")),
-            s => format!("{} files are copied to the folder {COPIES}, but {s} could not be read.", n("files")),
+            0 => format!("The USB stick is copied: {}, in the folder {COPIES}. You can take it out.", files(n("files"))),
+            s => format!("{} copied to the folder {COPIES}, but {s} could not be read.", files(n("files"))),
         };
         Ok((text, Json::Null))
     })
@@ -908,12 +1011,14 @@ pub fn publish(env: &Env) -> Res<()> {
         "can_rescue": Json::Bool(env.tool("rescue-once").is_some()),
         "can_update": Json::Bool(env.tool("update").is_some()),
         "can_bin": Json::Bool(has_bin(env)),
+        "can_rules": Json::Bool(folders::known(env)),
+        "people": Json::Obj(folders::people(env).into_iter().map(|(p, n)| (p, Json::num(n))).collect()),
         "can_address": Json::Bool(env.tool("network").is_some()),
         // `rolled-back` if the last update did not start properly
         "update_state": update.get("state").clone(),
         "other_version": update.get("other").clone(),
         "version": Json::opt_str(rel("VERSION")),
-        // The name of a release, such as `v0.7`. Empty for test versions
+        // The name of a release, such as `v0.9.0`. Empty for test versions
         "release": Json::str(rel("RELEASE").unwrap_or("")),
         "built": Json::opt(rel("BUILT").and_then(|b| b.parse::<u64>().ok())),
         "users": Json::Arr(users.iter().map(Json::str).collect()),

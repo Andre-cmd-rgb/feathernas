@@ -1,9 +1,14 @@
-//! feather-ctl: the only part of featherNAS's web page that runs as root.
+//! feather-ctl: the only part of featherNAS's web page that runs as root. `feather-ctl files` gives the rights up at once.
 // On other systems it is only built for its tests
 #![cfg_attr(not(unix), allow(dead_code))]
 
 mod disks;
 mod env;
+#[cfg(target_os = "linux")]
+mod files;
+#[cfg(all(test, target_os = "linux"))]
+mod files_tests;
+mod folders;
 mod job;
 mod ops;
 #[cfg(unix)]
@@ -27,7 +32,11 @@ Shared folders
   share remove NAME                      keeps the files
   share access NAME [USER=none|read|write ...]
   share bin NAME on|off                  recycle bin
-  share empty-bin NAME
+  share empty-bin NAME [sure]             sure: also folders with rules of their own
+Folders in them, PATH such as Holidays/2026
+  folder access NAME PATH [USER=none|read|write ...]     rules of its own, others get none
+  folder same NAME PATH                  the same as the folder above
+  bin prepare NAME PATH                  makes the place in the recycle bin for files of this folder
 People
   user add NAME [SHARE=none|read|write ...]      password on stdin
   user access NAME [SHARE=none|read|write ...]
@@ -57,7 +66,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve (service), button copy (front button), status publish";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -77,7 +86,12 @@ fn main() -> ExitCode {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.to_string()),
         #[cfg(unix)]
         ["serve"] => serve::run(&env),
+        #[cfg(target_os = "linux")]
+        ["files"] => files::run(&env),
+        #[cfg(target_os = "linux")]
+        ["files", "ping"] => files::ping(&env),
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
+        ["people", "apply"] => ops::start_people(&env),
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),
         ["button", "copy"] => button(&env),
