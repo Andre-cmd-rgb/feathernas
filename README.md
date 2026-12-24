@@ -27,7 +27,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
   <img src="docs/images/downloads-light.png" width="640" alt="Downloads: a line says that others see an address of the VPN, below it a list of torrents with how far they are, and on the right the folder and the speed for all of them">
 </picture>
 
-*Torrents that the NAS loads by itself, through your VPN.*
+*Torrents that the NAS loads by itself. New: this has not run on the real NAS yet, and the part for the VPN is still being built.*
 
 ## Is it for you?
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
@@ -76,6 +76,7 @@ hangs was noticed and started again. If a start is not confirmed, the NAS goes b
 - disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
 
 **Written, but not proven yet:**
+- the page Downloads, for torrents. It cannot be switched on before the part for the VPN is there
 - copying from many computers at once
 - an installation with a published version, by somebody who only has the guide
 - weeks of normal use
