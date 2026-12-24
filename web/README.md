@@ -44,7 +44,7 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.8 MB together | 0.82 + 0.86 MB |
+| `featherd` + `feather-ctl` | under 2.0 MB together | 0.82 + 0.86 MB |
 | Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
 | Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
