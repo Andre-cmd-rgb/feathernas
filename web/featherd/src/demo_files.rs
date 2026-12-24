@@ -328,7 +328,7 @@ impl Store for DemoFiles {
             let mut into = at.clone();
             into.path.insert(0, BIN.into());
             let r = if how.bin {
-                self.put(&at.with(name), &into.with(name), true).map(|now| moves.push(&at.share, &into.with(&now).inside(), &at.with(name).inside()))
+                self.put(&at.with(name), &into.with(name), true).map(|now| moves.push(&at.share, &into.with(&now).inside(), &at.with(name).inside(), b""))
             } else {
                 self.with(at, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))
             };
@@ -344,7 +344,7 @@ impl Store for DemoFiles {
 
     fn restore(&self, _: &str, p: &Portion, _: bool) -> Res<Report> {
         let mut report = Report::default();
-        for (now, before) in &p.names {
+        for [now, before, _] in &p.names {
             let to = Spot::new(&p.share, &p.before).with(if before.is_empty() { now } else { before });
             if let Err(e) = self.put(&Spot::new(&p.share, &p.now).with(now), &to, true) {
                 report.left.push((now.clone(), e.into_owned()));
@@ -361,7 +361,7 @@ impl Store for DemoFiles {
         })
     }
 
-    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<()> {
+    fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>> {
         fn go(me: &str, n: &Node, below: &mut Vec<Name>, visit: &mut Visit) -> io::Result<()> {
             if !n.e.dir {
                 let data = content(n);
@@ -380,7 +380,7 @@ impl Store for DemoFiles {
             Ok(())
         }
         let top = self.with(at, |n| Ok(n.clone())).map_err(io::Error::other)?;
-        go(me, &top, &mut vec![], visit)
+        go(me, &top, &mut vec![], visit).map(|()| vec![])
     }
 
     fn create<'a>(&'a self, at: &Spot, _: u64) -> Res<Box<dyn Arriving + 'a>> {

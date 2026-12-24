@@ -5,6 +5,7 @@ use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Re
 use crate::undo::{Moves, Portion};
 use feather_common::files::{delete, how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN};
 use feather_common::json::Json;
+use feather_common::kernel::stat_open;
 use feather_common::rules::{self, Folder, People};
 use feather_common::shares::{Access, Level};
 use feather_common::util::{hex, read_small};
@@ -239,7 +240,7 @@ impl Store for NasFiles {
         let mut report = Report::default();
         self.with_place(at, || {
             let mut each = |s| match s {
-                Say::Moved(now, before) => moves.push(&at.share, &now, &before),
+                Say::Moved(now, before, ino) => moves.push(&at.share, &now, &before, ino.to_string().as_bytes()),
                 s => report.take(s),
             };
             self.ask_to_the_end(&ask, &mut each, tell)
@@ -248,8 +249,7 @@ impl Store for NasFiles {
     }
 
     fn restore(&self, _: &str, p: &Portion, sure: bool) -> Res<Report> {
-        let pairs = p.names.iter().flat_map(|(now, before)| [now.clone(), before.clone()]);
-        let names = std::iter::once(p.before.clone()).chain(pairs).collect();
+        let names = std::iter::once(&p.before).chain(p.names.iter().flatten()).cloned().collect();
         let flag = if sure { delete::SURE } else { 0 };
         let ask = Ask { flag, names, ..question(Word::Restore, &Spot::new(&p.share, &p.now)) };
         let mut report = Report::default();
@@ -266,16 +266,23 @@ impl Store for NasFiles {
             true
         })?;
         let (entry, file) = got.ok_or(AWAY)?;
-        Ok(Opened { tag: format!("{:x}-{:x}-{}", entry.size, entry.time, hex(&mark)), entry, content: Content::File(file) })
+        Ok(Opened { tag: hex(&mark), entry, content: Content::File(file, mark) })
     }
 
-    fn walk(&self, _: &str, at: &Spot, visit: &mut Visit) -> io::Result<()> {
-        let mut bad = None;
+    fn walk(&self, _: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>> {
+        let (mut bad, mut missing) = (None, vec![]);
         let r = self.ask(&question(Word::Walk, at), None, &mut |t, s| {
-            let Say::Entry(f) = s else { return true };
+            let f = match s {
+                Say::Entry(f) => f,
+                Say::Left(name, why) => {
+                    missing.push((name, why));
+                    return true;
+                }
+                _ => return true,
+            };
             let e = entry(f);
             let below: Vec<Name> = e.name.split(|b| *b == b'/').filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect();
-            let content = if e.dir { None } else { t.file().map(Content::File) };
+            let content = if e.dir { None } else { t.file().and_then(|f| Some((stat_open(&f).ok()?, f))).map(|(s, f)| Content::File(f, s.mark())) };
             let file = content.is_some();
             let done = if file || e.dir { visit(&below, &e, content) } else { Err(io::ErrorKind::InvalidData.into()) };
             // The next file is opened only now
@@ -284,7 +291,7 @@ impl Store for NasFiles {
         });
         match (bad, r) {
             (Some(e), _) => Err(e),
-            (None, r) => r.map(drop).map_err(|e| {
+            (None, r) => r.map(|_| missing).map_err(|e| {
                 log!("featherd: a download was not complete: {e}");
                 io::Error::other(e)
             }),
@@ -294,11 +301,12 @@ impl Store for NasFiles {
     fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>> {
         let up = Spot { share: at.share.clone(), path: at.path[..at.path.len().saturating_sub(1)].to_vec() };
         let mut file = None;
-        self.ask(&Ask { number: size, ..question(Word::New, &up) }, None, &mut |t, _| {
+        let name = at.path.last().cloned().unwrap_or_default();
+        let old = self.ask(&Ask { number: size, names: vec![name], ..question(Word::New, &up) }, None, &mut |t, _| {
             file = t.file();
             true
         })?;
-        Ok(Box::new(Arrives { files: self, at: at.clone(), file: file.ok_or(AWAY)? }))
+        Ok(Box::new(Arrives { files: self, at: at.clone(), old, file: file.ok_or(AWAY)? }))
     }
 }
 
@@ -316,6 +324,8 @@ impl Report {
 struct Arrives<'a> {
     files: &'a NasFiles,
     at: Spot,
+    /// The mark of the file that had this name when the upload began
+    old: Vec<u8>,
     file: File,
 }
 
@@ -337,7 +347,7 @@ impl Arriving for Arrives<'_> {
             How::Both => how::BOTH,
         };
         // -1 is not a time for the helper
-        let ask = Ask { flag, number: time.unwrap_or(-1) as u64, ..question(Word::Finish, &self.at) };
+        let ask = Ask { flag, number: time.unwrap_or(-1) as u64, names: vec![self.old.clone()], ..question(Word::Finish, &self.at) };
         let up = Spot { share: self.at.share.clone(), path: self.at.path[..self.at.path.len() - 1].to_vec() };
         match self.files.with_place(&up, || self.files.ask(&ask, Some(&self.file), &mut |_, _| true)) {
             Err(e) if e == TAKEN => Ok(Done::Taken),

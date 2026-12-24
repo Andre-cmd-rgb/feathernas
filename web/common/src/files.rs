@@ -48,16 +48,17 @@ pub enum Word {
     /// Deletes the names in this folder, see `delete` for the flags. `Moved` for each thing that is in the recycle bin now,
     /// `Left` for each one that could not be deleted, `Sum` now and then. `Ask`: nothing was done yet
     Delete,
-    /// From this folder in the recycle bin to the one in the first name. Then pairs of names: how it is called here, and
-    /// there, empty if that is the same. `Left` for each one that could not be moved, `Ask` if some wait for the flag
+    /// From this folder in the recycle bin to the one in the first name. Then three for each thing: how it is called here,
+    /// and there, empty if that is the same, and its number on the disk in decimal, empty if nobody knows it. `Left` for each one that could not be moved, `Ask` if some wait for the flag
     Restore,
     /// The entry, together with the open file
     Open,
-    /// Everything below, files with their open file. One byte back asks for the next file
+    /// Everything below, files with their open file. One byte back asks for the next file. `Left`: cannot be read
     Walk,
-    /// A new file without a name in this folder, for an upload with so many bytes
+    /// A new file without a name in this folder, for an upload with so many bytes. The answer is the mark of what has the
+    /// first name now, or nothing
     New,
-    /// Gives such a file its name. The flag is a `How`, the number its time. The answer is the name
+    /// Gives such a file its name. The flag is a `How`, the number its time, the first name the mark. The answer is the name
     Finish,
     /// Owner and access list of each folder on the way, the shared folder first: `Step`
     Steps,
@@ -114,8 +115,8 @@ pub struct Sum {
 pub enum Say {
     Entry(Found),
     Sum(Sum),
-    /// Where something is now, and where it was
-    Moved(Name, Name),
+    /// Where something is now, where it was, and its number on the disk
+    Moved(Name, Name, u64),
     Step(Folder),
     /// What was not done, and why
     Left(Name, String),
@@ -287,9 +288,10 @@ impl Talk {
                 }
                 b's'
             }
-            Say::Moved(now, before) => {
+            Say::Moved(now, before, ino) => {
                 put(o, now)?;
                 put(o, before)?;
+                o.extend(ino.to_be_bytes());
                 b'm'
             }
             Say::Step(f) => {
@@ -339,7 +341,7 @@ impl Talk {
                 Say::Entry(e)
             }
             b's' => Say::Sum(Sum { files: t.u64()?, folders: t.u64()?, bytes: t.u64()? }),
-            b'm' => Say::Moved(t.text()?, t.text()?),
+            b'm' => Say::Moved(t.text()?, t.text()?, t.u64()?),
             b'f' => Say::Step(take_folder(&mut t)?),
             b'l' => Say::Left(t.text()?, String::from_utf8_lossy(&t.text()?).into_owned()),
             b'Y' => Say::Yes(b),
@@ -363,7 +365,9 @@ impl Talk {
         (&self.s).write_all(&[1])
     }
 
+    /// As long as it takes: this file may be on its way for hours. If the other side gives up, it hangs up
     pub fn wait_for_next(&mut self) -> io::Result<()> {
+        self.s.set_read_timeout(None)?;
         self.read_exact(&mut [0])
     }
 }
@@ -410,7 +414,7 @@ mod tests {
             Say::Entry(Found { dir: true, time: -5, size: 7, name: b"\xff\0".into(), folder: Some(Box::new(f.clone())) }),
             Say::Entry(Found::default()),
             Say::Sum(Sum { files: 1, folders: 2, bytes: u64::MAX }),
-            Say::Moved(b"now".into(), b"".into()),
+            Say::Moved(b"now".into(), b"".into(), u64::MAX),
             Say::Step(f),
             Say::Left(b"\xff".into(), "Why.".into()),
             Say::Ask("Really?".into()),
@@ -441,6 +445,23 @@ mod tests {
         a.ask(&Ask::default(), Some(&f)).unwrap();
         b.asked().unwrap();
         assert!(b.file().is_some());
+    }
+
+    /// A film can be on its way for hours, and the next file still has to come after it
+    #[test]
+    fn waits_for_a_slow_browser() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (mut a, mut b) = (Talk::new(a, Duration::from_millis(200)).unwrap(), Talk::new(b, Duration::from_millis(200)).unwrap());
+        let t = std::thread::spawn(move || {
+            b.wait_for_next()?;
+            b.wait_for_next()
+        });
+        std::thread::sleep(Duration::from_millis(700));
+        a.next().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished());
+        drop(a);
+        assert!(t.join().unwrap().is_err(), "ends when the other side is gone");
     }
 
     #[test]

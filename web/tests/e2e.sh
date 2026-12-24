@@ -27,7 +27,7 @@ feather:x:990:990::/:/bin/false
 feather-files:x:1000:1000::/:/bin/false
 nobody:x:65534:65534::/:/bin/false
 X
-printf 'root:x:0:\nfeather:x:990:\nfeather-files:x:1000:\nnogroup:x:65534:\n' > "$R/etc/group"
+printf 'root:x:0:\nfeather:x:990:\nfeather-files:x:1000:\nfeather-owner:x:1001:\nnogroup:x:65534:\n' > "$R/etc/group"
 mount --bind "$R/etc/passwd" /etc/passwd
 mount --bind "$R/etc/group" /etc/group
 echo feathernas > "$R/etc/hostname"
@@ -35,6 +35,7 @@ printf '[global]\n\tforce user = feather-files\n\tforce group = feather-files\n'
 : > "$R/etc/ksmbd/ksmbdpwd.db"
 for f in uptime stat meminfo net/dev; do cat /proc/$f > "$R/proc/$f"; done
 : > "$R/proc/self/mountinfo"
+mkdir -p "$R/sys/module/ksmbd/parameters"; echo Y > "$R/sys/module/ksmbd/parameters/folder_rules" # as a kernel that knows them
 for d in sda sdb; do
 	mkdir -p "$R/sys/block/$d/device"
 	echo 1953525168 > "$R/sys/block/$d/size"; echo 7 > "$R/sys/block/$d/diskseq"; echo TEST > "$R/sys/block/$d/device/model"

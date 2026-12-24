@@ -140,12 +140,16 @@ pub fn parse(buf: &[u8]) -> Result<Option<(Request, usize)>, Refuse> {
         }
     }
     r.host = host.filter(|h| !h.is_empty()).ok_or(Refuse(400))?;
-    if let Some(l) = length {
+    if let Some(l) = &length {
         // 15 digits are 900 TB
         if l.is_empty() || l.len() > 15 || !l.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Refuse(if l.len() > 15 { 413 } else { 400 }));
         }
         r.length = l.parse().map_err(|_| Refuse(400))?;
+    }
+    // Without a length we would take it for an empty file, and an empty file could replace another one
+    if r.path == PUT && r.method == Some(Method::Post) && length.is_none() {
+        return Err(Refuse(411));
     }
     let most = if r.path == FILES { MAX_LIST } else { MAX_BODY };
     if r.length > most as u64 && r.path != PUT {
@@ -363,14 +367,20 @@ impl<'a, 'b> Out<'a, 'b> {
     pub fn content(&mut self, c: &mut Content, from: u64, len: u64) -> io::Result<()> {
         match c {
             #[cfg(target_os = "linux")]
-            Content::File(f) if !self.chunks => {
+            Content::File(f, _) if !self.chunks => {
                 use feather_common::kernel::{reads_on, send_file};
                 self.flush()?;
                 self.conn.stream.set_write_timeout(Some(STALL))?;
                 reads_on(f);
                 let (mut at, end) = (from, from + len);
                 while at < end {
-                    let left = end - at;
+                    // The last piece leaves only if everything before it belongs together
+                    let last = end - at <= PIECE as u64;
+                    let left = if last { end - at } else { end - at - PIECE as u64 };
+                    if last {
+                        c.check()?;
+                    }
+                    let Content::File(f, _) = c else { break };
                     match send_file(self.conn.stream, f, &mut at, left) {
                         Ok(0) => {
                             feather_common::log!("featherd: a file got shorter while it was sent");
@@ -382,9 +392,10 @@ impl<'a, 'b> Out<'a, 'b> {
                 }
                 Ok(())
             }
-            Content::File(f) => {
+            Content::File(f, _) => {
                 f.seek(SeekFrom::Start(from))?;
-                copy(f, self, len, |_| ())
+                copy(f, self, len, |_| ())?;
+                c.check()
             }
             Content::Memory(c) => {
                 c.set_position(from);
@@ -433,6 +444,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        411 => "Length Required",
         413 => "Content Too Large",
         414 => "URI Too Long",
         416 => "Range Not Satisfiable",
@@ -598,6 +610,8 @@ mod tests {
         assert_eq!(refused("POST /api/putt HTTP/1.1\r\nHost: a\r\nContent-Length: 8193"), 413);
         assert_eq!(refused("POST /api/files HTTP/1.1\r\nHost: a\r\nContent-Length: 131073"), 413);
         assert_eq!(refused("POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000000"), 413);
+        assert_eq!(refused("POST /api/put HTTP/1.1\r\nHost: a"), 411);
+        assert!(parse(b"POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n").is_ok());
         let big = parse(b"POST /api/put HTTP/1.1\r\nHost: a\r\nContent-Length: 5000000000\r\n\r\n").unwrap().unwrap();
         assert_eq!(big.0.length, 5_000_000_000);
         assert_eq!(refused(&format!("GET /{} HTTP/1.1\r\nHost: a", "a".repeat(100))), 414);

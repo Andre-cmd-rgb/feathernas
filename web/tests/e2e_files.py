@@ -159,7 +159,7 @@ ours()
 st = dict(l.split(":\t", 1) for l in open(f"/proc/{helper}/status").read().splitlines() if ":\t" in l)
 ok(st["Uid"].split() == ["1000"] * 4 and st["Gid"].split() == ["1000"] * 4, "the helper runs as feather-files", st["Uid"])
 ok(int(st["CapEff"], 16) == int(st["CapPrm"], 16) == 0 and st["NoNewPrivs"].strip() == "1", "without any rights, and cannot get them again", st)
-ok(set(st["Groups"].split()) <= {"1000", "1001"}, "in no other group", st["Groups"])
+ok(set(st["Groups"].split()) == {"1000", "1001"}, "in no other group than the one for private folders", st["Groups"])
 
 # --- Lists ---
 a = ask("list")
@@ -346,6 +346,60 @@ ok(not any(b"deep" in p for p in tree()), "for good")
 ok(last(ask("del", names=["Recycle bin"], how="gone"))["ok"] is False and os.path.isdir(on_disk("Recycle bin")), "the bin itself stays")
 r = last(ask("count"))
 ok(r["ok"] and r["bytes"] > 6_000_000 and r["folders"] == 3, "how much is in a folder", r)
+
+s = connect()
+s.sendall(head("POST", "/api/put", None, X_Feather_File=f"path={path('2026', 'NEW (2).bin')}&how=replace"))
+r = Answer(s)
+ok(r.status == 411 and os.path.getsize(on_disk("2026", "NEW (2).bin")) == 5, "an upload without a length is not an empty file", r.status)
+put(b"secret of root", "2026", "root only")
+os.chown(on_disk("2026", "root only"), 0, 0), os.chmod(on_disk("2026", "root only"), 0o600)
+z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026"])).body))
+ok("2026/root only" not in z.namelist() and "2026/root only: " in z.read("NOT IN THIS ZIP.txt").decode() and "2026/a.txt" in z.namelist(), "a zip says what is not in it", z.namelist())
+os.remove(on_disk("2026", "root only"))
+put(b"A" * 60_000_000, "changing")
+ours()
+s = connect(small=True)
+s.sendall(head("GET", ticket(names=["changing"])))
+time.sleep(0.5)
+with open(on_disk("changing"), "r+b") as f:
+    f.write(b"B" * 60_000_000)
+r = Answer(s)
+ok(r.status == 200 and not r.whole, "a file that somebody writes to meanwhile is not a complete download", (r.whole, len(r.body), r.body.count(b"B")))
+ask("del", names=["changing"], how="gone")
+
+# --- A folder with rules of its own: the helper may do everything in it, but only root can make one like it ---
+def do(*words):
+    return json.loads(send("POST", "/api/do", "&".join(f"a={code(w)}" for w in words).encode()).body)
+
+
+os.makedirs(on_disk("Private", "sub"))
+for n in "abc":
+    put(n.encode(), "Private", n)
+put(b"deep", "Private", "sub", "deep")
+ours()
+r = do("folder", "access", SHARE, "Private", "robin=write", "dad=none")
+ok(r["ok"] and os.stat(on_disk("Private")).st_uid == 0, "a folder gets rules of its own", r)
+r = ls()["Private"]
+ok(len(r) == 5 and r[4]["own"] is True and r[4]["access"] == {"dad": "none", "robin": "write"} and len(ls()["2026"]) == 4, "the list says so", r)
+r = ask("list", "Private", "sub").lines()[0]["rights"]
+ok(r["own"] is False and r["from"] == "Private" and r["access"]["dad"] == "none", "also below it", r)
+acl = lambda *p: (os.stat(on_disk(*p)).st_uid, os.getxattr(on_disk(*p), "system.posix_acl_access"))
+r = upload(b"new", "Private", "a", how="replace")
+ok(r.status == 200 and open(on_disk("Recycle bin", "Private", "a"), "rb").read() == b"a" and acl("Recycle bin", "Private") == acl("Private"), "replace works at once, the old one is as private as before", (r.body, tree()))
+r = last(ask("del", "Private", names=["b"], how="bin"))
+ok(r["ok"] and open(on_disk("Recycle bin", "Private", "b"), "rb").read() == b"b" and not os.path.exists(on_disk("Recycle bin", "Private (2)")), "so is a deleted one", (r, tree()))
+ok(last(ask("undo", id=r["undo"]))["ok"] and os.path.exists(on_disk("Private", "b")), "Undo in a private folder")
+ask("del", "Private", names=["b", "sub"], how="bin")
+ok(do("folder", "same", SHARE, "Private")["ok"] and os.stat(on_disk("Private")).st_uid == 1000, "without rules again")
+r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"]))
+if os.stat(on_disk("Recycle bin", "Private")).st_uid == 0:
+    ok(r["ok"] is False and r["ask"].endswith("?") and r["left"] == ["b", "sub"] and not os.path.exists(on_disk("Private", "b")), "back to a place that is open to others: a question", r)
+    r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"], sure="1"))
+ok(r["ok"] and open(on_disk("Private", "sub", "deep"), "rb").read() == b"deep", "and after a yes it is done", r)
+do("folder", "access", SHARE, "Private/sub", "robin=write")
+r = last(ask("del", names=["Private"], how="gone"))
+ok(r["ok"] is False and "sub" in r["ask"] and os.path.exists(on_disk("Private", "sub", "deep")), "rules in a folder that would be gone for good: a question", r)
+ok(last(ask("del", names=["Private"], how="gone", sure="1"))["ok"] and not os.path.exists(on_disk("Private")), "and after a yes it is gone")
 
 # --- Slow and greedy ---
 os.makedirs(on_disk("many"))
