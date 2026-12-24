@@ -16,6 +16,7 @@ pub mod password;
 pub mod rules;
 pub mod settings;
 pub mod shares;
+pub mod torrents;
 pub mod util;
 pub mod wire;
 
