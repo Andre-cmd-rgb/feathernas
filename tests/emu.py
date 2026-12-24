@@ -448,7 +448,7 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None, more=()):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
@@ -456,6 +456,7 @@ class Nas:
         # stay: a restart happens inside QEMU, so the RAM keeps its content. The place for the last messages of the
         # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
         # frozen: goes on with the memory in this folder, see thaw(). The kernel and its command line are in there already
+        # more: arguments for QEMU, for example another network card
         # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from the start on
         self.starts += 1
         self.disks = list(disks)
@@ -522,6 +523,7 @@ class Nas:
         if frozen:
             shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
             q += ["-incoming", f"file:{frozen}/memory"]
+        q += more
         self.began = time.time()
         self.events, self.answers = [], []
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
