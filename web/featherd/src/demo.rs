@@ -32,6 +32,8 @@ struct Work {
 
 struct Inner {
     trouble: bool,
+    /// Freshly installed: goes back to QNAP's system if nobody presses the button
+    first: bool,
     conf: Conf,
     users: Vec<String>,
     login: Option<String>,
@@ -45,6 +47,8 @@ struct Inner {
     bins: Vec<String>,
     update: bool,
     checking: Option<Instant>,
+    /// The first copy of a new mirror: since when, and how far it was then in tenths of a percent
+    copying: Option<(Instant, u64)>,
     waiting: Option<Instant>,
     /// First look at the disks during the setup. The second disk of the demo starts slowly
     looked: Option<Instant>,
@@ -67,7 +71,7 @@ fn sine(ms: u128, period: u64) -> u64 {
 
 impl Demo {
     pub fn new(kind: &str) -> Demo {
-        let fresh = kind == "setup";
+        let fresh = kind == "setup" || kind == "first";
         let mut conf = Conf::parse("[global]\n\tforce user = feather-files\n");
         let user = |n: &str, l| (n.to_string(), l);
         if !fresh {
@@ -80,6 +84,7 @@ impl Demo {
             start: Instant::now(),
             inner: Mutex::new(Inner {
                 trouble: kind == "trouble",
+                first: kind == "first",
                 conf,
                 users: if fresh { vec![] } else { vec!["dad".into(), NAME.into(), "sam".into()] },
                 login: (!fresh).then(|| format!("{NAME}:{}", password::hash_with(PASSWORD, 10).unwrap_or_default())),
@@ -92,8 +97,9 @@ impl Demo {
                 bins: vec!["Photos".into()],
                 update: kind == "trouble",
                 checking: None,
+                copying: (kind == "copy").then(|| (Instant::now(), 310)),
                 waiting: None,
-            looked: None,
+                looked: None,
                 pressed: false,
                 rev: 1,
             }),
@@ -115,6 +121,11 @@ impl Demo {
             i.rev += 1;
         }
         i
+    }
+
+    pub fn first_start(&self) -> bool {
+        let i = self.lock();
+        i.first && i.login.is_none()
     }
 
     pub fn stored_login(&self) -> Option<String> {
@@ -162,10 +173,11 @@ impl Demo {
         let arrays = match i.mode {
             "mirror" if i.trouble => array("raid1", 2, 1, &["sda"], Json::Null),
             "mirror" => {
-                let w = match i.checking {
-                    Some(t) => work("check", t.elapsed().as_secs().min(990), 141),
-                    None if !i.ready => work("resync", 4, 163),
-                    None => Json::Null,
+                let copied = i.copying.map(|(t, from)| from + t.elapsed().as_secs() / 4).filter(|d| *d < 1000);
+                let w = match (i.checking, copied) {
+                    (Some(t), _) => work("check", t.elapsed().as_secs().min(990), 141),
+                    (None, Some(d)) => work("resync", d, (1000 - d) * 18 / 100),
+                    _ => Json::Null,
                 };
                 array("raid1", 2, 2, &["sda", "sdb"], w)
             }
@@ -174,7 +186,8 @@ impl Demo {
             "single" | "separate" => array("raid1", 1, 1, &["sda"], Json::Null),
             _ => Json::Arr(vec![]),
         };
-        let alerts = if i.trouble { vec![Json::str("The fan is slower than it should be. Clean it.")] } else { vec![] };
+        let alerts = ["The fan is slower than it should be. Clean it.", "The NAS restarted by itself on 24 December at 11:23, because the system had crashed."];
+        let alerts = if i.trouble { alerts.map(Json::str).into() } else { vec![] };
         let job = i.work.as_ref().map_or(Json::Null, |w| {
             let p = (w.start.elapsed().as_millis() * 100 / w.takes.as_millis().max(1)).min(99);
             obj! {
@@ -190,7 +203,7 @@ impl Demo {
             "ms": Json::num(ms),
             "up": Json::num(1_153_260 + s),
             "cpu": Json::Arr(vec![Json::num(busy), Json::num((s + 1) * 100)]),
-            "memory": Json::Arr(vec![Json::num(96_000 + sine(ms, 40_000) * 6), Json::num(515_000)]),
+            "memory": Json::Arr([96_000 + sine(ms, 40_000) * 6, 515_000, 371_000 + sine(ms, 90_000) * 30].map(Json::num).into()),
             "net": obj! { "rx": Json::num(sum(&up)), "tx": Json::num(sum(&down)), "link": Json::num(1), "speed": Json::num(1000) },
             "volumes": Json::Arr(volumes),
             "arrays": arrays,
@@ -268,7 +281,8 @@ impl Demo {
                 "can_address": Json::Bool(true),
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
-                "version": Json::str("2026.12.24"),
+                "version": Json::str("2026.12.24.7"),
+                "release": Json::str("v0.7"),
                 "built": Json::num(now - if i.trouble { 130 } else { 5 } * 86400),
                 "users": Json::Arr(i.users.iter().map(Json::str).collect()),
                 "shares": Json::Arr(list.collect()),
@@ -278,9 +292,10 @@ impl Demo {
             "update": obj! {
                 "checked": Json::num(now - 7200), "online": Json::Bool(true),
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
+                "release": Json::str(if i.update { "v0.8" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
             },
-            "check": Json::num(now - 23 * 86400),
+            "check": if i.copying.is_some() { Json::Null } else { Json::num(now - 23 * 86400) },
             "trial": Json::Bool(false),
         }
     }
@@ -394,7 +409,7 @@ impl Demo {
                     return Err("Look at the list of disks again.".into());
                 }
                 let done: fn(&mut Inner) = match mode {
-                    Mode::Safe => |i| i.mode = "mirror",
+                    Mode::Safe => |i| (i.mode, i.copying) = ("mirror", Some((Instant::now(), 4))),
                     Mode::Big => |i| i.mode = "stripe",
                     Mode::Separate => |i| i.mode = "separate",
                     Mode::Single => |i| i.mode = "single",
@@ -444,7 +459,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "trouble"] {
+        for kind in ["", "setup", "first", "copy", "trouble"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state()] {
                 assert_eq!(Json::parse(&j.text()), Some(j));

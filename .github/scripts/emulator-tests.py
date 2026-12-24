@@ -37,6 +37,10 @@ GROUPS = {
     "first-start": {"unconfirmed"},
     "restarts": {"restart_twice"},
     "fifteen": {"fifteen_minutes"},
+    "failing": {"good_disk_pulled", "failed_alone", "failed_disk"},
+    "refusing": {"refusing_disk", "unreadable_spot", "refusing_stripe", "bad_spots"},
+    "helpers": {"hung_server", "dead_services", "vanished", "separate_pulled", "watch_logic", "same_on_both"},
+    "first": {"first_button", "second_copy", "crash_report", "accounts", "mute_from_start"},
     "way-back": {"way_back"},
     "idle": {"idle"},
 }

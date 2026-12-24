@@ -50,8 +50,9 @@ mod tests {
                 ("text", "card"), ("text", "page"), ("text", "fill"), ("text", "bad-fill"), ("soft", "card"),
                 ("soft", "fill"), ("soft", "page"), ("main", "card"), ("main", "fill"), ("on-main", "main"),
                 ("card", "bad"), ("card", "text"), ("bad", "card"), ("bad", "fill"), ("bad", "bad-fill"), ("warn", "card"),
+                ("warn", "page"), ("main", "page"), ("good", "card"), ("soft", "bad-fill"),
             ];
-            let marks = [("edge", "card"), ("edge", "fill"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
+            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
             for (want, pairs) in [(4.5, &text[..]), (3.0, &marks[..])] {
                 for (x, y) in pairs {
                     let k = contrast(&c(x), &c(y));

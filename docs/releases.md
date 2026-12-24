@@ -11,7 +11,7 @@
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
 what everybody may see. These runs use what `main` keeps for later runs, and keep nothing themselves.
 
-**How long Image takes:** the build, then 17 groups of tests on as many computers. Most answers are there after about 25
+**How long Image takes:** the build, then 21 groups of tests on as many computers. Most answers are there after about 25
 minutes, all after about 45. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
 a bad update.
 

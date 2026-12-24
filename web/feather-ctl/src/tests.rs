@@ -411,6 +411,14 @@ mod with_programs {
         ops::read_versions(&t.0);
         ops::publish(&t.0).unwrap();
         assert_eq!(t.json("state").get("update_state").as_str(), Some("rolled-back"));
+        // The name of a release, empty for a test version
+        assert_eq!((t.json("state").get("version"), t.json("state").get("release").as_str()), (&Json::Null, Some("")));
+        t.put("/etc/feather-release", "VERSION=2026.12.24.7\nBUILT=1798110000\n");
+        ops::publish(&t.0).unwrap();
+        assert_eq!((t.json("state").get("version").as_str(), t.json("state").get("release").as_str()), (Some("2026.12.24.7"), Some("")));
+        t.put("/etc/feather-release", "VERSION=2026.12.24.7\nRELEASE=v0.7\nBUILT=1798110000\n");
+        ops::publish(&t.0).unwrap();
+        assert_eq!(t.json("state").get("release").as_str(), Some("v0.7"));
         t.run("updates|install", "").unwrap();
         assert_eq!(t.calls(), ["reboot"]);
     }
