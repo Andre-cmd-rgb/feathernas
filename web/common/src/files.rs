@@ -66,11 +66,13 @@ pub enum Word {
     /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
     /// `Sum` now and then
     Rules,
+    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number, the answer its name there
+    Place,
 }
 
-const WORDS: [Word; 15] = [
+const WORDS: [Word; 16] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
-    Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
+    Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules, Word::Place,
 ];
 
 /// What `Finish` does if the name is taken

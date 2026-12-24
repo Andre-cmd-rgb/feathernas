@@ -12,6 +12,7 @@ use std::path::PathBuf;
 const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
 
 mod rules;
+mod torrents;
 
 struct Tree(Env);
 
