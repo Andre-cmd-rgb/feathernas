@@ -40,6 +40,10 @@ mkdir -p usr/lib/feather
 install -m 644 "$BOOT_DIR/layout.conf" usr/lib/feather/layout.conf
 install -m 755 "$BOOT_DIR/boot-ctl" "$BOOT_DIR/image/rescue-once" "$BOOT_DIR/image/start-guard" usr/lib/feather/
 
+# Which kind of each part this system understands. The part itself is a file of its own, see /usr/lib/feather/part
+mkdir -p usr/lib/feather/parts
+for f in "$PARTS_DIR"/*/kind; do [ ! -s "$f" ] || { n=${f%/kind}; install -m 644 "$f" "usr/lib/feather/parts/${n##*/}"; }; done
+
 # Only programs that something here calls
 for f in mdmon e4crypt e2freefrag filefrag mklost+found logsave uuidd e2undo e4defrag dumpe2fs e2label badblocks e2mmpstatus \
 	fsck tune2fs findfs blkid.e2fsprogs mkfs.ext2 mkfs.ext3 mkfs.ext4 fsck.ext2 fsck.ext3 fsck.ext4 chattr.e2fsprogs lsattr.e2fsprogs \

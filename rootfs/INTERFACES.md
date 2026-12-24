@@ -9,7 +9,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log torrents` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list. `feather-ctl files ping` (root) asks it for an answer: exit 0, or 1 after at most 10 s and a sentence. Wakes no disk; if it fails, `sv restart files`. While a disk is silent, a deletion can end with an error on the page, and files can be in the bin all the same, some of them without an Undo. Nothing is lost. `feather-ctl tidy` (root) does the daily tidying of the recycle bins at once, for tests |
@@ -176,6 +176,27 @@ long as the NAS waits.
 Whoever makes folders in the data area as root: a folder that does not belong to `feather-files` counts as a folder with rules.
 Without an access list everybody can open it and nobody can change it, or nobody gets in, as its mode says.
 
+## Downloads (torrents)
+A part of the system that not everybody needs, so it is not in the image. It is one signed file of its own, and Transmission comes with it.
+
+| What | Where |
+|---|---|
+| Parts | `/usr/lib/feather/part get\|put\|open\|close NAME`. Stored in `/srv/data/.feather/parts/NAME-VERSION.part`, the newest two. Unpacked into a RAM disk `/run/feather/part/NAME`, only while it is used. Loaded from the folder where the updates come from, as `feathernas-NAME.part`. A part has the header of an update with another first line, `FEATHERNAS-PART 1 torrents-1`. The number at the end goes up when a part needs a newer system. Without a part, or with a damaged one, everything else works |
+| Service | `torrents`, script `/usr/lib/feather/torrents`. Sleeps while it is switched off. `torrents names`: the name server has changed. `torrents clean`: before the data area is stopped |
+| Settings | `/etc/feather/torrents.conf`: `on`, `share` and `path` (where new ones go), `speed` and `up` (KB per second, 0 = no limit), `after` (`none`, `fair`, `long`). Changed with `feather-ctl torrents on\|off\|set` |
+| Which way | `/etc/feather/torrents.network`: one word, `vpn` or `open`. Anything but exactly `open` is the VPN, and without the file nothing starts |
+| Everything that was loaded | `/srv/data/.feather/torrents/vpn` and `.../open`, for each way: `state` (Transmission's own), `files/ID`, `list` (ours, only for root). No PC sees `.feather` |
+| For the page | `/run/feather/downloads.json` (settings and list, from `feather-ctl`), `/run/feather/torrents.json` (`{"state":"off\|getting\|failed\|nodisk\|waiting\|starting","text":""}`, from the service) |
+| Control | the unix socket `/run/feather/part/torrents/world/run/rpc.sock`, only for `featherd`. No port |
+
+- **The world of Transmission** is the folder `world` of the part: chroot, user `feather-torrents` (902) with no other group, no rights, no new ones, a list of
+  refused system calls, 160 MB of memory at most, lowest priority, first to go if the memory runs out. In it are only the program, its state and its files.
+- **When one is complete:** `feather-ctl torrents take` gives its files to `feather-files` and waits until they are on the disk. The file helper gives them a second
+  name in the shared folder (a copy, if that is on another disk). So Transmission can go on sharing what it can only read now, and nothing needs
+  space twice. When it is no longer shared, the first name goes. Folders with rules of their own work as targets: rules are only on folders.
+- **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts.
+- **Less than 5 GB free:** the speed for loading is 0 until there is room again.
+
 ## Copy button and USB
 The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call
 **`/usr/lib/feather/usb-copy`** (returns when finished; run it in the background). It copies all sticks to a
@@ -295,8 +316,9 @@ afterwards.
 | network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
 | disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |
 | USB sticks | `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1` |
+| torrents through a VPN | `NAMESPACES` with only `NET_NS`, `WIREGUARD` |
 | settings in the flash memory (stage 2) | `MTD_BLOCK` |
 
 All are built in (`=y`). Modules work as well, with `KERNEL_OUT` for `rootfs/build.sh`, but cost more space. The image needs none
-of `CGROUPS`, `NAMESPACES`, `AUTOFS_FS`, `FHANDLE`, `IPV6`, `NF_CONNTRACK`, `NFSD`, `XFS_FS`, `IKCONFIG`, and no `HWMON` driver
+of `CGROUPS`, `AUTOFS_FS`, `FHANDLE`, `IPV6`, `NF_CONNTRACK`, `NFSD`, `XFS_FS`, `IKCONFIG`, and no `HWMON` driver
 other than the one for the chip's own temperature.
