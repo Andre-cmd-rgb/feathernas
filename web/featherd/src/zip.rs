@@ -33,7 +33,7 @@ fn dos(time: i64) -> [u8; 4] {
     let (y, m, d) = date(time.div_euclid(86_400));
     let s = time.rem_euclid(86_400) as u32;
     let v = if (1980..2108).contains(&y) {
-        ((y - 1980) as u32) << 25 | m << 21 | d << 16 | (s / 3600) << 11 | (s / 60 % 60) << 5 | s % 60 / 2
+        ((y - 1980) as u32) << 25 | m << 21 | d << 16 | (s / 3600) << 11 | (s / 60 % 60) << 5 | (s % 60 / 2)
     } else {
         1 << 21 | 1 << 16
     };

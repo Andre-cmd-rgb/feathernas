@@ -112,12 +112,15 @@ fn first_files() -> Vec<(String, Node)> {
     vec![("Photos".into(), dir("", 0, photos_)), ("Documents".into(), dir("", 0, documents)), ("Films".into(), dir("", 0, films))]
 }
 
+/// Name, folder on the disk, access and recycle bin of a share, from the made-up settings
+pub type DemoShare = (String, String, Access, bool);
+/// By the last part of the path of a share, which stays when the share gets another name
+type Tree = Vec<(String, Node)>;
+
 pub struct DemoFiles {
     start: Instant,
-    /// By the last part of the path of a share, which stays when the share gets another name
-    tree: Mutex<Vec<(String, Node)>>,
-    /// Name, folder on the disk, access and recycle bin of every share, from the made-up settings
-    shares: Box<dyn Fn() -> Vec<(String, String, Access, bool)> + Send + Sync>,
+    tree: Mutex<Tree>,
+    shares: Box<dyn Fn() -> Vec<DemoShare> + Send + Sync>,
 }
 
 const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
@@ -138,7 +141,7 @@ fn free_name(dir: &Node, name: &[u8]) -> Name {
 }
 
 impl DemoFiles {
-    pub fn new(shares: impl Fn() -> Vec<(String, String, Access, bool)> + Send + Sync + 'static) -> DemoFiles {
+    pub fn new(shares: impl Fn() -> Vec<DemoShare> + Send + Sync + 'static) -> DemoFiles {
         DemoFiles { start: Instant::now(), tree: Mutex::new(first_files()), shares: Box::new(shares) }
     }
 
@@ -152,7 +155,7 @@ impl DemoFiles {
     }
 
     /// The tree with the folder of this share in it, and its place in the list
-    fn root(&self, at: &Spot) -> Res<(MutexGuard<'_, Vec<(String, Node)>>, usize)> {
+    fn root(&self, at: &Spot) -> Res<(MutexGuard<'_, Tree>, usize)> {
         let (folder, _, bin) = self.share(at)?;
         let mut t = self.tree.lock().unwrap();
         let i = t.iter().position(|(n, _)| *n == folder).unwrap_or_else(|| {
