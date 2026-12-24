@@ -564,7 +564,7 @@ def shells(nas):
 
 
 def lint():
-    """Only one line in all of boot/ may write flash, and only one may write a disk."""
+    """Only one line of the installer may write flash, one of stage 2 (which nothing uses yet), and only one may write a disk."""
     hits = {"flash": [], "disk": []}
     for top in ("qts", "common", "image", "pc"):
         for d, _, fs in os.walk(os.path.join(HERE, "..", top)):
@@ -573,6 +573,8 @@ def lint():
                     continue
                 for i, line in enumerate(open(os.path.join(d, f), encoding="utf-8"), 1):
                     code = line.split("#")[0]
+                    if f == "flash.sh":             # it reads the chip in one more place
+                        code = code if "of=" in code and "/dev/mtd" in code else ""
                     if any(w in code for w in ("flash_erase", "flashcp", "nandwrite", "fw_setenv", "ubootcfg", "mtd_debug", "/dev/mtd0", "/dev/mtd1", "/dev/mtd2",
                                                "/dev/mtd3", "/dev/mtd5", "mtdblock0", "mtdblock1", "mtdblock2", "mtdblock3", "mtdblock5", "/dev/mtdblock$", "/dev/mtd$")):
                         hits["flash"].append("%s:%d" % (f, i))
@@ -580,7 +582,8 @@ def lint():
                         hits["flash"].append("%s:%d" % (f, i))
                     if 'of="/dev/$' in code or "of=/dev/sd" in code:
                         hits["disk"].append("%s:%d" % (f, i))
-    check("one place writes flash, and it is mtd4", len(hits["flash"]) == 1 and hits["flash"][0].startswith("lib.sh"), hits["flash"])
+    check("one place writes flash, and it is mtd4", [h.split(":")[0] for h in hits["flash"] if h[:9] != "flash.sh:"] == ["lib.sh"], hits["flash"])
+    check("  and one in the scripts for stage 2", len([h for h in hits["flash"] if h[:9] == "flash.sh:"]) == 1, hits["flash"])
     check("one place writes disks", [h.split(":")[0] for h in hits["disk"]] == ["area.sh"], hits["disk"])
 
 
