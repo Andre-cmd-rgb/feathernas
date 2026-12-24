@@ -215,7 +215,7 @@ A PC hears "done" as soon as a file is in the memory of the NAS. When no disk ta
 RAID 0), `watch` stops the file system within 20 s (`trigger_fs_error` of ext4): from then on every copy fails at once with "write protected",
 and everything on the disk can still be read. Files of the last seconds before that may be lost although the PC has shown no error;
 the message says so. It comes first, because stopping can take long: md tries what was refused again, each 512 bytes alone, and until then nobody else
-gets an answer from the disk. For the message after the restart, `/etc/feather/disks-refused` is stored at once. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
+gets an answer from the disk. For the message after the restart, `/etc/feather/disks-refused` is stored at once, but on a very slow disk that takes many minutes as well. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
 warning (`spots`), and saving goes on. After a restart it works again, until something is lost again; then the disk has to be replaced.
 
 **The monthly comparison** of the two disks: if it finds places that are not the same, `watch` evens them out once (`repair` of md) and

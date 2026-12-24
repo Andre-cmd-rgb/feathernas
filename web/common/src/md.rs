@@ -61,7 +61,10 @@ fn one(name: &str, dir: &Path) -> Option<Array> {
     }
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         if let Some(part) = e.file_name().to_str().and_then(|n| n.strip_prefix("dev-")) {
-            let failed = get(&format!("dev-{part}/state")).contains("faulty");
+            // "faulty" next to one of the other two: only a new bad spot that is not noted on the disk yet
+            let state = get(&format!("dev-{part}/state"));
+            let is = |word: &str| state.split(',').any(|w| w == word);
+            let failed = is("faulty") && !is("in_sync") && !is("spare");
             a.parts.push(Part { name: part.to_string(), failed });
         }
     }
@@ -156,6 +159,10 @@ mod tests {
         let a = mirror("broken", &["md0/degraded=1", "md0/sync_action=idle", "md0/dev-sdb2/state=faulty"]);
         assert_eq!((a.places, a.working), (2, 1));
         assert!(!a.parts[0].failed && a.parts[1].failed);
+        let a = mirror("spot", &["md0/degraded=0", "md0/sync_action=idle", "md0/dev-sdb2/state=faulty,in_sync,blocked,write_error"]);
+        assert!(!a.parts[0].failed && !a.parts[1].failed);
+        let a = mirror("gone", &["md0/degraded=1", "md0/sync_action=idle", "md0/dev-sdb2/state=faulty,blocked,write_error,want_replacement"]);
+        assert!(a.parts[1].failed);
     }
 
     #[test]

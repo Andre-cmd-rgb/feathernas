@@ -54,7 +54,7 @@ guard() { # as long as this service lives, also when it hangs
 	while sleep 30 && kill -0 $$ 2> /dev/null; do
 		last=$(value $seen/looked)
 		[ -n "$last" ] && [ $(($(up) - last)) -gt 180 ] || continue
-		tell watch "The NAS cannot check itself at the moment, probably because a disk does not answer. Copy what is important to another computer, then restart the NAS."
+		tell watch "The NAS cannot check itself at the moment, probably because a disk does not answer. Copy what is important to another computer first: after a restart the files may not be reachable. Then restart the NAS."
 	done
 }
 # "ro" from the start, or "emergency_ro" after an error: ext4 then still says "rw" as well
@@ -166,7 +166,7 @@ stored() {
 		fi
 		if read_only $md || [ -e $seen/$md.refused ]; then stuck=1; fi
 	done
-	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS. If this message comes back, the disk has to be replaced."
+	[ -z "$stuck" ] || stuck="Nothing is saved any more: the disks do not accept new files. Files that were saved in the last minutes may be missing. Copy what is important to another computer first: after a restart the files may not be reachable. Then restart the NAS. If this message comes back, the disk has to be replaced."
 	tell readonly "$stuck"
 	[ -n "$stuck" ] || return 0
 	if [ ! -e $run/disks-refused ]; then
@@ -325,7 +325,7 @@ thrown_out() {
 	local out d
 	out=''
 	for d in /sys/block/md0/md/dev-*; do
-		case ",$(value "$d/state")," in *,faulty,*) ;; *) continue ;; esac
+		case ",$(value "$d/state")," in *,in_sync,* | *,spare,*) continue ;; *,faulty,*) ;; *) continue ;; esac # see "disks"
 		d=${d##*dev-} d=${d%%[0-9]*}
 		[ ! -e "/sys/block/$d" ] || out="$out $d"
 	done

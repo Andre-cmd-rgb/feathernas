@@ -27,7 +27,9 @@ stamp() { # unix time -> "24 December at 11:40"
 	[ ! -s /etc/feather/timezone ] || { read -r TZ < /etc/feather/timezone; export TZ; }
 	date -d "@$1" "+${2:-%e %B at %H:%M}" | sed 's/^ *//'
 }
-attr() { cat "/sys/block/$1/md/$2" 2> /dev/null; }
+# The value or nothing, never both a value and an error: these files vanish when a mirror is stopped, also while somebody reads them.
+# "cat" has written the value then and fails all the same, and "|| echo 0" would add a second one
+attr() { read -r attr < "/sys/block/$1/md/$2" && echo "$attr"; } 2> /dev/null
 running() { case $(attr "$1" array_state) in '' | clear | inactive) return 1 ;; esac; }
 degraded() { [ "$(attr "$1" degraded || echo 0)" -gt 0 ]; }
 examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : *\([^ ]*\).*/\1/p"; }
@@ -55,7 +57,8 @@ note_failed() { # and out of the mirror with it, or it could neither be tried ag
 	# The last one is never "failed": it has all the files. "watch" tells what is wrong with it
 	grep -q in_sync /sys/block/md0/md/dev-*/state 2> /dev/null || return 0
 	for d in /sys/block/md0/md/dev-*; do
-		case ",$(cat "$d/state" 2> /dev/null)," in *,faulty,*) ;; *) continue ;; esac
+		# md also writes "faulty" while a new bad spot is not noted on a slow disk yet, next to "in_sync" or "spare". That one is not out
+		case ",$(cat "$d/state" 2> /dev/null)," in *,in_sync,* | *,spare,*) continue ;; *,faulty,*) ;; *) continue ;; esac
 		d=${d##*dev-} d=${d%%[0-9]*}
 		[ -e "/sys/block/$d" ] && [ -z "$(gave_up "$d")" ] || continue
 		sn=$($lib/disk-name serial "$d")
