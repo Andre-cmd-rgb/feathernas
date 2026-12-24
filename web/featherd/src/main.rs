@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         #[cfg(any(test, not(target_arch = "arm")))]
         Some(kind) => {
             println!("Demo data on http://{listen}/   name: {}   password: {}", demo::NAME, demo::PASSWORD);
-            api::Source::Demo(demo::Demo::new(&kind))
+            api::Source::Demo(demo::Demo::new(&kind).into())
         }
         #[cfg(not(any(test, not(target_arch = "arm"))))]
         Some(_) => {

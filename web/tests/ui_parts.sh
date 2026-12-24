@@ -3,13 +3,14 @@
 # page's own code and style run against a made-up NAS, once in a wide window and once as on a phone.
 # Nothing is shown and nothing leaves this computer: the page is a local file.
 #   tests/ui_parts.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
+#   PAGE=FILE tests/ui_parts.sh     only writes the test page. Open it in any browser, the result is at the bottom
 set -eu
 cd "$(dirname "$0")/.."
-browser=${1:-}
+browser=${1:-} PAGE=${PAGE:-}
 for b in chromium chromium-browser google-chrome "/c/Program Files/Google/Chrome/Application/chrome.exe" "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"; do
 	[ -n "$browser" ] || ! command -v "$b" > /dev/null || browser=$b
 done
-[ -n "$browser" ] || { echo "SKIPPED: no browser"; exit 0; }
+[ -n "$browser$PAGE" ] || { echo "SKIPPED: no browser"; exit 0; }
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 {
@@ -66,7 +67,8 @@ const by = (text, root = all('dialog').pop() || document) => [...root.querySelec
 const key = k => { const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); document.activeElement.dispatchEvent(e); return e.defaultPrevented; };
 const type = (el, text) => { el.focus(); el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); };
 const go = async p => { location.hash = p; await wait(100); };
-const inWindow = el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; };
+const near = (a, b) => Math.abs(a - b) < 1;
+const inWindow = el => { const r = el.getBoundingClientRect(); return r.left > -1 && r.top > -1 && r.right < innerWidth + 1 && r.bottom < innerHeight + 1; };
 const phone = innerWidth < 700;
 
 async function test() {
@@ -111,8 +113,9 @@ async function test() {
 	dad.focus(); key('ArrowDown'); await wait(300);
 	const menu = $('.menu'), at = () => document.activeElement.querySelector('span')?.firstChild.textContent;
 	ok(dad.getAttribute('aria-expanded') === 'true' && document.activeElement.getAttribute('role') === 'option' && document.activeElement.getAttribute('aria-selected') === 'true' && at() === 'Can open', 'the dropdown opens at the present choice');
-	ok(inWindow(menu) && d.getBoundingClientRect().top === top, 'inside the window of the browser, and nothing else moves');
-	ok(phone === (Math.round(menu.getBoundingClientRect().bottom) === innerHeight), phone ? 'as a sheet from below' : 'under its button');
+	ok(getComputedStyle(menu, '::backdrop').backgroundColor.endsWith(', 0)') === !phone, 'on a big screen it does not darken what is behind it');
+	ok(inWindow(menu) && near(d.getBoundingClientRect().top, top), 'inside the window of the browser, and nothing else moves');
+	ok(phone === near(menu.getBoundingClientRect().bottom, innerHeight), phone ? 'as a sheet from below' : 'under its button');
 	key('ArrowDown'); key('ArrowDown'); const end = at(); key('Home'); const home = at(); key('End'); key('ArrowUp');
 	ok(end === 'Can change' && home === 'No access' && at() === 'Can open', 'arrows, Home and End', [end, home, at()]);
 	for (const c of 'can c') key(c);
@@ -169,7 +172,8 @@ async function test() {
 		const p = pick('Edge', [...LEVELS, ...LEVELS.map(l => [l[0] + 2, l[1], l[2]]), ...LEVELS.map(l => [l[0] + 3, l[1], l[2]])], 'read');
 		p.style.cssText = 'position:fixed;width:9rem;' + css;
 		document.body.append(p);
-		p.click(); await wait(250);
+		p.click(); await wait(50);
+		await Promise.all($('.menu').getAnimations().map(a => a.finished));
 		if (!inWindow($('.menu')) || $('.menu').getBoundingClientRect().height < 100) cut.push(css);
 		key('Escape'); p.remove();
 	}
@@ -183,6 +187,7 @@ test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').tex
 </script>
 X
 } > "$t/page.html"
+[ -z "$PAGE" ] || { sed 's/<pre id="log" hidden>/<pre id="log" style="margin:8rem 1rem">/' "$t/page.html" > "$PAGE"; exit 0; }
 win() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 page=$(win "$t/page.html")
 bad=0

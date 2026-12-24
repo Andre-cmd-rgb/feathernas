@@ -32,7 +32,7 @@ const PRESS_SECONDS: u64 = 300;
 pub enum Source {
     System(Sys),
     #[cfg(any(test, not(target_arch = "arm")))]
-    Demo(Demo),
+    Demo(Box<Demo>),
 }
 
 pub struct App {
@@ -415,7 +415,7 @@ mod tests {
 
     impl Browser {
         fn new(kind: &str) -> Browser {
-            let app = App::new(Source::Demo(Demo::new(kind)), Settings::default());
+            let app = App::new(Source::Demo(Demo::new(kind).into()), Settings::default());
             Browser { app, cookie: None, token: None, ip: [192, 168, 1, 7].into() }
         }
 

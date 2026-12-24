@@ -187,7 +187,7 @@ main { display: block; min-width: 0; transition: opacity .2s; }
 dialog { position: fixed; inset: 0; margin: auto; padding: 0; width: min(31rem, 100vw - 2rem); max-width: none; height: fit-content; max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 1px solid var(--line); border-radius: var(--R); background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 dialog[open] { display: flex; flex-direction: column; animation: rise .16s ease-out; }
 dialog::backdrop { background: rgb(8 18 25 / .5); animation: fade .16s; }
-dialog:not(.menu) ~ dialog::backdrop { background: rgb(8 18 25 / .35); }
+dialog:not(.menu) ~ dialog:not(.menu)::backdrop { background: rgb(8 18 25 / .35); }
 @keyframes rise { from { opacity: 0; transform: translateY(.6rem); } }
 @keyframes fade { from { opacity: 0; } }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem .75rem .25rem 1.25rem; }

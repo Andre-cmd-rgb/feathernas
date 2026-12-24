@@ -83,8 +83,9 @@ const day = t => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric'
 const and = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 
 const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+  now: {},
+  get(k) { try { return store.now[k] ?? JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
 };
 
 // --- Talking to the NAS ----------------------------------------------------------------------------
@@ -136,7 +137,8 @@ async function press(b, go) {
   }
 }
 const button = (text, go, cls = '', props) => {
-  const b = h('button', { type: 'button', class: 'btn ' + cls, onclick: () => press(b, go), ...props }, text);
+  // Safari does not give a pressed button the focus, so it could not come back later
+  const b = h('button', { type: 'button', class: 'btn ' + cls, onclick: () => { b.focus({ preventScroll: true }); press(b, go); }, ...props }, text);
   return b;
 };
 
@@ -193,8 +195,8 @@ function speak(text) {
 function say(text, kind = 'good', stay = kind !== 'good') {
   const el = h('div', { class: 'toast' }, icon(kind), h('div', {}, text), closer(() => el.remove()));
   const go = () => { el.matches(':hover') ? setTimeout(go, 1000) : el.remove(); };
-  // Only one piece of good news at a time
-  if (!stay) toasts.querySelector('.brief')?.remove();
+  // Only one piece of good news at a time, and nothing twice
+  [...toasts.children].forEach(t => { if ((!stay && t.classList.contains('brief')) || t.textContent === text) t.remove(); });
   el.classList.toggle('brief', !stay);
   toasts.append(el);
   // Also visible over a window that is still open
@@ -299,7 +301,10 @@ function lift(d, from = document.activeElement) {
     d.remove();
     if (from?.hasAttribute('aria-expanded')) from.setAttribute('aria-expanded', 'false');
     // The page may have been drawn again in the meantime
-    (from?.isConnected ? from : document.getElementById(from?.id) || document.getElementById('main'))?.focus();
+    const to = from?.isConnected ? from : document.getElementById(from?.id) || document.getElementById('main');
+    to?.focus();
+    // Safari sometimes needs a moment until the page behind the window can have the focus again
+    if (to && document.activeElement !== to) requestAnimationFrame(() => to.focus());
   };
   // The back button of a phone closes it too
   d.addEventListener('close', d.shut);
@@ -403,7 +408,7 @@ function pick(title, options, value) {
     items[options.findIndex(o => o[0] === b.value)].focus();
     if (key) find(key);
   };
-  b.addEventListener('click', () => show());
+  b.addEventListener('click', () => { b.focus({ preventScroll: true }); show(); });
   b.addEventListener('keydown', e => {
     const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
     if (!letter && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
