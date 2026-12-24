@@ -452,7 +452,7 @@ if (window.visualViewport) visualViewport.addEventListener('resize', () => {
 const LEVELS = [['none', 'No access', 'Cannot open the folder'], ['read', 'Can open', 'Can look at files and copy them'], ['write', 'Can change', 'Can also add, change and delete files']];
 const host = () => conf?.conf?.name || me.name || 'nas';
 const windows = share => '\\\\' + host() + '\\' + share;
-const mac = share => 'smb://' + host() + '.local/' + encodeURIComponent(share);
+const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
 const shares = () => conf?.conf?.shares || [];
@@ -1094,6 +1094,8 @@ function folders() {
   if (was && path.join('/') === was.join('/')) {
     if (!path.length) shareRows();
     drawFiles();
+    // Back from another page: much may have happened since
+    if (path.length && !filesView.isConnected) loadFiles();
     return filesView;
   }
   F.path = path;
@@ -1115,6 +1117,13 @@ function shareRows() {
   sortFiles(at);
 }
 
+// Answers can arrive late: another folder may be open by then, or something else selected. So all work remembers where it
+// began. `still`: nothing has changed since. `again`: reads the list once more, but only if it is this folder that is
+// open, and selects `names` only if nobody has chosen something else
+const begin = () => {
+  const path = F.path, pick = F.pick;
+  return { path, bin: !!F.head.bin, still: () => F.path === path && F.pick === pick, again: names => F.path.join('/') === path.join('/') && loadFiles(names, pick) };
+};
 let stopList = null;
 // Reads the list again. `select`: names that are new, they get selected. But only if nobody has selected something
 // else since `was`: a key that is pressed next must mean what the person has chosen
@@ -1184,7 +1193,7 @@ function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
   const step = (name, n) => [h('span', { 'aria-hidden': 'true' }, '›'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
   fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), path.map((p, i) => step(p, i + 1)));
-  setTitle(top ? 'Folders' : safe(here()));
+  if (page === 'folders') setTitle(top ? 'Folders' : safe(here()));
   fill(tools, top ? button('Add a folder', () => { addFolder(); }, 'main', { id: 'add-folder' })
     : write && !bin && [button('New folder', () => { newFolder(); }, '', { id: 'new' }), button('Upload', chooseFiles, 'main', { id: 'upload' })]);
   const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
@@ -1366,8 +1375,9 @@ function rowMenu(i, at) {
 }
 
 function chooseFiles() {
+  const at = begin();
   const input = h('input', { type: 'file', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: () => {
-    upload([...input.files].map(file => ({ dir: F.path, name: file.name, file })));
+    upload([...input.files].map(file => ({ dir: at.path, name: file.name, file })), at);
     input.remove();
   } });
   document.body.append(input);
@@ -1377,31 +1387,33 @@ function chooseFiles() {
 // Names that Windows cannot use. A file with one of them could not be opened there
 const badName = v => /[\\/:*?"<>|]/.test(v) ? 'These signs do not work in Windows: \\ / : * ? " < > |' : /[. ]$/.test(v) ? 'A name cannot end with a dot or a space.'
   : /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(v) ? 'Windows keeps this name for itself.' : new TextEncoder().encode(v).length > 240 && 'This name is too long.';
-// After a change: news at once, then the new list
-async function after(r, shut, text, select) {
+// After a change: news at once, then the new list. `at`: where it began
+async function after(r, shut, at, select, text) {
   if (!r.ok) return r.text;
-  shut?.();
-  await loadFiles(select);
+  shut();
+  await at.again(select);
   if (text) say(text);
 }
-const newFolder = () => dialog('New folder', shut => {
+const newFolder = (at = begin()) => dialog('New folder', shut => {
   const name = field('Name', { maxlength: 200, required: true, autocapitalize: 'words' }, '', v => badName(v.trim()));
-  return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Make it')), async () => after(await talk('new', F.path, { name: name.text() }), shut, '', [name.text()]));
+  return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Make it')), async () => after(await talk('new', at.path, { name: name.text() }), shut, at, [name.text()]));
 }, TYPE);
 
 function renameRow(r) {
-  const share = r[0] === 's', path = F.path;
+  const share = r[0] === 's', at = begin();
   if (share ? !r[4].editable : isBin(r) || inBin() || !canWrite()) return;
   const d = dialog('Rename', shut => {
     const name = field('Name', { value: r[1], maxlength: share ? 32 : 200, required: true }, '', v => v !== shown && badName(v.trim())), shown = name.input.value;
     return form(h('div', { class: 'body' }, name), windowFoot(shut, submit('Rename')), async () => {
       const to = name.text();
       if (name.input.value === shown) return shut();
-      if (share) return apply(() => { F.pick = new Set([to]); shut(); }, 'Renamed.', [['share', 'rename', r[1], to]]);
-      const done = await talk('name', path, { name: r[1], to });
+      if (share) return apply(() => { if (at.still()) { F.pick = new Set([to]); drawFiles(); } shut(); }, 'Renamed.', [['share', 'rename', r[1], to]]);
+      const done = await talk('name', at.path, { name: r[1], to });
+      if (!done.ok || !at.still()) return after(done, shut, at);
       // The next key must not mean the old name while the list is read again
-      if (done.ok) { r[1] = to; F.pick = new Set([to]); }
-      return after(done, shut, '', [to]);
+      r[1] = to;
+      F.pick = new Set([to]);
+      return after(done, shut, begin(), [to]);
     });
   }, TYPE);
   // The end of the name stays unless one wants to change it
@@ -1427,6 +1439,7 @@ async function moving(word, path, names, more, show, signal) {
   for (const name of names ? parts(names) : [[]]) {
     const go = extra => talk(word, path, { ...more, name, ...extra }, (_, now) => show(before + (now.n || 0)), signal);
     let r = await go();
+    all.undo = r.undo || all.undo;
     if (r.ask) {
       if (!await really(word === 'del' ? 'Delete for good?' : 'Put it back?', r.ask)) return { ...all, ok: false, text: word !== 'del' ? 'The rest stays in the recycle bin.' : before ? 'The rest was not deleted.' : 'Nothing was deleted.' };
       r = await go({ sure: 1 });
@@ -1456,7 +1469,7 @@ function removeRows(all) {
     return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
       apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
   }
-  const names = all.map(r => r[1]), path = F.path, same = () => F.path.join('/') === path.join('/');
+  const names = all.map(r => r[1]), at = begin(), { path } = at;
   const go = async how => {
     const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
@@ -1471,28 +1484,28 @@ function removeRows(all) {
     const r = await moving('del', path, names, how === 'bin' ? { how, id } : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
     b.end();
     const back = async () => {
-      const was = F.pick, b = busy('Putting back');
+      const now = begin(), b = busy('Putting back');
       listBox.focus();
       const r = await moving('undo', null, null, { id }, n => b.set(null, 'Putting back', n && count(n, 'file')));
       b.end();
       r.ok ? say('Everything is back.') : say(r.text || 'Not everything is back.', 'warn', true, r.undo && ['Try again', back]);
-      if (same()) loadFiles(names, was);
+      if (now.path.join('/') === path.join('/')) now.again(names); else at.again();
     };
     const undo = how === 'bin' && (r.undo || r.lost) && ['Undo', back];
     if (r.ok) say(how === 'bin' ? what(all) + ' moved to the recycle bin.' : 'Deleted.', 'good', false, undo);
     else if (r.stopped) say(how === 'bin' ? 'Stopped. Some of it may be in the recycle bin.' : 'Stopped. Some of it may be deleted.', 'info', true, undo);
     else say(r.text, 'bad', true, undo);
-    if (F.path === path && (!r.ok || F.path.length === 1)) loadFiles();
+    if (!r.ok || path.length === 1 || F.path !== path) at.again();
   };
   if (F.head.bin && !inBin()) return go('bin');
   return void sure('Delete ' + what(all) + ' for good?', inBin() ? 'This cannot be undone.' : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go('gone'); }, true);
 }
 async function putBack(all) {
-  const path = F.path, b = busy('Putting back');
-  const r = await moving('back', path, all.map(x => x[1]), {}, n => b.set(null, 'Putting back', n && count(n, 'file')));
+  const at = begin(), b = busy('Putting back');
+  const r = await moving('back', at.path, all.map(x => x[1]), {}, n => b.set(null, 'Putting back', n && count(n, 'file')));
   b.end();
   r.ok ? say(what(all) + (all.length === 1 ? ' is back where it was.' : ' are back where they were.')) : say(r.text || 'Not everything is back.', 'warn');
-  if (F.path === path) loadFiles();
+  at.again();
 }
 
 async function download(all) {
@@ -1580,6 +1593,7 @@ function folderWho(r) {
   const now = r[4] || { ...F.head.rights, own: false }, path = [...F.path.slice(1), r[1]].join('/'), above = placeOf(r[4] ? F.head.rights?.from : now.from);
   // Closed above is closed below, whatever the rules here say
   const closed = { ...(F.head.can && Object.fromEntries(Object.entries(F.head.rights.access).filter(e => e[1] === 'none').map(([u]) => [u, F.head.rights.from]))), ...now.shut };
+  const at = begin();
   let own = now.own;
   return dialog('Who can use ' + safe(r[1]) + '?', shut => {
     const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, notes = {}, before = own && people().map(u => u + '=' + start(u)).join();
@@ -1602,7 +1616,7 @@ function folderWho(r) {
       now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), guests, rows, more), windowFoot(shut, submit('Save')), async () => {
       const list = words(picks);
       if (own ? now.own && list.join() === before : !now.own) return shut();
-      return after(await change(['folder', own ? 'access' : 'same', F.path[0], path, ...(own ? list : [])]), shut, 'Saved.');
+      return after(await change(['folder', own ? 'access' : 'same', at.path[0], path, ...(own ? list : [])]), shut, at, undefined, 'Saved.');
     });
   });
 }
@@ -1635,25 +1649,26 @@ addEventListener('beforeunload', e => { if (up.xhr) e.preventDefault(); });
 
 // What to do with a name that is taken. Closing the window means: leave all of it
 const askTaken = (item, more, bin) => new Promise(done => {
-  const d = dialog('There is already ' + safe(item.name), shut => {
-    const all = more > 0 && toggle('The same for the other ' + more, 'Everything that is there already');
+  const d = dialog('There is already ' + safe(item.name) + (item.dir === F.path ? '' : ' in ' + safe(item.dir.at(-1))), shut => {
+    const all = more > 0 && toggle(more > 1 ? 'The same for the other ' + num(more, 0) : 'The same for the other one', more > 1 && 'Everything that is there already');
     const go = (text, how, cls) => button(text, () => { done([how, !!all && all.input.checked]); shut(); }, cls);
     return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).toLowerCase() + '.'),
       h('p', { class: 'soft' }, item.folder ? 'The other one is a folder, so it cannot be replaced.' : bin ? 'If you replace it, the old one goes to the recycle bin.' : 'If you replace it, the old one is gone for good. This folder has no recycle bin.'), all),
-      h('div', { class: 'foot' }, go('Skip', 'skip'), !item.folder && go('Replace', 'replace', bin ? '' : 'bad'), go('Keep both', 'both', 'main'))];
+      h('div', { class: 'foot' }, go('Skip', 'skip'), !item.folder && go('Replace', bin ? 'replace' : 'gone', bin ? '' : 'bad'), go('Keep both', 'both', 'main'))];
   });
   d.answer = () => done(['stop']);
 });
 
-async function upload(items) {
+// `at`: where it was dropped. By now another folder may be open, with or without a recycle bin
+async function upload(items, at = begin()) {
   // The others go on. A whole folder may be the reason
-  const why = x => [...x.dir.slice(F.path.length), x.name].map(badName).find(Boolean), odd = items.filter(why);
+  const why = x => [...x.dir.slice(at.path.length), x.name].map(badName).find(Boolean), odd = items.filter(why);
   if (odd.length) {
     say((odd.length === 1 ? safe(odd[0].name) + ' was' : count(odd.length, 'file') + ' were') + ' not uploaded. ' + (odd.length > 1 ? safe(odd[0].name) + ': ' : '') + why(odd[0]), 'warn');
     items = items.filter(x => !why(x));
   }
   if (!items.length) return;
-  const path = F.path, bin = F.head.bin, dirs = new Map();
+  const dirs = new Map();
   for (const x of items) {
     const k = x.dir.join('/');
     if (!dirs.has(k)) dirs.set(k, []);
@@ -1677,8 +1692,8 @@ async function upload(items) {
   left = taken.length;
   for (const x of taken) {
     left--;
-    if (!how || (how === 'replace' && x.folder)) {
-      const [now, same] = await askTaken(x, left, bin);
+    if (!how || (how !== 'skip' && how !== 'both' && x.folder)) {
+      const [now, same] = await askTaken(x, left, at.bin);
       if (now === 'stop') return say('Nothing was uploaded.', 'info');
       x.how = now;
       if (same) how = now;
@@ -1688,7 +1703,7 @@ async function upload(items) {
   if (up.xhr || !up.list.length) return;
 
   let done = 0, n = 0, stopped = false, wrong = '';
-  const start = Date.now(), names = [];
+  const start = Date.now(), names = [], fresh = {};
   const b = busy('Uploading', () => { stopped = true; up.xhr?.abort(); });
   while (up.list.length && !stopped && !wrong) {
     const x = up.list.shift(), all = () => done + x.file.size + up.list.reduce((a, y) => a + y.file.size, 0);
@@ -1697,7 +1712,7 @@ async function upload(items) {
       const whole = all(), at = done + sent, t = (Date.now() - start) / 1000, more = up.list.length;
       b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
     });
-    if (r.ok) { done += x.file.size; if (x.dir === path) names.push(r.name); } else if (!stopped) wrong = r.text;
+    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!stopped) wrong = r.text;
   }
   const rest = up.list.length;
   up.list = [];
@@ -1706,11 +1721,13 @@ async function upload(items) {
   if (stopped) say('Stopped. What was complete is on the NAS.', 'info');
   else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'file') + ' were not uploaded.' : ''), 'bad');
   else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
-  if (F.path !== path) return;
+  // Whatever folder is open now: is there something new in it, or below it?
+  const open = F.path.join('/');
+  if (!F.path.length || !Object.keys(fresh).concat(at.path.join('/')).some(k => (k + '/').startsWith(open + '/'))) return;
   // They are marked, but not selected: who has selected something in the meantime wants to go on with that
-  F.fresh = new Set(names);
+  F.fresh = new Set(fresh[open]);
   await loadFiles();
-  if (!F.pick.size && names.length) { toRow(F.rows.findIndex(r => F.fresh.has(r[1]))); drawRows(); }
+  if (!F.pick.size && F.fresh.size) { toRow(F.rows.findIndex(r => F.fresh.has(r[1]))); drawRows(); }
 }
 const timeLeft = sec => sec < 60 ? 'less than a minute left' : 'about ' + span(sec) + ' left';
 // The only thing here that is not `fetch`: only this way a browser tells how much was sent
@@ -1727,22 +1744,35 @@ const sendFile = (x, tell) => new Promise(done => {
 
 // Files and whole folders that are dropped on the page
 async function dropped(data) {
-  const path = F.path, items = [], dirs = [];
+  const at = begin(), { path } = at, items = [], dirs = [];
   const look = async (entry, dir) => {
     if (entry.isFile) items.push({ dir, name: entry.name, file: await new Promise((r, j) => entry.file(r, j)) });
     else {
       const below = [...dir, entry.name], reader = entry.createReader();
+      below.up = dir;
       dirs.push(below);
       // The browser hands them over in portions
       for (let part; (part = await new Promise((r, j) => reader.readEntries(r, j))).length;) for (const e of part) await look(e, below);
     }
   };
   // Both have to be asked for at once, later the browser has forgotten them
-  const all = [...data.items].filter(i => i.kind === 'file').map(i => [i.webkitGetAsEntry?.(), i.getAsFile()]);
-  try { for (const [e, file] of all) if (e?.isDirectory) await look(e, path); else if (file) items.push({ dir: path, name: file.name, file }); } catch { return say('The browser could not read these files.', 'bad'); }
-  for (const d of dirs) if (!d.slice(path.length).some(badName)) await talk('new', d.slice(0, -1), { name: d[d.length - 1] });
-  if (dirs.length && !items.length) return loadFiles();
-  upload(items);
+  const given = [...data.items].filter(i => i.kind === 'file').map(i => [i.webkitGetAsEntry?.(), i.getAsFile()]);
+  try { for (const [e, file] of given) if (e?.isDirectory) await look(e, path); else if (file) items.push({ dir: path, name: file.name, file }); } catch { return say('The browser could not read these files.', 'bad'); }
+  // A folder may be there already, perhaps with other capital letters. Then everything goes into that one
+  const real = new Map([[path, path]]);
+  for (const d of dirs) {
+    const up = real.get(d.up), name = d[d.length - 1];
+    if (!up || badName(name)) continue;
+    const r = await talk('new', up, { name });
+    if (!r.ok && !r.folder) {
+      const old = await talk('check', up, { name });
+      if (!old.folders?.length) { say(safe(name) + ' was not uploaded. ' + r.text, 'bad'); continue; }
+    }
+    real.set(d, [...up, r.folder || name]);
+  }
+  const all = items.filter(x => real.has(x.dir) || x.dir.slice(path.length).some(badName)).map(x => ({ ...x, dir: real.get(x.dir) || x.dir }));
+  if (!all.length) return at.again();
+  upload(all, at);
 }
 let over = 0;
 const mayDrop = e => page === 'folders' && [...e.dataTransfer.types].includes('Files') && canWrite() && !inBin() && !document.querySelector('dialog');

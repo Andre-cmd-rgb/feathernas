@@ -117,7 +117,7 @@ The page cuts long lists of names into several requests, each under 120 KB.
 |---|---|---|
 | `list` | `path` | first `{"can":"write","bin":true,"free":727400000000,"rights":{...}}`, then one line per entry, in any order: `["d","Name",TIME,SIZE]` or `["f",...]`, then `{"ok":true}`. `can`: what I may do here (`none`, `read`, `write`). `bin`: the shared folder has a recycle bin. `free`: bytes, or `null`. `rights`: who can use this folder, see below. A folder **with rules of its own** has its `rights` as a fifth value; every other one has those of the folder that is listed. The first 100 entries are sent at once |
 | `count` | `path` | every quarter of a second `{"files":3,"folders":0,"bytes":10}`, at the end the same with `"ok":true`. After 60 s it ends with `"more":true` as well: "more than ..." |
-| `new` | `path` `name` | makes a folder. Fails if the name is taken |
+| `new` | `path` `name` | makes a folder. If the name is taken by a folder: `{"ok":false,"text":"...","folder":"House"}`, with the name as it is on the disk. The page goes on with that one when somebody uploads a folder `HOUSE`. Without `folder` something else has the name |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
 | `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. Before an upload |
 | `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400`. In the recycle bin everything is for good |
@@ -180,8 +180,11 @@ The body is the file, any size (up to 15 digits), with `Content-Length`. Everyth
 | `how=` | If the name is taken |
 |---|---|
 | `new` | `409`, and nothing changes. The page then asks |
-| `replace` | the old file goes to the recycle bin. Without one it is gone for good, and the page says so before. Only a file is replaced: `400` if there is a folder, or for the recycle bin |
+| `replace` | the old file goes to the recycle bin. Without one: `400`, nothing changes |
+| `gone` | the old file is gone for good. The page sends it only after it has said so. If there is a bin after all, it may go there |
 | `both` | the new one becomes `name (2).ext` |
+
+Any other `how` is `400`. Only a file is replaced: `400` if there is a folder, or for the recycle bin.
 
 Answer: `{"ok":true,"name":"the name it has now"}`, **only after `fsync` of the file and its folder**: somebody may delete the original next.
 `400` with a sentence: no right, no space, the disk refuses. After an answer that comes before the whole body was read, the server
@@ -191,6 +194,8 @@ the session, so that a long film does not end it.
 
 ### What stays of all this in the page
 - An action works on exactly the things that were on the screen when its menu, its question or the properties opened.
+- An answer that arrives late, when another folder is open or something else selected, changes nothing there (`begin` in `app.js`).
+- What a question has promised is what is sent, also if the folder has changed since.
 - An upload marks what is new, but never changes what is selected. A held key does things once. After Del nothing is selected.
 - `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
 

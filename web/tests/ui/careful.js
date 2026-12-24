@@ -25,6 +25,8 @@ async function test() {
 		if (word === 'count') return [{ files: 1, folders: 0, bytes: 1, ok: true }];
 		if (word === 'check') return [{ ok: true, free: 5e11, taken: names.filter(n => tree[path].some(r => r[1] === n)), folders: names.filter(n => tree[path].some(r => r[1] === n && r[0] === 'd')) }];
 		if (word === 'del') { const x = new Set(names); later[id] = [path, [...(later[id]?.[1] || []), ...tree[path].filter(r => x.has(r[1]))]]; tree[path] = tree[path].filter(r => !x.has(r[1])); return [{ ok: true, undo: id }]; }
+		if (word === 'name') { tree[path].find(r => r[1] === names[0])[1] = q('to')[0]; return [{ ok: true }]; }
+		if (word === 'new') { const old = tree[path].find(r => r[0] === 'd' && r[1].toLowerCase() === names[0].toLowerCase()); if (old) return [{ ok: false, text: 'There is already something with that name.', folder: old[1] }]; tree[path].push(['d', names[0], T0, 0]); tree[path + '/' + names[0]] = []; return [{ ok: true }]; }
 		if (word === 'undo') { tree[later[id][0]].push(...later[id][1]); return [{ ok: true }]; }
 		return [{ ok: true }];
 	};
@@ -151,6 +153,49 @@ async function test() {
 		press('a.jpg'); press('b.jpg', { ctrlKey: true }); press('b.jpg', { ctrlKey: true }); ok(picked() === 'a.jpg', 'taken in and out again', picked()); key('F2'); await wait(50); ok($('dialog input')?.value === 'a.jpg', '23: F2 renames the one that is selected', $('dialog input')?.value); key('Escape');
 		press('a.jpg'); $('#files').focus(); key2('ArrowDown', { ctrlKey: true }); key2('ArrowDown', { ctrlKey: true }); key2(' ', { ctrlKey: true }); ok(picked() === 'a.jpg,c.jpg', '23: with Ctrl, keys can select two files that are not neighbours', picked());
 		ok(at('2026').querySelector('[role=img]')?.getAttribute('aria-label') === 'Folder' && /Picture/.test(at('a.jpg').querySelector('[role=img]')?.getAttribute('aria-label')) && $('[aria-label^="Sort by name. Now A to Z"]'), '23: a screen reader hears what a row is and how the list is sorted');
+	});
+	// The second look at the same day. An answer that arrives late must not touch what is open by then
+	const late = async go2 => { slow = 400; go2(); await wait(50); slow = 0; await go('folders/Photos/2026'); await wait(150); };
+	await one('S1 rename', async () => {
+		tree['Photos/2026'].push(f('b2.jpg')); press('b.jpg'); key('F2'); await wait(50); type($('dialog input'), 'b2.jpg'); await late(() => by('Rename').click()); press('in.jpg'); await wait(600);
+		ok(picked() === 'in.jpg' && F.path.join('/') === 'Photos/2026', 'S1: a late answer to Rename changes nothing in another folder', picked()); key('Delete'); await wait(100); ok(dels() === 'in.jpg', 'S1: Del deletes what was selected', dels());
+	});
+	await one('S1 new folder', async () => {
+		tree['Photos/2026'].push(['d', 'Same', T0, 0]); by('New folder').click(); await wait(50); type($('dialog input'), 'Same'); await late(() => by('Make it').click()); press('in.jpg'); await wait(600); ok(picked() === 'in.jpg', 'S1: nor does New folder', picked());
+	});
+	await one('S1 undo, put back', async () => {
+		tree['Photos/2026'].push(f('b.jpg')); press('b.jpg'); key('Delete'); await wait(100); await late(() => by('Undo').click()); press('in.jpg'); await wait(600); ok(picked() === 'in.jpg' && /Everything is back/.test(said()), 'S1: nor Undo', [picked(), said()]);
+		press('in.jpg'); key('Delete'); await wait(100); by('Undo').click(); press('b.jpg'); await wait(300); ok(picked() === 'b.jpg', 'S1: nor in the same folder, if something else was selected meanwhile', picked());
+	});
+	await one('S1 shared folder', async () => {
+		await go('folders'); press('Photos'); key('F2'); await wait(50); type($('dialog input'), 'in.jpg'); nas.slow = 300; by('Rename').click(); await wait(20); await go('folders/Photos/2026'); await wait(1500); nas.slow = 0; ok(!picked(), 'S1: nor the new name of a shared folder', picked());
+	});
+	await one('S1 another page', async () => {
+		press('b.jpg'); key('F2'); await wait(50); type($('dialog input'), 'b3.jpg'); slow = 300; by('Rename').click(); await wait(20); await go('disks'); await wait(800); slow = 0; ok(/^Disks/.test(document.title), 'S1: nor the title of another page', document.title); tree.Photos.push(f('later.jpg')); await go('folders/Photos'); await wait(200); ok(at('later.jpg'), 'S1: and the list is read again when one comes back');
+	});
+	await one('S1 two uploads', async () => {
+		arrives = 500; upload([file('one.jpg')]); await wait(50); await go('folders/Photos/2026'); await wait(50); upload([file('two.jpg')]); await wait(1500); arrives = 60; ok(at('two.jpg'), 'S1: a second upload into another folder shows up there', all('.file b').map(b => b.textContent));
+	});
+	await one('S2 the promise', async () => {
+		nas.state.conf.shares = [...nas.state.conf.shares, { ...nas.state.conf.shares[0], name: 'Docs', path: '/srv/data/Docs', bin: false }]; nas.live.rev += 'x'; await wait(2500); tree.Docs = [f('x.txt')]; tree['Docs/Trip'] = []; bin = false; await go('folders/Docs'); await wait(200);
+		const entry = { isDirectory: true, name: 'Trip', createReader: () => ({ readEntries: done => done([]) }) }; slow = 300; dropped({ items: [{ kind: 'file', webkitGetAsEntry: () => entry, getAsFile: () => null }, { kind: 'file', webkitGetAsEntry: () => null, getAsFile: () => file('x.txt').file }] }); await wait(50); bin = true; await go('folders/Photos'); await wait(1500); slow = 0;
+		ok(/already x\.txt in Docs/.test($('dialog')?.textContent) && /gone for good/.test($('dialog').textContent), 'S2: the question is about the folder it was dropped on', $('dialog')?.textContent); puts.length = 0; by('Replace').click(); await wait(300); ok(/^path=Docs\/x\.txt&how=gone/.test(puts[0]), 'S2: and what was promised is what is sent', puts);
+		await go('folders/Photos'); await wait(100); puts.length = 0; upload([file('a.jpg')]); await wait(100); ok(/goes to the recycle bin/.test($('dialog').textContent), 'S2: with a recycle bin it says so'); by('Replace').click(); await wait(300); ok(/how=replace/.test(puts[0]), 'S2: and sends that', puts);
+		nas.state.conf.shares.pop(); nas.live.rev += 'x'; await wait(2500);
+	});
+	await one('S3 HOUSE and House', async () => {
+		tree.Photos.push(['d', 'House', T0, 0]); tree['Photos/House'] = [['d', 'Old', T0, 0]]; tree['Photos/House/Old'] = [f('plan.jpg')]; puts.length = 0;
+		const dir = (name, kids) => ({ isDirectory: true, name, createReader: () => { let n = 0; return { readEntries: done => done(n++ ? [] : kids) }; } }), leaf = name => ({ isFile: true, name, file: done => done(file(name).file) });
+		dropped({ items: [{ kind: 'file', webkitGetAsEntry: () => dir('HOUSE', [leaf('new.jpg'), dir('OLD', [leaf('deep.jpg')]), dir('What?', [dir('sub', [leaf('lost.jpg')])])]), getAsFile: () => null }] }); await wait(900);
+		ok(puts.map(p => p.split('&')[0]).join() === 'path=Photos/House/new.jpg,path=Photos/House/Old/deep.jpg', 'S3: a folder that is there in other letters gets what is dropped', puts); ok(/lost\.jpg was not uploaded/.test(said()), 'S3: what is in a folder with a bad name is not forgotten without a word', said());
+		tree.Photos.push(f('Trip')); puts.length = 0; all('#toasts button[aria-label=Close]').forEach(b => b.click()); answer.new = [{ ok: false, text: 'There is already something with that name.' }]; dropped({ items: [{ kind: 'file', webkitGetAsEntry: () => dir('Trip', [leaf('x.jpg')]), getAsFile: () => null }] }); await wait(400); ok(!puts.length && /Trip was not uploaded\. There is already/.test(said()), 'S3: and a file in the way is named', said());
+	});
+	await one('S4 Cancel, then again', async () => {
+		press('a.jpg'); key('Delete'); await wait(100); answer.undo = [{ ok: false, ask: 'Other people can use that place. Put it back all the same?', undo: did[0].id, left: ['a.jpg'] }]; by('Undo').click(); await wait(200); by('Cancel').click(); await wait(200); ok(/stays in the recycle bin/.test(said()) && by('Try again'), 'S4: after No one can still change one’s mind', said()); by('Try again').click(); await wait(200); ok(/Everything is back/.test(said()), 'S4: and it works', said());
+	});
+	await one('Mac and phone', async () => {
+		Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh', configurable: true }); tree['Photos/2026'].push('["f","caf\\udce9 1.txt",1798106400,5]', ['d', 'a b', T0, 0]); await go('folders/Photos/2026'); await wait(200); press('a b'); await wait(50); const text = () => ($('dialog.menu') || $('.side')).textContent;
+		if (innerWidth >= 1000) { ok(/smb:\/\/nas\.local\/Photos\/2026\/a%20b/.test(text()), 'the address of a folder in a share, for a Mac', text()); press('caf� 1.txt'); await wait(50); ok(/caf%e9%201\.txt/.test(text()), 'also if its name is not UTF-8', text()); } delete navigator.userAgent;
 	});
 	function picked2() { return F.rows.filter(r => F.pick.has(r[1])); }
 }
