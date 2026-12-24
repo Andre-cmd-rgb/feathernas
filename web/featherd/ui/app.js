@@ -482,7 +482,7 @@ function worries() {
   if (!live.volumes.length) bad.push(['The disks are not available. Nobody can open the folders.', 'disks']);
   for (const a of live.arrays) {
     if (!isMirror(a) || a.working >= a.places) continue;
-    if (a.work?.kind === 'recovery') warn.push(['The new disk is being filled. Until then there is only one copy of your files.', 'disks']);
+    if (a.work?.kind === 'recovery') warn.push(['The second disk is being filled. Until then there is only one copy of your files.', 'disks']);
     // The NAS itself says it if a disk has stopped working
     else if (!live.alerts.some(t => STOPPED.test(t))) bad.push(['One disk is missing from the mirror. ' + ONE_COPY, 'disks']);
   }
@@ -716,7 +716,7 @@ function progress(cls) {
     name.textContent = {
       // After a power cut, a mirror that is older than its first check does this too, but only for a moment
       resync: conf?.check ? 'Making both disks equal again' : 'Copying your disks for the first time',
-      recovery: 'Filling the new disk', check: 'Comparing the two disks',
+      recovery: 'Copying everything to the second disk', check: 'Comparing the two disks',
     }[w.kind] || 'The mirror is busy';
     time.textContent = w.minutes ? left(w.minutes) : w.done == null ? 'Waiting' : '';
     bar.set(w.done == null ? null : w.done / 10);
@@ -1086,7 +1086,7 @@ function settings() {
     box('Updates',
       u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
         sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
-      line(c.version ? called(c) : 'Version unknown', no ? [no.late && icon('warn', '1rem'), ' ', no.text] : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
+      line(c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
         c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
       c.other_version && line('Version before', c.other_version, opener('undo', 'Go back', () =>
         sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),

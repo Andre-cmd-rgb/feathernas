@@ -118,6 +118,10 @@ async function test() {
 	okFor('').click(); await say([], []);
 	ok($('h1').textContent === 'Everything is fine' && /has been on for/.test($('main').innerText), 'and then nothing is left');
 
+	await say(['The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS.', 'Another one.'], []);
+	ok(all('.worry').every(w => w.getBoundingClientRect().right <= innerWidth), 'a long message stays on the screen');
+	await say([], []);
+
 	// A disk that has stopped working
 	nas.live.arrays[0].working = 1; nas.live.arrays[0].disks = ['sda']; nas.state.scan.disks[1].failed = 1798100000; nas.live.rev = '3a';
 	await say(['Disk 2 stopped working on 24 December. Replace it, or try it again.'], []); await wait(1000);
@@ -272,10 +276,11 @@ page=$(win "$t/page.html")
 bad=0
 for size in 1280,800 500,740 2560,1440; do
 	"$browser" --headless --disable-gpu --no-first-run --no-sandbox --user-data-dir="$(win "$t/profile-$size")" --window-size=$size \
-		--virtual-time-budget=60000 --dump-dom "file:///${page#/}" 2> /dev/null | tr -d '\r' > "$t/dom"
+		--virtual-time-budget=180000 --dump-dom "file:///${page#/}" 2> /dev/null | tr -d '\r' > "$t/dom"
 	sed -n '/<pre id="log"/,/^END/p' "$t/dom" | sed 's/<[^>]*>//g' > "$t/log"
 	echo "--- window of ${size/,/ x }"
 	grep -E '^(ok|FAILED|    at) ' "$t/log" || true
+	grep -q "^END" "$t/log" || echo "FAILED   the test did not come to its end"
 	if grep -q '^FAILED' "$t/log" || ! grep -q '^END' "$t/log"; then bad=1; fi
 done
 [ $bad = 0 ] && echo "all parts work" || { echo "FAILED"; exit 1; }
