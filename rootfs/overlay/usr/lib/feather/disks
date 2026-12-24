@@ -407,7 +407,8 @@ parted() {
 
 # A disk came back (cable, tray): put it into the mirror again
 readd() {
-	running md0 && [ "$mode" = mirror ] || return 0
+	told='' # is there something to say about the other disk? If not, what was said before is over: it is not there any more, or nothing is in use
+	running md0 && [ "$mode" = mirror ] || { rm -f $alerts/mirror; return 0; }
 	if [ -e $run/only-read-md0 ]; then
 		# Nothing can be filled from a disk that does not take md's own notes. And never choose the older files, or erase them
 		that=$(in_mirror)
@@ -417,7 +418,9 @@ readd() {
 			what="has your files as they were on $(stamp "$(last_used "$p")"). If you need those: shut the NAS down, take $($lib/disk-name "${that%%[0-9]*}") out and start it again. Do not erase either of them."
 			! half_filled "$p" || what="was just being filled and has only a part of your files. It is not used. Copy your files to another computer now."
 			alert mirror "$($lib/disk-name "${p%%[0-9]*}") $what"
+			told=1
 		done
+		[ -n "$told" ] || rm -f $alerts/mirror
 		return 0
 	fi
 	note_failed
@@ -428,6 +431,9 @@ readd() {
 		that=$(in_mirror)
 		[ -n "$that" ] || return 0 # it has stopped meanwhile
 		if ! belongs "$that" "$p"; then # a person must choose, "replace" erases it
+			# Unless one of them was pulled out just now. Its partition goes first, and the next event comes at once
+			[ -n "$(own_name "$that")" ] && [ -n "$(own_name "$p")" ] || continue
+			told=1
 			# Since when each went on without the other: the time of the disk in use. The one of the other disk would be too late
 			set -- $(note_of "$that")
 			[ "${1:-}" = - ] || set -- - "$(cat $run/used-before 2> /dev/null)"
@@ -438,11 +444,12 @@ readd() {
 		elif [ -n "$(gave_up "${p%%[0-9]*}")" ]; then : # there is a message already
 		elif mdadm --manage /dev/md0 --re-add "/dev/$p"; then # it only misses changes
 			echo "$p is back in the mirror"
-			rm -f /run/feather/alerts/mirror
 		else
+			told=1
 			alert mirror "$($lib/disk-name "${p%%[0-9]*}") cannot be used in the mirror any more. Add it again as a new disk, or replace it."
 		fi
 	done
+	[ -n "$told" ] || rm -f $alerts/mirror
 }
 
 # --- Information ---
