@@ -13,6 +13,7 @@ mod http;
 mod nas_files;
 mod os;
 mod page;
+mod past;
 mod sys;
 mod undo;
 mod zip;
@@ -87,7 +88,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    serve(listener, Arc::new(App::new(source, set)));
+    let app = Arc::new(App::new(source, set));
+    let watcher = app.clone();
+    if let Err(e) = std::thread::Builder::new().stack_size(STACK).spawn(move || watcher.keep_the_past()) {
+        feather_common::log!("featherd: the graphs stay empty: {e}");
+    }
+    serve(listener, app);
     ExitCode::FAILURE
 }
 
@@ -98,7 +104,7 @@ struct Slot {
     trusted: Arc<AtomicBool>,
 }
 
-/// One small thread per connection. Nobody connected means nothing runs.
+/// One small thread per connection. Nobody connected means that only the numbers for the graphs are written down.
 fn serve(listener: TcpListener, app: Arc<App>) {
     let slots: Arc<Mutex<Vec<Slot>>> = Arc::default();
     loop {

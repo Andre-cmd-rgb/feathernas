@@ -48,7 +48,8 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
 | Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
-| Processor time in 10 s without visitors | none | 0 ticks, both |
+| Processor time without visitors | below 0.2 % | see `tests/e2e.sh`. Only the numbers for the graphs, every 2 s |
+| Memory for the graphs | | 38 KB, always the same |
 | Whole page, one request | under 48 KB | 44 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
@@ -89,6 +90,12 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
   `tests/ui/looks.js` measures all text on every page.
 - Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, the page is as
   wide as the window. Its parts stay small, and Home fills the window without scrolling.
+- **The graphs are never empty.** `featherd` writes the numbers down all the time (`featherd/src/past.rs`): every 2 seconds for 10 minutes,
+  and for each minute of 24 hours the mean and the highest value. Two rings of a fixed size in memory, filled from `/proc` and
+  `/run/feather/board.json`, so no disk is asked. They begin again when the NAS or `featherd` starts. The page gets them with its first
+  answers (`/api/past`), and again whenever it has missed something, for example after a sleep of the PC.
+- Nothing looks like the browser: scroll bars, fields, switches, dropdowns, hints and focus rings are ours. `overflow: scroll` is never
+  used, because it draws a bar also where there is nothing to scroll. `tests/ui/bars.js` looks for that.
 - `state` is asked for only when something changed, and the page is drawn again only if the answer is different.
 
 ## Files: what the page and the server say to each other

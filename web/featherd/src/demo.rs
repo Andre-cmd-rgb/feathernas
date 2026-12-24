@@ -2,6 +2,7 @@
 //! names, folders and access are the real ones. Not part of the program for the NAS.
 
 use crate::demo_files::DemoFiles;
+use crate::past::{Past, STEP};
 use feather_common::cmd::{secret_lines, Cmd, Mode};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
@@ -78,6 +79,24 @@ fn sine(ms: u128, period: u64) -> u64 {
     let (i, f) = ((p / 1000) as usize, p % 1000);
     (S[i] * (1000 - f) + S[i + 1] * f) / 1000
 }
+
+// Bytes per second and processor in per cent at a moment, in milliseconds since the start of the demo
+fn to_pc(t: u128) -> u64 {
+    if (t / 1000 + 20) % 60 < 38 { 58_000_000 + 9_000 * sine(t, 9_000) } else { 300_000 + 900 * sine(t, 7_000) }
+}
+fn to_nas(t: u128) -> u64 {
+    if (t / 1000 + 31) % 50 < 16 { 24_000_000 + 6_000 * sine(t, 5_000) } else { 2_000_000 + 2_000 * sine(t, 11_000) }
+}
+fn busy(t: u128) -> u64 {
+    24 + sine(t, 13_000) / 40
+}
+fn programs(t: u128) -> u64 {
+    96_000 + sine(t, 40_000) * 6
+}
+/// The waves above are the same again after this time, so the past of the demo can be before its start
+const AGAIN: u64 = 1_801_800_000;
+/// How much there was to do 0, 1, 2 ... hours ago, in per cent
+const HOURS: [u64; 24] = [100, 70, 5, 60, 90, 30, 0, 0, 0, 0, 0, 0, 0, 0, 4, 40, 80, 100, 65, 10, 45, 5, 0, 55];
 
 impl Demo {
     pub fn new(kind: &str) -> Demo {
@@ -174,10 +193,8 @@ impl Demo {
         let i = self.lock();
         let s = ms / 1000;
         // Sent and received bytes are sums, so add up what the waves below would have moved
-        let sum = |f: &dyn Fn(u128) -> u64| (0..s).map(|t| f(t * 1000)).sum::<u64>() + f(ms) * (ms % 1000) as u64 / 1000;
-        let down = |t: u128| if (t / 1000 + 20) % 60 < 38 { 58_000_000 + 9_000 * sine(t, 9_000) } else { 300_000 + 900 * sine(t, 7_000) };
-        let up = |t: u128| if (t / 1000 + 31) % 50 < 16 { 24_000_000 + 6_000 * sine(t, 5_000) } else { 2_000_000 + 2_000 * sine(t, 11_000) };
-        let busy: u64 = (0..=s).map(|t| 24 + sine(t * 1000, 13_000) / 40).sum();
+        let sum = |f: fn(u128) -> u64| (0..s).map(|t| f(t * 1000)).sum::<u64>() + f(ms) * (ms % 1000) as u64 / 1000;
+        let busy: u64 = (0..=s).map(|t| busy(t * 1000)).sum();
         let volume = |used: u64, total: u64| Json::Arr(vec![Json::num(used), Json::num(total)]);
         let volumes = match (i.mode, i.ready) {
             ("", _) => vec![],
@@ -238,11 +255,12 @@ impl Demo {
             "ms": Json::num(ms),
             "up": Json::num(1_153_260 + s),
             "cpu": Json::Arr(vec![Json::num(busy), Json::num((s + 1) * 100)]),
-            "memory": Json::Arr([96_000 + sine(ms, 40_000) * 6, 515_000, 371_000 + sine(ms, 90_000) * 30].map(Json::num).into()),
-            "net": obj! { "rx": Json::num(sum(&up)), "tx": Json::num(sum(&down)), "link": Json::num(1), "speed": Json::num(1000) },
+            "memory": Json::Arr([programs(ms), 515_000, 371_000 + sine(ms, 90_000) * 30].map(Json::num).into()),
+            "net": obj! { "rx": Json::num(sum(to_nas)), "tx": Json::num(sum(to_pc)), "link": Json::num(1), "speed": Json::num(1000) },
             "volumes": Json::Arr(volumes),
             "arrays": arrays,
             "chip": Json::num(54),
+            "disk": Json::num(23),
             "fan": Json::Bool(true),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
             "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
@@ -250,6 +268,31 @@ impl Demo {
             "job": job,
             "rev": Json::Str(i.rev.to_string()),
         }
+    }
+
+    /// The last minutes are those of the waves in `live`. What was before gets the shape of a day
+    pub fn past(&self, day: bool) -> Json {
+        let ms = self.start.elapsed().as_millis() as u64;
+        let (now, mut past) = (ms + AGAIN, Past::default());
+        for step in now / STEP - if day { 24 * 1800 } else { 300 }..=now / STEP {
+            let (t, ago) = ((step * STEP) as u128, now - step * STEP);
+            let (hour, on) = ((ago / 3_600_000 % 24) as usize, ago % 3_600_000 / 1000);
+            let much = if ago < 12 * 60_000 { 100 } else { (HOURS[hour] * (3600 - on) + HOURS[(hour + 1) % 24] * on) / 3600 };
+            // Every now and then a short copy, also in the night
+            let copy = if much < 10 && step % 700 < 9 { 88_000_000 } else { 0 };
+            let part = |n: u64| (n * much / 100 + copy) / 4096;
+            past.add(step, [
+                part(to_pc(t)) as u16,
+                part(to_nas(t)) as u16 / if copy > 0 { 30 } else { 1 },
+                (20 + busy(t) * 10 * much / 100 + copy / 200_000).min(1000) as u16,
+                (programs(t) * 1000 / 515_000) as u16,
+                (48 + much * 6 / 100) as u16,
+                (20 + much * 3 / 100) as u16,
+            ]);
+        }
+        let Json::Obj(mut o) = past.json(now, day) else { return Json::Null };
+        o[0].1 = Json::num(ms);
+        Json::Obj(o)
     }
 
     fn scan(i: &Inner) -> Json {
@@ -535,10 +578,13 @@ mod tests {
     fn everything_is_valid_json() {
         for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
-            for j in [d.live(0), d.state()] {
+            for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
             }
         }
         assert!((0..20_000).all(|t| sine(t, 9_000) <= 1000));
+        for f in [to_pc, to_nas, busy, programs] {
+            assert!((0..90_000).all(|t| f(t) == f(t + AGAIN as u128)), "the past and the present have to fit together");
+        }
     }
 }

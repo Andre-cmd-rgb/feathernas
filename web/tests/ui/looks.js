@@ -36,26 +36,19 @@ async function test() {
 	if (innerWidth > 1000 && innerWidth < 1700) for (const look of LOOKS) for (const dark of [true, false]) await one(look, () => Promise.all([[360, 740], [1280, 800], [1920, 1080], [2560, 1300]].map(size => pages(look, dark, size))));
 }
 
-// One look in one window. The app is the same, only its pages change without the address, which a frame does not have
+// One look in one window
 async function pages(look, dark, [w, h]) {
-	const f = document.createElement('iframe'), name = `${look}, ${dark ? 'dark' : 'light'}, ${w} wide: `, wide = [], weak = [];
-	const css = document.querySelector('style').textContent.replace(/\(prefers-color-scheme: (\w+)\)/g, (_, m) => m === (dark ? 'dark' : 'light') ? '(min-width: 1px)' : '(max-width: 1px)');
-	const [nas, app] = [0, 1].map(i => document.scripts[i].textContent.replaceAll('location.hash', 'T.hash'));
-	f.style = `position: fixed; inset: 0 auto auto 0; width: ${w}px; height: ${h}px; border: 0`;
-	f.srcdoc = `<!doctype html><html data-look="${look}"><meta charset="utf-8"><style>${css}</style><div id="app"></div><script>${nas}</scr` + `ipt><script>T.hash = ''; T.nas.out = true; T.nas.hello.look = '${look}'; T.nas.state.conf.look = '${look}'; T.nas.hello.demo = true;</scr` + `ipt><script>${app}</scr` + 'ipt>';
-	document.body.append(f);
-	const W = f.contentWindow; let texts = 0, least = 21;
+	const name = `${look}, ${dark ? 'dark' : 'light'}, ${w} wide: `, wide = [], weak = [], { W, nas: n, run, open, end: close } = await framed([w, h], { look, dark, out: true });
+	let texts = 0, least = 21;
 	const look2 = page => {
 		const D = W.document, over = D.documentElement.scrollWidth - D.documentElement.clientWidth;
 		if (over > 0) wide.push([page, over, [...D.querySelectorAll('#app *')].filter(e => e.getBoundingClientRect().right > D.documentElement.clientWidth + 1).slice(0, 3).map(e => e.tagName + '.' + e.className)]);
 		for (const [text, k, colours] of contrasts(W)) { texts++; least = Math.min(least, k); if (k < 4.5) weak.push([page, text.slice(0, 40), +k.toFixed(2), ...colours]); }
 	};
 	const until = async q => { for (let i = 0; i < 100 && !W.document.querySelector(q); i++) await wait(50); await wait(150); };
-	const open = async p => { W.T.hash = '#' + p; W.dispatchEvent(new W.Event('hashchange')); await wait(250); };
-	const run = code => W.eval(code);
-	await until('form'); look2('sign-in');
+	look2('sign-in');
 	ok(!W.document.querySelector('nav') && W.document.documentElement.dataset.look === look, name + 'signing in');
-	const n = W.T.nas, rows = ['Holidays', 'Letters from the insurance about the car'].map(x => ['d', x, 1798106400, 0]).concat([['f', 'beach.jpg', 1798106400, 5e6], ['f', 'A film with a rather long name that somebody has made.mp4', 1798106400, 5e9]]);
+	const rows = ['Holidays', 'Letters from the insurance about the car'].map(x => ['d', x, 1798106400, 0]).concat([['f', 'beach.jpg', 1798106400, 5e6], ['f', 'A film with a rather long name that somebody has made.mp4', 1798106400, 5e9]]);
 	n.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: true, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...rows, { ok: true }];
 	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], job: { name: 'usb', state: 'run', percent: 40, text: 'Copying the USB stick', at: 5 } }); n.live.arrays[0].work = null; n.out = false;
 	run('start()'); await until('nav'); await wait(1200); look2('home at work'); n.live.job = null; await wait(1200);
@@ -74,8 +67,7 @@ async function pages(look, dark, [w, h]) {
 	await open('settings'); run('changePassword()'); await wait(200); W.document.querySelector('dialog .main').click(); await wait(200); ok(W.document.querySelector('dialog .error:not(:empty)'), name + 'a mistake is shown'); look2('a mistake'); run('closeAll()');
 	run("me.phase = 'setup'; stepName()"); await wait(200); look2('setup');
 	ok(!wide.length, name + 'nothing is wider than the window', wide); ok(!weak.length && texts > 150, name + `all text can be read (${texts} texts, the weakest ${least.toFixed(1)} to 1)`, weak.slice(0, 6));
-	log.push(...W.T.log.map(l => l + ' (' + name + ')'));
-	f.remove();
+	close(name);
 }
 
 // [text, contrast, [colour, background]] of all text that is shown. A background of several colours counts with its worst one

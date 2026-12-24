@@ -24,6 +24,13 @@ nas.lines = lines => {
 	let i = 0;
 	return new Response(new ReadableStream({ pull(c) { if (i >= b.length) return c.close(); c.enqueue(b.slice(i, i += size)); } }));
 };
+// What it has written down for the graphs: lists of [tx, rx, cpu, mem, chip, disk] as in past.rs, the newest last. null: not known.
+// In `day`, every second one has the highest values
+nas.short = nas.day = [];
+T.past = (points, step) => {
+	const n = new Uint16Array(points.flat().map(x => x ?? 65535));
+	return { ms: nas.ms, step, age: 0, data: btoa(String.fromCharCode(...new Uint8Array(n.buffer))) };
+};
 // `ms`: how long it has been on. `away`: it does not answer. `out`: nobody is signed in. `each`: before every answer to "live"
 Object.assign(nas, { ms: 1000, away: false, out: false, each() {} });
 // As a real one does it: everything that counts begins at 0 again, also the numbers of the disks, and nobody is signed in
@@ -45,6 +52,7 @@ window.fetch = async (url, o) => {
 		if (path === 'login') nas.out = false;
 		if (path === 'hello' || path === 'login') return { ...copy(nas.hello), ...(nas.out && { user: null, token: null }) };
 		if (path === 'button') return { ok: true, id: 'me', button: 'waiting' };
+		if (path.startsWith('past')) return T.past(path === 'past/day' ? nas.day : nas.short, path === 'past/day' ? 60000 : 2000);
 		if (path === 'live') { nas.ms += 1000; nas.each(); return { ms: nas.ms, ...copy(nas.live) }; }
 		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + nas.ms };
 		const f = new URLSearchParams(o.body), a = f.getAll('a').join(' ');

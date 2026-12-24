@@ -221,6 +221,31 @@ function overAll(el) {
   if (toasts.matches(':popover-open')) toasts.hidePopover();
   toasts.showPopover();
 }
+// The words for a button that is only a sign, and the whole of a name that is cut off: under the mouse after a moment, and at
+// once when the keyboard comes there. Screen readers know them already
+const hint = h('div', { id: 'hint', popover: 'manual', 'aria-hidden': 'true' });
+document.body.append(hint);
+let hinted = null, hintAt = 0;
+function hintFor(at, wait) {
+  const el = at?.closest?.('button, .file b, .file small, code, .cut');
+  if (el === hinted) return;
+  clearTimeout(hintAt);
+  if (hint.matches(':popover-open')) hint.hidePopover();
+  hinted = el;
+  const text = !el ? '' : el.scrollWidth > el.clientWidth + 1 && !el.matches('button') ? el.textContent : el.textContent.trim() ? '' : el.getAttribute('aria-label');
+  if (text) hintAt = setTimeout(() => {
+    if (!el.isConnected || !hint.showPopover) return;
+    hint.textContent = text;
+    hint.showPopover();
+    const r = el.getBoundingClientRect(), w = hint.offsetWidth, high = hint.offsetHeight + 6;
+    hint.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + (el.matches('button') ? (r.width - w) / 2 : 0))) + 'px';
+    hint.style.top = (r.top > high + 4 ? r.top - high : r.bottom + 6) + 'px';
+  }, wait);
+}
+addEventListener('pointerover', e => { if (e.pointerType === 'mouse') hintFor(e.target, 500); });
+addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hintFor(e.target, 0); });
+for (const over of ['pointerdown', 'keydown', 'scroll', 'focusout', 'blur']) addEventListener(over, () => hintFor(null), true);
+
 const closer = go => button(pic('close'), go, 'quiet round', { 'aria-label': 'Close' });
 
 function meter(what) {
@@ -301,6 +326,10 @@ function toggle(text, hint, on) {
 // Cards to choose from: [value, ...content]
 const choices = (name, title, options, value, change) => h('fieldset', { class: 'choices ' + name }, h('legend', { class: 'sr' }, title), options.map(([v, ...kids]) =>
   h('label', { class: 'choice' }, h('input', { type: 'radio', name, id: name + '-' + v, value: v, checked: v === value, onchange: () => change(v) }), kids)));
+
+// A few short words side by side, one of them holds. `options` are [value, text, the same in full]
+const segments = (name, title, options, value, change) => h('fieldset', { class: 'segments' }, h('legend', { class: 'sr' }, title), options.map(([v, text, full]) =>
+  h('label', {}, h('input', { type: 'radio', name, id: name + '-' + v, value: v, checked: v === value, 'aria-label': full, onchange: () => change(v) }), text)));
 
 // --- Looks. The NAS keeps one for all devices, and the page already comes with it. The colours are at the top of app.css ---
 
@@ -585,7 +614,7 @@ function forget() {
   conf = live = last = null;
   known = page = '';
   tick = [];
-  flow.length = 0;
+  flow.length = days.length = 0;
   asked.clear();
   read.clear();
   F.path = null;
@@ -697,10 +726,15 @@ async function poll() {
   if (document.hidden || quiet || !me.user) return;
   try {
     const now = await ask('live');
+    // After a sleep of this device or a restart of the NAS, the NAS knows what happened in between
+    const missed = live && now.ms > live.ms && now.ms - (flow.at(-1)?.at ?? -1e9) < 5000 ? null : await recall();
+    if (!me.user) return;
     const old = live;
     last = old && now.ms > old.ms ? old : null;
     live = now;
+    if (missed) flow.splice(0, flow.length, ...missed);
     note();
+    if (page === 'home') daily();
     offline(false);
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
@@ -718,7 +752,15 @@ async function poll() {
   timer = setTimeout(poll, page === 'home' && me.phase === 'ready' ? 1000 : 2000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-addEventListener('resize', run);
+addEventListener('resize', () => { run(); snug(); });
+// A page that fits but for its empty end does not scroll: there is nothing to see down there. On phones the pages lie over that end
+function snug() {
+  const all = document.documentElement, el = document.getElementById('app').firstElementChild;
+  el?.style.removeProperty('--end');
+  const over = all.scrollHeight - all.clientHeight;
+  if (el && over > 0 && over < 17 && !wide('(max-width: 699px)')) el.style.setProperty('--end', 23 - over + 'px');
+}
+new ResizeObserver(snug).observe(document.getElementById('app'));
 addEventListener('hashchange', () => {
   if (me.phase === 'ready' && me.user) { closeAll(); frame(); (page === 'folders' ? listBox : main).focus({ preventScroll: true }); poll(); }
 });
@@ -735,20 +777,36 @@ function offline(on) {
 
 // --- Home ----------------------------------------------------------------------------------------------------
 
-const POINTS = 61;
-const flow = [];   // one entry per second: { at, tx: to the PC, rx: to the NAS, in bytes per second, cpu, mem: 0 to 1 }
+// What the graphs show. The NAS writes it down all the time, also while nobody looks (past.rs). `flow` has the last 10 minutes, and
+// goes on with what this page sees. `days` has one point a minute of the last 24 hours, with its highest values in `top`.
+// A point is { at, tx: to the PC, rx: to the NAS, in bytes per second, cpu, mem: 0 to 1, chip, disk: °C }. null: not known
+const flow = [], days = [];
+const KEPT = [['tx', 4096], ['rx', 4096], ['cpu', .001], ['mem', .001], ['chip', 1], ['disk', 1]];
+async function recall(day) {
+  const r = await ask(day ? 'past/day' : 'past'), n = new Uint16Array(Uint8Array.from(atob(r.data), c => c.charCodeAt(0)).buffer);
+  const read = i => Object.fromEntries(KEPT.map(([k, by], j) => [k, n[i + j] === 65535 ? null : n[i + j] * by]));
+  const size = day ? 12 : 6, count = n.length / size;
+  return Array.from({ length: count }, (_, i) => ({ at: r.ms - r.age - (count - 1 - i) * r.step, ...read(i * size), top: day && read(i * size + 6) }));
+}
+// Only while somebody looks at the 24 hours
+let dayAt = 0;
+async function daily() {
+  if (range <= 600 || (days.length && Math.abs(live.ms - dayAt) < 60000)) return;
+  dayAt = live.ms;
+  try { days.splice(0, days.length, ...await recall(true)); } catch (e) { if (!(e instanceof Gone)) throw e; }
+  run();
+}
+
 const part = (a, b) => b > 0 ? Math.min(1, Math.max(0, a / b)) : 0;
-const load = () => last?.cpu && live.cpu[1] > last.cpu[1] ? part(live.cpu[0] - last.cpu[0], live.cpu[1] - last.cpu[1]) : part(...live.cpu);
+const load = () => last?.cpu && live.cpu[1] > last.cpu[1] ? part(live.cpu[0] - last.cpu[0], live.cpu[1] - last.cpu[1]) : flow.at(-1)?.cpu ?? part(...live.cpu);
 
 function note() {
-  // Without an answer before this one, or if the clock of the NAS went back: the old points are from another time
-  if (!last) flow.length = 0;
-  if (!last) return;
-  const t = (live.ms - last.ms) / 1000;
+  const t = last && (live.ms - last.ms) / 1000;
+  if (!t || t > 5 || live.ms <= flow.at(-1)?.at) return;
   // A counter that went back means that the NAS has restarted
-  const rate = k => last.net && live.net ? Math.max(0, (live.net[k] - last.net[k]) / t) : 0;
-  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx'), cpu: live.cpu ? load() : 0, mem: live.memory ? part(live.memory[0], live.memory[1]) : 0 });
-  while (flow.length && flow[0].at < live.ms - 66000) flow.shift();
+  const rate = k => last.net && live.net ? Math.max(0, (live.net[k] - last.net[k]) / t) : null;
+  flow.push({ at: live.ms, tx: rate('tx'), rx: rate('rx'), cpu: live.cpu ? load() : null, mem: live.memory ? part(live.memory[0], live.memory[1]) : null, chip: live.chip, disk: live.disk });
+  while (flow[0].at < live.ms - 606000) flow.shift();
 }
 // Always the same unit, so that the number does not jump
 const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 1e6, 0)) + ' MB/s';
@@ -858,7 +916,7 @@ function home() {
         }),
         ring('Processor', () => {
           if (!live?.cpu) return null;
-          const all = flow.map(f => f.cpu);
+          const all = flow.filter(f => f.cpu != null && f.at > live.ms - 61000).map(f => f.cpu);
           return { share: load(), text: 'Average ' + cent(all.reduce((a, b) => a + b, 0) / (all.length || 1)), also: live.chip && live.up ? 'On for ' + span(live.up) : '' };
         }),
         ring('Memory', () => {
@@ -872,8 +930,8 @@ function home() {
           const t = inside().map(d => d.health?.temp).filter(Boolean);
           return { share: part(live.chip, 90), say: live.chip + '°', hot: live.chip > 80, text: t.length ? 'Disks ' + and(t.map(x => x + '°')) : 'Processor', also: !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) ? 'Look at the fan' : 'Fan is fine' };
         })),
-      graph('Network', 'net', 'Network speed in the last minute', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], peak => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= peak) || Math.ceil(peak / 1e8) * 1e8, v => String(v / 1e6), 'now, MB/s'),
-      graph('Processor and memory', 'load', 'Processor and memory in the last minute', [['cpu', 'Processor', cent], ['mem', 'Memory', cent]], () => 1, v => String(v * 100), 'now, %'),
+      graph('Network', 'net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], peak => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= peak) || Math.ceil(peak / 1e8) * 1e8, v => String(v / 1e6), 'now, MB/s'),
+      graph('Processor and memory', 'load', 'Processor and memory', [['cpu', 'Processor', cent], ['mem', 'Memory', cent]], () => 1, v => String(v * 100), 'now, %'),
       h('section', { class: 'card' }, h('h2', {}, 'Disks'), inside().map(d => {
         const small = h('small');
         tick.push(() => { small.textContent = facts(d); });
@@ -901,9 +959,20 @@ function thisNas() {
   return h('section', { class: 'card' }, h('h2', {}, 'This NAS'), h('dl', { class: 'facts' }, lines));
 }
 
-// The last minute as lines. `lines`: [key in `flow`, name, how to write it], `scale`: the peak -> the top of the graph
+// How far back the graphs go, in seconds. All of them the same
+const RANGES = [[60, '1 min', '1 minute'], [600, '10 min', '10 minutes'], [86400, '24 h', '24 hours']];
+let range = RANGES.find(r => r[0] === store.get('range'))?.[0] || 60;
+function reachBack(v) {
+  range = v;
+  store.set('range', v);
+  document.querySelectorAll('.segments input').forEach(r => { r.checked = +r.value === v; });
+  run();
+  daily();
+}
+
+// `lines`: [key in `flow`, name, how to write it], `scale`: the peak -> the top of the graph
 function graph(title, id, label, lines, scale, tag, right) {
-  const svg = s('svg', { role: 'img', 'aria-label': label });
+  const svg = s('svg', { role: 'img' });
   const tip = h('div', { class: 'tip', hidden: true });
   const box = h('div', { id, class: 'plot' }, svg, tip);
   const shown = lines.map(() => h('b', {}, '–'));
@@ -912,25 +981,36 @@ function graph(title, id, label, lines, scale, tag, right) {
   const draw = () => {
     const W = box.clientWidth, H = box.clientHeight;
     if (!W) return;
-    const now = flow[flow.length - 1];
-    if (now) lines.forEach(([k, , say], i) => { shown[i].textContent = say(now[k]); });
-    const end = now ? now.at : 0;
+    const now = flow[flow.length - 1], day = range > 600, name = RANGES.find(r => r[0] === range)[2];
+    if (now) lines.forEach(([k, , say], i) => { shown[i].textContent = now[k] == null ? '–' : say(now[k]); });
+    const end = day ? live?.ms || 0 : now ? now.at : 0;
     // Only what belongs into the box, whatever the clock of the NAS did
-    const seen = flow.filter(f => f.at <= end && end - f.at <= (POINTS - 1) * 1000);
-    const top = scale(Math.max(0, ...seen.flatMap(f => lines.map(l => f[l[0]]))));
-    const x = f => L + (W - L - R) * (1 - (end - f.at) / 1000 / (POINTS - 1));
+    const seen = (day ? days : flow).filter(f => f.at <= end && end - f.at <= range * 1000);
+    const top = scale(Math.max(0, ...seen.flatMap(f => lines.map(l => (f.top || f)[l[0]]))));
+    const at = ago => L + (W - L - R) * (1 - ago / range), x = f => at((end - f.at) / 1000);
     const y = v => T + (H - T - B) * (1 - v / top);
-    const line = k => seen.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(f[k]).toFixed(1)).join('');
-    const both = (k, c) => seen.length > 1 ? [
-      s('path', { class: 'area ' + c, d: line(k) + 'L' + x(seen[seen.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(seen[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
-      s('path', { class: c, d: line(k) })] : [];
+    const go = (points, v) => points.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(v(f)).toFixed(1)).join('');
+    // Where something is not known, the line has a hole
+    const both = (k, c) => seen.reduce((a, f) => { f[k] == null ? a.push([]) : a[a.length - 1].push(f); return a; }, [[]]).filter(r => r.length > 1).flatMap(r => {
+      const line = go(r, f => f[k]);
+      return [
+        s('path', { class: 'area ' + c, d: line + 'L' + x(r[r.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(r[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
+        // Up to the highest value of each minute
+        day && s('path', { class: 'area high ' + c, d: line + go([...r].reverse(), f => f.top[k]).replace('M', 'L') + 'Z' }),
+        s('path', { class: c, d: line })];
+    }).filter(Boolean);
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('aria-label', label + ' in the last ' + name);
+    // The hours of the clock on this device, where there is room for them
+    const clock = new Date(), hours = day ? [1, 2, 3, 4].map(i => ((clock.getHours() % 6) + clock.getMinutes() / 60 + (i - 1) * 6) * 3600).filter(ago => at(ago) > L + 110 && at(ago) < W - 90) : [];
     let mark = [];
     tip.hidden = aim == null || !seen.length;
     if (!tip.hidden) {
-      const f = seen.reduce((a, b) => Math.abs(x(b) - aim) < Math.abs(x(a) - aim) ? b : a);
+      const f = seen.reduce((a, b) => Math.abs(x(b) - aim) < Math.abs(x(a) - aim) ? b : a), ago = Math.round((end - f.at) / 1000);
       mark = s('line', { class: 'aim', x1: x(f), x2: x(f), y1: T, y2: y(0) });
-      fill(tip, h('div', { class: 'soft' }, Math.round((end - f.at) / 1000) + ' s ago'), lines.map(([k, name, say], i) => h('div', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', h('b', {}, say(f[k])))));
+      const when = day ? clockAt(ago) : ago < 60 ? ago + ' s ago' : Math.floor(ago / 60) + ':' + String(ago % 60).padStart(2, 0) + ' min ago';
+      fill(tip, h('div', { class: 'soft' }, when), lines.map(([k, name, say], i) => h('div', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', h('b', {}, f[k] == null ? '–' : say(f[k])),
+        day && f[k] != null && h('span', { class: 'soft' }, ', up to ' + say(f.top[k])))));
       const w = tip.offsetWidth;
       tip.style.left = (x(f) + 12 + w > W ? Math.max(0, x(f) - 12 - w) : x(f) + 12) + 'px';
     }
@@ -938,16 +1018,19 @@ function graph(title, id, label, lines, scale, tag, right) {
       // More lines when there is more room
       ...(H > 230 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }), s('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, tag(v))]),
       ...lines.flatMap(([k], i) => both(k, 's' + (i + 1))),
-      s('text', { x: L, y: H - 3 }, '1 minute ago'), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, right), ...[mark].flat());
+      ...hours.flatMap(ago => [s('line', { x1: at(ago), x2: at(ago), y1: T, y2: y(0) }), s('text', { x: at(ago), y: H - 3, 'text-anchor': 'middle' }, clockAt(ago))]),
+      s('text', { x: L, y: H - 3 }, name + ' ago'), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, right), ...[mark].flat());
   };
   const point = e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); };
   box.addEventListener('pointermove', point);
   box.addEventListener('pointerdown', point);
   box.addEventListener('pointerleave', () => { aim = null; draw(); });
   tick.push(draw);
-  return h('section', { class: 'card netcard ' + id }, h('div', { class: 'line' }, h('h2', {}, title),
+  return h('section', { class: 'card netcard ' + id }, h('div', { class: 'line' }, h('h2', {}, title), segments('range-' + id, 'How far back', RANGES, range, reachBack),
     h('div', { class: 'legend' }, lines.map(([, name], i) => h('span', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', shown[i])))), box);
 }
+
+const clockAt = ago => new Date(Date.now() - ago * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
 // --- Disks ------------------------------------------------------------------------------------------------------
 
@@ -2334,7 +2417,11 @@ async function start(answer) {
   if (!me.user) return login();
   quiet = false;
   forget();
-  try { [live, conf] = await Promise.all([ask('live'), ask('state')]); } catch { return setTimeout(start, 2000); }
+  try {
+    const [a, b, c] = await Promise.all([ask('live'), ask('state'), recall().catch(() => [])]);
+    [live, conf] = [a, b];
+    flow.splice(0, flow.length, ...c);
+  } catch { return setTimeout(start, 2000); }
   // The NAS has come back with another version, for example after an update from another device
   const version = conf?.conf?.version;
   if (mine && version && version !== mine) return location.reload();

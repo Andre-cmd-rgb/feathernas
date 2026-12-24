@@ -17,6 +17,7 @@ use crate::auth::{self, Button, Claim, Sessions, Throttle};
 use crate::demo::Demo;
 use crate::files::{Kept, Store};
 use crate::http::{form, Conn, Method, Request, Response, FILES, PUT};
+use crate::past::{Past, STEP};
 use crate::sys::Sys;
 use crate::{os, page};
 use feather_common::cmd::Cmd;
@@ -27,7 +28,7 @@ use feather_common::{names, obj, password, Res};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How long a press of the button on the front counts, as in feather-ctl
 const PRESS_SECONDS: u64 = 300;
@@ -42,6 +43,7 @@ pub struct App {
     source: Source,
     set: Settings,
     start: Instant,
+    past: Mutex<Past>,
     sessions: Mutex<Sessions>,
     throttle: Mutex<Throttle>,
     claim: Mutex<Claim>,
@@ -88,6 +90,7 @@ impl App {
             source,
             set,
             start: Instant::now(),
+            past: Default::default(),
             sessions: Default::default(),
             throttle: Default::default(),
             claim: Default::default(),
@@ -121,6 +124,27 @@ impl App {
             Source::System(s) => s.live(ms),
             #[cfg(any(test, not(target_arch = "arm")))]
             Source::Demo(d) => d.live(ms),
+        }
+    }
+
+    /// Writes down the numbers for the graphs, for as long as this program lives. See `past.rs`
+    pub fn keep_the_past(&self) {
+        #[allow(irrefutable_let_patterns)]
+        let Source::System(s) = &self.source else { return };
+        let ms = || self.start.elapsed().as_millis() as u64;
+        loop {
+            let raw = s.numbers();
+            lock(&self.past).note(ms(), raw);
+            // A moment after the full step, so that none is left out
+            std::thread::sleep(Duration::from_millis(STEP - ms() % STEP + 5));
+        }
+    }
+
+    fn past(&self, day: bool) -> Json {
+        match &self.source {
+            Source::System(_) => lock(&self.past).json(self.start.elapsed().as_millis() as u64, day),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.past(day),
         }
     }
 
@@ -206,11 +230,13 @@ impl App {
             ("/api/button", false, _) => self.button(r, ip, &conf),
             ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
             ("/api/login", false, _) => self.login(r, ip, local, &conf),
-            ("/api/live" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
+            ("/api/live" | "/api/past" | "/api/past/day" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
             ("/api/live", true, _) => {
                 self.keep_address(&conf, local);
                 Response::json(200, self.live().text())
             }
+            ("/api/past", true, _) => Response::json(200, self.past(false).text()),
+            ("/api/past/day", true, _) => Response::json(200, self.past(true).text()),
             ("/api/state", true, _) => Response::json(200, self.state().text()),
             ("/api/do" | "/api/logout" | FILES | PUT, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
@@ -524,7 +550,7 @@ mod tests {
         let (s, hello) = b.get("/api/hello");
         assert_eq!((s, hello.get("phase").as_str()), (200, Some("ready")));
         assert_eq!((hello.get("token"), hello.get("user")), (&Json::Null, &Json::Null));
-        for p in ["/api/live", "/api/state"] {
+        for p in ["/api/live", "/api/state", "/api/past", "/api/past/day"] {
             assert_eq!(b.get(p).0, 401);
         }
         for p in ["/api/do", "/api/logout"] {
@@ -534,6 +560,11 @@ mod tests {
         b.sign_in();
         assert_eq!(b.get("/api/live").0, 200);
         assert_eq!(b.get("/api/state").0, 200);
+        for (p, step, points) in [("/api/past", 2000, 300), ("/api/past/day", 60_000, 2 * 1440)] {
+            let (s, j) = b.get(p);
+            assert_eq!((s, j.get("step").as_u64(), j.get("data").as_str().map(str::len)), (200, Some(step), Some(points * 16)));
+            assert!(j.get("age").as_u64().unwrap() < step);
+        }
         assert_eq!(b.get("/api/do").0, 404, "changes only with POST");
         assert_eq!(b.post("/api/live", "").0, 404);
         assert_eq!(b.post("/api/logout", "").0, 200);

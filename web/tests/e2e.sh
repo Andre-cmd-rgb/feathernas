@@ -137,6 +137,14 @@ is '"ok":true' "$(post /api/login name=robin 'password=pä$$ w"ord 1')" "sign in
 is 'feather-known' "$(cat "$jar")" "the browser is known from now on"
 if grep -rq 'long enough\|w"ord\|12345678' "$R"/*.log; then fail "a password is in a log"; fi
 echo "ok   no password in a log"
+# The numbers for the graphs are written down all the time. What does that cost?
+is '"step":2000' "$(get /api/past)" "the last 10 minutes"
+[ "$(get /api/past | sed 's/.*"data":"\([^"]*\).*/\1/' | wc -c)" -gt 60 ] || fail "nothing was written down for the graphs: $(get /api/past)"
+is '"step":60000' "$(get /api/past/day)" "the last 24 hours"
+busy() { awk '{ s += $1 } END { printf "%d", s / 1000 }' /proc/$web/task/*/schedstat; }
+sleep 2; a=$(busy); sleep 20; a=$(($(busy) - a))
+echo "ok   processor time for the graphs: $a us in 20 s, $((a / 200000)).$(printf %02d $((a % 200000 / 2000))) %, emulator"
+[ $a -lt 200000 ] || fail "the graphs need too much"
 
 if [ "${MEASURE:-}" ]; then
 	# Memory of the ARM program itself: qemu puts it at the fixed base given with -B

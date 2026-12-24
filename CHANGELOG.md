@@ -8,6 +8,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
   can be changed in the Settings at any time, for all devices at once.
+- **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the last
+  minute, 10 minutes or 24 hours, also right after the page was opened.
 - **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.

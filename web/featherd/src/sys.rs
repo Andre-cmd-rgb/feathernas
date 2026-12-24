@@ -1,6 +1,7 @@
 //! Live numbers from `/proc`, `/sys` and `/run`. Nothing in here makes a disk move, so they can sleep. And nothing
 //! waits for one: a disk that does not answer must not stop the page (see `md.rs`).
 
+use crate::past::Raw;
 use feather_common::disk::{self, Place};
 use feather_common::json::Json;
 use feather_common::settings::Settings;
@@ -170,6 +171,19 @@ impl Sys {
         format!("{h:x}")
     }
 
+    /// What the graphs need, every 2 seconds. The hottest disk is what the kernel already knew, see `board.json`
+    pub fn numbers(&self) -> Raw {
+        let board = self.json("board");
+        let temp = |k: &str| board.get(k).as_u64().filter(|t| *t > 0);
+        Raw {
+            cpu: cpu(&self.read("proc/stat")),
+            net: network(&self.read("proc/net/dev")).map(|(_, rx, tx)| (tx, rx)),
+            memory: memory(&self.read("proc/meminfo")).map(|(used, all, _)| (used, all)),
+            chip: temp("temp_cpu"),
+            disk: temp("temp_disk"),
+        }
+    }
+
     pub fn live(&self, ms: u128) -> Json {
         let arrays = md::read(&self.root);
         let mounts = self.read("proc/self/mountinfo");
@@ -207,6 +221,8 @@ impl Sys {
             "volumes": Json::Arr(volumes.collect()),
             "arrays": Json::Arr(arrays.iter().map(array).collect()),
             "chip": temp("temp_cpu"),
+            // The hottest one
+            "disk": temp("temp_disk"),
             "fan": Json::Bool(board.get("fan_ok").as_bool() != Some(false)),
             "sleep": board.get("disks").clone(),
             // The notes are in both lists, for pages that do not know the second one
@@ -288,6 +304,8 @@ mod tests {
         assert_eq!(Json::parse(&l.text()), Some(l.clone()));
         assert_eq!((l.get("cpu"), l.get("net")), (&Json::Null, &Json::Null));
         assert!(l.get("arrays").items().is_empty() && l.get("volumes").items().is_empty());
+        let n = s.numbers();
+        assert!(n.cpu.is_none() && n.net.is_none() && n.memory.is_none() && n.chip.is_none() && n.disk.is_none());
         let t = s.state();
         assert_eq!(Json::parse(&t.text()), Some(t.clone()));
         assert!(t.get("disks").items().is_empty());
@@ -324,6 +342,8 @@ mod tests {
         let l = s.live(1);
         assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing."), Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
         assert_eq!(l.get("notes").items(), [Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
+        let n = s.numbers();
+        assert_eq!((n.cpu, n.net, n.chip, n.disk), (Some((3529626, 4534929)), Some((1771708, 530766555)), Some(55), None));
         assert!(s.unconfirmed() && !s.first_start());
         put("run/feather/first-start", "");
         assert!(s.first_start());

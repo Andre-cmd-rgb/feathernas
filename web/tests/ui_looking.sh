@@ -22,6 +22,7 @@ const answer = (path, body) => {
 	if (path === 'hello') return { ok: true, phase: 'setup', name: 'nas', address: '10.0.0.5', user: 'robin', token: 't' };
 	if (path === 'do') { const a = new URLSearchParams(body).getAll('a').join(' '); sent.push(a); if (a === 'disks scan') times++; return { ok: true, text: '' }; }
 	if (path === 'live') return { ms: Date.now(), volumes: [], arrays: [], alerts: [], temps: {}, net: { link: 1, speed: 1000 }, rev: '1' };
+	if (path === 'past') return { ms: Date.now(), step: 2000, age: 0, data: '' };
 	const late = times < 4;
 	return { scan: { data: 'none', mode: '', looking: late, modes: late ? ['single'] : ['mirror', 'separate', 'stripe', 'single'], disks: late ? [disk(1)] : [disk(1), disk(2)] },
 		disks: [], shares: [], people: [], users: [], network: [], name: 'nas' };
