@@ -1,5 +1,6 @@
 //! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
-//! security policy with the hashes of script and style. No other tools are needed.
+//! security policy with the hashes of script and style. No other tools are needed. The page Downloads is a second script, which
+//! the first one loads when somebody opens it. Its hash is in the same policy, so nothing else could run in its place.
 
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path};
@@ -55,6 +56,28 @@ fn colour<'a>(css: &'a str, look: &str, dark: usize, name: &str) -> &'a str {
     value.unwrap_or_else(|| panic!("app.css has no --{name} for {look}"))
 }
 
+/// Tries harder than gzip: 5 % smaller, and any browser can read it. Returns the ETag
+fn pack(text: &str, to: &Path) -> String {
+    let mut gz = vec![];
+    zopfli::compress(zopfli::Options::default(), zopfli::Format::Gzip, text.as_bytes(), &mut gz).unwrap();
+    fs::write(to, &gz).unwrap();
+    format!("\"{}\"", Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The script of the page Downloads, with its styles as a text in it. What belongs to the VPN has files of its own
+fn second() -> String {
+    println!("cargo:rerun-if-changed=ui");
+    let css = tight(&slim(&read("downloads.css"), "/*"));
+    let mut js = format!("const SECOND = {css:?};\n");
+    for name in ["seal.js", "vpnfile.js", "downloads.js"] {
+        if Path::new("ui").join(name).exists() {
+            js += &slim(&read(name), "//");
+            js.push('\n');
+        }
+    }
+    js
+}
+
 fn main() {
     let css = tight(&slim(&read("app.css"), "/*"));
     assert!(!css.contains("*/"), "each line of a comment in app.css begins with /*, or the rule after it is lost");
@@ -65,12 +88,16 @@ fn main() {
     let out = Path::new(&out);
 
     let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
+    let more = second();
     let policy = format!(
-        "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; img-src data:; \
-         base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        "default-src 'none'; script-src 'sha256-{}' 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; img-src data:; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types second",
         hash(&js),
+        hash(&more),
         hash(&css)
     );
+    let tag = pack(&more, &out.join("downloads.gz"));
+    fs::write(out.join("downloads.rs"), format!("(include_bytes!(\"downloads.gz\"), {tag:?})")).unwrap();
 
     fs::write(out.join("policy.txt"), policy).unwrap();
 
@@ -84,12 +111,8 @@ fn main() {
         let page = page.replace("@LIGHT@", colour(&css, look, 0, "card")).replace("@DARK@", colour(&css, look, 1, "card"));
         let page = page.replace("@CSS@", &css).replace("@JS@", &js);
         assert!(page.contains(&css) && page.contains(&js));
-        // Tries harder than gzip: 5 % smaller, and any browser can read it
-        let mut gz = vec![];
-        zopfli::compress(zopfli::Options::default(), zopfli::Format::Gzip, page.as_bytes(), &mut gz).unwrap();
-        let tag = Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
-        fs::write(out.join(format!("{look}.gz")), &gz).unwrap();
-        pages += &format!("({look:?}, include_bytes!(\"{look}.gz\"), {:?}), ", format!("\"{tag}\""));
+        let tag = pack(&page, &out.join(format!("{look}.gz")));
+        pages += &format!("({look:?}, include_bytes!(\"{look}.gz\"), {tag:?}), ");
     }
     fs::write(out.join("pages.rs"), pages + "]").unwrap();
 }

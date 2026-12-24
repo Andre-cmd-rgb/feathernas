@@ -5,7 +5,9 @@ use feather_common::settings;
 
 /// Look, page and ETag. They only differ in the first lines, but this way nothing has to be put together here
 const PAGES: &[(&str, &[u8], &str)] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
-/// Content-Security-Policy with the hashes of our one script and one style sheet
+/// The script of the page Downloads, and its ETag. The page asks for it when somebody opens Downloads
+const SECOND: (&[u8], &str) = include!(concat!(env!("OUT_DIR"), "/downloads.rs"));
+/// Content-Security-Policy with the hashes of our two scripts and one style sheet
 const POLICY: &str = include_str!(concat!(env!("OUT_DIR"), "/policy.txt"));
 
 /// `look` is what the NAS has stored.
@@ -21,6 +23,17 @@ pub fn answer(r: &Request, look: Option<&str>) -> Response {
         return Response { status: 304, headers, ..Default::default() };
     }
     Response { status: 200, kind: "text/html; charset=utf-8", headers, body: (*page).into(), ..Default::default() }
+}
+
+/// `/downloads.js`. There is nothing secret in it, so like the page it needs no session
+pub fn second(r: &Request) -> Response {
+    let (body, etag) = SECOND;
+    let headers = format!("ETag: {etag}\r\nCache-Control: no-cache\r\n");
+    if r.known.as_deref() == Some(etag) {
+        return Response { status: 304, headers, ..Default::default() };
+    }
+    let headers = headers + "Content-Encoding: gzip\r\n";
+    Response { status: 200, kind: "text/javascript; charset=utf-8", headers, body: body.into(), ..Default::default() }
 }
 
 #[cfg(test)]
@@ -106,6 +119,17 @@ mod tests {
             // Whoever has another look in the cache gets the new one
             assert!(settings::LOOKS.iter().all(|l| *l == look || answer(&r, Some(l)).status == 200));
         }
+    }
+
+    #[test]
+    fn second_script() {
+        assert_eq!(POLICY.matches("'sha256-").count(), 3);
+        assert!(POLICY.ends_with("trusted-types second"));
+        let a = second(&Request::default());
+        assert_eq!((a.status, a.kind, &a.body[..2]), (200, "text/javascript; charset=utf-8", &[0x1f, 0x8b][..]));
+        assert!(a.body.len() < 20_000, "it has {}", a.body.len());
+        let a = second(&Request { known: Some(SECOND.1.into()), ..Default::default() });
+        assert_eq!((a.status, a.body.len()), (304, 0));
     }
 
     /// A look that is missing here would be shown as another one
