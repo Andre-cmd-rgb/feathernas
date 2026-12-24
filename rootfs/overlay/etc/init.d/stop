@@ -14,6 +14,9 @@ sv -w 5 stop board
 watchdog -T 20 -t 5 /dev/watchdog0
 (sleep 120; killall -9 watchdog) &
 /usr/lib/feather/disks stop
-sync
+# The file systems are closed, and whoever writes to a disk without one waits for it. This is only for what nobody thought of. A
+# disk that does not answer holds it up for many minutes, so no longer than 10 s
+(sync; : > /run/synced) &
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e /run/synced ] || break; sleep 1; done
 echo "stopped"
 killall -9 watchdog # not fed any more: 20 s for the restart

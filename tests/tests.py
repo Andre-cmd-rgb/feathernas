@@ -443,13 +443,15 @@ def second_copy(s):
     status = lambda: json.loads(n.sh("/usr/lib/feather/update status"))
     t = time.time()
     n.sh("SPARE_WAIT=20 /usr/lib/feather/boot-ctl good first")
-    version = s.image[32:64].rstrip(b"\0").decode().removeprefix("feathernas-")
-    # It takes its time, so that nobody has to wait for the disks because of it
-    check(n.wait(lambda: f"other={version}" in n.sh("/usr/lib/feather/boot-ctl state").split(), 600, 15),
-          f"no copy: {n.sh('/usr/lib/feather/boot-ctl state; dmesg | grep -v Child | tail')}")
+    # It takes its time, so that nobody has to wait for the disks because of it. The marker comes last
+    check(n.wait(lambda: a.flag("b") == b.flag("b") == "FN2+", 600, 5),
+          f"no copy: {a.flag('b')!r} {b.flag('b')!r} {n.sh('/usr/lib/feather/boot-ctl state; dmesg | grep -v Child | tail')}")
     note("Copy of the first version into the second place", f"there {time.time() - t:.0f} s after the confirmation, emulator")
+    place = lambda d, slot: d.read(emu.L["AREA_LBA"] + emu.L["SLOT_" + slot], (len(s.image) + 511) // 512)[:len(s.image)]
+    check(all(place(d, x) == s.image for d in (a, b) for x in "ab"), "the copy differs")
+    # It is no other version: the page has nothing to offer for going back
     n.sh("rm -f /run/feather/boot-state")
-    check(status()["other"] == version, f"{status()}")
+    check(status()["other"] == "", f"{status()}")
     check(n.sh("cat /run/feather/notes/spare 2> /dev/null || true") == "", "a message, although nothing is wrong")
     n.reboot()
     check(n.start(disks=[a, b]) == "a", "the copy must not be the first choice")
@@ -1970,7 +1972,8 @@ def mute_from_start(s):
     check("starting without them" in n.console(), "the kernel did not have to wait: this test proves nothing")
     check(Browser(n).ask("/api/hello")[0] == 200, "page")
     n.smb("put src.bin mute.bin")
-    check(n.sh("sync; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
+    # Not a general "sync": that waits for the silent disk as well, for as long as the kernel tries to read it
+    check(n.sh("sync -f /srv/data/Files/mute.bin; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
     n.reboot()
     # It answers again: back into the mirror by itself, because nothing of it was thrown out
     s.again([s.a, s.b])
