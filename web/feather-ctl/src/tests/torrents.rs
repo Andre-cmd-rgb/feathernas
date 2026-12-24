@@ -70,12 +70,14 @@ fn each_way_has_its_own_list() {
 #[test]
 fn another_folder_until_it_is_ready() {
     let t = tree("tor-folder", "vpn");
-    t.run(&format!("torrents|add|{A}|Films|"), "").unwrap();
+    let link = format!("magnet:?xt=urn:btih:{A}&dn=Name");
+    t.run(&format!("torrents|add|{A}|Films||{link}"), "").unwrap();
     t.run(&format!("torrents|add|{A}|Photos|x"), "").unwrap();
+    assert_eq!(torrents::list(&t.json("downloads"))[0].link, link, "the link waits until it is ready");
     assert_eq!(list(&t), [(A.into(), "Photos".into(), "x".into(), Stage::Loading)]);
     t.run(&format!("torrents|placed|{A}|77|Name (2)"), "").unwrap();
     let e = torrents::list(&t.json("downloads")).remove(0);
-    assert_eq!((e.stage, e.size, e.place.as_str()), (Stage::Ready, 77, "Name (2)"));
+    assert_eq!((e.stage, e.size, e.place.as_str(), e.link.as_str()), (Stage::Ready, 77, "Name (2)", ""));
     assert!(e.finished > 0);
     assert!(t.run(&format!("torrents|add|{A}|Films|"), "").is_err(), "it is in its folder already");
     t.run(&format!("torrents|forget|{A}"), "").unwrap();
@@ -110,7 +112,12 @@ fn hand_over() {
     assert_eq!(list(&t)[1].3, Stage::Loading);
     assert_eq!(fs::metadata(t.0.path("/secret")).unwrap().permissions().mode() & 0o777, 0o600);
     // Taking it off the list deletes the rest, but not what a link points to
+    let notes = |id: &str| ["torrents/ID.torrent", "torrents/ID.magnet", "resume/ID.resume"].map(|n| format!("{HOME}/open/state/{}", n.replace("ID", id)));
+    for n in notes(A).iter().chain(&notes(B)) {
+        t.put(n, "x");
+    }
     t.run(&format!("torrents|forget|{B}"), "").unwrap();
     assert!(!t.0.path(&dir).exists() && t.read("/secret") == "secret");
+    assert!(notes(A).iter().all(|n| t.0.path(n).exists()) && !notes(B).iter().any(|n| t.0.path(n).exists()), "Transmission would begin again with it");
     assert!(t.0.path(&format!("{HOME}/open/files/{A}")).exists());
 }
