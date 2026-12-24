@@ -106,6 +106,19 @@ def signatures():
         open(up, "wb").write(b)
         assert run(tool, "verify", f"{work}/pub", up).returncode == 1
     assert "SIGNING_KEY" in run("bash", sign, image, up).stderr
+    # Several keys, one per line: the main one, a spare one, and neither of them
+    spare = run("bash", sign, "--new-key", f"{work}/key2", check=True).stdout.strip()
+    other = run("bash", sign, "--new-key", f"{work}/key3", check=True).stdout.strip()
+    for k in ("key", "key2", "key3"):
+        run("bash", sign, image, f"{work}/{k}.up", env=dict(env, FEATHER_SIGNING_KEY=open(f"{work}/{k}").read()), check=True)
+    for text, good_ones in ((f"{pub}\n{spare}\n", ("key", "key2")), (f"{pub}\r\n{spare}", ("key", "key2")), (f"# spare\n\n{spare}\n", ("key2",)),
+                            (f"{pub}{spare}\n", ()), (f"{pub[:63]}\n{other}x\n", ()), ("", ()), ("\n", ())):
+        open(f"{work}/keys", "w", newline="").write(text)
+        for k in ("key", "key2", "key3"):
+            x = run(tool, "verify", f"{work}/keys", f"{work}/{k}.up")
+            assert (x.returncode == 0) == (k in good_ones), (text, k, x)
+            assert x.returncode == 0 or ("signature is wrong" if good_ones else "has no key") in x.stderr, (text, k, x)
+    assert "has no key" in run(tool, "verify", f"{work}/no-such-file", f"{work}/key.up").stderr
 
 
 def copy():
@@ -123,7 +136,9 @@ def copy():
     assert run("diff", "-r", f"{a}/deep", f"{b}/new/one/deep").returncode == 0
     assert sorted(os.listdir(f"{b}/new/one")) == ["deep", "empty"]
     assert os.stat(st).st_mode & 0o777 == 0o644, "status file can be written by others"
-    assert os.stat(f"{b}/new/one/deep/er/file").st_mode & 0o777 == 0o664 and os.stat(f"{b}/new/one/deep").st_mode & 0o7777 == 0o2775
+    assert os.stat(f"{b}/new/one/deep/er/file").st_mode & 0o777 == 0o660
+    for d in ("new", "new/one", "new/one/deep"):  # not for other accounts of the NAS
+        assert os.stat(f"{b}/{d}").st_mode & 0o7777 == 0o2770, d
     x = run(tool, "copy", a, f"{b}/new/one", st)  # an existing folder is never touched
     assert x.returncode == 1 and json.load(open(st))["state"] == "failed", x
     os.symlink("/etc", f"{b}/trap")

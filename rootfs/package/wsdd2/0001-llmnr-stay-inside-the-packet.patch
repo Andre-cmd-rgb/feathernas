@@ -1,0 +1,37 @@
+llmnr: stay inside the packet
+
+The loop over the labels of a name trusted their lengths, and the type and class behind the name were read
+without a check. A short packet with a long label made it read behind the end of the data.
+
+--- a/llmnr.c
++++ b/llmnr.c
+@@ -175,6 +175,16 @@
+ 	in_name_p = &in[12];
+ 	while (*in_name_p > 0) {
+ 		/*
++		 * the label, the byte after it and the type and class of the
++		 * question must all be inside the packet
++		 */
++		if (in_name_p + 1 + *in_name_p + 5 > in + inlen) {
++			DEBUG(1, L, "llmnr: name runs over the end of the packet");
++			free(in_name);
++			return -1;
++		}
++
++		/*
+ 		 * not supporting message compression
+ 		 * see section 4.1.4 of RFC 1035
+ 		 */
+@@ -199,6 +209,12 @@
+ 		in_name_p += *in_name_p + 1;
+ 	}
+ 
++	if (in_name_p + 5 > in + inlen) {
++		DEBUG(1, L, "llmnr: question is too short");
++		free(in_name);
++		return -1;
++	}
++
+ 	/* verify in_name_len */
+ 	if (in_name_len != strlen(in_name)) {
+ 		DEBUG(1, L, "llmnr: bad name length %ld != %ld", in_name_len, strlen(in_name));

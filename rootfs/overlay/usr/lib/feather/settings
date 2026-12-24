@@ -1,133 +1,277 @@
 #!/bin/sh
 # The few files that survive a restart. Everything else comes from the image.
-#   settings load     at start
-#   settings save     after a change; returns when it is stored
+#   settings load          at start
+#   settings save          after a change; returns when it is stored
+#   settings judge         looks at new disks: do they belong to this NAS?
+#   settings take sda...   these disks belong to this NAS from now on, because somebody has chosen them
 # Where: "feather.settings=" on the kernel command line, "disk" (in the boot area of every disk that
 # has one, see boot/layout.conf) or "mtd:NAME" (a flash partition). Two places used in turn, the higher
 # number wins, so a power cut while saving costs at most that one change.
-# Format: 512 bytes "FEATHER1 <number> <bytes> <sha256>", then a gzip tar.
+# Format: 512 bytes "FEATHER1 <number> <bytes> <sha256> <mark>", then a gzip tar.
+#
+# The mark says which NAS wrote it: a hash of the address of its network port. A disk from another NAS is never
+# written, and its settings only count if there are no others, and then without anything that opens a door or
+# runs. Version 2026.12.24.4 wrote no mark. Such settings are ours as long as nothing here has our mark, so once.
 set -u
-files="etc/feather etc/hostname etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbdpwd.db etc/dropbear root/.ssh/authorized_keys"
-run=/run/feather limit=65024 # with its header, one is 64 KB: one block of the flash
-tmp=$run/settings.tmp
-. /usr/lib/feather/layout.conf
+umask 077
+files="etc/feather etc/hostname etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbdpwd.db etc/ksmbd/ksmbd.subauth etc/dropbear root/.ssh/authorized_keys"
+lib=/usr/lib/feather run=/run/feather limit=65024 # with its header, one is 64 KB: one block of the flash
+tmp=$run/settings.tmp.d
+. $lib/layout.conf
 where=$(sed -n 's/.*feather\.settings=\([^ ]*\).*/\1/p' /proc/cmdline)
 
-places() {
+say() { (umask 022; echo "$2" > "$run/$1"); }
+number_of() { echo "$1 $(cat "/sys/block/$1/diskseq" 2> /dev/null)"; } # a disk that is put in again gets a new one
+
+# --- Places ---
+
+bays() { $lib/bays | sed 's/.* //'; }
+areas() { # places with settings, whoever they belong to
 	case $where in
-	disk)
-		for d in $(/usr/lib/feather/boot-ctl bays | sed 's|.* |/dev/|'); do
-			case $(dd if="$d" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) echo "disk:$d" ;; esac
-		done ;;
+	disk) for d in $(bays); do ! has_area "$d" || echo "disk:$d"; done ;;
 	mtd:*) sed -n "s/^mtd\([0-9]*\):.*\"${where#mtd:}\"\$/mtd:\1/p" /proc/mtd ;;
 	esac
+}
+places() { # where we may write
+	case $where in
+	disk) for p in $(areas); do [ "$(verdict "${p#disk:}")" != own ] || echo "$p"; done ;;
+	*) areas ;;
+	esac
+}
+has_area() {
+	case $(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) return 0 ;; esac
+	return 1
 }
 mtd_seek() { echo $(($(cat "/sys/class/mtd/mtd$1/size") / 2 / 65536 * $2)); }
 disk_seek() { [ "$1" = 0 ] && echo $((AREA_LBA + SETTINGS_0)) || echo $((AREA_LBA + SETTINGS_1)); }
 read_slot() { # place slot > file. Past the cache, so that "save" checks what is on the disk
 	case $1 in
-	disk:*) dd if="${1#disk:}" bs=512 skip="$(disk_seek "$2")" count=$SETTINGS_SECTORS iflag=direct 2> /dev/null ;;
+	disk:*) dd if="/dev/${1#disk:}" bs=512 skip="$(disk_seek "$2")" count=$SETTINGS_SECTORS iflag=direct 2> /dev/null ;;
 	mtd:*) dd if="/dev/mtdblock${1#mtd:}" bs=64k skip="$(mtd_seek "${1#mtd:}" "$2")" count=1 2> /dev/null ;;
 	esac
 }
 write_slot() { # place slot < file
 	case $1 in
-	disk:*) dd of="${1#disk:}" bs=512 seek="$(disk_seek "$2")" conv=notrunc,fsync 2> /dev/null ;;
+	disk:*) dd of="/dev/${1#disk:}" bs=512 seek="$(disk_seek "$2")" conv=notrunc,fsync 2> /dev/null ;;
 	mtd:*) dd of="/dev/mtdblock${1#mtd:}" bs=64k seek="$(mtd_seek "${1#mtd:}" "$2")" conv=fsync 2> /dev/null ;;
 	esac
 }
-# Prints the number of a complete block, 0 for anything else. Leaves the archive in $tmp.tgz
+# Prints "NUMBER MARK" of a complete block, "-" for no mark. Leaves the archive in $tmp/tgz
 check() {
-	magic='' number='' bytes='' sum=''
-	read -r magic number bytes sum rest < "$1" 2> /dev/null
-	case $magic:$number:$bytes in
-	FEATHER1:*[!0-9:]* | FEATHER1::* | FEATHER1:*:) echo 0; return ;;
-	FEATHER1:*) ;;
-	*) echo 0; return ;;
-	esac
-	dd if="$1" bs=512 skip=1 2> /dev/null | head -c "$bytes" > $tmp.tgz
-	[ "$(sha256sum < $tmp.tgz | cut -c1-64)" = "$sum" ] && echo "$number" || echo 0
+	magic='' number='' bytes='' sum='' by=''
+	read -r magic number bytes sum by rest < "$1" 2> /dev/null
+	[ "$magic" = FEATHER1 ] && [ ${#number} -le 15 ] || return 1
+	case $number:$bytes in *[!0-9:]* | :* | *: | 0*) return 1 ;; esac
+	case $by in *[!0-9a-f]*) return 1 ;; esac
+	dd if="$1" bs=512 skip=1 2> /dev/null | head -c "$bytes" > $tmp/tgz
+	[ "$(sha256sum < $tmp/tgz | cut -c1-64)" = "$sum" ] && echo "$number ${by:--}"
 }
-# Unpacks the newest settings of all places into $tmp.d and sets best to their number, 0 if there are none
-newest() {
-	best=0
-	for p in $(places); do
+blocks() { # places... -> "NUMBER MARK PLACE SLOT" for each complete block, the newest last
+	for p; do
 		for s in 0 1; do
-			read_slot "$p" $s > $tmp
-			n=$(check $tmp)
-			[ "$n" -gt $best ] && best=$n && mv $tmp.tgz $tmp.best
+			read_slot "$p" $s > $tmp/block
+			! b=$(check $tmp/block) || echo "$b $p $s"
 		done
-	done
-	[ $best -gt 0 ] || return 0
-	rm -rf /run/feather/settings.tmp.d
-	mkdir -p $tmp.d
-	gunzip -c < $tmp.best | tar -C $tmp.d -xf - || echo "settings: number $best cannot be unpacked"
+	done | sort -n
 }
-present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
-fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; places) | sha256sum; }
+unpack() { # place slot -> $tmp/files
+	rm -rf /run/feather/settings.tmp.d/files
+	mkdir $tmp/files
+	read_slot "$1" "$2" > $tmp/block
+	check $tmp/block > /dev/null && gunzip -c < $tmp/tgz | (umask 022; tar -C $tmp/files -xf -) || echo "settings: $1 cannot be unpacked"
+}
 
-case ${1:-} in
-load)
-	# Wait for the disks, at most 45 s. One is enough, unless its settings say that there are two: the
-	# other one may have newer settings
+# --- Whose settings? ---
+
+who() { # sets me: our mark. Empty = nothing has a mark and we cannot make one
+	a=$(cat /sys/class/net/eth0/address 2> /dev/null)
+	# Only an address that belongs to the port (type 0). A dead port has none, and U-Boot makes one up that
+	# starts with 00:50:43 when its own settings are damaged
+	case $(cat /sys/class/net/eth0/addr_assign_type 2> /dev/null):$a in
+	0:00:00:00:00:00:00 | 0:00:50:43:*) ;;
+	0:*) me=$(echo "featherNAS settings $a" | sha256sum | cut -c1-32); return ;;
+	esac
+	# Then the settings must not look foreign, or a dead port would lock the owner out. If all marks here are the
+	# same, they are ours. If they differ nobody can tell: then none of them counts as ours
+	me=$(blocks $(areas) | cut -d' ' -f2 | grep -v '^-$' | sort -u)
+	case $me in *[!0-9a-f]*) me=unknown ;; esac
+	[ $i != 0 ] || echo "settings: the network port has no address of its own"
+}
+
+# One line "DISK NUMBER VERDICT" in /run/feather/foreign for each disk in the two bays. boot-ctl reads it too.
+#   own        ours, or without any settings: may be written
+#   foreign    from another NAS: nobody writes to it
+#   borrowed   from another NAS, but its settings are in use because there were no others. Only the start
+#              markers are written, or this system could not start again
+verdict() { sed -n "s/^$(number_of "$1") //p" $run/foreign 2> /dev/null; }
+decide() { # disk
+	has_area "$1" || { echo own; return; }
+	blocks "disk:$1" > $tmp/of
+	case $(tail -n 1 $tmp/of | cut -d' ' -f2) in
+	'' | "$me") echo own ;;
+	-) if [ ! -e $run/settings.marked ] || grep -q "^[0-9]* $me " $tmp/of; then echo own; else echo foreign; fi ;;
+	*) echo foreign ;;
+	esac
+}
+judge() {
+	for d in $(bays); do
+		v=$(verdict "$d")
+		echo "$(number_of "$d") ${v:-$(decide "$d")}"
+	done > $tmp/foreign
+	for f in "$run"/alerts/foreign-*; do # of disks that are gone
+		grep -q "^${f##*foreign-} .* foreign" $tmp/foreign || rm -f "$f"
+	done
+	for d in $(sed -n 's/ .* foreign$//p' $tmp/foreign); do
+		say "alerts/foreign-$d" "Disk $d was used in another featherNAS. It is left alone until you choose it on the Disks page."
+	done
+	! cmp -s $tmp/foreign $run/foreign || return 0
+	chmod 644 $tmp/foreign
+	mv $tmp/foreign $run/foreign
+}
+
+# --- Loading and saving ---
+
+present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
+# Changes with the files and with the disks. Does not read the disks, so "save" without a change wakes nobody
+fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; cat $run/foreign 2> /dev/null) | sha256sum; }
+
+one() { tar -xOf $tmp/tar "./$1" "$1" 2> /dev/null | head -c 65536; } # content only: no links, no rights, no other files
+borrow() { # place slot: what is harmless in the settings of another NAS. No login, no key, no network, no data area
+	read_slot "$1" "$2" > $tmp/block
+	check $tmp/block > /dev/null || return
+	gunzip -c < $tmp/tgz 2> /dev/null | head -c 1048576 > $tmp/tar
+	(
+		umask 022
+		mkdir -p /etc/ksmbd
+		n=$(one etc/hostname | head -n 1 | tr -cd 'A-Za-z0-9-' | cut -c1-63)
+		[ -z "$n" ] || echo "$n" > /etc/hostname
+		one etc/feather/timezone | head -n 1 | grep -E '^[A-Za-z0-9<>+,./:-]{1,80}$' | grep -v '^[:/.]' > $tmp/zone && cat $tmp/zone > /etc/feather/timezone
+		# Folders and who may use them, nothing else. "name" removes those outside the data area
+		one etc/ksmbd/ksmbd.conf | grep -E '^[[:space:]]*(\[[^][/\\]{1,80}\][[:space:]]*$|(path|comment|read only|valid users|invalid users|read list|write list)[[:space:]]*=)' > /etc/ksmbd/ksmbd.conf
+	)
+	one etc/ksmbd/ksmbdpwd.db | grep -E '^[^:/[:space:]]{1,48}:[A-Za-z0-9+/]+=*$' > /etc/ksmbd/ksmbdpwd.db || rm -f /etc/ksmbd/ksmbdpwd.db
+}
+
+load() {
+	# Wait for the disks, at most 45 s. One is enough if it has our mark, unless its settings say that there are
+	# two: the other one may have newer settings
 	i=0
-	while [ "$where" = disk ] && [ $i -lt 45 ] && /usr/lib/feather/looking; do
-		if [ -n "$(places)" ]; then
-			newest
-			grep -qE '^mode=(mirror|stripe|separate)' $tmp.d/etc/feather/data.conf 2> /dev/null || break
+	while :; do
+		rm -f /run/feather/foreign
+		who
+		! blocks $(areas) | grep -q "^[0-9]* ${me:-none} " || touch $run/settings.marked
+		judge
+		set -- $(blocks $(places) | tail -n 1)
+		[ "$where" = disk ] && [ $i -lt 45 ] && $lib/looking || break
+		if [ "${2:-}" = "${me:-none}" ]; then
+			unpack "$3" "$4"
+			grep -qE '^mode=(mirror|stripe|separate)' $tmp/files/etc/feather/data.conf 2> /dev/null || break
 		fi
 		sleep 1
 		i=$((i + 1))
 	done
-	newest
-	echo $best > $run/settings.number
-	if [ $best -gt 0 ]; then
+	(umask 022; echo "$me" > $run/settings.mark)
+	number=${1:-0} state=nowhere
+	if [ "$number" != 0 ]; then
+		unpack "$3" "$4"
 		for f in $files; do
-			[ -e "$tmp.d/$f" ] || continue
-			mkdir -p "/$(dirname "$f")"
-			if [ -d "$tmp.d/$f" ]; then cp -a "$tmp.d/$f/." "/$f/"; else cp -a "$tmp.d/$f" "/$f"; fi
+			[ -e "$tmp/files/$f" ] || continue
+			(umask 022; mkdir -p "/$(dirname "$f")")
+			if [ -d "$tmp/files/$f" ]; then cp -a "$tmp/files/$f/." "/$f/"; else cp -a "$tmp/files/$f" "/$f"; fi
 		done
-		fingerprint > $run/settings.sum
-		echo loaded > $run/settings
-	elif [ -n "$(places)" ]; then echo new > $run/settings
-	else echo nowhere > $run/settings; fi
-	echo "settings: $(cat $run/settings), number $best"
-	rm -rf /run/feather/settings.tmp*
-	;;
-save)
-	exec 9> $run/settings.lock
-	flock 9
-	umask 077
+		state=loaded
+		# Without a mark yet: not "stored", so the next save adds it
+		if [ "$2" = "$me" ] || [ -z "$me" ]; then fingerprint > $run/settings.sum; fi
+	elif [ -n "$(places)" ]; then state=new
+	else
+		set -- $(blocks $(areas) | tail -n 1)
+		if [ $# -eq 4 ]; then
+			borrow "$3" "$4"
+			for p in $(areas); do
+				[ "$(blocks "$p" | tail -n 1 | cut -d' ' -f2)" != "$2" ] || sed -i "s/^\($(number_of "${p#disk:}")\) .*/\1 borrowed/" $run/foreign
+			done
+			judge
+			say alerts/borrowed "These settings come from another NAS: its name, folders and accounts are in use here. Look at who may open the folders."
+			echo "settings: number $1 of another NAS"
+		fi
+	fi
+	echo "$number" > $run/settings.number
+	say settings $state
+	echo "settings: $state, number $number"
+}
+
+save() {
+	judge
 	now=$(fingerprint)
-	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || exit 0
+	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || return 0
 	all=$(places)
-	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; exit 0; }
+	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; return 0; }
 	# Above every number that exists, also on a disk that came later
-	newest
 	number=$(cat $run/settings.number 2> /dev/null || echo 0)
-	[ $best -le "$number" ] || number=$best
+	best=$(blocks $all | tail -n 1 | cut -d' ' -f1)
+	if [ "$number" = 0 ] && [ -n "$best" ]; then
+		# This start had no settings of ours, and now a disk brings them. Ours must not replace them
+		say alerts/settings-late "A disk with the settings of this NAS came late. Restart the NAS, so that it uses them."
+		cat $run/alerts/settings-late >&2
+		return 1
+	fi
+	[ "${best:-0}" -le "$number" ] || number=$best
 	number=$((number + 1))
-	rm -rf /run/feather/settings.tmp.d
-	mkdir -p $tmp.d
-	tar -C / -cf - $(present) | tar -C $tmp.d -xf - || exit 1
+	mark=$me
+	[ "$mark" != unknown ] || mark=''
+	mkdir $tmp/new
+	tar -C / -cf - $(present) | tar -C $tmp/new -xf - || return 1
 	# While a new network address is on trial, the last good one is stored
-	[ ! -e $run/network.good ] || cp $run/network.good $tmp.d/etc/feather/network
-	tar -C $tmp.d -cf - . | gzip -9 > $tmp.new
-	size=$(stat -c %s $tmp.new)
-	[ "$size" -gt 100 ] && [ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; exit 1; }
-	{ echo "FEATHER1 $number $size $(sha256sum < $tmp.new | cut -c1-64)" | dd bs=512 conv=sync 2> /dev/null; cat $tmp.new; } > $tmp.block
+	[ ! -e $run/network.good ] || cp $run/network.good $tmp/new/etc/feather/network
+	tar -C $tmp/new -cf - . | gzip -9 > $tmp/new.tgz
+	size=$(stat -c %s $tmp/new.tgz)
+	[ "$size" -gt 100 ] && [ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; return 1; }
+	{ echo "FEATHER1 $number $size $(sha256sum < $tmp/new.tgz | cut -c1-64)${mark:+ $mark}" | dd bs=512 conv=sync 2> /dev/null; cat $tmp/new.tgz; } > $tmp/out
+	slots=$((number % 2))
+	# On a disk that was taken over, nothing of the other NAS shall be left
+	[ ! -e $run/settings.taken ] || slots="$slots $((1 - number % 2))"
 	good=0 bad=0
-	for p in $all; do
-		write_slot "$p" $((number % 2)) < $tmp.block
-		read_slot "$p" $((number % 2)) > $tmp
-		if [ "$(check $tmp)" = $number ]; then good=$((good + 1)); else bad=$((bad + 1)); echo "settings: $p failed" >&2; fi
+	for s in $slots; do
+		for p in $all; do
+			write_slot "$p" $s < $tmp/out
+			read_slot "$p" $s > $tmp/block
+			if [ "$(check $tmp/block)" = "$number ${mark:--}" ]; then good=$((good + 1)); else bad=$((bad + 1)); echo "settings: $p failed" >&2; fi
+		done
 	done
-	rm -rf /run/feather/settings.tmp*
-	[ $good -gt 0 ] || { echo "The settings could not be stored." > $run/alerts/settings; exit 1; }
-	rm -f /run/feather/alerts/settings
+	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
+	rm -f /run/feather/alerts/settings /run/feather/settings.taken
+	[ -z "$mark" ] || touch $run/settings.marked
 	echo $number > $run/settings.number
 	[ $bad -gt 0 ] || echo "$now" > $run/settings.sum
-	[ "$(cat $run/settings 2> /dev/null)" != nowhere ] || echo new > $run/settings
-	;;
-*) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
+	[ "$(cat $run/settings 2> /dev/null)" != nowhere ] || say settings new
+}
+
+take() { # disks...
+	judge
+	for d; do
+		n=$(blocks "disk:$d" | tail -n 1 | cut -d' ' -f1)
+		[ "${n:-0}" -le "$(cat $run/settings.number)" ] || echo "$n" > $run/settings.number # the next one is above it
+		sed -i "s/^\($(number_of "$d")\) .*/\1 own/" $run/foreign
+	done
+	rm -f /run/feather/settings.sum
+	touch $run/settings.taken
+	judge
+}
+
+c=${1:-}
+[ $# -eq 0 ] || shift
+case $c:$# in
+load:0 | save:0 | judge:0 | take:[1-9])
+	exec 9> $run/settings.lock
+	flock 9
+	rm -rf /run/feather/settings.tmp.d
+	mkdir $tmp || exit 1
+	me=$(cat $run/settings.mark 2> /dev/null)
+	$c "$@"
+	code=$?
+	# Settings that came without a mark get it now
+	[ $c != load ] || [ "$state" != loaded ] || [ -e $run/settings.sum ] || save
+	rm -rf /run/feather/settings.tmp.d
+	exit $code ;;
+*) sed -n '2,6s/^# *//p' "$0" >&2; exit 2 ;;
 esac

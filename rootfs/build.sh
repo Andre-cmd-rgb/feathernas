@@ -8,8 +8,9 @@
 #   VERSION    of the image (default: today, 2026.12.24)
 #   JOBS       parallel jobs (default: all processors)
 #   KERNEL_OUT kernel build directory, only if the kernel has modules that must be on board
-#   UPDATE_URL where the NAS looks for new images (default: none, updates by upload only)
-#   UPDATE_KEY public key for updates, 64 hex digits (default: rootfs/update.pub)
+#   UPDATE_URL where the NAS looks for new images (default: none. It can be set later on the
+#              NAS: "url = http://..." in /etc/feather/update.conf)
+#   UPDATE_KEY public keys for updates, 64 hex digits each, one per line (default: rootfs/update.pub)
 #   FEATHER_SSH_KEY public key (its text, or a file outside the repo) that may log in as root.
 #              Default: none. Leave it out for images that are published
 #

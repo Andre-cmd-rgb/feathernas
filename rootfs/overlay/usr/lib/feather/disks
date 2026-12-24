@@ -14,8 +14,9 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather conf=/etc/feather/data.conf
 alerts=$run/alerts
 . $lib/layout.conf
-mode='' uuid='' uuid2=''
-[ ! -s $conf ] || . $conf
+# Read, never run: the file comes from a disk
+value() { sed -n "s/^$1=\([0-9a-z:]*\)\$/\1/p" $conf 2> /dev/null | tail -n 1; }
+mode=$(value mode) uuid=$(value uuid) uuid2=$(value uuid2)
 
 fail() { echo "$*" >&2; exit 1; }
 alert() { echo "$2" > "$alerts/$1"; }
@@ -24,7 +25,7 @@ running() { case $(attr "$1" array_state) in '' | clear | inactive) return 1 ;; 
 degraded() { [ "$(attr "$1" degraded || echo 0)" -gt 0 ]; }
 examine() { mdadm --examine "$1" 2> /dev/null | sed -n "s/^ *$2 : *\([^ ]*\).*/\1/p"; }
 # Only the two bays: disks at the USB or eSATA ports are never offered and never touched
-look() { bays=$($lib/boot-ctl bays | sed 's/.* //'); }
+look() { bays=$($lib/bays | sed 's/.* //'); }
 look
 parts() { for p in /sys/block/"$1"/"$1"*[0-9]; do [ ! -e "$p" ] || echo "${p##*/}"; done; }
 in_use() { ls /sys/block/"$1"/holders /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md' || grep -q "^/dev/$1" /proc/mounts; }
@@ -128,13 +129,27 @@ describe() { # disk -> "state detail"
 	else echo blank; fi
 }
 
+# While a disk sleeps, its content cannot change. So the last answer is still right, and asking the disk
+# again would only wake it. The kernel's number of the disk makes sure that it is the same one
+asleep() { grep -q "\"$1\":\"asleep\"" $run/board.json 2> /dev/null; }
+known() { # disk command... -> what the command says, from memory if the disk sleeps
+	memo=$run/known.$2.$1.$(cat "/sys/block/$1/diskseq")
+	if [ ! -s "$memo" ] || ! asleep "$1"; then
+		d_=$1; shift
+		"$@" "$d_" > "$memo.$$"
+		mv "$memo.$$" "$memo"
+	fi
+	cat "$memo"
+}
+identity() { $lib/feather-tool id "$1"; }
+
 list() {
 	free=0 sep='' out=''
 	for d in $bays; do
-		set -- $(describe "$d")
+		set -- $(known "$d" describe)
 		state=$1; shift
 		[ "$state" = member ] || free=$((free + 1))
-		out="$out$sep{$($lib/feather-tool id "$d"),\"state\":\"$state\",\"detail\":\"$*\"}"
+		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\"}"
 		sep=,
 	done
 	modes=''
@@ -161,6 +176,14 @@ status() {
 		"$(attr md0 degraded || echo 0)" "$action" "$percent" "$(attr md0 mismatch_cnt || echo 0)"
 }
 
+# Starts the file server on a new data area and waits until it is there. It reads its settings while it starts, and
+# somebody who changes them in that second would not be heard
+serve() {
+	sv restart ksmbd > /dev/null
+	i=0
+	while [ $i -lt 20 ] && ! netstat -ltn 2> /dev/null | grep -q ':445 '; do sleep 1; i=$((i + 1)); done
+}
+
 # --- Setting up: everything below may erase ---
 
 check_disk() {
@@ -184,6 +207,7 @@ partition() { # disk sectors-for-data
 	# Traces of whatever was there before
 	dd if=/dev/zero of="/dev/${1}2" bs=1M count=8 conv=fsync 2> /dev/null
 	dd if=/dev/zero of="/dev/${1}2" bs=1M seek=$(($2 / 2048 - 2)) count=2 conv=fsync 2> /dev/null
+	$lib/settings take "$1" # whoever had it before, it is ours now
 	$lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
 }
 
@@ -237,7 +261,7 @@ setup() {
 	remember
 	start
 	mountpoint -q /srv/data || fail "The new data area cannot be used."
-	sv restart ksmbd > /dev/null
+	serve
 	$lib/settings save
 }
 
@@ -254,7 +278,8 @@ adopt() {
 	remember
 	start
 	mountpoint -q /srv/data || fail "The data area cannot be started."
-	sv restart ksmbd > /dev/null
+	$lib/settings take $(halves "$1" | sed 's/[0-9]*$//' | sort -u)
+	serve
 	$lib/settings save
 }
 

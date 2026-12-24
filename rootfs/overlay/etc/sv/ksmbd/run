@@ -2,4 +2,9 @@
 # File sharing. Never without the data area: nobody shall fill the RAM by accident
 exec > /dev/kmsg 2>&1
 mountpoint -q /srv/data || { sleep 3; exit; }
+# Both tried on the real NAS on 24 Dec 2026. With a batch (the kernel's default is 128 KB) larger copies to the NAS
+# stood still for ever: the receiver waited for more data than the PC was allowed to send
+set_param() { [ ! -e "/sys/module/$1" ] || echo "$2" > "/sys/module/$1"; }
+set_param ksmbd/parameters/recv_batch 0
+set_param marvell_cesa/parameters/tdma_outstanding_reads Y # a little faster
 exec ksmbd.mountd --nodetach

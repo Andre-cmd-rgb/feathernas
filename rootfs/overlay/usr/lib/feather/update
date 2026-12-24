@@ -12,21 +12,30 @@ url=${url:-$(cat /etc/feather-update.url)}
 fail() { echo "$*" >&2; exit 1; }
 slot() { sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline; }
 other() { case $(slot) in a) echo b ;; b) echo a ;; esac; }
+# Whoever sits between us and the server talks to this program, so it has no rights. Never more than $2 bytes
+get() { chpst -u feather-net timeout "$1" wget -q -T 60 -O - "$url" 2> /dev/null | head -c "$2"; }
 newer() { [ "$1" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | tail -n 1)" = "$1" ]; }
 
 case ${1:-} in
 check)
 	# The first 512 bytes of a version say what it is, and they are signed. The download ends after them
-	version='' bytes=0 notes='' online=false
-	if [ -n "$url" ] && wget -q -T 20 -O - "$url" 2> /dev/null | head -c 512 > $run/update.head && [ -s $run/update.head ]; then
+	version='' bytes=0 notes='' online=false wrong=''
+	[ -z "$url" ] || get 100 512 > $run/update.head
+	if [ -n "$url" ] && [ -s $run/update.head ]; then
 		online=true
-		if info=$($tool header $key $run/update.head); then
+		if info=$($tool header $key $run/update.head 2>&1); then
+			rm -f /run/feather/alerts/update
 			v=$(echo "$info" | sed -n 1p)
 			if newer "$v"; then version=$v bytes=$(echo "$info" | sed -n 2p) notes=$(echo "$info" | sed -n 3p); fi
+		else
+			wrong="The update server sent something that is not from featherNAS. It was not used."
+			# An error page of a router is no reason for a red light, but this looks like an update and is not ours
+			case $info in *"signature is wrong"*) echo "$wrong" > $run/alerts/update ;; esac
 		fi
 	fi
 	printf '{"checked":%s,"online":%s,"version":"%s","bytes":%s,"notes":"%s"}\n' "$(date +%s)" $online "$version" "$bytes" "$notes" | tee $run/update.json.new
 	mv $run/update.json.new $run/update.json
+	[ -z "$wrong" ] || fail "$wrong"
 	;;
 install)
 	exec 9> $run/update.lock
@@ -42,18 +51,27 @@ install)
 	if [ -z "$file" ]; then
 		[ -n "$url" ] || fail "There is no update server."
 		file=$run/update.d/download
-		wget -q -T 60 -O $file "$url" || fail "The download failed."
+		# One byte more than the largest version: a slot of 14 MB and the header
+		get 3000 14680577 > $file
+		[ -s $file ] || fail "The download failed."
 	fi
 	# Checks the signature and the content while it writes the new file, so nobody can swap it in between
 	image=$run/update.d/image
 	version=$($tool unpack $key "$file" $image) || exit 1
+	rm -f /run/feather/update.d/download # makes room
 	newer "$version" || [ "${FORCE:-}" = 1 ] || fail "Version $version is not newer than $VERSION."
 	$boot write "$(other)" $image || fail "The new version could not be stored. The old one is still in place."
 	$boot try "$(other)" || fail "The new version could not be activated."
+	rm -f /run/feather/boot-state
 	echo "$version is ready. It starts at the next restart."
 	;;
 status)
-	state=$([ ! -x $boot ] || $boot state)
+	# boot-ctl reads the disks. Once this start is confirmed, the answer only changes through this script
+	if [ ! -s $run/boot-state ]; then
+		$boot state > $run/boot-state.$$
+		if [ -e $run/healthy ]; then mv $run/boot-state.$$ $run/boot-state; else mv $run/boot-state.$$ $run/boot-state.early; fi
+	fi
+	state=$(cat $run/boot-state 2> /dev/null || cat $run/boot-state.early)
 	part() { echo "$state" | sed -n "s/.*$1=\([^ ]*\).*/\1/p"; }
 	s=good
 	[ "$(part trial)" != 1 ] || s=trial
@@ -62,6 +80,7 @@ status)
 	;;
 rollback)
 	[ -x $boot ] && [ -n "$(slot)" ] || fail "There is no other version."
+	rm -f /run/feather/boot-state
 	$boot try "$(other)" ;;
 *) sed -n '2,6s/^# *//p' "$0" >&2; exit 2 ;;
 esac

@@ -4,6 +4,7 @@ exec > /dev/kmsg 2>&1
 case $1 in
 link) sv restart net > /dev/null ;; # maybe another network now
 disks)
+	/usr/lib/feather/settings judge # before anything may write to a new disk
 	/usr/lib/feather/disks changed
 	/usr/lib/feather/settings save # a disk with a boot area that came late gets them as well
 	/usr/lib/feather/feather-tool smart

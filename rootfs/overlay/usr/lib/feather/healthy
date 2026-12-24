@@ -4,7 +4,7 @@
 set -u
 exec > /dev/kmsg 2>&1
 run=/run/feather
-listens() { netstat -ltn | grep -q "[:.]$1 "; }
+listens() { netstat -ltn 2> /dev/null | grep -q "[:.]$1 "; }
 good() {
 	why="no network address"
 	ip -4 -o addr show dev eth0 | grep -q inet || return 1
@@ -13,7 +13,8 @@ good() {
 	why="SSH is not running"
 	[ ! -s $run/ssh/authorized_keys ] || listens 22 || return 1
 	why="file server is not running"
-	! mountpoint -q /srv/data || listens 445 || return 1
+	# The kernel answers at port 445 by itself; the program behind it knows the accounts and the folders
+	! mountpoint -q /srv/data || { listens 445 && pidof ksmbd.mountd > /dev/null; } || return 1
 	why=
 }
 slot() { grep -q 'feather\.slot=' /proc/cmdline; }
@@ -31,6 +32,7 @@ while [ $ok -lt 6 ]; do
 	sleep 5
 done
 echo "ready after $(cut -d. -f1 /proc/uptime) s"
+/usr/lib/feather/settings judge # "good" writes only to disks that were judged, and waits for it
 if slot && ! /usr/lib/feather/boot-ctl good; then
 	if [ -e $run/first-start ]; then
 		# The very first start on a NAS: a person has to say "boot-ctl good first", or it restarts.
@@ -41,3 +43,5 @@ if slot && ! /usr/lib/feather/boot-ctl good; then
 	fi
 fi
 date +%s > $run/healthy
+# Remembers the state of the versions while the disks are awake, so that nobody has to wake them for it later
+/usr/lib/feather/update status > /dev/null

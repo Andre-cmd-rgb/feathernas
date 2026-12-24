@@ -56,7 +56,6 @@ mod tests {
             if let Some(j) = crate::json::Json::parse(&t) {
                 assert_eq!(crate::json::Json::parse(&j.text()), Some(j));
             }
-            crate::md::parse(&t);
             crate::settings::Settings::parse(&t);
             crate::settings::Net::parse(&t);
             if i % 100 == 3 {

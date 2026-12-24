@@ -8,9 +8,10 @@ name=${name:-feathernas}
 hostname "$name"
 printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$name" > /etc/hosts
 short=$(echo "$name" | tr a-z A-Z | cut -c1-15)
+case $(uname -r) in *+dataplane*) encryption=auto ;; *) encryption=disabled ;; esac
 # [global] always comes from the image, so updates can improve it. The shares are the owner's
 {
-	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/" /usr/share/feather/ksmbd-global.conf
+	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/; s/^\(\tsmb3 encryption = \).*/\1$encryption/" /usr/share/feather/ksmbd-global.conf
 	# Only folders in the data area can be shares, whatever else the stored file says
 	awk 'function out() { if (keep && !global) printf "%s", text }
 		/^[ \t]*\[/ { out(); text = ""; keep = 0; global = tolower($0) ~ /^[ \t]*\[global\]/ }

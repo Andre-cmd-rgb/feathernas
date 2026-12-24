@@ -553,10 +553,11 @@ mod with_programs {
     #[test]
     fn mirror_check() {
         let t = Tree::new("check");
-        t.put("/sys/block/md1/md/sync_action", "idle\n");
-        t.put("/proc/mdstat", "md1 : active raid1 sdb2[1] sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n");
+        for (f, v) in [("array_state", "active"), ("level", "raid1"), ("raid_disks", "2"), ("sync_action", "idle"), ("degraded", "1")] {
+            t.put(&format!("/sys/block/md1/md/{f}"), &format!("{v}\n"));
+        }
         assert!(t.run("disks|check", "").is_err(), "not while a disk is missing");
-        t.put("/proc/mdstat", "md1 : active raid1 sdb2[1] sda2[0]\n      9 blocks super 1.2 [2/2] [UU]\n");
+        t.put("/sys/block/md1/md/degraded", "0\n");
         t.run("disks|check", "").unwrap();
         assert_eq!(t.read("/sys/block/md1/md/sync_action"), "check\n");
         assert!(t.json("check").get("at").as_u64().is_some());

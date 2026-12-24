@@ -406,6 +406,13 @@ def foreign_cases(b):
     check("  U-Boot has used up our marker as well", armed("one") == b"FN1-")
     check("  our disk gets it back, the foreign one is not written", b.ctl("good") == 0 and armed("one") == b"FN1+" and content("two") == before, b.out)
     check("  our own images stay as they are", content("one")[2048 * 512:][:len(v1)] == v1)
+    check("  the same again changes nothing", b.ctl("good") == 0 and not b.log and b.state().startswith("default=a next=a trial=0 failed=0"), (b.log, b.out))
+    check("  an update goes to our disk only", b.ctl("write b /tmp/img", img=v3) == 0 and b.ctl("try b") == 0 and b.state().startswith("default=a next=b") and
+          content("two") == before and b.power_on()[1] == 3 and b.ctl("good") == 0, b.out)
+    fresh("one", "two")
+    b.bay(0, "two"), b.bay(1, "one")
+    b.power_on(), b.ctl("good")
+    before = content("two")
     check("  the next start is our system, and it stays that way", [(b.power_on()[1], b.ctl("good")) for _ in range(3)] == [(1, 0)] * 3 and content("two") == before, b.out)
     # The same while an update of ours waits for its first start: the start of the foreign one does not confirm it
     fresh("one", "two")

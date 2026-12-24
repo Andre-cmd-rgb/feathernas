@@ -1,4 +1,11 @@
-//! `/proc/mdstat`: arrays, missing disks and progress.
+//! The arrays: missing disks and progress, as the kernel describes them in `/sys/block/md*/md`.
+//!
+//! **Not from `/proc/mdstat`.** The kernel holds a lock for that file while it waits for a disk. If one disk of
+//! a mirror does not answer, everybody who reads it stands still for up to minutes, and the page with them.
+//! The files used here are answered from memory.
+
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Array {
@@ -16,7 +23,6 @@ pub struct Array {
 pub struct Part {
     pub name: String,
     pub failed: bool,
-    pub spare: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,112 +34,152 @@ pub struct Work {
     pub minutes: Option<u32>,
 }
 
-pub fn parse(text: &str) -> Vec<Array> {
-    let mut v: Vec<Array> = vec![];
-    for line in text.lines() {
-        if let Some((name, rest)) = line.split_once(" : ") {
-            if !name.starts_with("md") || name.contains(' ') {
-                continue;
-            }
-            let mut a = Array { name: name.to_string(), ..Default::default() };
-            for w in rest.split(' ') {
-                if let Some((dev, flags)) = w.split_once('[') {
-                    a.parts.push(Part {
-                        name: dev.to_string(),
-                        failed: flags.contains("(F)"),
-                        spare: flags.contains("(S)"),
-                    });
-                } else if w.starts_with("raid") || w == "linear" {
-                    a.level = w.to_string();
-                }
-            }
-            v.push(a);
-            continue;
-        }
-        let Some(a) = v.last_mut().filter(|_| line.starts_with(' ')) else { continue };
-        if line.contains(" blocks") {
-            // "... super 1.2 [2/1] [U_]"
-            for w in line.split(' ') {
-                let pair = w.strip_prefix('[').and_then(|w| w.strip_suffix(']')).and_then(|w| w.split_once('/'));
-                if let Some((n, up)) = pair.and_then(|(n, up)| Some((n.parse().ok()?, up.parse().ok()?))) {
-                    (a.places, a.working) = (n, up);
-                }
-            }
-        } else if let Some((left, right)) = line.split_once('=').filter(|_| !line.contains('[')) {
-            // "resync=DELAYED", "resync=PENDING"
-            if right.starts_with(|c: char| c.is_ascii_uppercase()) {
-                a.work = Some(Work { kind: left.trim().to_string(), done: None, minutes: None });
-            }
-        } else if let Some((left, right)) = line.split_once("] ").and_then(|(_, r)| r.split_once('=')) {
-            // "[==>....]  recovery = 12.6% (370/2929) finish=127.5min speed=33440K/sec"
-            let done = right.trim_start().split('%').next().and_then(tenths);
-            let minutes = right.split_once("finish=").and_then(|(_, r)| tenths(r.split("min").next()?));
-            a.work = Some(Work { kind: left.trim().to_string(), done, minutes: minutes.map(|m| m.div_ceil(10)) });
-        }
-    }
+/// All arrays below `root`, sorted by name
+pub fn read(root: &Path) -> Vec<Array> {
+    let mut v: Vec<Array> = fs::read_dir(root.join("sys/block"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| one(e.file_name().to_str().filter(|n| n.starts_with("md"))?, &e.path().join("md")))
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }
 
-/// "12.6" -> 126, without floating point
-fn tenths(s: &str) -> Option<u32> {
-    let (a, b) = s.split_once('.').unwrap_or((s, "0"));
-    let b = b.bytes().next().filter(u8::is_ascii_digit)? - b'0';
-    a.parse::<u32>().ok()?.checked_mul(10)?.checked_add(b as u32)
+fn one(name: &str, dir: &Path) -> Option<Array> {
+    let get = |f: &str| fs::read_to_string(dir.join(f)).map(|t| t.trim().to_string()).unwrap_or_default();
+    let mut a = Array { name: name.to_string(), ..Default::default() };
+    match get("array_state").as_str() {
+        "" | "clear" => return None,
+        "inactive" => {}
+        _ => a.level = get("level"),
+    }
+    // Only levels that can lose a disk have the file "degraded"
+    if let Ok(missing) = get("degraded").parse::<u32>() {
+        a.places = first(&get("raid_disks")).unwrap_or(0);
+        a.working = a.places.saturating_sub(missing);
+    }
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Some(part) = e.file_name().to_str().and_then(|n| n.strip_prefix("dev-")) {
+            let failed = get(&format!("dev-{part}/state")).contains("faulty");
+            a.parts.push(Part { name: part.to_string(), failed });
+        }
+    }
+    a.parts.sort_by(|a, b| a.name.cmp(&b.name));
+    let kind = match get("sync_action").as_str() {
+        "" | "idle" | "frozen" => return Some(a),
+        "recover" => "recovery".to_string(),
+        k => k.to_string(),
+    };
+    // "123456 / 1953125000" sectors, "none" or "delayed"
+    let at = get("sync_completed").split_once(" / ").and_then(|(d, n)| Some((d.parse::<u64>().ok()?, n.parse::<u64>().ok()?)));
+    let at = at.filter(|(d, n)| *n > 0 && d <= n);
+    let speed = first::<u64>(&get("sync_speed")).filter(|s| *s > 0); // KB per second
+    a.work = Some(Work {
+        kind,
+        done: at.map(|(d, n)| (u128::from(d) * 1000 / u128::from(n)) as u32),
+        minutes: at.zip(speed).and_then(|((d, n), s)| u32::try_from(((n - d) / 2).div_ceil(s).div_ceil(60)).ok()),
+    });
+    Some(a)
+}
+
+/// The number at the start: "2 (1)" is 2
+fn first<T: std::str::FromStr>(s: &str) -> Option<T> {
+    s.split(' ').next()?.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
-    // Captured on Linux 6.18 with a small test mirror on loop devices, 24 Dec 2026
-    const HEAD: &str = "Personalities : [raid1] \n";
-    const TAIL: &str = "      \nunused devices: <none>\n";
+    struct Tree(PathBuf);
 
-    fn one(body: &str) -> Array {
-        let v = parse(&format!("{HEAD}{body}{TAIL}"));
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// files: "md1/level=raid1"
+    fn tree(name: &str, files: &[&str]) -> Tree {
+        let t = Tree(std::env::temp_dir().join(format!("feather-md-{name}-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&t.0);
+        for f in files {
+            let (path, text) = f.split_once('=').unwrap();
+            let (md, rest) = path.split_once('/').unwrap();
+            let p = t.0.join("sys/block").join(md).join("md").join(rest);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("{text}\n")).unwrap();
+        }
+        t
+    }
+
+    const MIRROR: [&str; 6] = [
+        "md0/array_state=active",
+        "md0/level=raid1",
+        "md0/raid_disks=2",
+        "md0/dev-sda2/state=in_sync",
+        "md0/dev-sdb2/state=in_sync",
+        "md0/sync_speed=none",
+    ];
+
+    fn mirror(name: &str, more: &[&str]) -> Array {
+        let t = tree(name, &[&MIRROR[..], more].concat());
+        let v = read(&t.0);
         assert_eq!(v.len(), 1);
         v[0].clone()
     }
 
     #[test]
     fn healthy() {
-        let a = one("md127 : active raid1 loop1[1] loop0[0]\n      307136 blocks super 1.0 [2/2] [UU]\n");
-        assert_eq!((a.name.as_str(), a.level.as_str(), a.places, a.working), ("md127", "raid1", 2, 2));
+        let a = mirror("healthy", &["md0/degraded=0", "md0/sync_action=idle", "md0/sync_completed=none"]);
+        assert_eq!((a.name.as_str(), a.level.as_str(), a.places, a.working), ("md0", "raid1", 2, 2));
         assert_eq!(a.work, None);
-        assert_eq!(a.parts.len(), 2);
+        assert_eq!(a.parts.iter().map(|p| (p.name.as_str(), p.failed)).collect::<Vec<_>>(), [("sda2", false), ("sdb2", false)]);
     }
 
     #[test]
     fn working() {
-        let a = one("md127 : active raid1 loop1[1] loop0[0]\n      307136 blocks super 1.0 [2/2] [UU]\n      [=>...................]  resync =  6.3% (19840/307136) finish=0.2min speed=19840K/sec\n");
-        assert_eq!(a.work, Some(Work { kind: "resync".into(), done: Some(63), minutes: Some(1) }));
-        let a = one("md127 : active raid1 loop2[2] loop0[0]\n      307136 blocks super 1.0 [2/1] [U_]\n      [>....................]  recovery =  1.8% (5632/307136) finish=0.8min speed=5632K/sec\n");
+        let a = mirror("resync", &["md0/degraded=0", "md0/sync_action=resync", "md0/sync_completed=39680 / 614272", "md0/sync_speed=19840"]);
+        assert_eq!(a.work, Some(Work { kind: "resync".into(), done: Some(64), minutes: Some(1) }));
+        let a = mirror("recover", &["md0/degraded=1", "md0/sync_action=recover", "md0/sync_completed=11264 / 1951428608", "md0/sync_speed=100000"]);
         assert_eq!((a.places, a.working), (2, 1));
-        assert_eq!(a.work.unwrap().done, Some(18));
+        // 975,708,672 KB at 100,000 KB/s are 163 minutes
+        assert_eq!(a.work, Some(Work { kind: "recovery".into(), done: Some(0), minutes: Some(163) }));
+        let a = mirror("delayed", &["md0/degraded=0", "md0/sync_action=check", "md0/sync_completed=delayed"]);
+        assert_eq!(a.work, Some(Work { kind: "check".into(), done: None, minutes: None }));
     }
 
     #[test]
     fn broken() {
-        let a = one("md127 : active raid1 loop1[1](F) loop0[0]\n      307136 blocks super 1.0 [2/1] [U_]\n");
+        let a = mirror("broken", &["md0/degraded=1", "md0/sync_action=idle", "md0/dev-sdb2/state=faulty"]);
         assert_eq!((a.places, a.working), (2, 1));
-        assert!(a.parts[0].failed && !a.parts[1].failed);
-        let a = one("md127 : active raid1 loop0[0]\n      307136 blocks super 1.0 [2/1] [U_]\n");
-        assert_eq!(a.parts.len(), 1);
+        assert!(!a.parts[0].failed && a.parts[1].failed);
     }
 
     #[test]
     fn others() {
-        // Forms from drivers/md/md.c that the test mirror did not show
-        let v = parse(
-            "Personalities : [raid1] [raid0] \nmd1 : active raid1 sdb3[1] sda3[0]\n      9 blocks super 1.2 [2/2] [UU]\n      \tresync=DELAYED\n      bitmap: 0/65 pages [0KB], 65536KB chunk\n\nmd0 : active raid0 sdb1[1] sda1[0]\n      18 blocks super 1.2 512k chunks\n      \nmd9 : inactive sda1[0](S)\n      530128 blocks\n       \nunused devices: <none>\n",
+        let t = tree(
+            "others",
+            &[
+                "md2/array_state=clear",
+                "md1/array_state=inactive",
+                "md1/level=raid1",
+                "md1/dev-sda1/state=spare",
+                "md0/array_state=clean",
+                "md0/level=raid0",
+                "md0/raid_disks=2",
+                "sda/size=1",
+            ],
         );
-        assert_eq!(v.len(), 3);
-        assert_eq!(v[0].work, Some(Work { kind: "resync".into(), done: None, minutes: None }));
-        assert_eq!((v[1].level.as_str(), v[1].places), ("raid0", 0));
-        assert_eq!(v[2].level, "");
-        assert!(v[2].parts[0].spare);
-        assert!(parse("Personalities : \nunused devices: <none>\n").is_empty());
-        assert!(parse("").is_empty());
-        parse("md : [\nmd1 : active [/] [\n  blocks [/] [2/x]\n [ = \n ]  = %\n=\n");
+        let v = read(&t.0);
+        assert_eq!(v.iter().map(|a| (a.name.as_str(), a.level.as_str(), a.places)).collect::<Vec<_>>(), [("md0", "raid0", 0), ("md1", "", 0)]);
+        assert!(read(Path::new("/nowhere/at/all")).is_empty());
+        // Nonsense is no reason to fail
+        let a = mirror("odd", &["md0/degraded=9", "md0/sync_action=resync", "md0/sync_completed=9 / 0", "md0/sync_speed=-1"]);
+        assert_eq!((a.working, a.work.unwrap().done), (0, None));
+        let a = mirror("odd2", &["md0/degraded=x", "md0/sync_action=resync", "md0/sync_completed=9 / 3"]);
+        assert_eq!((a.places, a.work.unwrap().done), (0, None));
     }
 }
