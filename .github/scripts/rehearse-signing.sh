@@ -11,6 +11,8 @@ older="73d6123:2026.12.24.4 9b1d6f2:2026.12.24.7"
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 cd "$repo" || exit
+# and the releases before this one, the last three
+for tag in $(git -c safe.directory="$repo" tag --list 'v[0-9]*' --sort=-version:refname --no-contains HEAD | head -n 3); do older="$older $tag:$tag"; done
 mkdir "$tmp/r"
 find "$1" -maxdepth 1 -type f -exec cp {} "$tmp/r/" \;
 image=feathernas-$version.uimg signed=$tmp/r/feathernas.img

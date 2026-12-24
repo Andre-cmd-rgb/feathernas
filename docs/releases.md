@@ -2,8 +2,8 @@
 
 | Workflow | Starts | Does |
 |---|---|---|
-| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
-| **Image** | the same, when something in the image changed | the whole image, all emulator tests, a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, the page in Chrome, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
@@ -11,9 +11,16 @@
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
 what everybody may see. These runs use what `main` keeps for later runs, and keep nothing themselves.
 
-**How long Image takes:** the build, then 17 groups of tests on as many computers. Most answers are there after about 25
-minutes, all after about 45. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
-a bad update.
+**How long Image takes:** the build, then 27 groups of tests, 20 at a time. Most answers are there about 20 minutes after
+the build, all after about 40. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
+a bad update. A new test runs in the last group of `.github/scripts/emulator-tests.py` until it gets a place there. No
+group should need more than 20 minutes.
+
+**The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
+- **2026.12.24.4**, the oldest one that is still on a NAS, built from its commit.
+- **the version before**: the last published release. GitHub is asked for it, so nothing has to be changed for a new
+  release. Its own file is taken, its signature is checked, and its system gets the emulator's kernel. As long as nothing is
+  published, it is 2026.12.24.7, which was made by hand. Versions that were never published are not looked for.
 
 The page of every run has a short summary: ✅ passed, ❌ failed, ⚠️ **not tested**, with the reason.
 Only the emulator is tested here. What needs the real NAS is not covered by a green run.
@@ -101,6 +108,8 @@ The actions and the Rust crates get pull requests from Dependabot, monthly.
 
 **Not covered:**
 - a new kernel series after 6.18 or a new Buildroot series. The run reminds you
+- the browsers: the container in `ci.yml` and `image.yml` with `.github/browsers.txt`, always the same version in all, and
+  Chrome in `.github/tools.env`, where the emulator for single programs is too
 - the Debian build container, named in `ci.yml`, `image.yml` and `upstream.yml`, the same in all
 - fixes for ksmbd that never reach 6.18. Once a month, look through `fs/smb/server` in mainline Linux
 
