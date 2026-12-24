@@ -224,6 +224,20 @@ async function test() {
 		ok($('h1').textContent === 'Press the button on the NAS' && first === /for the first time\. If nobody presses the button within 15 minutes, it goes back to QNAP’s system\. Nothing is lost then: restart the NAS to try again\./.test(said), first ? 'the very first start says how long there is' : 'a later start does not', said);
 		ok(W.scrollWidth <= W.clientWidth && (phone || $('.step').offsetHeight === high) && $('.nas .copy').checkVisibility(), 'it fits, stays as high as before, and shows which button', [high, $('.step').offsetHeight]);
 	}
+	// The settings are lost, the files are not. This must not look like a new NAS
+	const id = '0123abcd:4567cdef:89ab0123:cdef4567', old = n => ({ ...disk(n), state: 'feather', detail: id });
+	Object.assign(nas.hello, { phase: 'claim', first_start: false, lost: true, user: null, token: null });
+	await start(); await wait(100);
+	ok($('h1').textContent === 'Create a new login' && /settings of this NAS cannot be read\. Your files are still on the disks, and nothing is erased\./.test($('main').innerText), 'lost settings: the page says that the files are still there', $('main').innerText);
+	ok(W.scrollWidth <= W.clientWidth, 'and it fits');
+	Object.assign(nas.hello, { phase: 'setup', user: 'robin', token: 't' }); Object.assign(nas.state.conf, { ready: false, shares: [] });
+	nas.state.scan = { data: 'none', mode: '', looking: false, modes: ['mirror'], disks: [old(1), old(2)] };
+	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T2', disks: [old(1), old(2)] }) } : { ok: true, text: '' };
+	draft.erase = ''; draft.reach = 2; await start(); await wait(300); stepDisks(true); await wait(200);
+	const erase = by('Erase them and start over');
+	ok($('h1').textContent === 'These disks already have your files' && by('Keep my files') && !/Erase/.test($('main').innerText), 'and offers to keep them. Erasing is not in sight', $('main').innerText);
+	$('main summary').click(); await wait(100); erase.click(); await wait(200); by('Next').click(); await wait(300);
+	ok(/Type ERASE MY FILES/.test($('dialog[open]')?.innerText), 'who wants it all the same has to type more than one word', $('dialog[open]')?.innerText);
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }

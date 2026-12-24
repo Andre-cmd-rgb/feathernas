@@ -19,6 +19,8 @@ const LIST: &str = "/run/feather/disks.json";
 const CHECKED: &str = "/etc/feather/mirror-check";
 const PLAN_SECONDS: u64 = 900;
 const NOT_READY: &str = "This system cannot set up disks yet.";
+/// Made by the script `settings`: none could be read at this start, although this NAS had some
+const LOST: &str = "/run/feather/settings.lost";
 
 /// Asks the script what is on the disks, and adds what only we know: the bay and the plug-in number.
 pub fn scan(env: &Env) -> Res<Json> {
@@ -120,7 +122,7 @@ pub fn plan(env: &Env, mode: Mode, disks: &[String]) -> Res<String> {
     Ok(obj! { "token": Json::str(token), "disks": Json::Arr(picked) }.text())
 }
 
-pub fn create(env: &Env, token: &str) -> Res<String> {
+pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     let old = "Too much time has passed. Look at the list of disks again.";
     let plan = env.read(PLAN).and_then(|t| Json::parse(&t)).ok_or(old)?;
     // One try per token
@@ -135,6 +137,10 @@ pub fn create(env: &Env, token: &str) -> Res<String> {
     let now_there = pick(&scan(env)?, mode, &disks)?;
     if now_there != plan.get("disks").items() || disks.len() != mode.disks() {
         return Err("The disks have changed. Nothing was erased. Look at the list again.".into());
+    }
+    // A NAS without settings looks like a new one, to people and to an older page. Its files are still there
+    if env.has(LOST) && !files && now_there.iter().any(|d| d.get("state").as_str() == Some("feather")) {
+        return Err("Only the settings of this NAS are lost. Your files are still on these disks, and nothing was erased. Use \"Keep my files\", or type ERASE MY FILES.".into());
     }
     let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
     job::start(env, "disks", what, move |env, _| {
