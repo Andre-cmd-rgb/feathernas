@@ -674,7 +674,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .seek { width: 15rem; min-height: var(--tall); padding-left: .85rem; }
 .seek input { padding-left: .6rem; }
 .seek .pic { width: 1.15rem; height: 1.15rem; color: var(--soft); }
-.heads { height: 2.5rem; flex: none; margin-left: .45rem; overflow: hidden; scrollbar-gutter: stable; color: var(--soft); font-size: .867rem; }
+/* "auto" for Safari: with "hidden" it leaves no room for the scroll bar that the list below may have */
+.heads { height: 2.5rem; flex: none; margin-left: .45rem; overflow: hidden auto; scrollbar-gutter: stable; color: var(--soft); font-size: .867rem; }
 .heads button { display: inline-flex; align-items: center; gap: .25rem; min-height: 1.8rem; margin: 0 -.5rem; padding: 0 .5rem; border-radius: .6rem; justify-self: start; }
 .heads button.size { justify-self: end; }
 .heads button:hover { background: var(--fill); color: var(--text); }

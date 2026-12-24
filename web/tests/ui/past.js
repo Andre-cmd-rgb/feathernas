@@ -58,7 +58,7 @@ async function test() {
 	});
 	await one('sign-in', async () => {
 		nas.out = true; await wait(2600); ok($('input[type=password]'), 'signed out'); const [name, secret] = all('input'); type(name, 'robin'); type(secret, 'pass-word'); by('Sign in').click(); await wait(500);
-		ok(full(line()) && line().length >= 295, 'after signing in again, the graph is full at once', line().length);
+		const l = line(); ok(full(l) && l.length >= 295, 'after signing in again, the graph is full at once', [l.length, box(), l[0], l.at(-1), Math.max(...l.slice(1).map((p, i) => p[0] - l[i][0])), Math.min(...l.slice(1).map((p, i) => p[0] - l[i][0]))]);
 	});
 	await one('restart', async () => {
 		nas.short = []; nas.day = []; nas.restart(300); await wait(2600); const [name, secret] = all('input'); type(name, 'robin'); type(secret, 'pass-word'); by('Sign in').click(); await wait(2600);
