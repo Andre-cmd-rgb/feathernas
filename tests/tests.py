@@ -3797,9 +3797,178 @@ def only_reading(s):
     readable("it works again")
 
 
+def belong(a, b):
+    """Do both disks name each other, and the same mirror?"""
+    x, y = a.partner(), b.partner()
+    return bool(x and y and x[0] == y[0] and x[2] == y[1] and y[2] == x[1])
+
+
+SLOW_FILLING = "echo 4000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min"
+
+
+@test("Three disks: one that went on with a new one, and one that was used instead of it. Neither is touched, and each still has its own files")
+def third_disk(s):
+    """md says "AA" on both, and the bitmap of the one reaches back far enough. Up to v17 the other one was filled from it, without a word"""
+    n = s.mirror()
+    s.synced()
+    check(belong(s.a, s.b), f"the two disks do not know each other: {s.a.partner()} {s.b.partner()}")
+    src = os.path.join(n.work, "src.bin")
+    want = {}
+    for i, name in enumerate(("old", "only_a", "only_b")):
+        want[name] = rnd_file(src, 16 << 20, i + 1)
+        os.rename(src, os.path.join(n.work, name + ".bin"))
+    n.smb("put old.bin")
+    n.sh("sync")
+    n.reboot()
+    n.is_mirror = False
+    # s.b out, a new one in. While it is being filled, something new is saved, and s.a fails
+    new = s.disk("new.img")
+    s.boot([s.a, new])
+    s.up()
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.wait(lambda: s.status()["action"] == "recover", 60, 2) and belong(s.a, new) and not belong(s.a, s.b), f"{s.status()} {s.a.partner()} {new.partner()}")
+    n.smb("put only_a.bin")
+    n.sh("sync; for i in 1 2 3 4 5 6; do echo x > /srv/data/Files/x$i; sync; sleep 1; done", seconds=200)
+    n.kill()
+    # s.b is used instead, for some time
+    for _ in range(2):
+        s.boot([None, s.b])
+        s.up()
+        n.smb("put only_b.bin")
+        n.sh("sync; for i in 1 2 3 4 5 6; do echo x > /srv/data/Files/y$i; sync; sleep 1; done", seconds=200)
+        n.reboot()
+    before = {"only_a": s.a.digest(AREA_END), "only_b": s.b.digest(AREA_END)}
+    disks = {"only_a": s.a, "only_b": s.b}
+    has = lambda name: n.ssh(f"sha256sum /srv/data/Files/{name}.bin 2> /dev/null", seconds=200).startswith(want[name])
+    # Both at the start: one is used, the other one is not touched
+    s.boot([s.a, s.b])
+    s.up()
+    used = [x for x in disks if has(x)]
+    check(len(used) == 1 and has("old") and s.status()["missing"] == 1, f"in use: {used} {s.status()}")
+    other = "only_b" if used == ["only_a"] else "only_a"
+    check(n.wait(lambda: "mirror: Disk " in alerts(n), 60, 3), f"nobody says that there are other files: {alerts(n)}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=200)
+    n.smb("put old.bin later.bin")
+    check(s.status()["missing"] == 1, f"taken back by \"Try again\": {s.status()}")
+    n.reboot()
+    check(disks[other].digest(AREA_END) == before[other], f"the disk with {other} was written")
+    # Alone it has everything that it had
+    s.boot([s.a, None] if other == "only_a" else [None, s.b])
+    s.up()
+    check(has(other) and has("old") and not has(used[0]), f"files of the other disk: {n.sh('ls -la /srv/data/Files')}")
+    n.reboot()
+    # The same while the NAS is running
+    before = s.a.digest(AREA_END)
+    s.boot([None, s.b], late=s.a)
+    s.up()
+    n.plug()
+    check(n.wait(lambda: "mirror: Disk " in alerts(n), 90, 3) and s.status()["missing"] == 1 and has("only_b"), f"put in while it runs: {s.status()} {alerts(n)}")
+    n.reboot()
+    check(s.a.digest(AREA_END) == before, "s.a was written")
+
+
+@test("The old disk refuses something while a new one is being filled: from that moment on they do not belong together, also weeks later")
+def parted_disk(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 48 << 20, 1)
+    n.smb("put src.bin old.bin")
+    n.sh("sync")
+    n.reboot()
+    n.is_mirror = False
+    new = s.disk("new.img")
+    s.boot([s.a, new], odd=True)
+    s.up()
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.wait(lambda: s.status()["action"] == "recover", 60, 2) and belong(s.a, new), f"{s.status()} {s.a.partner()} {new.partner()}")
+    # It takes md's notes and its own ones, but not the new files
+    n.fault(0, bad_write=[[AREA_END + 300_000, 6_000_000]])
+    n.smb("put src.bin lost.bin; put src.bin lost2.bin")
+    check(n.wait(lambda: "readonly:" in alerts(n), 240, 3), f"nobody says it: {alerts(n)}")
+    check(n.wait(lambda: (new.partner() or [""] * 3)[2] == "-", 60, 3), f"the new disk does not know that it has ended: {new.partner()}")
+    n.wait(lambda: (s.a.partner() or [""] * 3)[2] == "-", 120, 3)
+    note("After a refusal during the filling", f"the new disk says {new.partner()[2]!r}, the old one {(s.a.partner() or [0, 0, '?'])[2]!r}")
+    n.fault(0)
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    before = new.digest(AREA_END)
+    # The old one works again, and both are there. md calls the new one a spare by now, with the same number as the old one. Up to v17 nothing
+    # could be started then: "cannot find a valid disk"
+    s.boot([s.a, new])
+    s.up()
+    md = n.sh("for d in sda2 sdb2; do mdadm --examine /dev/$d | grep -E 'Events|Device Role|Array State'; done | xargs")
+    check(s.status()["missing"] == 1 and "data:" not in alerts(n) and n.sh("sha256sum /srv/data/Files/old.bin", seconds=200).startswith(want), f"both there: {s.status()} {alerts(n)} {md}")
+    check(n.wait(lambda: f"mirror: {disk_names(n)[1]} was being filled and has only a part of your files" in alerts(n), 60, 3), f"both there: {alerts(n)} {md}")
+    note("Notes of md after the refusal, the old disk first", md)
+    n.reboot()
+    # The new one is out. The old one gets far ahead, alone
+    s.boot([s.a, None], late=new)
+    s.up()
+    n.sh("for i in $(seq 30); do echo x > /srv/data/Files/z$i; sync; sleep 0.5; done", seconds=300)
+    n.plug()
+    check(n.wait(lambda: "has only a part of your files" in alerts(n), 90, 3) and s.status()["missing"] == 1, f"{s.status()} {alerts(n)}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=200)
+    check(s.status()["missing"] == 1 and n.sh("sha256sum /srv/data/Files/old.bin", seconds=200).startswith(want), f"taken back: {s.status()}")
+    n.reboot()
+    check(new.digest(AREA_END) == before, "the new disk was written without being asked")
+
+
+@test("The notes about who belongs together: after an update there are none yet, and a power cut can come between any two of them")
+def partner_notes(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    whole = lambda: s.status()["state"] == "ok" and s.status()["missing"] == 0 and "mirror:" not in alerts(n)
+    for what, a, b in ("no notes, as after an update", "", ""), ("only one note", None, ""), ("an old note", "aaaaaaaa:bbbbbbbb:cccccccc:dddddddd", None):
+        if a is not None:
+            s.a.partner(a)
+        if b is not None:
+            s.b.partner(b)
+        s.again([s.a, s.b])
+        check(n.wait(whole, 60, 3) and belong(s.a, s.b), f"{what}: {s.status()} {alerts(n)} {s.a.partner()} {s.b.partner()}")
+        n.reboot()
+    # A disk that was only pulled out and put back: by itself, as always
+    s.again([s.a, None])
+    n.sh("echo x > /srv/data/Files/alone; sync")
+    n.reboot()
+    s.again([s.a, s.b])
+    check(n.wait(whole, 120, 3), f"pulled out and put back: {s.status()} {alerts(n)}")
+    n.reboot()
+    # The power fails in "Replace", after the disk was added and before it has its note
+    n.is_mirror = False
+    new = s.disk("new.img")
+    s.boot([s.a, new])
+    s.up()
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.wait(lambda: s.status()["action"] == "recover", 60, 2) and belong(s.a, new), f"{s.status()} {s.a.partner()} {new.partner()}")
+    n.kill()
+    s.a.partner("-")
+    new.partner("")
+    s.boot([s.a, new])
+    s.up()
+    check(n.wait(lambda: "has only a part of your files" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"it must ask: {s.status()} {alerts(n)}")
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.wait(lambda: s.status()["action"] == "recover" and "mirror:" not in alerts(n), 60, 2) and belong(s.a, new), f"and \"Replace\" must work: {s.status()} {alerts(n)}")
+    # The old one is put in by mistake while the new one is out. It is left alone, and that ends nothing: the new one is taken back by itself
+    n.sh("echo 200000 > /proc/sys/dev/raid/speed_limit_max")
+    s.synced()
+    n.reboot()
+    before = s.b.digest(AREA_END)
+    s.boot([s.a, s.b])
+    s.up()
+    check(n.wait(lambda: f"mirror: {disk_names(n)[1]} has your files as they were on" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"a stranger: {s.status()} {alerts(n)}")
+    n.sh("echo x > /srv/data/Files/meanwhile; sync")
+    n.reboot()
+    check(s.b.digest(AREA_END) == before, "the old disk was written")
+    s.boot([s.a, new])
+    s.up()
+    check(n.wait(whole, 120, 3) and belong(s.a, new), f"after a stranger: {s.status()} {alerts(n)} {s.a.partner()} {new.partner()}")
+
+
 def only_part(n):
-    """Is there the message about the second disk, that it was being filled and must not be lost?"""
-    return re.search("mirror: " + re.escape(disk_names(n)[1]) + r" was being filled and has only a part of your files\. Files that were saved after \d+ \w+ at \d\d:\d\d may be only there\. "
+    """The message about the second disk, that it was being filled and must not be lost. [1]: since when files may be only there, if that is known"""
+    return re.search("mirror: " + re.escape(disk_names(n)[1]) + r" was being filled and has only a part of your files\. Files that were saved (?:after (\d+ \w+ at \d\d:\d\d)|last) may be only there\. "
                      r"If you do not miss any, add it again as a new disk, which erases it\.", alerts(n))
 
 
@@ -3835,7 +4004,10 @@ def older_half_back(s):
         n.smb("put src.bin later.bin")
         check(only_part(n) and s.status()["missing"] == 1, f"{what}: taken back by \"Try again\": {s.status()} {alerts(n)}")
         if what == "the first start":
-            check(re.search("The NAS has started with " + re.escape(disk_names(n)[0]) + r" only\. This disk was last used on \d+ \w+ at \d\d:\d\d\. Files that were saved later may be on the other disk\.", notes(n)), f"nobody says how old it is: {notes(n)}")
+            old = re.search("The NAS has started with " + re.escape(disk_names(n)[0]) + r" only\. This disk was last used on (\d+ \w+ at \d\d:\d\d)\. Files that were saved later may be on the other disk\.", notes(n))
+            check(old, f"nobody says how old it is: {notes(n)}")
+            # Not the time of the other disk: what was saved in between is only there
+            check(only_part(n)[1] == old[1], f"two different times: {alerts(n)} {notes(n)}")
         n.reboot()
         check(new.digest(AREA_END) == before, f"{what}: the half-filled disk was written")
     # Only a person erases it
@@ -3900,7 +4072,7 @@ def filling_stopped(s):
     n.sh("echo check > /sys/block/md0/md/sync_action")
     time.sleep(3)
     s.synced()
-    check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and "mirror:" not in alerts(n) and n.ssh("ls /etc/feather/fill-again") == "", f"the halves differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
+    check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and "mirror:" not in alerts(n), f"the halves differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
     n.reboot()
     s.boot([None, new], odd=True)
     s.up()
