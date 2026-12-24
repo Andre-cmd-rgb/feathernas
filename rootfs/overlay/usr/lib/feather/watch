@@ -179,6 +179,7 @@ stored() {
 	fi
 	if [ ! -e $run/disks-refused ]; then
 		date +%s | tee $run/disks-refused > /etc/feather/disks-refused
+		later parted /usr/lib/feather/disks parted # a new disk that is just being filled may have what the other one refused
 		/usr/lib/feather/settings save & # may work, the settings have a place of their own. "disks" tells the time after a repair
 	fi
 	for md in md0 md1; do
