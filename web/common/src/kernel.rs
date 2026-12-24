@@ -239,6 +239,12 @@ impl Dir {
         // SAFETY: no pointers.
         ret(unsafe { libc::fchmod(self.as_raw_fd(), a.mode as libc::mode_t) }.into()).map(drop)
     }
+
+    /// Gives a folder the owner of another one. Only root can do this.
+    pub fn give(&self, a: &Access) -> io::Result<()> {
+        // SAFETY: no pointers.
+        ret(unsafe { libc::fchown(self.as_raw_fd(), a.uid, a.gid) }.into()).map(drop)
+    }
 }
 
 const LISTS: [&CStr; 2] = [c"system.posix_acl_access", c"system.posix_acl_default"];

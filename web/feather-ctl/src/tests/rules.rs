@@ -1,0 +1,221 @@
+//! Rules of single folders and the numbers of people.
+
+use super::*;
+use feather_common::rules;
+
+const KNOWS: &str = "/sys/module/ksmbd/parameters/folder_rules";
+const PEOPLE: &str = "/etc/feather/people";
+
+fn number(t: &Tree, name: &str) -> Option<u32> {
+    rules::people(&t.read(PEOPLE)).iter().find(|(p, _)| p == name).map(|(_, n)| *n)
+}
+
+#[test]
+fn numbers_of_people() {
+    let t = Tree::new("numbers");
+    // Before the update to this version nobody had one
+    ops::start_people(&t.0).unwrap();
+    let (anna, marc) = (number(&t, "anna").unwrap(), number(&t, "marc").unwrap());
+    assert!(anna != marc && anna >= rules::FIRST_NUMBER);
+    assert!(!t.read("/etc/group").contains("anna"), "this kernel does not know rules, so it gets no numbers");
+    ops::publish(&t.0).unwrap();
+    assert_eq!(t.json("state").get("can_rules").as_bool(), Some(false));
+
+    t.put(KNOWS, "Y\n");
+    let system = t.read("/etc/passwd");
+    t.put("/etc/group", &(t.read("/etc/group") + "mail:x:8:\np-old:x:5000000:old\n"));
+    for _ in 0..2 {
+        ops::start_people(&t.0).unwrap();
+        assert_eq!((number(&t, "anna"), number(&t, "marc")), (Some(anna), Some(marc)), "they stay the same");
+        assert!(t.read("/etc/passwd").starts_with(&system));
+        assert_eq!(t.read("/etc/passwd").matches("anna:x:65534:65534:").count(), 1);
+        let g = t.read("/etc/group");
+        assert_eq!(g.matches(&format!("p-anna:x:{anna}:anna\n")).count(), 1, "{g}");
+        assert!(g.contains("mail:x:8:\n") && !g.contains("p-old"), "{g}");
+    }
+    ops::publish(&t.0).unwrap();
+    let state = t.json("state");
+    assert_eq!(state.get("can_rules").as_bool(), Some(true));
+    assert_eq!(rules::people_from(&state), rules::people(&t.read(PEOPLE)));
+
+    // A damaged file: everybody gets a new number. Their folders are closed then, not open to somebody else
+    t.put(PEOPLE, &format!("anna {marc}\nmarc {marc}\n"));
+    ops::start_people(&t.0).unwrap();
+    assert!(number(&t, "anna").unwrap() != marc && number(&t, "marc").unwrap() != marc);
+}
+
+#[test]
+fn refusals() {
+    let t = Tree::new("norules");
+    t.run("share|add|A|anna=write", "").unwrap();
+    fs::create_dir_all(t.0.path("/srv/data/A/x")).unwrap();
+    assert!(t.run("folder|access|A|x|anna=write", "").unwrap_err().contains("no rules for single folders"));
+    assert!(t.run("folder|same|A|x", "").unwrap_err().contains("no rules for single folders"));
+    t.put(KNOWS, "Y\n");
+    assert!(t.run("folder|access|B|x|anna=write", "").is_err(), "no such share");
+    assert!(t.run("folder|access|A|x|ghost=write", "").unwrap_err().contains("ghost"));
+    for p in ["", "/x", "x/", "../A/x", "x/..", "Recycle bin", "recycle BIN/x"] {
+        assert!(t.run(&format!("folder|access|A|{p}|anna=write"), "").is_err(), "{p:?}");
+    }
+    t.put(CONF, "[global]\n[E]\npath = /etc\n[D]\npath = /srv/data/../../etc\n");
+    for s in ["E", "D"] {
+        assert!(t.run(&format!("folder|access|{s}|feather|anna=write"), "").unwrap_err().contains("by hand"), "{s}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_that_comes_back() {
+    let t = Tree::new("again");
+    t.tool("/usr/sbin/ksmbd.adduser", with_programs::FAKE_ADDUSER);
+    t.tool("/usr/bin/sv", "echo sv $@ >> $R/calls");
+    t.tool("/usr/sbin/ksmbd.control", "echo control $@ >> $R/calls; grep -c ^p-tom: $R/etc/group >> $R/calls");
+    t.put("/run/ksmbd.lock", "1");
+    t.put(KNOWS, "Y\n");
+    t.run("user|add|tom", "12345678\n").unwrap();
+    let first = number(&t, "tom").unwrap();
+    assert_eq!(t.calls().last().unwrap(), "1", "the file server has to look again after the number is there");
+    let _ = fs::remove_file(t.0.path("/calls"));
+    t.run("user|remove|tom", "").unwrap();
+    assert!(number(&t, "tom").is_none() && !t.read("/etc/group").contains("tom") && !t.read("/etc/passwd").contains("tom"));
+    assert_eq!(t.calls().last().unwrap(), "sv restart ksmbd", "nobody stays connected under a name that is gone");
+    t.run("user|add|tom", "12345678\n").unwrap();
+    assert_ne!(number(&t, "tom").unwrap(), first);
+    // The owner of the page is one of them
+    ops::button(&t.0).unwrap();
+    t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+    assert!(number(&t, "robin").is_some());
+}
+
+/// On a real file system. Only root can give folders away
+#[cfg(target_os = "linux")]
+#[test]
+fn folders_on_the_disk() {
+    use feather_common::rules::FILES;
+    use feather_common::shares::Level::{self, *};
+    use std::os::unix::fs::{chown, symlink, MetadataExt};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("folders");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write", "").unwrap();
+    let top = t.0.path("/srv/data/A");
+    let bin = "Recycle bin";
+    for d in ["Private", "Private/in", "Open", bin, "Recycle bin/Private", "Recycle bin/private (2)", "Recycle bin/Private (2)/in", "Recycle bin/Private (x)"] {
+        fs::create_dir_all(top.join(d)).unwrap();
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+    }
+    fs::write(top.join("Private/f.txt"), "x").unwrap();
+    symlink("Private", top.join("link")).unwrap();
+    let access = [("anna".to_string(), Level::Write), ("marc".to_string(), Level::Write)];
+    let get = |rel: &str| {
+        let r = rules::rights(&top, rel, &access, &rules::people(&t.read(PEOPLE))).unwrap();
+        (r.own, r.access[0].1, r.access[1].1)
+    };
+    assert_eq!(get("Private/in"), (false, Write, Write));
+
+    t.run("folder|access|A|Private|anna=write|marc=none", "").unwrap();
+    assert_eq!((get("Private"), get("Private/in"), get("Open")), ((true, Write, None), (false, Write, None), (false, Write, Write)));
+    let m = fs::metadata(top.join("Private")).unwrap();
+    assert_eq!((m.uid(), m.gid(), m.mode() & 0o7777), (0, 0, 0o770));
+    // Deleted files of this folder get the same rules, other folders in the bin do not
+    for (d, own) in [("Private", true), ("private (2)", true), ("Private (2)", true), ("Private (x)", false)] {
+        assert_eq!(get(&format!("{bin}/{d}")).0, own, "{d}");
+    }
+    // Other rules in place of the first ones. Who is not named gets nothing
+    t.run("folder|access|A|Private|marc=read", "").unwrap();
+    assert_eq!((get("Private/in"), get("Recycle bin/Private (2)/in")), ((false, None, Read), (false, None, Read)));
+    // Rules in a folder that has some
+    t.run("folder|access|A|Private/in|anna=write|marc=write", "").unwrap();
+    assert_eq!(get("Private/in"), (true, None, Write));
+    // Damaged: the page can write them again
+    for cmd in ["setfacl -b", "chmod 0"] {
+        let d = top.join("Private");
+        if std::process::Command::new("sh").arg("-c").arg(format!("{cmd} '{}'", d.display())).status().is_ok_and(|s| s.success()) {
+            assert_eq!((get("Private").1, get("Private").2), (None, None), "{cmd}");
+        }
+        t.run("folder|access|A|Private|anna=read", "").unwrap();
+        assert_eq!(get("Private"), (true, Read, None));
+    }
+
+    for p in ["link", "link/in", "Private/f.txt", "gone"] {
+        assert!(t.run(&format!("folder|access|A|{p}|anna=write"), "").is_err(), "{p}");
+    }
+    assert!(t.run("folder|access|A|gone|anna=write", "").unwrap_err().contains("does not exist"));
+
+    t.run("folder|same|A|Private/in", "").unwrap();
+    t.run("folder|same|A|Private", "").unwrap();
+    t.run("folder|same|A|Private", "").unwrap();
+    assert_eq!((get("Private"), get("Private/in")), ((false, Write, Write), (false, Write, Write)));
+    let m = fs::metadata(top.join("Private")).unwrap();
+    assert_eq!((m.uid(), m.gid(), m.mode() & 0o7777), (FILES, FILES, 0o775));
+    assert!(get("Recycle bin/Private").0, "what was deleted while it was private stays private");
+    // Emptying the bin and its daily tidying work in there, too
+    fs::write(top.join("Recycle bin/Private/old"), "x").unwrap();
+    assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 files"));
+    assert_eq!(fs::read_dir(top.join(bin)).unwrap().count(), 0);
+}
+
+/// What the page's file helper needs before it can delete a file in a folder with rules
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_in_the_bin() {
+    use feather_common::rules::FILES;
+    use std::os::unix::fs::{chown, symlink, MetadataExt};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("place");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write", "").unwrap();
+    let top = t.0.path("/srv/data/A");
+    for d in ["Open", "Open/Private", "Open/Private/in", "Open/Private/other"] {
+        fs::create_dir(top.join(d)).unwrap();
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+    }
+    t.run("folder|access|A|Open/Private|anna=write", "").unwrap();
+    assert!(t.run("bin|prepare|A|Open/Private/in", "").is_err(), "no recycle bin yet");
+    fs::create_dir(top.join("Recycle bin")).unwrap();
+    chown(top.join("Recycle bin"), Some(FILES), Some(FILES)).unwrap();
+    // Somebody has put a folder there that is open to more people. It is not used
+    fs::create_dir_all(top.join("Recycle bin/open/Private")).unwrap();
+    for d in ["Recycle bin/open", "Recycle bin/open/Private"] {
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+        fs::set_permissions(top.join(d), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    for _ in 0..2 {
+        t.run("bin|prepare|A|Open/Private/in", "").unwrap();
+    }
+    let all = |d: &str| {
+        let mut v: Vec<String> = fs::read_dir(top.join(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!((all("Recycle bin"), all("Recycle bin/open")), (vec!["open".into()], vec!["Private".into(), "Private (2)".into()]));
+    assert_eq!((all("Recycle bin/open/Private (2)"), all("Recycle bin/open/Private")), (vec!["in".to_string()], vec![]));
+    let look = |d: &str| {
+        let f = rules::walk(&top, d).unwrap().pop().unwrap().1;
+        (f.uid, f.gid, f.mode, f.acl)
+    };
+    assert_eq!(look("Recycle bin/open/Private (2)"), look("Open/Private"));
+    assert_eq!(look("Recycle bin/open/Private (2)/in"), look("Open/Private/in"));
+    assert_eq!(fs::metadata(top.join("Recycle bin/open/Private (2)/in")).unwrap().uid(), FILES);
+
+    // Links are not followed, neither here nor there
+    symlink("/etc", top.join("out")).unwrap();
+    assert!(t.run("bin|prepare|A|out", "").is_err() && t.run("bin|prepare|A|gone", "").is_err());
+    assert!(t.run("bin|prepare|A|Recycle bin/open", "").is_err() && t.run("bin|prepare|A|../A", "").is_err());
+    fs::rename(top.join("Recycle bin"), top.join("old")).unwrap();
+    symlink("old", top.join("Recycle bin")).unwrap();
+    assert!(t.run("bin|prepare|A|Open/Private/other", "").is_err());
+    assert_eq!(all("old/open/Private (2)"), ["in"]);
+}

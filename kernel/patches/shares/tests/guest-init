@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# First process of the test machine: disks, two people, shares, file server, and a root shell for the
+# First process of the test machine: disks, three people, shares, file server, and a root shell for the
 # test program on port 9999. The emulator only listens on 127.0.0.1.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mount -t proc proc /proc
@@ -37,6 +37,11 @@ if [ ! -d $S/Files ]; then
 fi
 mount -t tmpfs -o uid=990,gid=990,mode=0775 tmpfs $S/Cross/other
 
+# Directories with rules of their own: a person is a supplementary group with a large number
+[ -d $S/Rules ] || install -d -o files -g files -m 0770 $S/Rules "$S/Rules/Recycle bin" $S/Look $S/Quiet
+echo 'tv:x:1003:1003::/nonexistent:/bin/sh' >> /etc/passwd
+for p in 1500000001:anna 1600000002:marc 1700000003:tv; do echo "p-${p#*:}:x:$p"; done >> /etc/group
+
 mkdir -p /etc/ksmbd
 share() { # name path options...
 	printf '[%s]\n\tpath = %s\n\tread only = yes\n' "$1" "$2"
@@ -71,9 +76,15 @@ both="valid users = anna marc"; wboth="write list = anna marc"
 	share Small /srv/small/Files "$own" "$grp" "$both" "$wboth"
 	share Xfs /srv/xfs/Files "$own" "$grp" "$both" "$wboth"
 	share Vfat /srv/vfat/Files "$both" "$wboth"  "$own" "$grp"
+	all="valid users = anna marc tv"
+	share Rules $S/Rules "$own" "$grp" "$all" "$wboth"
+	share Twice $S/Rules "$own" "$grp" "$all" "$wboth" "vfs objects = streams_xattr"
+	share Inner $S/Rules/Closed/in "$own" "$grp" "$all" "write list = anna marc tv"
+	share Look $S/Look "$own" "$grp" "$all"
+	share Quiet $S/Quiet "$own" "$grp" "valid users = anna" "write list = anna"
 } > /etc/ksmbd/ksmbd.conf
 rm -f /etc/ksmbd/ksmbdpwd.db /run/ksmbd.lock
-for u in anna marc; do ksmbd.adduser -a -p secret-$u $u; done
+for u in anna marc tv; do ksmbd.adduser -a -p secret-$u $u; done
 ksmbd.mountd || echo "file server did not start"
 socat TCP-LISTEN:9999,reuseaddr,fork EXEC:/bin/sh,stderr &
 until socat -u OPEN:/dev/null TCP:127.0.0.1:9999 2> /dev/null; do sleep 1; done

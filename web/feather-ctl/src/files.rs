@@ -718,6 +718,12 @@ fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>) -> io::Result<(Name,
     Err(io::Error::from_raw_os_error(libc::ENOSPC))
 }
 
+/// Makes the folders in the bin for things from `path`, as root and so with every owner. For `feather-ctl serve`
+pub fn prepare_bin(env: &Env, name: &str, path: &str) -> Res<()> {
+    let root = share(env, name.as_bytes()).map_err(|Fail(m)| m)?;
+    place_in_bin(&root, path.as_bytes()).map(drop).map_err(|Fail(m)| m)
+}
+
 /// The folder in the bin for things from the folder `path`, and its path. Made if it is missing.
 fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
     let bin = match root.dir(BIN.as_bytes()) {
@@ -730,7 +736,8 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
         for end in ends(path) {
             let name = split(&path[..end]).1;
             let like = root.dir(&path[..end])?.access()?;
-            let mine = like.uid == kernel::my_uid();
+            let root = kernel::my_uid() == 0;
+            let mine = root || like.uid == kernel::my_uid();
             all.push(like.clone());
             let (name, found) = same_folder(&at, name, Some(&like))?;
             there = join(&there, &name);
@@ -748,7 +755,9 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
                         r => r?,
                     }
                     let d = at.dir(&name)?;
-                    if let Err(e) = d.set_access(&like) {
+                    let r = d.set_access(&like).and_then(|()| if root { d.give(&like) } else { Ok(()) });
+                    // Somebody may have changed the rules just now
+                    if let Err(e) = r.and_then(|()| if d.access()? == like { Ok(()) } else { Err(ErrorKind::Other.into()) }) {
                         let _ = at.remove(&name, true);
                         return Err(e.into());
                     }

@@ -254,8 +254,9 @@ pub use linux::*;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::ffi::{CStr, CString};
+    use std::ffi::{CStr, CString, OsStr};
     use std::io;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::path::Path;
 
@@ -307,21 +308,30 @@ mod linux {
         Ok(Folder { uid: st.st_uid, gid: st.st_gid, mode: st.st_mode as u32, acl })
     }
 
+    /// The folder `name` in an open one. Not a link to one, and nothing that has a `/` in it.
+    pub fn child(dir: &impl AsRawFd, name: &OsStr) -> io::Result<(OwnedFd, Folder)> {
+        let b = name.as_bytes();
+        if b.is_empty() || b == b"." || b == b".." || b.contains(&b'/') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let fd = open_at(dir.as_raw_fd(), &text(b)?, NAME_ONLY)?;
+        let f = look(&fd)?;
+        Ok((fd, f))
+    }
+
     /// The shared folder `top` and each folder on the way to `rel`, the wanted one last. An empty `rel` gives only
     /// `top`. Goes one step at a time and does not follow links, so it cannot lead out of the share.
     pub fn walk(top: &Path, rel: &str) -> io::Result<Vec<(OwnedFd, Folder)>> {
-        use std::os::unix::ffi::OsStrExt;
         let fd = open_at(libc::AT_FDCWD, &text(top.as_os_str().as_bytes())?, NAME_ONLY)?;
-        let mut v = vec![(look(&fd).map(|f| (fd, f)))?];
+        let f = look(&fd)?;
+        let mut v = vec![(fd, f)];
         if rel.is_empty() {
             return Ok(v);
         }
         path(rel).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         for name in rel.split('/') {
-            let dir = v.last().map_or(-1, |(fd, _)| fd.as_raw_fd());
-            let fd = open_at(dir, &text(name.as_bytes())?, NAME_ONLY)?;
-            let f = look(&fd)?;
-            v.push((fd, f));
+            let next = child(&v[v.len() - 1].0, OsStr::new(name))?;
+            v.push(next);
         }
         Ok(v)
     }
