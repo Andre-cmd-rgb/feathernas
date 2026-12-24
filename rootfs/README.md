@@ -76,6 +76,7 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | nobody confirms the very first start, or no disk is found | restart after 15 minutes (`boot-ctl`) |
 | the start is not confirmed after 25 minutes, for any reason | restart (`start-guard`) |
 | system hangs later | the chip's watchdog resets after 20 s |
+| a disk of the mirror does not answer | everything else goes on, the page too. The kernel gives up on the disk after some time and the mirror goes on with the other one. The program that feeds the watchdog never waits for a disk (the rule is at the top of `board.c`) |
 | no program can be started for 5 minutes | no more feeding, watchdog |
 | kernel crash | restart after 10 s; its last messages are in `/run/feather/last-crash` |
 | new version is not healthy after 10 minutes | restart, boot loader takes the old one |

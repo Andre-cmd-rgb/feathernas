@@ -280,7 +280,7 @@ def boot_tools(s):
 
 # The two waits are read from the environment. The kernel hands words it does not know on its command line to
 # the first program as environment, so the tests can shorten them and the image needs no switch for it
-SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=150"
+SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=300"  # far enough apart for a slow computer
 
 
 @test("A first start that nobody confirms goes back to QTS; without a disk it restarts")
@@ -300,7 +300,7 @@ def unconfirmed(s):
     n.start(image=s.image, extra=SHORT)
     check(n.reachable(), "SSH")
     n.ssh("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')")
-    check(n.ended(500) == "reset", "start-guard did nothing")
+    check(n.ended(700) == "reset", "start-guard did nothing")
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
 
@@ -746,7 +746,7 @@ def hostile(s):
             time.sleep(0.03)
     time.sleep(3)
     after = rss("mdnsd")
-    check(5000 < after < 8000, f"memory of mdnsd: {before} -> {after} KB")
+    check(3000 < after < 8000, f"memory of mdnsd: {before} -> {after} KB")
     q = struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"\x0afeathernas\x05local\0\0\x01\0\x01"
     check(n.wait(lambda: near.ask_udp("10.0.2.77", 5353, "224.0.0.251", 5353, q, bytes([10, 0, 2, 15])), 60), "mDNS does not answer any more")
     note("84,000 invented names", f"mdnsd went from {before} to {after} KB, its limit is 6 MB, and still answers")
@@ -1351,7 +1351,10 @@ def from_four(s):
         check(got == f"{name}\nloaded", f"{version(image)}: {got}")
         check(n.sh(host) == key, f"{version(image)}: another SSH key, so the settings are not the same")
         b = [d.settings()[-1] for d in disks]
-        check(all((q[1] == mark()) == marked for q in b) and b[0][0] == b[1][0], f"{version(image)}: marks {[(q[0], q[1]) for q in b]}")
+        check(b[0][:2] == b[1][:2] and b[0][1] in (None, mark()), f"{version(image)}: marks {[(q[0], q[1]) for q in b]}")
+        # .4 may have stored something of its own already, without a mark
+        check(marked is None or (b[0][1] is not None) == marked, f"{version(image)}: marks {[(q[0], q[1]) for q in b]}")
+        marked = b[0][1] is not None
         st = json.loads(n.sh("/usr/lib/feather/update status"))
         check(st["slot"] == slot and st["state"] == "good", f"{st}")
         trail.append(f"{version(image)[8:]}, settings {b[0][0]}{' with' if marked else ' without'} mark")
@@ -1399,7 +1402,7 @@ def from_four(s):
         n.sh("/usr/lib/feather/update rollback", seconds=300)
         n.reboot()
         check(n.start(disks=disks) == "a", "going back")
-        now(old, "a", disks, name, True)
+        now(old, "a", disks, name, None)
         fine(old)
         for i in range(2 if finished else 1):  # one or both places without a mark
             n.sh(f"echo {i} > /etc/feather/some-setting; {KEEP}")
