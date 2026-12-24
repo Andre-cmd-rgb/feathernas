@@ -229,14 +229,20 @@ fn number(people: &[(String, u32)], name: &str) -> Option<u32> {
 /// The longest path that the kernel takes is 4096 bytes, and the shared folder needs some of it
 pub const MAX_PATH: usize = 3900;
 
+/// One step down, and nothing else. Names of files are bytes, not always text
+pub fn good_name(n: &[u8]) -> bool {
+    !n.is_empty() && n.len() <= 255 && n != b"." && n != b".." && !n.contains(&b'/') && !n.contains(&0)
+}
+
+/// The one check for every path in a share, whoever sends it. The kernel checks it again when it is opened
+pub fn good_path(p: &[u8]) -> bool {
+    p.len() <= MAX_PATH && p.split(|b| *b == b'/').all(good_name)
+}
+
 /// A path in a share, as the page names it: `Holidays/2026`
 pub fn path(s: &str) -> Res<&str> {
     const BAD: Msg = Msg::Borrowed("That folder does not exist.");
-    let good = |c: &str| !c.is_empty() && c != "." && c != ".." && c.len() <= 255;
-    if s.len() > MAX_PATH || s.contains('\0') || !s.split('/').all(good) {
-        return Err(BAD);
-    }
-    Ok(s)
+    if good_path(s.as_bytes()) { Ok(s) } else { Err(BAD) }
 }
 
 #[cfg(target_os = "linux")]

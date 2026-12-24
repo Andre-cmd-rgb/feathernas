@@ -4,8 +4,12 @@
 pub mod cmd;
 pub mod conf;
 pub mod disk;
+#[cfg(target_os = "linux")]
+pub mod files;
 pub mod health;
 pub mod json;
+#[cfg(target_os = "linux")]
+pub mod kernel;
 pub mod md;
 pub mod names;
 pub mod password;

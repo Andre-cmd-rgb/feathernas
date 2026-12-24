@@ -1,9 +1,13 @@
-//! feather-ctl: the only part of featherNAS's web page that runs as root.
+//! feather-ctl: the only part of featherNAS's web page that runs as root. `feather-ctl files` gives the rights up at once.
 // On other systems it is only built for its tests
 #![cfg_attr(not(unix), allow(dead_code))]
 
 mod disks;
 mod env;
+#[cfg(target_os = "linux")]
+mod files;
+#[cfg(all(test, target_os = "linux"))]
+mod files_tests;
 mod job;
 mod ops;
 #[cfg(unix)]
@@ -57,7 +61,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve (service), button copy (front button), status publish";
+For the image: serve and files (services), button copy (front button), status publish";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -77,6 +81,8 @@ fn main() -> ExitCode {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.to_string()),
         #[cfg(unix)]
         ["serve"] => serve::run(&env),
+        #[cfg(target_os = "linux")]
+        ["files"] => files::run(&env),
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),

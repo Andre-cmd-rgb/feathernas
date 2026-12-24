@@ -5,39 +5,14 @@ use feather_common::Res;
 use std::path::Path;
 
 /// Started as root to open port 80: becomes the user `feather`, for good.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub fn drop_rights(root: &Path) -> Result<(), String> {
-    use feather_common::util::read_small;
-    let fail = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
-    // SAFETY: plain system calls without pointers, except for the valid ones to `gid` and `none`.
-    unsafe {
-        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        // No memory dumps, they could contain a password
-        libc::setrlimit(libc::RLIMIT_CORE, &none);
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-        libc::umask(0o077);
-        if libc::getuid() != 0 {
-            return Ok(());
-        }
-        let passwd = read_small(&root.join("etc/passwd"), 256 * 1024).unwrap_or_default();
-        let ids = passwd.lines().find_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            (f.first() == Some(&"feather")).then(|| Some((f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?)))?
-        });
-        let (uid, gid): (libc::uid_t, libc::gid_t) =
-            ids.filter(|(u, _)| *u != 0).ok_or("the user `feather` is missing, not running as root")?;
-        if libc::setgroups(1, &gid) != 0 || libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
-            return Err(fail("cannot become `feather`"));
-        }
-        // If this works, something above did not
-        if libc::setuid(0) == 0 || libc::getuid() == 0 {
-            return Err("still has the rights of root".into());
-        }
-    }
-    Ok(())
+    use feather_common::kernel::{become_user, only_for_us, Limits};
+    only_for_us();
+    become_user(root, "feather", "", &Limits::default())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 pub fn drop_rights(_: &Path) -> Result<(), String> {
     Ok(())
 }
