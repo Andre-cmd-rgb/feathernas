@@ -43,9 +43,14 @@ static bool sizes_only_cmac;
 module_param(sizes_only_cmac, bool, 0);
 MODULE_PARM_DESC(sizes_only_cmac, "Only measure small cmac(aes) sizes, to find the crossover");
 
+static bool layouts;
+module_param(layouts, bool, 0);
+MODULE_PARM_DESC(layouts, "Only measure the engine with messages that lie in memory like those of ksmbd");
+
 /* Large enough that nothing is in the caches when its turn comes again */
 #define POOL_PAGES	2048
 #define MAX_LEN		SZ_1M
+#define MAX_SG		(MAX_LEN / 1460 + 2)
 #define MAX_DEPTH	8
 #define KEY_LEN		AES_KEYSIZE_128
 
@@ -124,10 +129,21 @@ static int soaker_start(void)
 
 /* ------------------------------------------------------------------- data */
 
-/* The next len bytes of the pool, as separate pages like a vmalloc buffer */
-static void pool_sg(struct scatterlist *sg, unsigned int len)
+/* How a message lies in memory */
+enum layout { PAGES, READ_RESPONSE, WRITE_REQUEST };
+static const char * const layout_name[] = {
+	"whole pages", "80 bytes + pages", "1460 byte pieces",
+};
+static enum layout layout;
+
+/* The next len bytes of the pool. Returns the number of entries in sg */
+static unsigned int pool_sg(struct scatterlist *sg, unsigned int len)
 {
-	unsigned int n = DIV_ROUND_UP(len, PAGE_SIZE), i;
+	/* PAGES is like a vmalloc buffer, the others see above */
+	unsigned int size = layout == WRITE_REQUEST ? 1460 : PAGE_SIZE;
+	unsigned int head = layout == READ_RESPONSE ? 80 : 0;
+	unsigned int offset = layout == WRITE_REQUEST ? 56 : 0;
+	unsigned int n = !!head + DIV_ROUND_UP(len - head, size), i;
 
 	if (pool_pos + n > POOL_PAGES)
 		pool_pos = 0;
@@ -135,10 +151,11 @@ static void pool_sg(struct scatterlist *sg, unsigned int len)
 	for (i = 0; i < n; i++) {
 		/* Walk backwards so that no two entries can be merged */
 		sg_set_page(&sg[i], pool[pool_pos + n - 1 - i],
-			    min_t(unsigned int, len, PAGE_SIZE), 0);
+			    head && !i ? head : min(len, size), offset);
 		len -= sg[i].length;
 	}
 	pool_pos += n;
+	return n;
 }
 
 /* --------------------------------------------------------------- software */
@@ -147,6 +164,7 @@ static int sw_shash(const char *what, const char *alg, unsigned int len)
 {
 	struct crypto_shash *tfm = crypto_alloc_shash(alg, 0, 0);
 	struct scatterlist *sg, *s;
+	unsigned int n;
 	unsigned long end;
 	struct meter m;
 	u64 bytes = 0;
@@ -156,7 +174,7 @@ static int sw_shash(const char *what, const char *alg, unsigned int len)
 		pr_info("%s: not available (%ld)\n", what, PTR_ERR(tfm));
 		return 0;
 	}
-	sg = kvmalloc_array(MAX_LEN / PAGE_SIZE, sizeof(*sg), GFP_KERNEL);
+	sg = kvmalloc_array(MAX_SG, sizeof(*sg), GFP_KERNEL);
 	ret = sg ? crypto_shash_setkey(tfm, key, KEY_LEN) : -ENOMEM;
 	if (ret)
 		goto out;
@@ -168,9 +186,9 @@ static int sw_shash(const char *what, const char *alg, unsigned int len)
 		end = jiffies + msecs_to_jiffies(ms);
 		meter_start(&m);
 		while (!ret && time_before(jiffies, end)) {
-			pool_sg(sg, len);
+			n = pool_sg(sg, len);
 			ret = crypto_shash_init(desc);
-			for_each_sg(sg, s, DIV_ROUND_UP(len, PAGE_SIZE), i)
+			for_each_sg(sg, s, n, i)
 				ret = ret ?: crypto_shash_update(desc, sg_virt(s),
 								 s->length);
 			ret = ret ?: crypto_shash_final(desc, mac);
@@ -191,20 +209,21 @@ static int sw_hmac_sha256(unsigned int len)
 	struct hmac_sha256_ctx ctx;
 	struct scatterlist *sg, *s;
 	u8 mac[SHA256_DIGEST_SIZE];
+	unsigned int n;
 	unsigned long end;
 	struct meter m;
 	u64 bytes = 0;
 	int i;
 
-	sg = kvmalloc_array(MAX_LEN / PAGE_SIZE, sizeof(*sg), GFP_KERNEL);
+	sg = kvmalloc_array(MAX_SG, sizeof(*sg), GFP_KERNEL);
 	if (!sg)
 		return -ENOMEM;
 	end = jiffies + msecs_to_jiffies(ms);
 	meter_start(&m);
 	while (time_before(jiffies, end)) {
-		pool_sg(sg, len);
+		n = pool_sg(sg, len);
 		hmac_sha256_init_usingrawkey(&ctx, key, KEY_LEN);
-		for_each_sg(sg, s, DIV_ROUND_UP(len, PAGE_SIZE), i)
+		for_each_sg(sg, s, n, i)
 			hmac_sha256_update(&ctx, sg_virt(s), s->length);
 		hmac_sha256_final(&ctx, mac);
 		bytes += len;
@@ -291,8 +310,8 @@ static int engine(bool cmac, unsigned int len, unsigned int depth)
 		ret = crypto_skcipher_setkey(ctfm, key, KEY_LEN);
 	}
 	for (i = 0; i < depth && !ret; i++) {
-		slots[i].sg = kvmalloc_array(MAX_LEN / PAGE_SIZE,
-					     sizeof(struct scatterlist), GFP_KERNEL);
+		slots[i].sg = kvmalloc_array(MAX_SG, sizeof(struct scatterlist),
+					     GFP_KERNEL);
 		if (cmac)
 			slots[i].hreq = ahash_request_alloc(htfm, GFP_KERNEL);
 		else
@@ -318,7 +337,8 @@ static int engine(bool cmac, unsigned int len, unsigned int depth)
 		ret = ret ?: r;
 	}
 	if (!ret)
-		meter_report(&m, what, name, len, depth, bytes);
+		meter_report(&m, what, layouts ? layout_name[layout] : name,
+			     len, depth, bytes);
 out:
 	for (i = 0; i < depth; i++) {
 		kvfree(slots[i].sg);
@@ -594,6 +614,14 @@ static int run(void)
 	if (ret)
 		return ret;
 
+	if (layouts) {
+		static const unsigned int depths[] = { 1, 4, 8 };
+
+		for (layout = PAGES; layout <= WRITE_REQUEST; layout++)
+			for (i = 0; i < ARRAY_SIZE(depths) && !ret; i++)
+				ret = engine(true, SZ_1M, depths[i]);
+		return ret;
+	}
 	if (sizes_only_cmac) {
 		for (i = 0; i < ARRAY_SIZE(small) && !ret; i++)
 			ret = sw_shash("software AES-CMAC", "cmac(aes)", small[i]) ?:

@@ -1,0 +1,444 @@
+From b8ff040e41ccc9e2993522492c6a93b550254ff8 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 13:48:45 +0100
+Subject: [PATCH 24/25] net: mv643xx_eth: optionally let the other side pause us
+
+A receiver with a small buffer, like a gigabit adapter at a USB port, loses
+packets when they arrive at the full speed of the wire and its host needs a
+moment to fetch them. On a TS-219P+ with a cable to such an adapter, 1 to 3 %
+of all segments had to be sent again.
+
+IEEE 802.3 flow control is made for this. The MAC supports it, but the driver
+never offers it, and the MAC writes "no flow control" to the PHY itself every
+time the link goes down.
+
+Add it, for receiving pause frames only: advertise it with phylib, and set the
+MAC to obey pause frames. ethtool -A changes it at run time, which negotiates
+again and takes the link down for some seconds. The module parameter
+rx_flow_control sets what it is after booting. It is off by default.
+
+Pause frames are never sent. The hardware can do that only as long as the
+software tells it to, and repeats them until it is told otherwise. If the
+kernel crashed in that moment, the port would block the switch it is connected
+to.
+
+The other way round, a computer that has crashed or sleeps can keep this port
+paused. The watchdog of the network stack notices that only when the queue is
+full, so look for it as long as flow control is on. If packets are waiting and
+none has left within the time of the watchdog, reset the port and do without
+flow control, until the link has been away once more.
+
+The bits for flow control must not be changed while the port is sending. So do
+it between a reset of the port and the start. port_restart() does that
+without touching the rings, so that it cannot fail for lack of memory. The
+handler for a timeout uses it, too. Until now that one did not stop NAPI, did
+not empty the ring, called phy_start() for a PHY that was running, and was
+not protected against the interface being taken down at the same time.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 239 ++++++++++++++++++++-
+ 1 file changed, 232 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 421a42f88..98ba1568d 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -94,6 +94,7 @@ MODULE_PARM_DESC(tx_reclaim_skb,
+ #define PORT_SERIAL_CONTROL		0x003c
+ #define  SET_MII_SPEED_TO_100		0x01000000
+ #define  SET_GMII_SPEED_TO_1000		0x00800000
++#define  SET_FLOW_CONTROL_ENABLE	0x00400000
+ #define  SET_FULL_DUPLEX_MODE		0x00200000
+ #define  MAX_RX_PACKET_9700BYTE		0x000a0000
+ #define  DISABLE_AUTO_NEG_SPEED_GMII	0x00002000
+@@ -194,6 +195,11 @@ module_param(tso_cached_headers, bool, 0644);
+ MODULE_PARM_DESC(tso_cached_headers,
+ 		 "Build TSO headers in cached memory, used when the interface is brought up (default: N)");
+ 
++static bool rx_flow_control;
++module_param(rx_flow_control, bool, 0444);
++MODULE_PARM_DESC(rx_flow_control,
++		 "Let the other side of the cable pause this one, until changed with ethtool -A (default: N)");
++
+ /* What a TX descriptor points to, for unmapping it */
+ #define DESC_DMA_MAP_NONE 0
+ #define DESC_DMA_MAP_SINGLE 1
+@@ -399,6 +405,11 @@ struct tx_queue {
+ 	unsigned long tx_packets;
+ 	unsigned long tx_bytes;
+ 	unsigned long tx_dropped;
++
++	/* Descriptors given back by the hardware, for pause_timer_wrapper() */
++	unsigned int tx_reclaimed;
++	unsigned int tx_seen;
++	bool tx_waiting;
+ };
+ 
+ struct mv643xx_eth_private {
+@@ -417,6 +428,16 @@ struct mv643xx_eth_private {
+ 	/* The DMA could not be stopped, so its memory must not be freed */
+ 	bool dma_stuck;
+ 
++	/*
++	 * Flow control: obey the pause frames of the other side, but not any
++	 * more if it has held this one for too long, see tx_timeout_task().
++	 */
++	bool rx_pause;
++	bool rx_pause_off;
++	bool phy_stopping;
++	bool phy_link;
++	struct timer_list pause_timer;
++
+ 	struct napi_struct napi;
+ 	u32 int_mask;
+ 	u8 oom;
+@@ -1285,6 +1306,8 @@ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ 
+ 	}
+ 
++	txq->tx_reclaimed += reclaimed;
++
+ 	__netif_tx_unlock_bh(nq);
+ 
+ 	if (reclaimed < budget)
+@@ -1377,6 +1400,28 @@ static void txq_set_fixed_prio_mode(struct tx_queue *txq)
+ 
+ 
+ /* mii management interface *************************************************/
++/*
++ * With its own negotiation of flow control, the MAC overwrites the pause bits
++ * in the PHY whenever the link goes down, and it cannot offer to receive pause
++ * frames only. So leave that to phylib, and make the MAC obey pause frames in
++ * any case: a partner that has not agreed to flow control does not send any.
++ * That way the bits do not depend on the result of the negotiation. They must
++ * not be changed while the port is sending.
++ *
++ * FORCE_FC_MODE stays off. The hardware would repeat pause frames until the
++ * driver clears it, also after a crash, and block a switch.
++ */
++static u32 pscr_set_flow_control(struct mv643xx_eth_private *mp, u32 pscr)
++{
++	pscr &= ~(DISABLE_AUTO_NEG_FOR_FLOW_CTRL | SET_FLOW_CONTROL_ENABLE);
++	if (mp->rx_pause) {
++		pscr |= DISABLE_AUTO_NEG_FOR_FLOW_CTRL;
++		if (!mp->rx_pause_off)
++			pscr |= SET_FLOW_CONTROL_ENABLE;
++	}
++	return pscr;
++}
++
+ static void mv643xx_eth_adjust_link(struct net_device *dev)
+ {
+ 	struct mv643xx_eth_private *mp = netdev_priv(dev);
+@@ -1386,13 +1431,25 @@ static void mv643xx_eth_adjust_link(struct net_device *dev)
+ 		     DISABLE_AUTO_NEG_FOR_FLOW_CTRL |
+ 		     DISABLE_AUTO_NEG_FOR_DUPLEX;
+ 
++	if (mp->phy_link != dev->phydev->link) {
++		mp->phy_link = dev->phydev->link;
++		/* A new cable or computer gets a new chance */
++		if (!mp->phy_link && !mp->phy_stopping)
++			mp->rx_pause_off = false;
++		/* Has the other side agreed to flow control? */
++		if (mp->rx_pause)
++			phy_print_status(dev->phydev);
++	}
++
+ 	if (dev->phydev->autoneg == AUTONEG_ENABLE) {
+ 		/* enable auto negotiation */
+ 		pscr &= ~autoneg_disable;
++		pscr = pscr_set_flow_control(mp, pscr);
+ 		goto out_write;
+ 	}
+ 
+ 	pscr |= autoneg_disable;
++	pscr &= ~SET_FLOW_CONTROL_ENABLE;
+ 
+ 	if (dev->phydev->speed == SPEED_1000) {
+ 		/* force gigabit, half duplex not supported */
+@@ -1771,6 +1828,53 @@ mv643xx_eth_set_link_ksettings(struct net_device *dev,
+ 	return ret;
+ }
+ 
++static void port_restart(struct mv643xx_eth_private *mp, bool rx_pause,
++			 bool rx_pause_off);
++
++static void set_rx_pause(struct mv643xx_eth_private *mp, bool rx_pause,
++			 bool rx_pause_off)
++{
++	struct phy_device *phydev = mp->dev->phydev;
++
++	mp->rx_pause = rx_pause;
++	mp->rx_pause_off = rx_pause_off;
++	if (phydev) {
++		mutex_lock(&phydev->lock);
++		linkmode_set_pause(phydev->advertising, false, rx_pause);
++		mutex_unlock(&phydev->lock);
++	}
++}
++
++static void mv643xx_eth_get_pauseparam(struct net_device *dev,
++				       struct ethtool_pauseparam *pause)
++{
++	struct mv643xx_eth_private *mp = netdev_priv(dev);
++
++	pause->autoneg = dev->phydev ? AUTONEG_ENABLE : AUTONEG_DISABLE;
++	pause->rx_pause = mp->rx_pause;
++}
++
++static int mv643xx_eth_set_pauseparam(struct net_device *dev,
++				      struct ethtool_pauseparam *pause)
++{
++	struct mv643xx_eth_private *mp = netdev_priv(dev);
++
++	if (!dev->phydev)
++		return -EOPNOTSUPP;
++	if (pause->tx_pause || pause->autoneg != AUTONEG_ENABLE)
++		return -EINVAL;
++	if (mp->rx_pause == !!pause->rx_pause)
++		return 0;
++
++	/* This takes the link down and negotiates again */
++	if (netif_running(dev))
++		port_restart(mp, pause->rx_pause, false);
++	else
++		set_rx_pause(mp, pause->rx_pause, false);
++
++	return mp->dma_stuck ? -EIO : 0;
++}
++
+ static void mv643xx_eth_get_drvinfo(struct net_device *dev,
+ 				    struct ethtool_drvinfo *drvinfo)
+ {
+@@ -1914,6 +2018,8 @@ static const struct ethtool_ops mv643xx_eth_ethtool_ops = {
+ 	.get_link		= ethtool_op_get_link,
+ 	.get_coalesce		= mv643xx_eth_get_coalesce,
+ 	.set_coalesce		= mv643xx_eth_set_coalesce,
++	.get_pauseparam		= mv643xx_eth_get_pauseparam,
++	.set_pauseparam		= mv643xx_eth_set_pauseparam,
+ 	.get_ringparam		= mv643xx_eth_get_ringparam,
+ 	.set_ringparam		= mv643xx_eth_set_ringparam,
+ 	.get_strings		= mv643xx_eth_get_strings,
+@@ -2592,10 +2698,20 @@ static void port_start(struct mv643xx_eth_private *mp)
+ 	 */
+ 	for (i = 0; i < mp->rxq_count; i++) {
+ 		struct rx_queue *rxq = mp->rxq + i;
++		int desc = rxq->rx_curr_desc, n;
+ 		u32 addr;
+ 
++		/* After a restart, packets can be there that wait for NAPI */
++		for (n = 0; n < rxq->rx_desc_count; n++) {
++			if (rxq->rx_desc_area[desc].cmd_sts &
++			    BUFFER_OWNED_BY_DMA)
++				break;
++			if (++desc == rxq->rx_ring_size)
++				desc = 0;
++		}
++
+ 		addr = (u32)rxq->rx_desc_dma;
+-		addr += rxq->rx_curr_desc * sizeof(struct rx_desc);
++		addr += desc * sizeof(struct rx_desc);
+ 		wrlp(mp, RXQ_CURRENT_DESC_PTR(i), addr);
+ 
+ 		rxq_enable(rxq);
+@@ -2684,6 +2800,9 @@ static int mv643xx_eth_open(struct net_device *dev)
+ 	}
+ 
+ 	add_timer(&mp->mib_counters_timer);
++	mp->rx_pause_off = false;
++	if (mp->rx_pause)
++		mod_timer(&mp->pause_timer, jiffies + dev->watchdog_timeo);
+ 	port_start(mp);
+ 
+ 	wrlp(mp, INT_MASK_EXT, INT_EXT_LINK_PHY | INT_EXT_TX);
+@@ -2759,10 +2878,13 @@ static int mv643xx_eth_stop(struct net_device *dev)
+ 	netif_tx_disable(dev);
+ 
+ 	timer_delete_sync(&mp->rx_oom);
++	timer_delete_sync(&mp->pause_timer);
+ 
+ 	netif_carrier_off(dev);
++	mp->phy_stopping = true;
+ 	if (dev->phydev)
+ 		phy_stop(dev->phydev);
++	mp->phy_stopping = false;
+ 	free_irq(dev->irq, dev);
+ 
+ 	port_reset(mp);
+@@ -2817,17 +2939,80 @@ static int mv643xx_eth_change_mtu(struct net_device *dev, int new_mtu)
+ 	return 0;
+ }
+ 
++/*
++ * Reset the port and negotiate again, with other settings for flow control. The
++ * rings stay where they are, so this cannot fail for lack of memory. Packets
++ * that were waiting are dropped.
++ */
++static void port_restart(struct mv643xx_eth_private *mp, bool rx_pause,
++			 bool rx_pause_off)
++{
++	struct net_device *dev = mp->dev;
++	int i;
++
++	ASSERT_RTNL();
++	if (mp->dma_stuck)
++		return;
++
++	wrlp(mp, INT_MASK_EXT, 0x00000000);
++	wrlp(mp, INT_MASK, 0x00000000);
++	rdlp(mp, INT_MASK);
++
++	napi_disable(&mp->napi);
++	netif_tx_disable(dev);
++	timer_delete_sync(&mp->pause_timer);
++	netif_carrier_off(dev);
++	mp->phy_stopping = true;
++	if (dev->phydev)
++		phy_stop(dev->phydev);
++	mp->phy_stopping = false;
++
++	port_reset(mp);
++	if (!mp->dma_stuck) {
++		/* Not before, because phylib sets the port up at any time */
++		set_rx_pause(mp, rx_pause, rx_pause_off);
++		for (i = 0; i < mp->txq_count; i++) {
++			struct tx_queue *txq = mp->txq + i;
++
++			txq_reclaim(txq, txq->tx_ring_size, 1);
++			txq->tx_waiting = false;
++		}
++		port_start(mp);
++		if (mp->rx_pause)
++			mod_timer(&mp->pause_timer,
++				  jiffies + dev->watchdog_timeo);
++		netif_tx_wake_all_queues(dev);
++	}
++
++	napi_enable(&mp->napi);
++	if (mp->dma_stuck)
++		return;
++
++	wrlp(mp, INT_MASK_EXT, INT_EXT_LINK_PHY | INT_EXT_TX);
++	/* NAPI looks for what has been left over and unmasks the rest */
++	local_bh_disable();
++	napi_schedule(&mp->napi);
++	local_bh_enable();
++}
++
+ static void tx_timeout_task(struct work_struct *ugly)
+ {
+ 	struct mv643xx_eth_private *mp;
+ 
+ 	mp = container_of(ugly, struct mv643xx_eth_private, tx_timeout_task);
++
++	rtnl_lock();
+ 	if (netif_running(mp->dev)) {
+-		netif_tx_stop_all_queues(mp->dev);
+-		port_reset(mp);
+-		port_start(mp);
+-		netif_tx_wake_all_queues(mp->dev);
++		/*
++		 * A computer that has crashed or sleeps can go on sending pause
++		 * frames for ever.
++		 */
++		if (mp->rx_pause && !mp->rx_pause_off)
++			netdev_warn(mp->dev,
++				    "nothing could be sent for a while, no flow control until the link has been away\n");
++		port_restart(mp, mp->rx_pause, mp->rx_pause);
+ 	}
++	rtnl_unlock();
+ }
+ 
+ static void mv643xx_eth_tx_timeout(struct net_device *dev, unsigned int txqueue)
+@@ -2839,6 +3024,38 @@ static void mv643xx_eth_tx_timeout(struct net_device *dev, unsigned int txqueue)
+ 	schedule_work(&mp->tx_timeout_task);
+ }
+ 
++/*
++ * The watchdog of the network stack only looks at a queue that is full. With
++ * flow control, the port can be held while there are a few packets in it, and
++ * would be silent for as long as the other side likes.
++ */
++static void pause_timer_wrapper(struct timer_list *t)
++{
++	struct mv643xx_eth_private *mp = timer_container_of(mp, t, pause_timer);
++	bool link = netif_carrier_ok(mp->dev);
++	bool stuck = false;
++	int i;
++
++	for (i = 0; i < mp->txq_count; i++) {
++		struct tx_queue *txq = mp->txq + i;
++		struct netdev_queue *nq = netdev_get_tx_queue(mp->dev, i);
++
++		__netif_tx_lock(nq, smp_processor_id());
++		if (txq->tx_waiting && link && txq->tx_desc_count &&
++		    txq->tx_reclaimed == txq->tx_seen)
++			stuck = true;
++		/* Without a link they wait for something else */
++		txq->tx_waiting = link && txq->tx_desc_count;
++		txq->tx_seen = txq->tx_reclaimed;
++		__netif_tx_unlock(nq);
++	}
++
++	if (stuck)
++		schedule_work(&mp->tx_timeout_task);
++
++	mod_timer(&mp->pause_timer, jiffies + mp->dev->watchdog_timeo);
++}
++
+ #ifdef CONFIG_NET_POLL_CONTROLLER
+ static void mv643xx_eth_netpoll(struct net_device *dev)
+ {
+@@ -3262,6 +3479,7 @@ static void phy_init(struct mv643xx_eth_private *mp, int speed, int duplex)
+ 		linkmode_copy(phy->advertising, phy->supported);
+ 		linkmode_set_bit(ETHTOOL_LINK_MODE_Autoneg_BIT,
+ 				 phy->advertising);
++		linkmode_set_pause(phy->advertising, false, mp->rx_pause);
+ 	} else {
+ 		phy->autoneg = AUTONEG_DISABLE;
+ 		linkmode_zero(phy->advertising);
+@@ -3295,6 +3513,8 @@ static void init_pscr(struct mv643xx_eth_private *mp, int speed, int duplex)
+ 		pscr |= DISABLE_AUTO_NEG_FOR_DUPLEX;
+ 		if (duplex == DUPLEX_FULL)
+ 			pscr |= SET_FULL_DUPLEX_MODE;
++	} else {
++		pscr = pscr_set_flow_control(mp, pscr);
+ 	}
+ 
+ 	wrlp(mp, PORT_SERIAL_CONTROL, pscr);
+@@ -3406,6 +3626,7 @@ static int mv643xx_eth_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	set_params(mp, pd);
++	mp->rx_pause = rx_flow_control;
+ 	netif_set_real_num_tx_queues(dev, mp->txq_count);
+ 	netif_set_real_num_rx_queues(dev, mp->rxq_count);
+ 
+@@ -3414,10 +3635,13 @@ static int mv643xx_eth_probe(struct platform_device *pdev)
+ 		phydev = of_phy_connect(mp->dev, pd->phy_node,
+ 					mv643xx_eth_adjust_link, 0,
+ 					get_phy_mode(mp));
+-		if (!phydev)
++		if (!phydev) {
+ 			err = -ENODEV;
+-		else
++		} else {
+ 			phy_addr_set(mp, phydev->mdio.addr);
++			linkmode_set_pause(phydev->advertising, false,
++					   mp->rx_pause);
++		}
+ 	} else if (pd->phy_addr != MV643XX_ETH_PHY_NONE) {
+ 		phydev = phy_scan(mp, pd->phy_addr);
+ 
+@@ -3450,6 +3674,7 @@ static int mv643xx_eth_probe(struct platform_device *pdev)
+ 	netif_napi_add(dev, &mp->napi, mv643xx_eth_poll);
+ 
+ 	timer_setup(&mp->rx_oom, oom_timer_wrapper, 0);
++	timer_setup(&mp->pause_timer, pause_timer_wrapper, 0);
+ 
+ 
+ 	irq = platform_get_irq(pdev, 0);
+-- 
+2.47.3
+

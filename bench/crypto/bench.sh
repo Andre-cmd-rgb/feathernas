@@ -6,6 +6,7 @@
 #   ./bench.sh            check the engine against software, then measure everything
 #   ./bench.sh verify     only the check (about a minute)
 #   ./bench.sh crossover  only small messages, to set marvell_cesa.cmac_min_len
+#   ./bench.sh engine     only the engine, with messages of 1 MB that lie in memory like real ones (half a minute)
 #
 # The report goes to stdout and to crypto-bench-<date>.txt. Nothing is written to a disk
 # apart from that file, and all parameters are put back at the end.
@@ -54,6 +55,13 @@ report() {
 	echo "BogoMIPS and hardware: $(awk -F: '/BogoMIPS|Hardware/ {printf "%s;", $2}' /proc/cpuinfo)"
 	echo "load before: $(cat /proc/loadavg)"
 	echo "cmac(aes) implementations: $(awk '/^name/ {n = $3} /^driver/ && n == "cmac(aes)" {printf "%s ", $3}' /proc/crypto)"
+
+	if [ "$mode" = engine ]; then
+		# tdma_outstanding_reads stays as it is
+		put cmac_min_len 0
+		run "messages of 1 MB (outstanding reads: ${old_ord:-not there})" verify=300 layouts=1
+		return
+	fi
 
 	ord=0
 	if [ "$mode" != crossover ]; then

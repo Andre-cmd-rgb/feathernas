@@ -1,0 +1,39 @@
+From 54e1e5930b2334aa89201db6ef2f5b1321f657c4 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 11:13:16 +0100
+Subject: [PATCH 25/25] ARM: dts: kirkwood: ts219: use 1024 receive buffers
+
+The driver has 128 receive buffers by default. At 1 Gb/s they are full after 1.5
+ms, and this board has one CPU that also copies files and drives two disks. In
+the first half second of a copy to a TS-219P+, the MAC had to drop 1092
+packets. The sender takes that for congestion and slows down.
+
+With 1024 buffers there were at most 11 in half a second, and the copy starts at
+full speed. The buffers take about 2 MB more. The average speed of a long copy
+is the same, it is limited by the CPU.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts b/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
+index 35be6bce1..52fe2bcab 100644
+--- a/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
++++ b/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
+@@ -51,6 +51,12 @@ button-reset {
+ 	};
+ };
+ 
++&eth0 {
++	ethernet0-port@0 {
++		marvell,rx-queue-size = <1024>;
++	};
++};
++
+ &ethphy0 { reg = <0>; };
+ 
+ &pcie1 { status = "okay"; };
+-- 
+2.47.3
+
