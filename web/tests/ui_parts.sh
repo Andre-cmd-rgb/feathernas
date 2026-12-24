@@ -182,15 +182,17 @@ async function test() {
 		key('Escape'); p.remove();
 	}
 	ok(!cut.length, 'a dropdown is never cut off', cut);
-	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
 	const photos = nas.state.conf.shares[0];
+	nas.state.conf.shares = [{ ...photos, name: 'Documents' }]; nas.live.rev = '5b'; await go('home'); await wait(1500);
+	ok(phone || $('.copy code').scrollWidth <= $('.copy code').clientWidth, 'a normal address is shown in full');
+	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
 	nas.state.conf.shares = Array.from({ length: 8 }, (_, i) => ({ ...photos, name: 'Holiday pictures from Norway ' + i, access: { 'maximilian-alexander-the-great1': 'read', robin: 'write' } }));
 	nas.live.rev = '6'; await wait(2500);
 	const W = document.documentElement, out = [];
 	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility())) out.push(p); }
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
-	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 140), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
+	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 200), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }

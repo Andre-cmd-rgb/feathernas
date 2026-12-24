@@ -182,7 +182,9 @@ main { display: block; min-width: 0; transition: opacity .2s; }
 .btn.copy:hover { color: var(--text); }
 .btn.copy { min-width: 0; max-width: calc(100% + .5rem); }
 .btn.copy code { overflow: hidden; text-overflow: ellipsis; }
-.row > .btn.copy { max-width: 55%; }
+/* The name gives way first, but not more than this. Only then the address gets shorter */
+.row > .btn.copy { flex: 0 1 auto; }
+.row > :has(+ .copy) { flex: 0 1000 auto; min-width: 30%; }
 .copy .pic { width: 1.1rem; height: 1.1rem; }
 .btn.copy.done { color: var(--good); }
 
