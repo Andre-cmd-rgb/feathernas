@@ -73,6 +73,20 @@ def settings_block(files, number=1, owner=None):
     return head.ljust(SECTOR, b"\0") + body
 
 
+def read_blocks(*blocks):
+    """The complete settings blocks, the newest last: [(number, mark or None, {path: content}), ...]"""
+    out = []
+    for raw in blocks:
+        m = re.match(rb"FEATHER1 (\d+) (\d+) ([0-9a-f]{64})(?: ([0-9a-f]+))?\n", raw)
+        body = raw[SECTOR:SECTOR + int(m.group(2))] if m else b""
+        if not m or hashlib.sha256(body).hexdigest().encode() != m.group(3):
+            continue
+        with tarfile.open(fileobj=io.BytesIO(body)) as t:
+            files = {i.name.removeprefix("./"): t.extractfile(i).read() for i in t if i.isfile()}
+        out.append((int(m.group(1)), m.group(4).decode() if m.group(4) else None, files))
+    return sorted(out, key=lambda b: b[0])
+
+
 class Disk:
     def __init__(self, path, size=3 << 30):
         self.path = path
@@ -126,18 +140,7 @@ class Disk:
             self.write(a + L["SETTINGS_1"], settings)
 
     def settings(self):
-        """The complete settings blocks, the newest last: [(number, mark or None, {path: content}), ...]"""
-        out = []
-        for s in "01":
-            raw = self.read(L["AREA_LBA"] + L["SETTINGS_" + s], L["SETTINGS_SECTORS"])
-            m = re.match(rb"FEATHER1 (\d+) (\d+) ([0-9a-f]{64})(?: ([0-9a-f]+))?\n", raw)
-            body = raw[SECTOR:SECTOR + int(m.group(2))] if m else b""
-            if not m or hashlib.sha256(body).hexdigest().encode() != m.group(3):
-                continue
-            with tarfile.open(fileobj=io.BytesIO(body)) as t:
-                files = {i.name.removeprefix("./"): t.extractfile(i).read() for i in t if i.isfile()}
-            out.append((int(m.group(1)), m.group(4).decode() if m.group(4) else None, files))
-        return sorted(out, key=lambda b: b[0])
+        return read_blocks(*(self.read(L["AREA_LBA"] + L["SETTINGS_" + s], L["SETTINGS_SECTORS"]) for s in "01"))
 
     def has_area(self):
         return self.read(L["AREA_LBA"] + L["HEAD"], 1).startswith(L["AREA_MAGIC"].encode())
@@ -441,6 +444,20 @@ class Nas:
         self.odd = []
         self.console_path = None
 
+    HEAD = 768 << 10
+
+    def install_flash(self):
+        """The last block that the installation writes: from now on the settings in the flash memory count"""
+        with open(self.flash, "r+b") as f:
+            f.seek(self.HEAD)
+            f.write((L["FLASH_MAGIC"] + "\n").encode().ljust(512, b"\xff"))
+
+    def flash_settings(self):
+        """[(number, mark, files)] in the flash memory, the newest last"""
+        with open(self.flash, "rb") as f:
+            both = f.read(512 << 10)
+        return read_blocks(both[:64 << 10], both[256 << 10:320 << 10])
+
     def seed_flash(self, block):
         # Partition "settings", 512 KB: one block at its start, one at its middle
         with open(self.flash, "r+b") as f:
@@ -480,11 +497,12 @@ class Nas:
         self.pic = Pic(os.path.join(run, "pic.sock"))
         self.near = Neighbour(os.path.join(run, "net.sock")) if neighbour else None
         self.ports = {p: free_port() for p in (22, 80, 445)}
-        where = "disk" if settings == "disk" else "mtd:settings"
-        # Stage 2 (flash) has no slot on a disk
-        started = f"feather.slot={slot} feather.disk={number} " if settings == "disk" else ""
-        cmdline = (f"console=ttyAMA0 panic=10 {started}feather.settings={where} feather.pic=/dev/ttyAMA1 "
-                   "mtdparts=34000000.flash:512k(settings),-(rest) " + extra)
+        # "flash": our system is installed in the flash memory and was started from there, by a U-Boot that says nothing about it
+        if settings == "flash":
+            self.install_flash()
+        started = f"feather.slot={slot} feather.disk={number} feather.settings=disk " if settings == "disk" else ""
+        cmdline = (f"console=ttyAMA0 panic=10 {started}feather.pic=/dev/ttyAMA1 "
+                   "mtdparts=34000000.flash:512k(settings),256k(choice),256k(head),-(rest) " + extra)
         if stay:
             top = (self.memory - 1) << 20
             cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"

@@ -34,7 +34,7 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 # --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
 KINDS = [
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|test_settings\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
@@ -94,6 +94,7 @@ TESTS = {
     "late_disk": (289, "disks settings web"),
     "extra_disk": (264, "disks web"),
     "foreign_settings": (637, "boot disks settings network web"),
+    "settings_everywhere": (600, "boot disks settings network web"),
     "moved_disks": (274, "boot disks settings network web shares"),
     "no_address": (296, "boot settings network web"),
     "late_settings": (148, "boot disks settings web"),

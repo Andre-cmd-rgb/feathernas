@@ -20,6 +20,7 @@ disks and the log of a failed test stay in `~/.cache/feathernas/tests/failed-NAM
 | `emu.py` | the emulated NAS: disks, U-Boot's decisions, the board controller, other computers on the cable, QEMU |
 | `odd_disk.py` | a disk that falls silent, gets slow or reports errors |
 | `test_tool.py` | the C program for disks, signatures and USB sticks, on the PC and with the address sanitizer. Part of `make check` |
+| `test_settings.py` | the script `settings` on files instead of disks and flash memory, with a power cut at every write. Part of `make check` |
 | `serve_for_windows.py` | offers the emulated NAS to a real Windows 11 |
 | `qemu-extra.config` | kernel settings that only these tests need |
 
