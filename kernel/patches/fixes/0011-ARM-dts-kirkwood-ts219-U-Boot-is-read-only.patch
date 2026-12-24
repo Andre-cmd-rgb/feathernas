@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 20:06:00 +0100
+Subject: [PATCH] ARM: dts: kirkwood: ts219: U-Boot is read-only
+
+The first partition of the flash holds U-Boot. The chip loads it at every
+power-on and checks a sum over all of it, so a single wrong byte leaves a
+box that starts nothing, not even its recovery with the reset button.
+Until now one wrong command as root was enough for that.
+
+Nothing in featherNAS writes there, and U-Boot's own settings are in
+another partition. Other boards of this family have the same line for
+their boot loader. Reading works as before.
+
+With "read-only" the MTD core takes the write flag from the partition, so
+/dev/mtd0 cannot be opened for writing and /dev/mtdblock0 is a read-only
+disk. /sys/class/mtd/mtd0/flags shows 0x800 then, and not 0xc00.
+
+Tested: the device tree of the TS-219P+ builds, and this line is the only
+difference in it. Not tried on the board yet.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi b/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi
+index 1939462..e3d804e 100644
+--- a/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi
++++ b/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi
+@@ -48,6 +48,7 @@
+ 				partition@0 {
+ 					reg = <0x00000000 0x00080000>;
+ 					label = "U-Boot";
++					read-only;
+ 				};
+ 
+ 				partition@200000 {
