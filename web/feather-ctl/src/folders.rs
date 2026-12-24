@@ -3,7 +3,7 @@
 use crate::env::{failed, Env};
 use crate::ops;
 use feather_common::rules::{self, People, FIRST_NUMBER, LAST_NUMBER};
-use feather_common::shares::{Access, BIN};
+use feather_common::shares::Access;
 use feather_common::util::random;
 use feather_common::Res;
 use std::path::Path;
@@ -137,6 +137,7 @@ fn apply(_: &Path, _: &str, _: Option<&[u8]>) -> Res<String> {
 /// different at that time, and takes "Docs" and "docs" for the same.
 #[cfg(target_os = "linux")]
 fn in_bin(top: &Path, path: &str) -> Vec<std::os::fd::OwnedFd> {
+    use feather_common::shares::BIN;
     use std::os::fd::AsRawFd;
     let Some((bin, _)) = rules::walk(top, BIN).ok().and_then(|mut v| v.pop()) else { return vec![] };
     let mut found = vec![bin];

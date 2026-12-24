@@ -1,7 +1,7 @@
 //! Rules of single folders and the numbers of people.
 
 use super::*;
-use feather_common::rules::{self, FILES};
+use feather_common::rules;
 
 const KNOWS: &str = "/sys/module/ksmbd/parameters/folder_rules";
 const PEOPLE: &str = "/etc/feather/people";
@@ -91,6 +91,7 @@ fn a_name_that_comes_back() {
 #[cfg(target_os = "linux")]
 #[test]
 fn folders_on_the_disk() {
+    use feather_common::rules::FILES;
     use feather_common::shares::Level::{self, *};
     use std::os::unix::fs::{chown, symlink, MetadataExt};
     // SAFETY: no preconditions.
