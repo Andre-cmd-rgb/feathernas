@@ -29,7 +29,9 @@ class Page:
             os.dup2(read_there, 13), os.dup2(write_there, 14)
             os.dup2(13, 3), os.dup2(14, 4)
         self.p = subprocess.Popen([browser, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-dev-shm-usage", "--remote-debugging-pipe",
-                                   f"--user-data-dir={self.dir}/profile", "--window-size=1280,800"], preexec_fn=ends, close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   f"--user-data-dir={self.dir}/profile", "--window-size=1280,800"], preexec_fn=ends, close_fds=False,
+                                  # Root would leave folders in the home of whoever has called sudo, and then no browser starts there any more
+                                  env=dict(os.environ, HOME=self.dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(read_there), os.close(write_there)
         self.rest, self.n, self.session, self.wrong = b"", 0, None, []
         t = self.call("Target.createTarget", url="about:blank")["targetId"]
