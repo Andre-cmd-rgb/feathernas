@@ -64,8 +64,8 @@ async function test() {
 	ok(names().join() === '2026,Private,a9.jpg,a10.jpg,b.jpg,Recycle bin', 'folders first, numbers in their order, the bin last', names());
 	if (!small) ok(/Same as Photos/.test(at('2026').textContent) && /Only robin/.test(at('Private').textContent), 'who can use a folder');
 	if (!phone) {
-		by('Sort by size').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
-		by('Sort by size').click(); ok(names().slice(2, 5).join() === 'a9.jpg,b.jpg,a10.jpg', 'and the other way round'); by('Sort by name').click();
+		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
+		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a9.jpg,b.jpg,a10.jpg', 'and the other way round'); $('[aria-label^="Sort by name"]').click();
 	}
 
 	// Selecting
@@ -92,8 +92,8 @@ async function test() {
 	ok(did[0] === 'name Photos name=b.jpg to=b%20%26%20c.jpg', 'the new name is sent', did);
 	did.length = 0; $('#files').focus(); press('a9.jpg'); press('a10.jpg', { ctrlKey: true }); key('Delete'); await wait(50);
 	ok(!at('a9.jpg') && !$('dialog'), 'with a recycle bin, things are gone from the list at once'); await wait(150);
-	ok(did[0] === 'del Photos how=bin name=a9.jpg name=a10.jpg' && /2 things moved to the recycle bin/.test($('#toasts').textContent), 'moved to the bin', [did, $('#toasts').textContent]);
-	by('Undo').click(); await wait(200); ok(did.some(d => d === 'undo id=u1'), 'and Undo', did);
+	ok(/^del Photos how=bin id=[0-9a-f]{32} name=a9.jpg name=a10.jpg$/.test(did[0]) && /2 things moved to the recycle bin/.test($('#toasts').textContent), 'moved to the bin', [did, $('#toasts').textContent]);
+	by('Undo').click(); await wait(200); ok(did.some(d => d === 'undo ' + did[0].split(' ')[3]), 'and Undo, with the same number', did);
 	bin = false; did.length = 0; F.path = null; folders(); await wait(200); press('b.jpg'); key('Delete'); await wait(100);
 	ok($('dialog') && !did.some(d => d.startsWith('del')) && document.activeElement.textContent === 'Cancel', 'without a bin it asks first, with Cancel at hand'); key('Escape'); bin = true;
 	F.path = null; folders(); await wait(200);
@@ -116,10 +116,10 @@ async function test() {
 	sent.length = 0; await go('folders/Photos/2026'); await wait(200);
 	if (!small) ok(/Same as 2026/.test(at('Plain').textContent) && /Nobody/.test(at('Old').textContent), 'the line says whose rules count', [at('Plain').textContent, at('Old').textContent]);
 	press('For dad'); await menu('For dad', 'Who can use it');
-	ok(/2026 is closed for dad/.test($('dialog').textContent) && all('dialog .pick').length === 1, 'closed above is closed below, and the window says which folder', $('dialog').textContent);
-	all('dialog .pick')[0].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
+	ok(/No access, because 2026 is closed\. Here:Can change/.test($('dialog').textContent), 'closed above is closed below. The window says why, and what is stored here', $('dialog').textContent);
+	all('dialog .pick')[1].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
 	press('Old'); await menu('Old', 'Who can use it'); ok(/Nobody\. Choose again who may use it/.test($('dialog').textContent), 'rules for people who are gone'); key('Escape'); await wait(50);
-	press('Plain'); await menu('Plain', 'Who can use it'); ok(/2026 is closed for dad/.test($('dialog').textContent), 'also without rules of its own'); key('Escape'); await wait(50);
+	press('Plain'); await menu('Plain', 'Who can use it'); ok(/No access, because 2026 is closed\.No access/.test($('dialog').textContent), 'also without rules of its own', $('dialog').textContent); key('Escape'); await wait(50);
 	nas.state.conf.can_rules = false; nas.live.rev += 'x'; await wait(2500); press('Plain'); await menu('Plain'); ok(!by('Who can use it') && !/Same as/.test($('.list').textContent), 'a system without such rules does not offer them'); key('Escape');
 	nas.state.conf.can_rules = true; nas.live.rev += 'x'; await wait(2500); await go('folders/Photos'); await wait(200);
 
