@@ -47,7 +47,7 @@ earlier life of the same NAS, which has the same mark, can never win when it com
 |---|---|
 | `loaded` | settings found and in use |
 | `new` | a place for them, and nothing of ours: first start, or the start after `settings forget` |
-| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the next start |
+| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the next start: as long as it is there, the page says that the files are still on the disks, and the helper erases disks with our data only after the words ERASE MY FILES |
 | `nowhere` | no place to store them yet: changes are lost at a restart until the disks are set up |
 | `forgotten` | `settings forget` was called. Nothing is stored any more, restart the NAS |
 
