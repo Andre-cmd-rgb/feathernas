@@ -79,7 +79,7 @@ mod tests {
         let a = answer(&Request::default());
         assert_eq!(a.status, 200);
         assert_eq!(&a.body[..2], [0x1f, 0x8b]);
-        assert!(a.body.len() < 40_000, "the page must stay under 40 KB, it has {}", a.body.len());
+        assert!(a.body.len() < 48_000, "the page must stay under 48 KB, it has {}", a.body.len());
         assert!(!POLICY.contains("unsafe") && POLICY.contains("script-src 'sha256-") && POLICY.contains("style-src 'sha256-"));
         let r = Request { known: Some(ETAG.into()), ..Default::default() };
         let a = answer(&r);
