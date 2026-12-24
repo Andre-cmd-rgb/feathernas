@@ -1,7 +1,7 @@
-From 2c07b07a9296e9ae5722d23a98882d9d094cc752 Mon Sep 17 00:00:00 2001
-From: featherNAS crypto <crypto@feathernas.invalid>
+From 5d251cd4a2d6ffae511744068851d1e83e19e255 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
 Date: Thu, 24 Dec 2026 03:30:47 +0100
-Subject: [PATCH 11/11] ksmbd: enforce signing required by the session
+Subject: [PATCH 2/8] ksmbd: enforce signing required by the session
 
 ksmbd verifies the signature of a request if the request says that it has
 one. A request without SMB2_FLAGS_SIGNED is simply executed, even if the
@@ -21,7 +21,7 @@ them to sign every request of such a session unless it is encrypted.
 SESSION_SETUP and ECHO get here without a session and are not checked,
 as before.
 
-This is upstream commit 2bebf2470af1 ("ksmbd: enforce signing required by
+[feathernas: changed from the original] This is upstream commit 2bebf2470af1 ("ksmbd: enforce signing required by
 the session") by Namjae Jeon, with one difference. ksmbd clears sess->sign
 if the client is able to encrypt, whether or not it does. With the default
 "smb3 encryption = auto" the check would therefore never apply to clients
@@ -83,10 +83,10 @@ index ba625b52c..4c6bf57fc 100644
  		if (!ret) {
  			conn->ops->set_rsp_status(work, STATUS_ACCESS_DENIED);
 diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
-index a26c590c5..e71a40230 100644
+index d1a154da0..cb377a1a0 100644
 --- a/fs/smb/server/smb2pdu.c
 +++ b/fs/smb/server/smb2pdu.c
-@@ -1552,8 +1552,10 @@ static int ntlm_authenticate(struct ksmbd_work *work,
+@@ -1551,8 +1551,10 @@ static int ntlm_authenticate(struct ksmbd_work *work,
  
  	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
  	     (conn->sign || server_conf.enforced_signing)) ||
@@ -98,7 +98,7 @@ index a26c590c5..e71a40230 100644
  
  	if (smb3_encryption_negotiated(conn) &&
  			!(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
-@@ -1651,8 +1653,10 @@ static int krb5_authenticate(struct ksmbd_work *work,
+@@ -1650,8 +1652,10 @@ static int krb5_authenticate(struct ksmbd_work *work,
  
  	if ((rsp->SessionFlags != SMB2_SESSION_FLAG_IS_GUEST_LE &&
  	    (conn->sign || server_conf.enforced_signing)) ||
@@ -110,7 +110,7 @@ index a26c590c5..e71a40230 100644
  
  	if (smb3_encryption_negotiated(conn) &&
  	    !(req->Flags & SMB2_SESSION_REQ_FLAG_BINDING)) {
-@@ -9398,8 +9402,7 @@ bool smb2_is_sign_req(struct ksmbd_work *work, unsigned int command)
+@@ -9397,8 +9401,7 @@ bool smb2_is_sign_req(struct ksmbd_work *work, unsigned int command)
  
  	if ((rcv_hdr2->Flags & SMB2_FLAGS_SIGNED) &&
  	    command != SMB2_NEGOTIATE_HE &&

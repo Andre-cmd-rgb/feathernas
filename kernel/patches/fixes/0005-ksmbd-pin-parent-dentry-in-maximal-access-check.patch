@@ -1,0 +1,103 @@
+From 01a6c5e79fbfee65546e58a0e5b4b08cc9824a54 Mon Sep 17 00:00:00 2001
+From: Yuansheng Yang <0xbeac@gmail.com>
+Date: Mon, 16 Nov 2026 23:04:11 +0800
+Subject: [PATCH 5/8] ksmbd: pin parent dentry in maximal access check
+
+[ Upstream commit b2d0a478912c619ede06a03f63b596994f54f046 ]
+
+ksmbd_vfs_query_maximal_access() reads dentry->d_parent without holding
+a reference to the parent.  smb2_open() calls it after path lookup has
+returned without the parent inode lock.  The AppInstanceId takeover
+path also calls it on the old handle's filp->f_path without holding
+that lock.  A reference to the child dentry does not pin its old parent
+across a rename.
+
+A concurrent rename can therefore move the child to another directory
+and drop the last reference to the old parent.  If the old parent is
+then removed and freed, d_inode(parent) reads the d_inode field of a
+freed dentry.  If the sampled parent has become negative, passing its
+NULL inode to inode_permission() can also cause a NULL dereference.
+
+KASAN caught the following on an x86_64 QEMU guest with a test-only
+100 ms delay between reading d_parent and d_inode:
+
+  BUG: KASAN: slab-use-after-free in ksmbd_vfs_query_maximal_access+0x2ba/0x300
+  Read of size 8 at addr ffff8881100f0830 by task kworker/2:1/81
+  Workqueue: ksmbd-io handle_ksmbd_work
+  Call Trace:
+   ksmbd_vfs_query_maximal_access+0x2ba/0x300
+   smb2_open+0x60d5/0xec30
+   handle_ksmbd_work+0xad4/0x2110
+   process_one_work+0x745/0x10f0
+   worker_thread+0x511/0xc80
+   kthread+0x330/0x410
+  Allocated by task 319:
+   __d_alloc+0x35/0x860
+   d_alloc+0x46/0x1f0
+   lookup_one_qstr_excl+0x171/0x250
+   filename_mkdirat+0xba/0x4c0
+   __x64_sys_mkdir+0x6a/0x90
+  Freed by task 81:
+   kmem_cache_free+0xb8/0x3b0
+   rcu_core+0x549/0x17d0
+
+The read is 48 bytes into a freed 192-byte dentry, which is exactly the
+d_inode member.
+
+Commit 2e450920d58b ("ksmbd: move oplock handling after unlock parent
+dir") released the parent lock and reference before the final MXAC
+query in smb2_open(), leaving this helper's bare d_parent access
+unprotected.  Commit 4e45cca31d4e ("smb/server: add
+ksmbd_vfs_kern_path()") later switched the earlier open path to an
+unlocked lookup, exposing the MAXIMUM_ALLOWED query as well.
+
+Commit 0383a66dabd7 ("ksmbd: pin parent dentries in SMB2 CREATE ACL
+path") fixed the same race class in smb2_open() and smb_inherit_dacl(),
+but did not cover this helper.
+
+Take a parent reference with dget_parent() and hold it across the
+permission check.  If the parent has no inode, leave FILE_DELETE unset.
+
+OpenAI Codex assisted with reviewing the fix and revising the changelog.
+
+Fixes: 2e450920d58b ("ksmbd: move oplock handling after unlock parent dir")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yuansheng Yang <0xbeac@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[ 6.18: context, no const idmap ]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/vfs.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 3c04c6929..33578539f 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -150,6 +150,9 @@ static int ksmbd_vfs_path_lookup(struct ksmbd_share_config *share_conf,
+ void ksmbd_vfs_query_maximal_access(struct mnt_idmap *idmap,
+ 				   struct dentry *dentry, __le32 *daccess)
+ {
++	struct dentry *parent;
++	struct inode *parent_inode;
++
+ 	*daccess = cpu_to_le32(FILE_READ_ATTRIBUTES | READ_CONTROL);
+ 
+ 	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_WRITE))
+@@ -164,8 +167,12 @@ void ksmbd_vfs_query_maximal_access(struct mnt_idmap *idmap,
+ 	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_EXEC))
+ 		*daccess |= FILE_EXECUTE_LE;
+ 
+-	if (!inode_permission(idmap, d_inode(dentry->d_parent), MAY_EXEC | MAY_WRITE))
++	parent = dget_parent(dentry);
++	parent_inode = d_inode(parent);
++	if (parent_inode &&
++	    !inode_permission(idmap, parent_inode, MAY_EXEC | MAY_WRITE))
+ 		*daccess |= FILE_DELETE_LE;
++	dput(parent);
+ }
+ 
+ /**
+-- 
+2.47.3
+

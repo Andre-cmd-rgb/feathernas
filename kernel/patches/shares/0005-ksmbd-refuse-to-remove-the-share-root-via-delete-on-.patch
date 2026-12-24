@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ukhyeon Lee <dnrgus4786@gmail.com>
+Date: Tue, 8 Dec 2026 22:02:38 +0900
+Subject: [PATCH 05/15] ksmbd: refuse to remove the share root via
+ delete-on-close or disposition
+
+[ Upstream commit fb02673f34b2bc0839cd11e3305e88ded9a81f81 ]
+
+Commit 9fd1fcbbf849 ("ksmbd: prevent share root removal through empty
+paths") refused empty pathnames in removal lookups, which closed the
+FileLinkInformation route. The share root can still be removed through a
+handle:
+
+ - SMB2 CREATE with an empty Name, FILE_DIRECTORY_FILE |
+   FILE_DELETE_ON_CLOSE and DELETE access opens the share root, and the
+   final CLOSE calls ksmbd_vfs_unlink() on it.
+ - SMB2 SET_INFO FileDispositionInformation with DeletePending set on a
+   share root handle opened with DELETE does the same.
+
+In both cases vfs_rmdir() runs on the share root in its parent directory,
+which is outside the share, if the root is empty and the mapped user has
+write and search permission on the parent.
+
+Refuse delete-on-close in smb2_open() and DeletePending in
+set_file_disposition_info() when the target is the share root. Named
+streams on the root are not affected, since removing them only removes an
+xattr.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Cc: stable@vger.kernel.org
+Reported-by: Ukhyeon Lee <dnrgus4786@gmail.com>
+Signed-off-by: Ukhyeon Lee <dnrgus4786@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[ 6.18: context ]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 5f33f740d..f21c502e0 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3278,6 +3278,13 @@ int smb2_open(struct ksmbd_work *work)
+ 
+ 	rc = ksmbd_vfs_kern_path(work, name, LOOKUP_NO_SYMLINKS,
+ 				 &path, 1);
++	/* The share root must never be removed. */
++	if (!rc && (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) &&
++	    !stream_name && path.dentry == share->vfs_path.dentry) {
++		path_put(&path);
++		rc = -EACCES;
++		goto err_out1;
++	}
+ 	if (!rc) {
+ 		file_present = true;
+ 
+@@ -6799,6 +6806,11 @@ static int set_file_disposition_info(struct ksmbd_work *work,
+ 
+ 	inode = file_inode(fp->filp);
+ 	if (file_info->DeletePending) {
++		/* The share root must never be removed. */
++		if (!ksmbd_stream_fd(fp) &&
++		    fp->filp->f_path.dentry == work->tcon->share_conf->vfs_path.dentry)
++			return -EACCES;
++
+ 		if (S_ISDIR(inode->i_mode)) {
+ 			mutex_lock(&fp->readdir_lock);
+ 			err = ksmbd_vfs_empty_dir(fp);

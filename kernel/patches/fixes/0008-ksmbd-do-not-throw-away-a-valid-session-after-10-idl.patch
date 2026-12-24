@@ -1,0 +1,43 @@
+From 471bb0a85538eb6237015fa1461344dbbc4f550b Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 08:50:21 +0100
+Subject: [PATCH 8/8] ksmbd: do not throw away a valid session after 10 idle
+ seconds
+
+Whenever a client signs in once more on a connection that it already has,
+ksmbd destroys every other session of that connection that was idle for
+10 seconds, along with its open files. Windows makes such second logins by
+itself. A program that still has a document open can then not save it.
+
+Only reap logins that never finished. This keeps the protection against
+somebody who fills the memory with half-open logins. Finished sessions
+still end with their connection, and "max active sessions" limits them.
+
+This is the core of upstream commit d7fd1f98607f ("ksmbd: follow SMB2
+session expiration semantics"). The rest of it adds real expiration times,
+which need several later repairs, and changes nothing for this problem.
+
+Fixes: ea174a918939 ("ksmbd: destroy expired sessions")
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/mgmt/user_session.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/fs/smb/server/mgmt/user_session.c b/fs/smb/server/mgmt/user_session.c
+index 973db0466..3e94ed531 100644
+--- a/fs/smb/server/mgmt/user_session.c
++++ b/fs/smb/server/mgmt/user_session.c
+@@ -196,9 +196,7 @@ static void ksmbd_expire_session(struct ksmbd_conn *conn)
+ 	down_write(&conn->session_lock);
+ 	xa_for_each(&conn->sessions, id, sess) {
+ 		if (atomic_read(&sess->refcnt) <= 1 &&
+-		    (sess->state != SMB2_SESSION_VALID ||
+-		     time_after(jiffies,
+-			       sess->last_active + SMB2_SESSION_TIMEOUT))) {
++		    sess->state != SMB2_SESSION_VALID) {
+ 			xa_erase(&conn->sessions, sess->id);
+ 			hash_del(&sess->hlist);
+ 			ksmbd_session_destroy(sess);
+-- 
+2.47.3
+

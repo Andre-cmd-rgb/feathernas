@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 04:17:25 +0100
+Subject: [PATCH 13/15] ksmbd: do not delete a file that is linked to its own
+ name
+
+FileLinkInformation with ReplaceIfExists deletes what has the new name,
+and then makes the link. If the new name already belongs to the very
+same file, this removes that name first. If it was the only one, there
+is nothing left to link to: the client gets an error, and the file is
+gone as soon as the handle is closed.
+
+The link that the client asks for exists already, so there is nothing to
+do.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 2103ec120..30047521b 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -6567,7 +6567,12 @@ static int smb2_create_link(struct ksmbd_work *work,
+ 		if (rc != -ENOENT)
+ 			goto out;
+ 	} else {
+-		if (file_info->ReplaceIfExists) {
++		if (file_info->ReplaceIfExists &&
++		    d_inode(path.dentry) == file_inode(filp)) {
++			/* It already is a link to this file */
++			ksmbd_vfs_kern_path_unlock(&path);
++			goto out;
++		} else if (file_info->ReplaceIfExists) {
+ 			rc = ksmbd_vfs_remove_file(work, &path);
+ 			if (rc) {
+ 				rc = -EINVAL;

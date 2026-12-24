@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gael Blivet <gael.blivet@gmail.com>
+Date: Tue, 7 Jul 2026 11:55:02 +0200
+Subject: [PATCH 02/15] ksmbd: route stream FileDispositionInformation through
+ stream delete flag
+
+[ Upstream commit 495ade881b5c52e2a2b646d04b04a4429e5734e9 ]
+
+set_file_disposition_info() calls ksmbd_set_inode_pending_delete() /
+ksmbd_clear_inode_pending_delete() unconditionally, which always sets
+S_DEL_PENDING on the whole inode (ci->m_flags), regardless of whether
+the handle being closed is a regular file or an alternate data stream.
+
+Requesting delete-pending on a single stream handle (e.g. deleting
+just an alternate data stream some clients keep alongside a file)
+would therefore incorrectly schedule deletion of the entire file's
+data, not just the stream.
+
+Add ksmbd_fd_set_delete_pending()/ksmbd_fd_clear_delete_pending(),
+following the same stream-vs-whole-file routing pattern already used
+by ksmbd_fd_set_delete_on_close() for the CREATE-time DeleteOnClose
+option, and switch set_file_disposition_info() to use them.
+
+Assisted-by: Claude:claude-sonnet-5
+Signed-off-by: Gael Blivet <gael.blivet@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[ 6.18: context in set_file_disposition_info() ]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c   |  4 ++--
+ fs/smb/server/vfs_cache.c | 32 ++++++++++++++++++++++++++++++++
+ fs/smb/server/vfs_cache.h |  2 ++
+ 3 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index cb377a1a0..5f33f740d 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -6807,9 +6807,9 @@ static int set_file_disposition_info(struct ksmbd_work *work,
+ 				return -EBUSY;
+ 		}
+ 		smb_break_all_levII_oplock(work, fp, 0);
+-		ksmbd_set_inode_pending_delete(fp);
++		ksmbd_fd_set_delete_pending(fp);
+ 	} else {
+-		ksmbd_clear_inode_pending_delete(fp);
++		ksmbd_fd_clear_delete_pending(fp);
+ 	}
+ 	return 0;
+ }
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index 26687c773..59f7478bc 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -172,6 +172,38 @@ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
+ 	up_write(&ci->m_lock);
+ }
+ 
++/*
++ * FileDispositionInformation (SET_INFO) on a stream handle must only
++ * mark the stream for deletion, not the whole file -- otherwise
++ * deleting a single alternate data stream (e.g. AFP_AfpInfo) deletes
++ * the entire file's data along with it.
++ */
++void ksmbd_fd_set_delete_pending(struct ksmbd_file *fp)
++{
++	struct ksmbd_inode *ci = fp->f_ci;
++
++	if (ksmbd_stream_fd(fp)) {
++		down_write(&ci->m_lock);
++		ci->m_flags |= S_DEL_ON_CLS_STREAM;
++		up_write(&ci->m_lock);
++	} else {
++		ksmbd_set_inode_pending_delete(fp);
++	}
++}
++
++void ksmbd_fd_clear_delete_pending(struct ksmbd_file *fp)
++{
++	struct ksmbd_inode *ci = fp->f_ci;
++
++	if (ksmbd_stream_fd(fp)) {
++		down_write(&ci->m_lock);
++		ci->m_flags &= ~S_DEL_ON_CLS_STREAM;
++		up_write(&ci->m_lock);
++	} else {
++		ksmbd_clear_inode_pending_delete(fp);
++	}
++}
++
+ static void ksmbd_inode_hash(struct ksmbd_inode *ci)
+ {
+ 	struct hlist_head *b = inode_hashtable +
+diff --git a/fs/smb/server/vfs_cache.h b/fs/smb/server/vfs_cache.h
+index c39deb10d..040b92654 100644
+--- a/fs/smb/server/vfs_cache.h
++++ b/fs/smb/server/vfs_cache.h
+@@ -211,6 +211,8 @@ void ksmbd_set_inode_pending_delete(struct ksmbd_file *fp);
+ void ksmbd_clear_inode_pending_delete(struct ksmbd_file *fp);
+ void ksmbd_fd_set_delete_on_close(struct ksmbd_file *fp,
+ 				  int file_info);
++void ksmbd_fd_set_delete_pending(struct ksmbd_file *fp);
++void ksmbd_fd_clear_delete_pending(struct ksmbd_file *fp);
+ int ksmbd_reopen_durable_fd(struct ksmbd_work *work, struct ksmbd_file *fp);
+ int ksmbd_validate_name_reconnect(struct ksmbd_share_config *share,
+ 				  struct ksmbd_file *fp, char *name);

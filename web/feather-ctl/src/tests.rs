@@ -232,6 +232,12 @@ fn recycle_bin() {
     assert!(t.0.has("/srv/data/A/keep.txt") && !t.0.has("/srv/data/A/Recycle bin/sub"));
     t.run("share|bin|A|off", "").unwrap();
     assert!(!t.0.has("/srv/data/A/Recycle bin"));
+    // A new folder starts with one, a folder that was already there does not
+    t.run("share|add|New|anna=write", "").unwrap();
+    assert!(t.0.has("/srv/data/New/Recycle bin"));
+    t.put("/srv/data/Old/file.txt", "x");
+    t.run("share|add|Old|anna=write", "").unwrap();
+    assert!(!t.0.has("/srv/data/Old/Recycle bin"));
     // Never outside the shared folders
     t.put(CONF, "[global]\n[B]\npath = /srv/data/../../etc\n[C]\npath = /srv/data\n[D]\npath = /srv/database\n");
     for s in ["B", "C", "D"] {
@@ -680,6 +686,31 @@ mod with_programs {
         assert!(said.contains("2 files") && said.contains("could not"), "{said}");
         assert!(!bin.join("z").exists() && !bin.join("link").exists());
         assert!(t.0.has("/outside/keep.txt"));
+    }
+
+    #[test]
+    fn a_folder_that_was_moved_into_the_bin_waits_too() {
+        let t = Tree::new("moved");
+        for f in ["/bin/old.txt", "/bin/kept/old.txt", "/bin/d/old.txt", "/share/holiday/deep/photo", "/outside/x"] {
+            t.put(f, "x");
+        }
+        std::os::unix::fs::symlink(t.0.path("/outside/x"), t.0.path("/share/holiday/link")).unwrap();
+        let outside = fs::metadata(t.0.path("/outside/x")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let limit = crate::env::now() - 1;
+        fs::rename(t.0.path("/share/holiday"), t.0.path("/bin/holiday")).unwrap();
+        t.put("/bin/d/new.txt", "x");
+        let (bin, tidy) = (t.0.path("/bin"), |l| ops::empty(&t.0.path("/bin"), Some(l), ops::MAX_DEPTH).unwrap());
+        assert_eq!(tidy(limit), 4, "three old files and the link itself");
+        assert!(!bin.join("old.txt").exists() && !bin.join("kept").exists() && !bin.join("d/old.txt").exists());
+        assert!(bin.join("d/new.txt").exists() && bin.join("holiday/deep/photo").exists());
+        use std::os::unix::fs::MetadataExt;
+        let now = fs::metadata(t.0.path("/outside/x")).unwrap();
+        assert_eq!((outside.ctime(), outside.ctime_nsec()), (now.ctime(), now.ctime_nsec()), "a link was followed");
+        // Only once: it does not wait for ever
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        tidy(crate::env::now() - 1);
+        assert!(!bin.join("holiday").exists() && !bin.join("d").exists());
     }
 
     /// Somebody swaps a folder for a link while the bin is being emptied

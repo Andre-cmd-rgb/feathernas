@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 08:34:01 +0100
+Subject: [PATCH] ksmbd: do not keep temporary files in the recycle bin
+
+Some programs make a file with FILE_DELETE_ON_CLOSE: it is gone when the
+program ends, whatever happens to it. Typical are lock files such as
+"~$letter.docx". Every document that is opened and closed leaves one in
+the recycle bin.
+
+There is nothing in it to get back. Windows does not even send the data
+that was written last if the file is going to be deleted, so what
+arrives in the bin is an empty file.
+
+Really delete a file if the same request has made it and has asked to
+delete it on close. A file that existed before is still moved to the
+bin, and so is one that has been renamed in the meantime, or that
+somebody deletes in another way.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  3 +++
+ fs/smb/server/smb2pdu.c                 | 11 ++++++++++-
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 3f40080ce..5e1b40f56 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -77,6 +77,9 @@ script can remove the files that were deleted a certain time ago.
+ * A file that a client deletes in the recycle bin is really deleted.
+ * Empty directories are really deleted.  Overwriting or truncating a file is not
+   deleting it.  A named stream is deleted without a trace.
++* A file that is new and was made with FILE_DELETE_ON_CLOSE is a temporary file,
++  like the lock file of a word processor, and is really deleted, unless it has
++  been renamed.
+ * Directories in the recycle bin get the owner, mode and ACLs of the original.
+   If a directory with the same name has other ones, ``name (2)`` is used, so
+   nobody gets to see more than before.
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index a542c1a32..7e16111ed 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3738,7 +3738,8 @@ int smb2_open(struct ksmbd_work *work)
+ 	}
+ 
+ 	if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
+-		rc = ksmbd_recycle_prepare(work, fp);
++		/* A new file that is only made to be deleted is no loss */
++		rc = created ? 0 : ksmbd_recycle_prepare(work, fp);
+ 		if (rc)
+ 			goto err_out1;
+ 		smb_break_all_levII_oplock(work, fp, 0);
+@@ -6525,6 +6526,14 @@ static int smb2_rename(struct ksmbd_work *work,
+ 	if (!file_info->ReplaceIfExists)
+ 		flags = RENAME_NOREPLACE;
+ 
++	/* Whoever gives a temporary file another name may want to keep it */
++	if (fp->cdoption != FILE_OPEN_LE &&
++	    fp->coption & FILE_DELETE_ON_CLOSE_LE) {
++		rc = ksmbd_recycle_prepare(work, fp);
++		if (rc)
++			goto out;
++	}
++
+ 	rc = ksmbd_recycle_rename(work, &fp->filp->f_path, new_name, flags);
+ 	if (!rc)
+ 		smb_break_all_levII_oplock(work, fp, 0);

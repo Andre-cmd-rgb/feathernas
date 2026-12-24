@@ -1,0 +1,92 @@
+From 82ad22384dafaa793a1d5790b946536eefa9c103 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 08:34:00 +0100
+Subject: [PATCH 3/8] ksmbd: mark the final response to a waiting request as
+ asynchronous
+
+If a request has to wait, for a lease break or a byte-range lock, ksmbd
+sends an interim response with STATUS_PENDING and an AsyncId. The final
+response then has neither SMB2_FLAGS_ASYNC_COMMAND nor the id, it looks
+like the response to a request that never had to wait.
+
+Windows 11 ignores such a response. The request hangs until Windows
+gives up the connection after some minutes, with "An unexpected network
+error occurred". Two people are enough for this: one has just read a
+file, so that their PC still holds a lease on it, and the other one
+opens, deletes or replaces it. smbclient and Linux do not mind.
+
+MS-SMB2 2.2.1.1 has a header of its own for the responses to requests
+that are processed asynchronously. Use it for the final response as
+well. The request keeps its id until it is freed, so that no other
+request can get the same one meanwhile, and gets only one if it has to
+wait several times.
+
+Seen with Windows 11 build 26300 on 6.18.71. Mainline has the same code.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 32 +++++++++++++++++++++++---------
+ 1 file changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index cb377a1a0..de560cbbb 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -682,13 +682,16 @@ int setup_async_work(struct ksmbd_work *work, void (*fn)(void **), void **arg)
+ 	struct ksmbd_conn *conn = work->conn;
+ 	int id;
+ 
+-	id = ksmbd_acquire_async_msg_id(&conn->async_ida);
+-	if (id < 0) {
+-		pr_err("Failed to alloc async message id\n");
+-		return id;
++	/* A request has one id only, also if it has to wait several times */
++	if (!work->async_id) {
++		id = ksmbd_acquire_async_msg_id(&conn->async_ida);
++		if (id < 0) {
++			pr_err("Failed to alloc async message id\n");
++			return id;
++		}
++		work->async_id = id;
+ 	}
+ 	work->asynchronous = true;
+-	work->async_id = id;
+ 
+ 	ksmbd_debug(SMB,
+ 		    "Send interim Response to inform async request id : %d\n",
+@@ -718,10 +721,10 @@ void release_async_work(struct ksmbd_work *work)
+ 	work->cancel_fn = NULL;
+ 	kfree(work->cancel_argv);
+ 	work->cancel_argv = NULL;
+-	if (work->async_id) {
+-		ksmbd_release_id(&conn->async_ida, work->async_id);
+-		work->async_id = 0;
+-	}
++	/*
++	 * The id is also in the final response, so ksmbd_free_work_struct()
++	 * releases it.
++	 */
+ }
+ 
+ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
+@@ -750,6 +753,17 @@ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
+ 
+ 	ksmbd_conn_write(in_work);
+ 	ksmbd_free_work_struct(in_work);
++
++	/*
++	 * MS-SMB2 2.2.1.1: after an interim response, the final response is
++	 * asynchronous as well.  Windows ignores any other one, and the
++	 * request hangs until it gives up the connection.
++	 */
++	if (status == STATUS_PENDING) {
++		rsp_hdr = ksmbd_resp_buf_next(work);
++		rsp_hdr->Flags |= SMB2_FLAGS_ASYNC_COMMAND;
++		rsp_hdr->Id.AsyncId = cpu_to_le64(work->async_id);
++	}
+ }
+ 
+ static __le32 smb2_get_reparse_tag_special_file(umode_t mode)
+-- 
+2.47.3
+

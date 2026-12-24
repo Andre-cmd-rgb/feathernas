@@ -1,0 +1,956 @@
+#!/usr/bin/env python3
+"""Recycle bin and access tests with two people, anna and marc. Needs the machine from vm.sh.
+
+Usage: test_recycle.py [part of a test name...]
+Env: TEMPORARY=gone if the kernel has patch 13"""
+
+import os
+import sys
+import time
+import traceback
+
+from smbtest import *
+
+TESTS = []
+R = "/srv/ext4"
+KEEPS_TEMPORARY = os.environ.get("TEMPORARY") != "gone"
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+def eq(a, b, what=""):
+    assert a == b, f"{what}: {a!r} is not {b!r}"
+
+
+def fails(name, fn, *a, **k):
+    names = (name,) if isinstance(name, str) else name
+    try:
+        fn(*a, **k)
+    except SmbError as e:
+        assert e.name in names, f"expected {names}, got {e.name}"
+        return
+    raise AssertionError(f"expected {names}, but it worked")
+
+
+def files(path):
+    """All files below a directory of the test machine with their content."""
+    out = srv(f"cd {q(path)} && find . -type f -printf '%P\\n' | sort")
+    return {n: srv(f"cat {q(path + '/' + n)}") for n in out.splitlines()}
+
+
+def names(path):
+    return sorted(srv(f"cd {q(path)} && find . -mindepth 1 -printf '%P\\n'").splitlines())
+
+
+def stat(path, fmt):
+    return srv(f"stat -c {q(fmt)} {q(path)}").strip()
+
+
+def clean(*shares):
+    for s in shares or ("Files", "NoBin", "Mixed", "Unix", "Acl"):
+        base = s if s.startswith("/") else f"{R}/{s}"
+        srv(f"cd {q(base)} && find . -mindepth 1 ! -path './{BIN}' ! -path ./other -prune -exec chattr -R -i {{}} + 2>/dev/null; "
+            f"cd {q(base)} && find . -mindepth 1 -maxdepth 1 ! -name '{BIN}' ! -name other -exec rm -rf {{}} + ; "
+            f"[ {q(s)} = NoBin ] && rm -rf '{BIN}' || {{ mkdir -p '{BIN}'; chown --reference=. '{BIN}'; "
+            f"chmod --reference=. '{BIN}'; find './{BIN}' -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +; }} 2>/dev/null")
+
+
+def param(on):
+    srv(f"echo {'Y' if on else 'N'} > /sys/module/ksmbd/parameters/recycle_bin")
+
+
+class People:
+    def __getattr__(self, name):
+        c = Client(name)
+        setattr(self, name, c)
+        return c
+
+
+P = People()
+
+# ---- What the web page relies on -------------------------------------------------------------
+
+
+@test
+def visible_in_sysfs():
+    eq(srv("cat /sys/module/ksmbd/parameters/recycle_bin").strip(), "Y")
+
+
+@test
+def smbclient_delete():
+    """del at the root and in folders, the same name again and again, and what the names look like"""
+    a = P.anna
+    for d in ("a", "a/b"):
+        a.mkdir("Files", d)
+    for n in ("x.txt", "a/b/y.tar.gz", "a/none", "a/.dot"):
+        for i in range(3):
+            a.write("Files", n, f"{n} {i}".encode())
+            p, _, f = n.rpartition("/")
+            code, out = smbclient("anna", "Files", *([f'cd "{p}"'] if p else []), f'del "{f}"')
+            assert code == 0 and "NT_STATUS" not in out, out
+    eq(files(f"{R}/Files/{BIN}"), {
+        "x.txt": "x.txt 0", "x (2).txt": "x.txt 1", "x (3).txt": "x.txt 2",
+        "a/b/y.tar.gz": "a/b/y.tar.gz 0", "a/b/y.tar (2).gz": "a/b/y.tar.gz 1", "a/b/y.tar (3).gz": "a/b/y.tar.gz 2",
+        "a/none": "a/none 0", "a/none (2)": "a/none 1", "a/none (3)": "a/none 2",
+        "a/.dot": "a/.dot 0", "a/.dot (2)": "a/.dot 1", "a/.dot (3)": "a/.dot 2"})
+    eq([n for n in names(f"{R}/Files") if not n.startswith(BIN)], ["a", "a/b"])
+
+
+@test
+def ctime_is_the_time_of_deletion():
+    P.anna.write("Files", "old.txt", b"old")
+    srv(f"touch -d 2001-02-03 {R}/Files/old.txt")
+    time.sleep(2.1)
+    before = int(srv("date +%s"))
+    P.anna.delete("Files", "old.txt")
+    ctime, mtime = stat(f"{R}/Files/{BIN}/old.txt", "%Z %Y").split()
+    assert int(ctime) >= before, "ctime was not set"
+    eq(mtime, srv("date -d 2001-02-03 +%s").strip(), "mtime")
+
+
+@test
+def delete_in_the_bin_is_final():
+    a = P.anna
+    a.mkdir("Files", "d")
+    for on_close in (False, True):
+        a.write("Files", "d/f", b"1")
+        a.delete("Files", "d/f", on_close)
+        eq(files(f"{R}/Files/{BIN}"), {"d/f": "1"})
+        a.delete("Files", f"{BIN}/d/f", on_close)
+        eq(files(f"{R}/Files"), {})
+    # The name does not have to be written the same way
+    a.write("Files", "g", b"1")
+    a.delete("Files", "g")
+    a.delete("Files", f"{BIN.upper()}/G")
+    eq(files(f"{R}/Files"), {})
+
+
+@test
+def deltree():
+    """What Explorer does with a folder: delete the files, then the empty folders"""
+    a, want = P.anna, {}
+    for d in ("t", "t/one", "t/one/two", "t/empty"):
+        a.mkdir("Files", d)
+    for i in range(30):
+        n = ("t", "t/one", "t/one/two")[i % 3] + f"/f{i}"
+        want[n] = f"content {i}"
+        a.write("Files", n, want[n].encode())
+    code, out = smbclient("anna", "Files", "deltree t")
+    assert code == 0 and "NT_STATUS" not in out, out
+    eq(files(f"{R}/Files/{BIN}"), want)
+    eq([n for n in names(f"{R}/Files") if not n.startswith(BIN)], [])
+    # Emptying the bin in the same way really deletes everything, but the bin stays
+    code, out = smbclient("anna", "Files", f'deltree "{BIN}/t"')
+    eq(names(f"{R}/Files"), [BIN])
+
+
+@test
+def no_bin():
+    P.anna.write("NoBin", "f", b"1")
+    P.anna.delete("NoBin", "f")
+    eq(names(f"{R}/NoBin"), [])
+    # It works as soon as the folder is made, and stops when it is removed
+    srv(f"install -d -o files -g files '{R}/NoBin/{BIN}'")
+    P.anna.write("NoBin", "f", b"1")
+    P.anna.delete("NoBin", "f")
+    eq(files(f"{R}/NoBin"), {f"{BIN}/f": "1"})
+    srv(f"rm -r '{R}/NoBin/{BIN}'")
+    P.anna.write("NoBin", "f", b"1")
+    P.anna.delete("NoBin", "f")
+    eq(names(f"{R}/NoBin"), [])
+
+
+@test
+def bin_that_is_a_symlink_or_a_file():
+    srv(f"mkdir -p {R}/outside && chown files {R}/outside && ln -s ../outside '{R}/NoBin/{BIN}'")
+    P.anna.write("NoBin", "f", b"1")
+    P.anna.delete("NoBin", "f")
+    eq(names(f"{R}/outside"), [])
+    eq(names(f"{R}/NoBin"), [BIN])
+    srv(f"rm '{R}/NoBin/{BIN}' && echo hello > '{R}/NoBin/{BIN}'")
+    P.anna.write("NoBin", "f", b"1")
+    P.anna.delete("NoBin", "f")
+    eq(files(f"{R}/NoBin"), {BIN: "hello\n"})
+
+
+@test
+def symlink_inside_the_bin():
+    srv(f"mkdir -p {R}/outside && chown files {R}/outside && ln -s ../../outside '{R}/Files/{BIN}/d'")
+    P.anna.mkdir("Files", "d")
+    P.anna.write("Files", "d/f", b"1")
+    P.anna.delete("Files", "d/f")
+    eq(names(f"{R}/outside"), [])
+    eq(files(f"{R}/Files/{BIN}"), {"d (2)/f": "1"})
+
+
+@test
+def switched_off():
+    param(False)
+    try:
+        P.anna.write("Files", "f", b"1")
+        P.anna.delete("Files", "f")
+        eq(files(f"{R}/Files"), {})
+    finally:
+        param(True)
+    P.anna.write("Files", "f", b"1")
+    P.anna.delete("Files", "f")
+    eq(files(f"{R}/Files"), {f"{BIN}/f": "1"})
+
+
+@test
+def the_bin_itself_is_protected():
+    a = P.anna
+    fails("ACCESS_DENIED", a.delete, "Files", BIN)
+    fails("ACCESS_DENIED", a.delete, "Files", BIN, True)
+    fails("ACCESS_DENIED", a.rename, "Files", BIN, "other")
+    a.mkdir("Files", "d")
+    fails(("ACCESS_DENIED", "COLLISION"), a.rename, "Files", "d", BIN, True)
+    eq(names(f"{R}/Files"), [BIN, "d"])
+
+
+# ---- Handles ---------------------------------------------------------------------------------
+
+
+@test
+def mark_and_unmark():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    h = a.open("Files", "f")
+    a.mark(h)
+    a.mark(h, False)
+    a.close(h)
+    eq(files(f"{R}/Files"), {"f": "1"})
+
+
+@test
+def last_handle_deletes():
+    a, m = P.anna, P.marc
+    a.write("Files", "f", b"1")
+    ha, hm = a.open("Files", "f"), m.open("Files", "f")
+    a.mark(ha)
+    a.close(ha)
+    fails("DELETE_PENDING", a.open, "Files", "f")
+    eq(files(f"{R}/Files"), {"f": "1"})
+    m.pwrite(hm, b"2")
+    m.close(hm)
+    eq(files(f"{R}/Files"), {f"{BIN}/f": "2"})
+
+
+@test
+def last_handle_of_a_reader():
+    """marc may only read, but it is anna who deletes"""
+    a, m = P.anna, P.marc
+    a.write("Mixed", "f", b"1")
+    ha, hm = a.open("Mixed", "f"), m.open("Mixed", "f", READ)
+    a.mark(ha)
+    a.close(ha)
+    m.close(hm)
+    eq(files(f"{R}/Mixed"), {f"{BIN}/f": "1"})
+    srv(f"chmod 2755 {R}/Unix; chown anna {R}/Unix '{R}/Unix/{BIN}'; chmod 2755 '{R}/Unix/{BIN}'")
+    try:
+        a.write("Unix", "f", b"1")
+        ha, hm = a.open("Unix", "f"), m.open("Unix", "f", READ)
+        a.mark(ha)
+        a.close(ha)
+        m.close(hm)
+        eq(files(f"{R}/Unix"), {f"{BIN}/f": "1"})
+    finally:
+        srv(f"chown root {R}/Unix '{R}/Unix/{BIN}'; chmod 2775 {R}/Unix '{R}/Unix/{BIN}'")
+
+
+@test
+def deleted_by_two_people():
+    """Two handles that were open outside of the bin never add up to a real delete"""
+    a = P.anna
+    a.write("Files", "f", b"1")
+    h = a.open("Files", "f")
+    srv(f"mv {R}/Files/f '{R}/Files/{BIN}/f'")  # what marc's delete does
+    a.mark(h)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/f": "1"})
+    # Opened in the bin and restored in the meantime: moved again, not destroyed
+    h = a.open("Files", f"{BIN}/f")
+    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/g")
+    a.mark(h)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/g": "1"})
+
+
+@test
+def deleted_on_the_nas_meanwhile():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    h = a.open("Files", "f")
+    srv(f"rm {R}/Files/f && echo new > {R}/Files/f")
+    a.mark(h)
+    a.close(h)
+    eq(files(f"{R}/Files"), {"f": "new\n"})
+
+
+@test
+def lost_connection():
+    """Files that are marked are also moved when the client just goes away"""
+    c = Client("anna")
+    c.write("Files", "f", b"1")
+    c.mark(c.open("Files", "f"))
+    c.open("Files", "g", READ | WRITE | DELETE, CREATE, DELETE_ON_CLOSE)
+    c.c.close_session()
+    want = {f"{BIN}/f": "1"} | ({f"{BIN}/g": ""} if KEEPS_TEMPORARY else {})
+    for _ in range(50):
+        if files(f"{R}/Files") == want:
+            break
+        time.sleep(0.2)
+    eq(files(f"{R}/Files"), want)
+
+
+@test
+def temporary_files():
+    """Made to be deleted, like the lock files of Office. patch 13 does not keep them"""
+    a, m = P.anna, P.marc
+    new = lambda: a.open("Files", "~$x.docx", READ | WRITE | DELETE, CREATE, DELETE_ON_CLOSE)
+    h = new()
+    a.pwrite(h, b"anna")
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/~$x.docx": "anna"} if KEEPS_TEMPORARY else {})
+    # It has got a real name, or somebody else deletes it: no temporary file any more
+    clean("Files")
+    a.write("Files", "x.docx", b"old")
+    h = new()
+    a.pwrite(h, b"new")
+    a.rename_handle(h, "x.docx", True)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/x.docx": "old", f"{BIN}/x (2).docx": "new"})
+    clean("Files")
+    h = new()
+    a.pwrite(h, b"1")
+    hm = m.open("Files", "~$x.docx")
+    m.mark(hm)
+    m.close(hm)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/~$x.docx": "1"})
+    # The file was there before
+    clean("Files")
+    a.write("Files", "x.docx", b"1")
+    a.delete("Files", "x.docx", True)
+    eq(files(f"{R}/Files"), {f"{BIN}/x.docx": "1"})
+
+
+@test
+def others_see_the_bin_change():
+    """marc has the folder in the bin open and may cache it (a directory lease): he must be told"""
+    a, m = P.anna, Client("marc", dialect=0x300)
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"1")
+    a.delete("Files", "d/f")
+    for name in (f"{BIN}/d", BIN):
+        h = m.lease_folder("Files", name)
+        eq(h[2], 3, "lease state")  # read and handle caching
+        a.write("Files", "d/f", b"2")
+        a.write("Files", "f", b"2")
+        ack = m.answer_lease_breaks()
+        a.delete("Files", "d/f" if name != BIN else "f")
+        assert ack(), f"no news about {name}"
+        m.close_folder(h)
+
+
+# ---- Rename and hard links -------------------------------------------------------------------
+
+
+@test
+def rename_over_a_file():
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/doc", b"old")
+    a.write("Files", "new", b"new")
+    fails("COLLISION", a.rename, "Files", "new", "d/doc")
+    eq(files(f"{R}/Files"), {"d/doc": "old", "new": "new"})
+    code, out = smbclient("anna", "Files", "rename new d/doc -f")
+    assert code == 0 and "NT_STATUS" not in out, out
+    eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "old"})
+    eq(stat(f"{R}/Files/{BIN}/d/doc", "%h"), "1", "links")
+    # In the bin, a file is replaced for good
+    a.write("Files", "x", b"3")
+    a.rename("Files", "x", f"{BIN}/d/doc", True)
+    eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "3"})
+
+
+@test
+def rename_that_fails_changes_nothing():
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"old")
+    a.write("Files", "new", b"new")
+    srv(f"chattr +i {R}/Files/new")
+    fails(("ACCESS_DENIED", "SHARING_VIOLATION"), a.rename, "Files", "new", "d/f", True)
+    srv(f"chattr -i {R}/Files/new; chattr +i {R}/Files/d/f")
+    fails("ACCESS_DENIED", a.rename, "Files", "new", "d/f", True)
+    srv(f"chattr -i {R}/Files/d/f")
+    eq(files(f"{R}/Files"), {"d/f": "old", "new": "new"})
+    eq(stat(f"{R}/Files/d/f", "%h"), "1", "links")
+
+
+@test
+def rename_over_an_open_file():
+    a, m = P.anna, P.marc
+    a.write("Files", "f", b"old")
+    a.write("Files", "new", b"new")
+    h = m.open("Files", "f", READ)
+    fails("ACCESS_DENIED", a.rename, "Files", "new", "f", True)
+    m.close(h)
+    eq(files(f"{R}/Files"), {"f": "old", "new": "new"})
+
+
+@test
+def rename_over_a_file_that_another_pc_keeps_open():
+    """marc has only looked at f. His Windows keeps it open for some seconds and has to be asked"""
+    a = P.anna
+    for state, breaks in ((3, ["3>1"]), (7, ["7>3", "3>1"])):
+        clean("Files")
+        a.write("Files", "f", b"old")
+        a.write("Files", "new", b"new")
+        end = Client("marc", dialect=0x300).cached_file("Files", "f", state)
+        a.rename("Files", "new", "f", True)
+        eq(end(), breaks, "lease breaks")
+        eq(files(f"{R}/Files"), {"f": "new", f"{BIN}/f": "old"})
+    # A program that really uses it wins, as before
+    clean("Files")
+    a.write("Files", "f", b"old")
+    a.write("Files", "new", b"new")
+    end = Client("marc", dialect=0x300).cached_file("Files", "f", 7, in_use=True)
+    fails("ACCESS_DENIED", a.rename, "Files", "new", "f", True)
+    end()
+    eq(files(f"{R}/Files"), {"f": "old", "new": "new"})
+
+
+@test
+def delete_a_file_that_another_pc_keeps_open():
+    """The same, and the program did not even allow others to delete it"""
+    a = P.anna
+    for on_close in (False, True):
+        for state in (3, 7):
+            clean("Files")
+            a.write("Files", "f", b"old")
+            end = Client("marc", dialect=0x300).cached_file("Files", "f", state, sharing=1)
+            a.delete("Files", "f", on_close)
+            end()
+            eq(files(f"{R}/Files"), {f"{BIN}/f": "old"})
+    clean("Files")
+    a.write("Files", "f", b"old")
+    end = Client("marc", dialect=0x300).cached_file("Files", "f", 7, sharing=1, in_use=True)
+    fails("SHARING_VIOLATION", a.delete, "Files", "f")
+    end()
+    eq(files(f"{R}/Files"), {"f": "old"})
+
+
+@test
+def an_answer_that_had_to_wait_is_asynchronous():
+    """Windows ignores the final answer if it does not look like the interim one, and then hangs"""
+    a = Client("anna")
+    a.write("Files", "new", b"new")
+    for what in ("open", "rename"):
+        a.write("Files", what, b"old")
+        end = Client("marc", dialect=0x300).cached_file("Files", what, 7, slow=0.3)
+        h = a.open("Files", "new", DELETE | ATTRS)
+        seen = a.record()
+        if what == "open":
+            a.close(a.open("Files", what, READ))
+        else:
+            a.rename_handle(h, what, True)
+        end()
+        a.close(h)
+        first = seen[0]
+        same = [s for s in seen if s[2] == first[2]]
+        assert first[0] == 0x103 and first[1] & 2 and first[3], f"{what}: no interim answer: {seen}"
+        eq(len(same), 2, f"{what}: answers to one request")
+        eq((same[1][0], same[1][1] & 2, same[1][3]), (0, 2, first[3]), f"{what}: status, flag and id of the final answer")
+        assert not any(s[1] & 2 for s in seen if s[2] != first[2]), f"{what}: another answer is asynchronous"
+
+
+@test
+def rename_over_itself():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    srv(f"ln {R}/Files/f {R}/Files/g")
+    a.rename("Files", "f", "f", True)
+    a.rename("Files", "f", "g", True)
+    eq(sorted(set(files(f"{R}/Files").values())), ["1"])
+    assert not names(f"{R}/Files/{BIN}")
+
+
+@test
+def saving_like_office():
+    a = P.anna
+    a.write("Files", "r.docx", b"v1")
+    a.write("Files", "~WRD1.tmp", b"v2")
+    a.rename("Files", "r.docx", "~WRL2.tmp")
+    a.rename("Files", "~WRD1.tmp", "r.docx")
+    a.delete("Files", "~WRL2.tmp")
+    eq(files(f"{R}/Files"), {"r.docx": "v2", f"{BIN}/~WRL2.tmp": "v1"})
+
+
+@test
+def move_in_and_out_by_hand():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.rename("Files", "f", f"{BIN}/f")
+    a.write("Files", "g", b"2")
+    a.rename("Files", f"{BIN}/f", "g", True)
+    eq(files(f"{R}/Files"), {"g": "1", f"{BIN}/g": "2"})
+
+
+@test
+def hard_links():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    h = a.open("Files", "f")
+    a.link_handle(h, "g")
+    a.close(h)
+    eq(files(f"{R}/Files"), {"f": "1", "g": "1"})
+    a.delete("Files", "f")
+    eq(files(f"{R}/Files"), {"g": "1", f"{BIN}/f": "1"})
+    a.delete("Files", f"{BIN}/f")
+    eq(files(f"{R}/Files"), {"g": "1"})
+    eq(stat(f"{R}/Files/g", "%h"), "1", "links")
+
+
+@test
+def hard_link_over_a_file():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.write("Files", "g", b"2")
+    h = a.open("Files", "f")
+    fails("COLLISION", a.link_handle, h, "g")
+    a.link_handle(h, "g", True)
+    fails("ACCESS_DENIED", a.link_handle, h, BIN, True)
+    a.close(h)
+    eq(files(f"{R}/Files"), {"f": "1", "g": "1", f"{BIN}/g": "2"})
+
+
+@test
+def hard_link_over_itself():
+    for share in ("Files", "NoBin"):
+        P.anna.write(share, "f", b"1")
+        h = P.anna.open(share, "f")
+        P.anna.link_handle(h, "f", True)
+        P.anna.close(h)
+        eq(files(f"{R}/{share}"), {"f": "1"})
+
+
+# ---- Streams, attributes, overwriting --------------------------------------------------------
+
+
+@test
+def streams_and_attributes_move_along():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.write("Files", "f:note", b"stream")
+    before = srv(f"getfattr -d -m - -e hex --absolute-names {R}/Files/f | tail -n +2")
+    assert "DosStream.note" in before and "DOSATTRIB" in before, before
+    a.delete("Files", "f")
+    eq(srv(f"getfattr -d -m - -e hex --absolute-names '{R}/Files/{BIN}/f' | tail -n +2"), before)
+    eq(a.read("Files", f"{BIN}/f:note"), b"stream")
+
+
+@test
+def deleting_a_stream_keeps_the_file():
+    a = P.anna
+    for on_close in (False, True):
+        a.write("Files", "f", b"1")
+        a.write("Files", "f:note", b"stream")
+        a.write("Files", "f:other", b"stay")
+        a.delete("Files", "f:note", on_close)
+        eq(files(f"{R}/Files"), {"f": "1"})
+        fails("NOT_FOUND", a.read, "Files", "f:note")
+        eq(a.read("Files", "f:other"), b"stay")
+
+
+@test
+def overwriting_is_not_deleting():
+    a = P.anna
+    for d in (OVERWRITE, OVERWRITE_IF, SUPERSEDE):
+        a.write("Files", "f", b"old")
+        a.write("Files", "f", b"new", d)
+        eq(files(f"{R}/Files"), {"f": "new"})
+
+
+# ---- Folders and names -----------------------------------------------------------------------
+
+
+@test
+def folders():
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"1")
+    fails("NOT_EMPTY", a.delete, "Files", "d", False, DIRECTORY)
+    eq(files(f"{R}/Files"), {"d/f": "1"})
+    a.delete("Files", "d/f")
+    a.delete("Files", "d", False, DIRECTORY)
+    eq(names(f"{R}/Files"), [BIN, f"{BIN}/d", f"{BIN}/d/f"])
+
+
+@test
+def file_and_folder_with_the_same_name():
+    a = P.anna
+    a.write("Files", "n", b"file")
+    a.delete("Files", "n")
+    a.mkdir("Files", "n")
+    a.write("Files", "n/f", b"1")
+    a.delete("Files", "n/f")
+    a.write("Files", "n/f", b"2")
+    a.delete("Files", "n/f")
+    a.delete("Files", "n", False, DIRECTORY)
+    a.write("Files", "n", b"again")
+    a.delete("Files", "n")
+    eq(files(f"{R}/Files/{BIN}"), {"n": "file", "n (2)/f": "1", "n (2)/f (2)": "2", "n (3)": "again"})
+
+
+@test
+def names_that_differ_only_in_case():
+    """Windows would take them for one file, show the same content for both and could delete the wrong one"""
+    a = P.anna
+    for i, n in enumerate(("Report.txt", "report.txt", "REPORT.TXT", "report.txt", "Ab", "aB", "x (2).c", "x.c", "X.c")):
+        a.write("Files", n, str(i).encode())
+        a.delete("Files", n)
+    eq(files(f"{R}/Files/{BIN}"), {
+        "Report.txt": "0", "report (2).txt": "1", "REPORT (3).TXT": "2", "report (4).txt": "3",
+        "Ab": "4", "aB (2)": "5", "x (2).c": "6", "x.c": "7", "X (3).c": "8"})
+    # Other letters than a to z need CONFIG_UNICODE, here as for everything else that ksmbd does
+    clean("Files")
+    a.write("Files", "Straße Ü.doc", b"1")
+    try:
+        a.read("Files", "straße ü.doc")
+    except SmbError:
+        print("   this kernel has no CONFIG_UNICODE")
+    else:
+        a.delete("Files", "Straße Ü.doc")
+        a.write("Files", "straße ü.doc", b"2")
+        a.delete("Files", "straße ü.doc")
+        eq(files(f"{R}/Files/{BIN}"), {"Straße Ü.doc": "1", "straße ü (2).doc": "2"})
+    # Replaced instead of deleted, and one that is in a folder
+    clean("Files")
+    a.mkdir("Files", "d")
+    for i, n in enumerate(("d/Doc", "d/doc")):
+        a.write("Files", n, str(i).encode())
+        a.write("Files", "new", b"new")
+        a.rename("Files", "new", n, True)
+        a.delete("Files", f"{n}")
+        srv(f"rm -f '{R}/Files/{BIN}/{n} (2)' '{R}/Files/{BIN}/{n} (3)'")
+    got = names(f"{R}/Files/{BIN}/d")
+    eq(len({n.lower() for n in got}), len(got), f"names {got}")
+
+
+@test
+def folders_that_differ_only_in_case():
+    a = P.anna
+    for d in ("Docs", "docs", "DOCS"):
+        a.mkdir("Files", d)
+        a.write("Files", f"{d}/f", d.encode())
+        a.delete("Files", f"{d}/f")
+        a.write("Files", f"{d}/{d}", d.encode())
+        a.delete("Files", f"{d}/{d}")
+        a.delete("Files", d, False, DIRECTORY)
+    eq(files(f"{R}/Files/{BIN}"), {"Docs/f": "Docs", "Docs/f (2)": "docs", "Docs/f (3)": "DOCS", "Docs/Docs": "Docs",
+                                   "Docs/docs (2)": "docs", "Docs/DOCS (3)": "DOCS"})
+    # A folder with other rights is still not used, whatever the case
+    a.mkdir("Unix", "Priv")
+    a.write("Unix", "Priv/f", b"1")
+    a.delete("Unix", "Priv/f")
+    a.delete("Unix", "Priv", False, DIRECTORY)
+    a.mkdir("Unix", "priv")
+    srv(f"chmod 700 {R}/Unix/priv")
+    a.write("Unix", "priv/f", b"2")
+    a.delete("Unix", "priv/f")
+    eq(files(f"{R}/Unix/{BIN}"), {"Priv/f": "1", "Priv (2)/f": "2"})
+    eq(stat(f"{R}/Unix/{BIN}/Priv (2)", "%a"), stat(f"{R}/Unix/priv", "%a"))
+
+
+@test
+def long_names():
+    a = P.anna
+    todo = ["a" * 251 + ".txt", "b" * 255, "ä" * 125 + ".jpeg", "日本" * 42 + "xyz"]
+    for n in todo:
+        assert len(n.encode()) == 255, len(n.encode())
+        for i in range(12):
+            a.write("Files", n, str(i).encode())
+            a.delete("Files", n)
+    got = files(f"{R}/Files/{BIN}")
+    eq(len(got), 12 * len(todo))
+    for n in got:
+        n.encode()  # fails if a character was cut in two
+        assert len(n.encode()) <= 255
+    eq(sum(n.endswith(".txt") for n in got), 12)
+    eq(sum(n.endswith(".jpeg") for n in got), 12)
+    eq(sorted(map(int, got.values())), sorted(list(range(12)) * len(todo)))
+
+
+@test
+def many_with_the_same_name():
+    a = P.anna
+    for i in range(300):
+        a.write("Files", "same.txt", str(i).encode())
+        a.delete("Files", "same.txt")
+    want = {"same.txt"} | {f"same ({i}).txt" for i in range(2, 301)}
+    eq(set(names(f"{R}/Files/{BIN}")), want)
+    eq(srv(f"cd '{R}/Files/{BIN}' && cat * | wc -c").strip(), str(sum(len(str(i)) for i in range(300))))
+
+
+@test
+def path_too_long_for_the_bin():
+    """The path still fits, but not with the name of the bin in front: goes into the bin itself"""
+    part, depth = "d" * 200, 20
+    path = "/".join([part] * depth)  # 4019 characters
+    srv(f"cd {R}/Files && for i in $(seq {depth}); do mkdir {part} && chown files:files {part} && "
+        f"chmod 775 {part} && cd {part}; done; echo deep > deep.txt; chown files deep.txt")
+    P.anna.delete("Files", path + "/deep.txt")
+    eq(files(f"{R}/Files/{BIN}"), {"deep.txt": "deep\n"})
+
+
+# ---- Who may see what ------------------------------------------------------------------------
+
+
+@test
+def private_folder_stays_private():
+    a, m = P.anna, P.marc
+    a.mkdir("Unix", "p")
+    a.mkdir("Unix", "p/q")
+    srv(f"chmod 700 {R}/Unix/p")
+    # marc puts an open folder with the same name in place first
+    srv(f"install -d -o marc -g marc -m 0777 '{R}/Unix/{BIN}/p'")
+    a.write("Unix", "p/q/secret", b"1")
+    srv(f"chmod 644 {R}/Unix/p/q/secret")
+    a.delete("Unix", "p/q/secret")
+    eq(files(f"{R}/Unix/{BIN}"), {"p (2)/q/secret": "1"})
+    for d in ("p", "p/q"):
+        eq(stat(f"{R}/Unix/{BIN}/{d.replace('p', 'p (2)', 1)}", "%U %G %a"), stat(f"{R}/Unix/{d}", "%U %G %a"))
+    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID"), m.open, "Unix", f"{BIN}/p (2)", READ)
+    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID", "PATH_NOT_FOUND"), m.read, "Unix",
+          f"{BIN}/p (2)/q/secret")
+    code, out = smbclient("marc", "Unix", f'cd "{BIN}/p (2)"', "ls")
+    assert "NT_STATUS" in out and "secret" not in out, out
+    eq(a.read("Unix", f"{BIN}/p (2)/q/secret"), b"1")
+    # The folder gets new permissions later: the old one in the bin is not used any more
+    srv(f"chmod 750 {R}/Unix/p")
+    a.write("Unix", "p/q/other", b"2")
+    a.delete("Unix", "p/q/other")
+    eq(files(f"{R}/Unix/{BIN}"), {"p (2)/q/secret": "1", "p (3)/q/other": "2"})
+
+
+@test
+def access_lists_are_copied():
+    a = P.anna
+    srv(f"install -d -o anna -g family -m 2770 {R}/Unix/l && setfacl -m u:990:r-x,g:1002:--- "
+        f"-d -m u:marc:rwx,o::--- {R}/Unix/l")
+    a.write("Unix", "l/f", b"1")
+    a.delete("Unix", "l/f")
+    a.write("Unix", "l/f", b"1")
+    a.delete("Unix", "l/f")
+    acl = lambda p: srv(f"getfacl -cpE '{p}'")
+    eq(acl(f"{R}/Unix/{BIN}/l"), acl(f"{R}/Unix/l"))
+    eq(names(f"{R}/Unix/{BIN}"), ["l", "l/f", "l/f (2)"])
+
+
+@test
+def windows_access_lists_are_copied():
+    a = P.anna
+    a.mkdir("Acl", "w")
+    a.write("Acl", "w/f", b"1")
+    nt = lambda p: srv(f"getfattr -n security.NTACL -e hex --absolute-names '{p}' | tail -n +2")
+    assert "0x" in nt(f"{R}/Acl/w")
+    a.delete("Acl", "w/f")
+    a.write("Acl", "w/f", b"2")
+    a.delete("Acl", "w/f")
+    eq(nt(f"{R}/Acl/{BIN}/w"), nt(f"{R}/Acl/w"))
+    eq(files(f"{R}/Acl/{BIN}"), {"w/f": "1", "w/f (2)": "2"})
+
+
+@test
+def not_allowed_to_delete():
+    a, m = P.anna, P.marc
+    a.write("Mixed", "f", b"1")
+    a.write("Mixed", "g", b"2")
+    for on_close in (False, True):
+        fails("ACCESS_DENIED", m.delete, "Mixed", "f", on_close)
+    fails("ACCESS_DENIED", m.rename, "Mixed", "f", "g", True)
+    a.delete("Mixed", "f")
+    fails("ACCESS_DENIED", m.delete, "Mixed", f"{BIN}/f")
+    eq(files(f"{R}/Mixed"), {"g": "2", f"{BIN}/f": "1"})
+    # UNIX permissions: a folder of anna that marc may read, and a sticky one
+    a.mkdir("Unix", "ro")
+    a.write("Unix", "ro/f", b"1")
+    srv(f"chmod 755 {R}/Unix/ro; install -d -o root -g family -m 3775 {R}/Unix/sticky; "
+        f"echo 1 > {R}/Unix/sticky/f; chown anna {R}/Unix/sticky/f")
+    for n in ("ro/f", "sticky/f"):
+        for on_close in (False, True):
+            fails(("ACCESS_DENIED", "SHARING_VIOLATION"), m.delete, "Unix", n, on_close)
+    eq(sorted(files(f"{R}/Unix")), ["ro/f", "sticky/f"])
+
+
+@test
+def no_access_to_a_folder():
+    """The names of all shares may be seen, but nothing in them"""
+    a, m = P.anna, P.marc
+    a.write("Anna", "private.txt", b"secret")
+    for share in ("Anna",):
+        fails(("ACCESS_DENIED", "BAD_SHARE"), Client("marc").tree, share)
+        for cmd in ("ls", "get private.txt /dev/null", "put /etc/hostname x", "del private.txt", "mkdir d",
+                    "rename private.txt y", f'ls "{BIN}/*"'):
+            code, out = smbclient("marc", share, cmd)
+            assert code != 0 and "NT_STATUS_ACCESS_DENIED" in out, (cmd, out)
+    # Requests that use the numbers of anna's open folder and file
+    tree, fid = a.open("Anna", "private.txt", READ)
+    fails(("ACCESS_DENIED", "FILE_CLOSED", "INVALID_HANDLE", "BAD_SHARE", "0xc00000c9", "INVALID_PARAMETER"),
+          smb(m.c.read), tree, fid, 0, 100)
+    a.close((tree, fid))
+    # Reading is not changing
+    a.write("Mixed", "f", b"1")
+    eq(m.read("Mixed", "f"), b"1")
+    for fn, args in ((m.write, ("f", b"2")), (m.write, ("new", b"2")), (m.mkdir, ("d",)),
+                     (m.rename, ("f", "g")), (m.delete, ("f",))):
+        fails("ACCESS_DENIED", fn, "Mixed", *args)
+    # Unknown people and wrong passwords
+    for who, pw in (("nobody", ""), ("guest", ""), ("eve", "x"), ("marc", "wrong"), ("", "")):
+        for share in ("Anna", "Mixed"):
+            try:
+                Client(who, pw).tree(share)
+            except (SmbError, Exception):
+                continue
+            raise AssertionError(f"{who!r} got into {share}")
+    eq(files(f"{R}/Mixed"), {"f": "1"})
+    eq(files(f"{R}/Files"), {"private.txt": "secret"})
+
+
+# ---- When it cannot work ---------------------------------------------------------------------
+
+
+@test
+def cannot_be_moved():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    srv(f"chattr +i {R}/Files/f")
+    for on_close in (False, True):
+        fails(("ACCESS_DENIED", "SHARING_VIOLATION"), a.delete, "Files", "f", on_close)
+    srv(f"chattr -i {R}/Files/f; chattr +i '{R}/Files/{BIN}'")
+    try:
+        a.mkdir("Files", "d")
+        a.write("Files", "d/f", b"2")
+        for n in ("f", "d/f"):
+            for on_close in (False, True):
+                fails("ACCESS_DENIED", a.delete, "Files", n, on_close)
+    finally:
+        srv(f"chattr -i '{R}/Files/{BIN}'")
+    eq(files(f"{R}/Files"), {"f": "1", "d/f": "2"})
+
+
+@test
+def another_file_system():
+    a = P.anna
+    a.write("Cross", "other/f", b"1")
+    a.write("Cross", "f", b"2")
+    for on_close in (False, True):
+        fails("ACCESS_DENIED", a.delete, "Cross", "other/f", on_close)
+    a.delete("Cross", "f")
+    eq(files(f"{R}/Cross"), {"other/f": "1", f"{BIN}/f": "2"})
+    srv(f"rm {R}/Cross/other/f '{R}/Cross/{BIN}/f'")
+
+
+@test
+def full_disk():
+    """Deleting must work on a full disk, and deleting from the bin must give the space back"""
+    a, base = P.anna, "/srv/small/Files"
+    clean(base)
+    a.mkdir("Small", "d")
+    for i in range(5):
+        a.mkdir("Small", f"d/{i}")
+        a.write("Small", f"d/{i}/big", bytes([48 + i]) * 60000)
+        srv(f"yes {i} | head -c 500000 >> {base}/d/{i}/big")
+    srv(f"cat /dev/zero > {base}/fill; sync; cat /dev/zero >> {base}/fill; sync", check=False)
+    srv(f"i=0; while echo x > {base}/s$i; do i=$((i+1)); done 2>/dev/null; sync", check=False)
+    free = lambda: int(srv("stat -f -c %a /srv/small"))
+    eq(free(), 0, "free blocks")
+    sizes = srv(f"cd {base} && md5sum d/*/big | sort")
+    for i in range(5):
+        a.delete("Small", f"d/{i}/big", i % 2)
+    eq([n for n in files(f"{base}/d")], [])
+    got = srv(f"cd '{base}/{BIN}' && find . -type f -exec md5sum {{}} + | cut -c1-32 | sort")
+    eq(got.split(), sorted(l.split()[0] for l in sizes.splitlines()))
+    print("   in the bin:", names(f"{base}/{BIN}"))
+    for n in srv(f"cd '{base}/{BIN}' && find . -type f -printf '%P\\n'").splitlines():
+        a.delete("Small", f"{BIN}/{n}")
+    srv("sync")
+    assert free() > 2000, f"no space was freed: {free()}"
+    # No inodes left: no folder can be made, but files can still be moved
+    clean(base)
+    a.mkdir("Small", "e")
+    a.write("Small", "e/f", b"1")
+    srv(f"mkdir {base}/many; i=0; while : > {base}/many/$i; do i=$((i+1)); done 2>/dev/null; sync", check=False)
+    a.delete("Small", "e/f")
+    eq(files(f"{base}/{BIN}"), {"f": "1"})
+    clean(base)
+
+
+@test
+def full_disk_does_not_open_private_folders():
+    base = "/srv/small/Files"
+    clean(base)
+    P.anna.mkdir("Small", "p")
+    P.anna.write("Small", "p/f", b"1")
+    srv(f"chmod 700 {base}/p; mkdir {base}/many; i=0; while : > {base}/many/$i; do i=$((i+1)); done 2>/dev/null; sync",
+        check=False)
+    for on_close in (False, True):
+        fails("DISK_FULL", P.anna.delete, "Small", "p/f", on_close)
+    eq(files(f"{base}/p"), {"f": "1"})
+    clean(base)
+
+
+@test
+def other_file_systems():
+    for share, base in (("Xfs", "/srv/xfs/Files"), ("Vfat", "/srv/vfat/Files")):
+        if "Files" not in srv(f"ls {base}/.. 2>&1", check=False):
+            print("   not there:", share)
+            continue
+        clean(base)
+        a = P.anna
+        a.mkdir(share, "d")
+        for i in range(3):
+            a.write(share, "d/f.txt", str(i).encode())
+            a.delete(share, "d/f.txt", i % 2)
+        a.write(share, "d/g", b"old")
+        a.write(share, "new", b"new")
+        a.rename(share, "new", "d/g", True)
+        eq(files(base), {f"{BIN}/d/f.txt": "0", f"{BIN}/d/f (2).txt": "1", f"{BIN}/d/f (3).txt": "2",
+                         f"{BIN}/d/g": "old", "d/g": "new"}, share)
+        a.delete(share, f"{BIN}/d/g")
+        eq(len(files(base)), 4, share)
+        clean(base)
+
+
+def main():
+    wanted = sys.argv[1:]
+    bad = []
+    srv("dmesg -C")
+    for t in TESTS:
+        if wanted and not any(w in t.__name__ for w in wanted):
+            continue
+        clean()
+        try:
+            t()
+            problems = kernel_problems()
+            assert not problems, "kernel log: " + "\n".join(problems[:10])
+            print("ok    ", t.__name__, flush=True)
+        except Exception as e:
+            bad.append(t.__name__)
+            print("FAILED", t.__name__, "-", e, flush=True)
+            if not isinstance(e, (AssertionError, RuntimeError, SmbError)):
+                traceback.print_exc(limit=-3)
+            srv("dmesg -C")
+            P.__dict__.clear()
+    clean()
+    print(f"{len(bad)} failed: {' '.join(bad)}" if bad else "All tests passed")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

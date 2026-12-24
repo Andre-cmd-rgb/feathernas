@@ -1,0 +1,80 @@
+#!/bin/sh
+# First process of the test machine: disks, two people, shares, file server, and a root shell for the
+# test program on port 9999. The emulator only listens on 127.0.0.1.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+hostname testnas
+sysctl -q kernel.panic_on_oops=0
+echo 1 > /proc/sys/kernel/printk_devkmsg 2> /dev/null
+
+for d in ext4 small xfs vfat; do mkdir -p /srv/$d; done
+mount -t ext4 /dev/vdb /srv/ext4
+mount -t ext4 /dev/vdc /srv/small
+mount -t xfs /dev/vdd /srv/xfs || echo "no xfs"
+mount -t vfat -o uid=990,gid=990,umask=002 /dev/vde /srv/vfat || echo "no vfat"
+
+S=/srv/ext4
+if [ ! -d $S/Files ]; then
+	for d in Files NoBin Mixed Torture; do install -d -o files -g files -m 0775 $S/$d; done
+	# Without "force user": UNIX permissions of anna, marc and their group count
+	install -d -o root -g family -m 2775 $S/Unix
+	install -d -o root -g family -m 2775 $S/Acl
+	install -d -o files -g files -m 0775 $S/Cross $S/Cross/other
+	for d in Files Mixed Torture Cross; do install -d -o files -g files -m 0775 "$S/$d/Recycle bin"; done
+	for d in Unix Acl; do install -d -o root -g family -m 2775 "$S/$d/Recycle bin"; done
+	for d in small xfs vfat; do
+		install -d /srv/$d/Files "/srv/$d/Files/Recycle bin"
+		chown files:files /srv/$d/Files "/srv/$d/Files/Recycle bin" 2> /dev/null
+	done
+fi
+mount -t tmpfs -o uid=990,gid=990,mode=0775 tmpfs $S/Cross/other
+
+mkdir -p /etc/ksmbd
+share() { # name path options...
+	printf '[%s]\n\tpath = %s\n\tread only = yes\n' "$1" "$2"
+	shift 2
+	for o; do printf '\t%s\n' "$o"; done
+}
+own="force user = files"; grp="force group = files"
+both="valid users = anna marc"; wboth="write list = anna marc"
+{
+	cat <<-END
+	[global]
+		netbios name = TESTNAS
+		workgroup = WORKGROUP
+		server min protocol = SMB3_00
+		server signing = auto
+		map to guest = never
+		restrict anonymous = 2
+		smb2 max credits = 512
+		create mask = 0664
+		directory mask = 0775
+		durable handles = no
+		smb2 leases = yes
+	END
+	share Files $S/Files "$own" "$grp" "$both" "$wboth" "vfs objects = streams_xattr"
+	share NoBin $S/NoBin "$own" "$grp" "$both" "$wboth"
+	share Mixed $S/Mixed "$own" "$grp" "$both" "write list = anna"
+	share Anna $S/Files "$own" "$grp" "valid users = anna" "write list = anna"
+	share Unix $S/Unix "$both" "$wboth"
+	share Acl $S/Acl "$both" "$wboth" "vfs objects = acl_xattr"
+	share Cross $S/Cross "$own" "$grp" "$both" "$wboth"
+	share Torture $S/Torture "$own" "$grp" "$both" "$wboth" "vfs objects = acl_xattr streams_xattr"
+	share Small /srv/small/Files "$own" "$grp" "$both" "$wboth"
+	share Xfs /srv/xfs/Files "$own" "$grp" "$both" "$wboth"
+	share Vfat /srv/vfat/Files "$both" "$wboth"  "$own" "$grp"
+} > /etc/ksmbd/ksmbd.conf
+rm -f /etc/ksmbd/ksmbdpwd.db /run/ksmbd.lock
+for u in anna marc; do ksmbd.adduser -a -p secret-$u $u; done
+ksmbd.mountd || echo "file server did not start"
+socat TCP-LISTEN:9999,reuseaddr,fork EXEC:/bin/sh,stderr &
+until socat -u OPEN:/dev/null TCP:127.0.0.1:9999 2> /dev/null; do sleep 1; done
+echo "TEST MACHINE READY"
+while :; do sleep 1000 & wait $!; done

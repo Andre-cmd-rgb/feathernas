@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aleksandr Golovnya <cofedish@gmail.com>
+Date: Tue, 26 May 2026 01:50:18 +0700
+Subject: [PATCH 01/15] ksmbd: release ksmbd_inode ref via ksmbd_inode_put on
+ lookup paths
+
+[ Upstream commit 2f15dcd0d4b502c704a52f5c7de128b163677978 ]
+
+ksmbd_query_inode_status() and ksmbd_lookup_fd_inode() both take a
+reference on a ksmbd_inode via __ksmbd_inode_lookup() (which performs
+atomic_inc_not_zero()) and later release it using a bare
+atomic_dec(&ci->m_count).  Unlike ksmbd_inode_put(), a bare
+atomic_dec() does not check whether the reference count has reached
+zero, so if the caller happens to drop the last reference, the
+ksmbd_inode is leaked: it stays in the global inode hash table with
+m_count == 0, future __ksmbd_inode_lookup() calls reject it via
+atomic_inc_not_zero(), and ksmbd_inode_free() is never invoked.
+
+The race is:
+
+    T1: __ksmbd_inode_lookup()    -> atomic_inc_not_zero(): m_count = 2
+    T2: ksmbd_inode_put()         -> atomic_dec_and_test():  m_count = 1
+                                                            (not freed)
+    T1: atomic_dec(&ci->m_count)                          ->  m_count = 0
+        return                                            (LEAK)
+
+In ksmbd_lookup_fd_inode() the matched-fp path (which now also uses
+ksmbd_inode_put()) cannot currently reach m_count == 0 because the
+matched ksmbd_file holds its own reference on ci, but converting it to
+the proper API keeps the three call sites consistent and avoids
+future regressions if the locking changes.
+
+Because ksmbd_inode_put() may free the ksmbd_inode if this drops the
+last reference, the call must happen after up_read(&ci->m_lock) on the
+two affected paths in ksmbd_lookup_fd_inode().  On the no-match path
+this is a pure reordering; on the matched path ksmbd_fp_get() is
+moved above the unlock so that the returned ksmbd_file is pinned
+before the inode reference is released.
+
+Signed-off-by: Aleksandr Golovnya <cofedish@gmail.com>
+Acked-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Steve French <stfrench@microsoft.com>
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/vfs_cache.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index 52389fff3..26687c773 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -125,7 +125,7 @@ int ksmbd_query_inode_status(struct dentry *dentry)
+ 		ret = KSMBD_INODE_STATUS_OK;
+ 	up_read(&ci->m_lock);
+ 
+-	atomic_dec(&ci->m_count);
++	ksmbd_inode_put(ci);
+ 	return ret;
+ }
+ 
+@@ -669,14 +669,14 @@ struct ksmbd_file *ksmbd_lookup_fd_inode(struct dentry *dentry)
+ 	down_read(&ci->m_lock);
+ 	list_for_each_entry(lfp, &ci->m_fp_list, node) {
+ 		if (inode == file_inode(lfp->filp)) {
+-			atomic_dec(&ci->m_count);
+ 			lfp = ksmbd_fp_get(lfp);
+ 			up_read(&ci->m_lock);
++			ksmbd_inode_put(ci);
+ 			return lfp;
+ 		}
+ 	}
+-	atomic_dec(&ci->m_count);
+ 	up_read(&ci->m_lock);
++	ksmbd_inode_put(ci);
+ 	return NULL;
+ }
+ 

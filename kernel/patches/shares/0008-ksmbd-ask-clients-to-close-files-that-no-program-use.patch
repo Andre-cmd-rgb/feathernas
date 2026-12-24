@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 08:34:00 +0100
+Subject: [PATCH 11/15] ksmbd: ask clients to close files that no program uses
+
+A client with a lease for handle caching keeps a file open for some time
+after the last program has closed it, Windows for about ten seconds. The
+server has to take this away before it refuses something because the file
+is open. ksmbd never does.
+
+So for some seconds after somebody has only looked at a file, nobody else
+can replace it by a rename, which is how many programs save, or delete
+it: they get "access denied" or "the file is open in another program".
+The first one is new. Before "smb/server: deny overwriting targets with
+non-POSIX opens" the rename was done, and the other client kept using a
+file that had no name any more.
+
+Break the lease, wait for the answer, and look again. If a program really
+uses the file, the client keeps it open and the result is the same as
+before.
+
+Mainline breaks the lease for a conflicting open since b35f8f898cd9 and
+99580a386220, but lets this open fail, and does nothing for a rename.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/oplock.c  | 68 +++++++++++++++++++++++++++++++++++++++++
+ fs/smb/server/oplock.h  |  2 ++
+ fs/smb/server/smb2pdu.c |  4 +++
+ fs/smb/server/vfs.c     | 13 ++++++++
+ 4 files changed, 87 insertions(+)
+
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+index 5de2bd49d..f53496ecc 100644
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -1630,6 +1630,74 @@ void smb_break_all_levII_oplock(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 		opinfo_put(op);
+ }
+ 
++static bool opinfo_has_handle_caching(struct oplock_info *opinfo)
++{
++	if (opinfo->is_lease)
++		return opinfo->o_lease->state & SMB2_LEASE_HANDLE_CACHING_LE;
++	return opinfo->level == SMB2_OPLOCK_LEVEL_BATCH;
++}
++
++/**
++ * smb_break_handle_caching() - make clients close files that nobody uses
++ * @work:	smb work that is about to fail because the file is open
++ * @dentry:	file
++ * @lctx:	lease of the open that is about to fail, or NULL
++ *
++ * A client with handle caching keeps a file open for some time after the last
++ * program has closed it.  It closes the file when it is told that it must not
++ * do this any more.  The caller must not hold a lock that a client needs to
++ * answer.
++ *
++ * Return:	true if a client was told, so it makes sense to try again
++ */
++bool smb_break_handle_caching(struct ksmbd_work *work, struct dentry *dentry,
++			      struct lease_ctx_info *lctx)
++{
++	struct oplock_break_entry *ent, *tmp;
++	struct oplock_info *opinfo;
++	struct ksmbd_inode *ci;
++	LIST_HEAD(brk_list);
++	bool told = false;
++	int i;
++
++	ci = ksmbd_inode_lookup_lock(dentry);
++	if (!ci)
++		return false;
++
++	down_read(&ci->m_lock);
++	list_for_each_entry(opinfo, &ci->m_op_list, op_entry) {
++		if (!opinfo->conn || !opinfo_has_handle_caching(opinfo))
++			continue;
++		/* Opens with the same lease do not disturb each other */
++		if (lctx && opinfo->is_lease &&
++		    compare_guid_key(opinfo, work->conn->ClientGUID,
++				     lctx->lease_key))
++			continue;
++		if (!atomic_inc_not_zero(&opinfo->refcount))
++			continue;
++		if (ksmbd_conn_releasing(opinfo->conn) ||
++		    oplock_break_add(&brk_list, opinfo))
++			opinfo_put(opinfo);
++	}
++	up_read(&ci->m_lock);
++
++	list_for_each_entry_safe(ent, tmp, &brk_list, list) {
++		/* This takes away write caching first, then handle caching */
++		for (i = 0; i < 2 && opinfo_has_handle_caching(ent->opinfo) &&
++		     ent->opinfo->op_state != OPLOCK_CLOSING; i++) {
++			oplock_break(ent->opinfo, ci, SMB2_OPLOCK_LEVEL_II,
++				     told ? NULL : work);
++			told = true;
++		}
++		list_del(&ent->list);
++		opinfo_put(ent->opinfo);
++		kfree(ent);
++	}
++
++	ksmbd_inode_put(ci);
++	return told;
++}
++
+ /**
+  * smb_break_all_oplock() - break both batch/exclusive and level2 oplock
+  * @work:	smb work
+diff --git a/fs/smb/server/oplock.h b/fs/smb/server/oplock.h
+index 6e8680c06..9d4635944 100644
+--- a/fs/smb/server/oplock.h
++++ b/fs/smb/server/oplock.h
+@@ -99,6 +99,8 @@ int opinfo_write_to_none(struct oplock_info *opinfo);
+ int opinfo_read_to_none(struct oplock_info *opinfo);
+ void close_id_del_oplock(struct ksmbd_file *fp);
+ void smb_break_all_oplock(struct ksmbd_work *work, struct ksmbd_file *fp);
++bool smb_break_handle_caching(struct ksmbd_work *work, struct dentry *dentry,
++			      struct lease_ctx_info *lctx);
+ struct oplock_info *opinfo_get(struct ksmbd_file *fp);
+ void opinfo_put(struct oplock_info *opinfo);
+ 
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 0ba7ac549..420c33b94 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3685,6 +3685,10 @@ int smb2_open(struct ksmbd_work *work)
+ 		smb_break_all_oplock(work, fp);
+ 
+ 	share_ret = ksmbd_smb_check_shared_mode(fp->filp, fp);
++	/* Perhaps no program uses the file, and it is just kept open */
++	if (share_ret < 0 &&
++	    smb_break_handle_caching(work, fp->filp->f_path.dentry, lc))
++		share_ret = ksmbd_smb_check_shared_mode(fp->filp, fp);
+ 	if (!test_share_config_flag(work->tcon->share_conf, KSMBD_SHARE_FLAG_OPLOCKS) ||
+ 	    (req_op_level == SMB2_OPLOCK_LEVEL_LEASE &&
+ 	     !(conn->vals->req_capabilities & SMB2_GLOBAL_CAP_LEASING))) {
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 19e4a8e5a..afa52e8a7 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -763,6 +763,7 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ {
+ 	struct dentry *old_parent, *new_dentry, *trap;
+ 	struct dentry *old_child = old_path->dentry;
++	struct dentry *busy = NULL;
+ 	struct path new_path;
+ 	struct qstr new_last;
+ 	struct renamedata rd;
+@@ -771,6 +772,7 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 	int new_type;
+ 	int err, lookup_flags = LOOKUP_NO_SYMLINKS;
+ 	int target_lookup_flags = LOOKUP_RENAME_TARGET | LOOKUP_CREATE;
++	bool told = false;
+ 
+ 	if (ksmbd_override_fsids(work))
+ 		return -ENOMEM;
+@@ -850,6 +852,9 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 	    d_inode(new_dentry) != d_inode(old_child) &&
+ 	    ksmbd_has_other_nonposix_open(new_dentry)) {
+ 		err = -EACCES;
++		/* Perhaps no program uses it, and it is just kept open */
++		if (!told)
++			busy = dget(new_dentry);
+ 		goto out4;
+ 	}
+ 
+@@ -884,6 +889,14 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ out2:
+ 	path_put(&new_path);
+ 
++	if (busy) {
++		told = smb_break_handle_caching(work, busy, NULL);
++		dput(busy);
++		busy = NULL;
++		if (told)
++			goto retry;
++	}
++
+ 	if (retry_estale(err, lookup_flags)) {
+ 		lookup_flags |= LOOKUP_REVAL;
+ 		goto retry;

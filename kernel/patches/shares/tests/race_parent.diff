@@ -1,0 +1,45 @@
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+index 2698bf117..ebf9dd6ec 100644
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/moduleparam.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ 
+ #include "glob.h"
+@@ -1281,6 +1282,8 @@ void smb_send_parent_lease_break_noti(struct ksmbd_file *fp,
+ 		return;
+ 
+ 	parent = dget_parent(fp->filp->f_path.dentry);
++	if (!strcmp(fp->filp->f_path.dentry->d_name.name, "race"))
++		msleep(1500);
+ 	p_ci = ksmbd_inode_lookup_lock(parent);
+ 	dput(parent);
+ 	if (!p_ci)
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index e18b4233e..30cb46a50 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/fs.h>
++#include <linux/delay.h>
+ #include <linux/filelock.h>
+ #include <linux/slab.h>
+ #include <linux/vmalloc.h>
+@@ -382,7 +383,11 @@ static void __ksmbd_inode_close(struct ksmbd_file *fp)
+ 		up_write(&ci->m_lock);
+ 
+ 		if (do_unlink)
++		{
++			if (!strcmp(filp->f_path.dentry->d_name.name, "race"))
++				msleep(700);
+ 			ksmbd_recycle_delete(ci->m_recycle, filp);
++		}
+ 
+ 		ksmbd_inode_free(ci);
+ 	}

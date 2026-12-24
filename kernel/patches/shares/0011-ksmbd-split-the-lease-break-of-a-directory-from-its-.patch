@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 04:17:25 +0100
+Subject: [PATCH 14/15] ksmbd: split the lease break of a directory from its
+ trigger
+
+smb_lazy_parent_lease_break_close() breaks the leases on the directory
+that a closed file is in. Move the part that does this for a directory
+to a function of its own, so that it can be used when a file appears in
+another directory.
+
+No functional change.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/oplock.c | 43 +++++++++++++++++++++++++++---------------
+ fs/smb/server/oplock.h |  1 +
+ 2 files changed, 29 insertions(+), 15 deletions(-)
+
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+index f53496ecc..2698bf117 100644
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -1315,25 +1315,19 @@ void smb_send_parent_lease_break_noti(struct ksmbd_file *fp,
+ 	ksmbd_inode_put(p_ci);
+ }
+ 
+-void smb_lazy_parent_lease_break_close(struct ksmbd_file *fp)
++/**
++ * smb_break_dir_lease() - tell all clients that a directory has changed
++ * @dir:	directory
++ *
++ * The caller must not hold a lock that a client needs to answer.
++ */
++void smb_break_dir_lease(struct dentry *dir)
+ {
+ 	struct oplock_info *opinfo;
+-	struct dentry *parent;
+-	struct ksmbd_inode *p_ci = NULL;
++	struct ksmbd_inode *p_ci;
+ 	LIST_HEAD(brk_list);
+ 
+-	rcu_read_lock();
+-	opinfo = rcu_dereference(fp->f_opinfo);
+-
+-	if (!opinfo || !opinfo->is_lease || opinfo->o_lease->version != 2) {
+-		rcu_read_unlock();
+-		return;
+-	}
+-	rcu_read_unlock();
+-
+-	parent = dget_parent(fp->filp->f_path.dentry);
+-	p_ci = ksmbd_inode_lookup_lock(parent);
+-	dput(parent);
++	p_ci = ksmbd_inode_lookup_lock(dir);
+ 	if (!p_ci)
+ 		return;
+ 
+@@ -1362,6 +1356,25 @@ void smb_lazy_parent_lease_break_close(struct ksmbd_file *fp)
+ 	ksmbd_inode_put(p_ci);
+ }
+ 
++void smb_lazy_parent_lease_break_close(struct ksmbd_file *fp)
++{
++	struct oplock_info *opinfo;
++	struct dentry *parent;
++
++	rcu_read_lock();
++	opinfo = rcu_dereference(fp->f_opinfo);
++
++	if (!opinfo || !opinfo->is_lease || opinfo->o_lease->version != 2) {
++		rcu_read_unlock();
++		return;
++	}
++	rcu_read_unlock();
++
++	parent = dget_parent(fp->filp->f_path.dentry);
++	smb_break_dir_lease(parent);
++	dput(parent);
++}
++
+ /**
+  * smb_grant_oplock() - handle oplock/lease request on file open
+  * @work:		smb work
+diff --git a/fs/smb/server/oplock.h b/fs/smb/server/oplock.h
+index 9d4635944..9feb2ce5e 100644
+--- a/fs/smb/server/oplock.h
++++ b/fs/smb/server/oplock.h
+@@ -124,6 +124,7 @@ int find_same_lease_key(struct ksmbd_conn *conn, struct ksmbd_inode *ci,
+ void destroy_lease_table(struct ksmbd_conn *conn);
+ void smb_send_parent_lease_break_noti(struct ksmbd_file *fp,
+ 				      struct lease_ctx_info *lctx);
++void smb_break_dir_lease(struct dentry *dir);
+ void smb_lazy_parent_lease_break_close(struct ksmbd_file *fp);
+ int smb2_check_durable_oplock(struct ksmbd_conn *conn,
+ 			      struct ksmbd_share_config *share,

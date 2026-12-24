@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ian Bridges <icb@fastmail.org>
+Date: Sun, 6 Dec 2026 17:27:47 -0600
+Subject: [PATCH 07/15] ksmbd: check the rename share access without a handle
+ reference
+
+[ Upstream commit 0b5e77f6ee36dbd3ce030fc4dde277db607f2d1b ]
+
+A rename can deadlock when the client closes a handle of the parent
+directory at the same time.
+
+ksmbd_vfs_rename() locks the parent directory and then looks up an open
+handle of it, to check the share access of that handle. The lookup
+takes a reference, and the rename drops the reference while the
+directory is still locked. If the client closed the handle in between,
+that reference is the last one, and dropping it closes the handle.
+
+That close can need the lock that the rename holds. Closing a
+delete-on-close handle of the directory removes the directory, and
+closing a handle of a stream of the directory can remove the stream.
+The rename then never finishes, and the directory stays locked. The
+close also takes write access to the mount. That can wait for a freeze
+of the file system, and the freeze waits for the rename.
+
+The check only reads the access and the share mode of the handle. Read
+them under the lock of the handle list, without a reference. The check
+can then never be the last user of a handle. It looks at the same
+handle as before, and at none if that handle is being closed.
+
+Fixes: 74d7970febf7 ("ksmbd: fix racy issue from using ->d_parent and ->d_name")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ian Bridges <icb@fastmail.org>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[ 6.18: only DELETE access blocks a rename here, and there is no ksmbd_vfs_check_rename_share() yet ]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/vfs.c       | 14 ++++----------
+ fs/smb/server/vfs_cache.c | 33 ++++++++++++++++++++-------------
+ fs/smb/server/vfs_cache.h |  2 +-
+ 3 files changed, 25 insertions(+), 24 deletions(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index e240c1366..49b3f64a4 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -761,7 +761,6 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 	struct renamedata rd;
+ 	struct filename *to;
+ 	struct ksmbd_share_config *share_conf = work->tcon->share_conf;
+-	struct ksmbd_file *parent_fp;
+ 	int new_type;
+ 	int err, lookup_flags = LOOKUP_NO_SYMLINKS;
+ 	int target_lookup_flags = LOOKUP_RENAME_TARGET | LOOKUP_CREATE;
+@@ -817,15 +816,10 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 		goto out3;
+ 	}
+ 
+-	parent_fp = ksmbd_lookup_fd_inode(old_child->d_parent);
+-	if (parent_fp) {
+-		if (parent_fp->daccess & FILE_DELETE_LE) {
+-			pr_err("parent dir is opened with delete access\n");
+-			err = -ESHARE;
+-			ksmbd_fd_put(work, parent_fp);
+-			goto out3;
+-		}
+-		ksmbd_fd_put(work, parent_fp);
++	if (ksmbd_dir_blocks_rename(old_child->d_parent)) {
++		ksmbd_debug(VFS, "parent dir is opened with delete access\n");
++		err = -ESHARE;
++		goto out3;
+ 	}
+ 
+ 	new_dentry = lookup_one_qstr_excl(&new_last, new_path.dentry,
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index 5e0066061..745f0bdcb 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -393,8 +393,8 @@ static void __ksmbd_remove_durable_fd(struct ksmbd_file *fp)
+ 	idr_remove(global_ft.idr, fp->persistent_id);
+ 	/*
+ 	 * Clear persistent_id so a later __ksmbd_close_fd() that runs from a
+-	 * delayed putter (e.g. when a concurrent ksmbd_lookup_fd_inode()
+-	 * walker held the final reference) does not re-issue idr_remove() on
++	 * delayed putter (e.g. when another holder of a reference dropped
++	 * the final one) does not re-issue idr_remove() on
+ 	 * an id that idr_alloc_cyclic() may have already handed out to a new
+ 	 * durable handle.
+ 	 */
+@@ -707,30 +707,37 @@ struct ksmbd_file *ksmbd_lookup_fd_cguid(char *cguid)
+ 	return fp;
+ }
+ 
+-struct ksmbd_file *ksmbd_lookup_fd_inode(struct dentry *dentry)
++/*
++ * Returns whether an open handle of the directory @dir blocks the rename of
++ * an entry in it, because the handle has DELETE access. Only the first handle
++ * of @dir on the list is checked, and none if that handle is being closed. No
++ * reference to the handle is taken, so the check cannot close it and can run
++ * under the locks of the rename.
++ */
++bool ksmbd_dir_blocks_rename(struct dentry *dir)
+ {
+ 	struct ksmbd_file	*lfp;
+ 	struct ksmbd_inode	*ci;
+-	struct inode		*inode = d_inode(dentry);
++	struct inode		*inode = d_inode(dir);
++	bool			ret = false;
+ 
+ 	read_lock(&inode_hash_lock);
+-	ci = __ksmbd_inode_lookup(dentry);
++	ci = __ksmbd_inode_lookup(dir);
+ 	read_unlock(&inode_hash_lock);
+ 	if (!ci)
+-		return NULL;
++		return false;
+ 
+ 	down_read(&ci->m_lock);
+ 	list_for_each_entry(lfp, &ci->m_fp_list, node) {
+-		if (inode == file_inode(lfp->filp)) {
+-			lfp = ksmbd_fp_get(lfp);
+-			up_read(&ci->m_lock);
+-			ksmbd_inode_put(ci);
+-			return lfp;
+-		}
++		if (inode != file_inode(lfp->filp))
++			continue;
++		if (lfp->f_state == FP_INITED && atomic_read(&lfp->refcount))
++			ret = lfp->daccess & FILE_DELETE_LE;
++		break;
+ 	}
+ 	up_read(&ci->m_lock);
+ 	ksmbd_inode_put(ci);
+-	return NULL;
++	return ret;
+ }
+ 
+ bool ksmbd_has_other_nonposix_open(struct dentry *dentry)
+diff --git a/fs/smb/server/vfs_cache.h b/fs/smb/server/vfs_cache.h
+index d02136f03..0839a539e 100644
+--- a/fs/smb/server/vfs_cache.h
++++ b/fs/smb/server/vfs_cache.h
+@@ -183,7 +183,7 @@ struct ksmbd_file *ksmbd_lookup_global_fd(unsigned long long id);
+ struct ksmbd_file *ksmbd_lookup_durable_fd(unsigned long long id);
+ void ksmbd_put_durable_fd(struct ksmbd_file *fp);
+ struct ksmbd_file *ksmbd_lookup_fd_cguid(char *cguid);
+-struct ksmbd_file *ksmbd_lookup_fd_inode(struct dentry *dentry);
++bool ksmbd_dir_blocks_rename(struct dentry *dir);
+ bool ksmbd_has_other_nonposix_open(struct dentry *dentry);
+ bool ksmbd_has_open_files(struct dentry *dentry);
+ unsigned int ksmbd_open_durable_fd(struct ksmbd_file *fp);

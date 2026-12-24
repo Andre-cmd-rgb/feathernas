@@ -1,0 +1,42 @@
+From 25bfcab859ad7925e49f038068276ccc9c414f89 Mon Sep 17 00:00:00 2001
+From: Gael Blivet <gael.blivet@gmail.com>
+Date: Thu, 9 Jul 2026 02:01:09 +0200
+Subject: [PATCH 7/8] ksmbd: zero-initialize xattr_dos_attrib in
+ smb2_update_xattrs()
+
+commit 439a472cb4fa5df77d595e37205115c01d887d95 upstream.
+
+ndr_decode_dos_attr() only populates da->itime for version-4 DOS
+attribute xattrs; for version 3 it's skipped entirely (only
+da->create_time is set). smb2_update_xattrs() declared da without
+initializing it, so fp->itime = da.itime unconditionally copies
+whatever was on the kernel stack for any file carrying a version-3
+xattr (e.g. written by an older client or server) -- uninitialized
+stack memory that can later be exposed to a client via QUERY_INFO.
+
+Zero-initialize da at declaration, matching the pattern
+fsctl_set_sparse() already uses in this same file.
+
+Assisted-by: Claude:claude-sonnet-5
+Signed-off-by: Gael Blivet <gael.blivet@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/smb2pdu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 4ad22a505..277dfc3ad 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -2685,7 +2685,7 @@ static void smb2_new_xattrs(struct ksmbd_tree_connect *tcon, const struct path *
+ static void smb2_update_xattrs(struct ksmbd_tree_connect *tcon,
+ 			       const struct path *path, struct ksmbd_file *fp)
+ {
+-	struct xattr_dos_attrib da;
++	struct xattr_dos_attrib da = {};
+ 	int rc;
+ 
+ 	fp->f_ci->m_fattr &= ~(FILE_ATTRIBUTE_HIDDEN_LE | FILE_ATTRIBUTE_SYSTEM_LE);
+-- 
+2.47.3
+

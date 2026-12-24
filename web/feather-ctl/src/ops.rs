@@ -182,6 +182,12 @@ pub fn share_add(env: &Env, name: &str, disk: usize, access: &Access) -> Res<Str
     let warn = edit(env, |c, _| {
         shares::add(c, name, &path, access)?;
         note = folder(&env.path(&path), uid, gid)?;
+        // A new folder starts with a recycle bin, so that nobody has to think of it beforehand
+        if note.is_empty() && has_bin(env) {
+            if let Err(e) = folder(&env.path(&path).join(BIN), uid, gid) {
+                feather_common::log!("feather-ctl: no recycle bin for {name}: {e}");
+            }
+        }
         Ok(())
     })?;
     Ok(if warn.is_empty() { note } else { warn })
@@ -301,6 +307,43 @@ fn hold(dir: &Path) -> std::io::Result<((), PathBuf)> {
     Ok(((), dir.into()))
 }
 
+/// 1 January 2026. A file that was deleted before that was deleted while the clock was wrong
+const CLOCK_IS_RIGHT: u64 = 1_767_225_600;
+
+/// Gives a file the time of now, as if it had been deleted now. Does not follow a link.
+#[cfg(unix)]
+fn renew(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p)?;
+    // Changes nothing but the time of change
+    f.set_permissions(f.metadata()?.permissions())
+}
+
+/// Somebody can also move a whole folder into the bin. Then only the folder itself gets a new time, and what
+/// is in it may look as if it had been deleted long ago. So that counts from now on.
+#[cfg(unix)]
+fn renew_all(dir: &Path, depth: u32) -> std::io::Result<()> {
+    let (f, here) = hold(dir)?;
+    for e in fs::read_dir(&here)? {
+        let p = here.join(e?.file_name());
+        let m = fs::symlink_metadata(&p)?;
+        if m.is_dir() && depth > 0 {
+            renew_all(&p, depth - 1)?;
+        } else if m.is_file() {
+            renew(&p)?;
+        }
+    }
+    // Later than its time of change, so that this is done only once
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+}
+
+/// Moving a folder changes its time of change only, adding and removing files both times
+#[cfg(unix)]
+fn moved(m: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (m.ctime(), m.ctime_nsec()) > (m.mtime(), m.mtime_nsec())
+}
+
 /// Folders inside folders. Each level keeps two files open, and nobody has that many
 pub const MAX_DEPTH: u32 = 100;
 
@@ -314,6 +357,10 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64>
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
+            #[cfg(unix)]
+            if older.is_some() && depth > 0 && moved(&m) && renew_all(&p, depth - 1).is_err() {
+                continue;
+            }
             if depth > 0 {
                 n += empty(&p, older, depth - 1).unwrap_or(0);
             }
@@ -323,7 +370,14 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64>
         }
         // Moving a file into the bin sets its change time
         #[cfg(unix)]
-        let keep = older.is_some_and(|o| std::os::unix::fs::MetadataExt::ctime(&m) as u64 > o);
+        let ctime = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
+        #[cfg(unix)]
+        if older.is_some() && ctime < CLOCK_IS_RIGHT && m.is_file() {
+            let _ = renew(&p);
+            continue;
+        }
+        #[cfg(unix)]
+        let keep = older.is_some_and(|o| ctime > o);
         #[cfg(not(unix))]
         let keep = older.is_some();
         if !keep && fs::remove_file(&p).is_ok() {
@@ -336,6 +390,9 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32) -> std::io::Result<u64>
 /// Deletes files that have been in a bin for 30 days.
 pub fn tidy_bins(env: &Env) {
     let Ok(c) = load(env) else { return };
+    if now() < CLOCK_IS_RIGHT {
+        return;
+    }
     let limit = now().saturating_sub(30 * 86400);
     for s in shares::list(&c, &[]) {
         if let Ok(p) = bin_path(env, &s.name) {

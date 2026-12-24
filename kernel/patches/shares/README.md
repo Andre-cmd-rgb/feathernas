@@ -1,0 +1,98 @@
+# Recycle bin for ksmbd
+
+13 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
+Reviewed on 24 Dec 2026 by somebody else, also with a real Windows 11 as the client.
+
+ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
+source of 24 Dec 2026 nor a web search shows any work on it.
+
+## How it works
+
+| | |
+|---|---|
+| On | the share has a real folder `Recycle bin` at its root. No setting, works at once |
+| Off for all | `echo N > /sys/module/ksmbd/parameters/recycle_bin` |
+| Where files go | `Recycle bin/<same path>`, then `name (2).ext`, `name (3).ext`, also if the name differs only in case |
+| Delete in the bin | final |
+| Time of deletion | ctime of the file |
+
+The folder must have the same owner and mode as the share, `share bin NAME on` in the web helper does that.
+Nobody can delete or rename the folder itself over the network, so the bin cannot be lost by accident.
+In Explorer, "delete" on the folder empties it, the folder itself stays (tried with Windows 11).
+
+## Every way to delete
+
+| What the client does | What happens |
+|---|---|
+| Delete, by either of the two SMB methods | moved when the last handle is closed, as with a normal delete |
+| Rename over a file | the old file is in the bin. The name exists at any time, also in a power cut |
+| Hard link over a file | the old file is in the bin |
+| Delete a folder in Explorer | the files are moved one by one, the empty folders are deleted |
+| Overwrite, replace by copying, cut to zero | **not a delete.** The old content is gone, as with a local disk in Windows |
+| Delete a named stream | only the stream is gone |
+| Client loses the connection | files that were marked are moved |
+| Somebody drags a folder into the bin | it is moved as a whole. The files in it keep their old ctime, so whoever empties the bin by age has to look at the folder as well |
+
+## When it does not simply work
+
+- **It cannot be moved** (rights, immutable, other file system inside the share): the delete is refused with
+  "access denied" and the file stays. The check is made when the client asks. If it goes wrong later, at the last
+  close, the client cannot be told any more: the file stays and there is a line in the kernel log.
+- **Disk full**: a move needs no space for the data. If there is no room for the folders, files go into the bin
+  itself. Deleting never destroys a file to make room. **To get space back, delete in the bin**, that always
+  works. If the folders cannot be made and the bin is open to more people than the old folder, the client gets "disk full".
+- **Two people delete the same file at once**: the second delete does nothing. What counts is whether the file was
+  *opened* in the bin, not where it is a moment later.
+- **Private folders**: a folder in the bin gets owner, mode, POSIX and Windows ACLs of the original. A folder with
+  the same name but other rights is not used, `name (2)` is made instead. So nobody sees more than before, even
+  if they put a folder there on purpose.
+- **Symlinks** are never followed. If `Recycle bin` is one, the share has no bin.
+- **Names** are cut to 255 bytes, never inside a character. A path that would get too long with the name of the bin
+  goes into the bin itself.
+- **Hard links**: only the deleted name moves.
+- **`Report.txt` and `report.txt`** are the same file for Windows. With both in the bin it would show one content for
+  both and could delete the wrong one, so the second becomes `report (2).txt`. Folders `Docs` and `docs` share one.
+  This is not checked in folders with more than about 4000 deleted files, it would make deleting slow. Letters
+  other than a to z need `CONFIG_UNICODE`, which the board's kernel has.
+- **Another PC has just looked at the file**: Windows keeps it open for some seconds. It is asked to close it
+  (patch 8), so the delete or the replacing rename works at once. If a program really uses the file, the client
+  gets an error as before.
+- **Races**: if a folder in the bin is renamed or removed meanwhile, the move starts again, up to 100 times.
+- **File systems without hard links** (FAT): a replacing rename takes two steps there.
+
+## Good to know
+
+- Programs leave traces. Word is known to save by rename and delete, so each save should put an old version
+  (`~WRL0001.tmp`) in the bin. Not tried with a real Word.
+  Programs that save with `ReplaceFile` leave the old version as `f~RF1a2b3c.TMP`.
+- Files that a program makes to be deleted again, like the lock files of Office (`~$letter.docx`), do not go into the
+  bin (patch 13). Windows does not even send their last data.
+- In a very busy moment (somebody deletes a file that somebody else is just replacing, while a third person moves
+  the folder out of the bin) a file can end up there with two names. Both are complete.
+- Explorer cannot open paths of more than 260 characters. `Recycle bin\` adds 12.
+- The web helper does not go deeper than 100 folders. The kernel has no such limit.
+
+## The patches
+
+| # | What | From |
+|---|---|---|
+| 1 | a file entry could leak, and its share modes with it | mainline 2f15dcd0d4b5, Aleksandr Golovnya |
+| 2, 3, 4 | **deleting a named stream could delete the whole file** | mainline 495ade881b5c, 445b2244b699 (Gael Blivet), 8dd5ca858d26 (Namjae Jeon) |
+| 5 | the root of a share could be deleted | ksmbd-for-next fb02673f34b2, Ukhyeon Lee |
+| 6 | a file that somebody has open cannot be replaced, as in Windows | mainline 6a8292d379d6, ChenXiaoSong |
+| 7 | **a rename and a close at the same time could hang the server for good** | mainline 0b5e77f6ee36, Ian Bridges |
+| 8, 9 | **the kernel read freed memory and could crash** if a file is opened while it is moved and its folder deleted. Hardly possible without a bin | mainline 3f99b7903323 (Xingyuan Mo), b2d0a478912c (Yuansheng Yang) |
+| 10 | **Windows 11 hung for minutes if its request had to wait for another PC** | new |
+| 11 | a file that another PC only keeps open could not be deleted or replaced for some seconds | new |
+| 12 | without access and with encryption, the client got garbage instead of "access denied" | new |
+| 13 | a file that is linked to its own name was destroyed | new |
+| 14 | preparation, no change | new |
+| 15 | the recycle bin | new |
+
+1 to 13 fix bugs that ksmbd in 6.18.71 has with or without a bin. 10, 12 and 13 are still open upstream, 11 partly. The new
+commits have no Signed-off-by: a person has to review and sign them before they could go upstream.
+
+## Tests
+
+See `tests/README.md`.
