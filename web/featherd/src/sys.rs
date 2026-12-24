@@ -217,6 +217,16 @@ impl Sys {
         }
     }
 
+    /// `network`: how torrents go out, null = nothing chosen. `vpn`: how the tunnel is, as the service `vpn` says it
+    pub fn vpn(&self) -> Json {
+        let way = match fs::read(self.root.join("etc/feather/torrents.network")) {
+            Ok(t) if t == b"open\n" || t == b"open" => Json::str("open"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Json::Null,
+            _ => Json::str("vpn"),
+        };
+        obj! { "network": way, "vpn": self.json("vpn") }
+    }
+
     pub fn state(&self) -> Json {
         let smart = self.json("smart");
         let disks = disk::list(&self.root, &self.set).into_iter().map(|d| {

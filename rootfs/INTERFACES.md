@@ -9,7 +9,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log vpn` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list. `feather-ctl files ping` (root) asks it for an answer: exit 0, or 1 after at most 10 s and a sentence. Wakes no disk; if it fails, `sv restart files` |
@@ -182,6 +182,23 @@ new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=USB
 read; the copy goes on, and with `done` the `message` names the first five. `skipped` are links and devices.
 2 % of the disk, at most 4 GB, always stay free; the copy stops with a message before that.
 
+## The VPN of the torrents
+The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/feather-ctl/src/vpn`.
+
+| What | Where |
+|---|---|
+| `vpn` | runs `/usr/lib/feather/feather-ctl vpn run` as root. Makes the room, finds a server, stays with it. May be restarted at any time: room and tunnel are in the kernel and stay |
+| How torrents go out | `/etc/feather/torrents.network` (a setting): `vpn` or `open`. Missing: nothing chosen, nothing starts. Anything but exactly `open` counts as `vpn`. Changed only with `feather-ctl vpn way`, and only while no torrent program runs |
+| Settings and keys | `/etc/feather/vpn.conf` (0600, a setting) |
+| The room | `/run/feather/vpn/net`, a network namespace as a file. In it are `lo` and `wg0` and nothing else. It is there before the tunnel is, and stays the same when server or key change |
+| Name servers for the torrent program | `/run/feather/vpn/resolv.conf`, there before the room |
+| `/run/feather/vpn/identity` | changes with key, account and provider. The torrents then throw away their number in the DHT |
+| How it is | `/run/feather/vpn.json`: `state` (`off`, `clock` = waits for the right time, `connecting`, `up`, `down`), `text`, `provider` (`mullvad`, `other`), `server`, `servers` (how many the file has), `country`, `city` and `address` (what others see), `checked` (when that was asked), `since`, `handshake`, `device` (what the provider calls this key), `made` (when the file came). Everything but `state` and `text` may be missing or null |
+| The one door | `world::enter()`: whoever starts the torrent program calls it as root, right before `chroot` and the change of the user. It puts the thread into the room, or loads the firewall rules for the way without VPN, or refuses |
+| Files in the torrents part | `/run/feather/part/torrents/ask/`: `ask` (TLS), `roots.crt` |
+| Users | `feather-torrents` (902): the torrent program and nobody else. `feather-vpn` (903): `ask` |
+| Firewall | set `tunnel` in `table ip feather`: server, its port, our port. Set `partners`: the port for callers from outside, only without VPN. `table ip torrents`: only without VPN |
+
 ## Status files
 | File | Content |
 |---|---|
@@ -288,10 +305,11 @@ afterwards.
 | start | `BLK_DEV_INITRD`, `KERNEL_XZ`, `TMPFS`, `TMPFS_XATTR`, `DEVTMPFS`, `WATCHDOG_HANDLE_BOOT_ENABLED`, `MAGIC_SYSRQ`, `PSTORE_RAM`, `PSTORE_CONSOLE` (their place in memory: `kernel/patches/fixes/0009-ARM-dts-kirkwood-ts219-keep-the-last-kernel-messages.patch`) |
 | buttons, clock | `INPUT_EVDEV`, `RTC_HCTOSYS`, `RTC_SYSTOHC` |
 | network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
+| VPN of the torrents | `NAMESPACES`, `NET_NS`, `WIREGUARD`. All other namespaces stay off, above all `USER_NS` |
 | disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |
 | USB sticks | `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1` |
 | settings in the flash memory (stage 2) | `MTD_BLOCK` |
 
 All are built in (`=y`). Modules work as well, with `KERNEL_OUT` for `rootfs/build.sh`, but cost more space. The image needs none
-of `CGROUPS`, `NAMESPACES`, `AUTOFS_FS`, `FHANDLE`, `IPV6`, `NF_CONNTRACK`, `NFSD`, `XFS_FS`, `IKCONFIG`, and no `HWMON` driver
+of `CGROUPS`, `AUTOFS_FS`, `FHANDLE`, `IPV6`, `NF_CONNTRACK`, `NFSD`, `XFS_FS`, `IKCONFIG`, and no `HWMON` driver
 other than the one for the chip's own temperature.

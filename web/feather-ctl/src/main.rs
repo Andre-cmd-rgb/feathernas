@@ -17,6 +17,8 @@ mod pty;
 mod serve;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
+mod vpn;
 
 use env::Env;
 use feather_common::cmd::Cmd;
@@ -58,6 +60,11 @@ System
   usb copy                               copies a USB stick to the NAS
   power restart|off
   rescue-once                            restarts into the QNAP system, one time
+VPN for the torrents
+  vpn file                               WireGuard file of your provider on stdin, or several with the same key
+  vpn next | check                       another server | asks which address others see
+  vpn forget                             forgets the key
+  vpn way vpn | way open sure            open: torrents through the normal network, everybody sees the address of your home
 Login for the web page
   admin code                             shows the setup code
   admin reset                            forgets the login, makes a new setup code
@@ -67,7 +74,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -91,6 +98,10 @@ fn main() -> ExitCode {
         ["files"] => files::run(&env),
         #[cfg(target_os = "linux")]
         ["files", "ping"] => files::ping(&env),
+        #[cfg(target_os = "linux")]
+        ["vpn", "run"] => vpn::service(&env),
+        #[cfg(target_os = "linux")]
+        ["vpn", "enter", "in", dir, program, ref args @ ..] => vpn::enter(&env, dir, program, args),
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["people", "apply"] => ops::start_people(&env),
         ["admin", "code"] => ops::admin_code(&env),
@@ -125,8 +136,12 @@ fn from_shell(env: &Env, args: &[&str]) -> Res<String> {
     let cmd = Cmd::parse(args).map_err(|e| format!("{e}\nRun feather-ctl --help for the commands."))?;
     let mut stdin = String::new();
     if cmd.secrets() > 0 {
-        let r = std::io::stdin().take(1024).read_to_string(&mut stdin);
+        let r = std::io::stdin().take(512 * 1024).read_to_string(&mut stdin);
         r.map_err(|_| "Could not read stdin.")?;
+    }
+    if matches!(cmd, Cmd::Vpn(_)) && !stdin.trim().is_empty() {
+        // May have several lines. What the page sends is sealed instead
+        stdin = format!("h:{}\n", feather_common::util::hex(stdin.trim().as_bytes()));
     }
     ops::run(env, &cmd, &stdin)
 }
