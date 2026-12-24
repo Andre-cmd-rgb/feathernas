@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests of the featherNAS image in the emulator. Usually started by tests/run.sh.
 
   tests.py IMAGE [--work DIR] [--report FILE] [--only WORD] [--keep]

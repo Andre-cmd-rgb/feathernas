@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Called at every requested restart or power-off (page, button, "reboot"), never at a crash or a power cut.
 # A start uses up its marker, and "healthy" sets it again after about 40 s. Whoever restarts before that
 # would land in QNAP's system. So set it here, but only when nothing speaks against this version:

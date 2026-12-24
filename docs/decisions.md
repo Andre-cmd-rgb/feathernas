@@ -21,8 +21,8 @@ confirmed is never repeated by itself.
 **The same system on both disks.** The NAS starts with either of them.
 
 ## The system
-**One image instead of a normal Linux.** The flash memory has room for 14 MB, which rules out Debian and its
-relatives. One read-only file is also easier to test, to sign and to undo than a list of packages.
+**One image instead of a normal Linux.** It has a place of 14 MB on the disk, and could move into the flash memory one day if
+it stays below 11 MB. That rules out Debian and its relatives. One read-only file is also easier to test, to sign and to undo than a list of packages.
 
 **Everything runs from memory.** So the disks hold only your files and can sleep.
 

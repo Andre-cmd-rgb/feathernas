@@ -1,0 +1,5 @@
+# For every shell script of the project. scripts/check.sh stops at warnings
+source-path=SCRIPTDIR
+external-sources=true
+# "a= b=" starts two variables empty. That is how we write it
+disable=SC1007

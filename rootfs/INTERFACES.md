@@ -1,4 +1,7 @@
-# Shared names and files in the image (version 3, 24 Dec)
+# Names, files and commands in the image
+
+What the parts of the project rely on: `web/` calls the scripts of the image, the image calls the tools of `boot/`, and the
+kernel has to offer what both need. Whoever changes one side finds here what the other one expects.
 
 The system is one read-only image that is unpacked into RAM at every start. Nothing written to it
 survives a restart, except the files listed under "Settings". Programs: BusyBox (init, `runsv`
@@ -27,10 +30,16 @@ returns when it is stored and read back; does nothing if nothing changed). Limit
 - `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`, `/etc/ksmbd/ksmbd.subauth` (random identifier of this server)
 - `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
 
+They are stored in the boot area of every disk, as a block of 64 KB: 512 bytes
+`FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes. Two places are used in
+turn, odd numbers in `SETTINGS_1` and even ones in `SETTINGS_0` of `boot/layout.conf`. The highest valid number with our
+mark wins.
+
 `/run/feather/settings` says how the start went: `loaded`, `new` (first start) or `nowhere` (no place
 to store them yet: changes are lost at restart until the disks are set up).
 
-**Disks of another featherNAS.** Every settings block carries a mark: a hash of the address of the network port.
+**Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
+`featherNAS settings <address of the network port>\n`.
 `settings load`, `settings judge` (called at the start and when a disk comes or goes) and `settings take` keep
 `/run/feather/foreign`, one line `DISK NUMBER VERDICT` for each disk that was looked at. `NUMBER` is the kernel's `diskseq`, so a
 disk that is put in again counts as new.
@@ -138,3 +147,70 @@ The page may call `disks list`, `disks status`, `feather-ctl disks scan`, `updat
 time: while a disk sleeps they answer from memory and do not wake it. SMART skips a sleeping disk and keeps its
 last values. `boot-ctl` always reads the disks. After using `boot-ctl try` or `write` by hand, remove
 `/run/feather/boot-state`, or the page shows the old state of the versions until the next start.
+
+## Start
+The image does not care whether it was started from a disk or, one day, from the flash memory. `rootfs/image.sh` links the root
+file system **into** the kernel, adds the device tree and wraps it as one uImage with the name `feathernas-<version>`: one file,
+one checksum, no `root=`, no separate RAM disk. `rootfs/sign.sh` puts a signed header of 512 bytes in front for updates; on the
+disks there is only the uImage.
+
+**Size:** 14 MB at most, that is one place in the boot area. Above 11 MB it could never move into the flash memory
+([why](../boot/docs/stage2-flash.md#the-finding-that-makes-it-simple)).
+
+| Word on the kernel's command line | Meaning |
+|---|---|
+| `feather.slot=a` or `b`, `feather.disk=0` or `1` | which image was started, and from which bay |
+| `feather.settings=disk` | the settings are in the boot area of the disks |
+| `feather.settings=mtd:<name>` | the settings are in this flash partition, 64 KB at its start and 64 KB at its middle. For stage 2, used in no image yet |
+| `feather.pic=/dev/ttyS1` | serial port of the board controller, only for the emulator |
+
+What happens, in this order:
+
+1. The kernel unpacks the image. `/init` sets the fan to high and switches off the board controller's own watchdog (`0x67`, as
+   Debian's qcontrol does on the TS-219P II). The kernel keeps feeding the chip's watchdog that U-Boot has armed. If the start
+   gets stuck, a time limit of 180 s restarts the box. Then `feather-board` opens the watchdog (20 s), and nothing ever
+   switches it off again: when the system stops, the next program takes it over, and the restart itself has the last 20 s.
+2. The settings are loaded and the services started. SSH and the web page come up **with or without disks**.
+3. If the settings name a data area, it is started, with one disk if the other is missing.
+4. When SSH (if there is a key), the web page, the network and the file server (if there is a data area) have worked for 30 s
+   in a row: `boot-ctl good`, then `/run/feather/healthy`. On the very first start `good` refuses. That is no alert, the light
+   keeps blinking green, and `healthy` appears after `boot-ctl good first`.
+5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version.
+
+## The tools of boot/
+The build copies `boot-ctl`, `image/start-guard`, `image/rescue-once` and `layout.conf` from `boot/` to `/usr/lib/feather/`, and a
+test compares them.
+
+| `/usr/lib/feather/boot-ctl` | Does |
+|---|---|
+| `write a FILE` | puts a checked uImage into slot a on all disks and reads it back. Refuses the running slot |
+| `try b` | next start: b as first choice, the running one as second |
+| `good` | this start is confirmed: the running slot is armed again and is the first choice |
+| `state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: the version in the other slot |
+| `disk sdb` | copies the whole boot area to a disk that has none |
+| `bays` | which disks are in the two bays. `disks` and `settings` use no others |
+
+Disks of another featherNAS, as judged in `/run/feather/foreign`: `good`, `write` and `try` leave out a disk that is `foreign` or
+not judged yet, after waiting for the judgement for at most 60 s in all. `state`, `rescue` and `disk` leave out only what is
+known to be `foreign`. `write` also leaves out `borrowed` ones. U-Boot does not know that file. So it marks an image on such a
+disk as tried, and may start it once.
+
+`disks setup` divides a disk into partition 1, the boot area (type `da`, at `AREA_LBA`), and partition 2, the data (from
+`AREA_LBA + AREA_SECTORS`). It never writes inside the area. A disk without a boot area is given to `boot-ctl disk sdX`
+afterwards.
+
+## Kernel options
+`kernel/ts219p.config` has them all. Leaving one of these out breaks something in the image:
+
+| For | Options |
+|---|---|
+| start | `BLK_DEV_INITRD`, `KERNEL_XZ`, `TMPFS`, `TMPFS_XATTR`, `DEVTMPFS`, `WATCHDOG_HANDLE_BOOT_ENABLED`, `MAGIC_SYSRQ`, `PSTORE_CONSOLE` |
+| buttons, clock | `INPUT_EVDEV`, `RTC_HCTOSYS`, `RTC_SYSTOHC` |
+| network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
+| disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |
+| USB sticks | `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1` |
+| settings in the flash memory (stage 2) | `MTD_BLOCK` |
+
+All are built in (`=y`). Modules work as well, with `KERNEL_OUT` for `rootfs/build.sh`, but cost more space. The image needs none
+of `CGROUPS`, `NAMESPACES`, `AUTOFS_FS`, `FHANDLE`, `IPV6`, `NF_CONNTRACK`, `NFSD`, `XFS_FS`, `IKCONFIG`, and no `HWMON` driver
+other than the one for the chip's own temperature.

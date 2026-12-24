@@ -1,8 +1,9 @@
 #!/bin/bash
-# Build the tools for the NAS in the nas-build distro. Usage: build.sh [output dir] [kernel build dir]
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build the tools for the NAS, on Debian 13 like the kernel. Usage: build.sh [output dir] [kernel build dir]
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-out=${1:-/root/work/dataplane/build/bench} kdir=${2:-/root/build/ts219p}
+out=${1:-$HOME/.cache/feathernas/transfer/nas} kdir=${2:-$HOME/.cache/feathernas/kernel}
 mkdir -p "$out/kmod"
 arm-linux-gnueabi-gcc -O2 -static -Wall -Wextra -o "$out/nasbench" "$here/nas/nasbench.c"
 arm-linux-gnueabi-strip "$out/nasbench"

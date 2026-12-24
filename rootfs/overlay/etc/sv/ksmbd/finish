@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # After a crash the kernel side is still busy with the old process
 mountpoint -q /srv/data || exit 0
 ksmbd.control --shutdown > /dev/kmsg 2>&1

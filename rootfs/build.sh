@@ -1,7 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Builds the root file system of featherNAS. Runs unattended and without root.
 #
-#   rootfs/build.sh            makes $OUT/rootfs.cpio, rootfs.cpio.xz, sizes.txt and packages.txt
+#   rootfs/build.sh            makes $OUT/rootfs.cpio, rootfs.cpio.xz, sizes.txt and packages.json
 #
 #   WORK       build directory, kept between runs (default ~/.cache/feathernas)
 #   OUT        results (default $WORK/out)

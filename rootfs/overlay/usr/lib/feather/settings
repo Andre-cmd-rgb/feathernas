@@ -12,6 +12,8 @@
 # The mark says which NAS wrote it: a hash of the address of its network port. A disk from another NAS is never
 # written, and its settings only count if there are no others, and then without anything that opens a door or
 # runs. Version 2026.12.24.4 wrote no mark. Such settings are ours as long as nothing here has our mark, so once.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2046 # words split on purpose
 set -u
 umask 077
 files="etc/feather etc/hostname etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbdpwd.db etc/ksmbd/ksmbd.subauth etc/dropbear root/.ssh/authorized_keys"

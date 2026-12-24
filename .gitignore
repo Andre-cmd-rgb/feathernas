@@ -1,15 +1,21 @@
-/out/
-/target/
-web/target/
+# Built files. Most builds happen in ~/.cache/feathernas, see scripts/README.md
+/web/target/
+__pycache__/
+*.o
 *.img
+*.uimg
 *.dtb
 uImage*
 zImage*
-mtd*.bin
-config.local
-*.key
+# Kernel modules in bench/
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
 
-.work/
-/bench/**/*.ko
-*.o
-__pycache__/
+# Private, and never part of this repository: copies of the flash memory, keys
+mtd*.bin
+*.key
+*.pem

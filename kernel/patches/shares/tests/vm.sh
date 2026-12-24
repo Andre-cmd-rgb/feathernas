@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# shellcheck disable=SC2054 # the commas belong to QEMU
 # Start the test machine. Usage: vm.sh arm|x86 KERNEL ROOT.img DIR [DTB]
 # DIR gets the data disks and the console log. Ports: SMB on 127.0.0.1:$PORT, root shell on PORT+1.
 # KEEP=1 keeps the data disks of the last run.

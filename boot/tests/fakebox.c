@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Stands in for /bin/busybox in the test chroot. Everything goes to the real one, except:
 //  - "dd of=/dev/sd? or /dev/mtdblock4" is counted and logged, and can lose power at any point
 //  - "swapoff" edits the fake /proc/swaps

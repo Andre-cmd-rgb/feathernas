@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 <#
 .SYNOPSIS
   Copy files of awkward sizes to a share and back and compare SHA-256 sums.

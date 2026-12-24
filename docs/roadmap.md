@@ -3,9 +3,9 @@
 What comes next, in this order. There are no dates.
 
 ## Now: prove what is there
-1. Copy files on the real NAS, first carefully, then measure.
-2. Measure each optional kernel series (`crypto`, `dataplane`, `shares`) on the NAS. What works and helps goes into the
-   normal image.
+1. Try on the real NAS what only the emulator has seen so far: the recycle bin, the copy button, the fan, a disk that is
+   replaced.
+2. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
 3. Weeks of normal use without a surprise.
 
 ## Later, if it stays small
@@ -24,7 +24,7 @@ already today.
 **The risks:**
 - If the new system in the flash does not start, only a copy on a disk or the reset button can help.
 - The button makes U-Boot fetch a file over the network and write it to the flash. It does not check that file, and
-  the power must not fail during the few minutes that it takes. **Nobody has tried it on this NAS yet.**
+  the power must not fail during the few minutes that it takes. **Nobody has tried it on a TS-219P+ yet.**
 - It is not proven either that our kernel can write this flash memory.
 - A system that hangs right after the start would not be restarted by the watchdog. You would have to unplug the NAS.
 

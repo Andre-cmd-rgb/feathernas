@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2155 # without the file, TZ is simply empty
 exec > /dev/kmsg 2>&1
 [ ! -s /etc/TZ ] || export TZ="$(cat /etc/TZ)"
 exec crond -f -c /etc/crontabs -l 8

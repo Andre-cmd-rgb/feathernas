@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Build the x86 test kernel with several CPUs' worth of debugging. Usage: OUT=dir build-x86.sh SOURCE
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

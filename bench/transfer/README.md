@@ -12,8 +12,9 @@ Measure the NAS one layer at a time, and check that every byte arrives. MB/s mea
 
 ## Measuring on the real NAS
 
-Build with `nas/build.sh OUT KERNEL_BUILD_DIR` in the `nas-build` distro and copy `OUT` to the NAS. Then go from
-the bottom up. A layer cannot be faster than the one below it.
+Build with `nas/build.sh OUT ~/.cache/feathernas/kernel` after `make image`, on Debian 13, and copy `OUT` to the NAS. The
+kernel modules only load if they were built against the kernel that runs there. Then go from the bottom up. A layer cannot
+be faster than the one below it.
 
 1. `layers.sh info` and keep the output. Then `layers.sh cache`: every line must say "ok", before any file is copied.
 2. `layers.sh mem`. Compare with the assumptions in `kernel/patches/dataplane/README.md`:
@@ -37,13 +38,19 @@ Use `-MaxMBps 40` for a first careful run. If Windows refuses to run scripts, st
 
 ## In the emulator
 
+Everything is in `~/.cache/feathernas/transfer`, or in `WORK` if you set it. The kernel needs some options that the emulator
+tests of the image do not:
+
 ```
-emu/mkrootfs.sh                                    # once, Debian armel with ksmbd-tools
-emu/run-emu.sh start                               # kernel from scripts/build-kernel-qemu.sh
+W=~/.cache/feathernas/transfer
+../../rootfs/kernel-tree.sh $W/linux crypto dataplane shares
+OUT=$W/kernel EXTRA=$PWD/emu/qemu.config ../../scripts/build-kernel-qemu.sh $W/linux
+emu/mkrootfs.sh                                    # once, Debian armel with ksmbd-tools. Needs mmdebstrap
+emu/run-emu.sh start
 ./integrity.sh -s //127.0.0.1/data -p 10445 -U test%test -r "bash emu/run-emu.sh do" -R /srv/data
 emu/stress.sh                                      # truncation, overwriting, disconnects, disk errors ...
 emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ...
-emu/hostile.py keep; kill -9 $(cat WORK/qemu.pid); emu/run-emu.sh start; emu/hostile.py kept    # power cut
+emu/hostile.py keep; kill -9 $(cat $W/qemu.pid); emu/run-emu.sh start; emu/hostile.py kept    # power cut
 emu/run-emu.sh stop
 ```
 

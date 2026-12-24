@@ -30,7 +30,8 @@ So a system that does not work gets one try, and then something else starts: the
 during a start can also use a marker up. Then QNAP's page may appear once, and unplugging the box brings
 featherNAS back.
 
-The first start after an installation is special: a person has to confirm it by hand.
+The first start after an [installation](install.md) is special: a person has to confirm it within 15 minutes, by opening the
+page and pressing the button on the front of the NAS, or over SSH.
 
 More: [boot-design.md](../boot/docs/boot-design.md), with a table of everything that can go wrong,
 [watchdogs.md](../boot/docs/watchdogs.md) and [qts.md](../boot/docs/qts.md).

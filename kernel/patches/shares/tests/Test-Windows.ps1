@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # The real Windows 11 of this PC against the test machine: how Explorer and programs delete, replace, restore.
 #   in WSL:     TESTS=shell run.sh x86 KERNEL ROOT.img DIR
 #   in Windows: powershell -ExecutionPolicy Bypass -File Test-Windows.ps1 -Port 14450

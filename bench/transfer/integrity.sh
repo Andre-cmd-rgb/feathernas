@@ -7,6 +7,7 @@
 #
 # With -r and -R every file is also hashed on the server, after dropping its page
 # cache, so an error on the way in cannot be hidden by the same error on the way out.
+# SPDX-License-Identifier: GPL-2.0-or-later
 set -uo pipefail
 share= user= port=445 modes="off sign encrypt" dialect=SMB3_11 remote= rdir= quick=
 while getopts s:U:p:m:d:r:R:q o; do case $o in

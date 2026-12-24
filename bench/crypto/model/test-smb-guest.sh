@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
 # Runs ksmbd until the client puts a file called "stop" on the share. Commands for the
 # engine model can be sent as files called "poke-<offset>-<value>".
 . /test/stats.sh

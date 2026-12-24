@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Does what the web page asks for. The only part of it that runs as root
 exec > /dev/kmsg 2>&1
 [ -x /usr/lib/feather/feather-ctl ] || { sleep 3600; exit; }

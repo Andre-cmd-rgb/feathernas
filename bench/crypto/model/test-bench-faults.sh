@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
 # The comparison with software while the engine breaks, with up to eight messages queued.
 # The engine is given up when it stalls, so there is only one stall per boot. Kernel argument
 # feather.fault=2 for one that cannot even be stopped.

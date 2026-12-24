@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Make the root disk of the test machine. Usage: mkimage.sh armel|amd64 OUT.img
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """marc deletes a file and then its folder, while anna is just opening the file.
 
 The delete moves the file out of the folder, so the folder can be gone while anna's request still looks at it.

@@ -1,11 +1,12 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Copy over the emulated Marvell NIC with large frames, through a tap device and a
 # real Linux TCP stack on the other side. Needs root, the QEMU from nic/build-qemu.sh.
 #   jumbo.sh [MTU] [split]    split: receive large frames, send normal ones with TSO
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mtu=${1:-7800} split=${2:-}
-work=${WORK:-/root/work/dataplane/emu}
+work=${WORK:-$HOME/.cache/feathernas/transfer}
 ip link show fe0 > /dev/null 2>&1 || { ip tuntap add dev fe0 mode tap; ip addr add 10.77.0.1/24 dev fe0; }
 ip link set fe0 mtu 9000 up
 bash emu/run-emu.sh stop

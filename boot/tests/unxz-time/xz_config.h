@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Just enough to build the kernel's own lib/xz as a normal program */
 #ifndef XZ_CONFIG_H
 #define XZ_CONFIG_H

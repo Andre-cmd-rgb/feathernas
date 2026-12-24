@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Pulls the plug while files are deleted and replaced. run.sh kills the machine between the two calls.
 
 before: keep deleting and replacing files that are safely on the disk, until the connection breaks

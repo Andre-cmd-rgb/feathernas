@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Measure the NAS one layer at a time. Run on the NAS as root, from the directory
 # with nasbench and feather_membench.ko.
 #

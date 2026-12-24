@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Fan, light, buttons, disk sleep, watchdog. Do not stop this one: 20 s later the box resets
 exec > /dev/kmsg 2>&1
 exec /usr/lib/feather/feather-board run

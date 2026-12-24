@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck disable=SC2044,SC2211 # no spaces in these names, and there is one readelf
 # Last changes to the root file system. $1 = target directory. Called by Buildroot
 set -eu
 t=$1

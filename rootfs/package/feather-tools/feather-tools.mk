@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Our own programs in src/. What is downloaded is Monocypher: Ed25519 for the signature of updates, one
 # C file, BSD-2-Clause or CC0
 FEATHER_TOOLS_VERSION = 4.0.2

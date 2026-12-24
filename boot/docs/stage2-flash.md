@@ -1,8 +1,9 @@
 # Stage 2: the system in flash (design only)
 
-Nothing in the repo can write mtd1 to mtd3, and nothing should before the owner says yes to this separately.
+Nothing in this repository can write mtd1 to mtd3. That stays so until the steps at the [end](#options-and-risk) have been
+done one by one, by somebody who accepts the risk for their own NAS. A summary is in the [roadmap](../../docs/roadmap.md).
 
-## First, what stage 2 would really bring
+## What stage 2 would really bring
 The image already runs from RAM in stage 1, so the disks can sleep and are free for data, except for 64 MB
 (and the unused first 960 MB before it, 0.1 % of a 1 TB disk). Stage 2 adds exactly one thing: **the NAS also starts
 without any disk.** It is not faster. The price is that QTS as a rescue system is gone.
@@ -10,7 +11,7 @@ without any disk.** It is not faster. The price is that QTS as a rescue system i
 ## The finding that makes it simple
 QNAP's boot command copies 2 MB from flash `0x200000` to RAM `0x800000`, then 9 MB from `0x400000` to
 `0xa00000`. Both ends meet, in flash and in RAM. So **one image of up to 11 MB at `0x200000` starts with the
-command that is already there.** Tested with the owner's real U-Boot code in the emulator:
+command that is already there.** Tested with the real U-Boot code of a TS-219P+ in the emulator:
 
 | U-Boot settings | 11 MB image in flash |
 |---|---|
@@ -27,14 +28,13 @@ So stage 2 needs **no further change to the U-Boot settings**, and a damaged set
 | 0x000000 | 512 KB | U-Boot | **never written** |
 | 0x080000 | 256 KB | U-Boot settings (ours) | not changed |
 | 0x0c0000 | 1.25 MB | QTS's settings | not touched, needed for the way back |
-| 0x200000 | 11 MB | QTS kernel, root 1 | **one image**, 11 MB at most (goal is 6.9 MB) |
+| 0x200000 | 11 MB | QTS kernel, root 1 | **one image**, 11 MB at most. It has 5.6 MB today |
 | 0xd00000 | 512 KB | QTS root 2 | settings: two blocks of 64 KB, each in an erase block of its own (256 KB) |
 | 0xd80000 | 2.5 MB | QTS root 2 | free |
 
 The device tree marks everything except the image and the settings read-only.
 
-Two copies in flash, as `rootfs/` had hoped for, do not work this way: the existing command only starts
-what is at `0x200000`. See option B.
+Two copies in flash do not work this way: the existing command only starts what is at `0x200000`. See option B.
 
 ## A start in stage 2
 The disk stays the safety net, with the same markers and without new U-Boot code:
@@ -66,14 +66,14 @@ the end of QNAP's recovery switch it on, until the next start. The project that 
 had used `saveenv` at every start; Debian's `flash-kernel` on these boxes never did. Mainline knows the chip
 (`m25p128`, erase block 256 KB) and has no lock support for it, so it will not switch protection on.
 
-To prove on the NAS, with the owner's yes: rewrite the last 256 KB of mtd3 **with its own content** and
+To prove on a real NAS: rewrite the last 256 KB of mtd3 **with its own content** and
 compare. Also measure the time for one block.
 
 ## Rescue without a serial adapter
 | Way | What the U-Boot code does | Verdict |
 |---|---|---|
 | **Copy on a disk** | same as stage 1 | proven as soon as stage 1 runs. Needs one working disk |
-| **Reset button** | Hold it for 5 s while U-Boot counts down (from the moment the power comes on, about 10 s). It asks for an address by DHCP and for a file by TFTP. When the file is complete, it erases `0x200000` to the end and writes 14 MB from the file. Then it restarts. No disk needed, and it is part of U-Boot, which nobody ever writes | **the way back in every case**, with a PC on the cable. Not proven on this unit yet |
+| **Reset button** | Hold it for 5 s while U-Boot counts down (from the moment the power comes on, about 10 s). It asks for an address by DHCP and for a file by TFTP. When the file is complete, it erases `0x200000` to the end and writes 14 MB from the file. Then it restarts. No disk needed, and it is part of U-Boot, which nobody ever writes | **the way back in every case**, with a PC on the cable. Not proven on a TS-219P+ yet |
 | USB stick | `usb`, `fatload`, `ext2load` are there, but only as commands. QNAP's button does not use them. It would need a second change of the settings, and USB code from 2010 is picky about sticks | not needed |
 | Small second image in flash | nothing in the existing command would start it | only with option B or C |
 
@@ -82,10 +82,10 @@ writing (about 3.5 minutes according to Debian's notes). If that happens, repeat
 touched.
 
 File for the button: 16 MB, the first 2 MB are skipped. Name begins with `F_TS-219P+`.
-- back to QTS: `cat mtd0.bin mtd4.bin mtd5.bin mtd1.bin mtd2.bin mtd3.bin` from the owner's backup
+- back to QTS: `cat mtd0.bin mtd4.bin mtd5.bin mtd1.bin mtd2.bin mtd3.bin` from the backup of this NAS
 - our own: the same, with the last 14 MB replaced by our image, filled up with `0xff`
 
-The PC needs a small program that answers DHCP and TFTP. That is ours to build and to test first.
+The PC needs a small program that answers DHCP and TFTP. It does not exist yet, and has to be tested first.
 
 ## Options and risk
 | | What | Risk of a dead box | Remarks |
