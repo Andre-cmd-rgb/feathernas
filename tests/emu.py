@@ -179,7 +179,7 @@ def boot_loader(disks):
 
 class Pic(threading.Thread):
     NAMES = {0x30: "fan-stop", 0x31: "fan-silence", 0x32: "fan-low", 0x33: "fan-medium", 0x34: "fan-high", 0x35: "fan-full",
-             0x4d: "power-on", 0x4e: "power-1hz", 0x50: "beep-short", 0x51: "beep-long", 0x54: "status-red-2hz",
+             0x41: "switch-off", 0x4d: "power-on", 0x4e: "power-1hz", 0x50: "beep-short", 0x51: "beep-long", 0x54: "status-red-2hz",
              0x55: "status-green-2hz", 0x56: "status-green", 0x57: "status-red", 0x5b: "status-red-1hz", 0x5c: "status-both-1hz",
              0x58: "status-both-2hz", 0x59: "status-off", 0x5a: "status-green-1hz",
              0x60: "usb-on", 0x61: "usb-8hz", 0x62: "usb-off", 0x67: "watchdog-off"}

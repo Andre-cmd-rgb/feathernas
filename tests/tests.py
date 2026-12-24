@@ -2113,7 +2113,15 @@ def mute_from_start(s):
     n.smb("put src.bin mute.bin")
     # Not a general "sync": that waits for the silent disk as well, for as long as the kernel tries to read it
     check(n.sh("sync -f /srv/data/Files/mute.bin; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
-    n.reboot()
+    # Restart and switch off, while the kernel still waits for that disk
+    t = time.time()
+    check(n.reboot() == "reset", f"no restart: {n.console()[-800:]}")
+    note("Restart while a disk does not answer", f"{time.time() - t:.0f} s until it begins, emulator")
+    s.again([s.a, s.b], odd={1: {"silent": True}})
+    t = time.time()
+    n.ssh("poweroff")
+    check(n.wait(lambda: "switch-off" in n.pic.since(t), 90), f"not switched off: {n.pic.since(t)} {n.console()[-800:]}")
+    n.ended()
     # It answers again: back into the mirror by itself, because nothing of it was thrown out
     s.again([s.a, s.b])
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
