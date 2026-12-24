@@ -2521,8 +2521,13 @@ def dead_services(s):
     check(n.wait(lambda: tries() == 3, 500, 5), f"{tries()} times")
     time.sleep(90)
     check(tries() == 3 and "sharing:" in alerts(n), f"{tries()} times; {alerts(n)}")
-    n.sh("umount /usr/sbin/ksmbd.mountd 2> /dev/null; rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv -w 60 restart ksmbd")
-    check(light("status-green", 120) and n.smb("ls") and n.code == 0, f"it works again: {alerts(n)} {n.pic.last('status')}")
+    # The name is a link to the program behind all "ksmbd." commands, also behind the one that "watch" asks with. And what is just
+    # running cannot be unmounted: runsv starts it again and again
+    n.sh("sv -w 10 force-stop ksmbd > /dev/null; i=0; while grep -q ksmbd /proc/mounts && [ $i -lt 50 ]; do umount /usr/sbin/ksmbd.mountd 2> /dev/null || sleep 0.2; i=$((i + 1)); done; "
+         "rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv -w 60 start ksmbd")
+    check(n.sh("grep -c ksmbd /proc/mounts || true") == "0", "the test could not take the broken program away")
+    check(light("status-green", 120) and n.smb("ls") and n.code == 0,
+          f"it works again: {alerts(n)} {n.pic.last('status')} {n.ssh('ksmbd.control --list; echo $?; sv status /etc/sv/ksmbd /etc/sv/watch; ls -l /run/feather/alerts; dmesg | grep -v Child | tail -15')}")
     t = time.time()
     n.sh("kill -STOP $(pidof featherd)")
     check(n.wait(lambda: "status-red" in n.pic.since(t), 150), f"the page hangs: light {n.pic.since(t)} {alerts(n)}")
