@@ -7,6 +7,7 @@ particular the address 169.254.100.100 of the emulated NAS is never contacted th
 """
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -152,6 +153,11 @@ class Disk:
         head = self.read(lba, 1)
         size = struct.unpack(">I", head[12:16])[0] + 64
         return self.read(lba, (size + SECTOR - 1) // SECTOR)[:size]
+
+
+def copy_file(a, b):
+    """With its holes, which take no room and no time"""
+    subprocess.run(["cp", "--sparse=always", "--reflink=auto", a, b], check=True)
 
 
 def boot_loader(disks):
@@ -403,10 +409,20 @@ class Neighbour(threading.Thread):
 
 # --- QEMU ---
 
+_next_port = itertools.count(os.getpid() * 101)
+
+
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """Several test programs run at the same time, so each looks at another place, and never gives out the same one twice in a row.
+    Below 32768: above that, the kernel takes them for connections that go out"""
+    while True:
+        port = 10000 + next(_next_port) % 22000
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass
 
 
 class Nas:
@@ -432,13 +448,14 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
         assert not (host and neighbour)
         # stay: a restart happens inside QEMU, so the RAM keeps its content. The place for the last messages of the
         # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
+        # frozen: goes on with the memory in this folder, see thaw(). The kernel and its command line are in there already
         # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from the start on
         self.starts += 1
         self.disks = list(disks)
@@ -473,7 +490,7 @@ class Nas:
             cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"
         q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", *([] if stay else ["-no-reboot"]),
              "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
-             "-serial", f"file:{self.console_path}", "-serial", f"unix:{run}/pic.sock",
+             "-chardev", f"file,id=console,path={self.console_path},append=on", "-serial", "chardev:console", "-serial", f"unix:{run}/pic.sock",
              "-qmp", f"unix:{run}/qmp.sock,server=on,wait=off",
              "-drive", f"if=pflash,format=raw,file={self.flash}",
              "-nic", "none",  # else QEMU adds a card of its own, with a way to the real network
@@ -502,6 +519,9 @@ class Nas:
             q += ["-netdev", f"user,id=user,restrict={'off' if host else 'on'},{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
         if neighbour:
             q += ["-netdev", f"stream,id=near,server=off,addr.type=unix,addr.path={run}/net.sock", "-netdev", "hubport,id=hub2,hubid=0,netdev=near"]
+        if frozen:
+            shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
+            q += ["-incoming", f"file:{frozen}/memory"]
         self.began = time.time()
         self.events, self.answers = [], []
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
@@ -541,6 +561,12 @@ class Nas:
 
     def command(self, name, **args):
         self.qmp.sendall((json.dumps({"execute": name, "arguments": args}) + "\n").encode())
+
+    def answer(self, name, key, seconds=20):
+        """What QEMU says to a question whose answer has this key"""
+        self.answers.clear()
+        self.command(name)
+        return self.wait(lambda: next((a for a in self.answers if isinstance(a, dict) and key in a), None), seconds, 0.02)
 
     def disk_access(self):
         """Reads and writes that reached each disk, counted by QEMU: [(reads, writes), ...]"""
@@ -634,6 +660,54 @@ class Nas:
     def reboot(self, seconds=90):
         self.ssh("reboot")
         return self.ended(seconds)
+
+    # --- A running NAS, put aside and taken out again ---
+
+    def freeze(self, to):
+        """Puts the running NAS into the folder `to`: memory, flash, disks, and what the board controller and the neighbour know.
+        It ends here. Every thaw() goes on from this moment, with copies of all of it. Not with odd disks or USB sticks."""
+        assert not self.odd and not self.usb and self.near and self.disks
+        os.makedirs(to)
+        self.command("migrate-set-parameters", **{"max-bandwidth": 16 << 30})
+        self.command("migrate", uri=f"file:{to}/memory")
+
+        def state():
+            r = self.answer("query-migrate", "status")
+            return r and r["status"] in ("completed", "failed") and r
+        r = self.wait(state, 120, 0.2)
+        assert r and r["status"] == "completed", f"the memory could not be stored: {r}"
+        now, near = time.time(), self.near
+        know = {"starts": self.starts, "slot": self.slot_started, "disks": [os.path.basename(d.path) for d in self.disks],
+                "lights": [(t - now, name) for t, name in self.pic.log], "temp": self.pic.temp,
+                "near": {"arp": {k: v.hex() for k, v in near.arp.items()}, "mine": sorted(near.mine), "lease": near.lease, "clock": near.clock, "discovers": near.discovers}}
+        self.kill()
+        for name in ["flash.img", *know["disks"]]:
+            copy_file(os.path.join(self.work, name), os.path.join(to, name))
+        shutil.copy(self.console_path, os.path.join(to, "console.log"))
+        with open(os.path.join(to, "know.json"), "w") as f:
+            json.dump(know, f)
+
+    @classmethod
+    def thaw(cls, work, key, frozen, image):
+        """A NAS that goes on where freeze() has stopped it"""
+        with open(os.path.join(frozen, "know.json")) as f:
+            know = json.load(f)
+        n = cls(work, key)
+        for name in ["flash.img", *know["disks"]]:
+            copy_file(os.path.join(frozen, name), os.path.join(work, name))
+        n.starts = know["starts"] - 1
+        n.start(image=image, slot=know["slot"], disks=[Disk(os.path.join(work, d)) for d in know["disks"]], frozen=frozen)
+        now = time.time()
+        n.pic.log[:0] = [(now + t, name) for t, name in know["lights"]]
+        n.pic.temp = know["temp"]
+        near = know["near"]
+        n.near.arp.update({k: bytes.fromhex(v) for k, v in near["arp"].items()})
+        n.near.mine.update(near["mine"])
+        n.near.lease, n.near.clock, n.near.discovers = near["lease"] and tuple(near["lease"]), near["clock"], near["discovers"]
+        running = lambda: n.qmp and (n.answer("query-status", "status") or {}).get("status") == "running"
+        assert n.wait(running, 60, 0.05), "it does not go on: " + open(os.path.join(work, f"run{n.starts}", "qemu.log"), errors="replace").read()[-600:]
+        n.sh(f"date -u -s @{int(time.time())}")  # its clock stood still
+        return n
 
     def kill(self):
         """Pulls the plug."""

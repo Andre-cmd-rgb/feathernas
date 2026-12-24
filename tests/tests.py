@@ -73,8 +73,8 @@ def sha(path):
 
 
 class Suite:
-    def __init__(self, image, work):
-        self.image, self.work = image, work
+    def __init__(self, image, work, prepared=None):
+        self.image, self.work, self.prepared = image, work, prepared
         os.makedirs(work, exist_ok=True)
         self.key = os.path.join(work, "id")
         if not os.path.exists(self.key):
@@ -107,10 +107,18 @@ class Suite:
         except subprocess.TimeoutExpired:
             return "console: " + self.nas.console()[-1500:]
 
-    # A NAS with a mirror and one account. Later tests go on with it
+    # A NAS with a mirror and one account. Later tests go on with it. With a prepared one (--prepared) it is taken from there, as it
+    # was after all of this, and with the two disks alike
     def mirror(self):
         n = self.nas
         if n and getattr(n, "is_mirror", False) and n.alive():
+            return n
+        if self.prepared:
+            if n:
+                n.kill()
+            n = self.nas = Nas.thaw(os.path.join(self.work, "mirror"), self.key, self.prepared, self.image)
+            self.a, self.b = n.disks
+            n.is_mirror = True
             return n
         n = self.fresh("mirror")
         self.a, self.b = self.disk("a.img"), self.disk("b.img")
@@ -129,6 +137,15 @@ class Suite:
              f"ksmbd.adduser --add --password={PW} nas; ksmbd.control --reload; /usr/lib/feather/settings save")
         n.is_mirror = True
         return n
+
+    def prepare(self, to):
+        """Makes the NAS that the tests can go on with, and tries it out"""
+        n = self.mirror()
+        self.synced()
+        n.smb("ls")
+        check(n.code == 0, "no login on the prepared NAS")
+        n.sh("sync; echo 3 > /proc/sys/vm/drop_caches")
+        n.freeze(to)
 
     def status(self):
         return json.loads(self.nas.sh("/usr/lib/feather/disks status"))
@@ -1920,8 +1937,17 @@ def late_settings(s):
     check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
 
 
-@test("From version 2026.12.24.4 to this one and back, before and after the setup")
-def from_four(s):
+@test("From version 2026.12.24.4 to this one and back, before the setup")
+def from_four_new(s):
+    from_four(s, False)
+
+
+@test("From version 2026.12.24.4 to this one and back, after the setup and with files")
+def from_four_used(s):
+    from_four(s, True)
+
+
+def from_four(s, finished):
     """OLD_IMAGE: the real .4 on the emulator's kernel. It writes no mark and ignores ours."""
     path = os.environ.get("OLD_IMAGE")
     if not path:
@@ -1953,71 +1979,70 @@ def from_four(s):
         trail.append(f"{version(image)[8:]}, settings {b[0][0]}{' with' if marked else ' without'} mark")
         return b[0][0]
 
-    for finished in (False, True):
-        n = s.fresh("four")
-        disks = [s.disk("a.img"), s.disk("b.img")]
-        for d in disks:
-            d.make_area(old, "a", s.seed())
-        check(n.start(disks=disks) == "a", "boot loader")
-        check(n.reachable(), "SSH")
-        if finished:
-            b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
-            after_setup(s, n, b, older=True, look=None)
-            name = "wohnzimmer"
-        else:
-            name = "feathernas"
-        s.up()
-        n.sh("/usr/lib/feather/boot-ctl good first; " + KEEP)
-        key = n.sh(host)
-        code = n.ssh("cat /etc/feather/setup-code")
-        first = now(old, "a", disks, name, False)
-        trail[-1] = f"{'after' if finished else 'before'} the setup: " + trail[-1]
-        n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
-        out = n.ssh("FORCE=1 /usr/lib/feather/update install /tmp/u.img", seconds=200) + n.err
-        check(n.code == 0, f"install: {out}")
-        n.reboot()
+    n = s.fresh("four")
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    for d in disks:
+        d.make_area(old, "a", s.seed())
+    check(n.start(disks=disks) == "a", "boot loader")
+    check(n.reachable(), "SSH")
+    if finished:
+        b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
+        after_setup(s, n, b, older=True, look=None)
+        name = "wohnzimmer"
+    else:
+        name = "feathernas"
+    s.up()
+    n.sh("/usr/lib/feather/boot-ctl good first; " + KEEP)
+    key = n.sh(host)
+    code = n.ssh("cat /etc/feather/setup-code")
+    first = now(old, "a", disks, name, False)
+    trail[-1] = f"{'after' if finished else 'before'} the setup: " + trail[-1]
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
+    out = n.ssh("FORCE=1 /usr/lib/feather/update install /tmp/u.img", seconds=200) + n.err
+    check(n.code == 0, f"install: {out}")
+    n.reboot()
 
-        def fine(image, look):
-            """The page and the files, as the owner sees them"""
-            check(page_look(n) == look, f"{version(image)}: the look is {page_look(n)}, not {look}")
-            if not finished:
-                check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and n.ssh("cat /etc/feather/setup-code") == code, "the setup page")
-                return
-            b = Browser(n)
-            c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
-            check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
-            after_setup(s, n, b, older=image is old, look=look)
-            check(s.status()["state"] == "ok", f"{s.status()}")
-        check(n.start(disks=disks) == "b", "the new version was not started")
-        second = now(s.image, "b", disks, name, True)
-        # Once for all that the new version changes, and once more if the second disk came later
-        check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
-        # Nobody has chosen a look yet
-        fine(s.image, "sunset")
-        n.sh(CTL + "look midnight")
-        # The way back. The old version reads the settings with the mark, and stores some without
-        n.sh("/usr/lib/feather/update rollback", seconds=300)
-        n.reboot()
-        check(n.start(disks=disks) == "a", "going back")
-        now(old, "a", disks, name, None)
-        fine(old, None)
-        for i in range(2 if finished else 1):  # one or both places without a mark
-            n.sh(f"echo {i} > /etc/feather/some-setting; {KEEP}")
-        third = now(old, "a", disks, name, False)
-        check(all(d.settings()[-1][2].get("etc/feather/look") == b"midnight\n" for d in disks), "the old version has dropped a setting that it does not know")
-        n.sh("/usr/lib/feather/update rollback", seconds=300)
-        n.reboot()
-        check(n.start(disks=disks) == "b", "forward again")
-        now(s.image, "b", disks, name, True)
-        check(n.sh("cat /etc/feather/some-setting") == ("1" if finished else "0"), "what the old version stored is lost")
-        fine(s.image, "midnight")
-        check(disks[0].settings()[-1][0] > third, "number")
-        # And the next start writes nothing
-        last = disks[0].settings()[-1][0]
-        n.reboot()
-        n.start(disks=disks)
-        now(s.image, "b", disks, name, True)
-        check(disks[0].settings()[-1][0] == last, "stored again without a change")
+    def fine(image, look):
+        """The page and the files, as the owner sees them"""
+        check(page_look(n) == look, f"{version(image)}: the look is {page_look(n)}, not {look}")
+        if not finished:
+            check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and n.ssh("cat /etc/feather/setup-code") == code, "the setup page")
+            return
+        b = Browser(n)
+        c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
+        check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
+        after_setup(s, n, b, older=image is old, look=look)
+        check(s.status()["state"] == "ok", f"{s.status()}")
+    check(n.start(disks=disks) == "b", "the new version was not started")
+    second = now(s.image, "b", disks, name, True)
+    # Once for all that the new version changes, and once more if the second disk came later
+    check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
+    # Nobody has chosen a look yet
+    fine(s.image, "sunset")
+    n.sh(CTL + "look midnight")
+    # The way back. The old version reads the settings with the mark, and stores some without
+    n.sh("/usr/lib/feather/update rollback", seconds=300)
+    n.reboot()
+    check(n.start(disks=disks) == "a", "going back")
+    now(old, "a", disks, name, None)
+    fine(old, None)
+    for i in range(2 if finished else 1):  # one or both places without a mark
+        n.sh(f"echo {i} > /etc/feather/some-setting; {KEEP}")
+    third = now(old, "a", disks, name, False)
+    check(all(d.settings()[-1][2].get("etc/feather/look") == b"midnight\n" for d in disks), "the old version has dropped a setting that it does not know")
+    n.sh("/usr/lib/feather/update rollback", seconds=300)
+    n.reboot()
+    check(n.start(disks=disks) == "b", "forward again")
+    now(s.image, "b", disks, name, True)
+    check(n.sh("cat /etc/feather/some-setting") == ("1" if finished else "0"), "what the old version stored is lost")
+    fine(s.image, "midnight")
+    check(disks[0].settings()[-1][0] > third, "number")
+    # And the next start writes nothing
+    last = disks[0].settings()[-1][0]
+    n.reboot()
+    n.start(disks=disks)
+    now(s.image, "b", disks, name, True)
+    check(disks[0].settings()[-1][0] == last, "stored again without a change")
     note("Update from version .4 and back", " -> ".join(trail))
 
 
@@ -3335,37 +3360,42 @@ def copy_of(disk, folder):
 IDLE_MINUTES = int(os.environ.get("IDLE_MINUTES", "30"))
 
 
-@test("Idle: no access to the disks at all, before and after the setup")
-def idle(s):
+def quiet(n, disks, what):
     minutes = IDLE_MINUTES
+    n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
+    check(n.wait(lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == disks, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
+    time.sleep(5)
+    before = n.disk_access()
+    check(len(before) == disks and all(r > 0 for r, w in before), f"counting does not work: {before}")
+    time.sleep(minutes * 60)
+    after = n.disk_access()
+    check(before == after, f"{what}, {minutes} idle minutes: (reads, writes) {before} -> {after}; {n.ssh('dmesg | tail -20')}")
+    # Now somebody looks at the page: that shall not wake them either
+    for c in ("", "/usr/lib/feather/disks list", "/usr/lib/feather/disks status", "/usr/lib/feather/update status", "/usr/lib/feather/settings save",
+              "/usr/lib/feather/looking || true", "/usr/lib/feather/feather-ctl disks scan"):
+        if c:
+            n.sh(c)
+        elif port_open(n.ports[80]):
+            Browser(n).ask("/api/hello")
+        now = n.disk_access()
+        check(before == now, f"{what}: {c or 'opening the page'!r} read from a sleeping disk: {before} -> {now}")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check(len(d["disks"]) == disks and all(x["model"] for x in d["disks"]), f"answers while asleep: {d}")
+    check(alerts(n) == "" and "answering" not in notes(n), f"{what}: {alerts(n)} {notes(n)}")
+    note(f"Idle, {what}", f"{minutes} minutes and a look at the page: no read, no write on any disk")
 
-    def quiet(n, disks, what):
-        n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
-        check(n.wait(lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == disks, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
-        time.sleep(5)
-        before = n.disk_access()
-        check(len(before) == disks and all(r > 0 for r, w in before), f"counting does not work: {before}")
-        time.sleep(minutes * 60)
-        after = n.disk_access()
-        check(before == after, f"{what}, {minutes} idle minutes: (reads, writes) {before} -> {after}; {n.ssh('dmesg | tail -20')}")
-        # Now somebody looks at the page: that shall not wake them either
-        for c in ("", "/usr/lib/feather/disks list", "/usr/lib/feather/disks status", "/usr/lib/feather/update status", "/usr/lib/feather/settings save",
-                  "/usr/lib/feather/looking || true", "/usr/lib/feather/feather-ctl disks scan"):
-            if c:
-                n.sh(c)
-            elif port_open(n.ports[80]):
-                Browser(n).ask("/api/hello")
-            now = n.disk_access()
-            check(before == now, f"{what}: {c or 'opening the page'!r} read from a sleeping disk: {before} -> {now}")
-        d = json.loads(n.sh("/usr/lib/feather/disks list"))
-        check(len(d["disks"]) == disks and all(x["model"] for x in d["disks"]), f"answers while asleep: {d}")
-        check(alerts(n) == "" and "answering" not in notes(n), f"{what}: {alerts(n)} {notes(n)}")
-        note(f"Idle, {what}", f"{minutes} minutes and a look at the page: no read, no write on any disk")
+
+@test("Idle before the setup: no access to the disks at all")
+def idle_new(s):
     n = s.fresh("idle")
     n.seed_flash(s.seed())
     n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
     s.up()
     quiet(n, 2, "before the setup")
+
+
+@test("Idle with a mirror: no access to the disks at all")
+def idle(s):
     n = s.mirror()
     s.synced()
     quiet(n, 2, "with a mirror")
@@ -3374,7 +3404,7 @@ def idle(s):
 
 # --- Report ---
 
-# No test runs for ever, whatever it waits for. The longest one, "way_back", needs 34 minutes. "idle" gets its waiting on top
+# No test runs for ever, whatever it waits for. The longest one, "way_back", needs 34 minutes. The two "idle" get their waiting on top
 LIMIT = 45
 
 
@@ -3395,21 +3425,27 @@ def main():
     ap.add_argument("image")
     ap.add_argument("--work", default="/tmp/feather-tests")
     ap.add_argument("--report")
+    ap.add_argument("--results", help="the same for other programs, as JSON")
     ap.add_argument("--only", default="")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--prepare", metavar="FOLDER", help="makes a NAS with a mirror and an account there, instead of testing")
+    ap.add_argument("--prepared", metavar="FOLDER", help="the tests that only need such a NAS begin with this one")
     a = ap.parse_args()
-    s = Suite(open(a.image, "rb").read(), a.work)
+    s = Suite(open(a.image, "rb").read(), a.work, a.prepared)
     for d in os.listdir(a.work):  # of an earlier run
         if os.path.isdir(os.path.join(a.work, d)):
             shutil.rmtree(os.path.join(a.work, d), ignore_errors=True)
-    results = []
+    if a.prepare:
+        s.prepare(a.prepare)
+        return
+    results, names = [], []
     for title, f in TESTS:
         if a.only and not re.search(a.only, f.__name__):
             continue
         print(f"----  {title}", flush=True)
         t, first = time.time(), len(NOTES)
         try:
-            limit(int((LIMIT + (2 * IDLE_MINUTES if f is idle else 0)) * 60 * emu.SLOW))
+            limit(int((LIMIT + (IDLE_MINUTES if f in (idle, idle_new) else 0)) * 60 * emu.SLOW))
             f(s)
             r, why = "ok", ""
         except Failed as e:
@@ -3429,6 +3465,7 @@ def main():
             if os.path.isdir(p) and not d.startswith("failed-") and not alive:
                 shutil.rmtree(p, ignore_errors=True)
         results.append((title, r, why, time.time() - t, NOTES[first:]))
+        names.append(f.__name__)
         print(f"{r:6}{title} ({time.time() - t:.0f} s) {why}", flush=True)
     if s.nas:
         s.nas.kill()
@@ -3437,6 +3474,9 @@ def main():
         if d.startswith("update-"):
             os.unlink(os.path.join(a.work, d))
     bad = sum(r != "ok" for _, r, *_ in results)
+    if a.results:
+        with open(a.results, "w", encoding="utf-8") as f:
+            json.dump([{"name": n, "title": t, "ok": r == "ok", "why": w, "seconds": round(d), "notes": notes} for n, (t, r, w, d, notes) in zip(names, results)], f)
     if a.report:
         write_report(a.report, a.image, results, bad)
     sys.exit(bool(bad))
