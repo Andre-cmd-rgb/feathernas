@@ -82,6 +82,7 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | fan program dies, or no temperature is known | fan goes to high |
 | a disk is slow | settings and mirror wait for it, until 40 s after the start of the kernel, longer while the kernel is still working on the connection (at most a minute) |
 | a disk is missing | the mirror then starts with the other one |
+| a disk comes from another featherNAS | it is left alone, with a message, until somebody chooses it on the page. Only U-Boot, which cannot tell the disks apart, sets its start marker on it, and may start the system on it once |
 | data disks do not start | everything else runs, red light, message on the page, file server stays off |
 
 ## Sizes

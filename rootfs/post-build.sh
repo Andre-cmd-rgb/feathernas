@@ -41,8 +41,6 @@ for f in mdmon e4crypt e2freefrag filefrag mklost+found logsave uuidd e2undo e4d
 	fsck tune2fs findfs blkid.e2fsprogs mkfs.ext2 mkfs.ext3 mkfs.ext4 fsck.ext2 fsck.ext3 fsck.ext4 chattr.e2fsprogs lsattr.e2fsprogs \
 	uuidgen compile_et mk_cmds dbclient gapplication gresource gsettings gobject-query; do
 	for d in sbin bin usr/sbin usr/bin; do
-		# BusyBox has a "findfs" and "fsck" of its own as links: those may stay
-		[ -L "$d/$f" ] && case $(readlink "$d/$f") in *busybox) continue ;; esac
 		rm -f "$d/$f"
 	done
 done
@@ -53,6 +51,7 @@ rm -rf usr/share/glib-2.0 usr/share/gdb usr/share/nftables usr/share/et usr/shar
 	usr/lib/libnl usr/lib/gio usr/lib/glib-2.0 usr/libexec/gio-launch-desktop usr/share/locale usr/share/udhcpc \
 	etc/libnl etc/nftables etc/mdns.d/http.service.example etc/network etc/init.d/S* usr/lib/modules media opt mnt \
 	etc/dropbear etc/mke2fs.conf.d
+ln -sf ../run/feather/resolv.conf etc/resolv.conf # not in /tmp, where every account may write
 mkdir -p etc/dropbear etc/feather srv/data srv/data2 run tmp var root/.ssh
 chmod 700 root/.ssh etc/dropbear
 chmod 755 var srv etc

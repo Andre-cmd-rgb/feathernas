@@ -59,6 +59,21 @@ static void forget(void)
 	}
 }
 
+/*
+ * This CPU takes a line into its data cache only when it is read, a write to
+ * anything else goes straight on to the second level. Without this step nothing
+ * is ever dirty in the cache, and the test would see no mistake at all.
+ */
+static void warm(const u8 *p, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i += 32)
+		READ_ONCE(p[i]);
+	if (len)
+		READ_ONCE(p[len - 1]);
+}
+
 /* A range of 1 byte to 12 KiB, that fits into the L1, or up to the whole buffer */
 static void pick(size_t *off, size_t *len, bool large)
 {
@@ -84,6 +99,7 @@ static bool test_power(struct seq_file *m)
 	for (r = 0; r < 200; r++) {
 		forget();
 		salt = get_random_u32();
+		warm(virt, 8192);
 		for (i = 0; i < 8192; i++)
 			virt[i] = want(i);
 		for (i = 0; i < 8192; i++)
@@ -106,6 +122,7 @@ static void test_flush(struct seq_file *m, bool large)
 		pick(&off, &len, large);
 		from = off < 100 ? 0 : off - 100;
 		to = min_t(size_t, SIZE, off + len + 100);
+		warm(virt + from, to - from);
 		/* The neighbours are written, too, and must survive */
 		for (i = from; i < to; i++)
 			virt[i] = want(i);
@@ -209,6 +226,8 @@ static void test_dma(struct seq_file *m)
 			u8 *lin = page_address(pages[p]), *out = page_address(pages[q]);
 
 			salt = get_random_u32();
+			warm(how ? lin : virt + p * PAGE_SIZE, PAGE_SIZE);
+			warm(out, PAGE_SIZE);
 			for (i = 0; i < PAGE_SIZE; i++)
 				(how ? lin : virt + p * PAGE_SIZE)[i] = want(i);
 			if (how == 0)

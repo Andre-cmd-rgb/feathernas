@@ -1,4 +1,4 @@
-# Contract between rootfs/ and boot/ (version 4, 24 Dec, as built and tested)
+# Contract between rootfs/ and boot/ (version 5, 24 Dec, as built and tested)
 
 I follow `boot/layout.conf`: the raw 64 MB area at its fixed place on the disk, header, flags, two
 slots, two settings blocks. The file is packed into the image as `/usr/lib/feather/layout.conf`.
@@ -20,9 +20,16 @@ one file, one checksum, one `bootm`, no `root=`, no initrd address. It does not 
 | `feather.pic=/dev/ttyS1` | only needed in the emulator |
 
 ## Settings block (64 KB)
-512 bytes `FEATHER1 <number> <bytes> <sha256>\n` padded with zeros, then a gzip tar of at most 65024 bytes.
-Odd numbers go to `SETTINGS_1`, even ones to `SETTINGS_0`; the highest valid number wins. A way in for a new box is built into the
+512 bytes `FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes.
+Odd numbers go to `SETTINGS_1`, even ones to `SETTINGS_0`; the highest valid number with our mark wins. `mark`: the first 32 hex
+digits of the SHA-256 of `featherNAS settings <address of the network port>\n`. Versions up to 2026.12.24.4 write none. A way in for a new box is built into the
 image with `FEATHER_SSH_KEY`; no settings block has to be prepared.
+
+## Disks of another featherNAS
+My script `settings` judges every disk and writes `/run/feather/foreign` (see INTERFACES.md). `boot-ctl` reads it:
+`good`, `write` and `try` leave out a disk that is `foreign` or not judged yet, after waiting for the judgement for at most 60 s in all;
+`state`, `rescue` and `disk` leave out only what is known to be `foreign`. `write` also leaves out `borrowed` ones.
+What nobody can prevent: U-Boot does not know this file, so it marks an image on such a disk as tried, and may start it once.
 
 ## Data disks
 `disks setup` writes an MBR with partition 1 = the boot area (type `da`, at `AREA_LBA`) and partition 2 = data

@@ -177,7 +177,7 @@ fn after(env: &Env) {
 
 /// Compares both halves of every healthy mirror. The kernel does it in the background.
 pub fn check(env: &Env) -> Res<()> {
-    let arrays = md::parse(&env.read("/proc/mdstat").unwrap_or_default());
+    let arrays = md::read(&env.root);
     let mut any = false;
     for a in arrays.iter().filter(|a| a.level == "raid1" && a.places > 1 && a.places == a.working && a.work.is_none()) {
         let f = env.path(&format!("/sys/block/{}/md/sync_action", a.name));

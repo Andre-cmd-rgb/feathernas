@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // feather-board: fan, status light, buttons, buzzer, disk sleep and watchdog for the QNAP TS-219P+.
 //
 // A small controller (PIC) on the second serial port runs the fan, the lights, the buzzer and the
@@ -12,11 +13,16 @@
 //
 // It also feeds the chip's watchdog, but only while new programs can still be started. A box that
 // is stuck therefore resets itself.
+//
+// THE RULE FOR THIS FILE: the loop in run() never waits for a disk. It reads only files in RAM (/run, /etc) and
+// files in /sys that the kernel answers at once. A disk that does not answer can hold up whoever asks it for minutes,
+// also whoever reads /proc/mdstat or /sys/block/*/queue/*, because the kernel holds a lock meanwhile. Then nobody
+// would feed the watchdog, and one dying disk of a mirror would reset the whole NAS. So everything that talks to
+// a disk is a program of its own, and nobody waits for it.
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/hdreg.h>
 #include <linux/input.h>
 #include <linux/watchdog.h>
 #include <poll.h>
@@ -77,7 +83,8 @@ struct disk {
 	char name[32];
 	unsigned long long ios;
 	time_t changed;
-	bool seen, asleep;
+	bool seen, asleep, tried; // tried: was told to sleep and has not been used since
+	pid_t sleeper;            // the program that tells it
 };
 
 static struct { char port[64]; int spindown_min; bool beep; } conf = { "", 20, true };
@@ -85,7 +92,7 @@ static int pic = -1, watchdog = -1;
 static volatile sig_atomic_t stop;
 static int temp_board = -1, temp_cpu = -1, temp_disk = -1, fan_errors;
 static time_t temp_board_at, canary_ok;
-static pid_t canary;
+static pid_t canary, smart;
 static struct disk disks[MAX_DISKS];
 
 static void say(const char *fmt, ...)
@@ -227,7 +234,15 @@ static void collect_children(void)
 		if (p == canary) {
 			canary = 0;
 			if (status == 0) canary_ok = now();
-		}
+		} else if (p == smart)
+			smart = 0;
+		else
+			for (int i = 0; i < MAX_DISKS; i++)
+				if (p == disks[i].sleeper) {
+					disks[i].sleeper = 0;
+					disks[i].asleep = status == 0;
+					if (disks[i].asleep) say("%s idle for %d minutes, put to sleep", disks[i].name, conf.spindown_min);
+				}
 }
 
 // --- Messages from the controller ---
@@ -343,16 +358,18 @@ static int choose_fan(void)
 static const char *choose_light(void)
 {
 	static bool was_degraded, was_healthy;
-	static char md[4096];
 	bool degraded = false, rebuilding = false;
-	if (read_file("/proc/mdstat", md, sizeof md) > 0) {
-		// "[2/1] [U_]": a missing half shows as an underscore between brackets
-		for (char *p = md; (p = strchr(p, '[')); p++) {
-			size_t n = strspn(p + 1, "U_");
-			if (n && p[1 + n] == ']' && memchr(p + 1, '_', n)) degraded = true;
-		}
-		rebuilding = strstr(md, "recovery =") != NULL;
+	DIR *dir = opendir("/sys/block");
+	struct dirent *e;
+	while (dir && (e = readdir(dir))) {
+		char path[300], buf[32];
+		if (strncmp(e->d_name, "md", 2)) continue;
+		snprintf(path, sizeof path, "/sys/block/%s/md/degraded", e->d_name); // how many disks are missing
+		if (read_file(path, buf, sizeof buf) > 0 && atoi(buf) > 0) degraded = true;
+		snprintf(path, sizeof path, "/sys/block/%s/md/sync_action", e->d_name);
+		if (read_file(path, buf, sizeof buf) > 0 && !strncmp(buf, "recover", 7)) rebuilding = true;
 	}
+	if (dir) closedir(dir);
 	bool healthy = exists(RUN_DIR "/healthy");
 	if (degraded && !was_degraded) {
 		say("the mirror is missing a disk");
@@ -389,14 +406,8 @@ static struct disk *find_disk(const char *name, bool *added)
 
 static void sleep_disk(struct disk *d)
 {
-	char path[48];
-	unsigned char standby[4] = { 0xe0 }; // ATA STANDBY IMMEDIATE
-	snprintf(path, sizeof path, "/dev/%s", d->name);
-	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-	d->asleep = true; // on failure too: try again only after the disk was used again
-	if (fd < 0 || ioctl(fd, HDIO_DRIVE_CMD, standby) < 0) say("%s will not sleep: %s", d->name, strerror(errno));
-	else say("%s idle for %d minutes, put to sleep", d->name, conf.spindown_min);
-	if (fd >= 0) close(fd);
+	d->tried = true; // try again only after the disk was used again
+	d->sleeper = spawn((const char *const[]){ "/usr/lib/feather/feather-tool", "sleep", d->name, NULL });
 }
 
 static bool check_disks(void) // true when a disk was used recently
@@ -421,13 +432,11 @@ static bool check_disks(void) // true when a disk was used recently
 			if (d->asleep) say("%s woke up", d->name);
 			d->ios = r + w;
 			d->changed = now();
-			d->asleep = false;
+			d->asleep = d->tried = false;
 		}
 		time_t idle = now() - d->changed;
 		if (idle < RECENT_IO) recent = true;
-		snprintf(path, sizeof path, "/sys/block/%s/queue/rotational", e->d_name);
-		if (read_file(path, buf, sizeof buf) < 1 || buf[0] != '1') continue; // SSD
-		if (!d->asleep && conf.spindown_min > 0 && idle >= conf.spindown_min * 60) sleep_disk(d);
+		if (!d->tried && !d->sleeper && conf.spindown_min > 0 && idle >= conf.spindown_min * 60) sleep_disk(d);
 	}
 	if (dir) closedir(dir);
 	for (int i = 0; i < MAX_DISKS; i++)
@@ -532,9 +541,9 @@ static int run(void)
 		const char *l = choose_light();
 		if (strcmp(l, light) || resend) send_pic(l);
 		light = l;
-		if (check_disks() && now() >= next_smart) {
+		if (check_disks() && now() >= next_smart && !smart) {
 			next_smart = now() + SMART_EVERY;
-			spawn((const char *const[]){ "/usr/lib/feather/feather-tool", "smart", NULL });
+			smart = spawn((const char *const[]){ "/usr/lib/feather/feather-tool", "smart", NULL });
 		}
 		check_link();
 		write_state(fan, light);

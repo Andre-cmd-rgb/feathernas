@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -23,7 +24,7 @@ import urllib.request
 import zlib
 
 import emu
-from emu import Disk, Nas, settings_block
+from emu import Disk, Nas, mark, settings_block
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = []
@@ -91,8 +92,16 @@ class Suite:
 
     def up(self, seconds=300):
         s = self.nas.healthy(seconds)
-        check(s, "did not become healthy; last lines: " + self.nas.console()[-1500:])
+        check(s, "did not become healthy; " + self.why())
+        # Then it confirms this version, which takes a few seconds more, or waits for a person at the very first start
+        check(self.nas.wait(lambda: {"healthy", "first-start"} & set(self.nas.ssh("ls /run/feather").split()), 90), "ready, but never confirmed")
         return s
+
+    def why(self):
+        try:
+            return "log: " + self.nas.ssh("dmesg | head -3; dmesg | wc -l; dmesg | grep -v 'Child connection\\|Pubkey auth\\|Exit (root)' | tail -60; ps | tail -40", seconds=60)
+        except subprocess.TimeoutExpired:
+            return "console: " + self.nas.console()[-1500:]
 
     # A NAS with a mirror and one account. Later tests go on with it
     def mirror(self):
@@ -126,6 +135,11 @@ class Suite:
         got = n.start(disks=disks, **k)
         check(got != "QTS", "the boot loader fell back to QTS")
         return self.up()
+
+    def boot(self, disks, **k):
+        """Through the boot loader, also when it is QNAP's turn first."""
+        got = self.nas.start(disks=disks, **k)
+        return got if got != "QTS" else self.nas.start(disks=disks, **k)
 
     def synced(self, seconds=600):
         n = self.nas
@@ -569,12 +583,14 @@ def no_example(s):
     shares = lambda: subprocess.run(["smbclient", "-g", "-L", "//127.0.0.1", "-p", str(n.ports[445]), "-U", f"nas%{PW}", "-m", "SMB3"], capture_output=True, text=True, timeout=60).stdout
     disks_ = lambda: sorted(re.findall(r"^Disk\|([^|]*)", shares(), re.M))
     check(disks_() == ["Files"], f"shares: {shares()}")
-    n.sh("printf '\\n[example]\\n\\tpath = /tmp\\n[Etc]\\n path=/etc\\n[Up]\\n\\tpath = /srv/data/../../etc\\n[Second]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; /usr/lib/feather/settings save")
+    n.sh("printf '\\n[example]\\n\\tpath = /tmp\\n[Etc]\\n path=/etc\\n[Up]\\n\\tpath = /srv/data/../../etc\\n[Second]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; sed -i 's/smb3 encryption = .*/smb3 encryption = mandatory/' /etc/ksmbd/ksmbd.conf; /usr/lib/feather/settings save")
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
     check(n.sh("grep '^\\[' /etc/ksmbd/ksmbd.conf") == "[global]\n[Files]\n[Second]", n.sh("grep '^\\[' /etc/ksmbd/ksmbd.conf"))
     check(disks_() == ["Files", "Second"], f"shares: {shares()}")
+    want = "auto" if "+dataplane" in n.sh("uname -r") else "disabled"
+    check(n.sh("grep 'smb3 encryption =' /etc/ksmbd/ksmbd.conf").strip() == f"smb3 encryption = {want}", "a stored encryption setting survived")
     check("example" not in n.sh("cat /run/feather/state.json"), "the page still lists it")
 
 
@@ -592,6 +608,11 @@ def setup(s):
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     check([x["state"] for x in d["disks"]] == ["member", "member"] and d["modes"] == [], f"{d}")
     check(s.a.has_area() and s.b.has_area(), "the boot area did not survive the setup")
+    # The test put settings without a mark on the disks, like version .4. Now they have the mark of this NAS
+    check([d.settings()[-1][1] for d in (s.a, s.b)] == [mark()] * 2, f"marks: {[(b[0], b[1]) for d in (s.a, s.b) for b in d.settings()]}")
+    check(re.search(r"^rootfs / \S+ \S*nosuid", n.sh("cat /proc/mounts"), re.M), "programs can still become root: " + n.sh("grep ' / ' /proc/mounts"))
+    check(n.sh("cat /proc/sys/kernel/randomize_va_space") == "2", "address randomization")
+    check(n.sh("readlink -f /etc/resolv.conf; ls /tmp | grep -c resolv || true") == "/run/feather/resolv.conf\n0", "resolv.conf: " + n.sh("ls -l /etc/resolv.conf"))
     check(n.sh("/usr/lib/feather/boot-ctl state").startswith("default=a next=a trial=0"), "boot state")
     check(n.ssh("/usr/lib/feather/disks setup single sdb") == "" and n.code != 0, "a second setup must be refused")
 
@@ -601,7 +622,14 @@ def smb(s):
     n = s.mirror()
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 24 << 20, 1)
-    for prot in ("sign", "off", "encrypt"):
+    # Encryption is only allowed with a kernel that can do it safely on the NAS's processor
+    safe = "+dataplane" in n.sh("uname -r")
+    check(f"smb3 encryption = {'auto' if safe else 'disabled'}" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "encryption setting")
+    if not safe:
+        out = n.smb("put src.bin secret.bin; get secret.bin back.bin", protection="encrypt")
+        check(n.code != 0 and n.ssh("ls /srv/data/Files/secret.bin") == "", f"encryption was not refused: {out}")
+    note("SMB3 encryption", "works" if safe else "refused, as it must be with this kernel")
+    for prot in ("sign", "off", "encrypt") if safe else ("sign", "off"):
         for version in ("SMB3_11", "SMB3_00"):
             back = os.path.join(n.work, "back.bin")
             out = n.smb(f"put src.bin {prot}-{version}.bin; get {prot}-{version}.bin back.bin", protection=prot, version=version)
@@ -653,6 +681,12 @@ def ports(s):
     near.mine.add("10.0.2.99")
     got = near.scan("10.0.2.15", "8.8.4.4", want + [5353, 5355, 8080], mac)
     check(got == [], f"open for the internet: {got}")
+    # A sender can choose its port: answers of DNS and time servers must not be a way to our own services
+    ask = b"\0\x07\0\0\0\x01\0\0\0\0\0\0\x0afeathernas\0\0\x01\0\x01"
+    ip = bytes([10, 0, 2, 15])
+    check(near.ask_udp("10.0.2.77", 53, "10.0.2.15", 5355, ask, ip), "no LLMNR answer inside the network: this check proves nothing")
+    for port in (53, 123):
+        check(not near.ask_udp("8.8.4.4", port, "10.0.2.15", 5355, ask, ip, mac=mac), f"a packet from the internet, port {port}, reached a service")
     listening = n.sh("netstat -lntu | awk 'NR > 2{print $1, $4}' | sort -u")
     note("Listening sockets", listening.replace("\n", ", "))
 
@@ -680,6 +714,54 @@ def names(s):
              '</soap:Header><soap:Body><wsd:Probe><wsd:Types>wsdp:Device</wsd:Types></wsd:Probe></soap:Body></soap:Envelope>').encode()
     a = near.ask_udp("10.0.2.77", 50124, "239.255.255.250", 3702, probe, b"ProbeMatches")
     check(a, "no answer to a WS-Discovery probe")
+
+
+@test("Broken or hostile devices: silent connections, floods, bad packets")
+def hostile(s):
+    n = s.mirror()
+    near = n.near
+    check(near.who_has("10.0.2.15", "10.0.2.77"), "no ARP answer")
+    # A1: one device opens 40 connections to the file server and says nothing
+    # QEMU's own network sees these connections too, does not know them and would end them
+    n.sh("nft insert rule ip feather input ip saddr 10.0.2.77 'tcp flags & rst != 0' drop")
+    got = near.connect_silently("10.0.2.15", "10.0.2.77", 445, 40)
+    held = int(n.sh("netstat -tn | grep ':445 ' | grep 10.0.2.77 | grep -c ESTABLISHED || true"))
+    check(got >= 30 and 1 <= held <= 8, f"{got} opened, {held} held")
+    for i in range(3):
+        out = n.smb("ls")
+        check(n.code == 0, f"nobody else can log in: {out}; {n.ssh('dmesg | grep -v netstat | tail -40')}")
+    note("40 silent connections from one address", f"{held} are kept, others can still log in")
+    near.keep_open = False
+
+    # A2: answers to questions that nobody has asked. mDNS remembers them
+    pid = n.sh("pidof mdnsd; pidof wsdd2").split()
+    rss = lambda name: int(n.sh(f"awk '/^VmRSS/{{print $2}}' /proc/$(pidof {name})/status"))
+    before = rss("mdnsd")
+    mac = bytes([1, 0, 0x5e, 0, 0, 251])
+    for i in range(3500):
+        rr = b"".join(b"\x20" + hashlib.md5(b"%d-%d" % (i, k)).hexdigest().encode() + b"\x05local\0\0\x01\0\x01\0\0\x11\x94\0\x04\x0a\0\0\x01" for k in range(24))
+        m = struct.pack(">HHHHHH", 0, 0x8400, 0, 24, 0, 0) + rr
+        near.send_ip(mac, "10.0.2.77", "224.0.0.251", 17, struct.pack(">HHHH", 5353, 5353, 8 + len(m), 0) + m)
+        if i % 20 == 19:
+            time.sleep(0.03)
+    time.sleep(3)
+    after = rss("mdnsd")
+    check(5000 < after < 8000, f"memory of mdnsd: {before} -> {after} KB")
+    q = struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"\x0afeathernas\x05local\0\0\x01\0\x01"
+    check(n.wait(lambda: near.ask_udp("10.0.2.77", 5353, "224.0.0.251", 5353, q, bytes([10, 0, 2, 15])), 60), "mDNS does not answer any more")
+    note("84,000 invented names", f"mdnsd went from {before} to {after} KB, its limit is 6 MB, and still answers")
+    check("8000000" in n.sh("grep 'Max data size' /proc/$(pidof wsdd2)/limits"), "wsdd2 has no limit")
+
+    # C11: names that run over the end of the packet
+    r = random.Random(4)
+    head = struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0)
+    for i in range(300):
+        body = [b"\xbf", b"\x0afeather", b"\x0afeathernas", b"\x0afeathernas\0", b"\x0afeathernas\0\0\x01\0", b"\x01a" * 40 + b"\xbf"][i % 6] + (r.randbytes(r.randrange(3)) if i > 60 else b"")
+        near.send_ip(near.arp["10.0.2.15"], "10.0.2.77", "10.0.2.15", 17, struct.pack(">HHHH", 50000 + i, 5355, 8 + 12 + len(body), 0) + head + body)
+    time.sleep(2)
+    q = head + b"\x0afeathernas\0\0\x01\0\x01"
+    check(near.ask_udp("10.0.2.77", 50999, "10.0.2.15", 5355, q, bytes([10, 0, 2, 15])), "LLMNR does not answer any more")
+    check(n.sh("pidof mdnsd; pidof wsdd2").split() == pid, "one of the two was started again")
 
 
 @test("Restart keeps settings, account and data")
@@ -864,7 +946,8 @@ def update(s):
     n = s.mirror()
     good = make_update(s, s.image, "2099.01.01")
     # The running image trusts another key; for this test it gets ours. Root's file system is only RAM
-    use_key = f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub"
+    # As the second of two keys, like the spare one
+    use_key = f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} >> /etc/feather-update.pub"
 
     def install(data, name="u.img"):
         n.sh(f"cat > /tmp/{name}", data=data)
@@ -872,6 +955,7 @@ def update(s):
     # The image as it is delivered: it has the owner's key and takes nothing that this test has signed
     key = open(os.path.join(HERE, "..", "rootfs", "update.pub")).read().strip()
     check(n.sh("cat /etc/feather-update.pub") == key, "the key in the image is not rootfs/update.pub")
+    check(re.fullmatch(r"[0-9a-f]{64}\n[0-9a-f]{64}", key), "the image should have two keys, the main one and the spare one")
     slot_b = s.a.read(emu.L["AREA_LBA"] + emu.L["SLOT_b"], 16)
     before = n.sh("/usr/lib/feather/update status")
     out = install(good)
@@ -932,6 +1016,57 @@ def update(s):
     n.is_mirror = True
 
 
+@test("Update between two real versions with different kernels, and back")
+def update_between(s):
+    """OTHER_IMAGE: a second image. This one starts first, gets the other as an update, and comes back."""
+    path = os.environ.get("OTHER_IMAGE")
+    if not path:
+        note("Update between two versions", "SKIPPED, no second image (OTHER_IMAGE)")
+        return
+    other = open(path, "rb").read()
+    version = lambda raw: raw[32:64].rstrip(b"\0").decode().removeprefix("feathernas-")
+    n = s.mirror()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 24 << 20, 1)
+    n.smb("put src.bin keep.bin")
+    make_update(s, s.image, "2099.09.09")  # makes the test's key if there is none
+    raw = os.path.join(s.work, "update-other.uimg")
+    open(raw, "wb").write(other)
+    env = dict(os.environ, FEATHER_SIGNING_KEY=open(os.path.join(s.work, "sign.key")).read())
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", raw, raw + ".fth", "other"], env=env, check=True, capture_output=True)
+    what = "grep VERSION /etc/feather-release; uname -r; grep 'smb3 encryption =' /etc/ksmbd/ksmbd.conf"
+
+    def works(image, slot):
+        s.up()
+        got = n.sh(what).split("\n")
+        check(got[0] == "VERSION=" + version(image), f"{got}, expected {version(image)}")
+        safe = "+dataplane" in got[1]
+        check(got[2].strip() == f"smb3 encryption = {'auto' if safe else 'disabled'}", f"{got}")
+        for prot in ("sign", "off") + (("encrypt",) if safe else ()):
+            out = n.smb("get keep.bin back.bin; put src.bin new.bin", protection=prot)
+            check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want and n.sh("sha256sum /srv/data/Files/new.bin").startswith(want), f"{got} {prot}: {out}")
+        if not safe:
+            n.smb("ls", protection="encrypt")
+            check(n.code != 0, f"{got}: encryption was not refused")
+        st = json.loads(n.sh("/usr/lib/feather/update status"))
+        check(st["slot"] == slot and st["state"] == "good", f"{st}")
+        return f"{got[0][8:]} ({got[1]})"
+    trail = [works(s.image, "a")]
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
+    out = n.ssh("FORCE=1 /usr/lib/feather/update install /tmp/u.img", seconds=200) + n.err
+    check(n.code == 0, f"install: {out}")
+    n.reboot()
+    check(n.start(disks=[s.a, s.b]) == "b", "the other version was not started")
+    trail.append(works(other, "b"))
+    n.sh("/usr/lib/feather/update rollback", seconds=300)
+    n.reboot()
+    check(n.start(disks=[s.a, s.b]) == "a", "going back did not start the first version")
+    trail.append(works(s.image, "a"))
+    check(s.status()["state"] == "ok", f"{s.status()}")
+    n.is_mirror = True
+    note("Update between two versions", " -> ".join(trail))
+
+
 @test("Update check and download from a server")
 def update_server(s):
     import http.server
@@ -939,8 +1074,27 @@ def update_server(s):
     n = s.mirror()
     data = make_update(s, s.image, "2099.02.01")
 
+    sent = []
+
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/endless":
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for i in range(4000):
+                        self.wfile.write(data[:512] + bytes(65024) if i == 0 else bytes(65536))
+                        sent.append(i)
+                except OSError:
+                    pass
+                return
+            if self.path == "/page":
+                page = b"<html>Please log in to the hotel network" + b" " * 2000
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                return
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -955,7 +1109,31 @@ def update_server(s):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     n.reboot()
     s.again([s.a, s.b], neighbour=False, host=True)
-    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; echo 'url = http://10.0.2.2:{srv.server_port}/f.img' > /etc/feather/update.conf")
+    server = lambda path: n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/{path}' > /etc/feather/update.conf")
+    not_ours = "not from featherNAS"
+    # Signed by somebody else: an attack must not look like "nothing new"
+    server("f.img")
+    out = n.ssh("/usr/lib/feather/update check")
+    check(n.code == 1 and not_ours in n.err and json.loads(out)["version"] == "" and not_ours in n.sh("cat /run/feather/alerts/update"), f"wrong signature: {n.code} {out} {n.err}")
+    out = n.ssh("/usr/lib/feather/update install", seconds=300)
+    check(n.code == 1 and "signature is wrong" in n.err, f"wrong signature: {out} {n.err}")
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")
+    # An error page is not an attack
+    n.sh("/usr/lib/feather/update check; [ ! -e /run/feather/alerts/update ]")
+    server("page")
+    out = n.ssh("/usr/lib/feather/update check")
+    check(n.code == 1 and not_ours in n.err and n.sh("ls /run/feather/alerts") == "", f"web page instead of an update: {n.code} {n.err}")
+    # An answer without an end. Whatever talks to the server has no rights
+    server("endless")
+    n.sh("(/usr/lib/feather/update install > /tmp/end.log 2>&1; echo code $? >> /tmp/end.log) > /dev/null 2>&1 &")
+    who = n.wait(lambda: n.ssh("awk '/^Uid/{print $2, $3}' /proc/$(pidof wget | cut -d' ' -f1)/status"), 20, 0.3)
+    check(who == "901 901", f"wget runs as {who!r}")
+    check(n.wait(lambda: "code" in n.sh("cat /tmp/end.log"), 200, 2), "the endless download did not end")
+    out = n.sh("cat /tmp/end.log; df -k /run | awk 'NR == 2{print $3}'; ls /run/feather | grep -c update.d || true")
+    check("code 1" in out and "incomplete" in out and int(out.split()[-2]) < 2000 and out.split()[-1] == "0", f"after an endless answer: {out}")
+    check(len(sent) < 400, f"{len(sent) / 16:.0f} MB were sent")
+    note("Update server with a wrong signature, a web page, an endless answer", f"refused with a message; the endless one ended after {len(sent) / 16:.0f} MB")
+    server("f.img")
     got = json.loads(n.sh("/usr/lib/feather/update check"))
     check(got["online"] and got["version"] == "2099.02.01" and got["notes"] == "Test 2099.02.01" and got["bytes"] == len(data) - 512, f"{got}")
     out = n.sh("/usr/lib/feather/update install", seconds=300)
@@ -968,6 +1146,278 @@ def update_server(s):
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+# --- Disks and settings of another NAS, and of older versions ---
+
+KEEP = "/usr/lib/feather/settings save"
+NAME = "cat /etc/hostname; cat /run/feather/settings; ls /run/feather/alerts"
+
+
+def pack(s, name, **more):
+    files = {"etc/hostname": (name.encode() + b"\n", 0o644), "root/.ssh/authorized_keys": (s.pub, 0o600)}
+    files.update({k.replace("__", "/"): (v.encode(), 0o600) for k, v in more.items()})
+    return files
+
+
+def area(disk, *parts):
+    """What another NAS has in the boot area: its settings and systems, without the start markers."""
+    a = emu.L["AREA_LBA"]
+    return hashlib.sha256(disk.read(a + emu.L["SETTINGS_0"], emu.L["AREA_SECTORS"] - emu.L["SETTINGS_0"])).hexdigest()
+
+
+@test("A disk from another NAS: our settings stay, nothing is written to it")
+def foreign_settings(s):
+    evil = {"etc__feather__data.conf": "mode=single\nuuid=1\ntouch /run/evil\n", "etc__feather__buttons__copy": "#!/bin/sh\ntouch /run/evil\n"}
+    seen = {}
+    # left: is the foreign disk in the bay where U-Boot looks first? None: it is put in while the NAS runs
+    for left, owner in ((False, mark(emu.OTHER_MAC)), (True, mark(emu.OTHER_MAC)), (None, mark(emu.OTHER_MAC)), (False, None)):
+        what = f"{'marked' if owner else 'without a mark'}, {'left' if left else 'plugged in later' if left is None else 'right'}"
+        n = s.fresh("foreign")
+        ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
+        ours.make_area(s.image, "a", settings_block(pack(s, "ours"), 5, mark()), confirmed=True)
+        theirs.make_area(s.image, "a", settings_block(pack(s, "stranger", **evil), 901, owner), confirmed=True)
+        if left is None:
+            n.start(disks=[ours, None], late=theirs)
+        else:
+            n.start(disks=[theirs, ours] if left else [ours, theirs])
+        before, all_ = area(theirs), theirs.digest()  # after U-Boot has changed its marker
+        s.up()
+        if left is None:
+            check("foreign" not in n.sh("cat /run/feather/foreign"), "too early")
+            n.plug()
+        check(n.wait(lambda: "another featherNAS" in n.ssh("cat /run/feather/alerts/foreign-*"), 60, 2), f"{what}: no message: {n.ssh('cat /run/feather/foreign; dmesg | tail -20')}")
+        got = n.sh(NAME)
+        check(got.startswith("ours\nloaded\nforeign-sd"), f"{what}: {got}")
+        check(n.ssh("ls /run/evil") == "", f"{what}: something from the foreign disk was run")
+        n.sh("echo hello > /etc/feather/some-setting; " + KEEP)
+        n.sh("/usr/lib/feather/settings judge; /usr/lib/feather/boot-ctl good")
+        check(ours.settings()[-1][0] >= 6 and ours.settings()[-1][1] == mark() and "etc/feather/some-setting" in ours.settings()[-1][2], f"{what}: our settings were not stored")
+        check(ours.flag("a") == "FN1+", f"{what}: our own marker: {ours.flag('a')}")
+        n.reboot()
+        check(before == area(theirs) and all_ == theirs.digest(), f"{what}: the foreign disk was written")
+        # From now on U-Boot starts our disk, wherever it is
+        n.start(disks=[theirs, ours] if left else [ours, theirs])
+        s.up()
+        got = n.sh(NAME)
+        check(got.startswith("ours\nloaded\nforeign-sd") and before == area(theirs), f"{what}, second start: {got}")
+        seen[what] = "left alone"
+    # Now somebody decides to use it. (This last one has no mark, and its number is far above ours)
+    n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+    check(n.sh("ls /run/feather/alerts") == "" and "foreign" not in n.sh("cat /run/feather/foreign"), "still a message")
+    for d in (ours, theirs):
+        b = d.settings()
+        check([x[1] for x in b] == [mark()] * 2 and all(x[2]["etc/hostname"] == b"ours\n" for x in b) and b[-1][0] > 901, f"after the setup: {[(x[0], x[1]) for x in b]}")
+    n.sh("/usr/lib/feather/boot-ctl good")
+    n.reboot()
+    check(n.start(disks=[None, theirs]) == "a", "the taken disk does not start")
+    s.up()
+    check(n.sh(NAME).startswith("ours\nloaded") and s.status()["state"] == "degraded", f"the taken disk alone: {n.sh(NAME)} {s.status()}")
+    note("Disk of another NAS with a higher number", "; ".join(f"{k}: {v}" for k, v in seen.items()) + "; set up on purpose: becomes ours completely")
+
+
+@test("Only disks of another NAS: files, folders and accounts can be kept, but it asks first")
+def moved_disks(s):
+    n = s.mirror()
+    s.synced()
+    n.sh("rm -f /etc/feather/setup-done; echo altesnas > /etc/hostname; echo '#!/bin/sh' > /etc/feather/some-script; chmod +x /etc/feather/some-script; "
+         "mkdir -p /root/.ssh; cat /usr/share/feather/authorized_keys > /root/.ssh/authorized_keys; echo hello > /srv/data/Files/hello; "
+         f"printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; {KEEP}")
+    key = n.sh("sha256sum < /etc/dropbear/dropbear_ed25519_host_key")
+    n.reboot()
+    data = lambda: [hashlib.sha256(d.read(emu.L["AREA_LBA"] + emu.L["SETTINGS_0"], 256)).hexdigest() for d in (s.a, s.b)]
+    before = data()
+    slot = n.start(disks=[s.a, s.b], mac=emu.OTHER_MAC)
+    s.up()
+    b = Browser(n)
+    got = n.sh(NAME + "; mountpoint -q /srv/data || echo not mounted; ls /etc/feather /root/.ssh")
+    check(got.startswith("altesnas\nnowhere\nborrowed\nnot mounted"), got)
+    check("another NAS" in n.sh("cat /run/feather/alerts/borrowed"), "message")
+    check(not {"admin", "setup-done", "some-script", "data.conf", "authorized_keys"} & set(got.split()), f"too much was taken over: {got}")
+    check(n.sh("sha256sum < /etc/dropbear/dropbear_ed25519_host_key") != key, "the SSH key of the other NAS")
+    check("[Files]" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "folders")
+    n.sh("echo x > /etc/feather/x; " + KEEP)
+    check(before == data(), "settings were stored before anybody said so")
+    check(s.a.flag(slot) == s.b.flag(slot) == "FN1+", "this start was not confirmed")
+    # The setup page, as in a browser: a person at the NAS, a new login, and the question about the disks
+    check(b.ask("/api/hello")[1]["phase"] == "claim", f"{b.ask('/api/hello')}")
+    my = b.ask("/api/button", [("id", "")])[1]["id"]
+    n.sh("/usr/lib/feather/button-copy")
+    check(n.wait(lambda: b.ask("/api/button", [("id", my)])[1]["button"] == "yours", 20), "the button was not noticed")
+    code, j = b.ask("/api/claim", [("name", "robin"), ("password", PW), ("id", my)])
+    check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
+    b.do("disks", "adopt", d["disks"][0]["detail"])
+    check(n.wait(lambda: s.status()["state"] == "ok", 120, 2), f"adopt: {s.status()} {n.ssh('dmesg | tail -20')}")
+    check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 60, 2), f"{b.ask('/api/live')}")
+    b.do("setup", "finish")
+    out = n.smb("get hello back.txt")
+    check(n.code == 0 and open(os.path.join(n.work, "back.txt")).read() == "hello\n", f"the old account on the old folder: {out}")
+    for x in (s.a, s.b):
+        check([q[1] for q in x.settings()] == [mark(emu.OTHER_MAC)] * 2, f"marks: {[(q[0], q[1]) for q in x.settings()]}")
+    n.reboot()
+    n.start(disks=[s.a, s.b], mac=emu.OTHER_MAC)
+    s.up()
+    got = n.sh(NAME)
+    check(got == "altesnas\nloaded" and s.status()["state"] == "ok", f"{got} {s.status()}")
+    b = Browser(n)
+    code, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
+    check(code == 200 and j.get("ok") and n.smb("ls") and n.code == 0, f"login: {code} {j}")
+    note("Both disks moved to another NAS", "name, folders, accounts and files are there, the login is new, nothing was written before the question was answered")
+    n.is_mirror = False
+
+
+@test("Network port dead or with an invented address: our settings stay ours")
+def no_address(s):
+    n = s.fresh("noaddress")
+    ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
+    ours.make_area(s.image, "a", settings_block(pack(s, "ours", etc__feather__admin="robin:x"), 5, mark()))
+    # U-Boot makes up an address like this one when its own settings are damaged
+    n.start(disks=[ours, None], mac="00:50:43:12:34:56")
+    s.up()
+    n.ssh("/usr/lib/feather/boot-ctl good first")
+    check(n.sh(NAME) == "ours\nloaded" and n.sh("ls /etc/feather/admin; ls /root/.ssh"), f"invented address: {n.sh(NAME)}")
+    n.sh("echo one > /etc/feather/some-setting; " + KEEP)
+    b = ours.settings()[-1]
+    check(b[1] == mark() and b[2]["etc/feather/some-setting"] == b"one\n", f"the mark changed: {b[:2]}")
+    n.reboot()
+    n.start(disks=[ours, None])
+    s.up()
+    check(n.sh(NAME + "; cat /etc/feather/some-setting") == "ours\nloaded\none", f"normal again: {n.sh(NAME)}")
+    n.reboot()
+    # No port at all. Nobody can log in, but the settings are loaded and stay as they are
+    n.start(disks=[ours, None], nic=False, neighbour=False, dhcp=False, extra="ignore_loglevel")
+    check(n.wait(lambda: "settings: loaded" in n.console(), 200, 2), "dead port: " + n.console()[-800:])
+    time.sleep(20)
+    n.kill()
+    check([q[1] for q in ours.settings()][-1] == mark() and "borrowed" not in n.console(), "dead port: the settings were changed")
+    # An invented address, and disks of two NASes: nobody can tell which is ours. Then neither is written
+    theirs.make_area(s.image, "a", settings_block(pack(s, "stranger"), 901, mark(emu.OTHER_MAC)))
+    s.boot([ours, theirs], mac="00:50:43:12:34:56")
+    before = area(ours), area(theirs)
+    s.up()
+    n.sh("echo two > /etc/feather/some-setting; " + KEEP)
+    check(before == (area(ours), area(theirs)), "a disk was written without knowing whose it is")
+    n.reboot()
+    s.boot([ours, theirs])
+    s.up()
+    check(n.sh(NAME + "; cat /etc/feather/some-setting") == "ours\nloaded\nforeign-sdb\none", f"normal again, with a foreign disk: {n.sh(NAME)}")
+    note("Network port without an address of its own", "settings are used and keep their mark; with disks of two NASes nothing is written until the port works again")
+
+
+@test("Our disk comes only after the start: its settings are not overwritten")
+def late_settings(s):
+    n = s.fresh("latesettings")
+    ours = s.disk("ours.img")
+    ours.make_area(s.image, "a", settings_block(pack(s, "ours"), 5, mark()))
+    n.start(image=s.image, late=ours)
+    check(n.reachable(), "SSH")
+    check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 60, 200, 3), "time")
+    check(n.sh("cat /run/feather/settings") == "nowhere", "settings without a disk")
+    before = area(ours)
+    n.plug()
+    check(n.wait(lambda: "Restart the NAS" in n.ssh("cat /run/feather/alerts/settings-late"), 60, 2), f"no message: {n.ssh('dmesg | tail -20')}")
+    n.ssh("echo x > /etc/feather/x; " + KEEP)
+    check(n.code == 1 and before == area(ours), f"empty settings were stored over the real ones: {n.code}")
+    n.reboot()
+    n.start(disks=[ours])
+    s.up()
+    n.ssh("/usr/lib/feather/boot-ctl good first")
+    check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
+
+
+@test("From version 2026.12.24.4 to this one and back, before and after the setup")
+def from_four(s):
+    """OLD_IMAGE: the real .4 on the emulator's kernel. It writes no mark and ignores ours."""
+    path = os.environ.get("OLD_IMAGE")
+    if not path:
+        note("Update from version .4", "SKIPPED, no image (OLD_IMAGE)")
+        return
+    old = open(path, "rb").read()
+    make_update(s, s.image, "2099.09.09")  # makes the test's key if there is none
+    raw = os.path.join(s.work, "update-this.uimg")
+    open(raw, "wb").write(s.image)
+    env = dict(os.environ, FEATHER_SIGNING_KEY=open(os.path.join(s.work, "sign.key")).read())
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", raw, raw + ".fth", "this"], env=env, check=True, capture_output=True)
+    version = lambda i: "VERSION=" + i[32:64].rstrip(b"\0").decode().removeprefix("feathernas-")
+    host = "sha256sum < /etc/dropbear/dropbear_ed25519_host_key"
+    trail = []
+
+    def now(image, slot, disks, name, marked):
+        s.up()
+        check(n.sh("grep VERSION /etc/feather-release") == version(image), n.sh("cat /etc/feather-release"))
+        got = n.sh(NAME)
+        check(got == f"{name}\nloaded", f"{version(image)}: {got}")
+        check(n.sh(host) == key, f"{version(image)}: another SSH key, so the settings are not the same")
+        b = [d.settings()[-1] for d in disks]
+        check(all((q[1] == mark()) == marked for q in b) and b[0][0] == b[1][0], f"{version(image)}: marks {[(q[0], q[1]) for q in b]}")
+        st = json.loads(n.sh("/usr/lib/feather/update status"))
+        check(st["slot"] == slot and st["state"] == "good", f"{st}")
+        trail.append(f"{version(image)[8:]}, settings {b[0][0]}{' with' if marked else ' without'} mark")
+        return b[0][0]
+
+    for finished in (False, True):
+        n = s.fresh("four")
+        disks = [s.disk("a.img"), s.disk("b.img")]
+        for d in disks:
+            d.make_area(old, "a", s.seed())
+        check(n.start(disks=disks) == "a", "boot loader")
+        check(n.reachable(), "SSH")
+        if finished:
+            b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
+            after_setup(s, n, b)
+            name = "wohnzimmer"
+        else:
+            name = "feathernas"
+        s.up()
+        n.sh("/usr/lib/feather/boot-ctl good first; " + KEEP)
+        key = n.sh(host)
+        code = n.ssh("cat /etc/feather/setup-code")
+        first = now(old, "a", disks, name, False)
+        trail[-1] = f"{'after' if finished else 'before'} the setup: " + trail[-1]
+        n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
+        out = n.ssh("FORCE=1 /usr/lib/feather/update install /tmp/u.img", seconds=200) + n.err
+        check(n.code == 0, f"install: {out}")
+        n.reboot()
+
+        def fine(image):
+            """The page and the files, as the owner sees them"""
+            if not finished:
+                check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and n.ssh("cat /etc/feather/setup-code") == code, "the setup page")
+                return
+            b = Browser(n)
+            c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
+            check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
+            after_setup(s, n, b)
+            check(s.status()["state"] == "ok", f"{s.status()}")
+        check(n.start(disks=disks) == "b", "the new version was not started")
+        second = now(s.image, "b", disks, name, True)
+        check(first < second <= first + 2, f"marked more than once: {first} -> {second}")
+        fine(s.image)
+        # The way back. The old version reads the settings with the mark, and stores some without
+        n.sh("/usr/lib/feather/update rollback", seconds=300)
+        n.reboot()
+        check(n.start(disks=disks) == "a", "going back")
+        now(old, "a", disks, name, True)
+        fine(old)
+        for i in range(2 if finished else 1):  # one or both places without a mark
+            n.sh(f"echo {i} > /etc/feather/some-setting; {KEEP}")
+        third = now(old, "a", disks, name, False)
+        n.sh("/usr/lib/feather/update rollback", seconds=300)
+        n.reboot()
+        check(n.start(disks=disks) == "b", "forward again")
+        now(s.image, "b", disks, name, True)
+        check(n.sh("cat /etc/feather/some-setting") == ("1" if finished else "0"), "what the old version stored is lost")
+        fine(s.image)
+        check(disks[0].settings()[-1][0] > third, "number")
+        # And the next start writes nothing
+        last = disks[0].settings()[-1][0]
+        n.reboot()
+        n.start(disks=disks)
+        now(s.image, "b", disks, name, True)
+        check(disks[0].settings()[-1][0] == last, "stored again without a change")
+    note("Update from version .4 and back", " -> ".join(trail))
 
 
 # --- Board, watchdog, faults ---
@@ -997,9 +1447,10 @@ def board(s):
     check(n.wait(lambda: pic.last("status") == "status-green", 20), "the alarm did not end")
     pic.send(0x40)
     check(n.ended() == "off", "the power button did not switch off")
-    check("stopped" in n.console(), "not a clean end")
     check(pic.last("fan") == "fan-high", f"fan at the end: {pic.last('fan')}")
     s.again([s.a, s.b])
+    log = n.sh("dmesg")
+    check("not clean" not in log and "recovering journal" not in log and s.status()["action"] == "idle", "the power button did not leave the disks clean")
     n.is_mirror = True
 
 
@@ -1022,6 +1473,59 @@ def watchdog(s):
     check("WATCHDOG" in n.events, f"events: {n.events}")
     s.again([s.a, s.b])
     check(s.status()["state"] == "ok", f"{s.status()}")
+    n.is_mirror = True
+
+
+@test("No program can be started any more: the watchdog resets the box")
+def no_programs(s):
+    n = s.mirror()
+    # The sign of life that feather-board looks for once a minute. It does not depend on any disk
+    n.sh("mv /bin/true /bin/true.gone")
+    t = time.time()
+    check(n.ended(600) == "reset" and "WATCHDOG" in n.events, f"no reset: {n.events}")
+    note("From the last program that could be started to the reset", f"{(time.time() - t) / 60:.1f} min")
+    s.again([s.a, s.b])
+    n.is_mirror = True
+
+
+@test("A disk of the mirror falls silent: no reset, the page answers")
+def silent_disk(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    b = Browser(n)
+    m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("/usr/lib/feather/feather-ctl admin code"))
+    code, j = b.ask("/api/claim", [("name", "robin"), ("password", PW), ("code", m.group(1))])
+    check(code == 200, f"login: {code} {j}")
+    seen = []
+    for seconds, both in ((25, False), (25, True)):
+        for wait in (1, 2, 3, 5):  # the kernel writes its notes about the mirror some seconds after a small write
+            what = f"{'both disks' if both else 'one disk'} silent for {seconds} s, {wait} s after a small write"
+            n.sh("dd if=/dev/zero of=/srv/data/Files/s bs=64k count=20 conv=fsync 2> /dev/null; "
+                 f"dd if=/dev/zero of=/srv/data/Files/s2 bs=64k count=1 seek={int(time.time()) % 9000} conv=fsync 2> /dev/null", seconds=200)
+            time.sleep(wait)
+            n.fault(1, silent=True)
+            if both:
+                n.fault(0, silent=True)
+            start, worst = time.time(), 0
+            while time.time() - start < seconds and n.alive():
+                t = time.time()
+                code, j = b.ask("/api/live", seconds=60)
+                check(code == 200, f"{what}: page: {code}")
+                worst = max(worst, time.time() - t)
+                time.sleep(1)
+            n.fault(0)
+            n.fault(1)
+            time.sleep(8)
+            check(n.alive(), f"{what}: the NAS was reset, {n.events}")
+            check(worst < 8, f"{what}: the page stood still for {worst:.0f} s")
+            seen.append(worst)
+            check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"{what}: the mirror did not recover: {s.status()}")
+    check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"light: {n.pic.last('status')}")
+    note("A disk that does not answer for 25 s, 8 times", f"no reset, the page answered within {max(seen):.1f} s")
+    n.reboot()
+    s.again([s.a, s.b])
     n.is_mirror = True
 
 
@@ -1086,9 +1590,18 @@ def smart(s):
 def no_dhcp(s):
     n = s.fresh("nodhcp")
     n.seed_flash(s.seed())
-    n.start(image=s.image, settings="flash", dhcp=False)
+    n.start(image=s.image, settings="flash", dhcp=False, extra="ignore_loglevel")
     near = n.near
     check(n.wait(lambda: near.conn and near.discovers, 200), "no DHCP request seen")
+    # Packets that claim to be shorter than their own headers
+    started = n.console().count("udhcpc: started")
+    for i in range(60):
+        body = struct.pack(">HHHH", 67, 68, (i % 28) - 20 & 0xffff, 0) + bytes(236) + b"\x63\x82\x53\x63" + bytes(60)
+        h = struct.pack(">BBHHHBBH", 0x45, 0, i % 28, 1, 0, 64, 17, 0) + emu.ip4("10.0.2.9") + b"\xff" * 4
+        near.out(b"\xff" * 6, 0x0800, h[:10] + struct.pack(">H", emu.checksum(h)) + h[12:] + body)
+        time.sleep(0.02)
+    time.sleep(2)
+    check(started == 1 and n.console().count("udhcpc: started") == 1, "a bad packet ended the DHCP client: " + n.console()[-400:])
     t = time.time()
     check(n.wait(lambda: near.who_has("169.254.100.100", "169.254.7.7", 1), 90), "no fallback address")
     note("From the first DHCP request to the fallback address", f"{time.time() - t:.0f} s, emulator")
@@ -1181,7 +1694,7 @@ def usb(s):
             check(j["skipped"] == 1 and "link" not in n.sh(f"ls '{folder}'"), "the link was copied")
         check(n.pic.last("usb") == "usb-off" and "usb-8hz" in n.pic.since(n.began), "USB light")
         check("usbstick" not in n.sh("cat /proc/mounts"), "the stick is still mounted")
-        check(n.sh(f"stat -c %U '{folder}'") == "feather-files", "owner")
+        check(n.sh(f"stat -c '%U %a' '{folder}' '/srv/data/USB copies'") == "feather-files 2770\nfeather-files 2770", "owner and rights")
         n.sh("/usr/lib/feather/usb-copy", seconds=200)
         check(int(n.sh("ls '/srv/data/USB copies' | wc -l")) >= 2, "the second copy did not get its own folder")
         n.sh("rm -rf '/srv/data/USB copies'")
@@ -1201,24 +1714,97 @@ def fifteen_minutes(s):
     note("No disk, nobody confirms: restart after", f"{(time.time() - n.began) / 60:.0f} min")
 
 
-@test("A new version that never becomes healthy goes back by itself after 10 minutes")
-def unhealthy(s):
+@test("A new version that does not work goes back by itself: page, network or file server dead, or never confirmed")
+def way_back(s):
+    """Every case with this image as it is, with the real times, each on its own copy of the disks and at the same time."""
     n = s.mirror()
+    s.synced()
     v = make_update(s, s.image, "2099.03.01")
     n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=v)
     was = n.slot_started
     n.sh("/usr/lib/feather/update install /tmp/u.img", seconds=200)
     n.reboot()
-    # Without a network port this start can never be confirmed
-    check(n.start(disks=[s.a, s.b], dhcp=False, neighbour=False, nic=False) != was, "the trial was not started")
-    got = n.ended(1100)
-    if got is None and "ready after" in n.console():
-        n.kill()
-        raise Failed("it became healthy without a network")
-    check(got == "reset", f"did not restart by itself: {n.console()[-300:]}")
-    check(n.start(disks=[s.a, s.b]) == was, "the old version was not started")
-    s.up()
+    # what to break, seconds until the restart, what the log says then
+    ten = "the new version does not work, going back to the old one"
+    cases = {"network dead": (None, 600, ten),
+             "page dead": ("sv stop web", 600, ten),
+             "file server dead": ("sv stop ksmbd", 600, ten),
+             "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
+    machines = {}
+    for name, (harm, after, words) in cases.items():
+        m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
+        m.mine = []
+        for d in (s.a, s.b):
+            m.mine.append(copy_of(d, m.work))
+        net = {} if harm else {"dhcp": False, "neighbour": False, "nic": False}
+        check(m.start(disks=m.mine, extra="ignore_loglevel", **net) != was, f"{name}: the trial was not started")
+        if harm:
+            check(m.reachable(), f"{name}: not reachable")
+            m.sh(harm)
+            check("healthy" not in m.sh("ls /run/feather").split(), f"{name}: the test was too slow, it was confirmed already")
+    try:
+        for name, (harm, after, words) in cases.items():
+            m = machines[name]
+            got = m.ended(max(1, after + 240 - (time.time() - m.began)))
+            took = time.time() - m.began
+            log = m.console()
+            check(got == "reset", f"{name}: no restart after {took:.0f} s. The log ends with: {log[-1500:]}")
+            check(words in log and "ready after" not in log, f"{name}: restarted for another reason: {log[-1500:]}")
+            check(took > after - 60, f"{name}: too early, after {took:.0f} s")
+            note(f"New version, {name}", f"restart after {took / 60:.1f} min")
+        for name, m in machines.items():
+            check(m.start(disks=m.mine) == was, f"{name}: the old version was not started")
+            check(m.healthy(), f"{name}: the old version does not come up")
+            st = json.loads(m.sh("/usr/lib/feather/update status"))
+            check(st["state"] == "rolled-back" and st["slot"] == was, f"{name}: {st}")
+            m.kill()
+    finally:
+        for m in machines.values():
+            m.kill()
+    s.again([s.a, s.b])
     n.is_mirror = True
+
+
+def copy_of(disk, folder):
+    path = os.path.join(folder, os.path.basename(disk.path))
+    subprocess.run(["cp", "--sparse=always", disk.path, path], check=True)
+    return Disk(path)
+
+
+@test("Idle: no access to the disks at all, before and after the setup")
+def idle(s):
+    minutes = int(os.environ.get("IDLE_MINUTES", "30"))
+
+    def quiet(n, disks, what):
+        n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
+        check(n.wait(lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == disks, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
+        time.sleep(5)
+        before = n.disk_access()
+        check(len(before) == disks and all(r > 0 for r, w in before), f"counting does not work: {before}")
+        time.sleep(minutes * 60)
+        after = n.disk_access()
+        check(before == after, f"{what}, {minutes} idle minutes: (reads, writes) {before} -> {after}; {n.ssh('dmesg | tail -20')}")
+        # Now somebody looks at the page: that shall not wake them either
+        for c in ("", "/usr/lib/feather/disks list", "/usr/lib/feather/disks status", "/usr/lib/feather/update status", "/usr/lib/feather/settings save",
+                  "/usr/lib/feather/looking || true", "/usr/lib/feather/feather-ctl disks scan"):
+            if c:
+                n.sh(c)
+            elif port_open(n.ports[80]):
+                Browser(n).ask("/api/hello")
+            now = n.disk_access()
+            check(before == now, f"{what}: {c or 'opening the page'!r} read from a sleeping disk: {before} -> {now}")
+        d = json.loads(n.sh("/usr/lib/feather/disks list"))
+        check(len(d["disks"]) == disks and all(x["model"] for x in d["disks"]), f"answers while asleep: {d}")
+        note(f"Idle, {what}", f"{minutes} minutes and a look at the page: no read, no write on any disk")
+    n = s.fresh("idle")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    s.up()
+    quiet(n, 2, "before the setup")
+    n = s.mirror()
+    s.synced()
+    quiet(n, 2, "with a mirror")
+    n.is_mirror = False
 
 
 # --- Report ---
@@ -1232,6 +1818,9 @@ def main():
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     s = Suite(open(a.image, "rb").read(), a.work)
+    for d in os.listdir(a.work):  # of an earlier run
+        if os.path.isdir(os.path.join(a.work, d)):
+            shutil.rmtree(os.path.join(a.work, d), ignore_errors=True)
     results = []
     for title, f in TESTS:
         if a.only and not re.search(a.only, f.__name__):
@@ -1246,12 +1835,24 @@ def main():
         except Exception as e:  # noqa: a broken test is a failed test
             r, why = "FAILED", f"{type(e).__name__}: {e}"
             traceback.print_exc()
-        if r != "ok" and s.nas:
+        # Keep the disks of a failed test for a look, delete all others at once
+        if s.nas and r != "ok":
+            s.nas.kill()
             s.nas.is_mirror = False  # the next test starts fresh
+            os.rename(s.nas.work, os.path.join(a.work, f"failed-{f.__name__}"))
+        for d in os.listdir(a.work):
+            p = os.path.join(a.work, d)
+            alive = s.nas and s.nas.work == p and (getattr(s.nas, "is_mirror", False) or s.nas.alive())
+            if os.path.isdir(p) and not d.startswith("failed-") and not alive:
+                shutil.rmtree(p, ignore_errors=True)
         results.append((title, r, why, time.time() - t, NOTES[first:]))
         print(f"{r:6}{title} ({time.time() - t:.0f} s) {why}", flush=True)
     if s.nas:
         s.nas.kill()
+        shutil.rmtree(s.nas.work, ignore_errors=True)
+    for d in os.listdir(a.work):
+        if d.startswith("update-"):
+            os.unlink(os.path.join(a.work, d))
     bad = sum(r != "ok" for _, r, *_ in results)
     if a.report:
         write_report(a.report, a.image, results, bad)

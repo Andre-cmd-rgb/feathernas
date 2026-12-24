@@ -23,6 +23,6 @@ for series in fixes "$@"; do
 		echo "$series: ${p##*/}"
 		patch -d "$dir.part" -p1 -s -N < "$p"
 	done
-	[ "$series" = fixes ] || echo "+$series" >> "$dir.part/localversion-feather"
+	[ "$series" = fixes ] || printf %s "+$series" >> "$dir.part/localversion-feather"
 done
 mv "$dir.part" "$dir"

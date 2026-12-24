@@ -11,5 +11,6 @@ slot=$(sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline)
 # then a restart is the way out
 [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ] || exit 0
 # It must have been confirmed in an earlier start, and no other version may be waiting for its trial
+/usr/lib/feather/settings judge
 case "$(/usr/lib/feather/boot-ctl state) " in *" next=$slot trial=0 "*) ;; *) exit 0 ;; esac
 /usr/lib/feather/boot-ctl good && echo "restart before the check was done: this version stays the one to start"

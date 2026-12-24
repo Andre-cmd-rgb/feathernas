@@ -1,6 +1,6 @@
 #!/bin/sh
 # Things that happen once, in order, before the services start. Nothing here waits for the network,
-# and only the settings wait (at most 15 s) for a disk, if that is where they are kept.
+# and only the settings wait (at most 45 s) for a disk, if that is where they are kept.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather
 exec > /dev/kmsg 2>&1
@@ -27,7 +27,7 @@ nft -f /etc/nftables.conf || echo "The firewall could not be started." > $run/al
 
 # What the kernel said before an unexpected restart
 if mount -t pstore pstore /sys/fs/pstore 2> /dev/null && ls /sys/fs/pstore/* > /dev/null 2>&1; then
-	cat /sys/fs/pstore/* > $run/last-crash
+	(umask 077; cat /sys/fs/pstore/* > $run/last-crash) # may hold the setup code
 	rm -f /sys/fs/pstore/*
 fi
 

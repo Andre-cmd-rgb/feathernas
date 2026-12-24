@@ -5,7 +5,9 @@ mount -t devtmpfs dev /dev 2> /dev/null
 exec < /dev/console > /dev/console 2>&1
 mount -t proc -o nosuid,nodev,noexec proc /proc
 mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
-mount -t tmpfs -o mode=755,nosuid,nodev,size=32M run /run
+# 64 MB: an update is downloaded, checked and stored here, with room for the largest one
+mount -t tmpfs -o mode=755,nosuid,nodev,size=64M run /run
+mount -o remount,nosuid / # nothing here needs a program that becomes root
 mkdir -p /run/feather/alerts
 
 # Fan first. The board controller also has a watchdog of its own that would cut the power

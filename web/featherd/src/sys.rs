@@ -1,4 +1,5 @@
-//! Live numbers from `/proc`, `/sys` and `/run`. Nothing in here makes a disk move, so they can sleep.
+//! Live numbers from `/proc`, `/sys` and `/run`. Nothing in here makes a disk move, so they can sleep. And nothing
+//! waits for one: a disk that does not answer must not stop the page (see `md.rs`).
 
 use feather_common::disk::{self, Place};
 use feather_common::json::Json;
@@ -127,7 +128,7 @@ impl Sys {
         self.run_file("network.good").exists()
     }
 
-    fn revision(&self, md: &str) -> String {
+    fn revision(&self, arrays: &[md::Array]) -> String {
         let mut h = 0xcbf2_9ce4_8422_2325;
         for f in WATCHED {
             let t = fs::metadata(self.run_file(f)).and_then(|m| m.modified()).ok();
@@ -140,12 +141,15 @@ impl Sys {
         for n in &names {
             h = mix(h, n.as_encoded_bytes());
         }
-        h = mix(h, md.lines().filter(|l| l.contains(" : ") || l.contains(" blocks")).collect::<String>().as_bytes());
+        for a in arrays {
+            // Not the progress, that changes all the time
+            h = mix(h, format!("{} {} {} {} {:?}", a.name, a.level, a.places, a.working, a.parts).as_bytes());
+        }
         format!("{h:x}")
     }
 
     pub fn live(&self, ms: u128) -> Json {
-        let mdstat = self.read("proc/mdstat");
+        let arrays = md::read(&self.root);
         let mounts = self.read("proc/self/mountinfo");
         let volumes = DATA.iter().filter(|d| mounts.lines().any(|l| l.split(' ').nth(4) == Some(d))).filter_map(|d| {
             let (used, total) = space(&self.root.join(&d[1..]))?;
@@ -172,13 +176,13 @@ impl Sys {
             "memory": memory(&self.read("proc/meminfo")).map_or(Json::Null, |(a, b, c)| Json::Arr([a, b, c].map(Json::num).into())),
             "net": net,
             "volumes": Json::Arr(volumes.collect()),
-            "arrays": Json::Arr(md::parse(&mdstat).iter().map(array).collect()),
+            "arrays": Json::Arr(arrays.iter().map(array).collect()),
             "chip": temp("temp_cpu"),
             "fan": Json::Bool(board.get("fan_ok").as_bool() != Some(false)),
             "sleep": board.get("disks").clone(),
             "alerts": Json::Arr(alerts.collect()),
             "job": self.json("job"),
-            "rev": Json::Str(self.revision(&mdstat)),
+            "rev": Json::Str(self.revision(&arrays)),
         }
     }
 
@@ -271,7 +275,9 @@ mod tests {
         put("proc/stat", STAT);
         put("proc/net/dev", NET);
         put("sys/class/net/eth0/speed", "1000\n");
-        put("proc/mdstat", "Personalities : [raid1] \nmd1 : active raid1 sdb2[1](F) sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n");
+        for (f, v) in [("array_state", "active"), ("level", "raid1"), ("raid_disks", "2"), ("degraded", "1"), ("sync_action", "idle"), ("dev-sda2/state", "in_sync"), ("dev-sdb2/state", "faulty")] {
+            put(&format!("sys/block/md1/md/{f}"), &format!("{v}\n"));
+        }
         put("run/feather/alerts/smart-sda", "Disk 1 is failing.\nmore\n");
         put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
         put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");

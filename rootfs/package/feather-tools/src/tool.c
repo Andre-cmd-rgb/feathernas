@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // feather-tool: small jobs that would otherwise need megabytes of other programs.
 //
 //   feather-tool id DISK                       model, serial number and size as JSON fields
+//   feather-tool sleep DISK                    stops the motor of a hard disk. Exit 0 = it sleeps
 //   feather-tool smart                         writes /run/feather/smart.json for all ATA disks
 //   feather-tool partition DISK S1 N1 S2 N2    writes a partition table (sectors): boot area, data
 //   feather-tool verify KEYFILE IMAGE          checks an update; prints its version
@@ -8,6 +10,8 @@
 //   feather-tool unpack KEYFILE IMAGE OUT      checks an update and writes the part that is started to a
 //                                              new file OUT. What is checked is what was written
 //   feather-tool copy FROM TO STATUS           copies a USB stick into a new folder
+//
+// KEYFILE holds public keys, one per line, 64 hex digits each. A signature from any of them is good.
 //
 // The SMART part uses the field names of "smartctl --json" so that either can feed the web page.
 
@@ -110,6 +114,44 @@ static int cmd_id(const char *name)
 	return 0;
 }
 
+static bool sleeps(int fd)
+{
+	uint8_t b[4] = { 0xe5 }; // CHECK POWER MODE does not wake a disk. 0 = standby
+	return ioctl(fd, HDIO_DRIVE_CMD, b) == 0 && b[2] == 0;
+}
+
+// A program of its own, because a disk that does not answer holds it up. See the rule in board.c
+static int cmd_sleep(const char *name)
+{
+	char path[64], turning = 0;
+	uint8_t standby[4] = { 0xe0 }; // STANDBY IMMEDIATE
+	alarm(120);
+	snprintf(path, sizeof path, "/sys/block/%.16s/queue/rotational", name);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0 || read(fd, &turning, 1) != 1) return die(name);
+	close(fd);
+	if (turning != '1') return 1; // no motor
+	fd = open_disk(name);
+	if (fd < 0 || ioctl(fd, HDIO_DRIVE_CMD, standby) < 0) {
+		fprintf(stderr, "%s will not sleep: %s\n", name, strerror(errno));
+		return 1;
+	}
+	return 0;
+}
+
+// Keeps the last answer of a disk (text) or gives it back
+static char *memo(const char *name, const char *text)
+{
+	static char old[16384];
+	char path[64];
+	snprintf(path, sizeof path, RUN_DIR "/smart-%s", name);
+	int fd = open(path, text ? O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0644);
+	ssize_t n = fd < 0 ? -1 : text ? write(fd, text, strlen(text)) : read(fd, old, sizeof old - 1);
+	if (fd >= 0) close(fd);
+	old[text || n < 0 ? 0 : n] = 0;
+	return old;
+}
+
 // One disk as JSON. Returns the temperature, or -1
 static int smart_disk(FILE *out, const char *name)
 {
@@ -198,9 +240,15 @@ static int cmd_smart(void)
 		size_t len = 0;
 		FILE *one = open_memstream(&text, &len);
 		if (!one) return die("memory");
-		int t = smart_disk(one, names[i]);
+		int fd = open_disk(names[i]), t = -1;
+		bool asleep = fd >= 0 && sleeps(fd);
+		if (fd >= 0) close(fd);
+		if (!asleep) t = smart_disk(one, names[i]);
 		fclose(one);
-		if (len) fprintf(out, "%s%s", good++ ? "," : "", text); // no text: no answer from this disk
+		const char *say = text;
+		if (len) memo(names[i], text);
+		else if (asleep) say = memo(names[i], NULL); // SMART would wake it: its last values are good enough
+		if (*say) fprintf(out, "%s%s", good++ ? "," : "", say); // no text: no answer from this disk
 		free(text);
 		if (t > hottest) hottest = t;
 	}
@@ -368,20 +416,34 @@ static int refuse(const char *why)
 	return 1;
 }
 
+// 1 = signed by one of the keys, 0 = by none of them, -1 = there is no key
+static int signed_by_us(const struct update *u, const char *keyfile)
+{
+	char line[256];
+	uint8_t key[32];
+	int found = -1;
+	FILE *f = fopen(keyfile, "re");
+	while (f && fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (strlen(line) != 64 || !hex(line, key, 32)) continue;
+		if (!crypto_ed25519_check(u->sig, key, (const uint8_t *)u->head, u->signed_len)) found = 1;
+		else if (found < 0) found = 0;
+	}
+	if (f) fclose(f);
+	return found;
+}
+
 static int cmd_verify(const char *keyfile, const char *path, bool only_head, const char *to)
 {
 	static uint8_t buf[65536];
 	struct update u;
-	uint8_t key[32], hash[64];
-	char keyhex[65] = "";
+	uint8_t hash[64];
 	crypto_sha512_ctx c;
 	const char *err = open_update(&u, path, only_head);
 	if (err) return refuse(err);
-	int fd = open(keyfile, O_RDONLY | O_CLOEXEC);
-	if (fd < 0 || read(fd, keyhex, 64) != 64 || !hex(keyhex, key, 32)) return die(keyfile);
-	close(fd);
-	if (crypto_ed25519_check(u.sig, key, (uint8_t *)u.head, u.signed_len))
-		return refuse("the signature is wrong: this update does not come from the makers of this system");
+	int ours = signed_by_us(&u, keyfile);
+	if (ours < 0) return refuse("this system has no key for updates");
+	if (!ours) return refuse("the signature is wrong: this update does not come from the makers of this system");
 	if (only_head) {
 		printf("%.*s\n%ld\n%.*s\n", (int)strcspn(u.version, "\n"), u.version, u.bytes, (int)strcspn(u.notes, "\n"), u.notes);
 		return 0;
@@ -518,7 +580,7 @@ static void usb_file(int from, int to, const char *name, const struct stat *st)
 		usb_status("copying");
 	}
 	struct timespec times[2] = { st->st_mtim, st->st_mtim };
-	if (ftruncate(out, done) < 0 || fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 0664) < 0) usb_stop("The NAS cannot store a file");
+	if (ftruncate(out, done) < 0 || fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 0660) < 0) usb_stop("The NAS cannot store a file");
 	futimens(out, times);
 	close(in);
 	if (close(out) < 0) usb_stop("The NAS cannot store a file");
@@ -552,7 +614,7 @@ static void usb_dir(int from, int to, const char *name, int depth)
 				usb_stop("A folder cannot be created on the NAS");
 			} else {
 				usb_dir(in, out, e->d_name, depth + 1);
-				if (fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 02775) < 0) usb_stop("The NAS cannot store a folder");
+				if (fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 02770) < 0) usb_stop("The NAS cannot store a folder");
 				close(out);
 			}
 		} else
@@ -567,10 +629,10 @@ static bool make_target(char *path)
 	// Folders on the way may exist, the last one must be new
 	for (char *p = path + 1; (p = strchr(p, '/')); p++) {
 		*p = 0;
-		if (mkdir(path, 0700) == 0 && (chown(path, FILES_UID, FILES_UID) < 0 || chmod(path, 02775) < 0)) return false;
+		if (mkdir(path, 0700) == 0 && (chown(path, FILES_UID, FILES_UID) < 0 || chmod(path, 02770) < 0)) return false;
 		*p = '/';
 	}
-	return mkdir(path, 0700) == 0 && chown(path, FILES_UID, FILES_UID) == 0 && chmod(path, 02775) == 0;
+	return mkdir(path, 0700) == 0 && chown(path, FILES_UID, FILES_UID) == 0 && chmod(path, 02770) == 0;
 }
 
 static int cmd_copy(const char *from, char *to, const char *status)
@@ -604,12 +666,13 @@ int main(int argc, char **argv)
 {
 	const char *c = argc > 1 ? argv[1] : "";
 	if (argc == 3 && !strcmp(c, "id")) return cmd_id(argv[2]);
+	if (argc == 3 && !strcmp(c, "sleep")) return cmd_sleep(argv[2]);
 	if (argc == 2 && !strcmp(c, "smart")) return cmd_smart();
 	if (argc == 7 && !strcmp(c, "partition")) return cmd_partition(argv + 2);
 	if (argc == 4 && !strcmp(c, "verify")) return cmd_verify(argv[2], argv[3], false, NULL);
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
 	if (argc == 5 && !strcmp(c, "copy")) return cmd_copy(argv[2], argv[3], argv[4]);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
-	fprintf(stderr, "usage: feather-tool id DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy FROM TO STATUS\n");
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy FROM TO STATUS\n");
 	return 2;
 }

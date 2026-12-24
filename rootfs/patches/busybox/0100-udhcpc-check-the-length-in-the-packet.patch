@@ -1,0 +1,18 @@
+udhcpc: check the length that is written in the packet (CVE-2026-88833)
+
+Only the number of received bytes was checked, not the length that the IP header claims. With a claimed
+length below 28 the size of the DHCP part became negative, and one such packet crashed the client.
+
+--- a/networking/udhcp/dhcpc.c
++++ b/networking/udhcp/dhcpc.c
+@@ -913,6 +913,10 @@
+ 
+ 	/* ignore any extra garbage bytes */
+ 	bytes = ntohs(packet.ip.tot_len);
++	if (bytes < (int) (sizeof(packet.ip) + sizeof(packet.udp))) {
++		log1s("packet says it is too short, ignoring");
++		return -2;
++	}
+ 
+ 	/* make sure its the right packet for us, and that it passes sanity checks */
+ 	if (packet.ip.protocol != IPPROTO_UDP

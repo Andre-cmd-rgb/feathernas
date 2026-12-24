@@ -13,6 +13,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 | Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror). Within the first two minutes they also keep a version that was confirmed before as the one to start |
 | QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |
 | Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
+| Which disks are in the bays | `/usr/lib/feather/bays`: like `boot-ctl bays`, but does not wake sleeping disks |
 | Runtime state | `/run/feather/` (0755) |
 | Log | kernel log only: `/bin/dmesg`. After a crash: `/run/feather/last-crash` |
 | Timed jobs | first Sunday of the month 04:30: `feather-ctl disks check`. Daily 04:10: every executable in `/usr/lib/feather/daily.d/` |
@@ -22,15 +23,34 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 Only these files survive a restart. After changing one, call **`/usr/lib/feather/settings save`** (root;
 returns when it is stored and read back; does nothing if nothing changed). Limit 63 KB compressed.
 - everything in `/etc/feather/` (admin password hash, `board.conf`, `data.conf`, `network`, ...)
-- `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`
+- `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`, `/etc/ksmbd/ksmbd.subauth` (random identifier of this server)
 - `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
 
 `/run/feather/settings` says how the start went: `loaded`, `new` (first start) or `nowhere` (no place
 to store them yet: changes are lost at restart until the disks are set up).
 
+**Disks of another featherNAS.** Every settings block carries a mark: a hash of the address of the network port.
+`settings load`, `settings judge` (called at the start and when a disk comes or goes) and `settings take` keep
+`/run/feather/foreign`, one line `DISK NUMBER VERDICT` for each disk that was looked at. `NUMBER` is the kernel's `diskseq`, so a
+disk that is put in again counts as new.
+
+| Verdict | Means |
+|---|---|
+| `own` | our mark, or no settings on it. May be written |
+| `foreign` | another NAS's mark. Nobody writes to it, there is a message, `disks setup`, `replace` and `adopt` make it ours |
+| `borrowed` | the same, but there is no disk of ours. Its name, folders, file accounts and time zone are used. Not its login, its SSH keys, its network address, its data area or anything that could run. So the page shows the setup, and "Keep my files" (`disks adopt`) makes the disks ours. Until then only the start markers are written |
+
+- Settings without a mark (versions up to 2026.12.24.4) count as ours as long as nothing here has our mark. They get it at the
+  first start. Older versions ignore the mark, so going back works.
+- No address of its own (port dead, or `00:50:43:...`, which U-Boot makes up when its own settings are damaged): the mark that is on
+  the disks counts as ours. With two different marks, nothing is written until the port works again.
+- If our disk appears only after the start, its settings are not overwritten. A message asks for a restart.
+
 In `ksmbd.conf` the `[global]` section is **replaced by the image's own at every start**
 (`/usr/share/feather/ksmbd-global.conf`), so that updates can improve it. Shares are kept as they are, except
 those whose path is not inside `/srv/data/` or `/srv/data2/`: they are removed at every start.
+`smb3 encryption` is `disabled` unless the kernel has the `dataplane` patches (`uname -r` contains `+dataplane`): without
+them, encrypted transfers are not safe on this processor.
 `/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
 names of USB copies. None = UTC.
 
@@ -100,13 +120,20 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 ## Updates: the whole image
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","bytes":6900000,"notes":"one line"}`; empty version = nothing newer. Also runs once a day |
+| `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","bytes":6900000,"notes":"one line"}`; empty version = nothing newer. Also runs once a day. If the answer is not from featherNAS: exit 1 and a sentence on stderr, after the JSON; with a wrong signature also `/run/feather/alerts/update` |
 | `update install` | downloads that version, then as below |
 | `update install FILE` | checks signature and version, writes the other slot, reads it back, arms one trial start. Then call `/sbin/reboot` |
 | `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
 | `update rollback` | the next start uses the other version |
 
+`/etc/feather-update.pub` holds one public key per line; a signature from any of them is good. The download runs as the user `feather-net` and ends after 14 MB.
 Upload to a file in `/tmp` (RAM, up to 96 MB); it is checked while it is copied to a folder of root. An update that does not become healthy is undone by itself.
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
+
+## Sleeping disks
+The page may call `disks list`, `disks status`, `feather-ctl disks scan`, `update status` and `settings save` at any
+time: while a disk sleeps they answer from memory and do not wake it. SMART skips a sleeping disk and keeps its
+last values. `boot-ctl` always reads the disks. After using `boot-ctl try` or `write` by hand, remove
+`/run/feather/boot-state`, or the page shows the old state of the versions until the next start.

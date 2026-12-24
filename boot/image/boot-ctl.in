@@ -97,15 +97,17 @@ done
 RUN=$(word feather.slot)
 case $RUN in a | b) ;; *) RUN= ;; esac
 FROM=$(bays | $BB sed -n "s/^$(word feather.disk) //p")
-# U-Boot knows nothing of foreign disks and may have started the system on one. That proves nothing about ours:
-# only an image that was confirmed before gets its marker back
+# U-Boot knows nothing of foreign disks and may have started the system on one. That proves nothing about ours. So
+# go on with a disk of ours only if its image was confirmed before: U-Boot has just used up its marker as well
 GUEST=
 [ "$(judged "${FROM:-none}")" != foreign ] || GUEST=1
 case " $DISKS " in *" ${FROM:-none} "*) ;; *) FROM= ;; esac
 # The disk may have been pulled since. Then any disk that was marked "tried" for this start will do
 [ -n "$FROM" ] || for d in $DISKS; do
-	[ -z "$GUEST" ] || [ "$(info "$d" "${RUN:-a}" confirmed)" = 1 ] || continue
-	case $(flag_get "$d" "${RUN:-a}") in *-) FROM=$d ;; esac
+	case $GUEST:$(flag_get "$d" "${RUN:-a}"):$(info "$d" "${RUN:-a}" confirmed) in
+	:*-:? | 1:*-:1 | 1:FN1+:1) FROM=$d ;;
+	1:FN2+:1) [ "$1" = good ] || FROM=$d ;; # a new version of ours still waits for its trial: "good" must not end that
+	esac
 done
 need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started from a boot area"; }
 
