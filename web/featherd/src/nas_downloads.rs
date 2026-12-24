@@ -12,7 +12,6 @@ use feather_common::json::Json;
 use feather_common::torrents::{self, After, Do, Entry, Set, Stage, SOCKET};
 use feather_common::util::read_small;
 use feather_common::{log, obj, Res};
-use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -37,11 +36,12 @@ struct Mind {
     /// What Transmission said last
     torrents: Option<Vec<Json>>,
     looked: Option<Instant>,
-    trouble: HashMap<String, (String, Instant)>,
-    /// On their way into their folder right now
-    moving: HashSet<String>,
+    /// Number, sentence, since when
+    trouble: Vec<(String, String, Instant)>,
+    /// On its way into its folder right now, one at a time
+    moving: Option<String>,
     /// To be checked before they count as complete, because the power failed or the program crashed
-    check: HashSet<String>,
+    check: Vec<String>,
     /// Speeds that Transmission knows already
     told: Option<(u32, u32, bool)>,
     /// The sign of the last crash that was taken care of
@@ -176,7 +176,7 @@ impl NasLoads {
     }
 
     fn moment(&self) -> Moment {
-        let trouble = lock(&self.mind).trouble.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        let trouble = lock(&self.mind).trouble.iter().map(|(id, why, _)| (id.clone(), why.clone())).collect();
         // The second field of the first line below the headline that leads everywhere
         let routes = read_small(&self.root.join("proc/net/route"), 16 * 1024).unwrap_or_default();
         Moment {
@@ -244,7 +244,8 @@ impl NasLoads {
             Stage::Loading if is_complete(t) && number(t, "error") != 3 => {
                 {
                     let mut m = lock(&self.mind);
-                    if m.check.remove(&e.id) {
+                    if m.check.iter().any(|i| *i == e.id) {
+                        m.check.retain(|i| *i != e.id);
                         drop(m);
                         let _ = self.for_one("torrent_verify", &e.id);
                         return true;
@@ -279,13 +280,12 @@ impl NasLoads {
     fn put_away(&self, app: &Arc<App>, t: &Json, e: &Entry) {
         {
             let mut m = lock(&self.mind);
-            if m.trouble.get(&e.id).is_some_and(|(_, since)| since.elapsed() < AGAIN) || !m.moving.is_empty() {
+            if m.moving.is_some() || m.trouble.iter().any(|(id, _, since)| *id == e.id && since.elapsed() < AGAIN) {
                 return;
             }
-            m.moving.insert(e.id.clone());
+            m.moving = Some(e.id.clone());
         }
         let (app, e, size) = (app.clone(), e.clone(), number(t, "size_when_done"));
-        let id = e.id.clone();
         let go = move || {
             let Some(sys) = app.system() else { return };
             let me = &sys.loads;
@@ -293,19 +293,20 @@ impl NasLoads {
             let r = sys.files.place(&ask).and_then(|n| String::from_utf8(n).map_err(|_| "The name is not text.".into()));
             let r = r.and_then(|name| app.run(&Cmd::Torrents(Do::Placed { id: e.id.clone(), size, name }), ""));
             let mut m = lock(&me.mind);
-            m.moving.remove(&e.id);
+            m.moving = None;
+            m.trouble.retain(|(id, ..)| *id != e.id);
             match r {
-                Ok(_) => drop(m.trouble.remove(&e.id)),
+                Ok(_) => {}
                 Err(why) => {
                     log!("featherd: a finished download stays outside of its folder: {why}");
-                    m.trouble.insert(e.id.clone(), (format!("It is complete, but cannot go into its folder. {why} Choose another one."), Instant::now()));
+                    m.trouble.push((e.id.clone(), format!("It is complete, but cannot go into its folder. {why} Choose another one."), Instant::now()));
                 }
             }
             drop(m);
             me.poke();
         };
         if std::thread::Builder::new().stack_size(128 * 1024).spawn(go).is_err() {
-            lock(&self.mind).moving.remove(&id);
+            lock(&self.mind).moving = None;
         }
     }
 
@@ -399,7 +400,7 @@ impl NasLoads {
 
     fn remove(&self, app: &App, me: &str, id: &str, files: bool) -> Res<()> {
         let e = self.list().into_iter().find(|e| e.id == id).ok_or("This download is not on the list any more.")?;
-        if lock(&self.mind).moving.contains(id) {
+        if lock(&self.mind).moving.as_deref() == Some(id) {
             return Err("This one is just going into its folder. Try again in a moment.".into());
         }
         if self.ask_all().is_some_and(|a| a.iter().any(|t| t.get("hash_string").as_str() == Some(id))) {
@@ -418,7 +419,7 @@ impl NasLoads {
             }
         }
         app.run(&Cmd::Torrents(Do::Forget { id: id.into() }), "")?;
-        lock(&self.mind).trouble.remove(id);
+        lock(&self.mind).trouble.retain(|(i, ..)| i != id);
         Ok(())
     }
 }
@@ -473,7 +474,7 @@ impl Loads for NasLoads {
             Act::Folder { id, to } => {
                 let (share, path) = words(&to)?;
                 helper(Do::Add { id: id.clone(), share, path })?;
-                lock(&self.mind).trouble.remove(&id);
+                lock(&self.mind).trouble.retain(|(i, ..)| *i != id);
                 nothing
             }
         };
