@@ -2,10 +2,18 @@
 
 | Workflow | Starts | Does |
 |---|---|---|
-| **CI** | every push to `main` or `ci`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
+
+**To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
+`main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
+what everybody may see. These runs use what `main` keeps for later runs, and keep nothing themselves.
+
+**How long Image takes:** the build, then 17 groups of tests on as many computers. Most answers are there after about 25
+minutes, all after about 45. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
+a bad update.
 
 The page of every run has a short summary: ✅ passed, ❌ failed, ⚠️ **not tested**, with the reason.
 Only the emulator is tested here. What needs the real NAS is not covered by a green run.

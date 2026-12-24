@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   # After a change to the check itself: only look, propose nothing
   push:
-    branches: [main, ci]
+    branches: [main]
     paths:
       - '.github/workflows/upstream.yml'
       - '.github/scripts/upstream*'
