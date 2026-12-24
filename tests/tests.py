@@ -3651,6 +3651,75 @@ def refusing_disk(s):
     check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
 
 
+@test("One of two disks: a bad spot is no reason to throw it out, also a slow one. A dying one is out soon, and nothing is missing later")
+def dying_disk(s):
+    """kernel/patches/fixes/0012. Without it, a mirror stood still for 400 s while md tried each sector of a dying disk"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    one = find(s.b, b"MARK00000500")
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 48 << 20, 1)
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    spots = lambda: n.sh("cat /sys/block/md0/md/dev-sdb2/bad_blocks")
+    # Each request takes 4 s, and a refused one is tried six times. So this spot alone needs longer than the 15 s of the patch
+    n.fault(1, bad_write=[[one, 8]], delay=4)
+    t = time.time()
+    n.sh(f"{OVER} seek=500; sync -f /srv/data", seconds=600)
+    check(n.wait(lambda: spots() != "", 300, 3), f"the disk has refused nothing: {s.status()}")
+    took = time.time() - t
+    n.fault(1)
+    time.sleep(10)
+    check(s.status()["missing"] == 0 and "failed-" not in alerts(n), f"thrown out for one bad spot: {s.status()} {alerts(n)} {n.sh('dmesg | grep -i raid1 | tail -5')}")
+    check(spots().split()[1:] == ["8"], f"more than one spot: {spots()!r}")
+    check(took > 15, f"only {took:.0f} s, this proves nothing")
+    note("One bad spot that takes long", f"{took:.0f} s, and the disk stays in the mirror")
+    # Twenty small requests, each refused: the limit counts in one request, so the disk stays in. The page says that it has spots, and everything
+    # is on the other disk and is read from there
+    places = range(600, 1000, 20)
+    n.fault(1, bad_write=[[find(s.b, b"MARK%08d" % i), 8] for i in places])
+    n.sh("dd if=/dev/urandom of=/tmp/small bs=4k count=20 2> /dev/null; "
+         f"i=0; for at in {' '.join(map(str, places))}; do dd if=/tmp/small of=/srv/data/Files/marked.bin bs=4k count=1 skip=$i seek=$at conv=notrunc 2> /dev/null; "
+         "sync -f /srv/data; i=$((i + 1)); done", seconds=900)
+    n.fault(1)
+    check(len(spots().splitlines()) == 21, f"not every place was refused: {spots()!r}")
+    check(s.status()["missing"] == 0 and n.wait(lambda: f"spots: {disk_names(n)[1]} has spots that it cannot store" in alerts(n), 90, 3), f"{s.status()} {alerts(n)}")
+    same = n.sh(f"echo 3 > /proc/sys/vm/drop_caches; i=0; for at in {' '.join(map(str, places))}; do dd if=/srv/data/Files/marked.bin bs=4k count=1 skip=$at 2> /dev/null; done | "
+                "cmp - /tmp/small && echo same", seconds=300)
+    check(same == "same", f"what was refused is not on the other disk: {same}")
+    # Now it takes md's notes, but none of the data. Not "from some place on": the files can all be in front of that, and then only a few blocks
+    # of the journal are refused, which is no reason to throw it out
+    data = int(n.sh("mdadm --examine /dev/sdb2 | sed -n 's/^ *Data Offset : *\\([0-9]*\\).*/\\1/p'"))
+    n.fault(1, bad_write=[[AREA_END + data, 6_000_000]])
+    t = time.time()
+    out = n.smb("; ".join(f"put src.bin new{i}.bin" for i in range(3)), seconds=900)
+    n.sh("sync -f /srv/data", seconds=900)
+    took = time.time() - t
+    check(n.code == 0 and "NT_STATUS" not in out, f"the other disk is fine: {out}")
+    check(n.wait(lambda: s.status()["missing"] == 1 and f"failed-sdb: {disk_names(n)[1]} stopped working" in alerts(n), 90, 3), f"nobody says that it is out: {s.status()} {alerts(n)}")
+    check("readonly" not in alerts(n), f"saving must go on: {alerts(n)}")
+    check(took < 150 * emu.SLOW, f"144 MB took {took:.0f} s")
+    note("144 MB while one disk dies", f"on the other disk after {took:.0f} s, emulator")
+    # It works again: what it has missed must be filled in, by the marks in the bitmap
+    n.fault(1)
+    n.sh("/usr/lib/feather/disks retry", seconds=200)
+    check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 600, 3), f"not taken back: {s.status()} {alerts(n)}")
+    # The spots from before are still noted: md writes them again in a repair, a comparison leaves them out
+    for what in ("repair", "check"):
+        n.sh(f"echo {what} > /sys/block/md0/md/sync_action")
+        time.sleep(3)
+        s.synced()
+    check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and spots() == "", f"the disks differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {spots()!r}")
+    # And from the disk that was out, alone
+    n.reboot()
+    s.boot([None, s.b], odd=True)
+    s.up()
+    for i in range(3):
+        check(n.sh(f"sha256sum /srv/data/Files/new{i}.bin", seconds=200).startswith(want), f"new{i}.bin is damaged on the disk that was out")
+
+
 @test("One disk is dead, and the other one refuses a long stretch: everybody is told while it still hangs, also after a power cut")
 def refusing_stretch(s):
     """md tries a refused request again, each sector alone. Meanwhile nobody else gets an answer, also not whoever wants to stop the
@@ -3685,15 +3754,12 @@ def refusing_stretch(s):
     check(n.wait(lambda: "status-red" in n.pic.since(t) and "beep-long" in n.pic.since(t), 30), f"light and sound: {n.pic.since(t)}")
     time.sleep(45)
     check("readonly:" in alerts(n) and "watch:" not in alerts(n), f"the message must stay, and the looks go on: {alerts(n)}")
-    # The mark for after the restart waits behind md's repeats, too, each single request of it. As long as the disk is that slow, this
-    # takes more than 8 minutes, and after a power cut in that time nobody would be told. Only a limit in the kernel can change
-    # that. What must work today: with a disk that refuses quickly it is there soon
-    n.fault(1, bad_write=files)
-    t = time.time()
+    # The mark for after the restart waits behind md's repeats, too, each single request of it. Without the limit in the kernel
+    # (fixes/0012) that took 621 s with this disk, and after a power cut in that time nobody would have been told. With it 247 s
     # On the disk itself. The log of the kernel is full of errors, older lines are gone
     stored = lambda: any("etc/feather/disks-refused" in x[2] for x in s.b.settings())
-    check(n.wait(stored, 240, 3), f"not stored for after the restart: {n.ssh('ls /etc/feather | xargs; cat /run/feather/settings.number')} {[x[0] for x in s.b.settings()]}")
-    note("The mark for after the restart", f"on the disk {time.time() - t:.0f} s after the disk has become quicker")
+    check(n.wait(stored, 400, 3), f"not stored for after the restart: {n.ssh('ls /etc/feather | xargs; cat /run/feather/settings.number')} {[x[0] for x in s.b.settings()]}")
+    note("The mark for after the restart", f"on the disk {time.time() - t:.0f} s after the copy began")
     check("readonly:" in alerts(n), f"the message is gone: {alerts(n)}")
     n.kill()  # no power: the worst moment
     s.boot([s.a, s.b], odd=True)
