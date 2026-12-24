@@ -1,5 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# ksmbd.mountd is two processes: the one that has just ended, and its worker that answers the kernel. A worker that hangs is
+# still there, and nothing but this ends it
+killall -q -9 ksmbd.mountd
 # After a crash the kernel side is still busy with the old process
 mountpoint -q /srv/data || exit 0
 ksmbd.control --shutdown > /dev/kmsg 2>&1

@@ -477,7 +477,7 @@ impl Demo {
                 i.looked.get_or_insert_with(Instant::now);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::BinPrepare { .. } => ok,
+            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::DisksRetry | Cmd::NoteRead { .. } | Cmd::BinPrepare { .. } => ok,
         }
     }
 }

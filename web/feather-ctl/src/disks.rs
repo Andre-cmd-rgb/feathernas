@@ -37,6 +37,8 @@ pub fn scan(env: &Env) -> Res<Json> {
             "bay": match d.place { disk::Place::Bay(n) => Json::num(n), _ => Json::Null },
             "state": text("state"),
             "detail": text("detail"),
+            // When it stopped working (unix time). Then the mirror does without it until somebody decides
+            "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
         })
     });
     // Places that the monthly comparison has evened out by itself, and when
@@ -171,6 +173,13 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
         }
         Ok((String::new(), Json::Null))
     })
+}
+
+/// Gives a disk that had stopped working another chance. Erases nothing.
+pub fn retry(env: &Env) -> Res<String> {
+    let r = env.run("disks", &["retry"], Duration::from_secs(120)).ok_or(NOT_READY)?;
+    after(env);
+    if r.ok() { Ok(String::new()) } else { Err(r.why("The disk could not be taken back. Replace it.")) }
 }
 
 fn after(env: &Env) {

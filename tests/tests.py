@@ -305,31 +305,114 @@ def unconfirmed(s):
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
 
-@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
-def restart_twice(s):
-    n = s.fresh("twice")
+@test("The very first start is confirmed by the button with the page open, or by signing in")
+def first_button(s):
+    n = s.fresh("firstbutton")
     a, b = s.disk("a.img"), s.disk("b.img")
     for d in (a, b):
         d.make_area(s.image, "a", s.seed())
+    press = lambda: n.sh("/usr/lib/feather/button-copy")  # what feather-board starts when the button is pressed
+    open_page = lambda p: p.ask("/api/button", [("id", getattr(p, "id", ""))])[1]
+    here = lambda: set(n.sh("ls /run/feather || true").split())
     n.start(disks=[a, b])
+    check(n.wait(lambda: n.pic.last("status") == "status-green-1hz", 300), f"light: {n.pic.last('status')}; {s.why()}")
+    check("beep-short" in n.pic.since(n.began) and "first-start" in here(), "no sound when it waits for a person")
+    p = Browser(n)
+    check(p.ask("/api/hello")[1]["first_start"] is True, f"{p.ask('/api/hello')}")
+    # Nobody has the page open: not enough
+    press()
+    time.sleep(15)
+    check(not {"confirmed", "reached", "healthy"} & here(), "the button alone was enough")
+    # The page alone: not enough
+    n.sh("rm -f /run/feather/claim")
+    p.id = open_page(p)["id"]
+    for i in range(5):
+        check(open_page(p)["button"] == "waiting", "button")
+        time.sleep(2)
+    check(not {"confirmed", "reached", "healthy"} & here(), "an open page alone was enough")
+    # Both
+    t = time.time()
+    press()
+    check(n.wait(lambda: open_page(p)["button"] == "yours", 20, 1), "the button was not noticed")
+    check(n.wait(lambda: "confirmed" in here(), 60, 1), f"not confirmed: {here()} {n.sh('dmesg | tail -20')}")
+    check(n.wait(lambda: n.pic.last("status") == "status-green" and "beep-short" in n.pic.since(t), 40), f"light and sound: {n.pic.since(t)}")
+    note("From the button to the steady green light", f"{time.time() - t:.0f} s, emulator")
+    check(p.ask("/api/hello")[1]["first_start"] is False and n.sh("ls /run/feather/alerts") == "", "after the confirmation")
+    check("trial=0" in n.sh("/usr/lib/feather/boot-ctl state"), n.sh("/usr/lib/feather/boot-ctl state"))
+    # The login comes afterwards, as long as it may take
+    code, j = p.ask("/api/claim", [("name", "robin"), ("password", PW), ("id", p.id)])
+    check(code == 200, f"first login: {code} {j}")
+    n.sh("touch /etc/feather/setup-done; /usr/lib/feather/settings save")
+    saved = a.settings()[-1][2]
+    n.reboot()
+    check(n.start(disks=[a, b]) == "a", "it did not stay")
     s.up()
-    n.sh("/usr/lib/feather/boot-ctl good first")
+
+    # A press in the first minute, before the NAS waits for it
+    n.kill()
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+        for x in ("INFO_a", "INFO_b"):
+            d.write(emu.L["AREA_LBA"] + emu.L[x], bytes(512))
+        d.write(emu.L["AREA_LBA"] + emu.L["SETTINGS_0"], bytes(512))
+    n.start(disks=[a, b])
+    p = Browser(n)
+    check(n.wait(lambda: port_open(n.ports[80]) and p.ask("/api/hello")[1].get("phase") == "claim", 240), "page")
+    p.id = open_page(p)["id"]
+    check(n.reachable() and "first-start" not in here(), "the test was too slow")
+    press()
+    check(n.wait(lambda: open_page(p)["button"] == "yours", 20, 1) and "reached" in here(), "an early press")
+    check(n.wait(lambda: {"confirmed", "healthy"} <= here(), 200, 2), f"the early press did not count: {here()}")
+
+    # Installed again: the owner is known, so signing in is enough
+    n.kill()
+    for d in (a, b):
+        files = {k: (v, 0o600) for k, v in saved.items() if k.startswith("etc/") and v}
+        files["etc/feather/setup-done"] = (b"", 0o644)
+        files["etc/feather/admin"] = (saved["etc/feather/admin"], 0o644)  # the page is not root and has to read it
+        files["root/.ssh/authorized_keys"] = (s.pub, 0o600)
+        d.make_area(s.image, "a", settings_block(files, 9, mark()))
+        for x in ("INFO_a", "INFO_b"):
+            d.write(emu.L["AREA_LBA"] + emu.L[x], bytes(512))
+    n.start(disks=[a, b])
+    check(n.wait(lambda: n.pic.last("status") == "status-green-1hz", 300), f"light: {n.pic.last('status')}; {s.why()}")
+    p = Browser(n)
+    check(n.wait(lambda: p.ask("/api/hello")[1].get("phase") == "ready", 60), f"page: {p.ask('/api/hello')}")
+    got = p.ask("/api/login", [("name", "robin"), ("password", "wrong-password")])
+    check(got[0] == 403, f"a wrong password: {got}")
+    time.sleep(5)
+    check("reached" not in here(), "a wrong password was enough")
+    code, j = p.ask("/api/login", [("name", "robin"), ("password", PW)])
+    check(code == 200, f"login: {code} {j}")
+    check(n.wait(lambda: "confirmed" in here(), 60, 1), "signing in did not confirm it")
+
+
+@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
+def restart_twice(s):
+    n = s.fresh("twice")
+    quiet = "SPARE_WAIT=never"  # no copy of this version into the second slot, it would start instead of QTS
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b], extra=quiet)
+    s.up()
+    n.sh(quiet + " /usr/lib/feather/boot-ctl good first")
 
     def early(action, want, why):
         """A confirmed version starts, something happens before "healthy": what starts next?"""
         n.reboot() if n.alive() else None
-        got = n.start(disks=[a, b])
+        got = n.start(disks=[a, b], extra=quiet)
         if got == "QTS":
-            got = n.start(disks=[a, b])
+            got = n.start(disks=[a, b], extra=quiet)
         check(got == "a" and n.reachable(), f"{why}: start {got}")
-        check("healthy" not in n.sh("ls /run/feather").split(), f"{why}: the test was too slow, it was confirmed already")
+        check("healthy" not in n.sh("ls /run/feather || true").split(), f"{why}: the test was too slow, it was confirmed already")
         action()
         if n.alive():
             n.kill()
-        got = n.start(disks=[a, b])
+        got = n.start(disks=[a, b], extra=quiet)
         check(got == want, f"{why}: {got} came next, expected {want}")
         if got == "QTS":
-            check(n.start(disks=[a, b]) == "a", f"{why}: the start after QTS must be ours")
+            check(n.start(disks=[a, b], extra=quiet) == "a", f"{why}: the start after QTS must be ours")
         s.up()
     early(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
     early(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
@@ -339,9 +422,34 @@ def restart_twice(s):
     def broken():
         n.sh("sv stop web")
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
-        check("healthy" not in n.sh("ls /run/feather").split(), "healthy without a web page")
+        check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
     early(broken, "QTS", "a start whose page stays dead for two minutes")
+
+
+@test("The first installation has only one version. A copy of it goes into the second place, and it starts when the first one is damaged")
+def second_copy(s):
+    n = s.fresh("copy")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    status = lambda: json.loads(n.sh("/usr/lib/feather/update status"))
+    n.sh("SPARE_WAIT=20 /usr/lib/feather/boot-ctl good first")
+    version = s.image[32:64].rstrip(b"\0").decode().removeprefix("feathernas-")
+    check(n.wait(lambda: n.sh("rm -f /run/feather/boot-state") == "" and status()["other"] == version, 180, 5), f"no copy: {status()} {n.sh('dmesg | tail')}")
+    check(n.sh("cat /run/feather/notes/spare 2> /dev/null || true") == "", "a message, although nothing is wrong")
+    n.reboot()
+    check(n.start(disks=[a, b]) == "a", "the copy must not be the first choice")
+    s.up()
+    n.reboot()
+    for d in (a, b):
+        d.write(emu.L["AREA_LBA"] + emu.L["SLOT_a"] + 100, bytes(512))  # a place in the image that has gone bad
+    got = n.start(disks=[a, b])
+    check((n.start(disks=[a, b]) if got == "QTS" else got) == "b", "the copy did not start")
+    s.up()
+    check(status()["slot"] == "b", f"{status()}")
 
 
 # --- The page, as a browser uses it ---
@@ -627,7 +735,7 @@ def extra_disk(s):
     check(before == (a.digest(), b.digest()), "a featherNAS disk was changed without being asked")
     n.start(image=s.image, settings="flash", disks=[a, b])
     s.up()
-    n.sh(f"/usr/lib/feather/disks adopt {uuid}")
+    n.sh(f"/usr/lib/feather/disks adopt {uuid}", seconds=300)
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "adopt")
 
 
@@ -836,6 +944,29 @@ def folder_rules(s):
     n.sh(ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
 
 
+@test("Changed accounts and folders count at once, also when two changes come close together")
+def accounts(s):
+    n = s.mirror()
+    login = lambda u: (n.smb("ls", user=f"{u}%{PW}"), n.code == 0)[1]
+    # The second change comes while the file server is reading after the first one. To hit that moment for certain, a pipe
+    # stands in for its settings: it waits there until somebody opens the other end
+    first = []
+    for u in ("eva", "tom", "ida"):
+        n.sh(f"cd /etc/ksmbd; sed 's/valid users = nas.*/&, {u}/' ksmbd.conf > /tmp/good; mkfifo /tmp/pipe; ln -s /tmp/pipe x; mv x ksmbd.conf; "
+             f"ksmbd.control --reload; sleep 2; ksmbd.adduser -C /tmp/good --add --password={PW} {u}; sleep 1; "
+             "cp /tmp/good x; mv x ksmbd.conf; : > /tmp/pipe; rm /tmp/pipe")
+        time.sleep(4)
+        first.append(login(u))
+        check(login(u), f"{u} cannot log in at all: {n.sh('cat /etc/ksmbd/ksmbd.conf | tail -5; cut -d: -f1 /etc/ksmbd/ksmbdpwd.db')}")
+    check(all(first), f"the first login after a change was judged by the old accounts, {first.count(False)} of {len(first)} times")
+    # As the page does it: an account that a folder still names cannot be deleted
+    n.sh("sed -i 's/, eva, tom//' /etc/ksmbd/ksmbd.conf && ksmbd.adduser --delete eva && ksmbd.adduser --delete tom && ksmbd.control --reload")
+    time.sleep(3)
+    got = {u: (login(u), n.smb("ls", user=f"{u}%{PW}").splitlines()[-1:]) for u in ("eva", "tom", "ida")}
+    check([x[0] for x in got.values()] == [False, False, True], f"after two accounts were removed: {got} {n.sh('cut -d: -f1 /etc/ksmbd/ksmbdpwd.db; dmesg | tail -15')}")
+    note("A change while the file server reads the one before", "counts for the very next login, 3 of 3 times")
+
+
 @test("Many small files")
 def small_files(s):
     n = s.mirror()
@@ -1005,7 +1136,7 @@ def split(s):
     check(st["missing"] == 1, f"the two halves were merged: {st}")
     files = n.sh("cd /srv/data/Files; ls a.txt b1.txt 2>/dev/null || true").split()
     check(len(files) == 1, f"files of both sides: {files}")
-    check(n.wait(lambda: "different data" in n.ssh("cat /run/feather/alerts/mirror"), 60), "no message for the owner")
+    check(n.wait(lambda: "was used alone for a while and has files that" in n.ssh("cat /run/feather/alerts/mirror"), 60), "no message for the owner")
     lost = "sda" if files == ["b1.txt"] else "sdb"
     n.sh(f"/usr/lib/feather/disks replace {lost}", seconds=200)
     s.synced()
@@ -1303,10 +1434,27 @@ def update_server(s):
     check(n.code == 1 and "signature is wrong" in n.err, f"wrong signature: {out} {n.err}")
     n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")
     # An error page is not an attack
-    n.sh("/usr/lib/feather/update check; [ ! -e /run/feather/alerts/update ]")
+    got = json.loads(n.sh("/usr/lib/feather/update check; [ ! -e /run/feather/alerts/update ]"))
+    check(got["worked"] == got["checked"] and got["failing"] == 0, f"a check that worked: {got}")
+    worked = got["worked"]
     server("page")
     out = n.ssh("/usr/lib/feather/update check")
     check(n.code == 1 and not_ours in n.err and n.sh("ls /run/feather/alerts") == "", f"web page instead of an update: {n.code} {n.err}")
+    got = json.loads(out)
+    check(got["worked"] == worked and got["failing"] == got["checked"] > 0, f"a check that did not work: {got}")
+    # A restart remembers it. It is stored when it turns, but not twice within a day
+    n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
+    again = json.loads(n.sh("cat /run/feather/update.json"))
+    check(again["online"] is False and again["failing"] > 0, f"after a restart: {again}")
+    number = lambda: s.a.settings()[-1][0]
+    before = number()
+    for _ in range(3):
+        n.ssh("/usr/lib/feather/update check")
+    server("f.img")
+    n.sh("/usr/lib/feather/update check")
+    check(number() == before, "stored more than once a day")
+    n.sh("touch -d @$(($(date +%s) - 90000)) /etc/feather/update-state; /usr/lib/feather/update check; cat /etc/feather/update-state")
+    check(number() > before and n.sh("cut -d' ' -f2 /etc/feather/update-state") == "0", "it works again, and that is not stored")
     # An answer without an end. Whatever talks to the server has no rights
     server("endless")
     n.sh("(/usr/lib/feather/update install > /tmp/end.log 2>&1; echo code $? >> /tmp/end.log) > /dev/null 2>&1 &")
@@ -1580,7 +1728,8 @@ def from_four(s):
             check(s.status()["state"] == "ok", f"{s.status()}")
         check(n.start(disks=disks) == "b", "the new version was not started")
         second = now(s.image, "b", disks, name, True)
-        check(first < second <= first + 2, f"marked more than once: {first} -> {second}")
+        # The mark, then the new [global] part of ksmbd.conf, then the second disk if it came later. Each only once
+        check(first < second <= first + 3, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
         fine(s.image)
         # The way back. The old version reads the settings with the mark, and stores some without
         n.sh("/usr/lib/feather/update rollback", seconds=300)
@@ -1706,7 +1855,7 @@ def silent_disk(s):
             n.fault(1)
             time.sleep(8)
             check(n.alive(), f"{what}: the NAS was reset, {n.events}")
-            check(worst < 8, f"{what}: the page stood still for {worst:.0f} s")
+            check(worst < 8 * emu.SLOW, f"{what}: the page stood still for {worst:.0f} s")
             seen.append(worst)
             check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"{what}: the mirror did not recover: {s.status()}")
     check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"light: {n.pic.last('status')}")
@@ -1714,6 +1863,662 @@ def silent_disk(s):
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+@test("A disk falls silent or gets slow when our first program starts: the NAS starts without it, and says so")
+def mute_from_start(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 8 << 20, 1)
+    n.reboot()
+    t = time.time()
+    s.again([s.a, s.b], odd={1: {"silent": True}})
+    note("Start with a disk that answers no read", f"ready after {time.time() - t:.0f} s")
+    check(s.status()["state"] == "degraded", f"{s.status()}")
+    check("Disk 2 does not answer, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
+    check(Browser(n).ask("/api/hello")[0] == 200, "page")
+    n.smb("put src.bin mute.bin")
+    check(n.sh("sync; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
+    n.reboot()
+    # It answers again: back into the mirror by itself, because nothing of it was thrown out
+    s.again([s.a, s.b])
+    check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
+    check("does not answer" not in alerts(n), alerts(n))
+    for delay in (1, 3, 10):
+        n.reboot()
+        t = time.time()
+        s.again([s.a, s.b], odd={1: {"delay": delay}})
+        note(f"Start with a disk that needs {delay} s for each answer", f"ready after {time.time() - t:.0f} s, {s.status()['state']}")
+        n.fault(1)
+        check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), f"{delay} s: mute.bin")
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+
+
+AREA_END = emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]  # here begins the partition with the data
+
+
+def alerts(n):
+    return n.sh("for f in /run/feather/alerts/*; do [ ! -e $f ] || echo \"${f##*/}: $(cat $f)\"; done")
+
+
+def notes(n):
+    """What is over but good to know"""
+    return n.sh("cat /etc/feather/notes/* /run/feather/notes/* 2> /dev/null || true")
+
+
+def owner(n):
+    """The page, signed in. The first time with the setup code"""
+    b = Browser(n)
+    if n.ssh("ls /etc/feather/admin"):
+        code, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
+    else:
+        m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("/usr/lib/feather/feather-ctl admin code"))
+        code, j = b.ask("/api/claim", [("name", "robin"), ("password", PW), ("code", m.group(1))])
+    check(code == 200, f"login: {code} {j}")
+    return b
+
+
+def find(disk, words):
+    """The sector where this text begins"""
+    with open(disk.path, "rb") as f:
+        at = AREA_END * 512
+        while True:
+            f.seek(at)
+            b = f.read(4 << 20)
+            if not b:
+                raise Failed("the text is not on the disk")
+            i = b.find(words)
+            if i >= 0:
+                return (at + i) // 512
+            at += len(b) - 4096
+
+
+def marked_file(s):
+    """A file whose blocks can be found on the disks. Returns its checksum, after everything is on the disks"""
+    n = s.nas
+    text = os.path.join(n.work, "marked.bin")
+    with open(text, "wb") as f:
+        for i in range(2048):
+            f.write(b"MARK%08d" % i + os.urandom(4084))
+    out = n.smb("put marked.bin marked.bin")
+    check(n.code == 0, out)
+    n.sh("sync")
+    time.sleep(3)
+    return sha(text)
+
+
+def unread_line(n, disk, sector):
+    """Has the kernel said that this place cannot be read? It says so nowhere else, and it names the start of what it wanted to read"""
+    return any(sector - 4096 < int(x) < sector + 8 for x in n.sh(f"dmesg | sed -n 's/.* error, dev {disk}, sector \\([0-9]*\\) op 0x0:(READ).*/\\1/p'").split())
+
+
+# Writes into a file at the place that it has already
+OVER = "dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=4 conv=notrunc"
+
+
+@test("The last disk refuses to be written: no copy looks successful for long, everybody is told")
+def refusing_disk(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 24 << 20, 1)
+    n.smb("put src.bin old.bin")
+    marked_file(s)
+    one, two = find(s.b, b"MARK00000500"), find(s.b, b"MARK00000900")
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    # With two disks, a place that one of them refuses is no danger. But the owner should know
+    n.fault(1, bad_write=[[one, 32]])
+    n.sh(f"{OVER} seek=500; sync", seconds=300)
+    check(n.wait(lambda: "spots: Disk 2 has spots" in alerts(n), 90, 3), f"no message about the spots: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks /sys/block/md0/md/dev-*/state')}")
+    note("One of two disks refuses a place", alerts(n))
+    # Now the good one dies. The other one goes on, although it has given up some spots earlier
+    n.fault(0, fail=True)
+    out = n.smb("put src.bin x.bin")
+    n.sh("sync", seconds=300)
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"{s.status()}")
+    time.sleep(45)
+    out = n.smb("put src.bin after.bin")
+    check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"one disk is enough: {out} {alerts(n)}")
+    # And then it refuses something new
+    n.fault(1, bad_write=[[one, 32], [two, 32]])
+    started, accepted = time.time(), 0
+    n.sh(f"{OVER} seek=900")
+    while time.time() - started < 240:
+        out = n.smb(f"put src.bin last{accepted}.bin")
+        if n.code or "NT_STATUS" in out:
+            break
+        accepted += 1
+        time.sleep(1)
+    refused = time.time() - started
+    check("WRITE_PROTECTED" in out, f"what the PC hears after {refused:.0f} s: {out}")
+    check(refused < 90 * emu.SLOW, f"copies looked successful for {refused:.0f} s")
+    check(n.wait(lambda: "readonly: Nothing is saved any more: the disks do not accept new files" in alerts(n) and "spots" not in alerts(n), 60, 2), f"no message: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    check(n.wait(lambda: n.pic.last("status") == "status-red" and "beep-long" in n.pic.since(started), 30), f"light and sound: {n.pic.since(started)}")
+    note("The last disk refuses to be written", f"{accepted} copies of 24 MB looked successful, after {refused:.0f} s every copy was refused: {out.splitlines()[-1][:90]}")
+    out = n.smb("get old.bin back.bin")
+    check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"old files must stay readable: {out}")
+    time.sleep(60)
+    check(n.pic.since(started).count("beep-long") == 1 and "readonly" in alerts(n), f"one beep, and the message stays: {n.pic.since(started)}")
+    # A restart helps for the moment. If the disk still refuses the place, it stops again and says that it must be replaced
+    n.ssh("reboot", seconds=30)
+    if n.ended(300) is None:
+        raise Failed("no restart: " + n.console()[-800:])
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.fault(1, bad_write=[[one, 32], [two, 32]])  # a new start of the emulator has made it good
+    check("readonly" not in alerts(n) and s.status()["missing"] == 1, f"after the first restart: {alerts(n)} {s.status()}")
+    out = n.smb("put src.bin again.bin")
+    check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the first restart: {out}")
+    n.sh(f"{OVER} seek=900")
+    check(n.wait(lambda: "readonly:" in alerts(n), 120, 2), f"it did not stop again: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    check("If this message comes back, the disk has to be replaced" in alerts(n), alerts(n))
+    note("After a restart, with a disk that still refuses the place", "works at first, stops again at the next lost write")
+    # Now the disks work again
+    n.fault(0)
+    n.fault(1)
+    n.ssh("reboot", seconds=30)
+    if n.ended(300) is None:
+        raise Failed("no restart: " + n.console()[-800:])
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(n.sh("sha256sum /srv/data/Files/old.bin").startswith(want), "old.bin is damaged")
+    check("readonly" not in alerts(n), f"after the restart: {alerts(n)}")
+    want_note = r"The disks could not store everything on \d+ \w+ at \d\d:\d\d\. Files that were saved shortly before may be missing, although the PC has shown no error\."
+    check(re.search(want_note, notes(n)), f"what may be missing: {notes(n)!r} {n.sh('dmesg | grep -i \"fsck\\|data:\\|with errors\" | tail')}")
+    check(("lost+found" in notes(n)) == (n.sh("ls -A /srv/data/lost+found") != ""), f"lost+found: {notes(n)}")
+    note("After the restart", notes(n).replace("\n", "; "))
+    out = n.smb("put src.bin new.bin")
+    check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
+    # It stays until somebody has read it
+    check(s.synced() is None and n.reboot() and s.boot([s.a, s.b], odd=True) and s.up(), "restart")
+    check(re.search(want_note, notes(n)), f"forgotten after another restart: {notes(n)!r}")
+    b = owner(n)
+    text = next(t for t in b.ask("/api/live")[1]["notes"] if "could not store" in t)
+    b.do("note", "read", text)
+    check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
+
+
+@test("A place that cannot be read: a full mirror repairs it, the last disk only warns, and saving goes on")
+def unreadable_spot(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 24 << 20, 1)
+    whole = marked_file(s)
+    one, two = find(s.b, b"MARK00000500"), find(s.b, b"MARK00000900")
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    read = "echo 3 > /proc/sys/vm/drop_caches; sha256sum /srv/data/Files/marked.bin"
+    saves = lambda name: (lambda out: check(n.code == 0 and "NT_STATUS" not in out, f"{name}: saving must go on: {out} {alerts(n)}"))(n.smb(f"put src.bin {name}.bin"))
+
+    # A full mirror, one disk has a place that it can neither read nor write: the user notices nothing but the warning
+    n.fault(1, bad_read=[[one, 8]], bad_write=[[one, 8]])
+    for _ in range(4):  # the mirror reads from either disk
+        check(n.sh(read).startswith(whole), "a file of a full mirror is damaged")
+    n.sh(f"{OVER} seek=500; sync", seconds=300)
+    mixed = n.sh("sha256sum /srv/data/Files/marked.bin")
+    check(n.wait(lambda: "spots: Disk 2 has spots" in alerts(n), 90, 3), f"no warning about the disk: {alerts(n)}")
+    saves("full-mirror")
+    check(alerts(n).count(":") == 1 and s.status()["state"] == "ok", f"more than the warning about the disk: {alerts(n)} {s.status()}")
+    note("Full mirror, one disk has a bad place", alerts(n))
+    check(n.sh(read) == mixed, "the content changed")
+
+    # Then the good disk dies, and another place of the last one cannot be read. "write_error" is still set from before
+    n.fault(0, fail=True)
+    saves("one-disk")
+    n.sh("sync", seconds=300)
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"{s.status()}")
+    check("write_error" in n.sh("cat /sys/block/md0/md/dev-sdb2/state"), "the trap of this test is not there")
+    n.fault(1, bad_read=[[one, 8], [two, 8]], bad_write=[[one, 8]])
+    n.fault(0, fail=True)
+    n.smb("get marked.bin back.bin")
+    n.sh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/Files/marked.bin > /dev/null 2>&1 || true")
+    check(unread_line(n, "sdb", two), "the place could be read, this test proves nothing")
+    time.sleep(45)
+    check("readonly" not in alerts(n), f"stopped because of an old file: {alerts(n)} {n.sh('dmesg | tail -30')}")
+    saves("after")
+    check(n.sh("sync; sha256sum /srv/data/Files/after.bin", seconds=200).startswith(want), "after.bin")
+    check("Some spots on the disk cannot be used any more. Files on them are damaged" in alerts(n), f"no warning: {alerts(n)}")
+    note("The last disk cannot read a place", alerts(n).replace("\n", "; "))
+
+
+@test("RAID 0: one disk refuses to be written, everybody is told as well")
+def refusing_stripe(s):
+    n = s.fresh("stripe")
+    n.seed_flash(s.seed())
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    n.start(image=s.image, settings="flash", disks=disks, odd=True)
+    s.up()
+    n.sh("/usr/lib/feather/disks setup stripe sda sdb", seconds=400)
+    n.sh("mkdir /srv/data/Files; chown feather-files:feather-files /srv/data/Files; chmod 2775 /srv/data/Files; "
+         "printf '\\n[Files]\\n\\tpath = /srv/data/Files\\n\\tread only = no\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; "
+         f"ksmbd.adduser --add --password={PW} nas; ksmbd.control --reload")
+    marked_file(s)
+    try:
+        i, place = 0, find(disks[0], b"MARK00000500")
+    except Failed:
+        i, place = 1, find(disks[1], b"MARK00000500")
+    check(alerts(n) == "", alerts(n))
+    # A place that cannot be read: a warning, and saving goes on
+    try:
+        j, other = 0, find(disks[0], b"MARK00000900")
+    except Failed:
+        j, other = 1, find(disks[1], b"MARK00000900")
+    n.fault(j, bad_read=[[other, 8]])
+    n.sh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/Files/marked.bin > /dev/null 2>&1 || true")
+    check(unread_line(n, "sda" if j == 0 else "sdb", other), "the place could be read, this test proves nothing")
+    check(n.wait(lambda: "spots: Some spots on the disk cannot be used any more" in alerts(n), 90, 3), f"no warning: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    out = n.smb("put marked.bin more.bin")
+    check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"saving must go on: {out} {alerts(n)}")
+    n.fault(j)
+    n.fault(i, bad_write=[[place, 32]])
+    n.sh(f"{OVER} seek=500")
+    t = time.time()
+    check(n.wait(lambda: "readonly:" in alerts(n), 120, 2), f"no message: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    out = n.smb("put marked.bin new.bin")
+    check("WRITE_PROTECTED" in out, f"what the PC hears: {out}")
+    note("RAID 0, one disk refuses a place", f"stopped after {time.time() - t:.0f} s")
+
+
+@test("A new disk is filled while the old one has an unreadable spot; the halves of the mirror differ")
+def bad_spots(s):
+    n = s.mirror()
+    s.synced()
+    want = marked_file(s)
+    place = find(s.a, b"MARK00000500")
+    n.reboot()
+
+    # 1. Written behind the back of the mirror
+    with open(s.b.path, "r+b") as f:
+        f.seek(find(s.b, b"MARK00000900") * 512)
+        f.write(b"\xaa" * 65536)
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
+    n.sh("/usr/lib/feather/disks check")
+    seen = []
+    check(n.wait(lambda: (seen.append((stage(), "mismatch" in alerts(n))), stage() == "done")[1], 1800, 3), f"it was not evened out: {stage()} {s.status()}")
+    check(not any(x[1] for x in seen), f"a red light for something that was put right: {seen}")
+    check(s.status()["evened"] > 0 and s.status()["evened_time"] > 0, f"{s.status()}")
+    check(n.sh("sha256sum /srv/data/Files/marked.bin").startswith(want), "the wrong half was taken")
+    note("The two halves differ in some places", f"evened out and compared again without an alarm: {s.status()['evened']} places")
+    # Now some again, at the second comparison
+    n.sh("echo 'again 5 1798100000' > /etc/feather/mirror-check; sync; echo 3 > /proc/sys/vm/drop_caches")
+    with open(s.b.path, "r+b") as f:
+        f.seek(find(s.b, b"MARK00000900") * 512)
+        f.write(b"\xbb" * 65536)
+    n.sh("/usr/lib/feather/disks check")
+    check(n.wait(lambda: re.search(r"mismatch: The two disks do not hold the same in \d+ places, although this was put right just before", alerts(n)), 900, 5), f"no message: {stage()} {alerts(n)} {s.status()}")
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(n.wait(lambda: "mismatch:" in alerts(n), 60, 3), "forgotten after a restart")
+    n.sh("echo repair > /sys/block/md0/md/sync_action")
+    check(n.wait(lambda: s.status()["action"] == "idle", 900, 5), "repair")
+    n.sh("/usr/lib/feather/disks check")
+    check(n.wait(lambda: s.status()["action"] == "idle" and "mismatch" not in alerts(n), 900, 5), f"the message stays although it is over: {alerts(n)} {s.status()}")
+
+    # 2. A new disk, and one place on the old one cannot be read
+    n.reboot()
+    new = s.disk("new.img")
+    s.boot([s.a, new], odd=True)
+    s.up()
+    n.fault(0, bad_read=[[place, 8]])
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    # The copy goes on, and so does everybody's work
+    done = lambda: s.status()["action"] == "idle" and s.status()["state"] == "ok"
+    end = time.time() + 900
+    while not done() and time.time() < end:
+        out = n.smb("put marked.bin meanwhile.bin")
+        check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"stopped while the new disk is filled: {out} {alerts(n)}")
+        time.sleep(3)
+    check(done(), f"{s.status()}")
+    check(n.wait(lambda: "spots: Some spots could not be copied to the new disk" in alerts(n), 90, 3), f"no message about the spot: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks')}")
+    note("An unreadable spot while a new disk is filled", alerts(n))
+    n.fault(0)
+    n.reboot()
+    s.boot([s.a, new], odd=True)
+    s.up()
+    check(n.wait(lambda: "spots: Some spots could not be copied" in alerts(n), 60, 3), f"forgotten after a restart: {alerts(n)}")
+    check(n.wait(lambda: n.pic.last("status") == "status-red", 30), "light")
+
+
+@test("The program behind the file server hangs: started again, and the page says so")
+def hung_server(s):
+    n = s.mirror()
+    check(n.smb("ls") and n.code == 0, "login")
+    t = time.time()
+    n.sh("kill -STOP $(pidof ksmbd.mountd)")
+    out = n.smb("ls")
+    check(n.code != 0, "the program is not needed for a login? Then this test proves nothing")
+    check(n.wait(lambda: n.smb("ls") and n.code == 0, 180, 3), f"it was not started again: {n.smb('ls')} {alerts(n)} {n.sh('ps | grep ksmbd; dmesg | tail -20')}")
+    check(len(n.sh("pidof ksmbd.mountd").split()) == 2, f"the one that hangs is still there: {n.sh('ps | grep ksmbd')}")
+    note("The file server's program hangs", f"logins work again after {time.time() - t:.0f} s, until then: {out.splitlines()[-1][:80]}")
+    check(n.wait(lambda: "sharing" not in alerts(n), 60, 3), f"the message stays: {alerts(n)}")
+    check(re.search(r"File sharing had stopped answering on \d+ \w+ at \d\d:\d\d\. It was started again\.", notes(n)), f"note: {notes(n)!r}")
+
+
+@test("Both disks are gone for a moment and come back under other names")
+def vanished(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 24 << 20, 1)
+    n.smb("put src.bin before.bin")
+    n.sh("sync; echo part > /srv/data/lost+found/part; sync")
+    n.sh("echo 1 > /sys/block/sda/device/delete; echo 1 > /sys/block/sdb/device/delete; sleep 3; for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
+    t = time.time()
+    n.smb("put src.bin during.bin")
+    ok = lambda: s.status()["state"] == "ok" and n.ssh("ls -d /sys/block/md0/slaves/sd*/partition") != "" and n.sh("grep -c ' /srv/data ' /proc/mounts") == "1"
+    check(n.wait(ok, 180, 3), f"the data area was not started again: {s.status()} {alerts(n)} {n.sh('ls /sys/block; cat /proc/mdstat; dmesg | tail -30')}")
+    check(n.wait(lambda: "blocks" in n.smb("put src.bin after.bin; ls"), 60, 3), "no copy afterwards")
+    note("Both disks gone for 3 s", f"data area works again after {time.time() - t:.0f} s")
+    check("could not store everything on" in notes(n), f"what was saved in between is lost, and nobody says so: {notes(n)!r}")
+    check("they are in the folder lost+found" in notes(n), f"nobody says where the parts of files are: {notes(n)!r}")
+    check("lost its power" not in notes(n), f"it was not the power: {notes(n)!r}")
+    n.sh("rm /srv/data/lost+found/part")
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    for f in ("before.bin", "after.bin"):
+        check(n.sh(f"sha256sum /srv/data/Files/{f}").startswith(want), f"{f} is damaged")
+    check(s.status()["missing"] == 0, f"{s.status()}")
+    n.sh("rm -f /etc/feather/notes/*; /usr/lib/feather/settings save")
+
+
+@test("The file server cannot start, or the web page hangs: the light says so")
+def dead_services(s):
+    n = s.mirror()
+    light = lambda want, seconds: n.wait(lambda: n.pic.last("status") == want, seconds)
+    check(light("status-green", 60), f"light: {n.pic.last('status')}")
+    n.sh("cp /usr/sbin/ksmbd.mountd /run/keep; printf '#!/bin/sh\\nexit 1\\n' > /run/bad; chmod 755 /run/bad; mount --bind /run/bad /usr/sbin/ksmbd.mountd 2> /dev/null "
+         "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv restart ksmbd")
+    check(light("status-red", 150), f"the file server cannot start: light {n.pic.last('status')} {alerts(n)}")
+    check("sharing:" in alerts(n) and "started again on" not in notes(n) and "It was started again" not in notes(n), f"{alerts(n)} {notes(n)}")
+    # If it does not help, it is not tried for ever: each time cuts what may still work
+    tries = lambda: int(n.sh("dmesg | grep -c 'starting the file server again' || true"))
+    check(n.wait(lambda: tries() == 3, 300, 5), f"{tries()} times")
+    time.sleep(90)
+    check(tries() == 3 and "sharing:" in alerts(n), f"{tries()} times; {alerts(n)}")
+    n.sh("umount /usr/sbin/ksmbd.mountd 2> /dev/null; rm -f /usr/sbin/ksmbd.mountd; cp /run/keep /usr/sbin/ksmbd.mountd; chmod 755 /usr/sbin/ksmbd.mountd; sv restart ksmbd")
+    check(light("status-green", 120) and n.smb("ls") and n.code == 0, f"it works again: {alerts(n)} {n.pic.last('status')}")
+    t = time.time()
+    n.sh("kill -STOP $(pidof featherd)")
+    check(n.wait(lambda: "status-red" in n.pic.since(t), 150), f"the page hangs: light {n.pic.since(t)} {alerts(n)}")
+    check(n.wait(lambda: port_open(n.ports[80]), 60, 2), "the page was not started again")
+    check(light("status-green", 90), f"{alerts(n)}")
+    note("The web page hangs", f"red light, and it answers again after {time.time() - t:.0f} s at the latest")
+
+
+@test("A disk that has failed does not come back by itself; one that was only pulled out does")
+def failed_disk(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    marks = "cat /etc/feather/failed-disks 2> /dev/null || true"
+    fill = "dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync"
+
+    # Pulled out in the middle of writing, put in again a minute later
+    n.sh(f"({fill}; {fill}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
+    check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{s.status()}")
+    time.sleep(60)
+    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
+    n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
+    check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+    s.synced()
+    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
+    note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+
+    # It stops working, but is still there
+    n.fault(1, fail=True)
+    n.sh(fill + " 2> /dev/null", seconds=300)
+    words = r"failed-sdb: Disk 2 stopped working on \d+ \w+\. Replace it, or try it again\."
+    check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
+    note("A disk stops working", alerts(n))
+    n.fault(1)  # after a restart it seems to work again
+
+    def left_alone(what):
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 100, 200, 5), "time")  # all looks at the disks are over
+        check(s.status()["missing"] == 1, f"{what}: the failed disk was taken back: {s.status()}")
+        check(re.search(words, alerts(n)), f"{what}: the message is gone: {alerts(n)}")
+        check([x["failed"] > 0 for x in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]] == [False, True], "disks list")
+    n.reboot()
+    left_alone("restart")
+    # Now it works again and has the note as well. When it had failed, that could not be stored on it
+    check(all("etc/feather/failed-disks" in x.settings()[-1][2] for x in (s.a, s.b)), "one of the disks has older settings")
+    n.kill()
+    left_alone("power cut")
+    # One more try, with one click
+    b = owner(n)
+    b.do("disks", "retry")
+    check(n.wait(lambda: s.status()["missing"] == 0, 60, 2), f"{s.status()} {alerts(n)}")
+    s.synced()
+    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"{n.sh(marks)} {alerts(n)}")
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
+
+
+def fail_second(s):
+    """Disk 2 does not do its work, the kernel throws it out. Then it seems to work again, as after a restart"""
+    n = s.nas
+    n.fault(1, fail=True)
+    n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync 2> /dev/null; rm /srv/data/Files/w", seconds=300)
+    check(n.wait(lambda: re.search(r"failed-sdb: Disk 2 stopped working on \d+ \w+\. Replace it, or try it again\.", alerts(n)), 150, 3), f"no message: {alerts(n)}")
+    n.fault(1)
+
+
+def use(n, times):
+    """Somebody works with it: each time the mirror writes on its papers that it was used once more"""
+    n.sh(f"for i in $(seq {times}); do echo $i > /srv/data/Files/used; sync; sleep 0.4; done", seconds=60 + 3 * times)
+
+
+RESCAN = "for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done"
+
+
+@test("A disk has failed: try again and replace work at once. Then the good one is pulled out by mistake: nothing is lost")
+def good_disk_pulled(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 8 << 20, 1)
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    fail_second(s)
+    stamp = "stat -c '%i %Y %Z' /run/feather/alerts/failed-sdb"
+    first = n.sh(stamp)
+    time.sleep(40)
+    check(n.sh(stamp) == first, "the same message is made again and again, and each time it beeps")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]
+    check([x["failed"] > 0 for x in d] == [False, True] and d[1]["state"] == "feather", f"the page cannot offer anything: {d}")
+    n.sh("/usr/lib/feather/disks retry", seconds=120)
+    check(n.wait(lambda: s.status()["missing"] == 0, 60, 2) and "failed-" not in alerts(n), f"try again: {s.status()} {alerts(n)}")
+    s.synced()
+    fail_second(s)
+    n.smb("put src.bin newest.bin")
+    use(n, 60)
+    pull_first = "echo 1 > /sys/block/$(/usr/lib/feather/bays | sed -n 's/^0 //p')/device/delete"
+
+    # The wrong one
+    n.sh(pull_first)
+    check(n.wait(lambda: re.search(r"data: Only Disk \d is there, and it had stopped working before\. Put the other disk in again", alerts(n)), 150, 3), f"{alerts(n)} {s.status()}")
+    check(s.status()["state"] == "failed", f"it goes on with the old files: {s.status()}")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check(d["modes"] == [], f"a new setup is offered, which would erase the disk that is left: {d}")
+    n.sh(RESCAN)
+    check(n.wait(lambda: s.status()["state"] == "degraded", 150, 3), f"the good disk is back: {s.status()} {alerts(n)}")
+    check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "newest.bin")
+    check(n.wait(lambda: "data:" not in alerts(n), 60, 2) and "Replace it, or try it again" in alerts(n), alerts(n))
+    note("A disk has failed, and the good one is pulled out and put in again", "the newest files are there")
+
+    # Now the NAS starts with the failed one only, and later the good one is there
+    n.sh(pull_first)
+    check(n.wait(lambda: s.status()["state"] == "failed" and "data: Only Disk" in alerts(n), 150, 3), f"{s.status()} {alerts(n)}")
+    n.sh("/usr/lib/feather/disks start", seconds=200)  # as at the next start
+    check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
+    check(re.search(r"failed-sdb: Disk \d had stopped working on \d+ \w+, and it is the only disk in use now\. Newer files may be on the other disk: put that one in and restart the NAS\.", alerts(n)), alerts(n))
+    check("Replace" not in alerts(n), f"this disk must not be replaced: {alerts(n)}")
+    n.sh("echo side > /srv/data/Files/side; sync")
+    n.sh(RESCAN)
+    check(n.wait(lambda: "mirror: Disk 1 was used longer than Disk 2 and has files that Disk 2 does not have. Restart the NAS, then it uses Disk 1. Do not erase it." in alerts(n), 150, 3), alerts(n))
+    good = n.sh("for d in /sys/block/sd*; do d=${d##*/}; [ -e /sys/block/md0/slaves/${d}2 ] || echo $d; done")
+    n.ssh(f"/usr/lib/feather/disks replace {good}", seconds=120)
+    check(n.code == 1 and "Disk 1 was used longer than the disk in use and has files that are nowhere else. Restart the NAS first" in n.err, f"the disk with the newest files would be erased: {n.code} {n.err}")
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "after a restart the NAS uses the wrong disk")
+    check(n.wait(lambda: "mirror: Disk 2 was used alone for a while and has files that Disk 1, the disk in use, does not have. To see them, shut the NAS down, take Disk 1 out" in alerts(n), 60, 3), alerts(n))
+    note("Both disks were used alone", alerts(n))
+    # Somebody has read that and needs nothing from it
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    s.synced()
+    check(s.status()["state"] == "ok" and n.wait(lambda: alerts(n) == "", 60, 3), f"{s.status()} {alerts(n)}")
+    check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "newest.bin after replacing disk 2")
+
+
+@test("The failed disk was used alone for weeks, then the other one is back: the files of those weeks stay")
+def failed_alone(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 8 << 20, 1)
+    marked_file(s)
+    place = find(s.b, b"MARK00000500")
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    fail_second(s)
+    n.reboot()
+    s.boot([None, s.b], odd=True)
+    s.up()
+    # The disk could not store that it had failed. But it knows when it was used last
+    check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
+    check(re.search(r"The NAS has started with Disk \d only\. This disk was last used on \d+ \w+ at \d\d:\d\d\. Files that were saved later are on the other disk\.", notes(n)), f"{notes(n)!r} {alerts(n)}")
+    n.smb("put src.bin weeks.bin")
+    use(n, 120)
+    # A place that the only disk cannot read. Nothing else was wrong with it before
+    check("spots" not in alerts(n), alerts(n))
+    n.fault(1, bad_read=[[place, 8]])
+    n.sh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/Files/marked.bin > /dev/null 2>&1 || true")
+    check(unread_line(n, "sda", place), "the place could be read, this test proves nothing")
+    check(n.wait(lambda: "spots: Some spots on the disk cannot be used any more" in alerts(n), 90, 3), f"no warning: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    out = n.smb("put src.bin more.bin")
+    check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"saving must go on: {out} {alerts(n)}")
+    n.fault(1)
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(n.sh("sha256sum /srv/data/Files/weeks.bin 2> /dev/null || true").startswith(want), f"the files of those weeks are gone from view: {alerts(n)}")
+    check(n.wait(lambda: "mirror: Disk 1 was used alone for a while and has files that Disk 2, the disk in use, does not have" in alerts(n), 60, 3), alerts(n))
+    check("Replace" not in alerts(n) and "put that one in" not in alerts(n) and "has started with" not in notes(n), alerts(n) + notes(n))
+    note("The failed disk was used for a long time, then the other one is back", alerts(n))
+
+
+@test("Two separate disks: when the second one is pulled out, the first goes on")
+def separate_pulled(s):
+    n = s.fresh("separate")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    s.up()
+    n.sh('echo "$(/usr/lib/feather/disk-name serial sda) 1798100000" > /etc/feather/failed-disks')
+    n.sh("/usr/lib/feather/disks setup separate sda sdb", seconds=400)
+    check(n.sh("cat /etc/feather/failed-disks 2> /dev/null || true") == "", "a new data area with a disk that counts as failed")
+    mount = "grep ' /srv/data ' /proc/self/mountinfo | cut -d' ' -f1"
+    before = n.sh(mount)
+    n.sh("echo 1 > /sys/block/sdb/device/delete")
+    check(n.wait(lambda: "data2: The second disk cannot be started" in alerts(n), 150, 3), alerts(n))
+    check(before != "" and n.sh(mount) == before, "the first disk was stopped as well")
+    n.sh("echo x > /srv/data/x; sync; " + RESCAN)
+    check(n.wait(lambda: n.ssh("mountpoint -q /srv/data2 && echo yes") == "yes" and "data2" not in alerts(n), 150, 3), f"the second disk is back: {alerts(n)}")
+    check(n.sh(mount) == before, "the first disk was stopped when the second came back")
+
+
+@test("Files that change while they are written: both disks get the same")
+def same_on_both(s):
+    n = s.mirror()
+    s.synced()
+    check(n.sh("cat /sys/block/md0/queue/stable_writes") == "1", "the switch is off")
+    # The same pages again and again, and all the time somebody wants them on the disk. Then the file goes
+    n.sh("cd /srv/data/Files; for f in 1 2 3; do (i=0; while [ $i -lt 40 ]; do dd if=/dev/urandom of=busy$f bs=1000 count=1500 conv=notrunc 2> /dev/null; i=$((i + 1)); done; rm busy$f) & done; "
+         "i=0; while [ $i -lt 100 ]; do sync; i=$((i + 1)); done; wait; sync", seconds=900)
+    n.sh("echo check > /sys/block/md0/md/sync_action")
+    # Not the watch service, which would even it out: the first number that the kernel gives
+    check(n.wait(lambda: n.sh("cat /sys/block/md0/md/sync_action") != "check", 900, 1), "check")
+    places = int(n.sh("cat /sys/block/md0/md/mismatch_cnt"))
+    note("Differences between the disks after pages were changed while they were written", places)
+    check(places == 0, f"{places} sectors differ")
+
+
+@test("What does the watch service read out of the kernel's log? Each kind of line")
+def watch_logic(s):
+    n = s.mirror()
+    script = r"""
+seen=/tmp/wl; rm -rf /tmp/wl; mkdir $seen
+sed -n '/^value()/p; /^lost()/,/^}/p; /^unwritten()/,/^}/p; /^unread()/,/^}/p' /usr/lib/feather/watch | sed 's|/run/feather/watch/|/tmp/wl/|; s/^value()/real_value()/' > /tmp/wl.sh
+. /tmp/wl.sh
+value() { case $1 in */warning_count | */ioerr_cnt) cat $seen/count ;; *) real_value "$1" ;; esac; }
+dmesg() { cat $seen/log; }
+S=$(cat /sys/block/sdb/sdb2/start)
+line() { echo "[ $1] $2 error, dev sdb, sector $3 op $4 flags 0x800 phys_seg 1 prio class 2"; }
+is() { # name wanted command...
+	name=$1 want=$2; shift 2
+	if "$@"; then got=yes; else got=no; fi
+	[ $got = $want ] || echo "WRONG: $name: $got"
+}
+W='0x1:(WRITE)' R='0x0:(READ)'
+# Did something not get onto the disk?
+line 9.1 I/O $((S + 40000)) $W > $seen/log; echo "900000 8" > $seen/new; : > $seen/old
+is "a write failed once and worked when repeated, now another place cannot be read" no lost sdb2 $seen/new $seen/old
+line 9.1 I/O $((S + 900000)) $W > $seen/log; printf '5000 8
+900000 8
+' > $seen/new; echo "5000 8" > $seen/old
+is "a place is known, now writing fails at a higher one" yes lost sdb2 $seen/new $seen/old
+line 9.1 I/O $((S + 5000)) $W > $seen/log
+is "writing failed at the place that is known, the new one cannot be read" no lost sdb2 $seen/new $seen/old
+for kind in I/O "critical target" "critical medium"; do
+	line 9.1 "$kind" $((S + 900004)) $W > $seen/log; echo "900000 8" > $seen/new; : > $seen/old
+	is "$kind error" yes lost sdb2 $seen/new $seen/old
+done
+line 9.1 I/O $((S + 900000)) $R > $seen/log
+is "only reading failed" no lost sdb2 $seen/new $seen/old
+# The warnings of ext4
+bad='EXT4-fs warning (device md0): ext4_end_bio:368: I/O error 10 writing to inode 12 starting block 5'
+echo 0 > $seen/count; : > $seen/log; is "nothing" no unwritten md0
+echo 1 > $seen/count; echo "[ 50.1] $bad" > $seen/log; is "the first lost write" yes unwritten md0
+echo 2 > $seen/count; echo "[ 60.1] EXT4-fs warning (device md0): ext4_dx_find_entry: error" >> $seen/log; is "another warning, the old line is still there" no unwritten md0
+echo 3 > $seen/count; echo "[ 70.1] $bad" >> $seen/log; is "a second lost write" yes unwritten md0
+rm $seen/md0.line; echo 1 > $seen/count; echo "[ 80.1] EXT4-fs (md0): mounted filesystem 1234 r/w" >> $seen/log; is "all of that was before the last mount" no unwritten md0
+echo 2 > $seen/count; echo "[ 90.1] $bad" >> $seen/log; is "a lost write after it" yes unwritten md0
+# Places that the last disk cannot read
+try() { echo $((k = k + 1)) > $seen/count; rm -f $seen/md0.sdb2.unread; unread md0 "$1" sdb2; }
+k=0; echo 100 > $seen/md0.since
+line 120.5 I/O $((S + 77)) $R > $seen/log; is "the last disk cannot read a place" yes try 1
+is "two disks: the other one has it" no try 2
+echo 100 > $seen/md0.since
+line 99.5 I/O $((S + 77)) $R > $seen/log; is "that was before the other disk was gone" no try 1
+line 120.5 I/O $((S - 100)) $R > $seen/log; is "outside of the data" no try 1
+line 120.5 I/O $((S + 77)) $W > $seen/log; is "writing" no try 1
+rm -rf /tmp/wl /tmp/wl.sh; echo end
+"""
+    n.sh("cat > /tmp/test-wl", data=script.encode())
+    out = n.sh("sh /tmp/test-wl 2>&1; rm /tmp/test-wl")
+    check(out == "end", out)
 
 
 @test("Kernel crash: restart after 10 s")
@@ -1724,6 +2529,53 @@ def crash(s):
     check("Rebooting in 10 seconds" in n.console(), "it was something else: " + n.console()[-300:])
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+@test("After a restart that nobody asked for, the page says why")
+def crash_report(s):
+    n = s.fresh("report")
+    ours = s.disk("ours.img")
+    ours.make_area(s.image, "a", settings_block(pack(s, "ours", etc__feather__timezone="CET-1CEST,M3.5.0,M10.5.0/3\n"), 5, mark()), confirmed=True)
+    n.start(disks=[ours, None], stay=True)
+    s.up()
+    n.sh("/usr/lib/feather/disks setup single sda", seconds=300)
+    notes = lambda: n.sh("cat /run/feather/last-end /run/feather/notes/* 2> /dev/null || true")
+    boot = lambda: n.ssh("cat /proc/sys/kernel/random/boot_id")
+    when = lambda: time.strftime("%-d %B at %H:", time.gmtime(time.time() + 3600))
+
+    def again(what, seconds=300):
+        """What happens, and then the next start in the same QEMU"""
+        old = boot()
+        n.ssh(what)
+        time.sleep(5)
+        check(n.wait(lambda: n.reachable(5) and boot() not in ("", old), seconds, 3), f"no new start: {n.console()[-600:]}")
+        check(n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 60, 2), "data area")
+        return notes()
+    check(notes() == "", f"first start: {notes()}")
+    got = again("reboot")
+    check(got == "clean", f"a normal restart: {got}")
+    hours = {when(), time.strftime("%-d %B at %H:", time.gmtime(time.time() + 3600 + 900))}
+    got = again("sync; (sleep 1; echo c > /proc/sysrq-trigger) > /dev/null 2>&1 &")
+    hours.add(when())
+    check(re.match(r"crash\nThe NAS restarted by itself on (\d+ \w+ at \d\d:)\d\d, because the system had crashed\.$", got) and any(h in got for h in hours), f"a crash: {got}")
+    log = n.sh("cat /run/feather/last-crash; stat -c %a /run/feather/last-crash")
+    check("sysrq: Trigger a crash" in log and log.endswith("600"), f"the last messages: {log[-800:]}")
+    note("After a crash", got.split("\n")[1])
+    got = again("kill -STOP $(pidof feather-board)")
+    check(got.startswith("hang\nThe NAS restarted by itself on ") and got.endswith("because the system had stopped working."), f"the watchdog: {got}")
+    note("After a reset by the watchdog", got.split("\n")[1])
+    got = again("reboot")
+    check(got == "clean", f"the note must be gone after a normal restart: {got}")
+    # The plug is pulled in the middle of writing
+    n.sh("(while :; do dd if=/dev/zero of=/srv/data/x bs=64k count=20 conv=fsync; done) > /dev/null 2>&1 &")
+    time.sleep(10)
+    n.kill()
+    n.start(disks=[ours, None], stay=True)
+    s.up()
+    got = notes()
+    check(got.startswith("power\nThe NAS had lost its power or was switched off hard. It started again on "), f"power cut: {got}")
+    note("After a power cut", got.split("\n")[1])
+    check(n.sh("ls /run/feather/alerts") == "" and n.wait(lambda: n.pic.last("status") == "status-green", 60), "this is no reason for a red light")
 
 
 @test("Programs that die are started again")
@@ -1928,7 +2780,7 @@ def way_back(s):
         if harm:
             check(m.reachable(), f"{name}: not reachable")
             m.sh(harm)
-            check("healthy" not in m.sh("ls /run/feather").split(), f"{name}: the test was too slow, it was confirmed already")
+            check("healthy" not in m.sh("ls /run/feather || true").split(), f"{name}: the test was too slow, it was confirmed already")
     try:
         for name, (harm, after, words) in cases.items():
             m = machines[name]

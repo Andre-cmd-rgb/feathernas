@@ -76,17 +76,22 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | If this happens | Then |
 |---|---|
 | start hangs before the services | restart after 180 s |
-| nobody confirms the very first start, or no disk is found | restart after 15 minutes (`boot-ctl`) |
+| nobody confirms the very first start (page open and front button pressed, see `INTERFACES.md`), or no disk is found | restart after 15 minutes (`boot-ctl`) |
 | the start is not confirmed after 25 minutes, for any reason | restart (`start-guard`) |
 | system hangs later | the chip's watchdog resets after 20 s |
 | a disk of the mirror does not answer | everything else goes on, the page too. The kernel gives up on the disk after some time and the mirror goes on with the other one. The program that feeds the watchdog never waits for a disk (the rule is at the top of `board.c`) |
 | no program can be started for 5 minutes | no more feeding, watchdog |
-| kernel crash | restart after 10 s; its last messages are in `/run/feather/last-crash` |
+| kernel crash | restart after 10 s. The page says when and why, the last messages are in `/run/feather/last-crash` |
 | new version is not healthy after 10 minutes | restart, boot loader takes the old one |
 | fan program dies, or no temperature is known | fan goes to high |
 | a disk is slow | settings and mirror wait for it, until 40 s after the start of the kernel, longer while the kernel is still working on the connection (at most a minute) |
 | a disk is missing | the mirror then starts with the other one |
 | a disk comes from another featherNAS | it is left alone, with a message, until somebody chooses it on the page. Only U-Boot, which cannot tell the disks apart, sets its start marker on it, and may start the system on it once |
+| the kernel throws a disk out of the mirror, and it is still there | it stays out, also after a restart or a power cut, until somebody replaces it or presses "Try again". A disk that was only pulled out rejoins by itself |
+| no disk takes what has to be written | the file system is stopped within seconds: copies fail with "write protected" instead of looking successful, reading goes on. A restart repairs it, and a note says that files may be missing |
+| an old file cannot be read any more | a warning, everything else goes on |
+| all disks are gone for a moment | the data area is started again, and a note says that files may be missing |
+| the file server or the web page hangs | started again after about 40 s, red light until then |
 | data disks do not start | everything else runs, red light, message on the page, file server stays off |
 
 ## Sizes

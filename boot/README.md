@@ -21,7 +21,7 @@
 | `qts/arm.sh` | QTS | decides what the next start does |
 | `qts/write-uboot-env.sh` | QTS | **the one flash write** (mtd4), with rollback |
 | `qts/uninstall.sh` | QTS | puts the original settings back |
-| `boot-ctl` | featherNAS | confirms a start, updates, rescue. Never change it by hand, see `pc/join.sh` |
+| `boot-ctl` | featherNAS | confirms a start, updates, rescue, a second copy of the only version. Never change it by hand, see `pc/join.sh` |
 | `image/rescue-once` | featherNAS | the next start is QNAP's system, once |
 | `image/start-guard` | featherNAS | last safety net: restarts a start that is not confirmed after 25 minutes, whatever else has failed |
 
@@ -45,12 +45,18 @@ the dry run there.
   minutes unless `boot-ctl good first` is called. The image does that when a person has opened the page and pressed the button
   on the front, or somebody does it by hand. It also fails and restarts if the disk that the system came
   from cannot be found. Such a failure is neither an alert nor "healthy".
+- Expect that `boot-ctl good` goes on in the background: a minute later it may copy the version into an
+  [empty second slot](docs/boot-design.md#the-second-copy). If a damaged one is there, it writes one sentence to
+  `/run/feather/notes/spare`.
 - Take **only** `trial=0` from `boot-ctl state` as confirmed. No answer means trial.
 - Find the disks with `boot-ctl bays`: `PORT DISK` for the two bays. Names of disks and "ATA" as vendor also fit eSATA
   disks, so nothing may use those to decide what to erase.
+- Write a line `DISK NUMBER` to `/run/feather/silent`, before the first call of `boot-ctl`, for every disk that is there but
+  answers no read (NUMBER is `/sys/block/DISK/diskseq`). `boot-ctl` then neither reads nor writes it, as if it were
+  absent. Only `bays` still lists it. No file means no such disk.
 - Leave sectors 1966080 to 2097151 alone when it divides a disk, and then call `boot-ctl disk sdX`.
-- Have these BusyBox programs: awk, cat, cut, dd, grep, gzip, hexdump, ls, md5sum, mkdir, rm, sed, setsid, sh, sleep, sort,
-  sync, tail, timeout, touch, tr.
+- Have these BusyBox programs: awk, cat, cut, dd, flock, grep, gzip, hexdump, ls, md5sum, mkdir, mv, renice, rm, sed, setsid,
+  sh, sleep, sort, sync, tail, timeout, touch, tr.
 
 The command line from U-Boot: `console=ttyS0,115200 feather.slot=a feather.disk=0 feather.settings=disk panic=10
 watchdog.open_timeout=120`. `feather.disk` is the port of the disk controller, 0 or 1.

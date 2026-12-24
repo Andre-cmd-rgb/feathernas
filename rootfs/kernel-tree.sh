@@ -26,4 +26,6 @@ for series in fixes "$@"; do
 	done
 	[ "$series" = fixes ] || printf %s "+$series" >> "$dir.part/localversion-feather"
 done
+# So that others can see later whether this source is still up to date
+(cd "$here/../kernel/patches" && for series in fixes "$@"; do sha256sum "$series"/*.patch; done) > "$dir.part/.feather-patches"
 mv "$dir.part" "$dir"

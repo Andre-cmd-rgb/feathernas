@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Does file sharing work? Exit code 0 = yes.
+# The kernel opens port 445 and speaks with the PCs. Accounts and folders it asks from ksmbd.mountd. If that one hangs, every
+# right password is "wrong". So ask it for its list of folders, which always has a headline
+exec 9> /run/feather/sharing.lock
+flock 9 # it answers only one at a time
+netstat -ltn 2> /dev/null | grep -q ':445 ' || exit 1
+# Not with the usual signal: ksmbd.control takes that one for "finished" and says that all is well
+list=$(timeout -s KILL 10 ksmbd.control --list 2> /dev/null) && [ -n "$list" ] && exit 0
+rm -f /run/ksmbd.fifo.*
+exit 1

@@ -1,0 +1,50 @@
+From 4edc8cb7f587085cbc6a47f959ce9b687308328a Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 13:48:43 +0100
+Subject: [PATCH 23/25] net: mv643xx_eth: send waiting packets when the link is back
+
+The hardware disables the transmit queues when the link is lost, and the CPU has
+to enable them again. The driver only does that when the next packet is
+sent. Those that have been put into the ring in the meantime, and TCP does that
+because the driver has just emptied it, wait until then. TCP does not send
+them again itself as long as they are in the ring.
+
+Look at the queues when the link comes up.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 411a128a9..421a42f88 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -2406,12 +2406,11 @@ static void handle_link_event(struct mv643xx_eth_private *mp)
+ 	int speed;
+ 	int duplex;
+ 	int fc;
++	int i;
+ 
+ 	port_status = rdlp(mp, PORT_STATUS);
+ 	if (!(port_status & LINK_UP)) {
+ 		if (netif_carrier_ok(dev)) {
+-			int i;
+-
+ 			netdev_info(dev, "link down\n");
+ 
+ 			netif_carrier_off(dev);
+@@ -2448,6 +2447,10 @@ static void handle_link_event(struct mv643xx_eth_private *mp)
+ 
+ 	if (!netif_carrier_ok(dev))
+ 		netif_carrier_on(dev);
++
++	/* The hardware has stopped the queues, and packets can be waiting */
++	for (i = 0; i < mp->txq_count; i++)
++		txq_kick(mp->txq + i);
+ }
+ 
+ static int mv643xx_eth_poll(struct napi_struct *napi, int budget)
+-- 
+2.47.3
+

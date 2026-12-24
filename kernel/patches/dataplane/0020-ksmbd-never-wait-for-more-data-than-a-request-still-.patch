@@ -1,0 +1,195 @@
+From 43da519ab6e0dfaa7d3ac88dab4b96d2bcaf816d Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 10:39:58 +0100
+Subject: [PATCH 20/25] ksmbd: never wait for more data than a request still has
+
+Large copies to the server stopped, on the real hardware, a few seconds after
+they had started. The connection thread slept in tcp_recvmsg() with 32532
+bytes in the receive queue, and the client waited for an answer.
+
+These were the last 32532 bytes of a WRITE of 1 MiB: with its header the
+request has 1048692 bytes, that is 718 segments of 1460 bytes and one of 412,
+and 32532 is 22 times 1460 plus 412. The low-water mark is set before each
+call of kernel_recvmsg(), to not more than what is left of the request. But
+tcp_recvmsg() does not return with less than the mark. If it finds some data
+it copies that, and then sleeps until the queue has as much as the mark
+again, which is more than the client is going to send. The thread goes on
+after the receive timeout of 7 seconds, until the same happens to the next
+request.
+
+Do not leave the mark set while anybody else sleeps. Wait for the data first,
+without taking anything out of the queue, and reset the mark before
+kernel_recvmsg() runs.
+
+The mark also was up to an eighth of the receive buffer. How much the client
+may send depends on the window, which can be much smaller than the buffer
+allows, and grows more slowly. Use at most half of what the client may send,
+so that it never has to stop. TCP wakes the reader early if the window is
+almost closed, but the rules for senders allow a client to stop before that.
+So do not depend on it, and end the wait after 20 ms in any case. Then
+there is no setting and no client that can do more than delay the reader for
+a moment.
+
+This is now off unless recv_batch is set, because the gain has not been
+measured.
+
+Fixes: "ksmbd: collect more data before waking the receiver"
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/transport_tcp.c | 82 ++++++++++++++++++++++++-----------
+ 1 file changed, 57 insertions(+), 25 deletions(-)
+
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index c83ff4b4d..5f655cf74 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -29,10 +29,13 @@ static LIST_HEAD(iface_list);
+ 
+ static int bind_additional_ifaces;
+ 
+-static unsigned int recv_batch = SZ_128K;
++static unsigned int recv_batch;
+ module_param(recv_batch, uint, 0644);
+ MODULE_PARM_DESC(recv_batch,
+-		 "Bytes to collect before waking the receiver of a large request, 0 to disable (default: 131072)");
++		 "Bytes to collect before waking the receiver of a large request, e.g. 65536 (default: 0, off)");
++
++/* The longest time to wait for more data than has arrived already */
++#define KSMBD_TCP_COLLECT_TIME	msecs_to_jiffies(20)
+ 
+ /* Requests below this size are received as they come in */
+ #define KSMBD_TCP_LARGE_PDU	SZ_64K
+@@ -348,25 +351,53 @@ static int ksmbd_tcp_run_kthread(struct interface *iface)
+ 	return 0;
+ }
+ 
+-/*
+- * Without a low-water mark, the network stack wakes the connection thread for
+- * every batch of packets the device delivers. While the rest of a large request
+- * is due anyway, let more of it arrive first.
++/**
++ * ksmbd_tcp_collect() - wait until a useful amount of data has arrived
++ * @sk:		socket, locked by the caller
++ * @remaining:	number of bytes that the current request still lacks
++ *
++ * The network stack wakes the connection thread for every batch of packets the
++ * device delivers. While the rest of a large request is due anyway, let more of
++ * it arrive first.
++ *
++ * The low-water mark of the socket only counts what is in the receive queue. It
++ * must never be left set for somebody who has fetched a part already, like
++ * tcp_recvmsg() does before it sleeps: then the mark can be more than what is
++ * left of the request, and both sides wait for each other. So it is only set
++ * for this wait, and nothing is taken out of the queue during it.
++ *
++ * What the client sends and when is not under our control. Therefore this is
++ * only a delay: it ends after a short time, no matter how much has arrived.
+  *
+- * @remaining must not be more than what is left of the current request, or the
+- * thread would wait for data the client never sends. The mark is kept far below
+- * the receive buffer to leave the sender room to continue in the meantime.
++ * Return:	true if it has waited, the state of the socket can be different
+  */
+-static void ksmbd_tcp_set_rcvlowat(struct socket *sock, unsigned int remaining)
++static bool ksmbd_tcp_collect(struct sock *sk, unsigned int remaining)
+ {
+-	struct sock *sk = sock->sk;
+-	int val = min3(remaining, READ_ONCE(recv_batch),
+-		       (unsigned int)READ_ONCE(sk->sk_rcvbuf) / 8);
++	DEFINE_WAIT_FUNC(wait, woken_wake_function);
++	long timeo = KSMBD_TCP_COLLECT_TIME;
++	unsigned int queued, target;
+ 
+ 	sock_owned_by_me(sk);
+-	val = max(val, 1);
+-	if (val != sk->sk_rcvlowat && sock->ops->set_rcvlowat)
+-		sock->ops->set_rcvlowat(sk, val);
++	target = min(READ_ONCE(recv_batch), remaining);
++	if (!target || sk->sk_state != TCP_ESTABLISHED || sk->sk_err)
++		return false;
++
++	/* Leave room for the client to go on sending in the meantime */
++	queued = tcp_inq(sk);
++	target = min(target, (queued + tcp_receive_window(tcp_sk(sk))) / 2);
++	if (queued >= target)
++		return false;
++
++	WRITE_ONCE(sk->sk_rcvlowat, target);
++	add_wait_queue(sk_sleep(sk), &wait);
++	sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
++	sk_wait_event(sk, &timeo,
++		      tcp_epollin_ready(sk, target) || sk->sk_err ||
++		      sk->sk_state != TCP_ESTABLISHED, &wait);
++	sk_clear_bit(SOCKWQ_ASYNC_WAITDATA, sk);
++	remove_wait_queue(sk_sleep(sk), &wait);
++	WRITE_ONCE(sk->sk_rcvlowat, 1);
++	return true;
+ }
+ 
+ /**
+@@ -408,9 +439,9 @@ static int ksmbd_tcp_readv(struct tcp_transport *t, struct kvec *iov_orig,
+ 		}
+ 		segs = kvec_array_init(iov, iov_orig, nr_segs, total_read);
+ 
+-		if (large) {
++		if (large && READ_ONCE(recv_batch)) {
+ 			lock_sock(t->sock->sk);
+-			ksmbd_tcp_set_rcvlowat(t->sock, to_read);
++			ksmbd_tcp_collect(t->sock->sk, to_read);
+ 			release_sock(t->sock->sk);
+ 		}
+ 
+@@ -444,11 +475,6 @@ static int ksmbd_tcp_readv(struct tcp_transport *t, struct kvec *iov_orig,
+ 		}
+ 	}
+ 
+-	if (large) {
+-		lock_sock(t->sock->sk);
+-		ksmbd_tcp_set_rcvlowat(t->sock, 1);
+-		release_sock(t->sock->sk);
+-	}
+ 	return total_read;
+ }
+ 
+@@ -672,6 +698,7 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 		.arg.data	= payload,
+ 		.count		= size,
+ 	};
++	bool collected = false;
+ 	long timeo;
+ 	int ret;
+ 
+@@ -694,6 +721,7 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 		}
+ 		if (ret > 0) {
+ 			timeo = sock_rcvtimeo(sk, false);
++			collected = false;
+ 			continue;
+ 		}
+ 
+@@ -725,7 +753,12 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 			timeo = sock_rcvtimeo(sk, false);
+ 		}
+ 
+-		ksmbd_tcp_set_rcvlowat(sock, desc.count);
++		/* Once, then wait for any data, with the normal timeout */
++		if (!collected && ksmbd_tcp_collect(sk, desc.count)) {
++			collected = true;
++			continue;
++		}
++
+ 		ret = sk_wait_data(sk, &timeo, NULL);
+ 		if (ret < 0)
+ 			break;
+@@ -734,7 +767,6 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 			break;
+ 		}
+ 	}
+-	ksmbd_tcp_set_rcvlowat(sock, 1);
+ 	release_sock(sk);
+ 	return ret;
+ }
+-- 
+2.47.3
+

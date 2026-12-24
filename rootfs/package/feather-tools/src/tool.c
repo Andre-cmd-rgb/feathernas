@@ -6,7 +6,8 @@
 //   feather-tool smart                         writes /run/feather/smart.json for all ATA disks
 //   feather-tool partition DISK S1 N1 S2 N2    writes a partition table (sectors): boot area, data
 //   feather-tool verify KEYFILE IMAGE          checks an update; prints its version
-//   feather-tool header KEYFILE HEAD           the same for the first 512 bytes: version, size, notes
+//   feather-tool header KEYFILE HEAD           the same for the first 512 bytes: version, size, notes,
+//                                              name of the release (empty = none), one per line
 //   feather-tool unpack KEYFILE IMAGE OUT      checks an update and writes the part that is started to a
 //                                              new file OUT. What is checked is what was written
 //   feather-tool copy FROM TO STATUS           copies a USB stick into a new folder
@@ -177,7 +178,14 @@ static int smart_disk(FILE *out, const char *name)
 		if (failing) {
 			FILE *a = fopen(alert, "we");
 			if (a) {
-				fprintf(a, "Disk %s reports that it is failing. Replace it soon.\n", name);
+				// "Disk 1", as the page calls it
+				char say[64] = "", what[80];
+				snprintf(what, sizeof what, "/usr/lib/feather/disk-name %.16s", name);
+				FILE *p = popen(what, "re");
+				if (!p || !fgets(say, sizeof say, p)) snprintf(say, sizeof say, "Disk %.16s", name);
+				if (p) pclose(p);
+				say[strcspn(say, "\n")] = 0;
+				fprintf(a, "%s reports that it is failing. Replace it soon.\n", say);
 				fclose(a);
 			}
 		} else
@@ -369,7 +377,7 @@ static int cmd_partition(char **a)
 //   FEATHERNAS-IMAGE 1\nversion=...\nbytes=...\nnotes=...\nsha512=<128 hex>\nsignature=<128 hex>\n
 // The Ed25519 signature covers everything in front of the word "signature".
 
-struct update { int fd; char head[SECTOR + 1]; char *version, *notes; long bytes; uint8_t hash[64], sig[64]; size_t signed_len; };
+struct update { int fd; char head[SECTOR + 1]; char *version, *notes, *release; long bytes; uint8_t hash[64], sig[64]; size_t signed_len; };
 
 static bool hex(const char *in, uint8_t *out, int n)
 {
@@ -405,6 +413,13 @@ static const char *open_update(struct update *u, const char *path, bool only_hea
 	if (*rest++ != 10) return damaged; // line end
 	while (rest < u->head + SECTOR)
 		if (*rest++) return damaged; // nothing unsigned may hide behind the signature
+	// Between checksum and signature there may be the name of the release, and nothing else
+	u->release = sum + 8 + 128;
+	if (u->release != sig) {
+		if (strncmp(u->release, "\nrelease=v", 10)) return damaged;
+		u->release += 9;
+		if (u->release + 1 + strspn(u->release + 1, "0123456789.") != sig || sig - u->release > 15) return damaged;
+	}
 	if (u->version + strspn(u->version, "0123456789abcdefghijklmnopqrstuvwxyz.-") != bytes) return damaged;
 	if (u->bytes < 1 || st.st_size != (only_head ? SECTOR : SECTOR + u->bytes)) return "the update file is incomplete";
 	return NULL;
@@ -445,7 +460,8 @@ static int cmd_verify(const char *keyfile, const char *path, bool only_head, con
 	if (ours < 0) return refuse("this system has no key for updates");
 	if (!ours) return refuse("the signature is wrong: this update does not come from the makers of this system");
 	if (only_head) {
-		printf("%.*s\n%ld\n%.*s\n", (int)strcspn(u.version, "\n"), u.version, u.bytes, (int)strcspn(u.notes, "\n"), u.notes);
+		printf("%.*s\n%ld\n%.*s\n%.*s\n", (int)strcspn(u.version, "\n"), u.version, u.bytes, (int)strcspn(u.notes, "\n"), u.notes,
+			(int)strcspn(u.release, "\n"), u.release);
 		return 0;
 	}
 	int out = -1;

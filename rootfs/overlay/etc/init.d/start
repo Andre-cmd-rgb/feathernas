@@ -26,11 +26,8 @@ fi
 modprobe -q -a nf_tables ksmbd
 nft -f /etc/nftables.conf || echo "The firewall could not be started." > $run/alerts/firewall
 
-# What the kernel said before an unexpected restart
-if mount -t pstore pstore /sys/fs/pstore 2> /dev/null && ls /sys/fs/pstore/* > /dev/null 2>&1; then
-	(umask 077; cat /sys/fs/pstore/* > $run/last-crash) # may hold the setup code
-	rm -f /sys/fs/pstore/*
-fi
+# The last messages before a crash. More of them than the usual 10 KB
+mount -t pstore -o kmsg_bytes=65536 pstore /sys/fs/pstore 2> /dev/null
 
 $lib/settings load
 if [ ! -s /etc/dropbear/dropbear_ed25519_host_key ]; then
@@ -43,6 +40,8 @@ $lib/name config
 [ ! -x $lib/feather-ctl ] || $lib/feather-ctl people apply
 ip link set lo up
 [ ! -s /etc/feather/timezone ] || cp /etc/feather/timezone /etc/TZ
+$lib/last-end look
+$lib/update start
 cp /etc/feather/network $run/network 2> /dev/null
 
 $lib/disks start &

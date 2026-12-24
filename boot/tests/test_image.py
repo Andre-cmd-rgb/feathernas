@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """boot-ctl (the part inside our own system) together with the NAS's real U-Boot code.
 
-  FEATHER_UBOOT=/path/mtd0.bin ./test_image.py [seed [steps]]        (root, Linux, busybox)
+  FEATHER_UBOOT=/path/mtd0.bin ./test_image.py [seed [steps] | spare | silent]        (root, Linux, busybox)
 
 First fixed scenarios, then a random life of a NAS: starts, updates that work and updates that do not,
 power cuts at any write, disks that are pulled and come back.
@@ -10,9 +10,11 @@ power cuts at any write, disks that are pulled and come back.
 import os
 import random
 import shutil
+import struct
 import subprocess
 import sys
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "pc")]
@@ -31,6 +33,7 @@ R = W + "/root"
 A, N = int(L["AREA_LBA"]), int(L["AREA_SECTORS"])
 FL = flash_image(mkenv.make(env_block(STOCK_ENV))[0])
 BUSYBOX = os.environ.get("FEATHER_BUSYBOX", "/usr/bin/busybox")         # must be a static one (busybox-static)
+NO_SPARE = {"SPARE_WAIT": "never", "SPARE_PAUSE": "0"}                  # no copy in the background, the tests ask for it
 failed = []
 
 
@@ -47,9 +50,9 @@ def put(path, text, mode="w"):
         f.write(text)
 
 
-def image(version, works=True):
+def image(version, works=True, extra=0):
     body = b"\0" * 0x24 + b"\x18\x28\x6f\x01" + b"VERSION %04d %s " % (version, b"good" if works else b"bad ")
-    body += random.Random(version).randbytes(20000 + version * 7 % 600)
+    body += random.Random(version).randbytes(20000 + version * 7 % 600 + extra)
     b = mkimage.header(body, "v%d" % version, version) + body
     return b + b"\0" * (-len(b) % 512)
 
@@ -95,6 +98,7 @@ class Box:
         put(R + "/proc/cpuinfo.nas", "model name\t: Feroceon 88FR131 rev 1 (v5l)\nHardware\t: Marvell Kirkwood (Flattened Device Tree)\n")
         self.loops, self.bays, self.out, self.log, self.ro = {}, [None, None], "", [], set()
         self.foreign, self.seq = set(), 0                # disks of another NAS
+        self.silent = None                               # a disk that is there but answers nothing
         for n in ("one", "two", "three"):
             with open(W + "/" + n, "wb") as f:
                 f.truncate((A + N) * 512 + (1 << 20))
@@ -149,6 +153,13 @@ class Box:
                 dev = "sd" + "ba"[n]
                 text += "%s %s %s\n" % (dev, open(R + "/sys/block/" + dev + "/diskseq").read().strip(), "foreign" if name in self.foreign else "own")
         put(R + "/run/feather/foreign", text)
+        for f in ("/ctl/silent", "/run/feather/silent"):
+            if os.path.exists(R + f):
+                os.unlink(R + f)
+        if self.silent in self.bays and self.silent:
+            dev = "sd" + "ba"[self.bays.index(self.silent)]
+            put(R + "/ctl/silent", "/dev/%s\n" % dev)
+            put(R + "/run/feather/silent", "%s %s\n" % (dev, open(R + "/sys/block/" + dev + "/diskseq").read().strip()))
 
     def readonly(self, name, on=True):
         subprocess.run(["blockdev", "--setro" if on else "--setrw", self.loops[name]], check=True)
@@ -195,17 +206,19 @@ class Box:
             return ("GARBAGE",)
         return ("OURS", int(head[48:52]), head[53:57] == b"good", w["feather.slot"], int(w["feather.disk"]))
 
-    def ctl(self, cmd, cut=None, img=None, env=None):
-        for f in ("cut", "n", "log"):
+    def ctl(self, cmd, cut=None, img=None, env=None, rot=None):
+        for f in ("cut", "n", "log", "rot"):
             if os.path.exists(R + "/ctl/" + f):
                 os.unlink(R + "/ctl/" + f)
         if cut:
             put(R + "/ctl/cut", "%d %s\n" % cut)
+        if rot:
+            put(R + "/ctl/rot", "%d\n" % rot)
         if img:
             put(R + "/tmp/img", img, "wb")
         tool = "rescue-once" if cmd == "rescue-once" else "boot-ctl"
         p = subprocess.run(["/usr/sbin/chroot", R, "/bin/sh", "/usr/lib/feather/" + tool] + ([] if tool == cmd else cmd.split()), capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=120, env=env or {})
+                           stdin=subprocess.DEVNULL, timeout=120, env=dict(NO_SPARE, **(env or {})))
         self.out = p.stdout.decode("latin1") + p.stderr.decode("latin1")
         self.log = open(R + "/ctl/log").read().split("\n")[:-1] if os.path.exists(R + "/ctl/log") else []
         self.cut = os.path.exists(R + "/ctl/off")
@@ -436,7 +449,7 @@ def foreign_cases(b):
     before = content("two")
     check("late disk: state does not wait", (lambda t: b.state().startswith("default=a") and time.time() - t < 10)(time.time()), b.out)
     t0 = time.time()
-    p = subprocess.Popen(["/usr/sbin/chroot", R, "/bin/sh", "/usr/lib/feather/boot-ctl", "good"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={})
+    p = subprocess.Popen(["/usr/sbin/chroot", R, "/bin/sh", "/usr/lib/feather/boot-ctl", "good"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=NO_SPARE)
     time.sleep(5)
     check("  good waits for the judgement", p.poll() is None and content("two") == before)
     b.judge()                                                       # it is a foreign one
@@ -469,7 +482,298 @@ def foreign_cases(b):
     b.foreign = set()
 
 
-def cuts(b):
+def spare_cases(b):
+    """An empty second slot gets a copy of the confirmed version."""
+    v1, v2, bad3 = image(1), image(2), image(3, False)
+    note = R + "/run/feather/notes/spare"
+    at = {k: int(L[k]) for k in ("SLOT_a", "SLOT_b", "FLAG_a", "FLAG_b", "INFO_a", "INFO_b", "SLOT_SECTORS")}
+
+    def area(name):
+        return FileDisk(b.loops[name]).read(A, N)
+
+    def slot(name, s, size=None):
+        i = at["SLOT_" + s] * 512
+        return area(name)[i:i + (size or len(v1))]
+
+    def flags(name):
+        d = area(name)
+        return tuple(d[at["FLAG_" + s] * 512:][:4].strip(b"\0").decode("latin1") for s in "ab")
+
+    def without_b(name):
+        """everything that a copy into slot b must not change"""
+        d = bytearray(area(name))
+        for i, n in ((at["SLOT_b"], at["SLOT_SECTORS"]), (at["FLAG_b"], 1), (at["INFO_b"], 1)):
+            d[i * 512:(i + n) * 512] = bytes(n * 512)
+        return bytes(d)
+
+    def fresh(img=v1, confirm=True, names=("one", "two")):
+        b.foreign = set()
+        for n in (0, 1):
+            name = names[n] if n < len(names) else None
+            b.bay(n, name)
+            if name:
+                b.readonly(name, False)
+                b.install(name, img)
+        assert b.power_on()[0] == "OURS"
+        assert not confirm or b.ctl("good first") == 0, b.out
+
+    def sound():
+        """A slot that U-Boot would start holds the complete version 1, on every disk"""
+        return all(flags(n)[i][-1:] != "+" or slot(n, "ab"[i]) == v1 for n in ("one", "two") for i in (0, 1))
+    fresh(confirm=False)
+    before = area("one"), area("two")
+    check("spare: a version that is not confirmed is not copied", (b.ctl("spare"), b.log, area("one"), area("two")) == (0, []) + before, b.out)
+    assert b.ctl("good first") == 0, b.out
+    before = without_b("one"), without_b("two")
+    check("  dry run writes nothing", b.ctl("-n spare") == 0 and not b.log and b.out.count("would write") == 6, b.out)
+    check("spare: the empty slot gets a copy on both disks", b.ctl("spare") == 0 and slot("one", "b") == slot("two", "b") == v1 and flags("one") == flags("two") == ("FN1+", "FN2+"), b.out)
+    check("  nothing else is changed", (without_b("one"), without_b("two")) == before)
+    order = [(int(x.split()[2]) // 512 - A, int(x.split()[3]) // 512) for x in b.log]
+    kinds = ["body" if o == at["SLOT_b"] + 1 else "header" if o == at["SLOT_b"] else "note" if o == at["INFO_b"] else "marker" if o == at["FLAG_b"] else "?" for o, _ in order]
+    check("  the order is: all without its first sector, first sector, note, marker", kinds == ["body"] * 2 + ["header"] * 2 + ["note", "marker"] * 2, kinds)
+    check("  the page sees no other version", b.state() == "default=a next=a trial=0 failed=0 other=", b.out)
+    check("  once more: writes nothing", b.ctl("spare") == 0 and not b.log, b.log)
+    check("one power cut during a start: the copy starts", b.power_on()[:4] == ("OURS", 1, True, "a") and b.power_on()[:4] == ("OURS", 1, True, "b") and b.ctl("good") == 0, b.out)
+    check("  no message, no other version", b.state().endswith("trial=0 failed=0 other="), b.out)
+    check("  nothing is copied while the first one gets another chance", b.ctl("spare") == 0 and not b.log, b.log)
+    check("  then the first one again", b.power_on()[3] == "a" and b.ctl("good") == 0 and b.power_on()[3] == "a" and b.ctl("good") == 0, b.out)
+    check("two failed starts in a row: QNAP, then ours", [b.power_on()[-2:] for _ in range(4)] == [("a", 0), ("b", 0), ("QTS",), ("a", 0)] and b.ctl("good") == 0, b.out)
+    got = []
+    for _ in range(3):                                                   # the first copy fails three times in a row
+        got.append((b.power_on()[3], b.power_on()[3], b.ctl("good")))
+    check("the first copy fails three times in a row: the second one takes over", got == [("a", "b", 0)] * 3 and flags("one") == ("", "FN1+") and
+          b.state() == "default=b next=b trial=0 failed=0 other=", (got, flags("one"), b.out))
+    check("  its place still holds the same version: it is the second choice again", b.ctl("spare") == 0 and slot("one", "a") == v1 and flags("one") == flags("two") == ("FN2+", "FN1+") and len(b.log) == 4, (b.log, b.out))
+
+    # Updates after a copy
+    fresh()
+    b.ctl("spare")
+    check("update after a copy: goes over the copy", b.ctl("write b /tmp/img", img=v2) == 0 and b.ctl("try b") == 0 and slot("one", "a") == v1 and
+          b.state() == "default=a next=b trial=0 failed=0 other=v2" and b.power_on()[:4] == ("OURS", 2, True, "b") and b.ctl("good") == 0, b.out)
+    check("  the version before is the way back", b.state() == "default=b next=b trial=0 failed=0 other=v1" and b.ctl("spare") == 0 and not b.log and
+          b.power_on()[1] == 2 and b.power_on()[1] == 1 and b.ctl("good") == 0 and b.power_on()[1] == 2 and b.ctl("good") == 0, b.out)
+    fresh()
+    b.ctl("spare")
+    b.power_on()
+    check("update while the copy runs: goes over the first one", b.power_on()[3] == "b" and b.ctl("good") == 0 and b.ctl("write a /tmp/img", img=v2) == 0 and
+          b.ctl("try a") == 0 and slot("one", "b") == v1 and b.power_on()[:4] == ("OURS", 2, True, "a") and b.ctl("good") == 0 and
+          b.state() == "default=a next=a trial=0 failed=0 other=v1", b.out)
+    results = []
+    for copy in (False, True):
+        fresh()
+        if copy:
+            b.ctl("spare")
+        r = [b.ctl("write b /tmp/img", img=bad3), b.ctl("try b"), b.power_on()[1:4], b.power_on()[1:4], b.ctl("good"), b.state()]
+        r += [b.ctl("spare"), list(b.log), slot("one", "b", len(bad3)) == bad3, flags("one"), flags("two"), b.state(), b.power_on()[1:4], b.ctl("good"), b.state()]
+        results.append(r)
+    check("an update that does not work: the same way back with and without a copy", results[0] == results[1] and results[0][3] == (1, True, "a") and results[0][5].endswith("failed=1 other=v3"), results)
+    check("  its image is not overwritten", results[1][6:9] == [0, [], True], results[1])
+
+    # Slots that are not empty
+    fresh()
+    b.ctl("write b /tmp/img", img=v2), b.ctl("try b"), b.power_on(), b.ctl("good")
+    before = area("one"), area("two")
+    check("both slots filled: nothing is written", b.ctl("spare") == 0 and not b.log and (area("one"), area("two")) == before and not os.path.exists(note), b.out)
+    fresh()
+    b.ctl("write b /tmp/img", img=v2)
+    before = area("one"), area("two")
+    check("a complete version that was never started: left alone", b.ctl("spare") == 0 and not b.log and (area("one"), area("two")) == before and not os.path.exists(note), b.out)
+    for what, off, data in (("a wrong bit in the middle", 9000, b"\xff\xff\xff"), ("no header, but the kernel behind it", 0, bytes(64)), ("only its beginning, as after a power cut", 4096, bytes(len(v2) - 4096))):
+        fresh()
+        b.ctl("write b /tmp/img", img=v2)
+        for n in ("one", "two"):
+            FileDisk(b.loops[n]).write(A + at["SLOT_b"], v2[:off] + data + v2[off + len(data):])
+        before = area("one"), area("two")
+        check("damaged version (%s): left alone, with a message" % what, b.ctl("spare") == 0 and not b.log and (area("one"), area("two")) == before and
+              os.path.exists(note) and "damaged" in b.out, b.out)
+        check("  the next update replaces it, the message goes", b.ctl("write b /tmp/img", img=v2) == 0 and b.ctl("try b") == 0 and not os.path.exists(note) and b.power_on()[1] == 2 and b.ctl("good") == 0, b.out)
+    fresh()
+    for n in ("one", "two"):
+        FileDisk(b.loops[n]).write(A + at["INFO_b"], b"confirmed=1\nfails=0\n".ljust(512, b"\0"))
+    check("no trace of a version but the note that one has worked: left alone, with a message", b.ctl("spare") == 0 and not b.log and os.path.exists(note), b.out)
+
+    # Disks
+    for ours, theirs in (("one", "two"), ("two", "one")):
+        fresh()
+        b.foreign = {theirs}
+        b.judge()
+        before = area(theirs)
+        check("a disk of another NAS (%s) gets no copy" % theirs, b.ctl("spare") == 0 and flags(ours) == ("FN1+", "FN2+") and area(theirs) == before, b.out)
+        fresh()
+        b.readonly(theirs)
+        check("disk %s takes no writes: the other one gets its copy" % theirs, b.ctl("spare") == 0 and flags(ours) == ("FN1+", "FN2+") and slot(ours, "b") == v1 and flags(theirs)[1] == "", b.out)
+        b.readonly(theirs, False)
+        check("  and later it gets one as well", b.power_on()[1] == 1 and b.ctl("good") == 0 and b.ctl("spare") == 0 and flags(theirs) == ("FN1+", "FN2+") and slot(theirs, "b") == v1, b.out)
+    fresh(names=("one",))
+    check("one disk only", b.ctl("spare") == 0 and flags("one") == ("FN1+", "FN2+") and slot("one", "b") == v1, b.out)
+    b.bay(1, "two")
+    b.wipe("two")
+    check("  a new disk gets both", b.ctl("disk sda") == 0 and flags("two") == ("FN1+", "FN2+") and slot("two", "b") == v1 == slot("two", "a"), b.out)
+    for k, what in ((1, "body"), (2, "body on the second disk"), (3, "first sector"), (4, "first sector on the second disk")):
+        fresh()
+        b.ctl("spare", rot=k)
+        wrong = [n for n in ("one", "two") if slot(n, "b") != v1]
+        check("a disk stores a wrong bit (%s): that copy is not used" % what, len(wrong) == 1 and flags(wrong[0]) == ("FN1+", "") and sound() and "differently" in b.out and
+              [b.power_on()[1] for _ in range(2)] == [1, 1], (wrong, b.log, b.out))
+    fresh()
+    b.ctl("spare", rot=6)
+    check("a disk stores a wrong marker: said, and the copy on the other disk starts", "did not stick" in b.out and "as the second choice" in b.out and
+          slot("one", "b") == slot("two", "b") == v1 and [b.power_on()[:4] for _ in range(2)] == [("OURS", 1, True, s) for s in "ab"], b.out)
+    check("  and the next good repairs it", b.ctl("good") == 0 and b.power_on()[3] == "a" and b.ctl("good") == 0 and b.ctl("spare") == 0 and
+          flags("one") == flags("two") == ("FN1+", "FN2+"), b.out)
+    fresh()
+    for n in ("one", "two"):
+        FileDisk(b.loops[n]).write(A + at["SLOT_a"] + 20, b"?" * 512)
+    before = area("one"), area("two")
+    check("the running version has become damaged on the disk: it is not copied", b.ctl("spare") == 1 and not b.log and (area("one"), area("two")) == before, b.out)
+
+    # A power cut at every write
+    n, bad, k = 0, [], 0
+    while True:
+        k += 1
+        hit = False
+        for mode in ("none", "half", "all"):
+            fresh()
+            first = slot("one", "a"), slot("two", "a"), without_b("one"), without_b("two")
+            b.ctl("spare", cut=(k, mode))
+            hit = b.cut
+            if not hit:
+                break
+            n += 1
+            ok = sound() and (slot("one", "a"), slot("two", "a"), without_b("one"), without_b("two")) == first
+            starts = [b.power_on()[:4], b.power_on()[:4]]                   # and the plug is pulled during the next start as well
+            ok = ok and starts[0] == ("OURS", 1, True, "a") and starts[1] in (("OURS", 1, True, "b"), ("QTS",))
+            if starts[1] == ("QTS",):
+                ok = ok and b.power_on()[:4] == ("OURS", 1, True, "a")
+            ok = ok and b.ctl("good") == 0 and (b.power_on()[3], b.ctl("good")) == ("a", 0)
+            ok = ok and b.ctl("spare") == 0 and flags("one") == flags("two") == ("FN1+", "FN2+") and slot("one", "b") == slot("two", "b") == v1 and slot("one", "a") == slot("two", "a") == v1
+            if not ok:
+                bad.append((k, mode, starts, flags("one"), flags("two"), b.out))
+        if not hit:
+            break
+    check("%d power cuts while copying: the first slot stays as it is, the second one is empty or complete, and the next time it is finished" % n, n >= 20 and not bad, bad[:3])
+
+    # In the background, with a version of 4 pieces
+    big, big2 = image(1, extra=3 << 20), image(2, extra=3 << 20)
+    slow = {"SPARE_WAIT": "1", "SPARE_PAUSE": "2"}
+
+    def until(what, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end and not what():
+            time.sleep(0.2)
+        return what()
+
+    def copying():
+        try:
+            pid = int(open(R + "/run/feather/boot-ctl.lock").read() or 0)
+            return pid if pid and os.path.exists("/proc/%d" % pid) else 0
+        except (OSError, ValueError):
+            return 0
+
+    def same(name, s, img):
+        return slot(name, s, len(img)) == img
+    times = []
+    for env in (NO_SPARE, dict(slow, SPARE_PAUSE="0"), slow):
+        fresh(big)
+        b.power_on()
+        t0 = time.time()
+        rc = b.ctl("good", env=env)
+        times.append(round(time.time() - t0, 1))
+        check("good%s: confirmed at once" % (" with a copy to make" if env is not NO_SPARE else ""), rc == 0 and flags("one")[0] == flags("two")[0] == "FN1+" and flags("one")[1] == "" and
+              os.path.exists(R + "/run/feather/confirmed"), b.out)
+        if env is not NO_SPARE:
+            check("  the copy comes by itself", until(lambda: flags("one") == flags("two") == ("FN1+", "FN2+")) and same("one", "b", big) and same("two", "b", big), b.out)
+            until(lambda: not copying())
+    check("  and does not make it slower (%s s without, %s and %s s with)" % tuple(times), max(times[1:]) < times[0] + 3, times)
+    fresh(big)
+    b.power_on(), b.ctl("good", env=slow)
+    check("the copy runs with the lowest priority", until(copying) and until(lambda: open("/proc/%d/stat" % copying()).read().rsplit(")", 1)[1].split()[16] == "19", 5))
+    t0 = time.time()
+    check("an update in the middle of it: stops it and gets its slot", b.ctl("write b /tmp/img", img=big2) == 0 and not copying() and b.ctl("try b") == 0 and
+          same("one", "b", big2) and same("two", "b", big2) and same("one", "a", big) and b.state() == "default=a next=b trial=0 failed=0 other=v2", b.out)
+    took = time.time() - t0
+    time.sleep(6)
+    check("  and nothing writes into it later (%.0f s)" % took, same("one", "b", big2) and same("two", "b", big2) and flags("one") == flags("two") == ("FN2+", "FN1+") and
+          b.power_on()[1] == 2 and b.ctl("good") == 0 and b.state().endswith("other=v1"), b.out)
+    for cmd, want in (("rescue", ("QTS",)), ("good", ("OURS", 1, True, "a"))):
+        fresh(big)
+        b.power_on(), b.ctl("good", env=slow)
+        until(copying)
+        t0 = time.time()
+        check("%s in the middle of it: goes first" % cmd, b.ctl(cmd) == 0 and not copying() and flags("one")[1] == "" and time.time() - t0 < 20 and b.power_on()[:4] == want, b.out)
+    b.bay(0, None), b.bay(1, None)
+
+
+def silent_cases(b):
+    """A disk that is there but answers no read. The start of the system lists it. It must not hold up anything."""
+    v1, v2 = image(1), image(2)
+    b.foreign = set()
+
+    def area(name):
+        return FileDisk(b.loops[name]).read(A, N)
+
+    def flags(name):
+        return tuple(FileDisk(b.loops[name]).read(A + int(L["FLAG_" + s]), 1)[:4].strip(b"\0") for s in "ab")
+
+    def holds(name, s, img):
+        return FileDisk(b.loops[name]).read(A + int(L["SLOT_" + s]), len(img) // 512) == img
+
+    def quick(cmd, **k):
+        t0 = time.time()
+        try:
+            rc = b.ctl(cmd, **k)
+        except subprocess.TimeoutExpired:
+            rc, b.out = "never ended", ""
+        return rc if time.time() - t0 < 30 else "%s, after %.0f s" % (rc, time.time() - t0)
+    for bad, good in (("one", "two"), ("two", "one")):
+        for n, name in enumerate(("one", "two")):
+            b.silent = None
+            b.bay(n, name)
+            b.readonly(name, False)
+            b.install(name, v1)
+        dev = "sd" + "ba"[b.bays.index(bad)]
+        assert b.power_on()[1] == 1 and b.ctl("good first") == 0, b.out
+        r = b.power_on()
+        b.silent = bad                                                  # after U-Boot; this system comes from the disk on the left
+        b.judge()
+        put(R + "/run/feather/foreign", "".join(x for x in open(R + "/run/feather/foreign").readlines() if not x.startswith(dev)))      # nobody could look at it
+        before = area(bad)
+        check("silent disk %s (started from %s): state" % (dev, "it" if r[4] == b.bays.index(bad) else "the other one"),
+              quick("state") == 0 and b.out.endswith("default=a next=a trial=0 failed=0 other=\n"), b.out)
+        check("  bays still lists it", quick("bays") == 0 and b.out == "0 sdb\n1 sda\n", b.out)
+        check("  good confirms the start on the other disk", quick("good") == 0 and flags(good) == (b"FN1+", b"") and "does not answer" in b.out, b.out)
+        check("  the other disk gets its copy", quick("spare") == 0 and flags(good) == (b"FN1+", b"FN2+") and holds(good, "b", v1), b.out)
+        check("  and an update", quick("write b /tmp/img", img=v2) == 0 and holds(good, "b", v2) and quick("try b") == 0 and flags(good) == (b"FN2+", b"FN1+"), b.out)
+        check("  it gets nothing itself, and this is said", quick("disk " + dev) == 1 and "does not answer" in b.out, b.out)
+        check("  nothing was written to it", area(bad) == before)
+        # It is put in again, answers, and has a new number. The old line in the list does not count any more
+        line = open(R + "/run/feather/silent").read()
+        b.silent = None
+        b.bay(b.bays.index(bad), bad)
+        put(R + "/run/feather/silent", line)
+        check("  put in again: it is used again", b.ctl("try b") == 1 and "slot b has no complete image" in b.out, b.out)
+        check("  the update starts, and it gets everything that it has missed", b.power_on()[1] == 2 and b.ctl("good") == 0 and holds(bad, "b", v2) and
+              flags(bad) == flags(good) == (b"FN2+", b"FN1+"), (flags(bad), flags(good), b.out))
+        b.silent = bad
+        b.judge()
+        before = area(bad)
+        check("  rescue", quick("rescue") == 0 and flags(good) == (b"FN2-", b"FN1-") and area(bad) == before, b.out)
+        b.silent = None
+    b.power_on()
+    b.judge()
+    for f in (R + "/ctl/rebooted", R + "/run/feather/confirmed"):
+        os.path.exists(f) and os.unlink(f)
+    put(R + "/run/feather/silent", "".join("sd%s %s\n" % (x, open(R + "/sys/block/sd%s/diskseq" % x).read().strip()) for x in "ab"))
+    check("both disks silent: a trial that restarts, as without disks", quick("state") == 0 and b.out.endswith("trial=1 failed=0\n") and
+          quick("good", env={"FIRST_WAIT": "1"}) == 1 and "cannot be found" in b.out, b.out)
+    time.sleep(3)
+    check("  it does", os.path.exists(R + "/ctl/rebooted"))
+    os.path.exists(R + "/ctl/rebooted") and os.unlink(R + "/ctl/rebooted")
+    b.bay(0, None), b.bay(1, None)
+
+
+def cuts(b, copy=False):
+    """copy: before the update, the second slot holds a copy of the running version"""
     """Pull the plug at every single write of an update and of its confirmation."""
     n, bad = 0, []
 
@@ -478,8 +782,11 @@ def cuts(b):
             b.bay(i, name)
             b.install(name, image(1))
         b.power_on(), b.ctl("good first")
+        if copy:
+            return b.ctl("spare")                                                                 # 1 runs, 1 is the way back
         b.ctl("write b /tmp/img", img=image(2)), b.ctl("try b"), b.power_on(), b.ctl("good")      # 2 runs, 1 is the way back
-    steps = [("write a /tmp/img", image(5)), ("try a", None), ("BOOT", None), ("good", None)]
+    now, o = (1, "b") if copy else (2, "a")
+    steps = [("write %s /tmp/img" % o, image(5)), ("try " + o, None), ("BOOT", None), ("good", None)]
     for at in range(len(steps)):
         k = 0
         prepare()
@@ -506,11 +813,11 @@ def cuts(b):
                     seen.append(r[1] if r[0] == "OURS" else r[0])
                     if r[0] == "OURS" and b.confirm():
                         bad.append((cmd, k, mode, "good failed", b.out))
-                if seen[0] not in (2, 5) and not (seen[0] == 1 and cmd == "write a /tmp/img") or seen[-1] not in (2, 5) or seen[-1] != seen[-2]:
+                if seen[0] not in (now, 5) and not (seen[0] == 1 and cmd.startswith("write")) or seen[-1] not in (now, 5) or seen[-1] != seen[-2]:
                     bad.append((cmd, k, mode, seen))
             if not hit:
                 break
-    check("%d power cuts during an update: always starts a working version, at most one detour" % n, n > 20 and not bad, bad[:4])
+    check("%d power cuts during an update%s: always starts a working version, at most one detour" % (n, " over a copy" if copy else ""), n > 20 and not bad, bad[:4])
 
 
 def life(b, seed, steps):
@@ -519,7 +826,7 @@ def life(b, seed, steps):
         b.bay(i, name)
         b.readonly(name, False)
         b.install(name, image(1))
-    works, version, qts, starts, silent, blocked = {1: True}, 1, 0, 0, 0, 0
+    works, version, qts, starts, silent, blocked, copies = {1: True}, 1, 0, 0, 0, 0, 0
     trail = []
 
     def cut():
@@ -565,6 +872,20 @@ def life(b, seed, steps):
                     continue
                 if rc:
                     return check("life %d" % seed, False, ("good failed", b.out, trail[-12:]))
+                if any(b.bays) and rnd.random() < 0.6:
+                    b.ctl("spare", cut=cut())
+                    trail.append("spare%s" % (" CUT" if b.cut else ""))
+                    copies += "as the second choice" in b.out
+                    for n in b.bays:                                                # whatever U-Boot may start next is complete
+                        for s in "ab" if n else "":
+                            d = FileDisk(b.loops[n])
+                            head = d.read(A + int(L["SLOT_" + s]), 1)
+                            size = struct.unpack(">I", head[12:16])[0]
+                            if d.read(A + int(L["FLAG_" + s]), 1)[3:4] == b"+" and (size > 100000 or
+                                    zlib.crc32(d.read(A + int(L["SLOT_" + s]), 256)[64:64 + size]) != struct.unpack(">I", head[24:28])[0]):
+                                return check("life %d" % seed, False, ("slot %s of %s is armed but not complete" % (s, n), trail[-12:]))
+                    if b.cut:
+                        continue
                 x = rnd.random()
                 if x < 0.35 and any(b.bays):
                     version += 1
@@ -596,23 +917,34 @@ def life(b, seed, steps):
     for n in list(b.ro):
         b.readonly(n, False)
     b.bay(0, "one"), b.bay(1, "two")
-    check("life %d: %d starts, %d versions (%d broken), %d times QNAP, never stuck%s" % (
-        seed, starts, version, sum(not w for w in works.values()), qts, ", %d starts without a writable disk: always QNAP" % blocked if blocked else ""), True)
+    check("life %d: %d starts, %d versions (%d broken), %d copies, %d times QNAP, never stuck%s" % (
+        seed, starts, version, sum(not w for w in works.values()), copies, qts, ", %d starts without a writable disk: always QNAP" % blocked if blocked else ""), True)
 
 
 if __name__ == "__main__":
-    a = [int(x) for x in sys.argv[1:]]
+    only = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].isdigit() else ""
+    a = [] if only else [int(x) for x in sys.argv[1:]]
     b = Box()
     try:
-        if a:
+        if only == "spare":
+            spare_cases(b)
+            cuts(b, copy=True)
+        elif only == "silent":
+            silent_cases(b)
+        elif a:
             life(b, a[0], a[1] if len(a) > 1 else 200)
         else:
             scenarios(b)
             review_cases(b)
             foreign_cases(b)
+            spare_cases(b)
+            silent_cases(b)
             cuts(b)
+            cuts(b, copy=True)
             for s in range(1, 5):
                 life(b, s, 120)
+            for s in range(100, 112):                                           # the time after an installation: one version and its copy
+                life(b, s, 12)
     finally:
         b.close()
     print("FAILED: %d" % len(failed) if failed else "all passed")

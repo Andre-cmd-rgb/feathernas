@@ -21,6 +21,7 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
 
 
 def layout():
@@ -180,7 +181,8 @@ class Pic(threading.Thread):
     NAMES = {0x30: "fan-stop", 0x31: "fan-silence", 0x32: "fan-low", 0x33: "fan-medium", 0x34: "fan-high", 0x35: "fan-full",
              0x4d: "power-on", 0x4e: "power-1hz", 0x50: "beep-short", 0x51: "beep-long", 0x54: "status-red-2hz",
              0x55: "status-green-2hz", 0x56: "status-green", 0x57: "status-red", 0x5b: "status-red-1hz", 0x5c: "status-both-1hz",
-             0x61: "usb-8hz", 0x62: "usb-off", 0x67: "watchdog-off"}
+             0x58: "status-both-2hz", 0x59: "status-off", 0x5a: "status-green-1hz",
+             0x60: "usb-on", 0x61: "usb-8hz", 0x62: "usb-off", 0x67: "watchdog-off"}
 
     def __init__(self, path):
         super().__init__(daemon=True)
@@ -430,12 +432,14 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
         assert not (host and neighbour)
-        # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault()
+        # stay: a restart happens inside QEMU, so the RAM keeps its content. The place for the last messages of the
+        # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
+        # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from /init on
         self.starts += 1
         self.disks = list(disks)
         number = 0
@@ -464,7 +468,10 @@ class Nas:
         started = f"feather.slot={slot} feather.disk={number} " if settings == "disk" else ""
         cmdline = (f"console=ttyAMA0 panic=10 {started}feather.settings={where} feather.pic=/dev/ttyAMA1 "
                    "mtdparts=34000000.flash:512k(settings),-(rest) " + extra)
-        q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", "-no-reboot",
+        if stay:
+            top = (self.memory - 1) << 20
+            cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"
+        q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", *([] if stay else ["-no-reboot"]),
              "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
              "-serial", f"file:{self.console_path}", "-serial", f"unix:{run}/pic.sock",
              "-qmp", f"unix:{run}/qmp.sock,server=on,wait=off",
@@ -500,6 +507,11 @@ class Nas:
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
         self.qmp = None
         threading.Thread(target=self.watch_qmp, args=(f"{run}/qmp.sock", self.proc), daemon=True).start()
+        if isinstance(odd, dict):
+            # Not before our own first program runs: the kernel reads the partition tables of all disks before that, and waits
+            self.wait(lambda: "Run /init" in self.console(), 60, 0.05)
+            for i, what in odd.items():
+                self.fault(i, **what)
         return slot
 
     def watch_qmp(self, path, proc):
@@ -557,7 +569,7 @@ class Nas:
 
     def wait(self, what, seconds, step=1.0):
         """what: function. Returns its first true result, None after the time is over or QEMU has ended."""
-        end = time.time() + seconds
+        end = time.time() + seconds * SLOW
         while time.time() < end:
             r = what()
             if r:
@@ -570,7 +582,7 @@ class Nas:
     def ssh(self, command, seconds=60, data=None, check=False):
         r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                             "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "root@127.0.0.1", command],
-                           input=data, capture_output=True, timeout=seconds)
+                           input=data, capture_output=True, timeout=seconds * SLOW)
         out = r.stdout.decode("utf-8", "replace").strip()
         if check and r.returncode:
             raise RuntimeError(f"{command!r} ended with {r.returncode}: {out} {r.stderr.decode('utf-8', 'replace').strip()}")
@@ -605,7 +617,7 @@ class Nas:
 
     def ended(self, seconds=90):
         """Waits for a restart or power off. Returns "reset", "off" or None."""
-        end = time.time() + seconds
+        end = time.time() + seconds * SLOW
         while time.time() < end:
             if not self.alive():
                 return "reset"
@@ -635,6 +647,6 @@ class Nas:
     def smb(self, commands, user="nas%geheim-12345", protection="sign", share="Files", seconds=300, version="SMB3_11"):
         r = subprocess.run(["smbclient", f"//127.0.0.1/{share}", "-p", str(self.ports[445]), "-U", user, f"--client-protection={protection}",
                             f"--option=client min protocol={version}", f"--option=client max protocol={version}", "-c", commands],
-                           capture_output=True, timeout=seconds, text=True, cwd=self.work)
+                           capture_output=True, timeout=seconds * SLOW, text=True, cwd=self.work)
         self.code = r.returncode
         return (r.stdout + r.stderr).strip()

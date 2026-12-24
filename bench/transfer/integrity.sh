@@ -17,7 +17,7 @@ while getopts s:U:p:m:d:r:R:q o; do case $o in
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 dir=integrity-$$; fail=0; n=0
 
-smb() { smbclient "$share" -p "$port" -U "$user" -m "$dialect" --client-protection="$1" -c "$2" 2>&1; }
+smb() { smbclient "$share" -t "${TIMEOUT:-300}" -p "$port" -U "$user" -m "$dialect" --client-protection="$1" -c "$2" 2>&1; }
 
 K=1024 M=1048576
 sizes=(0 1 7 8 4095 4096 4097 65535 65536 65537 $((128*K+1)) $((M-1)) $M $((M+1)) $((2*M+4095)) $((8*M+3)))

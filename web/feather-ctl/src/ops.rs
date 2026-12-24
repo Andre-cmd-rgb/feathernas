@@ -62,6 +62,10 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
             Some(r) if !r.ok() => Err(r.why("The new address could not be stored.")),
             _ => Ok(String::new()),
         },
+        // The script "healthy" waits for this file and confirms the start, but only if everything else works too
+        Cmd::StartKeep => env.write("/run/feather/reached", "", 0o644, None).map(|()| String::new()),
+        Cmd::NoteRead { text } => note_read(env, text),
+        Cmd::DisksRetry => disks::retry(env),
         Cmd::DisksScan => disks::scan(env).map(|_| String::new()),
         Cmd::DisksPlan { mode, disks } => disks::plan(env, *mode, disks),
         Cmd::DisksCreate { token } => {
@@ -115,6 +119,19 @@ pub fn start_people(env: &Env) -> Res<String> {
     apply_people(env)?;
     if before != folders::people(env) {
         keep(env);
+    }
+    Ok(String::new())
+}
+
+/// Notes are about something that is over. They stay until somebody has read them: those in `/etc` also over restarts.
+fn note_read(env: &Env, text: &str) -> Res<String> {
+    for dir in ["/etc/feather/notes", "/run/feather/notes"] {
+        for e in fs::read_dir(env.path(dir)).into_iter().flatten().flatten() {
+            let first = fs::read_to_string(e.path()).ok().and_then(|t| t.lines().next().map(|l| l.trim().to_string()));
+            if first.as_deref() == Some(text) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
     Ok(String::new())
 }
@@ -820,7 +837,10 @@ fn update_check(env: &Env) -> Res<String> {
     }
     job::start(env, "update-check", "Looking for updates", |env, _| {
         let r = env.run("update", &["check"], Duration::from_secs(120)).ok_or(NO_UPDATES)?;
-        let j = Json::parse(r.out.trim()).filter(|_| r.ok()).ok_or("The NAS could not look for updates.")?;
+        if !r.ok() {
+            return Err(r.why("The NAS could not look for updates."));
+        }
+        let j = Json::parse(r.out.trim()).ok_or("The NAS could not look for updates.")?;
         if j.get("online").as_bool() != Some(true) {
             return Err("The NAS could not reach the internet.".into());
         }

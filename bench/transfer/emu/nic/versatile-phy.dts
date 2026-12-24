@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0
+/* As versatile-all.dts, but the network chip has a PHY. Start QEMU with
+ * -global mv643xx-eth.phy=on */
+#include "versatile-all.dts"
+
+/ {
+	feather-soc {
+		mdio@10200004 {
+			compatible = "marvell,orion-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x10200004 0x84>;
+			clocks = <&tclk>;
+
+			ethphy0: ethernet-phy@0 {
+				reg = <0>;
+			};
+		};
+
+		ethernet-controller@10200000 {
+			ethernet-port@0 {
+				/delete-property/ speed;
+				/delete-property/ duplex;
+				phy-handle = <&ethphy0>;
+				/* like the NAS, dataplane/0024 */
+				marvell,rx-queue-size = <1024>;
+			};
+		};
+	};
+};

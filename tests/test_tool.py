@@ -80,8 +80,8 @@ def signatures():
     good = open(up, "rb").read()
     open(f"{work}/head", "wb").write(good[:512])
     x = run(tool, "header", f"{work}/pub", f"{work}/head")
-    v, size, notes = x.stdout.splitlines()
-    assert (v, int(size)) == ("2027.01.03", os.path.getsize(image)) and notes.startswith("Fixes quotes  and lines"), x
+    v, size, notes, release = x.stdout.splitlines()
+    assert (v, int(size), release) == ("2027.01.03", os.path.getsize(image), "") and notes.startswith("Fixes quotes  and lines"), x
     json.loads(f'{{"n":"{notes}"}}')
     x = run(tool, "unpack", f"{work}/pub", up, f"{work}/pl")
     assert x.returncode == 0 and x.stdout == "2027.01.03\n", x
@@ -106,6 +106,20 @@ def signatures():
         open(up, "wb").write(b)
         assert run(tool, "verify", f"{work}/pub", up).returncode == 1
     assert "SIGNING_KEY" in run("bash", sign, image, up).stderr
+    # The name of a release, for people
+    for name in ("v0.7", "v1.12.3"):
+        run("bash", sign, image, f"{work}/r", "Something new", name, env=env, check=True)
+        open(f"{work}/head", "wb").write(open(f"{work}/r", "rb").read(512))
+        x = run(tool, "header", f"{work}/pub", f"{work}/head")
+        assert x.returncode == 0 and x.stdout == f"2027.01.03\n{os.path.getsize(image)}\nSomething new\n{name}\n", x
+        assert run(tool, "verify", f"{work}/pub", f"{work}/r").stdout == "2027.01.03\n"
+        assert b"release=" + name.encode() in open(f"{work}/r", "rb").read(512)
+    for name in ("0.7", "v0", "v0.7\nsignature=", 'v"7', "v1234.5", "v0.7-beta", " v0.7"):
+        x = run("bash", sign, image, f"{work}/r2", "x", name, env=env)
+        assert x.returncode and not os.path.exists(f"{work}/r2"), (name, x)
+    run("bash", sign, image, up, env=env, check=True)
+    open(f"{work}/head", "wb").write(open(up, "rb").read(512))
+    assert run(tool, "header", f"{work}/pub", f"{work}/head").stdout.split("\n")[3:] == ["", ""], "no name"
     # Several keys, one per line: the main one, a spare one, and neither of them
     spare = run("bash", sign, "--new-key", f"{work}/key2", check=True).stdout.strip()
     other = run("bash", sign, "--new-key", f"{work}/key3", check=True).stdout.strip()

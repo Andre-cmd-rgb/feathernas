@@ -1,13 +1,50 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Same as "boot-ctl bays": one line "PORT DISK" for each disk in the two bays. boot-ctl also reads the boot
-# areas every time, which would wake sleeping disks. So ask it only when a disk has come or gone: the kernel
-# gives every disk a new number when it appears.
-f=/run/feather/bays
-now=$(for d in /sys/block/sd*; do [ ! -e "$d" ] || printf '%s ' "${d##*/}:$(cat "$d/diskseq")"; done)
+#   bays        the same as "boot-ctl bays", one line "PORT DISK" for each disk in the two bays that answers
+#   bays all    also those that do not answer
+# boot-ctl also reads the boot areas every time, which would wake sleeping disks. So ask it only when a disk has come or
+# gone: the kernel gives every disk a new number when it appears.
+#
+# A disk that is there but answers no read holds up whoever asks it, for minutes, and nothing can stop that. So each new disk
+# is asked for a few blocks first, all disks at the same time. Who needs more than 15 s for them does not exist for us until
+# it is plugged in again or the NAS restarts: /run/feather/silent, one line "DISK NUMBER". boot-ctl leaves those out, too
+f=/run/feather/bays asked=/run/feather/asked silent=/run/feather/silent
+up() { cut -d. -f1 /proc/uptime; }
+list() { # everything, or only what answers
+	if [ "$1" = all ]; then sed -n '2,$ {/./p}' $f; return; fi
+	sed -n '2,$ {/./p}' $f | while read -r port d; do
+		grep -qx "$d $(cat "/sys/block/$d/diskseq" 2> /dev/null)" $silent 2> /dev/null || echo "$port $d"
+	done
+}
+now=''
+mkdir -p $asked
+for d in /sys/block/sd*; do
+	[ -e "$d" ] || continue
+	n=${d##*/}:$(cat "$d/diskseq")
+	now="$now$n "
+	case $(readlink -f "$d") in */usb*) continue ;; esac
+	mkdir "$asked/$n" 2> /dev/null || continue # somebody has asked it already
+	up > "$asked/$n/since"
+	# Far apart, so that the answers do not come from one piece that is in memory
+	(for at in 0 1 2 3; do dd if="/dev/${d##*/}" bs=4096 skip=$((at * 4096)) count=1 iflag=direct; done; : > "$asked/$n/answered") > /dev/null 2>&1 < /dev/null 7>&- 8>&- 9>&- & # without the locks of whoever calls us
+done
 if [ ! -e $f ] || [ "$(head -n 1 $f)" != "disks: $now" ]; then
+	for d in $now; do
+		[ -e "$asked/$d" ] || continue
+		while [ ! -e "$asked/$d/answered" ]; do
+			[ $(($(up) - $(cat "$asked/$d/since" 2> /dev/null || up))) -lt 15 ] || break
+			sleep 0.2 2> /dev/null || sleep 1
+		done
+		[ ! -e "$asked/$d/answered" ] || continue
+		grep -qx "${d%:*} ${d#*:}" $silent 2> /dev/null || echo "${d%:*} ${d#*:}" >> $silent
+	done
 	new=$(/usr/lib/feather/boot-ctl bays)
 	printf 'disks: %s\n%s\n' "$now" "$new" > $f.$$
 	mv $f.$$ $f
+	rm -f /run/feather/alerts/silent-*
+	list all | while read -r port d; do
+		! grep -qx "$d $(cat "/sys/block/$d/diskseq")" $silent 2> /dev/null ||
+			echo "$(/usr/lib/feather/disk-name "$d") does not answer, so the NAS runs without it. Take it out and put it in again. If this message comes back, replace it." | tee "/run/feather/alerts/silent-$d" > /dev/kmsg
+	done
 fi
-sed -n '2,$ {/./p}' $f
+list "$1"

@@ -12,6 +12,7 @@ BUILT=$SOURCE_DATE_EPOCH
 KERNEL=$KERNEL
 BUILDROOT=$BUILDROOT
 X
+[ -z "$RELEASE" ] || echo "RELEASE=$RELEASE" >> etc/feather-release
 if [ -n "$UPDATE_KEY" ]; then echo "$UPDATE_KEY" > etc/feather-update.pub
 elif [ -s "$BR2_EXTERNAL_FEATHER_PATH/update.pub" ]; then cp "$BR2_EXTERNAL_FEATHER_PATH/update.pub" etc/feather-update.pub
 else rm -f etc/feather-update.pub; echo "WARNING: no update key, this image cannot be updated" >&2; fi

@@ -2,7 +2,7 @@
 
 What patches 15 to 17 do is in [rules.md](rules.md). This page is about the recycle bin.
 
-16 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+17 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
 Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator.
 
@@ -90,6 +90,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 11 | preparation, no change | new |
 | 12 | the recycle bin | new |
 | 13 | files made to be deleted again (lock files of Office) do not go into the bin | new |
+| 14 | a file system that is read-only after a disk error is "write protected" for the client, not "unexpected I/O error" | new |
 | 15 | a folder in a share can have [rules of its own](rules.md) | new |
 | 16 | new rules also count for what is under way: open files, files that are marked to be deleted | new |
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |

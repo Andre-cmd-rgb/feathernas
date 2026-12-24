@@ -9,7 +9,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web cron log` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list |
@@ -79,14 +79,15 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":""}]}` |
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","failed":0}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
 | `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing |
 | `disks replace sdb` | **ERASES** sdb and makes it the second half |
-| `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0}` |
+| `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
+| `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
 
 `looking` is true while a disk may still show up: during the first 40 s, and whenever the kernel is working on a
 connection. **Do not offer a setup then, say "Looking for disks".** `feather-ctl disks scan` is called by the
@@ -97,8 +98,61 @@ cannot start). `modes` is empty while the data area works. `action`: `idle`, `re
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
 `foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
-A returning disk goes back into the mirror by itself, unless it was used alone in the meantime. Then
-`/run/feather/alerts/mirror` says so and `replace` is the way.
+`failed`: 0, or the unix time at which this disk had stopped working.
+
+Which disk of a mirror is used, when they are not the same any more:
+
+| What has happened | What the NAS does |
+|---|---|
+| a disk was only pulled out, and is put in again | it goes back into the mirror by itself |
+| a disk did not do its work, and the kernel has thrown it out | it **never** comes back by itself, also not after a restart. `/etc/feather/failed-disks` (a setting) has its serial number, the alert `failed-<disk>` names it, only `retry` or `replace` takes it again |
+| the same, and then the good disk is pulled out by mistake | nothing is started from the failed one, and no new setup is offered. The alert `data` asks for the good one, and with it everything goes on |
+| the NAS starts with the failed disk only | it is used. The alert says that newer files may be on the other one, and never "replace it" |
+| both disks were used alone, one after the other | nothing is ever put together. The one that was used longer (`Events` in the papers of md) is in use. The alert `mirror` says which one that is, that the other one has files of its own, and how to look at them. `replace` erases that one, after the question on the page |
+| the one that was used longer appears while the NAS runs | the alert asks for a restart, then it is in use. Until then `replace` refuses to erase it |
+
+**A disk that is there but does not answer** would hold up everything that asks it, for minutes. So the script `bays` asks each new disk
+for a few blocks first, all at the same time. Who needs more than 15 s gets a line `DISK NUMBER` in `/run/feather/silent` (`NUMBER`: the
+kernel's `diskseq`) and an alert, and does not exist for `disks`, `settings` and `boot-ctl` until it is plugged in again or the NAS
+restarts. `bays all` lists it as well. This helps from `/init` on. Before that the kernel reads the partition tables of all disks, and
+waits for a disk that does not answer: about 15 minutes. That is not solved yet.
+
+When both disks were gone for a moment and come back under new names, the data area is started again by itself, with a note. If that does not
+work, the NAS restarts (not within its first 10 minutes).
+
+## The very first start (since 2026.12.24.8)
+A system that starts on a NAS for the first time goes back to QNAP's after 15 minutes, unless a person confirms it. It
+may look fine from the inside and still be out of reach, and only somebody outside can tell. Until now that needs SSH and
+`boot-ctl good first`. A published image has no SSH key, so there the front button does it.
+
+**What counts: a person at the NAS *and* a way to its page.** The button alone is not enough, because somebody who cannot
+find the NAS in the network would confirm a system that nobody reaches. An open page alone is not enough either: routers and
+PCs open port 80 by themselves. So one of these:
+
+| Who | How | Why it is proof |
+|---|---|---|
+| the new owner | has the setup page open on a phone or PC, and presses the copy button. This is the same press that makes them the owner, so there is no extra step | the page was reached from the network, and somebody stands at the NAS |
+| the owner of settings that are there already (installed again) | signs in on the page. No button | the same, and they know the password |
+| somebody with SSH | `boot-ctl good first`, as before | |
+
+It is confirmed at the moment of the press, not only when name and password are complete. So nobody is thrown out while typing.
+Whoever is in the same home and can press the button can also pull the disks out; confirming gives no access to any file.
+
+| What the owner sees and hears | Means |
+|---|---|
+| light blinks green fast | the NAS is starting |
+| light blinks green slowly, one short beep | ready, waits for you: open the page, press the button |
+| one short beep at the press | the press was noticed |
+| a second beep within 10 s, light steady green | confirmed: this system stays |
+| no second beep, light still blinks slowly | nobody has the page open. Open it and press again |
+| light red | there is a message on the page |
+| nothing done for 15 minutes | the NAS restarts, and QNAP's page comes. The next restart tries featherNAS again |
+
+How: when a page gets the answer "yours" for the button, and after a sign-in, `featherd` sends `start keep` to `feather-ctl`, but only
+for a visitor from the network, not from the NAS itself. That makes `/run/feather/reached`. The script `healthy` is waiting for it and
+calls `boot-ctl good first`. So a press that comes early counts as well, and a system in which something else does not work is not
+confirmed by it. If it cannot be stored, there is an alert, and the next press tries again. `/api/hello` has `"first_start":true` as
+long as the NAS waits.
 
 ## File sharing
 | What | Where |
@@ -129,14 +183,18 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 |---|---|
 | `/run/feather/board.json` | `{"temp_board":38,"temp_cpu":55,"temp_disk":34,"fan":"low","fan_ok":true,"light":"status-green","disks":{"sda":"awake","sdb":"asleep"}}`, -1 = unknown |
 | `/run/feather/smart.json` | `{"updated":<unix time>,"disks":[...]}` with the field names of `smartctl --json`: `device.name`, `model_name`, `serial_number`, `user_capacity.bytes`, `smart_status.passed`, `temperature.current`, `power_on_time.hours`, `ata_smart_attributes.table[]` (`id`, `value`, `worst`, `thresh`, `raw.value`). Refreshed every 30 min, only while a disk is awake. There is no `smartctl` |
-| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red |
+| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red, and each new one is one long beep. The service `watch` looks every 20 s and makes and removes `readonly`, `spots`, `mismatch`, `sharing` (asked with the script `sharing`) and `page` (the web page does not answer: then only the light can say it) |
+| `/run/feather/notes/<name>` | like an alert, but without the red light: good to know, nothing is wrong now. `last-end`: "The NAS restarted by itself on 24 December at 11:23, because the system had crashed." Gone after the next normal restart |
+| `/etc/feather/notes/<name>` | the same, but a setting: it stays, also over restarts, until somebody has read it (`feather-ctl note read TEXT`). `repaired`: files may be missing after a repair of the data area |
+| `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
+| `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog) or `power` |
 | `/run/feather/healthy` | exists once this start is confirmed good |
 | `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21` |
 
 ## Updates: the whole image
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","bytes":6900000,"notes":"one line"}`; empty version = nothing newer. Also runs once a day. If the answer is not from featherNAS: exit 1 and a sentence on stderr, after the JSON; with a wrong signature also `/run/feather/alerts/update` |
+| `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","release":"v0.8","bytes":6900000,"notes":"one line","worked":<unix time>,"failing":0}`; `worked`: the last check that really reached the server, 0 = never; `failing`: since when it fails, 0 = it works. Both survive a restart (stored when they turn, or weekly). Empty version = nothing newer. Also runs once a day. If the answer is not from featherNAS: it counts as failed, exit 1 and a sentence on stderr, after the JSON; with a wrong signature also `/run/feather/alerts/update` |
 | `update install` | downloads that version, then as below |
 | `update install FILE` | checks signature and version, writes the other slot, reads it back, arms one trial start. Then call `/sbin/reboot` |
 | `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
@@ -147,6 +205,18 @@ Upload to a file in `/tmp` (RAM, up to 96 MB); it is checked while it is copied 
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
+
+## When a disk refuses to be written
+A PC hears "done" as soon as a file is in the memory of the NAS. When no disk takes it then (the last one of a mirror, or one of a
+RAID 0), `watch` stops the file system within 20 s (`trigger_fs_error` of ext4): from then on every copy fails at once with "write protected",
+and everything on the disk can still be read. Files of the last seconds before that may be lost although the PC has shown no error;
+the message says so. With a second disk of a mirror nothing is lost and nothing is stopped. A place that cannot be **read** never stops anything: there is a
+warning (`spots`), and saving goes on. After a restart it works again, until something is lost again; then the disk has to be replaced.
+
+**The monthly comparison** of the two disks: if it finds places that are not the same, `watch` evens them out once (`repair` of md) and
+compares again, without a red light. Then `disks status` has `"evened":19,"evened_time":<unix time>` for a calm line on the page. Only if there are
+some again, there is the alert `mismatch`. The state is a setting, `/etc/feather/mirror-check`. Healthy disks should have none, because
+`disks` sets `stable_writes`: a page is not changed while it is on its way to both disks.
 
 ## Sleeping disks
 The page may call `disks list`, `disks status`, `feather-ctl disks scan`, `update status` and `settings save` at any
@@ -210,7 +280,7 @@ afterwards.
 
 | For | Options |
 |---|---|
-| start | `BLK_DEV_INITRD`, `KERNEL_XZ`, `TMPFS`, `TMPFS_XATTR`, `DEVTMPFS`, `WATCHDOG_HANDLE_BOOT_ENABLED`, `MAGIC_SYSRQ`, `PSTORE_CONSOLE` |
+| start | `BLK_DEV_INITRD`, `KERNEL_XZ`, `TMPFS`, `TMPFS_XATTR`, `DEVTMPFS`, `WATCHDOG_HANDLE_BOOT_ENABLED`, `MAGIC_SYSRQ`, `PSTORE_RAM`, `PSTORE_CONSOLE` (their place in memory: `kernel/patches/fixes/0009-ARM-dts-kirkwood-ts219-keep-the-last-kernel-messages.patch`) |
 | buttons, clock | `INPUT_EVDEV`, `RTC_HCTOSYS`, `RTC_SYSTOHC` |
 | network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
 | disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |

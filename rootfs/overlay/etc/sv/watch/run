@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Looks for problems with the data and the file server as long as the NAS runs, and says so
+exec /usr/lib/feather/watch

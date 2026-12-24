@@ -1,6 +1,6 @@
 /*
  * Marvell mv643xx / Kirkwood gigabit Ethernet controller, one port, enough of
- * it to run Linux' mv643xx_eth driver without a PHY.
+ * it to run Linux' mv643xx_eth driver, with or without a PHY (phy=on).
  *
  * This is a test tool for the driver's software: descriptor handling, buffer
  * ownership, TSO, checksum flags, scatter-gather. It was written from what the
@@ -10,6 +10,16 @@
  * The model is stricter than hardware where that finds bugs: buffers that break
  * the documented alignment rules, or frames with a checksum the hardware cannot
  * generate, are reported on stderr and counted.
+ *
+ * Flow control follows chapter 8.17 and tables 428 and 430 of the functional
+ * specification (MV-S104860-00 Rev. E). With peer-fifo=BYTES the other side of
+ * the cable has a receive buffer of that size, and its host does not empty it for
+ * peer-stall-us out of every peer-period-us. A frame that does not fit is lost.
+ * If both sides have agreed to flow control (lp-pause=on), the other side sends
+ * pause frames before that happens.
+ *
+ * dma-stuck=1: the transmit queue does not stop as long as there is a link, 2: it
+ * never stops.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -23,6 +33,7 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "exec/address-spaces.h"
+#include "system/system.h"
 #include "qom/object.h"
 
 #define TYPE_MV643XX_ETH "mv643xx-eth"
@@ -30,11 +41,22 @@ OBJECT_DECLARE_SIMPLE_TYPE(MvEthState, MV643XX_ETH)
 
 #define REGS_SIZE           0x4000
 #define P(x)                (0x400 + (x))
+#define SMI                 0x004
+#define SMI_ERR_CAUSE       0x080
+#define  SMI_READ_OP        (1u << 26)
+#define  SMI_READ_VALID     (1u << 27)
 #define PORT_CONFIG         P(0x000)
 #define  RXCSUM_PSEUDO      0x02000000
 #define SDMA_CONFIG         P(0x01c)
 #define PORT_SERIAL_CONTROL P(0x03c)
 #define  SERIAL_PORT_ENABLE 0x00000001
+#define  FORCE_LINK_PASS    0x00000002
+#define  AN_FC_DISABLE      0x00000008
+#define  PAUSE_ADV          0x00000010
+#define  FORCE_FC_MODE      0x00000060
+#define  FORCE_BP_MODE      0x00000180
+#define  NOT_LINK_FAIL      0x00000400
+#define  SET_FC_EN          0x00400000
 #define PORT_STATUS         P(0x044)
 #define TXQ_COMMAND         P(0x048)
 #define INT_CAUSE           P(0x060)
@@ -85,6 +107,21 @@ struct MvEthState {
     uint32_t regs[REGS_SIZE / 4];
     bool tx_on, rx_on, rx_int_pending;
     uint32_t frames_bad;
+
+    /* Link: always up without a PHY */
+    bool phy, lp_pause, phy_link, mac_link, tx_stopping;
+    uint16_t phyreg[32];
+    QEMUTimer *link_timer;
+
+    /* Flow control, and the other side of the cable */
+    int64_t pause_until;
+    uint32_t dma_stuck, mib_fc, peer_fifo, peer_stall_us, peer_period_us, peer_ns_per_byte;
+    double peer_level;
+    int64_t peer_time;
+    bool peer_pausing;
+    uint32_t peer_lost, peer_pauses;
+    QEMUTimer *peer_timer;
+    Notifier exit;
 };
 
 #define R(off) s->regs[(off) / 4]
@@ -133,6 +170,210 @@ static bool tx_l4_ok(const uint8_t *f, int len)
     }
     net_checksum_calculate(c, len, CSUM_ALL);
     return !memcmp(c, f, len);
+}
+
+static int64_t mv_now(void)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+static bool mv_link(MvEthState *s)
+{
+    if (!s->phy) {
+        return true;
+    }
+    return (R(PORT_SERIAL_CONTROL) & FORCE_LINK_PASS) ||
+           (s->phy_link && (R(PORT_SERIAL_CONTROL) & NOT_LINK_FAIL));
+}
+
+/* <EnFC> of the port status register */
+static bool mv_obeys_pause(MvEthState *s)
+{
+    if (R(PORT_SERIAL_CONTROL) & AN_FC_DISABLE) {
+        return R(PORT_SERIAL_CONTROL) & SET_FC_EN;
+    }
+    return s->phy && s->phy_link && (s->phyreg[4] & s->phyreg[5] & 0x400);
+}
+
+static bool mv_paused(MvEthState *s)
+{
+    return mv_now() < s->pause_until;
+}
+
+static void mv_kick_tx(MvEthState *s)
+{
+    if (s->tx_on) {
+        timer_mod(s->tx_timer, mv_now() + 1000);
+    }
+}
+
+static void mv_pause_frame(MvEthState *s, unsigned quanta)
+{
+    s->mib_fc++;
+    if (mv_obeys_pause(s)) {
+        /* 512 bit times each, at 1 Gb/s */
+        s->pause_until = quanta ? mv_now() + quanta * 512ll : 0;
+        mv_kick_tx(s);
+    }
+}
+
+static double peer_active(MvEthState *s, int64_t t)
+{
+    int64_t period = s->peer_period_us * 1000ll, stall = s->peer_stall_us * 1000ll;
+
+    return (double)(t / period) * (period - stall) + MAX(0, t % period - stall);
+}
+
+static void peer_drain(MvEthState *s)
+{
+    int64_t now = mv_now();
+
+    s->peer_level -= (peer_active(s, now) - peer_active(s, s->peer_time)) /
+                     s->peer_ns_per_byte;
+    s->peer_level = MAX(s->peer_level, 0);
+    s->peer_time = now;
+}
+
+static bool peer_can_pause(MvEthState *s)
+{
+    return s->phy && s->lp_pause && (s->phyreg[4] & 0x400);
+}
+
+/* Is there room for this frame in the buffer of the other side? */
+static bool peer_takes(MvEthState *s, unsigned len)
+{
+    if (!s->peer_fifo) {
+        return true;
+    }
+    peer_drain(s);
+    if (s->peer_level + len > s->peer_fifo) {
+        s->peer_lost++;
+        return false;
+    }
+    s->peer_level += len;
+    if (!s->peer_pausing && peer_can_pause(s) &&
+        s->peer_level > s->peer_fifo * 0.6) {
+        s->peer_pausing = true;
+        s->peer_pauses++;
+        mv_pause_frame(s, 0xffff);
+        timer_mod(s->peer_timer, mv_now() + 20000);
+    }
+    return true;
+}
+
+static void peer_tick(void *opaque)
+{
+    MvEthState *s = opaque;
+
+    peer_drain(s);
+    if (s->peer_level < s->peer_fifo * 0.3) {
+        s->peer_pausing = false;
+        mv_pause_frame(s, 0);
+    } else {
+        timer_mod(s->peer_timer, mv_now() + 20000);
+    }
+}
+
+static void mv_exit(Notifier *n, void *data)
+{
+    MvEthState *s = container_of(n, MvEthState, exit);
+
+    if (s->peer_fifo) {
+        fprintf(stderr, "mv643xx-eth: the other side lost %u frames and paused us %u times\n",
+                s->peer_lost, s->peer_pauses);
+    }
+}
+
+/* Something about the link may have changed */
+static void mv_update_link(MvEthState *s)
+{
+    bool link = mv_link(s);
+
+    if (!s->phy || link == s->mac_link) {
+        return;
+    }
+    s->mac_link = link;
+    R(INT_CAUSE_EXT) |= INT_EXT_LINK;
+    if (link) {
+        mv_kick_tx(s);
+    } else {
+        s->pause_until = 0;
+        /* "The ENQ bits are cleared on link down" */
+        if (s->dma_stuck < 2) {
+            s->tx_on = s->tx_stopping = false;
+        }
+        if (!(R(PORT_SERIAL_CONTROL) & AN_FC_DISABLE)) {
+            /* The MAC writes to the PHY what it can do */
+            s->phyreg[4] &= ~0xc00;
+            if (R(PORT_SERIAL_CONTROL) & PAUSE_ADV) {
+                s->phyreg[4] |= 0x400;
+            }
+        }
+    }
+    mv_update_irq(s);
+}
+
+static void phy_link_up(void *opaque)
+{
+    MvEthState *s = opaque;
+
+    s->phy_link = true;
+    s->phyreg[1] |= 0x0024;             /* link, negotiation complete */
+    s->phyreg[5] = 0x41e1 | (s->lp_pause ? 0xc00 : 0);
+    s->phyreg[10] = 0x7c00;
+    mv_update_link(s);
+}
+
+static void phy_negotiate(MvEthState *s)
+{
+    s->phy_link = false;
+    s->phyreg[1] &= ~0x0024;
+    s->phyreg[5] = s->phyreg[10] = 0;
+    mv_update_link(s);
+    timer_mod(s->link_timer, mv_now() + 700000000ll);
+}
+
+static void phy_reset(MvEthState *s)
+{
+    memset(s->phyreg, 0, sizeof(s->phyreg));
+    s->phyreg[0] = 0x1140;
+    s->phyreg[1] = 0x7949;
+    s->phyreg[2] = 0x0141;              /* Marvell 88E1116R */
+    s->phyreg[3] = 0x0e40;
+    s->phyreg[4] = 0x01e1;
+    s->phyreg[9] = 0x0300;
+    s->phyreg[15] = 0x3000;
+}
+
+static void mv_smi(MvEthState *s, uint32_t val)
+{
+    unsigned addr = (val >> 16) & 31, reg = (val >> 21) & 31;
+
+    R(SMI_ERR_CAUSE) |= 0x10;
+    if (val & SMI_READ_OP) {
+        uint16_t v = !s->phy || addr ? 0xffff : s->phyreg[reg];
+
+        R(SMI) = v | (val & 0x07ff0000) | SMI_READ_VALID;
+        return;
+    }
+    R(SMI) = val & 0x07ffffff;
+    val &= 0xffff;
+    /* Other pages than 0 are not there */
+    if (!s->phy || addr || (reg != 22 && s->phyreg[22])) {
+        return;
+    }
+    switch (reg) {
+    case 0:
+        s->phyreg[0] = val & ~0x8200;
+        if (val & 0x8200) {
+            phy_negotiate(s);
+        }
+        break;
+    case 1: case 2: case 3: case 5: case 10: case 15: case 17:
+        break;
+    default:
+        s->phyreg[reg] = val;
+    }
 }
 
 /* Transmit one frame, false if there is none */
@@ -200,7 +441,9 @@ static bool mv_tx_one(MvEthState *s, unsigned *bytes)
         memset(frame + len, 0, 60 - len);
         len = 60;
     }
-    qemu_send_packet(qemu_get_queue(s->nic), frame, len);
+    if (peer_takes(s, len + 24)) {
+        qemu_send_packet(qemu_get_queue(s->nic), frame, len);
+    }
     if (d.cmd_sts & TX_ENABLE_INT) {
         R(INT_CAUSE_EXT) |= 1;
     }
@@ -214,8 +457,22 @@ static void mv_tx_timer(void *opaque)
     unsigned bytes = 0;
     int i;
 
-    for (i = 0; s->tx_on && i < 8; i++) {
+    if (mv_paused(s)) {
+        timer_mod(s->tx_timer, s->pause_until);
+        return;
+    }
+    if (s->tx_stopping) {
+        s->tx_on = s->tx_stopping = false;
+    }
+    if (!mv_link(s)) {
+        return;                 /* the link timer or the driver start it again */
+    }
+    for (i = 0; s->tx_on && i < 8 && !mv_paused(s); i++) {
         if (!mv_tx_one(s, &bytes)) {
+            if (s->dma_stuck) {
+                bytes += 25000;         /* look again a little later */
+                break;
+            }
             s->tx_on = false;
             R(INT_CAUSE) |= INT_TX_END_0;
         }
@@ -241,6 +498,9 @@ static bool mv_can_receive(NetClientState *nc)
     MvEthState *s = qemu_get_nic_opaque(nc);
     Desc d;
 
+    if (!mv_link(s)) {
+        return true;            /* into the void */
+    }
     if (!s->rx_on) {
         return false;
     }
@@ -256,6 +516,14 @@ static ssize_t mv_receive(NetClientState *nc, const uint8_t *buf, size_t size)
     size_t len, off = 0;
     Desc d;
 
+    if (size >= 18 && !memcmp(buf, "\x01\x80\xc2\x00\x00\x01\x00", 6) &&
+        lduw_be_p(buf + 12) == 0x8808 && lduw_be_p(buf + 14) == 1) {
+        mv_pause_frame(s, lduw_be_p(buf + 16));
+        return size;
+    }
+    if (!mv_link(s)) {
+        return size;
+    }
     if (!mv_can_receive(nc)) {
         return 0;
     }
@@ -322,8 +590,9 @@ static uint64_t mv_read(void *opaque, hwaddr off, unsigned size)
 
     switch (off) {
     case PORT_STATUS:
-        /* up, full duplex, gigabit, TX FIFO empty */
-        return 0x2 | 0x4 | 0x10 | (s->tx_on ? 0x80 : 0x400);
+        /* up, full duplex, flow control, gigabit, TX busy or FIFO empty */
+        return (mv_link(s) ? 0x2 : 0) | 0x4 | (mv_obeys_pause(s) ? 0x8 : 0) | 0x10 |
+               (s->tx_on ? (mv_paused(s) ? 0 : 0x80) : 0x400);
     case TXQ_COMMAND:
         return s->tx_on;
     case RXQ_COMMAND:
@@ -331,7 +600,13 @@ static uint64_t mv_read(void *opaque, hwaddr off, unsigned size)
     case INT_CAUSE:
         return (R(INT_CAUSE) & ~INT_EXT) |
                ((R(INT_CAUSE_EXT) & R(INT_MASK_EXT)) ? INT_EXT : 0);
-    case 0x1000 ... 0x107f:     /* MIB counters */
+    case 0x1000 ... 0x107f:     /* MIB counters, cleared by reading */
+        if (off == 0x1058) {
+            uint32_t v = s->mib_fc;
+
+            s->mib_fc = 0;
+            return v;
+        }
         return 0;
     }
     return R(off);
@@ -353,22 +628,52 @@ static void mv_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         mv_update_irq(s);
         return;
     case TXQ_COMMAND:
-        if (val & 0x100) {
+        if ((val & 0x100) && s->tx_on &&
+            (s->dma_stuck == 2 || (s->dma_stuck && mv_link(s)))) {
+            return;
+        }
+        if ((val & 0x100) && s->tx_on && mv_paused(s)) {
+            s->tx_stopping = true;      /* not before the frame is out */
+        } else if (val & 0x100) {
             s->tx_on = false;
             timer_del(s->tx_timer);
         }
-        if ((val & 1) && !s->tx_on) {
+        if ((val & 1) && !s->tx_on && mv_link(s)) {
             s->tx_on = true;
             timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000);
         }
         return;
     case PORT_SERIAL_CONTROL:
-        /* The link comes up as soon as the port is enabled */
-        if (val & ~R(off) & SERIAL_PORT_ENABLE) {
+        if (s->phy) {
+            uint32_t free = SERIAL_PORT_ENABLE | FORCE_LINK_PASS | FORCE_FC_MODE |
+                            FORCE_BP_MODE | NOT_LINK_FAIL;
+
+            if ((R(off) & SERIAL_PORT_ENABLE) && s->tx_on && ((val ^ R(off)) & ~free)) {
+                mv_complain(s, "serial control changed while sending", R(off), val);
+            }
+            if (val & FORCE_FC_MODE) {
+                mv_complain(s, "sends pause frames", val, 0);
+            }
+        } else if (val & ~R(off) & SERIAL_PORT_ENABLE) {
+            /* The link comes up as soon as the port is enabled */
             R(INT_CAUSE_EXT) |= INT_EXT_LINK;
         }
+        if (!(val & SERIAL_PORT_ENABLE)) {
+            /* No document says that a pause ends in another way */
+            s->pause_until = 0;
+            if (s->tx_on && s->phy && (R(off) & SERIAL_PORT_ENABLE)) {
+                mv_complain(s, "port disabled while the DMA is running", R(off), val);
+            }
+            if (s->dma_stuck < 2) {
+                s->tx_on = s->tx_stopping = false;
+            }
+        }
         R(off) = val;
+        mv_update_link(s);
         mv_update_irq(s);
+        return;
+    case SMI:
+        mv_smi(s, val);
         return;
     case RXQ_COMMAND:
         if (val & 0x100) {
@@ -403,7 +708,13 @@ static void mv_reset(DeviceState *dev)
     MvEthState *s = MV643XX_ETH(dev);
 
     memset(s->regs, 0, sizeof(s->regs));
-    s->tx_on = s->rx_on = s->rx_int_pending = false;
+    s->tx_on = s->rx_on = s->rx_int_pending = s->tx_stopping = false;
+    s->pause_until = 0;
+    s->mac_link = s->phy_link = false;
+    if (s->phy) {
+        phy_reset(s);
+        phy_negotiate(s);
+    }
     timer_del(s->tx_timer);
     timer_del(s->rx_timer);
 }
@@ -444,6 +755,10 @@ static void mv_realize(DeviceState *dev, Error **errp)
     s->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mv_rx_tick, s);
     poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mv_poll_tick, s);
     timer_mod(poll_timer, 1000000);
+    s->link_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, phy_link_up, s);
+    s->peer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, peer_tick, s);
+    s->exit.notify = mv_exit;
+    qemu_add_exit_notifier(&s->exit);
     qemu_macaddr_default_if_unset(&s->conf.macaddr);
     s->nic = qemu_new_nic(&net_mv_info, &s->conf, object_get_typename(OBJECT(dev)),
                           dev->id, &dev->mem_reentrancy_guard, s);
@@ -455,6 +770,13 @@ static const Property mv_properties[] = {
     DEFINE_PROP_UINT32("csum-limit", MvEthState, csum_limit, 1600),
     DEFINE_PROP_UINT32("ns-per-byte", MvEthState, ns_per_byte, 8),
     DEFINE_PROP_UINT32("rx-coal-us", MvEthState, rx_coal_us, 250),
+    DEFINE_PROP_BOOL("phy", MvEthState, phy, false),
+    DEFINE_PROP_BOOL("lp-pause", MvEthState, lp_pause, false),
+    DEFINE_PROP_UINT32("dma-stuck", MvEthState, dma_stuck, 0),
+    DEFINE_PROP_UINT32("peer-fifo", MvEthState, peer_fifo, 0),
+    DEFINE_PROP_UINT32("peer-stall-us", MvEthState, peer_stall_us, 1000),
+    DEFINE_PROP_UINT32("peer-period-us", MvEthState, peer_period_us, 20000),
+    DEFINE_PROP_UINT32("peer-ns-per-byte", MvEthState, peer_ns_per_byte, 4),
 };
 
 static void mv_class_init(ObjectClass *klass, void *data)

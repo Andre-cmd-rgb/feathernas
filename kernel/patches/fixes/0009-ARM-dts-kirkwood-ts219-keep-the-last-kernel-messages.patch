@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Thu, 24 Dec 2026 11:40:00 +0100
+Subject: [PATCH] ARM: dts: kirkwood: ts219: keep the last kernel messages
+
+This board has no serial port that people can reach. After a crash or a
+watchdog reset nobody could tell what had happened.
+
+Reserve the last megabyte of the 512 MB of RAM for ramoops: 256 KB for the
+console, the rest for the records of crashes. RAM is not cleared by a
+reset, only by a power cut.
+
+U-Boot runs below 8 MB. It reads markers to 16 MB and an image of at most
+14 MB to 48 MB, and copies that to 32 MB. The kernel unpacks itself to the
+first 18 MB. So nothing on the way to the next start writes there. That
+U-Boot itself leaves this place alone can only be seen on the real board.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts | 18 +
+ 1 file changed, 18 insertions(+)
+
+diff --git a/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts b/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
+--- a/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
++++ b/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
+@@ -6,6 +6,24 @@
+ #include "kirkwood-ts219.dtsi"
+ 
+ / {
++	/*
++	 * The last messages stay here when the kernel crashes or hangs, but not
++	 * when the power is cut. U-Boot, the images that it loads and the
++	 * unpacking kernel use only the first 64 MB.
++	 */
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		ramoops@1ff00000 {
++			compatible = "ramoops";
++			reg = <0x1ff00000 0x100000>;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++		};
++	};
++
+ 	ocp@f1000000 {
+ 		pinctrl: pin-controller@10000 {
+ 
+--
+2.47.3
+

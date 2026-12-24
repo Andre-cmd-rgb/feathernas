@@ -578,6 +578,27 @@ mod with_programs {
     }
 
     #[test]
+    fn notes_and_retry() {
+        let t = Tree::new("notes");
+        t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls");
+        t.tool("/usr/lib/feather/disks", "case $1 in retry) echo retry >> $R/calls; [ ! -e $R/bad ] || { echo 'Disk 2 could not be taken back. Replace it.' >&2; exit 1; } ;; esac");
+        t.put("/etc/feather/notes/repaired", "Files may be missing.\n");
+        t.put("/run/feather/notes/last-end", "The NAS restarted by itself.\n");
+        t.run("note|read|Something else", "").unwrap();
+        assert!(t.0.has("/run/feather/notes/last-end") && t.0.has("/etc/feather/notes/repaired"));
+        t.run("note|read|The NAS restarted by itself.", "").unwrap();
+        assert!(!t.0.has("/run/feather/notes/last-end") && t.0.has("/etc/feather/notes/repaired"));
+        t.run("note|read|Files may be missing.", "").unwrap();
+        assert!(!t.0.has("/etc/feather/notes/repaired"));
+        assert_eq!(t.calls().last().unwrap(), "settings save");
+        assert!(t.run("note|read|../../x\ny", "").is_err());
+        t.run("disks|retry", "").unwrap();
+        assert!(t.calls().contains(&"retry".to_string()));
+        t.put("/bad", "");
+        assert_eq!(t.run("disks|retry", "").unwrap_err(), "Disk 2 could not be taken back. Replace it.");
+    }
+
+    #[test]
     fn mirror_check() {
         let t = Tree::new("check");
         for (f, v) in [("array_state", "active"), ("level", "raid1"), ("raid_disks", "2"), ("sync_action", "idle"), ("degraded", "1")] {
