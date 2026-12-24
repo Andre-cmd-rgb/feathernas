@@ -109,6 +109,17 @@ class Disk:
                 pos += step
         return h.hexdigest()
 
+    def partner(self, other=None):
+        """What this disk says about its partner, see "disks": [mirror, own name, name of the other or "-", time], or None. other: writes
+        that instead, "" = no note at all"""
+        at = L["AREA_LBA"] + L["PARTNER"]
+        words = self.read(at, 8).rstrip(b"\0").decode("latin1").split()
+        good = len(words) == 6 and hashlib.sha256((" ".join(words[:5]) + "\n").encode()).hexdigest()[:16] == words[5]
+        if other is not None:
+            line = " ".join(words[:3] + [other, "1798130000"])
+            self.write(at, (f"{line} {hashlib.sha256((line + chr(10)).encode()).hexdigest()[:16]}\n".encode() if other else b"").ljust(4096, b"\0"))
+        return words[1:5] if good else None
+
     # Boot area, see boot/layout.conf
     def make_area(self, image=None, slot="a", settings=None, confirmed=False):
         """As boot/qts/write-boot-area.sh leaves it: inside QNAP's swap partition, on a disk that QTS uses."""
