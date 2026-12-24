@@ -97,7 +97,7 @@ async function test() {
 	ok(dad.getAttribute('aria-expanded') === 'true' && document.activeElement.getAttribute('role') === 'option' && document.activeElement.getAttribute('aria-selected') === 'true' && at() === 'Can open', 'the dropdown opens at the present choice');
 	ok(getComputedStyle(menu, '::backdrop').backgroundColor.endsWith(', 0)') === !phone, 'on a big screen it does not darken what is behind it');
 	ok(inWindow(menu) && near(d.getBoundingClientRect().top, top), 'inside the window of the browser, and nothing else moves');
-	ok(phone === near(menu.getBoundingClientRect().bottom, innerHeight), phone ? 'as a sheet from below' : 'under its button');
+	const sheet = menu.getBoundingClientRect(); ok(phone ? innerHeight - sheet.bottom < 12 && sheet.width > innerWidth - 24 : near(sheet.top, dad.getBoundingClientRect().bottom + 4) || near(sheet.bottom, dad.getBoundingClientRect().top - 4), phone ? 'as a sheet from below' : 'at its button', [sheet.top, sheet.bottom, innerHeight]);
 	key('ArrowDown'); key('ArrowDown'); const end = at(); key('Home'); const home = at(); key('End'); key('ArrowUp');
 	ok(end === 'Can change' && home === 'No access' && at() === 'Can open', 'arrows, Home and End', [end, home, at()]);
 	for (const c of 'can c') key(c);

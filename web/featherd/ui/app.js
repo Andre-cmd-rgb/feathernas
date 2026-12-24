@@ -433,6 +433,7 @@ function dialog(title, build, first) {
   put(d, null, [h('div', { class: 'head' }, top, closer(shut)), build(shut, d)]);
   lift(d);
   focusFirst(d, first, top);
+  snug();
   return d;
 }
 // On a phone, a field with the focus would bring up the keyboard at once. Where a name is all there is to do, that is right: TYPE
@@ -727,6 +728,7 @@ function frame() {
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   strip();
   run();
+  snug();
   if (!moved) return;
   scrollTo(0, 0);
   if (!fresh && !wide('(prefers-reduced-motion: reduce)')) main.animate({ opacity: [.3, 1] }, 120);
@@ -805,14 +807,19 @@ async function poll() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 addEventListener('resize', () => { run(); snug(); });
-// A page that fits but for its empty end does not scroll: there is nothing to see down there. On phones the pages lie over that end
+// What fits but for its empty end does not scroll: there is nothing to see down there. On phones the pages lie over that end
 function snug() {
-  const all = document.documentElement, el = document.getElementById('app').firstElementChild;
-  el?.style.removeProperty('--end');
-  const over = all.scrollHeight - all.clientHeight;
-  if (el && over > 0 && over < 17 && !wide('(max-width: 699px)')) el.style.setProperty('--end', 23 - over + 'px');
+  const give = (el, box, name, room) => {
+    el.style.removeProperty(name);
+    const over = box.scrollHeight - box.clientHeight;
+    if (over > 0 && over < room - 4) el.style.setProperty(name, room - 1 - over + 'px');
+  };
+  const el = document.getElementById('app').firstElementChild;
+  if (el && !wide('(max-width: 699px)')) give(el, document.documentElement, '--end', 24);
+  document.querySelectorAll('dialog .body').forEach(b => { b.style.paddingBottom = ''; give(b, b, 'padding-bottom', parseFloat(getComputedStyle(b).paddingBottom)); });
 }
-new ResizeObserver(snug).observe(document.getElementById('app'));
+// Not at once: it changes what is watched here
+new ResizeObserver(() => requestAnimationFrame(snug)).observe(document.getElementById('app'));
 addEventListener('hashchange', () => {
   if (me.phase === 'ready' && me.user) { closeAll(); frame(); (page === 'folders' ? listBox : main).focus({ preventScroll: true }); poll(); }
 });
@@ -1590,7 +1597,8 @@ function drawFiles() {
   listBox.classList.toggle('first', top);
   fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who can use it'), top ? h('span', { class: 'sign' }, 'Address') : [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
   const dirs = rows.filter(r => r[0] !== 'f').length, files = rows.length - dirs, free = freeHere();
-  heads.hidden = listBox.hidden = !rows.length;
+  // The empty list stays: it may have the focus while a folder is read
+  heads.hidden = !rows.length;
   sum.hidden = !rows.length || F.part;
   fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
   zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');

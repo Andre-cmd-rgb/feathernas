@@ -69,7 +69,7 @@ async function test() {
 	});
 	await one('1 tablet', async () => {
 		const real = matchMedia; let width = 1180;
-		window.matchMedia = q => /max-width: 999px/.test(q) ? { matches: width < 1000 } : real(q);
+		window.matchMedia = q => /max-width: 1199px/.test(q) ? { matches: width < 1200 } : real(q);
 		const turn = w => { width = w; dispatchEvent(new Event('resize')); };
 		turn(1280); press('a.jpg'); const panel = () => $('.side')?.textContent || ''; ok(/a\.jpg/.test(panel()), 'the panel shows what is selected', panel());
 		turn(820); press('b.jpg'); turn(1280); await wait(50); ok(/b\.jpg/.test(panel()) && !/a\.jpg/.test(panel()), '1: a tablet that was turned shows the right file', panel());

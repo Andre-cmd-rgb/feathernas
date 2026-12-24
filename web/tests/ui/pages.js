@@ -3,7 +3,7 @@ async function test() {
 	const one = async (name, go) => { try { await go(); } catch (e) { log.push('FAILED   ' + name + ': ' + e.stack); } };
 	const main = () => $('main').innerText, tray = side => all('.tray').find(t => t.querySelector('.lever').textContent.trim() === side), says = side => tray(side).innerText, lamp = e => e.className.split('is-')[1];
 	const news = async (change = {}) => { Object.assign(nas.state, change); nas.live.rev += 'p'; await wait(2600); };
-	const facts = root => Object.fromEntries([...root.querySelectorAll('dt')].filter(e => e.checkVisibility()).map(e => [e.textContent, e.nextSibling.textContent]));
+	const facts = root => Object.fromEntries([...root.querySelectorAll('dt')].filter(e => e.checkVisibility()).map(e => [e.textContent, e.nextSibling.textContent.replace(/\s/g, ' ')]));
 	nas.state.left = 1; nas.live.arrays[0].work = null; Object.assign(nas.live.net, { rx: 5e9, tx: 9e9 }); nas.state.check = 1796097600;
 	nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, (_, i) => { const p = [0, 0, 0, 0, 50, 24 + (i > 700), i > 300 && i < 600 ? null : 22]; return [p, p]; }).flat();
 	await wait(300); await start(); await wait(300);
@@ -23,7 +23,7 @@ async function test() {
 		await go('disks'); await wait(1300); ok($('h1').textContent === 'Disks' && /^Both disks hold the same files/.test($('.top p').textContent), 'all is well', $('.top').innerText); ok(/Disk 1/.test(says('Left')) && /Healthy/.test(says('Left')) && /Disk 2/.test(says('Right')), 'disk 1 is the left one', [says('Left'), says('Right')]);
 		ok(all('.tray .lamp, .lamps .lamp').every(e => lamp(e) === 'good') && all('.lamps .lamp').length === 2, 'all lights are green'); const f = facts(tray('Left')); ok(f['Bad spots'] === 'None' && f.Model, 'the facts', f);
 		ok(/24 to 25 °C/.test(tray('Left').querySelector('svg[role=img]').getAttribute('aria-label')) && tray('Left').querySelectorAll('.plot path.s1:not(.area)').length === 1, 'a line for the last day', tray('Left').querySelector('svg[role=img]').getAttribute('aria-label')); ok(/24 to 25 °C in 24 hours/.test(says('Left')), 'and between what', says('Left')); ok(tray('Right').querySelectorAll('.plot path.s1:not(.area)').length === 2, 'with a hole where the disk slept');
-		const m = facts(by('Compare now').closest('.card')); ok(m['Last time'] === '1 December 2026' && m['Next time'] && m.Result === 'No difference', 'the mirror', m); ok(/186 of 838 GB used/.test(main()), 'and how full it is', main().slice(-300));
+		const m = facts(by('Compare now').closest('.card')); ok(m['Last time'] === '1 December 2026' && m['Next time'] && m.Result === 'No difference', 'the mirror', m); ok(/186 of 838\sGB used/.test(main()), 'and how full it is', main().slice(-300));
 	});
 	// The server says which bay a disk is in, whatever its name
 	await one('bays', async () => { const [a, b] = nas.state.disks; [a.bay, b.bay] = [2, 1]; await news(); ok(/Disk 2/.test(says('Right')) && $('#speed-sda').closest('.tray') === tray('Right') && $('#speed-sdb').closest('.tray') === tray('Left'), 'the bay counts, not the name of the disk'); [a.bay, b.bay] = [1, 2]; await news({ left: 2 }); ok(/Disk 2/.test(says('Left')) && /Disk 1/.test(says('Right')) && all('.tray h2').map(e => e.textContent).join() === 'Disk 2,Disk 1', 'and the NAS says which bay is the left one');
