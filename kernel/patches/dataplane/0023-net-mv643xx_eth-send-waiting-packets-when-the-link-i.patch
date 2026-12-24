@@ -1,7 +1,7 @@
 From 4edc8cb7f587085cbc6a47f959ce9b687308328a Mon Sep 17 00:00:00 2001
 From: featherNAS dataplane <dataplane@feathernas.invalid>
 Date: Thu, 24 Dec 2026 13:48:43 +0100
-Subject: [PATCH 23/25] net: mv643xx_eth: send waiting packets when the link is back
+Subject: [PATCH 23/27] net: mv643xx_eth: send waiting packets when the link is back
 
 The hardware disables the transmit queues when the link is lost, and the CPU has
 to enable them again. The driver only does that when the next packet is

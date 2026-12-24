@@ -1,7 +1,7 @@
 From 7f6199fa6e45d83448995cd04e4f98a205e195b6 Mon Sep 17 00:00:00 2001
 From: featherNAS dataplane <dataplane@feathernas.invalid>
 Date: Thu, 24 Dec 2026 13:48:42 +0100
-Subject: [PATCH 22/25] net: mv643xx_eth: do not wait forever for the DMA
+Subject: [PATCH 22/27] net: mv643xx_eth: do not wait forever for the DMA
 
 To reset the port, the driver waits until the queues have stopped and the FIFO
 is empty, without a limit. If the hardware is stuck, which can be the reason

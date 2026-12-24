@@ -1,7 +1,7 @@
 From 54e1e5930b2334aa89201db6ef2f5b1321f657c4 Mon Sep 17 00:00:00 2001
 From: featherNAS dataplane <dataplane@feathernas.invalid>
 Date: Thu, 24 Dec 2026 11:13:16 +0100
-Subject: [PATCH 25/25] ARM: dts: kirkwood: ts219: use 1024 receive buffers
+Subject: [PATCH 25/27] ARM: dts: kirkwood: ts219: use 1024 receive buffers
 
 The driver has 128 receive buffers by default. At 1 Gb/s they are full after 1.5
 ms, and this board has one CPU that also copies files and drives two disks. In
