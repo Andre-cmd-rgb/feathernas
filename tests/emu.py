@@ -90,13 +90,13 @@ class Disk:
             f.seek(lba * SECTOR)
             f.write(data)
 
-    def digest(self):
-        """Hash of the content. Holes and zeros count the same and are skipped quickly."""
+    def digest(self, start=0):
+        """Hash of the content from this sector on. Holes and zeros count the same and are skipped quickly."""
         h = hashlib.sha256()
         step = 1 << 20
         with open(self.path, "rb") as f:
             end = f.seek(0, 2)
-            pos = 0
+            pos = start * SECTOR
             while pos < end:
                 try:
                     pos = os.lseek(f.fileno(), pos, os.SEEK_DATA) // step * step
