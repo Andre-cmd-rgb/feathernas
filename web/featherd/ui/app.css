@@ -218,6 +218,7 @@ body > .sr { top: 0; }
 .rail nav a:hover { color: var(--text); background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .rail nav a[aria-current] { color: var(--text); background: var(--open); box-shadow: var(--rim); }
 .rail nav a[aria-current] .pic { color: var(--main); }
+.rail nav i { margin-left: auto; min-width: 1.2858rem; padding: 0 .3572rem; border-radius: .2858rem; background: var(--fill); color: var(--text); font: 600 .857rem/1.2858rem var(--display); text-align: center; }
 .you { display: flex; align-items: center; gap: .7143rem; margin-top: auto; padding: .4286rem .5715rem; border-radius: var(--r); width: 100%; transition: background var(--fast); }
 .you:hover, .you[aria-expanded=true] { background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .you b { min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -932,8 +933,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .brand { padding: 0; }
   .you { display: grid; place-items: center; width: var(--tall); height: var(--tall); margin: -.4rem -.45rem -.4rem 0; padding: 0; border-radius: 50%; }
   .you b, .you .pic { display: none; }
-  .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; margin: 0; padding: .25rem; border-radius: 1rem; background: var(--card); box-shadow: var(--float); }
+  .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 0; margin: 0; padding: .25rem; border-radius: 1rem; background: var(--card); box-shadow: var(--float); }
   .rail nav a { flex-direction: column; justify-content: center; gap: .15rem; height: 3.3rem; padding: 0; border-radius: .75rem; font-size: .76rem; }
+  .rail nav i { position: absolute; top: .15rem; left: calc(50% + .3rem); min-width: 1.05rem; padding: 0 .25rem; font-size: .7rem; line-height: 1.05rem; background: var(--main); color: var(--on-main); }
   .rail nav a[aria-current] { color: var(--main); }
   .top { flex-wrap: wrap; margin-bottom: .9rem; padding: 0 .2rem; }
   /* The button stays beside the title, what is said goes below both. So the title is at the same place on every page */

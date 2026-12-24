@@ -237,6 +237,9 @@ impl App {
         if get && r.path == "/" {
             return (page::answer(r, conf.get("look").as_str()), false);
         }
+        if get && r.path == "/downloads.js" {
+            return (page::second(r), false);
+        }
         // Newer browsers say where a request comes from
         if r.fetch_site.as_deref().is_some_and(|s| s != "same-origin") {
             return (say(403, "This request came from another page."), false);
