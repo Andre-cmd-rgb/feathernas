@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The protected network of the torrents and its tunnel. Without torrents it sleeps. It may end at any time: network and
+# tunnel are in the kernel and stay
+exec > /dev/kmsg 2>&1
+[ -x /usr/lib/feather/feather-ctl ] || { sleep 3600; exit; }
+exec /usr/lib/feather/feather-ctl vpn run

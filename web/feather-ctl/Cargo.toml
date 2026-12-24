@@ -8,5 +8,8 @@ publish.workspace = true
 [dependencies]
 feather-common = { path = "../common" }
 
+# The password code uses it as well
+sha2.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
