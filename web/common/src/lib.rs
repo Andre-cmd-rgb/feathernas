@@ -9,6 +9,7 @@ pub mod json;
 pub mod md;
 pub mod names;
 pub mod password;
+pub mod rules;
 pub mod settings;
 pub mod shares;
 pub mod util;
