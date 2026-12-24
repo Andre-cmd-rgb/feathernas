@@ -1,0 +1,505 @@
+//! Downloads on a real NAS. This is the only one who speaks with Transmission, over a unix socket, and who sees when something is
+//! complete. What needs more rights is done by others: `feather-ctl` keeps the list and gives finished files to the account of
+//! all shared files, and the file helper puts them into their folder.
+
+use crate::api::App;
+use crate::downloads::{has_given, is_complete, number, words, Act, Done, Loads, Moment};
+use crate::files::{Delete, Spot};
+use crate::undo::Moves;
+use feather_common::cmd::Cmd;
+use feather_common::files::{Ask, Word};
+use feather_common::json::Json;
+use feather_common::torrents::{self, After, Do, Entry, Set, Stage, SOCKET};
+use feather_common::util::read_small;
+use feather_common::{log, obj, Res};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+const SILENT: &str = "The program for the downloads does not answer. Try again in a minute.";
+/// More than 200 torrents with the longest names. Transmission is not trusted: it speaks with strangers
+const MAX_ANSWER: u64 = 4 << 20;
+/// The page asks every two seconds. After this long without a question nobody looks
+const LOOKS: Duration = Duration::from_secs(10);
+/// How long a folder that did not take something gets before it is tried again
+const AGAIN: Duration = Duration::from_secs(600);
+
+const FIELDS: [&str; 15] = [
+    "hash_string", "name", "status", "size_when_done", "left_until_done", "rate_download", "rate_upload", "eta", "error", "error_string",
+    "peers_connected", "uploaded_ever", "file_count", "recheck_progress", "download_dir",
+];
+
+#[derive(Default)]
+struct Mind {
+    /// What Transmission said last
+    torrents: Option<Vec<Json>>,
+    looked: Option<Instant>,
+    trouble: HashMap<String, (String, Instant)>,
+    /// On their way into their folder right now
+    moving: HashSet<String>,
+    /// To be checked before they count as complete, because the power failed or the program crashed
+    check: HashSet<String>,
+    /// Speeds that Transmission knows already
+    told: Option<(u32, u32, bool)>,
+    /// The sign of the last crash that was taken care of
+    sign: String,
+    /// `X-Transmission-Session-Id`. Another one means that it has started again
+    session: String,
+    poke: bool,
+}
+
+pub struct NasLoads {
+    root: PathBuf,
+    mind: Mutex<Mind>,
+    bell: Condvar,
+    /// One change after the other, also those that happen by themselves
+    turn: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn base64(d: &[u8]) -> String {
+    const L: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(d.len().div_ceil(3) * 4);
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            o.push(if i <= c.len() { L[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    o
+}
+
+/// Status, the session of Transmission if it names one, and the body
+fn parse(b: &[u8]) -> Option<(u16, Option<String>, &[u8])> {
+    let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&b[..end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let session = lines.find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        let good = |v: &str| (1..=100).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric());
+        k.eq_ignore_ascii_case("X-Transmission-Session-Id").then(|| v.trim().to_string()).filter(|v| good(v))
+    });
+    Some((status, session, &b[end + 4..]))
+}
+
+impl NasLoads {
+    pub fn new(root: &Path) -> NasLoads {
+        NasLoads { root: root.into(), mind: Default::default(), bell: Condvar::new(), turn: Mutex::new(()) }
+    }
+
+    fn json(&self, name: &str) -> Json {
+        read_small(&self.root.join("run/feather").join(name), 2 << 20).ok().and_then(|t| Json::parse(&t)).unwrap_or(Json::Null)
+    }
+
+    // --- Transmission ------------------------------------------------------------------------------
+
+    fn once(&self, session: &str, body: &str) -> io::Result<Vec<u8>> {
+        let mut s = UnixStream::connect(self.root.join(SOCKET))?;
+        s.set_read_timeout(Some(Duration::from_secs(30)))?;
+        s.set_write_timeout(Some(Duration::from_secs(30)))?;
+        let head = format!(
+            "POST /transmission/rpc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nX-Transmission-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        s.write_all(head.as_bytes())?;
+        s.write_all(body.as_bytes())?;
+        let mut b = vec![];
+        s.take(MAX_ANSWER).read_to_end(&mut b)?;
+        Ok(b)
+    }
+
+    /// `Err` is a sentence for the page
+    fn rpc(&self, method: &str, params: Json) -> Res<Json> {
+        let body = obj! { "jsonrpc": Json::str("2.0"), "id": Json::num(1), "method": Json::str(method), "params": params }.text();
+        let mut session = lock(&self.mind).session.clone();
+        for _ in 0..2 {
+            let b = self.once(if session.is_empty() { "none" } else { &session }, &body).map_err(|_| SILENT)?;
+            let (status, new, rest) = parse(&b).ok_or(SILENT)?;
+            if status == 409 {
+                session = new.ok_or(SILENT)?;
+                let mut m = lock(&self.mind);
+                (m.session, m.told) = (session.clone(), None);
+                continue;
+            }
+            let j = std::str::from_utf8(rest).ok().and_then(Json::parse).ok_or(SILENT)?;
+            return match j.get("error") {
+                Json::Null => Ok(j.get("result").clone()),
+                e => {
+                    log!("featherd: transmission refuses {method}: {}", e.get("code").as_i64().unwrap_or(0));
+                    Err("The NAS cannot load this. Maybe the file or the link is damaged.".into())
+                }
+            };
+        }
+        Err(SILENT.into())
+    }
+
+    fn ask_all(&self) -> Option<Vec<Json>> {
+        let fields = Json::Arr(FIELDS.iter().map(|f| Json::str(*f)).collect());
+        let all = self.rpc("torrent_get", obj! { "fields": fields }).ok()?;
+        Some(all.get("torrents").items().to_vec())
+    }
+
+    fn for_one(&self, method: &str, id: &str) -> Res<()> {
+        self.rpc(method, obj! { "ids": Json::Arr(vec![Json::str(id)]) }).map(drop)
+    }
+
+    /// `None`: all that are not ready
+    fn some_or_all(&self, method: &str, id: Option<String>) -> Res<()> {
+        let ids: Vec<Json> = match id {
+            Some(i) => vec![Json::Str(i)],
+            None => self.list().into_iter().filter(|e| e.stage != Stage::Ready).map(|e| Json::Str(e.id)).collect(),
+        };
+        // An empty list would mean all of them
+        if ids.is_empty() { Ok(()) } else { self.rpc(method, obj! { "ids": Json::Arr(ids) }).map(drop) }
+    }
+
+    /// Takes it out of Transmission, with everything that it has on the disk
+    fn drop_one(&self, id: &str) -> Res<()> {
+        self.rpc("torrent_remove", obj! { "ids": Json::Arr(vec![Json::str(id)]), "delete_local_data": Json::Bool(true) }).map(drop)
+    }
+
+    // --- By itself -----------------------------------------------------------------------------------
+
+    fn list(&self) -> Vec<Entry> {
+        torrents::list(&self.json("downloads.json"))
+    }
+
+    fn moment(&self) -> Moment {
+        let trouble = lock(&self.mind).trouble.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        // The second field of the first line below the headline that leads everywhere
+        let routes = read_small(&self.root.join("proc/net/route"), 16 * 1024).unwrap_or_default();
+        Moment {
+            ours: self.json("downloads.json"),
+            service: self.json("torrents.json"),
+            vpn: self.json("vpn.json"),
+            torrents: lock(&self.mind).torrents.clone(),
+            trouble,
+            free: crate::sys::free(&self.root.join("srv/data")),
+            route: routes.lines().skip(1).any(|l| l.split_whitespace().nth(1) == Some("00000000")),
+        }
+    }
+
+    pub fn poke(&self) {
+        lock(&self.mind).poke = true;
+        self.bell.notify_all();
+    }
+
+    /// Runs as long as the page does. Without downloads it only looks once a minute whether somebody has switched them on
+    pub fn keep_going(&self, app: &Arc<App>) {
+        loop {
+            let nap = self.round(app);
+            let m = lock(&self.mind);
+            let (mut m, _) = self.bell.wait_timeout_while(m, nap, |m| !m.poke).unwrap_or_else(|e| e.into_inner());
+            m.poke = false;
+        }
+    }
+
+    /// One look at everything, and what has to be done now. Returns when to look again
+    fn round(&self, app: &Arc<App>) -> Duration {
+        let ours = self.json("downloads.json");
+        if ours.get("on").as_bool() != Some(true) {
+            let mut m = lock(&self.mind);
+            (m.torrents, m.told) = (None, None);
+            return Duration::from_secs(60);
+        }
+        let all = self.ask_all();
+        {
+            let mut m = lock(&self.mind);
+            m.torrents = all.clone();
+        }
+        let Some(all) = all else { return Duration::from_secs(3) };
+        let _turn = lock(&self.turn);
+        self.speeds(&ours);
+        self.after_a_crash();
+        let list = self.list();
+        let after = ours.get("set").get("after").as_str().and_then(After::parse).unwrap_or_default();
+        let mut busy = false;
+        for t in &all {
+            let Some(id) = t.get("hash_string").as_str().filter(|i| torrents::good_id(i)) else { continue };
+            match list.iter().find(|e| e.id == id) {
+                // Added a moment before the NAS lost its power, and not on our list yet
+                None => self.adopt(app, id, &ours),
+                Some(e) => busy |= self.step(app, t, e, after),
+            }
+        }
+        let watched = lock(&self.mind).looked.is_some_and(|l| l.elapsed() < LOOKS);
+        busy |= all.iter().any(|t| matches!(number(t, "status"), 1..=4));
+        Duration::from_secs(if watched { 2 } else if busy { 15 } else { 120 })
+    }
+
+    /// What the next step for this one is. True if there is still something to do
+    fn step(&self, app: &Arc<App>, t: &Json, e: &Entry, after: After) -> bool {
+        match e.stage {
+            Stage::Loading if is_complete(t) && number(t, "error") != 3 => {
+                {
+                    let mut m = lock(&self.mind);
+                    if m.check.remove(&e.id) {
+                        drop(m);
+                        let _ = self.for_one("torrent_verify", &e.id);
+                        return true;
+                    }
+                }
+                self.tell(app, Do::Take { id: e.id.clone() });
+                true
+            }
+            Stage::Taken => {
+                self.put_away(app, t, e);
+                true
+            }
+            Stage::Ready if has_given(t, e, after, now()) => {
+                let _ = self.drop_one(&e.id);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn tell(&self, app: &App, d: Do) -> bool {
+        match app.run(&Cmd::Torrents(d), "") {
+            Ok(_) => true,
+            Err(e) => {
+                log!("featherd: downloads: {e}");
+                false
+            }
+        }
+    }
+
+    /// Into its folder. To another disk it has to be copied, so it is not done here but beside, one after the other
+    fn put_away(&self, app: &Arc<App>, t: &Json, e: &Entry) {
+        {
+            let mut m = lock(&self.mind);
+            if m.trouble.get(&e.id).is_some_and(|(_, since)| since.elapsed() < AGAIN) || !m.moving.is_empty() {
+                return;
+            }
+            m.moving.insert(e.id.clone());
+        }
+        let (app, e, size) = (app.clone(), e.clone(), number(t, "size_when_done"));
+        let id = e.id.clone();
+        let go = move || {
+            let Some(sys) = app.system() else { return };
+            let me = &sys.loads;
+            let ask = Ask { word: Word::Place, share: e.share.clone().into(), path: e.path.clone().into(), names: vec![e.id.clone().into()], ..Default::default() };
+            let r = sys.files.place(&ask).and_then(|n| String::from_utf8(n).map_err(|_| "The name is not text.".into()));
+            let r = r.and_then(|name| app.run(&Cmd::Torrents(Do::Placed { id: e.id.clone(), size, name }), ""));
+            let mut m = lock(&me.mind);
+            m.moving.remove(&e.id);
+            match r {
+                Ok(_) => drop(m.trouble.remove(&e.id)),
+                Err(why) => {
+                    log!("featherd: a finished download stays outside of its folder: {why}");
+                    m.trouble.insert(e.id.clone(), (format!("It is complete, but cannot go into its folder. {why} Choose another one."), Instant::now()));
+                }
+            }
+            drop(m);
+            me.poke();
+        };
+        if std::thread::Builder::new().stack_size(128 * 1024).spawn(go).is_err() {
+            lock(&self.mind).moving.remove(&id);
+        }
+    }
+
+    fn speeds(&self, ours: &Json) {
+        let mut s = Set::default();
+        for k in ["speed", "up"] {
+            let _ = s.change(k, &number(ours.get("set"), k).to_string());
+        }
+        let full = self.moment().is_full();
+        let want = (s.speed, s.up, full);
+        if lock(&self.mind).told == Some(want) {
+            return;
+        }
+        // Without room, nothing is loaded. It goes on by itself, and nobody has to remember which ones were paused by the owner
+        let p = obj! {
+            "speed_limit_down": Json::num(if full { 0 } else { s.speed }),
+            "speed_limit_down_enabled": Json::Bool(full || s.speed > 0),
+            "speed_limit_up": Json::num(s.up),
+            "speed_limit_up_enabled": Json::Bool(s.up > 0),
+        };
+        if self.rpc("session_set", p).is_ok() {
+            lock(&self.mind).told = Some(want);
+        }
+    }
+
+    /// The service says once that the last end was not a clean one. Then what was loading is compared with its checksums before it
+    /// counts as complete: what Transmission has written down may be more than what has reached the disk
+    fn after_a_crash(&self) {
+        let sign = read_small(&self.root.join("run/feather/torrents.check"), 100);
+        let mut m = lock(&self.mind);
+        let Ok(sign) = sign else { return };
+        if m.sign == sign {
+            return;
+        }
+        m.sign = sign;
+        drop(m);
+        let open: Vec<String> = self.list().into_iter().filter(|e| e.stage == Stage::Loading).map(|e| e.id).collect();
+        for id in &open {
+            let _ = self.for_one("torrent_verify", id);
+        }
+        lock(&self.mind).check.extend(open);
+    }
+
+    fn adopt(&self, app: &App, id: &str, ours: &Json) {
+        let text = |k: &str| ours.get("set").get(k).as_str().unwrap_or("").to_string();
+        if self.tell(app, Do::Add { id: id.into(), share: text("share"), path: text("path") }) {
+            let _ = self.settle(id);
+        }
+    }
+
+    /// Gives a new one its own folder and lets it go
+    fn settle(&self, id: &str) -> Res<()> {
+        let ids = || Json::Arr(vec![Json::str(id)]);
+        self.rpc("torrent_set_location", obj! { "ids": ids(), "location": Json::Str(format!("/files/{id}")), "move": Json::Bool(false) })?;
+        self.for_one("torrent_start", id)
+    }
+
+    fn standard(&self) -> Res<(String, String)> {
+        let s = self.json("downloads.json");
+        let text = |k: &str| s.get("set").get(k).as_str().unwrap_or("").to_string();
+        Some((text("share"), text("path"))).filter(|(s, _)| !s.is_empty()).ok_or("Choose a folder for the downloads first.".into())
+    }
+
+    fn add(&self, app: &App, what: &str, content: String, id: Option<String>, to: Option<Spot>) -> Res<Done> {
+        const THERE: &str = "This is on the list already.";
+        let (share, path) = to.as_ref().map_or_else(|| self.standard(), words)?;
+        if id.as_ref().is_some_and(|i| self.list().iter().any(|e| e.id == *i)) {
+            return Ok((THERE.into(), id));
+        }
+        // Paused in a place of its own, until we know its number and it is on our list
+        let p = Json::Obj(vec![
+            ("paused".into(), Json::Bool(true)),
+            ("download_dir".into(), Json::str("/files/new")),
+            (what.into(), Json::Str(content)),
+        ]);
+        let r = self.rpc("torrent_add", p)?;
+        let number = |k: &str| r.get(k).get("hash_string").as_str().filter(|i| torrents::good_id(i)).map(str::to_string);
+        if let Some(i) = number("torrent_duplicate") {
+            if self.list().iter().any(|e| e.id == i) {
+                return Ok((THERE.into(), Some(i)));
+            }
+        }
+        let id = number("torrent_added").or_else(|| number("torrent_duplicate")).ok_or(SILENT)?;
+        if let Err(e) = app.run(&Cmd::Torrents(Do::Add { id: id.clone(), share, path }), "") {
+            let _ = self.drop_one(&id);
+            return Err(e);
+        }
+        self.settle(&id)?;
+        Ok((String::new(), Some(id)))
+    }
+
+    fn remove(&self, app: &App, me: &str, id: &str, files: bool) -> Res<()> {
+        let e = self.list().into_iter().find(|e| e.id == id).ok_or("This download is not on the list any more.")?;
+        if lock(&self.mind).moving.contains(id) {
+            return Err("This one is just going into its folder. Try again in a moment.".into());
+        }
+        if self.ask_all().is_some_and(|a| a.iter().any(|t| t.get("hash_string").as_str() == Some(id))) {
+            self.drop_one(id)?;
+        }
+        if e.stage == Stage::Ready && files {
+            let at = Spot::new(&e.share, e.path.as_bytes());
+            let store = app.store().ok_or(SILENT)?;
+            // Somebody may have moved it since. Then it is not ours to look for it
+            if store.look(&at.with(e.place.as_bytes())).is_ok() {
+                let mut moves = Moves::default();
+                let r = store.delete(me, &at, &[e.place.into_bytes()], Delete { bin: true, sure: true }, &mut moves, &mut |_| true)?;
+                if let Some((_, why)) = r.left.first() {
+                    return Err(format!("Its files could not be deleted. {why}").into());
+                }
+            }
+        }
+        app.run(&Cmd::Torrents(Do::Forget { id: id.into() }), "")?;
+        lock(&self.mind).trouble.remove(id);
+        Ok(())
+    }
+}
+
+impl Loads for NasLoads {
+    fn loading(&self) -> Option<u64> {
+        // What was heard last. Nobody is asked for this, `live` comes every two seconds
+        let m = lock(&self.mind);
+        let all = m.torrents.as_ref()?;
+        Some(all.iter().filter(|t| matches!(number(t, "status"), 3 | 4)).count() as u64)
+    }
+
+    fn view(&self, _: &App) -> Option<Json> {
+        let first = lock(&self.mind).looked.replace(Instant::now()).is_none_or(|l| l.elapsed() > LOOKS);
+        if first {
+            self.poke();
+        }
+        self.moment().json()
+    }
+
+    fn act(&self, app: &App, me: &str, a: Act) -> Res<Done> {
+        let helper = |d: Do| app.run(&Cmd::Torrents(d), "");
+        let _turn = lock(&self.turn);
+        let nothing = Ok((String::new(), None));
+        let r = match a {
+            Act::On => helper(Do::On).map(|t| (t, None)),
+            Act::Off => helper(Do::Off).and(nothing),
+            Act::Set { to, rest } => {
+                let mut all = rest;
+                if let Some(at) = to {
+                    let (share, path) = words(&at)?;
+                    all.extend([("share".to_string(), share), ("path".to_string(), path)]);
+                }
+                helper(Do::Set(all)).and(nothing)
+            }
+            Act::Add { link, to } => {
+                let m = torrents::magnet(&link)?;
+                self.add(app, "filename", m.link, Some(m.id), to)
+            }
+            Act::File { data, to } => self.add(app, "metainfo", base64(&data), None, to),
+            Act::Pause(id) => self.some_or_all("torrent_stop", id).and(nothing),
+            Act::Go(id) => self.some_or_all("torrent_start", id).and(nothing),
+            Act::Remove { id, files } => self.remove(app, me, &id, files).and(nothing),
+            Act::Clear => {
+                let shared: Vec<Json> = self.ask_all().unwrap_or_default();
+                let still = |e: &Entry| shared.iter().any(|t| t.get("hash_string").as_str() == Some(&e.id));
+                for e in self.list().iter().filter(|e| e.stage == Stage::Ready && !still(e)) {
+                    helper(Do::Forget { id: e.id.clone() })?;
+                }
+                nothing
+            }
+            Act::Folder { id, to } => {
+                let (share, path) = words(&to)?;
+                helper(Do::Add { id: id.clone(), share, path })?;
+                lock(&self.mind).trouble.remove(&id);
+                nothing
+            }
+        };
+        self.poke();
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_text() {
+        for (d, t) in [(&b""[..], ""), (b"f", "Zg=="), (b"fo", "Zm8="), (b"foo", "Zm9v"), (b"foob", "Zm9vYg=="), (b"\xff\xfe\xfd", "//79")] {
+            assert_eq!(base64(d), t);
+        }
+    }
+
+    #[test]
+    fn answers_of_transmission() {
+        let b = b"HTTP/1.1 409 Conflict\r\nServer: T\r\nx-transmission-session-id: abC123\r\n\r\nbody";
+        assert_eq!(parse(b), Some((409, Some("abC123".into()), &b"body"[..])));
+        assert_eq!(parse(b"HTTP/1.1 200 OK\r\nX-Transmission-Session-Id: a b\r\n\r\n{}"), Some((200, None, &b"{}"[..])));
+        for bad in [&b""[..], b"HTTP/1.1 200 OK\r\n", b"\r\n\r\n", b"HTTP/1.1 x\r\n\r\n", b"\xff\r\n\r\n"] {
+            assert_eq!(parse(bad), None);
+        }
+    }
+}

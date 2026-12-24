@@ -10,6 +10,8 @@ pub const MAX_HEADERS: usize = 40;
 pub const MAX_BODY: usize = 8 * 1024;
 /// The one path whose body is a whole file. It is not kept in memory: whoever answers it reads it piece by piece
 pub const PUT: &str = "/api/put";
+/// The same for a .torrent file, which has a limit of its own
+pub const TORRENT: &str = "/api/torrent";
 /// Lists of files that were selected
 pub const FILES: &str = "/api/files";
 const MAX_LIST: usize = 128 * 1024;
@@ -23,6 +25,10 @@ const LEAVE: Duration = Duration::from_secs(15);
 /// A file on its way may stop for this long, for example while a laptop looks for its Wi-Fi
 const STALL: Duration = Duration::from_secs(60);
 const PIECE: usize = 16 * 1024;
+
+fn is_upload(path: &str) -> bool {
+    path == PUT || path == TORRENT
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -148,11 +154,12 @@ pub fn parse(buf: &[u8]) -> Result<Option<(Request, usize)>, Refuse> {
         r.length = l.parse().map_err(|_| Refuse(400))?;
     }
     // Without a length we would take it for an empty file, and an empty file could replace another one
-    if r.path == PUT && r.method == Some(Method::Post) && length.is_none() {
+    if is_upload(&r.path) && r.method == Some(Method::Post) && length.is_none() {
         return Err(Refuse(411));
     }
-    let most = if r.path == FILES { MAX_LIST } else { MAX_BODY };
-    if r.length > most as u64 && r.path != PUT {
+    // A magnet link can name dozens of trackers
+    let most = if r.path == FILES || r.path == crate::downloads::GET { MAX_LIST } else { MAX_BODY };
+    if r.length > most as u64 && !is_upload(&r.path) {
         return Err(Refuse(413));
     }
     if r.length > 0 && r.method != Some(Method::Post) {
@@ -270,10 +277,10 @@ impl<'a> Conn<'a> {
                 Err(e) => return Next::Refuse(e),
             }
         };
-        if !known(&r) && r.length > MAX_BODY as u64 && r.path != PUT {
+        if !known(&r) && r.length > MAX_BODY as u64 && !is_upload(&r.path) {
             return Next::Refuse(Refuse(401));
         }
-        if r.path == PUT {
+        if is_upload(&r.path) {
             self.buf.drain(..head);
             self.rest = r.length;
             return Next::Request(Box::new(r));

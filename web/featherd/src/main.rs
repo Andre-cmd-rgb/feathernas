@@ -7,8 +7,13 @@ mod auth;
 mod demo;
 #[cfg(any(test, not(target_arch = "arm")))]
 mod demo_files;
+#[cfg(any(test, not(target_arch = "arm")))]
+mod demo_downloads;
+mod downloads;
 mod files;
 mod http;
+#[cfg(target_os = "linux")]
+mod nas_downloads;
 #[cfg(target_os = "linux")]
 mod nas_files;
 mod os;
@@ -40,6 +45,7 @@ const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|copy|t
   --demo=trouble  a NAS that needs attention
   --demo=failed   a disk stopped working, and there are notes about what happened
   --demo=readonly the disks refuse to be written, and there is no internet
+  --demo=downloads-WORD   the page Downloads: off, novpn, waiting, offline, full, failed
   --root DIR      uses the files of a system copy in DIR (for tests)";
 
 fn main() -> ExitCode {
@@ -87,7 +93,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    serve(listener, Arc::new(App::new(source, set)));
+    let app = Arc::new(App::new(source, set));
+    // Finished downloads go into their folder also when nobody looks at the page
+    #[cfg(target_os = "linux")]
+    if app.system().is_some() {
+        let app = app.clone();
+        let r = std::thread::Builder::new().stack_size(2 * STACK).spawn(move || app.system().map(|s| s.loads.keep_going(&app)));
+        if let Err(e) = r {
+            feather_common::log!("featherd: no thread for the downloads: {e}");
+        }
+    }
+    serve(listener, app);
     ExitCode::FAILURE
 }
 
