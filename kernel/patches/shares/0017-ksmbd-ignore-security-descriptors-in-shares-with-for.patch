@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: featherNAS shares <shares@feathernas.invalid>
-Date: Thu, 24 Dec 2026 13:44:10 +0100
+Date: Thu, 24 Dec 2026 14:43:30 +0100
 Subject: [PATCH] ksmbd: ignore security descriptors in shares with "force
  user"
 
@@ -21,10 +21,10 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  2 files changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
-index e46f639..11b3850 100644
+index e437bb5..48855e8 100644
 --- a/Documentation/filesystems/smb/ksmbd.rst
 +++ b/Documentation/filesystems/smb/ksmbd.rst
-@@ -123,6 +123,8 @@ in it still belong to the account of the share and need no ACL.
+@@ -125,6 +125,8 @@ in it still belong to the account of the share and need no ACL.
  New rules hold at once.  A file that is open is looked at again after a second
  when it is used, and is closed if its user may not use it any more.
  
@@ -34,10 +34,10 @@ index e46f639..11b3850 100644
  
  KSMBD Feature Status
 diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
-index a664e0a..370e10b 100644
+index 1b90811..908cf92 100644
 --- a/fs/smb/server/smb2pdu.c
 +++ b/fs/smb/server/smb2pdu.c
-@@ -2753,7 +2753,9 @@ static int smb2_create_sd_buffer(struct ksmbd_work *work,
+@@ -2757,7 +2757,9 @@ static int smb2_create_sd_buffer(struct ksmbd_work *work,
  	struct create_context *context;
  	struct create_sd_buf_req *sd_buf;
  
@@ -48,7 +48,7 @@ index a664e0a..370e10b 100644
  		return -ENOENT;
  
  	/* Parse SD BUFFER create contexts */
-@@ -7065,6 +7067,15 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
+@@ -7072,6 +7074,15 @@ static int smb2_set_info_sec(struct ksmbd_file *fp, int addition_info,
  	if (!(fp->daccess & (FILE_WRITE_DAC_LE | FILE_WRITE_OWNER_LE)))
  		return -EACCES;
  

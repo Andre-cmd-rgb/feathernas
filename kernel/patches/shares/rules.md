@@ -32,7 +32,7 @@ The number is a group of Linux. ksmbd gives every request the groups of its user
 ## Good to know
 
 - **Open files** are looked at again when they are used, at most once per second, and closed if the rules do not allow them any
-  more (patch 16). So somebody can go on for about one second.
+  more (patch 16). So somebody can go on for about one second. A file that they have marked to be deleted stays.
 - **What Windows already has is out of reach.** A PC may still show a file from its own memory.
 - **The Security tab** does nothing (patch 17). Nobody can change rules from a PC. Windows shows the old ones again.
 - **The name** of a closed folder, its date and its attributes are visible in the folder above.
@@ -43,8 +43,13 @@ The number is a group of Linux. ksmbd gives every request the groups of its user
   belong to `Docs` or to a folder that is really called `Docs (2)`. So it can happen that people get at a deleted file only through
   the page, which can look into everything. If a folder was renamed after something was deleted from it, its old place in the
   bin keeps the old rules until it is emptied, after 30 days at the latest.
-- **A second name** (hard link) that a file had before the folder was closed still leads to the file. Nobody can make one for a
-  file that they may not change.
+- **A folder with rules in the bin** is not emptied after 30 days, only by people who may change it, or on the page after a question. Whoever may
+  change the folder around a closed one can move both into the bin, and nothing on the disk tells for certain whether something in there is
+  such a folder or a place that the kernel has made for deleted files.
+- **Its date** cannot be set from a PC, because it belongs to `root`. Programs that copy the dates of folders may complain.
+- **No hard links** in shares with `force user`, so in all of ours. A second name in another folder would stay open for somebody who is
+  shut out later, and nobody can find all names of a file. Programs that need them, such as some backup programs, get the
+  error "not supported". A second name that is there already, made over SSH or with an older version, still leads to the file.
 - **A lock:** who may open a file can also lock a part of it, then others cannot write there until it is closed. Windows does the same.
 - **Guests** have no number, so folders with rules are closed for them.
 - **A share inside a folder with rules** has these rules, too.

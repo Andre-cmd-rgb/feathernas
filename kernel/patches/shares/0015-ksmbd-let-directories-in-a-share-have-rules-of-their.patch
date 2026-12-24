@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: featherNAS shares <shares@feathernas.invalid>
-Date: Thu, 24 Dec 2026 13:44:10 +0100
+Date: Thu, 24 Dec 2026 14:43:30 +0100
 Subject: [PATCH] ksmbd: let directories in a share have rules of their own
 
 With "force user" all files of a share belong to one account. That is
@@ -17,13 +17,22 @@ a path through it, and the VFS takes care of that wherever ksmbd looks
 up a name. The recycle bin copies owner and ACL. What is missing is that
 somebody may read, but not write: the files below belong to the account
 of the share, which may do everything. So look up the nearest directory
-with rules before a file is opened for writing, created, renamed, linked
-or removed.
+with rules before a file is opened for writing, created, renamed or
+removed. A file that has just been created is found again by its name,
+so look at what was found.
 
 Such a directory may also allow more than the share. So a share that
 the user may only read is not refused as a whole any more. The same
 check does it for each file, with what the share says as the last
 answer.
+
+Refuse hard links in such shares. A second name in another directory
+would stay open for somebody who is shut out later, and nobody can find
+all names of a file.
+
+Looking for a name without regard to case reads the directory. Do that
+only if the user may read it. The answer was the same, but the time that
+it took told whether the name exists.
 
 Nothing is stored in the files. New rules need one change of one inode,
 however many files there are below, and what is moved has the rules of
@@ -34,25 +43,24 @@ can do this.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- Documentation/filesystems/smb/ksmbd.rst |  29 +++++
+ Documentation/filesystems/smb/ksmbd.rst |  31 +++++
  fs/smb/server/Makefile                  |   2 +-
- fs/smb/server/mgmt/tree_connect.c       |   7 ++
+ fs/smb/server/mgmt/tree_connect.c       |   7 +
  fs/smb/server/mgmt/tree_connect.h       |   2 +
- fs/smb/server/recycle.c                 |   4 +-
- fs/smb/server/rules.c                   | 155 ++++++++++++++++++++++++
- fs/smb/server/rules.h                   |  22 ++++
- fs/smb/server/smb2pdu.c                 |  30 ++++-
- fs/smb/server/vfs.c                     |  42 ++++++-
+ fs/smb/server/rules.c                   | 167 ++++++++++++++++++++++++
+ fs/smb/server/rules.h                   |  24 ++++
+ fs/smb/server/smb2pdu.c                 |  37 +++++-
+ fs/smb/server/vfs.c                     |  53 +++++++-
  fs/smb/server/vfs.h                     |   5 +-
- 10 files changed, 285 insertions(+), 13 deletions(-)
+ 9 files changed, 315 insertions(+), 13 deletions(-)
  create mode 100644 fs/smb/server/rules.c
  create mode 100644 fs/smb/server/rules.h
 
 diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
-index 5e1b40f..8fe98cf 100644
+index 5e1b40f..e30c8d0 100644
 --- a/Documentation/filesystems/smb/ksmbd.rst
 +++ b/Documentation/filesystems/smb/ksmbd.rst
-@@ -94,6 +94,35 @@ script can remove the files that were deleted a certain time ago.
+@@ -94,6 +94,37 @@ script can remove the files that were deleted a certain time ago.
  ``/sys/module/ksmbd/parameters/recycle_bin`` switches this off for all shares.
  
  
@@ -79,6 +87,8 @@ index 5e1b40f..8fe98cf 100644
 +* To rename, move or delete such a directory, one needs to be allowed to change
 +  it and the directory that it is in.
 +* If the ACL is missing or damaged, nobody gets in.
++* Clients cannot make hard links in a share with ``force user``.  A second name in
++  another directory would stay open for somebody who is shut out later.
 +
 +``/sys/module/ksmbd/parameters/folder_rules`` exists if ksmbd can do this.
 +
@@ -139,34 +149,12 @@ index f0023d8..3d2d098 100644
  };
  
  struct ksmbd_tree_conn_status {
-diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
-index 145d802..dd3d609 100644
---- a/fs/smb/server/recycle.c
-+++ b/fs/smb/server/recycle.c
-@@ -26,6 +26,7 @@
- #include "ksmbd_work.h"
- #include "oplock.h"
- #include "recycle.h"
-+#include "rules.h"
- #include "vfs.h"
- #include "vfs_cache.h"
- #include "mgmt/share_config.h"
-@@ -1169,7 +1170,8 @@ int ksmbd_recycle_name(struct ksmbd_work *work, char *name, struct file *filp)
- 		err = err == -ENOENT ? 1 : err;
- 		goto out;
- 	}
--	if (path.dentry == bin) {
-+	if (path.dentry == bin ||
-+	    ksmbd_rules_allow(work->tcon, &path, FILE_DELETE_LE)) {
- 		err = -EACCES;
- 	} else if (d_inode(path.dentry) == file_inode(filp)) {
- 		err = 1;
 diff --git a/fs/smb/server/rules.c b/fs/smb/server/rules.c
 new file mode 100644
-index 0000000..d71e785
+index 0000000..6756ae6
 --- /dev/null
 +++ b/fs/smb/server/rules.c
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,167 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * Directories with rules of their own in a share with "force user".
@@ -223,10 +211,9 @@ index 0000000..d71e785
 + * writing.  A share can also lie inside a directory with rules, then these count
 + * as well.  So go on to the root of the file system, which has none.
 + */
-+static int rules_walk(struct ksmbd_tree_connect *tcon, const struct path *from,
-+		      bool write)
++static int rules_walk(struct ksmbd_share_config *share, bool writable,
++		      const struct path *from, bool write)
 +{
-+	struct ksmbd_share_config *share = tcon->share_conf;
 +	kuid_t account = make_kuid(&init_user_ns, share->force_uid);
 +	struct path path = *from;
 +	bool decided = false, inside = true;
@@ -252,7 +239,7 @@ index 0000000..d71e785
 +
 +		if (inside && path_equal(&path, &share->vfs_path)) {
 +			inside = false;
-+			if (write && !decided && !tcon->writable) {
++			if (write && !decided && !writable) {
 +				err = -EACCES;
 +				break;
 +			}
@@ -267,6 +254,11 @@ index 0000000..d71e785
 +			}
 +			continue;
 +		}
++		/* It was moved out of what is mounted here */
++		if (IS_ROOT(path.dentry)) {
++			err = -EACCES;
++			break;
++		}
 +		parent = dget_parent(path.dentry);
 +		dput(path.dentry);
 +		path.dentry = parent;
@@ -275,15 +267,15 @@ index 0000000..d71e785
 +	return err;
 +}
 +
-+static int rules_check(struct ksmbd_tree_connect *tcon, const struct path *path,
-+		       bool write)
++static int rules_check(struct ksmbd_share_config *share, bool writable,
++		       const struct path *path, bool write)
 +{
 +	unsigned int seq;
 +	int err;
 +
 +	do {
 +		seq = read_seqbegin(&rename_lock);
-+		err = rules_walk(tcon, path, write);
++		err = rules_walk(share, writable, path, write);
 +	} while (read_seqretry(&rename_lock, seq));
 +	return err;
 +}
@@ -302,32 +294,40 @@ index 0000000..d71e785
 +int ksmbd_rules_allow(struct ksmbd_tree_connect *tcon, const struct path *path,
 +		      __le32 daccess)
 +{
++	return ksmbd_rules_allow_share(tcon->share_conf, tcon->writable, path,
++				       daccess);
++}
++
++/* The same after the tree connect is gone.  @writable is what it said about the share */
++int ksmbd_rules_allow_share(struct ksmbd_share_config *share, bool writable,
++			    const struct path *path, __le32 daccess)
++{
 +	bool look = !(daccess & ~RULES_LOOK_ACCESS);
 +	int err;
 +
-+	if (!ksmbd_share_has_rules(tcon->share_conf))
++	if (!ksmbd_share_has_rules(share))
 +		return 0;
 +
 +	if ((look || daccess & FILE_DELETE_LE) &&
-+	    !path_equal(path, &tcon->share_conf->vfs_path)) {
++	    !path_equal(path, &share->vfs_path)) {
 +		struct path parent = {
 +			.mnt = path->mnt,
 +			.dentry = dget_parent(path->dentry),
 +		};
 +
-+		err = rules_check(tcon, &parent, !look);
++		err = rules_check(share, writable, &parent, !look);
 +		dput(parent.dentry);
 +		if (err || look)
 +			return err;
 +	}
-+	return rules_check(tcon, path, daccess & KSMBD_RULES_WRITE_ACCESS);
++	return rules_check(share, writable, path, daccess & KSMBD_RULES_WRITE_ACCESS);
 +}
 diff --git a/fs/smb/server/rules.h b/fs/smb/server/rules.h
 new file mode 100644
-index 0000000..959b864
+index 0000000..c6308bb
 --- /dev/null
 +++ b/fs/smb/server/rules.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,24 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +#ifndef __KSMBD_RULES_H__
 +#define __KSMBD_RULES_H__
@@ -348,10 +348,12 @@ index 0000000..959b864
 +bool ksmbd_share_has_rules(struct ksmbd_share_config *share);
 +int ksmbd_rules_allow(struct ksmbd_tree_connect *tcon, const struct path *path,
 +		      __le32 daccess);
++int ksmbd_rules_allow_share(struct ksmbd_share_config *share, bool writable,
++			    const struct path *path, __le32 daccess);
 +
 +#endif /* __KSMBD_RULES_H__ */
 diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
-index ae026d9..a664e0a 100644
+index ae026d9..a21a8f5 100644
 --- a/fs/smb/server/smb2pdu.c
 +++ b/fs/smb/server/smb2pdu.c
 @@ -19,6 +19,7 @@
@@ -362,7 +364,27 @@ index ae026d9..a664e0a 100644
  #include "smbacl.h"
  
  #include "auth.h"
-@@ -3398,9 +3399,7 @@ int smb2_open(struct ksmbd_work *work)
+@@ -2736,13 +2737,17 @@ static int smb2_creat(struct ksmbd_work *work,
+ 			return rc;
+ 	}
+ 
+-	rc = ksmbd_vfs_kern_path(work, name, 0, path, 0);
++	rc = ksmbd_vfs_kern_path(work, name, LOOKUP_NO_SYMLINKS, path, 0);
+ 	if (rc) {
+ 		pr_err("cannot get linux path (%s), err = %d\n",
+ 		       name, rc);
+ 		return rc;
+ 	}
+-	return 0;
++	/* Somebody may have put something else there in the meantime */
++	rc = ksmbd_rules_allow(tcon, path, FILE_WRITE_DATA_LE | FILE_DELETE_LE);
++	if (rc)
++		path_put(path);
++	return rc;
+ }
+ 
+ static int smb2_create_sd_buffer(struct ksmbd_work *work,
+@@ -3398,9 +3403,7 @@ int smb2_open(struct ksmbd_work *work)
  		if (!file_present) {
  			daccess = cpu_to_le32(GENERIC_ALL_FLAGS);
  		} else {
@@ -373,7 +395,7 @@ index ae026d9..a664e0a 100644
  			already_permitted = true;
  		}
  		maximal_access = daccess;
-@@ -3419,6 +3418,18 @@ int smb2_open(struct ksmbd_work *work)
+@@ -3419,6 +3422,18 @@ int smb2_open(struct ksmbd_work *work)
  					    req->CreateOptions,
  					    file_present ? d_inode(path.dentry)->i_mode : 0);
  
@@ -392,7 +414,7 @@ index ae026d9..a664e0a 100644
  	if (!test_tree_conn_flag(tcon, KSMBD_TREE_CONN_FLAG_WRITABLE)) {
  		if (open_flags & (O_CREAT | O_TRUNC)) {
  			ksmbd_debug(SMB,
-@@ -3921,8 +3932,7 @@ reconnected_fp:
+@@ -3921,8 +3936,7 @@ reconnected_fp:
  		struct create_context *mxac_ccontext;
  
  		if (maximal_access == 0)
@@ -402,32 +424,31 @@ index ae026d9..a664e0a 100644
  						       &maximal_access);
  		mxac_ccontext = (struct create_context *)(rsp->Buffer +
  				le32_to_cpu(rsp->CreateContextsLength));
-@@ -6558,6 +6568,11 @@ static int smb2_create_link(struct ksmbd_work *work,
+@@ -6558,6 +6572,13 @@ static int smb2_create_link(struct ksmbd_work *work,
  			le32_to_cpu(file_info->FileNameLength))
  		return -EINVAL;
  
-+	/* Who may only read a file must not get a name for it in another place */
-+	rc = ksmbd_rules_allow(work->tcon, &filp->f_path, FILE_WRITE_DATA_LE);
-+	if (rc)
-+		return rc;
++	/*
++	 * The rules of a directory hold for the names in it.  A second name in
++	 * another place would stay open for whoever is shut out later.
++	 */
++	if (ksmbd_share_has_rules(share))
++		return -ENOSYS;
 +
  	ksmbd_debug(SMB, "setting FILE_LINK_INFORMATION\n");
  	pathname = kmalloc(PATH_MAX, KSMBD_DEFAULT_GFP);
  	if (!pathname)
-@@ -6598,7 +6613,10 @@ static int smb2_create_link(struct ksmbd_work *work,
- 			ksmbd_vfs_kern_path_unlock(&path);
- 			goto out;
- 		} else if (file_info->ReplaceIfExists && !recycled) {
--			rc = ksmbd_vfs_remove_file(work, &path);
-+			rc = ksmbd_rules_allow(work->tcon, &path,
-+					       FILE_DELETE_LE);
-+			if (!rc)
-+				rc = ksmbd_vfs_remove_file(work, &path);
- 			if (rc) {
- 				rc = -EINVAL;
- 				ksmbd_debug(SMB, "cannot delete %s\n",
+@@ -7135,6 +7156,8 @@ err_out:
+ 		rsp->hdr.Status = STATUS_ACCESS_DENIED;
+ 	else if (rc == -EINVAL)
+ 		rsp->hdr.Status = STATUS_INVALID_PARAMETER;
++	else if (rc == -ENOSYS)
++		rsp->hdr.Status = STATUS_NOT_SUPPORTED;
+ 	else if (rc == -EBADMSG)
+ 		rsp->hdr.Status = STATUS_EA_LIST_INCONSISTENT;
+ 	else if (rc == -EMSGSIZE)
 diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
-index 1177d30..9224cd7 100644
+index 1177d30..e4c09c8 100644
 --- a/fs/smb/server/vfs.c
 +++ b/fs/smb/server/vfs.c
 @@ -25,6 +25,7 @@
@@ -509,7 +530,25 @@ index 1177d30..9224cd7 100644
  	/*
  	 * See MS-FSA 2.1.5.15.12.
  	 * An overwrite rename must fail with STATUS_ACCESS_DENIED if the
-@@ -1496,6 +1526,12 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
+@@ -1348,6 +1378,17 @@ static int ksmbd_vfs_lookup_in_dir(const struct path *dir, char *name,
+ 		.um		= um,
+ 	};
+ 
++	/*
++	 * dentry_open() does not check this.  The client would not get at the
++	 * file, but could find out by the time that it takes whether it exists.
++	 */
++	ret = inode_permission(mnt_idmap(dir->mnt), d_inode(dir->dentry),
++			       MAY_EXEC);
++	if (ret)
++		return ret;
++	if (inode_permission(mnt_idmap(dir->mnt), d_inode(dir->dentry), MAY_READ))
++		return -ENOENT;
++
+ 	dfilp = dentry_open(dir, flags, current_cred());
+ 	if (IS_ERR(dfilp))
+ 		return PTR_ERR(dfilp);
+@@ -1496,6 +1537,12 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
  		return ERR_PTR(-EINVAL);
  	}
  

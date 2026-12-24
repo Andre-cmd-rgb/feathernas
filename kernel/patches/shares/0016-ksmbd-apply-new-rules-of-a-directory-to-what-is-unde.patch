@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Thu, 24 Dec 2026 14:43:30 +0100
+Subject: [PATCH] ksmbd: apply new rules of a directory to what is under way
+
+The rules of a directory are looked up when a file is opened. A client
+could go on for days with a file that it had opened before, and some
+things happen long after the request.
+
+Look the rules up again
+
+- when a handle is used, at most once per second, and close the handle if
+  its user could not open the file like this any more. This also finds a
+  file that has been moved to another directory in the meantime. Reading
+  and writing large files costs one comparison per request.
+- when the last handle of a file is closed that is marked for deletion.
+  If its user may not delete it any more, it stays.
+- before a file is truncated by an open, which may have waited for the
+  lease breaks of other clients for half a minute.
+
+FSCTL_SRV_COPYCHUNK can use a handle of another tree connect of the same
+session. That one may be going away, so get a reference to it first.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  2 +
+ fs/smb/server/recycle.c                 | 38 ++++++++++++++----
+ fs/smb/server/recycle.h                 |  3 +-
+ fs/smb/server/rules.c                   | 36 +++++++++++++++++
+ fs/smb/server/rules.h                   |  3 ++
+ fs/smb/server/smb2pdu.c                 | 12 ++++--
+ fs/smb/server/vfs_cache.c               | 52 +++++++++++++++++++++++--
+ fs/smb/server/vfs_cache.h               |  2 +
+ 8 files changed, 133 insertions(+), 15 deletions(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index e30c8d0..e437bb5 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -122,6 +122,8 @@ in it still belong to the account of the share and need no ACL.
+ 
+ ``/sys/module/ksmbd/parameters/folder_rules`` exists if ksmbd can do this.
+ 
++New rules hold at once.  A file that is open is looked at again after a second
++when it is used, and is closed if its user may not use it any more.
+ 
+ 
+ 
+diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
+index 145d802..9ef108a 100644
+--- a/fs/smb/server/recycle.c
++++ b/fs/smb/server/recycle.c
+@@ -26,6 +26,7 @@
+ #include "ksmbd_work.h"
+ #include "oplock.h"
+ #include "recycle.h"
++#include "rules.h"
+ #include "vfs.h"
+ #include "vfs_cache.h"
+ #include "mgmt/share_config.h"
+@@ -91,11 +92,15 @@ struct recycle_scan {
+  * @share:	share through which the deletion was requested
+  * @cred:	credentials of the handle that requested it
+  * @from_bin:	the handle was opened in the recycle bin
++ * @temporary:	the file was only made to be deleted, do not keep it
++ * @writable:	what the share says, see struct ksmbd_tree_connect
+  */
+ struct ksmbd_recycle {
+ 	struct ksmbd_share_config *share;
+ 	const struct cred	*cred;
+ 	bool			from_bin;
++	bool			temporary;
++	bool			writable;
+ };
+ 
+ /*
+@@ -922,6 +927,7 @@ void ksmbd_recycle_free(struct ksmbd_recycle *rec)
+  * ksmbd_recycle_prepare() - get ready to delete the file of a handle
+  * @work:	smb work of the request to delete
+  * @fp:		handle that is about to be marked for deletion
++ * @temporary:	really delete the file
+  *
+  * The file is moved when the last handle is closed, which is too late to tell
+  * the client about a problem.  So look for the usual ones now, and make the
+@@ -929,28 +935,32 @@ void ksmbd_recycle_free(struct ksmbd_recycle *rec)
+  *
+  * Return:	0 on success, -ENOSPC or -EACCES if the file must not be marked
+  */
+-int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp)
++int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp,
++			  bool temporary)
+ {
+ 	struct ksmbd_share_config *share = work->tcon->share_conf;
+ 	const struct path *path = &fp->filp->f_path;
+-	struct dentry *bin, *parent;
++	struct dentry *bin = NULL, *parent;
+ 	struct inode *inode = file_inode(fp->filp);
+ 	struct ksmbd_recycle *rec;
+-	int err;
++	int err = 0;
+ 
+ 	/* Named streams are deleted without the file */
+ 	if (ksmbd_stream_fd(fp))
+ 		return 0;
+ 
+-	bin = recycle_get_bin(share);
+-	if (!bin)
+-		return 0;
++	if (!temporary)
++		bin = recycle_get_bin(share);
+ 	if (IS_ERR(bin))
+ 		return -EACCES;
++	if (!bin)
++		goto remember;
+ 	if (d_is_dir(path->dentry)) {
+ 		/* Only an administrator can switch the bin off */
+ 		err = path->dentry == bin ? -EACCES : 0;
+-		goto out;
++		if (err)
++			goto out;
++		goto remember;
+ 	}
+ 
+ 	err = -EACCES;
+@@ -963,6 +973,7 @@ int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp)
+ 	if (err)
+ 		goto out;
+ 
++remember:
+ 	rec = kmalloc(sizeof(*rec), KSMBD_DEFAULT_GFP);
+ 	if (!rec) {
+ 		err = -EACCES;
+@@ -972,6 +983,8 @@ int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp)
+ 	rec->share = share;
+ 	rec->cred = get_cred(fp->filp->f_cred);
+ 	rec->from_bin = fp->from_recycle_bin;
++	rec->temporary = temporary;
++	rec->writable = work->tcon->writable;
+ 
+ 	down_write(&fp->f_ci->m_lock);
+ 	swap(rec, fp->f_ci->m_recycle);
+@@ -1000,6 +1013,17 @@ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp)
+ 	if (!rec)
+ 		return ksmbd_vfs_unlink(filp);
+ 
++	/* The rules may have changed since then, and so may the file */
++	saved_cred = override_creds(rec->cred);
++	err = ksmbd_rules_allow_share(rec->share, rec->writable, &filp->f_path,
++				      FILE_DELETE_LE);
++	revert_creds(saved_cred);
++	if (err)
++		return err;
++	if (rec->temporary || d_is_dir(filp->f_path.dentry))
++		return ksmbd_vfs_unlink(filp);
++
++	err = -ESTALE;
+ 	bin = recycle_get_bin(rec->share);
+ 	/* Switched off in the meantime */
+ 	if (!bin)
+diff --git a/fs/smb/server/recycle.h b/fs/smb/server/recycle.h
+index 33e205a..7ea4acb 100644
+--- a/fs/smb/server/recycle.h
++++ b/fs/smb/server/recycle.h
+@@ -32,7 +32,8 @@ struct ksmbd_recycle_replace {
+ 
+ bool ksmbd_recycle_name_in_bin(struct ksmbd_share_config *share,
+ 			       const char *name);
+-int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp);
++int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp,
++			  bool temporary);
+ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp);
+ void ksmbd_recycle_free(struct ksmbd_recycle *rec);
+ int ksmbd_recycle_rename(struct ksmbd_work *work, const struct path *old_path,
+diff --git a/fs/smb/server/rules.c b/fs/smb/server/rules.c
+index 6756ae6..393e7fb 100644
+--- a/fs/smb/server/rules.c
++++ b/fs/smb/server/rules.c
+@@ -21,8 +21,10 @@
+  * directory of any size, and what is moved has the rules of its new place.
+  */
+ 
++#include <linux/cred.h>
+ #include <linux/dcache.h>
+ #include <linux/fs.h>
++#include <linux/jiffies.h>
+ #include <linux/moduleparam.h>
+ #include <linux/mount.h>
+ #include <linux/namei.h>
+@@ -31,6 +33,7 @@
+ #include "glob.h"
+ #include "ksmbd_work.h"
+ #include "rules.h"
++#include "vfs_cache.h"
+ #include "mgmt/share_config.h"
+ #include "mgmt/tree_connect.h"
+ 
+@@ -38,6 +41,9 @@
+ #define RULES_LOOK_ACCESS	(FILE_READ_ATTRIBUTES_LE | FILE_READ_CONTROL_LE | \
+ 				 FILE_SYNCHRONIZE_LE | FILE_ACCESS_SYSTEM_SECURITY_LE)
+ 
++/* How long an open file may be used until the rules are looked up again */
++#define RULES_MAX_AGE		HZ
++
+ /* So that others can find out whether this kernel knows such directories */
+ static bool folder_rules = true;
+ module_param(folder_rules, bool, 0444);
+@@ -165,3 +171,33 @@ int ksmbd_rules_allow_share(struct ksmbd_share_config *share, bool writable,
+ 	}
+ 	return rules_check(share, writable, path, daccess & KSMBD_RULES_WRITE_ACCESS);
+ }
++
++/**
++ * ksmbd_rules_still_allow() - check if an open file may still be used
++ * @tcon:	tree connect that the handle belongs to
++ * @fp:		handle
++ *
++ * The rules may have changed since the file was opened, or it was moved to
++ * another directory.  Nobody has to tell the server.  Looking only once per second
++ * keeps this away from the transfer of large files.
++ *
++ * Return:	false if the handle has to be closed
++ */
++bool ksmbd_rules_still_allow(struct ksmbd_tree_connect *tcon,
++			     struct ksmbd_file *fp)
++{
++	const struct cred *saved_cred;
++	int err;
++
++	if (time_is_after_jiffies(READ_ONCE(fp->rules_checked) + RULES_MAX_AGE))
++		return true;
++
++	saved_cred = override_creds(fp->filp->f_cred);
++	err = ksmbd_rules_allow(tcon, &fp->filp->f_path, fp->daccess);
++	revert_creds(saved_cred);
++	/* These two say nothing about the rules.  Any other error means no */
++	if (err && err != -EROFS && err != -ENOMEM)
++		return false;
++	WRITE_ONCE(fp->rules_checked, jiffies);
++	return true;
++}
+diff --git a/fs/smb/server/rules.h b/fs/smb/server/rules.h
+index c6308bb..822f805 100644
+--- a/fs/smb/server/rules.h
++++ b/fs/smb/server/rules.h
+@@ -6,6 +6,7 @@
+ 
+ #include "smb_common.h"
+ 
++struct ksmbd_file;
+ struct ksmbd_share_config;
+ struct ksmbd_tree_connect;
+ struct path;
+@@ -20,5 +21,7 @@ int ksmbd_rules_allow(struct ksmbd_tree_connect *tcon, const struct path *path,
+ 		      __le32 daccess);
+ int ksmbd_rules_allow_share(struct ksmbd_share_config *share, bool writable,
+ 			    const struct path *path, __le32 daccess);
++bool ksmbd_rules_still_allow(struct ksmbd_tree_connect *tcon,
++			     struct ksmbd_file *fp);
+ 
+ #endif /* __KSMBD_RULES_H__ */
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index a21a8f5..1b90811 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3754,7 +3754,7 @@ int smb2_open(struct ksmbd_work *work)
+ 
+ 	if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
+ 		/* A new file that is only made to be deleted is no loss */
+-		rc = created ? 0 : ksmbd_recycle_prepare(work, fp);
++		rc = ksmbd_recycle_prepare(work, fp, created);
+ 		if (rc)
+ 			goto err_out1;
+ 		smb_break_all_levII_oplock(work, fp, 0);
+@@ -3762,7 +3762,11 @@ int smb2_open(struct ksmbd_work *work)
+ 	}
+ 
+ 	if (need_truncate) {
+-		rc = smb2_create_truncate(&fp->filp->f_path);
++		/* It may have taken long until all others have answered */
++		rc = ksmbd_rules_allow(tcon, &fp->filp->f_path,
++				       FILE_WRITE_DATA_LE);
++		if (!rc)
++			rc = smb2_create_truncate(&fp->filp->f_path);
+ 		if (rc)
+ 			goto err_out1;
+ 	}
+@@ -6545,7 +6549,7 @@ static int smb2_rename(struct ksmbd_work *work,
+ 	/* Whoever gives a temporary file another name may want to keep it */
+ 	if (fp->cdoption != FILE_OPEN_LE &&
+ 	    fp->coption & FILE_DELETE_ON_CLOSE_LE) {
+-		rc = ksmbd_recycle_prepare(work, fp);
++		rc = ksmbd_recycle_prepare(work, fp, false);
+ 		if (rc)
+ 			goto out;
+ 	}
+@@ -6889,7 +6893,7 @@ static int set_file_disposition_info(struct ksmbd_work *work,
+ 			if (err == -ENOTEMPTY)
+ 				return -EBUSY;
+ 		}
+-		err = ksmbd_recycle_prepare(work, fp);
++		err = ksmbd_recycle_prepare(work, fp, false);
+ 		if (err)
+ 			return err;
+ 		smb_break_all_levII_oplock(work, fp, 0);
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index e18b423..3ca30f1 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -16,6 +16,7 @@
+ #include "vfs_cache.h"
+ #include "oplock.h"
+ #include "recycle.h"
++#include "rules.h"
+ #include "vfs.h"
+ #include "connection.h"
+ #include "mgmt/tree_connect.h"
+@@ -624,9 +625,53 @@ static bool __sanity_check(struct ksmbd_tree_connect *tcon, struct ksmbd_file *f
+ 	return true;
+ }
+ 
++/*
++ * Close the handle if its user may not use the file any more.  The caller has a
++ * reference on @fp and on @tcon, which is that of @fp.
++ */
++static struct ksmbd_file *rules_filter_fd(struct ksmbd_work *work,
++					  struct ksmbd_tree_connect *tcon,
++					  struct ksmbd_file *fp, u64 id)
++{
++	if (ksmbd_rules_still_allow(tcon, fp))
++		return fp;
++
++	pr_info_ratelimited("%s may not use %pD any more, closing it\n",
++			    work->sess->user->name, fp->filp);
++	ksmbd_close_fd(work, id);
++	ksmbd_fd_put(work, fp);
++	return NULL;
++}
++
++/* The handle may belong to another tree connect of the same session */
+ struct ksmbd_file *ksmbd_lookup_foreign_fd(struct ksmbd_work *work, u64 id)
+ {
+-	return __ksmbd_lookup_fd(&work->sess->file_table, id);
++	struct ksmbd_session *sess = work->sess;
++	struct ksmbd_tree_connect *tcon = NULL, *tc;
++	struct ksmbd_file *fp;
++	unsigned long i;
++
++	fp = __ksmbd_lookup_fd(&sess->file_table, id);
++	if (!fp)
++		return NULL;
++
++	/* It may have been disconnected just now, so do not trust the pointer */
++	down_read(&sess->tree_conns_lock);
++	xa_for_each(&sess->tree_conns, i, tc) {
++		if (tc == fp->tcon) {
++			atomic_inc(&tc->refcount);
++			tcon = tc;
++			break;
++		}
++	}
++	up_read(&sess->tree_conns_lock);
++	if (!tcon) {
++		ksmbd_fd_put(work, fp);
++		return NULL;
++	}
++	fp = rules_filter_fd(work, tcon, fp, id);
++	ksmbd_tree_connect_put(tcon);
++	return fp;
+ }
+ 
+ struct ksmbd_file *ksmbd_lookup_fd_fast(struct ksmbd_work *work, u64 id)
+@@ -634,7 +679,7 @@ struct ksmbd_file *ksmbd_lookup_fd_fast(struct ksmbd_work *work, u64 id)
+ 	struct ksmbd_file *fp = __ksmbd_lookup_fd(&work->sess->file_table, id);
+ 
+ 	if (__sanity_check(work->tcon, fp))
+-		return fp;
++		return rules_filter_fd(work, work->tcon, fp, id);
+ 
+ 	ksmbd_fd_put(work, fp);
+ 	return NULL;
+@@ -659,7 +704,7 @@ struct ksmbd_file *ksmbd_lookup_fd_slow(struct ksmbd_work *work, u64 id,
+ 		ksmbd_fd_put(work, fp);
+ 		return NULL;
+ 	}
+-	return fp;
++	return rules_filter_fd(work, work->tcon, fp, id);
+ }
+ 
+ struct ksmbd_file *ksmbd_lookup_global_fd(unsigned long long id)
+@@ -870,6 +915,7 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
+ 	fp->volatile_id		= KSMBD_NO_FID;
+ 	fp->persistent_id	= KSMBD_NO_FID;
+ 	fp->f_state		= FP_NEW;
++	fp->rules_checked	= jiffies;
+ 	fp->f_ci		= ksmbd_inode_get(fp);
+ 
+ 	if (!fp->f_ci) {
+diff --git a/fs/smb/server/vfs_cache.h b/fs/smb/server/vfs_cache.h
+index 28bbb00..488782f 100644
+--- a/fs/smb/server/vfs_cache.h
++++ b/fs/smb/server/vfs_cache.h
+@@ -146,6 +146,8 @@ struct ksmbd_file {
+ 	bool                            is_posix_ctxt;
+ 	/* opened by a name in the recycle bin */
+ 	bool				from_recycle_bin;
++	/* jiffies, see ksmbd_rules_still_allow() */
++	unsigned long			rules_checked;
+ 	struct durable_owner		owner;
+ };
+ 
