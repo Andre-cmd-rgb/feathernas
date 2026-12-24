@@ -221,21 +221,24 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  # What runs on NASes out there, for the test of the way from there to here. Its system is built once and kept
+  # What people have now, for the tests of the way from there to here and back. Which versions: older.sh
   older:
     name: Older version
     # A pull request from a try/ branch was tested by the push already
     if: ${{ !startsWith(github.head_ref, 'try/') }}
-    outputs:
-      there: ${{ steps.there.outputs.there }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
-      contents: read
+      contents: read # also to ask for the last published release
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [four, before]
     container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     env:
       BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
       CCACHE_DIR: /root/ccache
+      NAME: ${{ matrix.version }}
     steps:
       - name: git for the checkout
         run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
@@ -247,34 +250,41 @@ jobs:
         run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
       - name: Compiler and tools
         run: bash .github/scripts/deps.sh image
-      - id: keys
+      - name: Which version?
+        id: keys
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          bash .github/scripts/older.sh key >> "$GITHUB_OUTPUT"
+          bash .github/scripts/older.sh keys "$NAME" | tee -a "$GITHUB_OUTPUT"
           bash .github/scripts/buildroot.sh keys >> "$GITHUB_OUTPUT"
+      # A published release is only fetched. Others are built once and kept
       - name: Its system from last time
         id: system
+        if: ${{ steps.keys.outputs.how == 'build' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: older
-          key: older-${{ steps.keys.outputs.older }}
+          key: older-${{ steps.keys.outputs.key }}
       - name: Compiler for the NAS
-        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/br
           key: toolchain-${{ steps.keys.outputs.toolchain }}
       - name: Rust
-        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' }}
         run: bash .github/scripts/rust.sh
-      - name: Build its system
+      - name: Its system
         if: ${{ steps.system.outputs.cache-hit != 'true' }}
-        run: bash .github/scripts/older.sh system "$PWD/older"
+        env:
+          LAST_RELEASE: ${{ steps.keys.outputs.release }}
+        run: bash .github/scripts/older.sh system "$NAME" "$PWD/older"
       - name: Keep its system
-        if: ${{ steps.system.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: older
-          key: older-${{ steps.keys.outputs.older }}
+          key: older-${{ steps.keys.outputs.key }}
       - name: Compiled kernel files from last time
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -284,16 +294,13 @@ jobs:
             ccache-image-
             ccache-board-
       - name: With the emulator's kernel
-        run: |
-          bash .github/scripts/kernel-source.sh "$KERNEL_SRC" "$KERNEL_SERIES"
-          bash .github/scripts/image.sh emulator-kernel
-          bash .github/scripts/older.sh emulator "$PWD/older"
-      - id: there
-        run: '[ ! -s older/older.uimg ] || echo there=true >> "$GITHUB_OUTPUT"'
+        env:
+          LAST_RELEASE: ${{ steps.keys.outputs.release }}
+        run: bash .github/scripts/older.sh emulator "$NAME" "$PWD/older"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: older
-          path: older/older.uimg
+          name: older-${{ matrix.version }}
+          path: older/*.uimg
           retention-days: 3
 
   # The page's own tests, as ci.yml does them in Chrome. WebKit is the engine of Safari on Macs and phones
@@ -322,7 +329,7 @@ jobs:
 
   test:
     name: Emulator
-    needs: [build, older]
+    needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -337,7 +344,7 @@ jobs:
     env:
       GROUP: ${{ matrix.group }}
       IDLE_MINUTES: ${{ inputs.clean && 30 || 10 }} # a release waits longer
-    steps:
+    steps: &emulator
       - name: git for the checkout
         run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -352,14 +359,16 @@ jobs:
           name: for-tests
           path: for-tests
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ needs.older.outputs.there == 'true' }}
+        if: ${{ env.GROUP == 'from-older' }}
         with:
-          name: older
+          pattern: older-*
           path: older
+          merge-multiple: true
       - name: Tests
         run: |
           mkdir -p "$WORK"
-          [ ! -s older/older.uimg ] || export OLD_IMAGE=$PWD/older/older.uimg
+          [ ! -s older/four.uimg ] || export OLD_IMAGE=$PWD/older/four.uimg
+          [ ! -s older/before.uimg ] || export OTHER_IMAGE=$PWD/older/before.uimg
           bash .github/scripts/image.sh test "$GROUP" for-tests
       - name: Collect
         if: ${{ !cancelled() }}
@@ -370,13 +379,27 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: tested-${{ matrix.group }}
+          name: tested-${{ env.GROUP }}
           path: result/
           retention-days: 3
 
+  # The same steps. Only this group has to wait for the older versions too
+  path:
+    name: Emulator (from-older)
+    needs: [build, older]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      GROUP: from-older
+    steps: *emulator
+
   result:
     name: Report and image
-    needs: [build, test]
+    needs: [build, test, path]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
