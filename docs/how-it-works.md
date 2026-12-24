@@ -98,8 +98,8 @@ Two small programs in Rust, one of them in two roles:
 - `feather-ctl` runs as root and makes the changes. It accepts a short list of commands and checks each one again.
 - `feather-ctl files` opens, moves and deletes files for the page. It has no rights except for the shared folders.
 
-The page is one file with no parts from elsewhere, 22 KB on the wire. It asks for new numbers only while somebody looks
-at it.
+The page is one file with no parts from elsewhere, 58 KB on the wire. Only Downloads is a second one, 11 KB, which comes when somebody
+opens it. It asks for new numbers only while somebody looks at it. The NAS writes down the numbers for the graphs by itself, in memory.
 
 There is no default password. For the first login you press the button on the front of the NAS, which shows that
 the box is yours.
