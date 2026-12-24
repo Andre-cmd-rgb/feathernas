@@ -947,7 +947,7 @@ def folder_rules(s):
 
     def fails(p, commands, what):
         out = n.smb(commands, **who[p])
-        check("NT_STATUS" in out, f"{p} {what}: {out}")
+        check("NT_STATUS_ACCESS_DENIED" in out, f"{p} {what}: {out}")
 
     def works(p, commands, what):
         out = n.smb(commands, **who[p])
@@ -999,7 +999,28 @@ def folder_rules(s):
     number = n.sh("grep '^marc ' /etc/feather/people")
     n.sh(ctl + "folder access Family Private marc=write")
     works("marc", "cd Private; ls", "before")
-    n.sh(ctl + "user remove marc", seconds=120)
+    # marc is connected and copies, and signs in again and again. When the command ends, all of it is over
+    copies = subprocess.Popen(["smbclient", "//127.0.0.1/Family", "-p", str(n.ports[445]), "-U", who["marc"]["user"], "-m", "SMB3", "-c",
+                               "; ".join(["get Private/a.bin copies.bin"] * 2000)], cwd=n.work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    tries, end = [], []
+
+    def knock():
+        while not end or time.monotonic() < end[0] + 3:
+            t = time.monotonic()
+            tries.append((t, "getting file" in n.smb("get Private/a.bin tries.bin", **who["marc"])))
+    knocking = threading.Thread(target=knock)
+    knocking.start()
+    try:
+        check(n.wait(lambda: any(ok for _, ok in tries), 30, 0.2), "marc does not get in before")
+        n.sh(ctl + "user remove marc", seconds=120)
+    finally:
+        end.append(time.monotonic())
+        knocking.join()
+    out = copies.communicate(timeout=30)[0]
+    check(copies.returncode != 0 or "NT_STATUS" in out, "the connection of somebody who is gone goes on")
+    late = [round(t - end[0], 1) for t, ok in tries if ok and t > end[0]]
+    check(not late and tries[-1][0] > end[0], f"got in {late} s after the end")
+    note("Somebody who is removed gets in for the last time", f"{end[0] - max(t for t, ok in tries if ok):.1f} s before the command ends, emulator")
     check("marc" not in n.sh("cat /etc/group /etc/passwd /etc/feather/people /etc/ksmbd/ksmbdpwd.db"), "traces of a person who is gone")
     n.sh(f"echo {PW}-marc | {ctl} user add marc Family=write")
     check(n.sh("grep '^marc ' /etc/feather/people") != number, "the same number again")
@@ -1012,12 +1033,18 @@ def folder_rules(s):
     n.is_mirror = True
     works("anna", "cd Private; get a.bin back.bin", "after the restart")
     fails("marc", "ls Private/*", "after the restart")
-    # An older version has no numbers. This is what it sees
-    n.sh("cp /etc/group /etc/passwd /tmp; sed -i '/^p-/d' /etc/group; sed -i '/featherNAS person/d' /etc/passwd; sv restart ksmbd; sleep 3")
-    for p in who:
-        fails(p, "ls Private/*", "without numbers")
-        works(p, "ls", "without numbers, the rest")
-    n.sh("cp /tmp/group /tmp/passwd /etc; sv restart ksmbd; sleep 3")
+    # An older version has no numbers, and after lost settings everybody gets a new one. The second may also happen in the middle of the
+    # first: 45 s after a start, "event" runs feather-ctl, which gives numbers to all who have none
+    def restarted(change):
+        # "sv" waits for the new server, "sharing" until it answers
+        n.sh(change + "; sv -w 30 restart ksmbd && i=0 && until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 30 ] || exit 1; sleep 1; done", seconds=200)
+    for what, change in (("without numbers", "cp /etc/group /etc/passwd /etc/feather/people /tmp; rm /etc/feather/people; sed -i '/^p-/d' /etc/group; "
+                                             "sed -i '/featherNAS person/d' /etc/passwd"), ("with new numbers", ctl + "people apply")):
+        restarted(change)
+        for p in who:
+            fails(p, "ls Private/*", what)
+            works(p, "ls", f"{what}, the rest")
+    restarted("cp /tmp/people /etc/feather; cp /tmp/group /tmp/passwd /etc")
     # Damaged, then made again on the page
     n.sh("chmod 0 /srv/data/Family/Private")
     fails("anna", "ls Private/*", "damaged")
