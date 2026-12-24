@@ -20,6 +20,23 @@ Two things to keep in mind:
 - The memory is not a fair comparison: featherNAS had no disks set up and nothing to share yet.
 - Raw TCP has no disks and no file sharing in it. It is the most that a file copy could ever reach.
 
+## Copying files, 24 December 2026
+From and to Windows 11, which requires signed transfers. One file of 600 MB, copied like in Explorer, with the first
+copy of the mirror paused. The memory of the NAS was emptied before each read. Every file came back identical (SHA-256).
+
+| | To the NAS | From the NAS |
+|---|---|---|
+| Kernel with `fixes/` only, signing on the processor | 15 MB/s | 16 MB/s |
+| All patch series, signing with the crypto chip | 50 to 56 MB/s | 64 to 71 MB/s |
+
+The first number is limited by the processor, which was busy all the time. With the patches it is 10 to 35 % idle.
+
+- `ksmbd.recv_batch` has to be 0: with its default value larger copies to the NAS stopped for ever.
+- `marvell_cesa.tdma_outstanding_reads=1` passed the check on 3006 messages and is on.
+- About 2 to 3 % of what the NAS sends is lost on the way to this PC's USB network adapter and sent again. That holds
+  the reading back, and is being worked on.
+- The cache test found no wrong byte with the patches. Without cache maintenance 81 % were wrong, so it does see mistakes.
+
 ## QTS alone, 23 December 2026
 An earlier run, before anything was changed.
 
@@ -38,8 +55,8 @@ An earlier run, before anything was changed.
 | Watchdog of the board controller, under QTS | none on this box: nothing happened in more than 7 minutes |
 
 ## Not measured yet
-- **Copying files**, in both directions, with and without signing.
-- The same with the optional kernel patches. The speeds named in `kernel/patches/` and `bench/` are estimates.
+- Copying without signing, many small files, and with other computers than one Windows 11 PC.
+- Each patch series alone. The speeds named in `kernel/patches/` and `bench/` are estimates.
 - Login time, power use, noise, and starting from the wall switch.
 
 ## Measure it yourself
