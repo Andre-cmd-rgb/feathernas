@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
-e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER      FOLDER is the shared folder "Our photos" on the disk"""
+e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
 import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
 
-port, cookie, token, folder, helper = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
 HOST = f"127.0.0.1:{port}"
 bad = 0
@@ -143,6 +143,17 @@ def ours():
 
 def tree():
     return sorted(os.path.relpath(os.path.join(d, x), os.fsencode(folder)) for d, a, b in os.walk(os.fsencode(folder)) for x in a + b)
+
+
+def priorities():
+    """Of the threads of the web server. 0 is normal, 19 lets everybody else go first"""
+    all_ = []
+    for t in os.listdir(f"/proc/{web}/task"):
+        try:
+            all_.append(int(open(f"/proc/{web}/task/{t}/stat").read().rsplit(")", 1)[1].split()[16]))
+        except OSError:
+            pass  # has just ended
+    return sorted(all_)
 
 
 def files_open():
@@ -458,6 +469,7 @@ ok(r.status == 503 and "retry-after" in r.headers and upload(b"x", "2026", "wait
 start = time.time()
 ok(send("GET", "/api/live").status == 200 and last(ask("list", "2026"))["ok"] and time.time() - start < 5, "the page works meanwhile", time.time() - start)
 ok(not files_open(), "the helper holds nothing open for them", files_open())
+ok(priorities().count(19) == 4, "sending lets everybody else go first", priorities())
 for s in slow:
     s.close()
 time.sleep(0.5)
@@ -466,6 +478,7 @@ s = connect()
 s.sendall(head("GET", t) + head("GET", "/api/live"))
 r = Answer(s)
 ok(r.whole and len(r.body) == 60_000_000 and r.rest[60_000_000:].startswith(b"HTTP/1.1 200") or Answer(s).status == 200, "the connection can be used again after a file")
+ok(19 not in priorities() and len(priorities()) > 1, "with normal priority again", priorities())
 start = time.time()
 ok(last(ask("del", names=["many", "film"], how="gone"))["ok"] and not any(p.startswith(b"many") for p in tree()), "18,000 files deleted for good")
 print(f"     in {time.time() - start:.1f} s, in the emulator")
