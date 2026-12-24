@@ -837,8 +837,12 @@ let_go() {
 		exit 1
 	fi
 	sv up ksmbd
+	sv up torrents
 }
 stop() { # md0 md1
+	# It has files open and two folders in use. It gets time to write down what it has
+	sv -w 20 force-stop torrents > /dev/null 2>&1
+	/usr/lib/feather/torrents clean
 	for m; do
 		dir=/srv/data
 		[ "$m" = md0 ] || dir=/srv/data2

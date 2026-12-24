@@ -1,0 +1,85 @@
+#!/bin/sh
+# Parts of the system that not everybody needs, such as the torrents. Each is one signed file on the disks, and lives in
+# a RAM disk while it is used. The system starts and works without them, and never waits for one.
+#   part get NAME        fetches it from where the updates come from, checks it and stores it on the disks
+#   part put NAME FILE   the same with a file that is here already
+#   part open NAME       checks it again and unpacks it into /run/feather/part/NAME. Nothing to do if it is there
+#   part close NAME      takes it out of the memory
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -u
+what=${1:-} name=${2:-}
+run=/run/feather tool=/usr/lib/feather/feather-tool key=/etc/feather-update.pub store=/srv/data/.feather/parts
+fail() { echo "$*" >&2; exit 1; }
+# Which kind of a part this system understands, from parts/NAME/kind. The number in it goes up when they do not fit any more
+kind=$(cat "/usr/lib/feather/parts/$name" 2> /dev/null)
+case $name in
+torrents) most=8388608 room=20M ;;
+*) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
+esac
+dir=$run/part/$name
+. /etc/feather-release # VERSION
+# Never a part that is older than the system: it may have holes that everybody knows by now, and whoever sits between us and the
+# server could offer one. The version counts that was signed, never the name of a file
+older() { [ "$1" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | head -n 1)" = "$1" ]; }
+stored() { ls "$store/$name"-*.part 2> /dev/null | sort -V -r; }
+work() { # an empty folder that only root can enter. It is gone with this program
+	umask 077
+	exec 9> "$run/part-$name.lock"
+	flock 9
+	tmp=$(mktemp -d "$run/part-XXXXXX") || fail "The NAS has no memory left for this."
+	trap 'cd /; rm -rf "${tmp:?}"' EXIT
+	cd "$tmp" || exit 1
+}
+keep() { # FILE: checks it and stores it
+	mountpoint -q /srv/data || fail "The disks are not ready yet."
+	version=$($tool part $key "$kind" "$1" 2> why) || case $(cat why) in
+	*"another part"*) fail "The part that is offered belongs to a newer system. Update the NAS first." ;;
+	*) cat why; fail "The file from the internet is damaged or not from featherNAS. It was not used." ;;
+	esac
+	! older "$version" || fail "The part that is offered is older than this system. It was not used."
+	new=$store/new
+	mkdir -p "$store" && chmod 700 "$store" && cp "$1" "$new" && sync "$new" && mv "$new" "$store/$name-$version.part" ||
+		fail "It could not be stored on the disks."
+	# The newest, and the one before for the way back to the older system
+	stored | tail -n +3 | while IFS= read -r f; do rm -f "${f:?}"; done
+	sync "$store"
+}
+case $what in
+get)
+	url=$(sed -n 's/^url *= *//p' /etc/feather/update.conf 2> /dev/null)
+	url=${url:-$(cat /etc/feather-update.url)}
+	[ -n "$url" ] || fail "This version does not know where to load it from."
+	work
+	# Whoever sits between us and the server talks to this program, so it has no rights. One byte more than the largest part
+	chpst -u feather-net timeout 900 wget -q -T 60 -O - "${url%/*}/feathernas-$name.part" 2> /dev/null | head -c $((most + 1)) > file
+	[ -s file ] || fail "It could not be loaded. Is the NAS connected to the internet?"
+	keep file ;;
+put)
+	[ -s "${3:-}" ] || fail "There is no such file."
+	file=$(readlink -f "$3")
+	work
+	keep "$file" ;;
+open)
+	mountpoint -q /srv/data || fail "The disks are not ready yet."
+	work
+	have=$(cat "$dir/VERSION" 2> /dev/null)
+	# The one that belongs to this system, also after somebody went back to an older one. Else the newest
+	best='' found=''
+	for f in $(stored); do
+		v=$($tool part $key "$kind" "$f" 2> /dev/null) && ! older "$v" || { echo "$f is not used" >&2; continue; }
+		if [ "$v" = "$VERSION" ] || [ -z "$best" ]; then best=$v found=$f; fi
+	done
+	[ -n "$best" ] || fail "The part for this is missing or damaged."
+	[ "$best" != "$have" ] || exit 0
+	$tool part $key "$kind" "$found" packed > /dev/null || fail "The part for this is missing or damaged."
+	# Somebody may still work with the other one. Then it stays until the next time
+	! mountpoint -q "$dir" || umount "$dir" 2> /dev/null || exit 0
+	mkdir -p "$dir"
+	mount -t tmpfs -o "nosuid,size=$room,mode=755" part "$dir" || fail "The NAS has no memory left for this."
+	(umask 022 && unxz -c packed | tar -x -C "$dir") && [ -d "$dir/world" ] && { echo "$best" > "$dir/VERSION"; exit 0; }
+	umount "$dir"
+	fail "The part for this is missing or damaged." ;;
+close)
+	! mountpoint -q "$dir" || umount "$dir" || fail "It is still in use." ;;
+*) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
+esac
