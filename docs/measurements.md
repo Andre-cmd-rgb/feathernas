@@ -28,11 +28,14 @@ copy of the mirror paused. The memory of the NAS was emptied before each read. E
 |---|---|---|
 | Kernel with `fixes/` only, signing on the processor | 15 MB/s | 16 MB/s |
 | All patch series, signing with the crypto chip | 50 to 56 MB/s | 64 to 71 MB/s |
+| The same as an installed image (2026.12.24.7, after a restart, nothing set by hand) | 54 to 56 MB/s | 70 to 73 MB/s |
 
 The first number is limited by the processor, which was busy all the time. With the patches it is 10 to 35 % idle.
 
 - `ksmbd.recv_batch` has to be 0: with its default value larger copies to the NAS stopped for ever.
 - `marvell_cesa.tdma_outstanding_reads=1` passed the check on 3006 messages and is on.
+- With signing, 77 MB/s is the most the crypto chip can do, measured alone. Reading is close to that.
+- A busy PC makes reading slower: with its processor at 90 %, runs between 32 and 69 MB/s were seen.
 - About 2 to 3 % of what the NAS sends is lost on the way to this PC's USB network adapter and sent again. That holds
   the reading back, and is being worked on.
 - The cache test found no wrong byte with the patches. Without cache maintenance 81 % were wrong, so it does see mistakes.
