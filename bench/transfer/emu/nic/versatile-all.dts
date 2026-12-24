@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0
+/* versatile-pb plus both test models: the network chip and the crypto engine (bench/crypto/model) */
+#include "versatile-feather.dts"
+
+/ {
+	cesa-model {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		crypto_sram: sram@1a010000 {
+			compatible = "mmio-sram";
+			reg = <0x1a010000 0x800>;
+			ranges = <0 0x1a010000 0x800>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+		};
+
+		crypto@1a000000 {
+			compatible = "marvell,kirkwood-crypto";
+			reg = <0x1a000000 0x10000>;
+			reg-names = "regs";
+			interrupt-parent = <&vic>;
+			interrupts = <20>;
+			marvell,crypto-srams = <&crypto_sram>;
+			marvell,crypto-sram-size = <0x800>;
+		};
+	};
+};

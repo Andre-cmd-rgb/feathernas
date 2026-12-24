@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:47:25 +0100
+Subject: [PATCH 09/19] ksmbd: copy signed and encrypted READ data once
+
+Data that is signed or encrypted must not change any more, so it cannot be
+sent straight from the page cache. It does need only one copy, though. At
+the moment there are two, from the page cache into the response buffer and
+from there into the socket buffer.
+
+Allocate the buffer of a large, standalone READ from single pages, fill,
+sign or encrypt it as before, and then pass its pages to TCP with
+MSG_SPLICE_PAGES. The socket holds its own references, so the buffer can be
+freed as soon as sendmsg() returns. Nothing writes to it after that point.
+
+The signing and encryption code still sees one linear buffer and is not
+changed. On CPUs with aliasing caches the mapping has to be written back
+before the device reads the pages.
+
+The idea of sending private pages is from commit 4bf2e24dda64 ("ksmbd: send
+READ payloads with MSG_SPLICE_PAGES") by Huiwen He in Linux 7.5, which does
+it for READs that are not signed.
+
+The parameter splice_private switches it off at run time.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/connection.c |  2 ++
+ fs/smb/server/ksmbd_work.c | 56 ++++++++++++++++++++++++++++++++++++++
+ fs/smb/server/ksmbd_work.h |  3 ++
+ fs/smb/server/smb2pdu.c    | 50 +++++++++++++++++++++++-----------
+ 4 files changed, 95 insertions(+), 16 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index 9ed4cb818..07e19a546 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -368,6 +368,8 @@ int ksmbd_conn_write(struct ksmbd_work *work)
+ 		return -EINVAL;
+ 
+ 	pdu_len = get_rfc1002_len(work->iov[0].iov_base) + 4;
++	if (work->splice_buf)
++		ksmbd_work_splice_buf(work);
+ 
+ 	ksmbd_conn_lock(conn);
+ 	if (work->read_payload)
+diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
+index feac0a0cf..fd4266bad 100644
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -4,9 +4,11 @@
+  */
+ 
+ #include <linux/bvec.h>
++#include <linux/highmem.h>
+ #include <linux/list.h>
+ #include <linux/mm.h>
+ #include <linux/slab.h>
++#include <linux/vmalloc.h>
+ #include <linux/workqueue.h>
+ 
+ #include "server.h"
+@@ -208,6 +210,60 @@ int ksmbd_iov_pin_rsp_read_payload(struct ksmbd_work *work, void *ib, int len,
+ 	return 0;
+ }
+ 
++/**
++ * ksmbd_work_splice_buf() - send the end of a finished response as pages
++ * @work:	smb work with a complete, signed or encrypted response
++ *
++ * If the response ends with @work->splice_buf, turn that segment into a page
++ * payload. Nobody writes to the buffer any more, so the socket can refer to its
++ * pages instead of copying them, and keep them after the buffer has been freed.
++ * Without memory for the vector the response stays as it is and is copied.
++ */
++void ksmbd_work_splice_buf(struct ksmbd_work *work)
++{
++	struct ksmbd_read_payload *payload;
++	unsigned int nr_pages, i;
++	struct kvec *iov;
++	size_t left;
++
++	/* The response can have been replaced by an error */
++	if (work->iov_cnt < 2 || work->read_payload)
++		return;
++	iov = &work->iov[work->iov_cnt - 1];
++	if (iov->iov_base != work->splice_buf)
++		return;
++
++	payload = kzalloc(sizeof(*payload), KSMBD_DEFAULT_GFP);
++	if (!payload)
++		return;
++	nr_pages = DIV_ROUND_UP(iov->iov_len, PAGE_SIZE);
++	payload->bvec = kvmalloc_array(nr_pages, sizeof(*payload->bvec),
++				       KSMBD_DEFAULT_GFP);
++	if (!payload->bvec) {
++		kfree(payload);
++		return;
++	}
++
++	/* The device reads the pages, not what this mapping has in the cache */
++	flush_kernel_vmap_range(iov->iov_base, iov->iov_len);
++
++	for (i = 0, left = iov->iov_len; i < nr_pages; i++) {
++		struct page *page = vmalloc_to_page(iov->iov_base +
++						    i * PAGE_SIZE);
++		unsigned int bytes = min_t(size_t, left, PAGE_SIZE);
++
++		get_page(page);
++		bvec_set_page(&payload->bvec[i], page, bytes, 0);
++		left -= bytes;
++	}
++	payload->nr_bvecs = nr_pages;
++	payload->nr_alloc = nr_pages;
++	payload->len = iov->iov_len;
++
++	work->read_payload = payload;
++	work->iov_cnt--;
++}
++
+ int allocate_interim_rsp_buf(struct ksmbd_work *work)
+ {
+ 	work->response_buf = kzalloc(MAX_CIFS_SMALL_BUFFER_SIZE, KSMBD_DEFAULT_GFP);
+diff --git a/fs/smb/server/ksmbd_work.h b/fs/smb/server/ksmbd_work.h
+index 8c004ba7a..cbd20bb8b 100644
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -51,6 +51,8 @@ struct ksmbd_work {
+ 	struct list_head		aux_read_list;
+ 	/* Sent after everything in @iov, always the end of the message */
+ 	struct ksmbd_read_payload	*read_payload;
++	/* vmalloc'ed payload in @iov that may be sent as pages */
++	void				*splice_buf;
+ 
+ 	struct kvec			*iov;
+ 	int				iov_alloc_cnt;
+@@ -146,6 +148,7 @@ int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+ int ksmbd_iov_pin_rsp_read_payload(struct ksmbd_work *work, void *ib, int len,
+ 				   struct ksmbd_read_payload *payload);
+ void ksmbd_read_payload_release(struct ksmbd_read_payload *payload);
++void ksmbd_work_splice_buf(struct ksmbd_work *work);
+ int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len);
+ int allocate_interim_rsp_buf(struct ksmbd_work *work);
+ #endif /* __KSMBD_WORK_H__ */
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 82041c2f5..6325d1c04 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7226,28 +7226,33 @@ module_param(splice_read, bool, 0644);
+ MODULE_PARM_DESC(splice_read,
+ 		 "Send large READ responses from the page cache without copying (default: Y)");
+ 
++static bool splice_private = true;
++module_param(splice_private, bool, 0644);
++MODULE_PARM_DESC(splice_private,
++		 "Copy large signed or encrypted READ responses once instead of twice (default: Y)");
++
+ /* Below this, collecting pages does not pay off against copying */
+ #define KSMBD_READ_PAYLOAD_MIN_IO_SIZE	SZ_64K
+ 
++/* The payload is always the end of the message */
++static bool smb2_read_can_splice(struct ksmbd_work *work,
++				 struct smb2_read_req *req, size_t length)
++{
++	return length >= KSMBD_READ_PAYLOAD_MIN_IO_SIZE &&
++	       work->conn->transport->ops->write_read_payload &&
++	       !work->next_smb2_rcv_hdr_off && !req->hdr.NextCommand;
++}
++
+ /*
+  * The pages of the page cache can change until they have been transmitted. This
+  * is fine for a plain response, but a signature or a transform is computed
+  * before that and the client would reject the message.
+  */
+-static bool smb2_read_payload_allowed(struct ksmbd_work *work,
+-				      struct smb2_read_req *req,
+-				      size_t length)
++static bool smb2_read_payload_allowed(struct ksmbd_work *work)
+ {
+-	struct ksmbd_conn *conn = work->conn;
+-
+-	if (!READ_ONCE(splice_read) || length < KSMBD_READ_PAYLOAD_MIN_IO_SIZE ||
+-	    !conn->transport->ops->write_read_payload)
+-		return false;
+-	/* The payload is always the end of the message */
+-	if (work->next_smb2_rcv_hdr_off || req->hdr.NextCommand)
+-		return false;
+-	return !work->encrypted && work->sess && !work->sess->sign &&
+-	       !conn->ops->is_sign_req(work, SMB2_READ_HE);
++	return READ_ONCE(splice_read) && !work->encrypted &&
++	       work->sess && !work->sess->sign &&
++	       !work->conn->ops->is_sign_req(work, SMB2_READ_HE);
+ }
+ 
+ /**
+@@ -7270,7 +7275,8 @@ int smb2_read(struct ksmbd_work *work)
+ 	unsigned int max_read_size = conn->vals->max_read_size;
+ 	unsigned int id = KSMBD_NO_FID, pid = KSMBD_NO_FID;
+ 	struct ksmbd_read_payload *payload = NULL;
+-	void *aux_payload_buf;
++	void *aux_payload_buf = NULL;
++	bool can_splice;
+ 
+ 	ksmbd_debug(SMB, "Received smb2 read request\n");
+ 
+@@ -7355,7 +7361,8 @@ int smb2_read(struct ksmbd_work *work)
+ 	ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 		    fp->filp, offset, length);
+ 
+-	if (!is_rdma_channel && smb2_read_payload_allowed(work, req, length)) {
++	can_splice = !is_rdma_channel && smb2_read_can_splice(work, req, length);
++	if (can_splice && smb2_read_payload_allowed(work)) {
+ 		nbytes = ksmbd_vfs_read_payload(work, fp, length, &offset,
+ 						&payload);
+ 		if (nbytes == -EOPNOTSUPP)
+@@ -7390,7 +7397,15 @@ int smb2_read(struct ksmbd_work *work)
+ 	}
+ 
+ buffered:
+-	aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
++	/*
++	 * Large kmalloc() memory cannot be handed to the socket, so ask for a
++	 * buffer made of single pages.
++	 */
++	can_splice = can_splice && READ_ONCE(splice_private);
++	if (can_splice)
++		aux_payload_buf = __vmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
++	if (!aux_payload_buf)
++		aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
+ 	if (!aux_payload_buf) {
+ 		err = -ENOMEM;
+ 		goto out;
+@@ -7450,6 +7465,9 @@ int smb2_read(struct ksmbd_work *work)
+ 		kvfree(aux_payload_buf);
+ 		goto out;
+ 	}
++	if (can_splice && is_vmalloc_addr(aux_payload_buf) &&
++	    nbytes >= KSMBD_READ_PAYLOAD_MIN_IO_SIZE)
++		work->splice_buf = aux_payload_buf;
+ 	ksmbd_fd_put(work, fp);
+ 	return 0;
+ 

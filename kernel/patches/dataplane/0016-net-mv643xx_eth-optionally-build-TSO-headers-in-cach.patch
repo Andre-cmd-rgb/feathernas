@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:07:08 +0100
+Subject: [PATCH 16/19] net: mv643xx_eth: optionally build TSO headers in
+ cached memory
+
+The buffers for the headers of TSO segments are coherent memory, which is
+uncached on ARMv5. tso_build_hdr() copies 54 bytes or more into one and
+then changes the lengths, the sequence number and the flags, the latter
+with several read-modify-write cycles. At a gigabit per second this happens
+about 80000 times per second.
+
+With the parameter tso_cached_headers, allocate ordinary memory instead and
+write back the two or three cache lines of a header when it is complete.
+The parameter is read when the interface is brought up.
+
+Which one is faster depends on the cost of cache maintenance on the
+machine, so leave the default as it is.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 71 +++++++++++++++++++---
+ 1 file changed, 61 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 94bc6bc9e..5aca77fcf 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -183,6 +183,11 @@ MODULE_PARM_DESC(tx_reclaim_skb,
+ #define MV643XX_MAX_TSO_SEGS 100
+ #define MV643XX_MAX_SKB_DESCS (MV643XX_MAX_TSO_SEGS * 2 + MAX_SKB_FRAGS)
+ 
++static bool tso_cached_headers;
++module_param(tso_cached_headers, bool, 0644);
++MODULE_PARM_DESC(tso_cached_headers,
++		 "Build TSO headers in cached memory, used when the interface is brought up (default: N)");
++
+ /* What a TX descriptor points to, for unmapping it */
+ #define DESC_DMA_MAP_NONE 0
+ #define DESC_DMA_MAP_SINGLE 1
+@@ -376,6 +381,7 @@ struct tx_queue {
+ 
+ 	char *tso_hdrs;
+ 	dma_addr_t tso_hdrs_dma;
++	bool tso_hdrs_cached;
+ 
+ 	struct tx_desc *tx_desc_area;
+ 	struct tx_buf *tx_buf;
+@@ -754,6 +760,16 @@ static int skb_tx_csum(struct mv643xx_eth_private *mp, struct sk_buff *skb,
+ 	return 0;
+ }
+ 
++/* Make the first @length bytes of a TSO header buffer visible to the MAC */
++static inline void txq_sync_tso_hdr(struct device *dev, struct tx_queue *txq,
++				    int index, int length)
++{
++	if (txq->tso_hdrs_cached)
++		dma_sync_single_for_device(dev, txq->tso_hdrs_dma +
++					   index * TSO_HEADER_SIZE,
++					   length, DMA_TO_DEVICE);
++}
++
+ static inline int
+ txq_put_data_tso(struct net_device *dev, struct tx_queue *txq,
+ 		 struct sk_buff *skb, char *data, int length,
+@@ -777,6 +793,7 @@ txq_put_data_tso(struct net_device *dev, struct tx_queue *txq,
+ 		/* Copy unaligned small data fragment to TSO header data area */
+ 		memcpy(txq->tso_hdrs + tx_index * TSO_HEADER_SIZE,
+ 		       data, length);
++		txq_sync_tso_hdr(dev->dev.parent, txq, tx_index, length);
+ 		buf->mapping = DESC_DMA_MAP_NONE;
+ 		desc->buf_ptr = txq->tso_hdrs_dma
+ 			+ tx_index * TSO_HEADER_SIZE;
+@@ -833,6 +850,7 @@ txq_put_hdr_tso(struct sk_buff *skb, struct tx_queue *txq, int length,
+ 	 */
+ 	desc->l4i_chk = 0;
+ 
++	txq_sync_tso_hdr(mp->dev->dev.parent, txq, tx_index, hdr_len);
+ 	desc->byte_cnt = hdr_len;
+ 	desc->buf_ptr = txq->tso_hdrs_dma +
+ 			txq->tx_curr_desc * TSO_HEADER_SIZE;
+@@ -2137,6 +2155,46 @@ static void rxq_deinit(struct rx_queue *rxq)
+ 	kfree(rxq->rx_buf);
+ }
+ 
++/*
++ * For every TSO segment, the headers are copied and adjusted, that is some
++ * twenty small accesses, each of which goes to the DRAM in coherent memory.
++ * In cached memory it is one write of two or three cache lines.
++ */
++static int txq_alloc_tso_hdrs(struct tx_queue *txq)
++{
++	struct device *dev = txq_to_mp(txq)->dev->dev.parent;
++	size_t size = txq->tx_ring_size * TSO_HEADER_SIZE;
++
++	txq->tso_hdrs_cached = READ_ONCE(tso_cached_headers);
++	if (txq->tso_hdrs_cached) {
++		txq->tso_hdrs = dma_alloc_noncoherent(dev, size,
++						      &txq->tso_hdrs_dma,
++						      DMA_TO_DEVICE,
++						      GFP_KERNEL | __GFP_NOWARN);
++		if (txq->tso_hdrs)
++			return 0;
++		txq->tso_hdrs_cached = false;
++	}
++
++	txq->tso_hdrs = dma_alloc_coherent(dev, size, &txq->tso_hdrs_dma,
++					   GFP_KERNEL);
++	return txq->tso_hdrs ? 0 : -ENOMEM;
++}
++
++static void txq_free_tso_hdrs(struct tx_queue *txq)
++{
++	struct device *dev = txq_to_mp(txq)->dev->dev.parent;
++	size_t size = txq->tx_ring_size * TSO_HEADER_SIZE;
++
++	if (!txq->tso_hdrs)
++		return;
++	if (txq->tso_hdrs_cached)
++		dma_free_noncoherent(dev, size, txq->tso_hdrs,
++				     txq->tso_hdrs_dma, DMA_TO_DEVICE);
++	else
++		dma_free_coherent(dev, size, txq->tso_hdrs, txq->tso_hdrs_dma);
++}
++
+ static int txq_init(struct mv643xx_eth_private *mp, int index)
+ {
+ 	struct tx_queue *txq = mp->txq + index;
+@@ -2204,13 +2262,9 @@ static int txq_init(struct mv643xx_eth_private *mp, int index)
+ 	}
+ 
+ 	/* Allocate DMA buffers for TSO MAC/IP/TCP headers */
+-	txq->tso_hdrs = dma_alloc_coherent(mp->dev->dev.parent,
+-					   txq->tx_ring_size * TSO_HEADER_SIZE,
+-					   &txq->tso_hdrs_dma, GFP_KERNEL);
+-	if (txq->tso_hdrs == NULL) {
+-		ret = -ENOMEM;
++	ret = txq_alloc_tso_hdrs(txq);
++	if (ret)
+ 		goto err_free_tx_buf;
+-	}
+ 	skb_queue_head_init(&txq->tx_skb);
+ 
+ 	return 0;
+@@ -2243,10 +2297,7 @@ static void txq_deinit(struct tx_queue *txq)
+ 				  txq->tx_desc_area, txq->tx_desc_dma);
+ 	kfree(txq->tx_buf);
+ 
+-	if (txq->tso_hdrs)
+-		dma_free_coherent(mp->dev->dev.parent,
+-				  txq->tx_ring_size * TSO_HEADER_SIZE,
+-				  txq->tso_hdrs, txq->tso_hdrs_dma);
++	txq_free_tso_hdrs(txq);
+ }
+ 
+ 

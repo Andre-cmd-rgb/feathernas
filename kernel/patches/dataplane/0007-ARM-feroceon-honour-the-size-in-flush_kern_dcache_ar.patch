@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:46:30 +0100
+Subject: [PATCH 07/19] ARM: feroceon: honour the size in
+ flush_kern_dcache_area
+
+feroceon_range_flush_kern_dcache_area(), used on 88FR131 (Kirkwood) and
+88FR571, ignores its size argument and always flushes one page. That was
+correct while the function was called flush_kern_dcache_page(). Since the
+rename it is also the implementation of flush_kernel_vmap_range() and
+invalidate_kernel_vmap_range(), which are called for ranges of any size.
+
+The data cache of these CPUs is virtually tagged. For a vmalloc'ed buffer
+of more than a page, a device or a user of the linear mapping therefore
+sees stale memory after the first 4 KiB. XFS does this for its metadata
+buffers through bio_add_vmalloc(), ksmbd is about to do it for file data.
+The loop based feroceon_flush_kern_dcache_area() is not affected.
+
+Go through the range page by page. Interrupts are not blocked for longer
+than before, and no range operation goes over the end of a page. In the
+vmalloc area the next page is somewhere else in memory. For the L2 of these
+CPUs it is known that range operations look up only the first address, see
+cache-feroceon-l2.c. For the L1 I found no statement, and so far the kernel
+has used them on the linear mapping only.
+
+Fixes: 2c9b9c8490b6 ("ARM: add size argument to __cpuc_flush_dcache_page")
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mm/proc-feroceon.S | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mm/proc-feroceon.S b/arch/arm/mm/proc-feroceon.S
+index 7f08d06c9..cdcc81d43 100644
+--- a/arch/arm/mm/proc-feroceon.S
++++ b/arch/arm/mm/proc-feroceon.S
+@@ -260,12 +260,22 @@ SYM_FUNC_END(feroceon_flush_kern_dcache_area)
+ 	.align	5
+ SYM_TYPED_FUNC_START(feroceon_range_flush_kern_dcache_area)
+ 	mrs	r2, cpsr
+-	add	r1, r0, #PAGE_SZ - CACHE_DLINESIZE	@ top addr is inclusive
++	add	r1, r0, r1
++	sub	r1, r1, #1			@ top address is inclusive
++	bic	r0, r0, #CACHE_DLINESIZE - 1
++	cmp	r1, r0
++	movlo	r1, r0				@ no range with top < start
+ 	orr	r3, r2, #PSR_I_BIT
++1:	orr	ip, r0, #PAGE_SZ - CACHE_DLINESIZE	@ last line of the page
++	cmp	ip, r1
++	movhi	ip, r1
+ 	msr	cpsr_c, r3			@ disable interrupts
+ 	mcr	p15, 5, r0, c15, c15, 0		@ D clean/inv range start
+-	mcr	p15, 5, r1, c15, c15, 1		@ D clean/inv range top
++	mcr	p15, 5, ip, c15, c15, 1		@ D clean/inv range top
+ 	msr	cpsr_c, r2			@ restore interrupts
++	add	r0, ip, #CACHE_DLINESIZE
++	cmp	r0, r1
++	bls	1b
+ 	mov	r0, #0
+ 	mcr	p15, 0, r0, c7, c5, 0		@ invalidate I cache
+ 	mcr	p15, 0, r0, c7, c10, 4		@ drain WB

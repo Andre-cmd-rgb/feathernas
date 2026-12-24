@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:06:50 +0100
+Subject: [PATCH 15/19] net: mv643xx_eth: optionally reclaim whole packets
+
+To find out whether descriptors are finished, txq_reclaim() reads each of
+them from uncached memory. The MAC processes a ring in order, so it is
+enough to look at the last descriptor of every skb. For a full TSO packet
+that is one read instead of about a hundred.
+
+This relies on the MAC handing the descriptors back in order. The existing
+code does, too, for the packets in front of a finished one, but it would
+wait for a straggler where the new one frees its buffer. Make it depend on
+the parameter tx_reclaim_skb, which is off by default, until it has been
+tested on more machines.
+
+An error status in the middle of a TSO burst is no longer seen in this mode.
+It is only used for a counter and a message.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 61 +++++++++++++++++++---
+ 1 file changed, 55 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 91c639326..94bc6bc9e 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -58,6 +58,11 @@
+ static char mv643xx_eth_driver_name[] = "mv643xx_eth";
+ static char mv643xx_eth_driver_version[] = "1.4";
+ 
++static bool tx_reclaim_skb;
++module_param(tx_reclaim_skb, bool, 0644);
++MODULE_PARM_DESC(tx_reclaim_skb,
++		 "Look only at the last descriptor of a packet to see that it has been sent (default: N)");
++
+ 
+ /*
+  * Registers shared between all ports.
+@@ -337,6 +342,7 @@ struct tx_buf {
+ 	dma_addr_t dma;
+ 	u16 size;
+ 	u8 mapping;
++	bool last;		/* the last descriptor of the skb */
+ };
+ 
+ struct rx_queue {
+@@ -362,6 +368,8 @@ struct tx_queue {
+ 	int tx_desc_count;
+ 	int tx_curr_desc;
+ 	int tx_used_desc;
++	/* descriptors from tx_used_desc on that are known to be finished */
++	int tx_done_count;
+ 
+ 	int tx_stop_threshold;
+ 	int tx_wake_threshold;
+@@ -786,6 +794,7 @@ txq_put_data_tso(struct net_device *dev, struct tx_queue *txq,
+ 	}
+ 
+ 	cmd_sts = BUFFER_OWNED_BY_DMA;
++	buf->last = last_tcp && is_last;
+ 	if (last_tcp) {
+ 		/* last descriptor in the TCP packet */
+ 		cmd_sts |= ZERO_PADDING | TX_LAST_DESC;
+@@ -813,6 +822,7 @@ txq_put_hdr_tso(struct sk_buff *skb, struct tx_queue *txq, int length,
+ 	tx_index = txq->tx_curr_desc;
+ 	desc = &txq->tx_desc_area[tx_index];
+ 	txq->tx_buf[tx_index].mapping = DESC_DMA_MAP_NONE;
++	txq->tx_buf[tx_index].last = false;
+ 
+ 	ret = skb_tx_csum(mp, skb, &l4i_chk, &cmd_csum, length);
+ 	if (ret)
+@@ -946,6 +956,7 @@ static void txq_submit_frag_skb(struct tx_queue *txq, struct sk_buff *skb)
+ 			desc->cmd_sts = BUFFER_OWNED_BY_DMA;
+ 		}
+ 
++		buf->last = frag == nr_frags - 1;
+ 		buf->mapping = DESC_DMA_MAP_PAGE;
+ 		buf->size = skb_frag_size(this_frag);
+ 		buf->dma = skb_frag_dma_map(mp->dev->dev.parent,
+@@ -997,6 +1008,7 @@ static int txq_submit_skb(struct tx_queue *txq, struct sk_buff *skb,
+ 		length = skb->len;
+ 	}
+ 
++	buf->last = !nr_frags;
+ 	buf->mapping = DESC_DMA_MAP_SINGLE;
+ 	buf->size = length;
+ 	buf->dma = dma_map_single(mp->dev->dev.parent, skb->data,
+@@ -1119,6 +1131,30 @@ static void txq_kick(struct tx_queue *txq)
+ 	mp->work_tx_end &= ~(1 << txq->index);
+ }
+ 
++/*
++ * The MAC works through the ring in order, so if the last descriptor of an skb
++ * has been handed back, all of them have. A TSO packet can have more than a
++ * hundred, and looking at one costs an uncached read.
++ *
++ * Return the number of descriptors of the oldest skb if it has been sent.
++ */
++static int txq_skb_done(struct tx_queue *txq)
++{
++	int index = txq->tx_used_desc;
++	int count = 1;
++
++	while (!txq->tx_buf[index].last) {
++		if (count++ == txq->tx_desc_count)
++			return 0;
++		if (++index == txq->tx_ring_size)
++			index = 0;
++	}
++
++	if (txq->tx_desc_area[index].cmd_sts & BUFFER_OWNED_BY_DMA)
++		return 0;
++	return count;
++}
++
+ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ {
+ 	struct mv643xx_eth_private *mp = txq_to_mp(txq);
+@@ -1138,12 +1174,24 @@ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ 		desc = &txq->tx_desc_area[tx_index];
+ 		buf = &txq->tx_buf[tx_index];
+ 
+-		cmd_sts = desc->cmd_sts;
+-
+-		if (cmd_sts & BUFFER_OWNED_BY_DMA) {
+-			if (!force)
++		if (!force && !txq->tx_done_count && READ_ONCE(tx_reclaim_skb)) {
++			txq->tx_done_count = txq_skb_done(txq);
++			if (!txq->tx_done_count)
+ 				break;
+-			desc->cmd_sts = cmd_sts & ~BUFFER_OWNED_BY_DMA;
++		}
++
++		if (txq->tx_done_count) {
++			txq->tx_done_count--;
++			/* An error in the middle of a TSO burst goes unnoticed */
++			cmd_sts = buf->last ? desc->cmd_sts : 0;
++		} else {
++			cmd_sts = desc->cmd_sts;
++
++			if (cmd_sts & BUFFER_OWNED_BY_DMA) {
++				if (!force)
++					break;
++				desc->cmd_sts = cmd_sts & ~BUFFER_OWNED_BY_DMA;
++			}
+ 		}
+ 
+ 		txq->tx_used_desc = tx_index + 1;
+@@ -1160,7 +1208,7 @@ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ 			dma_unmap_single(mp->dev->dev.parent, buf->dma,
+ 					 buf->size, DMA_TO_DEVICE);
+ 
+-		if (cmd_sts & TX_ENABLE_INTERRUPT) {
++		if (buf->last) {
+ 			struct sk_buff *skb = __skb_dequeue(&txq->tx_skb);
+ 
+ 			if (!WARN_ON(!skb))
+@@ -2111,6 +2159,7 @@ static int txq_init(struct mv643xx_eth_private *mp, int index)
+ 	txq->tx_desc_count = 0;
+ 	txq->tx_curr_desc = 0;
+ 	txq->tx_used_desc = 0;
++	txq->tx_done_count = 0;
+ 
+ 	size = txq->tx_ring_size * sizeof(struct tx_desc);
+ 

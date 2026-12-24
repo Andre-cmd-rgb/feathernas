@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:07:09 +0100
+Subject: [PATCH 17/19] net: mv643xx_eth: optionally use napi_alloc_skb()
+
+GRO frees the sk_buff of every packet it merges into the per-CPU cache of
+NAPI. netdev_alloc_skb() does not take from there, so for each packet the
+driver allocates a new one from the slab, and the cached ones are returned
+to the slab in bulk.
+
+With the parameter rx_napi_skb, use napi_alloc_skb() in the poll function.
+The buffer needs one more cache line because of NET_IP_ALIGN, which this
+MAC does by itself.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 33 +++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 5aca77fcf..80af87c55 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -183,6 +183,11 @@ MODULE_PARM_DESC(tx_reclaim_skb,
+ #define MV643XX_MAX_TSO_SEGS 100
+ #define MV643XX_MAX_SKB_DESCS (MV643XX_MAX_TSO_SEGS * 2 + MAX_SKB_FRAGS)
+ 
++static bool rx_napi_skb;
++module_param(rx_napi_skb, bool, 0644);
++MODULE_PARM_DESC(rx_napi_skb,
++		 "Allocate receive buffers from the NAPI skb cache (default: N)");
++
+ static bool tso_cached_headers;
+ module_param(tso_cached_headers, bool, 0644);
+ MODULE_PARM_DESC(tso_cached_headers,
+@@ -628,6 +633,29 @@ static int rxq_process(struct rx_queue *rxq, int budget)
+ 	return rx;
+ }
+ 
++static struct sk_buff *rxq_alloc_skb(struct mv643xx_eth_private *mp)
++{
++	struct sk_buff *skb;
++
++	/* When the interface is opened this is called from process context */
++	if (READ_ONCE(rx_napi_skb) && in_serving_softirq()) {
++		skb = napi_alloc_skb(&mp->napi, mp->skb_size + SMP_CACHE_BYTES);
++		/*
++		 * It reserves NET_IP_ALIGN, but the MAC does that itself and
++		 * needs an aligned buffer. Start at the next cache line.
++		 */
++		if (skb)
++			skb_reserve(skb, PTR_ALIGN(skb->data, SMP_CACHE_BYTES) -
++					 skb->data);
++		return skb;
++	}
++
++	skb = netdev_alloc_skb(mp->dev, mp->skb_size);
++	if (skb && SKB_DMA_REALIGN)
++		skb_reserve(skb, SKB_DMA_REALIGN);
++	return skb;
++}
++
+ static int rxq_refill(struct rx_queue *rxq, int budget)
+ {
+ 	struct mv643xx_eth_private *mp = rxq_to_mp(rxq);
+@@ -641,16 +669,13 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 		struct rx_buf *rx_buf;
+ 		int size;
+ 
+-		skb = netdev_alloc_skb(mp->dev, mp->skb_size);
++		skb = rxq_alloc_skb(mp);
+ 
+ 		if (skb == NULL) {
+ 			mp->oom = 1;
+ 			goto oom;
+ 		}
+ 
+-		if (SKB_DMA_REALIGN)
+-			skb_reserve(skb, SKB_DMA_REALIGN);
+-
+ 		refilled++;
+ 		rxq->rx_desc_count++;
+ 

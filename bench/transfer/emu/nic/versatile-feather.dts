@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0
+/* versatile-pb plus the mv643xx-eth test model of our QEMU, see build-qemu.sh */
+#include "versatile-pb.dts"
+
+/ {
+	clocks {
+		tclk: tclk {
+			#clock-cells = <0>;
+			compatible = "fixed-clock";
+			clock-frequency = <200000000>;
+		};
+	};
+
+	feather-soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		interrupt-parent = <&vic>;
+		ranges;
+
+		ethernet-controller@10200000 {
+			compatible = "marvell,kirkwood-eth";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x10200000 0x4000>;
+			clocks = <&tclk>;
+			marvell,tx-checksum-limit = <1600>;
+
+			ethernet-port@0 {
+				compatible = "marvell,kirkwood-eth-port";
+				reg = <0>;
+				interrupts = <18>;
+				local-mac-address = [52 54 00 12 34 57];
+				speed = <1000>;
+				duplex = <1>;
+			};
+		};
+	};
+};

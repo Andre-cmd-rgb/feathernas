@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:49:17 +0100
+Subject: [PATCH 10/19] ksmbd: collect more data before waking the receiver
+
+The receive low-water mark of a socket is one byte. While a large WRITE
+request comes in, the connection thread is woken for every batch of packets
+from the device, copies some kilobytes and sleeps again. On a single CPU
+each round means two context switches, and the copy keeps being interrupted.
+
+Set the mark while a request of at least 64 KiB is received, limited to
+what is left of the request and to an eighth of the receive buffer, and
+reset it at the end. TCP still wakes the reader early if the window or the
+memory runs out.
+
+The parameter recv_batch changes the limit at run time, 0 switches it off.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/transport_tcp.c | 42 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index 743de2c4a..f54c0ad95 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -29,6 +29,14 @@ static LIST_HEAD(iface_list);
+ 
+ static int bind_additional_ifaces;
+ 
++static unsigned int recv_batch = SZ_128K;
++module_param(recv_batch, uint, 0644);
++MODULE_PARM_DESC(recv_batch,
++		 "Bytes to collect before waking the receiver of a large request, 0 to disable (default: 131072)");
++
++/* Requests below this size are received as they come in */
++#define KSMBD_TCP_LARGE_PDU	SZ_64K
++
+ struct tcp_transport {
+ 	struct ksmbd_transport		transport;
+ 	struct socket			*sock;
+@@ -340,6 +348,27 @@ static int ksmbd_tcp_run_kthread(struct interface *iface)
+ 	return 0;
+ }
+ 
++/*
++ * Without a low-water mark, the network stack wakes the connection thread for
++ * every batch of packets the device delivers. While the rest of a large request
++ * is due anyway, let more of it arrive first.
++ *
++ * @remaining must not be more than what is left of the current request, or the
++ * thread would wait for data the client never sends. The mark is kept far below
++ * the receive buffer to leave the sender room to continue in the meantime.
++ */
++static void ksmbd_tcp_set_rcvlowat(struct socket *sock, unsigned int remaining)
++{
++	struct sock *sk = sock->sk;
++	int val = min3(remaining, READ_ONCE(recv_batch),
++		       (unsigned int)READ_ONCE(sk->sk_rcvbuf) / 8);
++
++	sock_owned_by_me(sk);
++	val = max(val, 1);
++	if (val != sk->sk_rcvlowat && sock->ops->set_rcvlowat)
++		sock->ops->set_rcvlowat(sk, val);
++}
++
+ /**
+  * ksmbd_tcp_readv() - read data from socket in given iovec
+  * @t:			TCP transport instance
+@@ -361,6 +390,7 @@ static int ksmbd_tcp_readv(struct tcp_transport *t, struct kvec *iov_orig,
+ 	struct msghdr ksmbd_msg;
+ 	struct kvec *iov;
+ 	struct ksmbd_conn *conn = KSMBD_TRANS(t)->conn;
++	bool large = to_read >= KSMBD_TCP_LARGE_PDU;
+ 
+ 	iov = get_conn_iovec(t, nr_segs);
+ 	if (!iov)
+@@ -378,6 +408,12 @@ static int ksmbd_tcp_readv(struct tcp_transport *t, struct kvec *iov_orig,
+ 		}
+ 		segs = kvec_array_init(iov, iov_orig, nr_segs, total_read);
+ 
++		if (large) {
++			lock_sock(t->sock->sk);
++			ksmbd_tcp_set_rcvlowat(t->sock, to_read);
++			release_sock(t->sock->sk);
++		}
++
+ 		length = kernel_recvmsg(t->sock, &ksmbd_msg,
+ 					iov, segs, to_read, 0);
+ 
+@@ -407,6 +443,12 @@ static int ksmbd_tcp_readv(struct tcp_transport *t, struct kvec *iov_orig,
+ 			break;
+ 		}
+ 	}
++
++	if (large) {
++		lock_sock(t->sock->sk);
++		ksmbd_tcp_set_rcvlowat(t->sock, 1);
++		release_sock(t->sock->sk);
++	}
+ 	return total_read;
+ }
+ 

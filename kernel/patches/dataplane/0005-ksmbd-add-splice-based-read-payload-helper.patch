@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wang Zhaolong <wangzhaolong1@huawei.com>
+Date: Thu, 24 Dec 2026 00:44:57 +0100
+Subject: [PATCH 05/19] ksmbd: add splice-based read payload helper
+
+Add ksmbd_vfs_read_payload() to collect page-cache backed splice buffers
+into a bio_vec payload. The actor takes a reference to every page so the
+payload remains valid after the internal splice pipe is drained.
+
+Preserve the buffered READ path's directory, zero-length, access and
+byte-range lock semantics. Streams, non-regular files, O_DIRECT, DAX and
+files without splice_read support return -EOPNOTSUPP with the offset
+unchanged, allowing the caller to retry through kernel_read(). A short read
+before EOF is handled the same way to preserve the existing READ data path.
+
+Link: https://ratatoskr.run/lkml/2026/07/17249776/t [RFC 2/3]
+[feathernas: adapted to 6.18; keep the FMODE_READ check; allocate the vector
+ once, its size is known; call fsnotify_access() as kernel_read() does;
+ describe what a concurrent write or truncation means; if nothing at all was
+ read although this is not the end of the file, take the ordinary path
+ instead of telling the client that the file ends here.]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/vfs.c | 200 +++++++++++++++++++++++++++++++++++++++-----
+ fs/smb/server/vfs.h |   4 +
+ 2 files changed, 185 insertions(+), 19 deletions(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 3c04c6929..210f950b6 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -20,6 +20,8 @@
+ #include <linux/sched/xacct.h>
+ #include <linux/crc32c.h>
+ #include <linux/namei.h>
++#include <linux/net.h>
++#include <linux/pipe_fs_i.h>
+ #include <linux/splice.h>
+ 
+ #include "glob.h"
+@@ -360,6 +362,33 @@ static int check_lock_range(struct file *filp, loff_t start, loff_t end,
+ 	return error;
+ }
+ 
++static int ksmbd_vfs_check_read_access(struct ksmbd_work *work,
++				       struct ksmbd_file *fp)
++{
++	if (work->conn->connection_type &&
++	    !(fp->daccess & (FILE_READ_DATA_LE | FILE_EXECUTE_LE))) {
++		pr_err("no right to read(%pD)\n", fp->filp);
++		return -EACCES;
++	}
++	return 0;
++}
++
++static int ksmbd_vfs_check_read_range(struct ksmbd_work *work,
++				      struct ksmbd_file *fp, loff_t pos,
++				      size_t count)
++{
++	/* The access granted on open can include FILE_EXECUTE for a write-only file */
++	if (!(fp->filp->f_mode & FMODE_READ))
++		return -EACCES;
++
++	if (!work->tcon->posix_extensions &&
++	    check_lock_range(fp->filp, pos, pos + count - 1, READ)) {
++		pr_err("unable to read due to lock\n");
++		return -EAGAIN;
++	}
++	return 0;
++}
++
+ /**
+  * ksmbd_vfs_read() - vfs helper for smb file read
+  * @work:	smb work
+@@ -376,6 +405,7 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ 	struct file *filp = fp->filp;
+ 	ssize_t nbytes = 0;
+ 	struct inode *inode = file_inode(filp);
++	int ret;
+ 
+ 	if (S_ISDIR(inode->i_mode) && !ksmbd_stream_fd(fp))
+ 		return -EISDIR;
+@@ -383,29 +413,16 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ 	if (unlikely(count == 0))
+ 		return 0;
+ 
+-	if (work->conn->connection_type) {
+-		if (!(fp->daccess & (FILE_READ_DATA_LE | FILE_EXECUTE_LE))) {
+-			pr_err("no right to read(%pD)\n", fp->filp);
+-			return -EACCES;
+-		}
+-	}
++	ret = ksmbd_vfs_check_read_access(work, fp);
++	if (ret)
++		return ret;
+ 
+ 	if (ksmbd_stream_fd(fp))
+ 		return ksmbd_vfs_stream_read(fp, rbuf, pos, count);
+ 
+-	/* The access granted on open can include FILE_EXECUTE for a write-only file */
+-	if (!(filp->f_mode & FMODE_READ))
+-		return -EACCES;
+-
+-	if (!work->tcon->posix_extensions) {
+-		int ret;
+-
+-		ret = check_lock_range(filp, *pos, *pos + count - 1, READ);
+-		if (ret) {
+-			pr_err("unable to read due to lock\n");
+-			return -EAGAIN;
+-		}
+-	}
++	ret = ksmbd_vfs_check_read_range(work, fp, *pos, count);
++	if (ret)
++		return ret;
+ 
+ 	nbytes = kernel_read(filp, rbuf, count, pos);
+ 	if (nbytes < 0) {
+@@ -417,6 +434,151 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ 	return nbytes;
+ }
+ 
++static int ksmbd_read_payload_reserve(struct ksmbd_read_payload *payload,
++				      unsigned int nr_bvecs)
++{
++	unsigned int needed = payload->nr_bvecs + nr_bvecs;
++	unsigned int nr_alloc = payload->nr_alloc;
++	struct bio_vec *bvec;
++
++	if (nr_alloc >= needed)
++		return 0;
++
++	nr_alloc = max(needed, nr_alloc * 2);
++	bvec = kvrealloc(payload->bvec,
++			 array_size(nr_alloc, sizeof(*payload->bvec)),
++			 KSMBD_DEFAULT_GFP);
++	if (!bvec)
++		return -ENOMEM;
++	payload->bvec = bvec;
++	payload->nr_alloc = nr_alloc;
++	return 0;
++}
++
++static int ksmbd_read_payload_actor(struct pipe_inode_info *pipe,
++				    struct pipe_buffer *buf,
++				    struct splice_desc *sd)
++{
++	struct ksmbd_read_payload *payload = sd->u.data;
++	unsigned int offset = buf->offset, len = sd->len;
++	int ret;
++
++	ret = ksmbd_read_payload_reserve(payload,
++			DIV_ROUND_UP(offset_in_page(offset) + len, PAGE_SIZE));
++	if (ret)
++		return ret;
++
++	while (len) {
++		struct page *page = buf->page + offset / PAGE_SIZE;
++		unsigned int page_offset = offset_in_page(offset);
++		unsigned int bytes = min_t(unsigned int, len,
++					   PAGE_SIZE - page_offset);
++
++		if (!sendpage_ok(page))
++			return -EOPNOTSUPP;
++		get_page(page);
++		bvec_set_page(&payload->bvec[payload->nr_bvecs++], page,
++			      bytes, page_offset);
++		payload->len += bytes;
++		offset += bytes;
++		len -= bytes;
++	}
++	return sd->len;
++}
++
++static int ksmbd_direct_splice_actor(struct pipe_inode_info *pipe,
++				     struct splice_desc *sd)
++{
++	return __splice_from_pipe(pipe, sd, ksmbd_read_payload_actor);
++}
++
++/**
++ * ksmbd_vfs_read_payload() - collect file pages for an SMB READ response
++ * @work:	smb work
++ * @fp:		ksmbd file pointer
++ * @count:	read byte count
++ * @pos:	file position, advanced only on success
++ * @payload:	set to the payload if bytes were read, otherwise to NULL
++ *
++ * The payload refers to the pages of the page cache, nothing is copied. A
++ * write to the same range, or a truncation, that happens before the pages have
++ * been transmitted can show up in the response. That is the behaviour of
++ * sendfile() and of READ in nfsd, but it rules out using the payload for
++ * anything that is signed or encrypted.
++ *
++ * Return:	number of bytes read, or -EOPNOTSUPP with @pos unchanged when the
++ *		caller has to use ksmbd_vfs_read()
++ */
++int ksmbd_vfs_read_payload(struct ksmbd_work *work, struct ksmbd_file *fp,
++			   size_t count, loff_t *pos,
++			   struct ksmbd_read_payload **payload)
++{
++	struct file *filp = fp->filp;
++	struct ksmbd_read_payload *read_payload;
++	loff_t start = *pos;
++	struct splice_desc sd;
++	ssize_t nbytes;
++	int ret;
++
++	*payload = NULL;
++	if (ksmbd_stream_fd(fp) || !S_ISREG(file_inode(filp)->i_mode) ||
++	    (filp->f_flags & O_DIRECT) || IS_DAX(file_inode(filp)) ||
++	    !(filp->f_mode & FMODE_LSEEK) || !filp->f_op->splice_read)
++		return -EOPNOTSUPP;
++	if (unlikely(count == 0))
++		return 0;
++
++	ret = ksmbd_vfs_check_read_access(work, fp);
++	if (ret)
++		return ret;
++	ret = ksmbd_vfs_check_read_range(work, fp, start, count);
++	if (ret)
++		return ret;
++	ret = rw_verify_area(READ, filp, &start, count);
++	if (ret)
++		return ret;
++
++	read_payload = kzalloc(sizeof(*read_payload), KSMBD_DEFAULT_GFP);
++	if (!read_payload)
++		return -ENOMEM;
++	ret = ksmbd_read_payload_reserve(read_payload,
++			DIV_ROUND_UP(offset_in_page(start) + count, PAGE_SIZE));
++	if (ret) {
++		nbytes = ret;
++		goto out_free;
++	}
++
++	sd = (struct splice_desc) {
++		.total_len	= count,
++		.pos		= start,
++		.u.data		= read_payload,
++	};
++	nbytes = splice_direct_to_actor(filp, &sd, ksmbd_direct_splice_actor);
++	if (nbytes < 0)
++		goto out_free;
++	if (WARN_ON_ONCE(nbytes != read_payload->len) ||
++	    (nbytes < count && start + nbytes < i_size_read(file_inode(filp)))) {
++		/*
++		 * Short for another reason than the end of the file. That
++		 * includes nothing at all, which the client would take for it.
++		 */
++		nbytes = -EOPNOTSUPP;
++		goto out_free;
++	}
++	if (!nbytes)
++		goto out_free;
++
++	fsnotify_access(filp);
++	*pos = start + nbytes;
++	filp->f_pos = *pos;
++	*payload = read_payload;
++	return nbytes;
++
++out_free:
++	ksmbd_read_payload_release(read_payload);
++	return nbytes;
++}
++
+ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
+ 				  size_t count)
+ {
+diff --git a/fs/smb/server/vfs.h b/fs/smb/server/vfs.h
+index ca5048ebb..b814766b1 100644
+--- a/fs/smb/server/vfs.h
++++ b/fs/smb/server/vfs.h
+@@ -36,6 +36,7 @@ enum {
+ struct ksmbd_work;
+ struct ksmbd_file;
+ struct ksmbd_conn;
++struct ksmbd_read_payload;
+ 
+ struct ksmbd_dir_info {
+ 	const char	*name;
+@@ -79,6 +80,9 @@ int ksmbd_vfs_create(struct ksmbd_work *work, const char *name, umode_t mode);
+ int ksmbd_vfs_mkdir(struct ksmbd_work *work, const char *name, umode_t mode);
+ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ 		   loff_t *pos, char *rbuf);
++int ksmbd_vfs_read_payload(struct ksmbd_work *work, struct ksmbd_file *fp,
++			   size_t count, loff_t *pos,
++			   struct ksmbd_read_payload **payload);
+ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 		    char *buf, size_t count, loff_t *pos, bool sync,
+ 		    ssize_t *written);

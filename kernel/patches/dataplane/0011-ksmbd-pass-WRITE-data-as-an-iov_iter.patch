@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:49:41 +0100
+Subject: [PATCH 11/19] ksmbd: pass WRITE data as an iov_iter
+
+Let ksmbd_vfs_write() take an iov_iter, so that the data of a WRITE request
+does not have to be in one linear buffer. vfs_iter_write() does the same
+checks and calls the same write_iter() method as kernel_write().
+
+Named streams are stored as extended attributes and still need a linear
+buffer of at most 64 KiB. Allocate it there. No functional change.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 19 +++++++++++++------
+ fs/smb/server/vfs.c     | 25 ++++++++++++++++++++-----
+ fs/smb/server/vfs.h     |  2 +-
+ 3 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 6325d1c04..9450aaba4 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7581,6 +7581,8 @@ static ssize_t smb2_write_rdma_channel(struct ksmbd_work *work,
+ 				       struct ksmbd_file *fp,
+ 				       loff_t offset, size_t length, bool sync)
+ {
++	struct iov_iter iter;
++	struct kvec iov;
+ 	char *data_buf;
+ 	int ret;
+ 	ssize_t nbytes;
+@@ -7598,7 +7600,10 @@ static ssize_t smb2_write_rdma_channel(struct ksmbd_work *work,
+ 		return ret;
+ 	}
+ 
+-	ret = ksmbd_vfs_write(work, fp, data_buf, length, &offset, sync, &nbytes);
++	iov.iov_base = data_buf;
++	iov.iov_len = length;
++	iov_iter_kvec(&iter, ITER_SOURCE, &iov, 1, length);
++	ret = ksmbd_vfs_write(work, fp, &iter, &offset, sync, &nbytes);
+ 	kvfree(data_buf);
+ 	if (ret < 0)
+ 		return ret;
+@@ -7620,7 +7625,8 @@ int smb2_write(struct ksmbd_work *work)
+ 	loff_t offset;
+ 	size_t length;
+ 	ssize_t nbytes;
+-	char *data_buf;
++	struct iov_iter iter;
++	struct kvec iov;
+ 	bool writethrough = false, is_rdma_channel = false;
+ 	int err = 0;
+ 	unsigned int max_write_size = work->conn->vals->max_write_size;
+@@ -7714,13 +7720,14 @@ int smb2_write(struct ksmbd_work *work)
+ 			goto out;
+ 		}
+ 
+-		data_buf = (char *)(((char *)&req->hdr.ProtocolId) +
+-				    data_offset);
++		iov.iov_base = ((char *)&req->hdr.ProtocolId) + data_offset;
++		iov.iov_len = length;
++		iov_iter_kvec(&iter, ITER_SOURCE, &iov, 1, length);
+ 
+ 		ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 			    fp->filp, offset, length);
+-		err = ksmbd_vfs_write(work, fp, data_buf, length, &offset,
+-				      writethrough, &nbytes);
++		err = ksmbd_vfs_write(work, fp, &iter, &offset, writethrough,
++				      &nbytes);
+ 		if (err < 0)
+ 			goto out;
+ 	} else {
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 210f950b6..7a1773aa1 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -709,8 +709,7 @@ int ksmbd_vfs_stream_truncate(struct ksmbd_file *fp, loff_t newsize)
+  * ksmbd_vfs_write() - vfs helper for smb file write
+  * @work:	work
+  * @fp:		ksmbd file pointer
+- * @buf:	buf containing data for writing
+- * @count:	read byte count
++ * @from:	data to write
+  * @pos:	file pos
+  * @sync:	fsync after write
+  * @written:	number of bytes written
+@@ -718,10 +717,11 @@ int ksmbd_vfs_stream_truncate(struct ksmbd_file *fp, loff_t newsize)
+  * Return:	0 on success, otherwise error
+  */
+ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+-		    char *buf, size_t count, loff_t *pos, bool sync,
++		    struct iov_iter *from, loff_t *pos, bool sync,
+ 		    ssize_t *written)
+ {
+ 	struct file *filp;
++	size_t count = iov_iter_count(from);
+ 	loff_t	offset = *pos;
+ 	int err = 0;
+ 
+@@ -738,7 +738,22 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 	filp = fp->filp;
+ 
+ 	if (ksmbd_stream_fd(fp)) {
+-		err = ksmbd_vfs_stream_write(fp, buf, pos, count);
++		char *buf;
++
++		if (count > XATTR_SIZE_MAX) {
++			err = -EFBIG;
++			goto out;
++		}
++		buf = kvmalloc(count, KSMBD_DEFAULT_GFP);
++		if (!buf) {
++			err = -ENOMEM;
++			goto out;
++		}
++		if (copy_from_iter_full(buf, count, from))
++			err = ksmbd_vfs_stream_write(fp, buf, pos, count);
++		else
++			err = -EFAULT;
++		kvfree(buf);
+ 		if (!err)
+ 			*written = count;
+ 		goto out;
+@@ -759,7 +774,7 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 	/* Do we need to break any of a levelII oplock? */
+ 	smb_break_all_levII_oplock(work, fp, 1);
+ 
+-	err = kernel_write(filp, buf, count, pos);
++	err = vfs_iter_write(filp, from, pos, 0);
+ 	if (err < 0) {
+ 		ksmbd_debug(VFS, "smb write failed, err = %d\n", err);
+ 		goto out;
+diff --git a/fs/smb/server/vfs.h b/fs/smb/server/vfs.h
+index b814766b1..3e9263e41 100644
+--- a/fs/smb/server/vfs.h
++++ b/fs/smb/server/vfs.h
+@@ -84,7 +84,7 @@ int ksmbd_vfs_read_payload(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 			   size_t count, loff_t *pos,
+ 			   struct ksmbd_read_payload **payload);
+ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+-		    char *buf, size_t count, loff_t *pos, bool sync,
++		    struct iov_iter *from, loff_t *pos, bool sync,
+ 		    ssize_t *written);
+ int ksmbd_vfs_stream_truncate(struct ksmbd_file *fp, loff_t newsize);
+ int ksmbd_vfs_fsync(struct ksmbd_work *work, u64 fid, u64 p_id);

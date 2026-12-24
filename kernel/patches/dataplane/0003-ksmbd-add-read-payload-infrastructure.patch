@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wang Zhaolong <wangzhaolong1@huawei.com>
+Date: Thu, 24 Dec 2026 00:44:14 +0100
+Subject: [PATCH 03/19] ksmbd: add read payload infrastructure
+
+ksmbd currently copies SMB READ data into an allocated auxiliary buffer
+before sending the response. A splice-based path needs to keep page-backed
+file data separate from the SMB header while still accounting for it in the
+RFC1002 length.
+
+Add a work-owned READ payload made of bio_vecs and an ownership-transfer
+helper for response pinning. Add a transport operation and a TCP
+implementation that sends the header followed by the payload with
+MSG_SPLICE_PAGES while the connection lock prevents interleaving.
+
+Handle positive short sends and shut down the socket if a partially emitted
+PDU fails. The existing READ path remains unchanged until the payload
+collector is wired up.
+
+Link: https://ratatoskr.run/lkml/2026/07/17249776/t [RFC 1/3]
+[feathernas: adapted to 6.18; use ksmbd_conn_abort(); drop the payload when
+ set_smb2_rsp_status() replaces the response, which happens if the credit
+ accounting fails after the READ handler has succeeded. The archive of the
+ RFC hides the author's address, this is the one from his 2025 commits.]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/connection.c    | 18 +++++++---
+ fs/smb/server/connection.h    |  5 +++
+ fs/smb/server/ksmbd_work.c    | 44 ++++++++++++++++++++++++
+ fs/smb/server/ksmbd_work.h    | 17 ++++++++++
+ fs/smb/server/smb2pdu.c       |  3 ++
+ fs/smb/server/transport_tcp.c | 64 +++++++++++++++++++++++++++++++++++
+ 6 files changed, 146 insertions(+), 5 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index e8739b482..9ed4cb818 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -353,6 +353,7 @@ int ksmbd_conn_wait_idle_sess(struct ksmbd_conn *curr_conn,
+ int ksmbd_conn_write(struct ksmbd_work *work)
+ {
+ 	struct ksmbd_conn *conn = work->conn;
++	unsigned int pdu_len;
+ 	int sent;
+ 
+ 	if (!work->response_buf) {
+@@ -366,12 +367,19 @@ int ksmbd_conn_write(struct ksmbd_work *work)
+ 	if (!work->iov_idx)
+ 		return -EINVAL;
+ 
++	pdu_len = get_rfc1002_len(work->iov[0].iov_base) + 4;
++
+ 	ksmbd_conn_lock(conn);
+-	sent = conn->transport->ops->writev(conn->transport, work->iov,
+-			work->iov_cnt,
+-			get_rfc1002_len(work->iov[0].iov_base) + 4,
+-			work->need_invalidate_rkey,
+-			work->remote_key);
++	if (work->read_payload)
++		sent = conn->transport->ops->write_read_payload(conn->transport,
++				work->iov, work->iov_cnt,
++				pdu_len - work->read_payload->len,
++				work->read_payload);
++	else
++		sent = conn->transport->ops->writev(conn->transport, work->iov,
++				work->iov_cnt, pdu_len,
++				work->need_invalidate_rkey,
++				work->remote_key);
+ 	ksmbd_conn_unlock(conn);
+ 
+ 	if (sent < 0) {
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+index d6c116875..7b69f4097 100644
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -41,6 +41,7 @@ struct ksmbd_stats {
+ };
+ 
+ struct ksmbd_transport;
++struct ksmbd_read_payload;
+ 
+ struct ksmbd_conn {
+ 	struct smb_version_values	*vals;
+@@ -138,6 +139,10 @@ struct ksmbd_transport_ops {
+ 	int (*writev)(struct ksmbd_transport *t, struct kvec *iovs, int niov,
+ 		      int size, bool need_invalidate_rkey,
+ 		      unsigned int remote_key);
++	int (*write_read_payload)(struct ksmbd_transport *t,
++				  struct kvec *iovs, int niov,
++				  unsigned int head_len,
++				  struct ksmbd_read_payload *payload);
+ 	int (*rdma_read)(struct ksmbd_transport *t,
+ 			 void *buf, unsigned int len,
+ 			 struct smbdirect_buffer_descriptor_v1 *desc,
+diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
+index 4a71f46d7..feac0a0cf 100644
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -3,6 +3,7 @@
+  *   Copyright (C) 2019 Samsung Electronics Co., Ltd.
+  */
+ 
++#include <linux/bvec.h>
+ #include <linux/list.h>
+ #include <linux/mm.h>
+ #include <linux/slab.h>
+@@ -16,6 +17,19 @@
+ static struct kmem_cache *work_cache;
+ static struct workqueue_struct *ksmbd_wq;
+ 
++void ksmbd_read_payload_release(struct ksmbd_read_payload *payload)
++{
++	unsigned int i;
++
++	if (!payload)
++		return;
++
++	for (i = 0; i < payload->nr_bvecs; i++)
++		put_page(payload->bvec[i].bv_page);
++	kvfree(payload->bvec);
++	kfree(payload);
++}
++
+ struct ksmbd_work *ksmbd_alloc_work_struct(void)
+ {
+ 	struct ksmbd_work *work = kmem_cache_zalloc(work_cache, KSMBD_DEFAULT_GFP);
+@@ -51,6 +65,7 @@ void ksmbd_free_work_struct(struct ksmbd_work *work)
+ 		list_del(&ar->entry);
+ 		kfree(ar);
+ 	}
++	ksmbd_read_payload_release(work->read_payload);
+ 
+ 	kfree(work->tr_buf);
+ 	kvfree(work->request_buf);
+@@ -164,6 +179,35 @@ int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+ 	return __ksmbd_iov_pin_rsp(work, ib, len, aux_buf, aux_size);
+ }
+ 
++/**
++ * ksmbd_iov_pin_rsp_read_payload() - attach a page-backed READ payload
++ * @work:	smb work that owns the response
++ * @ib:		response header
++ * @len:	response header length
++ * @payload:	payload, owned by @work once this function succeeds
++ *
++ * Nothing may be added to the response after the payload.
++ *
++ * Return:	0 on success, otherwise a negative error and the caller still
++ *		owns @payload
++ */
++int ksmbd_iov_pin_rsp_read_payload(struct ksmbd_work *work, void *ib, int len,
++				   struct ksmbd_read_payload *payload)
++{
++	int ret;
++
++	if (WARN_ON_ONCE(work->read_payload))
++		return -EINVAL;
++
++	ret = __ksmbd_iov_pin_rsp(work, ib, len, NULL, 0);
++	if (ret)
++		return ret;
++
++	inc_rfc1001_len(work->iov[0].iov_base, payload->len);
++	work->read_payload = payload;
++	return 0;
++}
++
+ int allocate_interim_rsp_buf(struct ksmbd_work *work)
+ {
+ 	work->response_buf = kzalloc(MAX_CIFS_SMALL_BUFFER_SIZE, KSMBD_DEFAULT_GFP);
+diff --git a/fs/smb/server/ksmbd_work.h b/fs/smb/server/ksmbd_work.h
+index d36393ff8..8c004ba7a 100644
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -12,6 +12,7 @@
+ struct ksmbd_conn;
+ struct ksmbd_session;
+ struct ksmbd_tree_connect;
++struct bio_vec;
+ 
+ enum {
+ 	KSMBD_WORK_ACTIVE = 0,
+@@ -24,6 +25,17 @@ struct aux_read {
+ 	struct list_head entry;
+ };
+ 
++/*
++ * File data of a READ response that is handed to the transport as pages. Every
++ * bio_vec holds one page reference, whatever its length.
++ */
++struct ksmbd_read_payload {
++	struct bio_vec		*bvec;
++	unsigned int		nr_bvecs;
++	unsigned int		nr_alloc;
++	size_t			len;
++};
++
+ /* one of these for every pending CIFS request at the connection */
+ struct ksmbd_work {
+ 	/* Server corresponding to this mid */
+@@ -37,6 +49,8 @@ struct ksmbd_work {
+ 	void                            *response_buf;
+ 
+ 	struct list_head		aux_read_list;
++	/* Sent after everything in @iov, always the end of the message */
++	struct ksmbd_read_payload	*read_payload;
+ 
+ 	struct kvec			*iov;
+ 	int				iov_alloc_cnt;
+@@ -129,6 +143,9 @@ void ksmbd_workqueue_destroy(void);
+ bool ksmbd_queue_work(struct ksmbd_work *work);
+ int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+ 			   void *aux_buf, unsigned int aux_size);
++int ksmbd_iov_pin_rsp_read_payload(struct ksmbd_work *work, void *ib, int len,
++				   struct ksmbd_read_payload *payload);
++void ksmbd_read_payload_release(struct ksmbd_read_payload *payload);
+ int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len);
+ int allocate_interim_rsp_buf(struct ksmbd_work *work);
+ #endif /* __KSMBD_WORK_H__ */
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index bb54258c8..3fc36463e 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -250,6 +250,9 @@ void set_smb2_rsp_status(struct ksmbd_work *work, __le32 err)
+ 	work->iov_idx = 0;
+ 	work->iov_cnt = 0;
+ 	work->next_smb2_rcv_hdr_off = 0;
++	/* The error replaces the response, a READ payload is no part of it */
++	ksmbd_read_payload_release(work->read_payload);
++	work->read_payload = NULL;
+ 	smb2_set_err_rsp(work);
+ }
+ 
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index 83ccf9224..b470ae7a0 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -441,6 +441,69 @@ static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
+ 	return kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
+ }
+ 
++static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
++			       unsigned int flags)
++{
++	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL | flags };
++	int sent = 0;
++
++	while (iov_iter_count(iter)) {
++		int ret;
++
++		msg.msg_iter = *iter;
++		ret = sock_sendmsg(sock, &msg);
++		if (ret <= 0)
++			return ret ?: -EPIPE;
++		iov_iter_advance(iter, ret);
++		sent += ret;
++	}
++	return sent;
++}
++
++/**
++ * ksmbd_tcp_write_read_payload() - send a READ response with a page payload
++ * @t:		TCP transport instance
++ * @iov:	RFC1002 length and SMB2 headers
++ * @nvecs:	number of segments in @iov
++ * @head_len:	number of bytes in @iov
++ * @payload:	pages with the file data
++ *
++ * The headers are copied into the socket. The payload pages are not: TCP takes
++ * its own references and the network device reads the pages when it transmits
++ * them, as sendfile() does.
++ *
++ * Return:	number of bytes sent, otherwise error number
++ */
++static int ksmbd_tcp_write_read_payload(struct ksmbd_transport *t,
++					struct kvec *iov, int nvecs,
++					unsigned int head_len,
++					struct ksmbd_read_payload *payload)
++{
++	struct tcp_transport *tcp = TCP_TRANS(t);
++	struct iov_iter iter;
++	int ret;
++
++	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, head_len);
++	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_MORE);
++	if (ret < 0)
++		goto err;
++
++	iov_iter_bvec(&iter, ITER_SOURCE, payload->bvec, payload->nr_bvecs,
++		      payload->len);
++	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_SPLICE_PAGES);
++	if (ret < 0)
++		goto err;
++	return head_len + ret;
++
++err:
++	/*
++	 * Part of the message may have been sent already. The client would
++	 * take the next response for the rest of it, so give up the connection.
++	 */
++	ksmbd_conn_abort(t->conn);
++	return ret;
++}
++
+ static void ksmbd_tcp_disconnect(struct ksmbd_transport *t)
+ {
+ 	free_transport(TCP_TRANS(t));
+@@ -722,6 +785,7 @@ int ksmbd_tcp_set_interfaces(char *ifc_list, int ifc_list_sz)
+ static const struct ksmbd_transport_ops ksmbd_tcp_transport_ops = {
+ 	.read		= ksmbd_tcp_read,
+ 	.writev		= ksmbd_tcp_writev,
++	.write_read_payload = ksmbd_tcp_write_read_payload,
+ 	.disconnect	= ksmbd_tcp_disconnect,
+ 	.shutdown	= ksmbd_tcp_shutdown,
+ 	.free_transport = ksmbd_tcp_free_transport,

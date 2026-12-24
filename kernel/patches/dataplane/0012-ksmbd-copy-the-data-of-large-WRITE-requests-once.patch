@@ -1,0 +1,741 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:51:05 +0100
+Subject: [PATCH 12/19] ksmbd: copy the data of large WRITE requests once
+
+ksmbd receives a whole request into one buffer and then writes the data in
+it to the file. Each byte is copied twice, from the socket buffers into the
+request buffer and from there into the page cache. The data has to come out
+of the DRAM for the first copy, and for a request of a megabyte also for
+the second one. On a CPU with a slow memory interface these copies are the
+largest part of the cost of a WRITE.
+
+Read the header of a request first. If it is a WRITE of 64 KiB or more
+that nothing but the file system has to look at, that is, not signed, not
+encrypted and not part of a compound, take the socket buffers with the data
+out of the receive queue as they are, describe the data as a bio_vec array,
+and pass that to vfs_iter_write(). The file system then copies directly
+from the memory the network device has written to. Nothing changes for it, a
+write can still be short, fail, or be a write to any file system.
+
+The socket no longer accounts for buffers that are held this way. A buffer
+is only kept if it takes at most twice the memory of the data in it. Other
+data, like that of a client that sends tiny segments, is copied to pages,
+so that a request cannot use much more memory than before. The buffers are
+released before the response is sent.
+
+If a named pipe is the target, the request is put together in one buffer
+again. It replaces the old one under the lock that smb2_cancel() holds when
+it looks at the requests of other workers. Named streams use the linear buffer that the previous change added.
+
+The parameter direct_write switches it off at run time.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/connection.c    | 101 ++++++++++++-
+ fs/smb/server/connection.h    |   5 +
+ fs/smb/server/ksmbd_work.c    |  39 +++++
+ fs/smb/server/ksmbd_work.h    |  23 +++
+ fs/smb/server/server.c        |   2 +
+ fs/smb/server/smb2pdu.c       |  56 ++++++-
+ fs/smb/server/transport_tcp.c | 267 ++++++++++++++++++++++++++++++++++
+ 7 files changed, 484 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index 07e19a546..41e72d7a1 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -16,6 +16,14 @@
+ #include "transport_tcp.h"
+ #include "transport_rdma.h"
+ 
++static bool direct_write = true;
++module_param(direct_write, bool, 0644);
++MODULE_PARM_DESC(direct_write,
++		 "Copy the data of large unsigned WRITE requests once instead of twice (default: Y)");
++
++/* Below this, handling the socket buffers does not pay off against copying */
++#define KSMBD_WRITE_PAYLOAD_MIN_IO_SIZE	SZ_64K
++
+ static DEFINE_MUTEX(init_lock);
+ 
+ static struct ksmbd_conn_ops default_conn_ops;
+@@ -122,6 +130,7 @@ void ksmbd_conn_free(struct ksmbd_conn *conn)
+ 	 */
+ 	xa_destroy(&conn->sessions);
+ 	kvfree(conn->request_buf);
++	ksmbd_write_payload_free(conn->write_payload);
+ 	kfree(conn->preauth_info);
+ 	kfree(conn->mechToken);
+ 	ksmbd_preauth_session_destroy(conn);
+@@ -454,6 +463,64 @@ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
+ #define SMB2_TRANSFORM_MIN_SUPPORTED_PDU_SIZE	\
+ 	(sizeof(struct smb2_transform_hdr) + sizeof(struct smb2_hdr))
+ 
++/*
++ * The data of a WRITE request can stay where it is if nothing needs to look at
++ * it but the file system: not for a signature, nor as part of a compound.
++ * Encrypted requests start with a transform header and do not get here.
++ */
++static bool ksmbd_is_plain_write(const struct smb2_write_req *req,
++				 unsigned int pdu_size)
++{
++	return req->hdr.ProtocolId == SMB2_PROTO_NUMBER &&
++	       req->hdr.StructureSize == SMB2_HEADER_STRUCTURE_SIZE &&
++	       req->hdr.Command == SMB2_WRITE &&
++	       !req->hdr.NextCommand &&
++	       !(req->hdr.Flags & (SMB2_FLAGS_SIGNED |
++				   SMB2_FLAGS_RELATED_OPERATIONS |
++				   SMB2_FLAGS_SERVER_TO_REDIR)) &&
++	       req->Channel == SMB2_CHANNEL_NONE &&
++	       le16_to_cpu(req->DataOffset) == sizeof(*req) &&
++	       le32_to_cpu(req->Length) <= pdu_size - sizeof(*req);
++}
++
++/**
++ * ksmbd_conn_read_write_req() - receive a WRITE request without its data
++ * @conn:	connection instance
++ * @rfc1002:	length field in front of the message
++ * @req:	header of the request, already received
++ * @pdu_size:	size of the message
++ *
++ * Afterwards @conn->request_buf has the header and @conn->write_payload the
++ * data.
++ *
++ * Return:	0 on success, otherwise error number
++ */
++static int ksmbd_conn_read_write_req(struct ksmbd_conn *conn,
++				     const char *rfc1002,
++				     const struct smb2_write_req *req,
++				     unsigned int pdu_size)
++{
++	struct ksmbd_transport *t = conn->transport;
++	unsigned int data_size = pdu_size - sizeof(*req);
++	int ret;
++
++	/* Zeroed, because it has to end with the implied bcc[0] */
++	conn->request_buf = kvzalloc(4 + sizeof(*req) + 1, KSMBD_DEFAULT_GFP);
++	conn->write_payload = ksmbd_write_payload_alloc(data_size);
++	if (!conn->request_buf || !conn->write_payload)
++		return -ENOMEM;
++
++	memcpy(conn->request_buf, rfc1002, 4);
++	memcpy(conn->request_buf + 4, req, sizeof(*req));
++
++	ret = t->ops->read_payload(t, conn->write_payload, data_size, 2);
++	if (ret < 0) {
++		pr_err("sock_read failed: %d\n", ret);
++		return ret;
++	}
++	return 0;
++}
++
+ /**
+  * ksmbd_conn_handler_loop() - session thread to listen on new smb requests
+  * @p:		connection instance
+@@ -466,7 +533,8 @@ int ksmbd_conn_handler_loop(void *p)
+ {
+ 	struct ksmbd_conn *conn = (struct ksmbd_conn *)p;
+ 	struct ksmbd_transport *t = conn->transport;
+-	unsigned int pdu_size, max_allowed_pdu_size, max_req;
++	unsigned int pdu_size, max_allowed_pdu_size, max_req, head_len;
++	struct smb2_write_req head;
+ 	__le32 proto;
+ 	char hdr_buf[4] = {0,};
+ 	int size;
+@@ -486,6 +554,8 @@ int ksmbd_conn_handler_loop(void *p)
+ 
+ 		kvfree(conn->request_buf);
+ 		conn->request_buf = NULL;
++		ksmbd_write_payload_free(conn->write_payload);
++		conn->write_payload = NULL;
+ 
+ recheck:
+ 		if (atomic_read(&conn->req_running) + 1 > max_req) {
+@@ -523,6 +593,22 @@ int ksmbd_conn_handler_loop(void *p)
+ 		if (pdu_size < SMB1_MIN_SUPPORTED_PDU_SIZE)
+ 			break;
+ 
++		head_len = 0;
++		if (pdu_size >= KSMBD_WRITE_PAYLOAD_MIN_IO_SIZE &&
++		    ksmbd_conn_good(conn) && t->ops->read_payload &&
++		    READ_ONCE(direct_write)) {
++			head_len = sizeof(head);
++			size = t->ops->read(t, (char *)&head, head_len, 2);
++			if (size != head_len)
++				break;
++			if (ksmbd_is_plain_write(&head, pdu_size)) {
++				if (ksmbd_conn_read_write_req(conn, hdr_buf,
++							      &head, pdu_size))
++					break;
++				goto process;
++			}
++		}
++
+ 		/* 4 for rfc1002 length field */
+ 		/* 1 for implied bcc[0] */
+ 		size = pdu_size + 4 + 1;
+@@ -532,23 +618,26 @@ int ksmbd_conn_handler_loop(void *p)
+ 
+ 		conn->request_buf[pdu_size + 4] = 0;
+ 		memcpy(conn->request_buf, hdr_buf, sizeof(hdr_buf));
++		memcpy(conn->request_buf + 4, &head, head_len);
+ 
+ 		/*
+-		 * We already read 4 bytes to find out PDU size, now
+-		 * read in PDU
++		 * We already read 4 bytes to find out PDU size, and maybe the
++		 * header, now read in PDU
+ 		 */
+-		size = t->ops->read(t, conn->request_buf + 4, pdu_size, 2);
++		size = t->ops->read(t, conn->request_buf + 4 + head_len,
++				    pdu_size - head_len, 2);
+ 		if (size < 0) {
+ 			pr_err("sock_read failed: %d\n", size);
+ 			break;
+ 		}
+ 
+-		if (size != pdu_size) {
++		if (size != pdu_size - head_len) {
+ 			pr_err("PDU error. Read: %d, Expected: %d\n",
+-			       size, pdu_size);
++			       size, pdu_size - head_len);
+ 			continue;
+ 		}
+ 
++process:
+ 		if (!ksmbd_smb_request(conn))
+ 			break;
+ 
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+index 7b69f4097..eda2d614d 100644
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -42,6 +42,7 @@ struct ksmbd_stats {
+ 
+ struct ksmbd_transport;
+ struct ksmbd_read_payload;
++struct ksmbd_write_payload;
+ 
+ struct ksmbd_conn {
+ 	struct smb_version_values	*vals;
+@@ -60,6 +61,7 @@ struct ksmbd_conn {
+ 	};
+ 	unsigned int			inet_hash;
+ 	char				*request_buf;
++	struct ksmbd_write_payload	*write_payload;
+ 	struct ksmbd_transport		*transport;
+ 	struct nls_table		*local_nls;
+ 	struct unicode_map		*um;
+@@ -136,6 +138,9 @@ struct ksmbd_transport_ops {
+ 	void (*shutdown)(struct ksmbd_transport *t);
+ 	int (*read)(struct ksmbd_transport *t, char *buf,
+ 		    unsigned int size, int max_retries);
++	int (*read_payload)(struct ksmbd_transport *t,
++			    struct ksmbd_write_payload *payload,
++			    unsigned int size, int max_retries);
+ 	int (*writev)(struct ksmbd_transport *t, struct kvec *iovs, int niov,
+ 		      int size, bool need_invalidate_rkey,
+ 		      unsigned int remote_key);
+diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
+index fd4266bad..0d5aae128 100644
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -32,6 +32,44 @@ void ksmbd_read_payload_release(struct ksmbd_read_payload *payload)
+ 	kfree(payload);
+ }
+ 
++struct ksmbd_write_payload *ksmbd_write_payload_alloc(size_t len)
++{
++	struct ksmbd_write_payload *payload;
++
++	payload = kzalloc(sizeof(*payload), KSMBD_DEFAULT_GFP);
++	if (!payload)
++		return NULL;
++
++	__skb_queue_head_init(&payload->skbs);
++	INIT_LIST_HEAD(&payload->pages);
++	/* Enough for full Ethernet frames, it grows if they are smaller */
++	payload->nr_alloc = DIV_ROUND_UP(len, 1024) + 2;
++	payload->bvec = kvmalloc_array(payload->nr_alloc,
++				       sizeof(*payload->bvec),
++				       KSMBD_DEFAULT_GFP);
++	if (!payload->bvec) {
++		kfree(payload);
++		return NULL;
++	}
++	return payload;
++}
++
++void ksmbd_write_payload_free(struct ksmbd_write_payload *payload)
++{
++	struct page *page, *tmp;
++
++	if (!payload)
++		return;
++
++	__skb_queue_purge(&payload->skbs);
++	list_for_each_entry_safe(page, tmp, &payload->pages, lru) {
++		list_del(&page->lru);
++		__free_page(page);
++	}
++	kvfree(payload->bvec);
++	kfree(payload);
++}
++
+ struct ksmbd_work *ksmbd_alloc_work_struct(void)
+ {
+ 	struct ksmbd_work *work = kmem_cache_zalloc(work_cache, KSMBD_DEFAULT_GFP);
+@@ -68,6 +106,7 @@ void ksmbd_free_work_struct(struct ksmbd_work *work)
+ 		kfree(ar);
+ 	}
+ 	ksmbd_read_payload_release(work->read_payload);
++	ksmbd_write_payload_free(work->write_payload);
+ 
+ 	kfree(work->tr_buf);
+ 	kvfree(work->request_buf);
+diff --git a/fs/smb/server/ksmbd_work.h b/fs/smb/server/ksmbd_work.h
+index cbd20bb8b..e40066bdd 100644
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -7,12 +7,14 @@
+ #define __KSMBD_WORK_H__
+ 
+ #include <linux/ctype.h>
++#include <linux/skbuff.h>
+ #include <linux/workqueue.h>
+ 
+ struct ksmbd_conn;
+ struct ksmbd_session;
+ struct ksmbd_tree_connect;
+ struct bio_vec;
++struct page;
+ 
+ enum {
+ 	KSMBD_WORK_ACTIVE = 0,
+@@ -36,6 +38,23 @@ struct ksmbd_read_payload {
+ 	size_t			len;
+ };
+ 
++/*
++ * File data of a WRITE request that stays in the socket buffers it arrived in,
++ * see ksmbd_tcp_read_payload(). The vector describes @len bytes in total.
++ */
++struct ksmbd_write_payload {
++	/* Clones that keep the memory behind the vector */
++	struct sk_buff_head	skbs;
++	/* Pages for data that was not worth keeping a socket buffer for */
++	struct list_head	pages;
++	unsigned int		last_page_used;
++
++	struct bio_vec		*bvec;
++	unsigned int		nr_bvecs;
++	unsigned int		nr_alloc;
++	size_t			len;
++};
++
+ /* one of these for every pending CIFS request at the connection */
+ struct ksmbd_work {
+ 	/* Server corresponding to this mid */
+@@ -45,6 +64,8 @@ struct ksmbd_work {
+ 
+ 	/* Pointer to received SMB header */
+ 	void                            *request_buf;
++	/* If set, @request_buf ends where the data of a WRITE begins */
++	struct ksmbd_write_payload	*write_payload;
+ 	/* Response buffer */
+ 	void                            *response_buf;
+ 
+@@ -149,6 +170,8 @@ int ksmbd_iov_pin_rsp_read_payload(struct ksmbd_work *work, void *ib, int len,
+ 				   struct ksmbd_read_payload *payload);
+ void ksmbd_read_payload_release(struct ksmbd_read_payload *payload);
+ void ksmbd_work_splice_buf(struct ksmbd_work *work);
++struct ksmbd_write_payload *ksmbd_write_payload_alloc(size_t len);
++void ksmbd_write_payload_free(struct ksmbd_write_payload *payload);
+ int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len);
+ int allocate_interim_rsp_buf(struct ksmbd_work *work);
+ #endif /* __KSMBD_WORK_H__ */
+diff --git a/fs/smb/server/server.c b/fs/smb/server/server.c
+index ba625b52c..110e2ac3b 100644
+--- a/fs/smb/server/server.c
++++ b/fs/smb/server/server.c
+@@ -323,6 +323,8 @@ static int queue_ksmbd_work(struct ksmbd_conn *conn)
+ 	work->conn = conn;
+ 	work->request_buf = conn->request_buf;
+ 	conn->request_buf = NULL;
++	work->write_payload = conn->write_payload;
++	conn->write_payload = NULL;
+ 
+ 	ksmbd_conn_enqueue_request(work);
+ 	ksmbd_conn_r_count_inc(conn);
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 9450aaba4..a23e8ccbf 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7611,6 +7611,40 @@ static ssize_t smb2_write_rdma_channel(struct ksmbd_work *work,
+ 	return nbytes;
+ }
+ 
++/* Append the data of a WRITE request to its header, as other requests have it */
++static int smb2_linearize_write(struct ksmbd_work *work)
++{
++	struct ksmbd_write_payload *payload = work->write_payload;
++	size_t size = get_rfc1002_len(work->request_buf) + 4;
++	size_t head_len = size - payload->len;
++	struct iov_iter iter;
++	char *buf, *old;
++
++	/* 1 for implied bcc[0] */
++	buf = kvmalloc(size + 1, KSMBD_DEFAULT_GFP);
++	if (!buf)
++		return -ENOMEM;
++
++	memcpy(buf, work->request_buf, head_len);
++	iov_iter_bvec(&iter, ITER_SOURCE, payload->bvec, payload->nr_bvecs,
++		      payload->len);
++	if (!copy_from_iter_full(buf + head_len, payload->len, &iter)) {
++		kvfree(buf);
++		return -EFAULT;
++	}
++	buf[size] = 0;
++
++	/* smb2_cancel() looks at the requests of the other workers */
++	spin_lock(&work->conn->request_lock);
++	old = work->request_buf;
++	work->request_buf = buf;
++	spin_unlock(&work->conn->request_lock);
++	kvfree(old);
++	ksmbd_write_payload_free(payload);
++	work->write_payload = NULL;
++	return 0;
++}
++
+ /**
+  * smb2_write() - handler for smb2 write from file
+  * @work:	smb work containing write command buffer
+@@ -7637,6 +7671,11 @@ int smb2_write(struct ksmbd_work *work)
+ 
+ 	if (test_share_config_flag(work->tcon->share_conf, KSMBD_SHARE_FLAG_PIPE)) {
+ 		ksmbd_debug(SMB, "IPC pipe write request\n");
++		if (work->write_payload) {
++			err = smb2_linearize_write(work);
++			if (err)
++				goto out;
++		}
+ 		return smb2_write_pipe(work);
+ 	}
+ 
+@@ -7720,14 +7759,25 @@ int smb2_write(struct ksmbd_work *work)
+ 			goto out;
+ 		}
+ 
+-		iov.iov_base = ((char *)&req->hdr.ProtocolId) + data_offset;
+-		iov.iov_len = length;
+-		iov_iter_kvec(&iter, ITER_SOURCE, &iov, 1, length);
++		if (work->write_payload) {
++			/* It starts at data_offset, see ksmbd_is_plain_write() */
++			iov_iter_bvec(&iter, ITER_SOURCE,
++				      work->write_payload->bvec,
++				      work->write_payload->nr_bvecs, length);
++		} else {
++			iov.iov_base = ((char *)&req->hdr.ProtocolId) +
++				       data_offset;
++			iov.iov_len = length;
++			iov_iter_kvec(&iter, ITER_SOURCE, &iov, 1, length);
++		}
+ 
+ 		ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 			    fp->filp, offset, length);
+ 		err = ksmbd_vfs_write(work, fp, &iter, &offset, writethrough,
+ 				      &nbytes);
++		/* Give the memory back to the network before sending */
++		ksmbd_write_payload_free(work->write_payload);
++		work->write_payload = NULL;
+ 		if (err < 0)
+ 			goto out;
+ 	} else {
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index f54c0ad95..c83ff4b4d 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -473,6 +473,272 @@ static int ksmbd_tcp_read(struct ksmbd_transport *t, char *buf,
+ 	return ksmbd_tcp_readv(TCP_TRANS(t), &iov, 1, to_read, max_retries);
+ }
+ 
++static struct bio_vec *ksmbd_write_payload_next(struct ksmbd_write_payload *p)
++{
++	if (p->nr_bvecs == p->nr_alloc) {
++		unsigned int nr_alloc = p->nr_alloc * 2;
++		struct bio_vec *bvec;
++
++		bvec = kvrealloc(p->bvec, array_size(nr_alloc, sizeof(*bvec)),
++				 KSMBD_DEFAULT_GFP);
++		if (!bvec)
++			return NULL;
++		p->bvec = bvec;
++		p->nr_alloc = nr_alloc;
++	}
++	return &p->bvec[p->nr_bvecs++];
++}
++
++/* Describe @len bytes at @offset of @skb without copying them */
++static int ksmbd_write_payload_map(struct ksmbd_write_payload *p,
++				   struct sk_buff *skb, unsigned int offset,
++				   unsigned int len, int level)
++{
++	struct sk_buff *frag_skb;
++	struct bio_vec *bv;
++	unsigned int bytes;
++	int i, ret;
++
++	if (offset < skb_headlen(skb)) {
++		bytes = min(len, skb_headlen(skb) - offset);
++		bv = ksmbd_write_payload_next(p);
++		if (!bv)
++			return -ENOMEM;
++		bvec_set_virt(bv, skb->data + offset, bytes);
++		offset += bytes;
++		len -= bytes;
++	}
++	offset -= skb_headlen(skb);
++
++	for (i = 0; len && i < skb_shinfo(skb)->nr_frags; i++) {
++		const skb_frag_t *frag = &skb_shinfo(skb)->frags[i];
++
++		if (offset >= skb_frag_size(frag)) {
++			offset -= skb_frag_size(frag);
++			continue;
++		}
++		bytes = min(len, skb_frag_size(frag) - offset);
++		bv = ksmbd_write_payload_next(p);
++		if (!bv)
++			return -ENOMEM;
++		bvec_set_page(bv, skb_frag_page(frag), bytes,
++			      skb_frag_off(frag) + offset);
++		offset = 0;
++		len -= bytes;
++	}
++
++	skb_walk_frags(skb, frag_skb) {
++		if (!len)
++			break;
++		if (offset >= frag_skb->len) {
++			offset -= frag_skb->len;
++			continue;
++		}
++		/* GRO makes one level, leave anything unusual to skb_copy_bits() */
++		if (level)
++			return -EOPNOTSUPP;
++		bytes = min(len, frag_skb->len - offset);
++		ret = ksmbd_write_payload_map(p, frag_skb, offset, bytes,
++					      level + 1);
++		if (ret)
++			return ret;
++		offset = 0;
++		len -= bytes;
++	}
++	return len ? -EFAULT : 0;
++}
++
++static int ksmbd_write_payload_hold(struct ksmbd_write_payload *p,
++				    struct sk_buff *skb, unsigned int offset,
++				    unsigned int len)
++{
++	unsigned int nr_bvecs = p->nr_bvecs;
++	struct sk_buff *clone;
++	int ret;
++
++	/*
++	 * The socket does not account for this memory any more. The device can
++	 * use much more of it than the packet needs, and a client can send its
++	 * data in tiny segments. Do not keep more than twice the size of the
++	 * data, copy it instead.
++	 */
++	if (skb->truesize > 2 * len || !skb_frags_readable(skb))
++		return -EOPNOTSUPP;
++
++	clone = skb_clone(skb, KSMBD_DEFAULT_GFP);
++	if (!clone)
++		return -ENOMEM;
++
++	ret = ksmbd_write_payload_map(p, clone, offset, len, 0);
++	if (ret) {
++		p->nr_bvecs = nr_bvecs;
++		kfree_skb(clone);
++		return ret;
++	}
++	__skb_queue_tail(&p->skbs, clone);
++	return 0;
++}
++
++static int ksmbd_write_payload_copy(struct ksmbd_write_payload *p,
++				    struct sk_buff *skb, unsigned int offset,
++				    unsigned int len)
++{
++	struct page *page = list_empty(&p->pages) ? NULL :
++			    list_last_entry(&p->pages, struct page, lru);
++
++	while (len) {
++		struct bio_vec *bv = NULL;
++		unsigned int bytes;
++		int ret;
++
++		if (!page || p->last_page_used == PAGE_SIZE) {
++			page = alloc_page(KSMBD_DEFAULT_GFP);
++			if (!page)
++				return -ENOMEM;
++			list_add_tail(&page->lru, &p->pages);
++			p->last_page_used = 0;
++		} else if (p->nr_bvecs &&
++			   p->bvec[p->nr_bvecs - 1].bv_page == page) {
++			/* The data before this went to the same page */
++			bv = &p->bvec[p->nr_bvecs - 1];
++		}
++		if (!bv) {
++			bv = ksmbd_write_payload_next(p);
++			if (!bv)
++				return -ENOMEM;
++			bvec_set_page(bv, page, 0, p->last_page_used);
++		}
++
++		bytes = min_t(unsigned int, len, PAGE_SIZE - p->last_page_used);
++		ret = skb_copy_bits(skb, offset,
++				    page_address(page) + p->last_page_used,
++				    bytes);
++		if (ret)
++			return ret;
++		bv->bv_len += bytes;
++		p->last_page_used += bytes;
++		offset += bytes;
++		len -= bytes;
++	}
++	return 0;
++}
++
++static int ksmbd_tcp_payload_actor(read_descriptor_t *desc,
++				   struct sk_buff *skb, unsigned int offset,
++				   size_t len)
++{
++	struct ksmbd_write_payload *p = desc->arg.data;
++	int ret;
++
++	/* The rest of the socket buffer belongs to the next request */
++	len = min(len, desc->count);
++	if (!len)
++		return 0;
++
++	ret = ksmbd_write_payload_hold(p, skb, offset, len);
++	if (ret)
++		ret = ksmbd_write_payload_copy(p, skb, offset, len);
++	if (ret) {
++		desc->error = ret;
++		return ret;
++	}
++	p->len += len;
++	desc->count -= len;
++	return len;
++}
++
++/**
++ * ksmbd_tcp_read_payload() - receive data without copying it
++ * @kt:		TCP transport instance
++ * @payload:	filled with references to the socket buffers
++ * @size:	number of bytes to receive
++ * @max_retries: how often the receive timeout may expire without progress
++ *
++ * Take the socket buffers out of the receive queue as they are, and describe
++ * the data in them as a bio_vec array. The caller can then copy it to where it
++ * belongs. This happens in units of what GRO has put together, usually some
++ * ten kilobytes, so it costs much less than the copy it saves.
++ *
++ * Return:	@size on success, otherwise error number
++ */
++static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
++				  struct ksmbd_write_payload *payload,
++				  unsigned int size, int max_retries)
++{
++	struct socket *sock = TCP_TRANS(kt)->sock;
++	struct ksmbd_conn *conn = kt->conn;
++	struct sock *sk = sock->sk;
++	read_descriptor_t desc = {
++		.arg.data	= payload,
++		.count		= size,
++	};
++	long timeo;
++	int ret;
++
++	lock_sock(sk);
++	timeo = sock_rcvtimeo(sk, false);
++	for (;;) {
++		if (!ksmbd_conn_alive(conn)) {
++			ret = -ESHUTDOWN;
++			break;
++		}
++
++		ret = sock->ops->read_sock(sk, &desc, ksmbd_tcp_payload_actor);
++		if (desc.error)
++			ret = desc.error;
++		if (ret < 0)
++			break;
++		if (!desc.count) {
++			ret = size;
++			break;
++		}
++		if (ret > 0) {
++			timeo = sock_rcvtimeo(sk, false);
++			continue;
++		}
++
++		/* Nothing there, see tcp_splice_read() */
++		if (sk->sk_err) {
++			ret = sock_error(sk);
++			break;
++		}
++		if (sock_flag(sk, SOCK_DONE) ||
++		    (sk->sk_shutdown & RCV_SHUTDOWN) ||
++		    sk->sk_state == TCP_CLOSE) {
++			ret = -ECONNRESET;
++			break;
++		}
++		/* Urgent data, not something an SMB client sends */
++		if (!skb_queue_empty(&sk->sk_receive_queue)) {
++			ret = -EIO;
++			break;
++		}
++		if (ksmbd_conn_need_reconnect(conn)) {
++			ret = -EAGAIN;
++			break;
++		}
++		if (!timeo) {
++			if (max_retries-- <= 0) {
++				ret = -EAGAIN;
++				break;
++			}
++			timeo = sock_rcvtimeo(sk, false);
++		}
++
++		ksmbd_tcp_set_rcvlowat(sock, desc.count);
++		ret = sk_wait_data(sk, &timeo, NULL);
++		if (ret < 0)
++			break;
++		if (signal_pending(current)) {
++			ret = -ESHUTDOWN;
++			break;
++		}
++	}
++	ksmbd_tcp_set_rcvlowat(sock, 1);
++	release_sock(sk);
++	return ret;
++}
++
+ static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
+ 			       unsigned int flags)
+ {
+@@ -832,6 +1098,7 @@ int ksmbd_tcp_set_interfaces(char *ifc_list, int ifc_list_sz)
+ 
+ static const struct ksmbd_transport_ops ksmbd_tcp_transport_ops = {
+ 	.read		= ksmbd_tcp_read,
++	.read_payload	= ksmbd_tcp_read_payload,
+ 	.writev		= ksmbd_tcp_writev,
+ 	.write_read_payload = ksmbd_tcp_write_read_payload,
+ 	.disconnect	= ksmbd_tcp_disconnect,

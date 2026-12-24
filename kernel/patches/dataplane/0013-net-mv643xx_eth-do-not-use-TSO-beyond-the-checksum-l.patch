@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:05:19 +0100
+Subject: [PATCH 13/19] net: mv643xx_eth: do not use TSO beyond the checksum
+ limit
+
+With an MTU of more than about 1600 on Kirkwood, sending a large amount of
+data over TCP fails with
+
+  WARNING: ... mv643xx_eth_xmit
+  failed to prepare checksum!
+
+The MAC cannot generate the checksum of such packets, the device tree says
+so with marvell,tx-checksum-limit. skb_tx_csum() then calls
+skb_checksum_help(), which refuses GSO packets. The segments go out with
+the pseudo header checksum and the receiver drops them. Small packets get
+through, so the interface looks fine until somebody copies a file.
+
+Tell the stack in ndo_features_check() to do segmentation and checksum for
+packets that are too large. Smaller ones, among them all of a route with a
+normal MTU, keep using TSO.
+
+Fixes: 3ae8f4e0b98b ("net: mv643xx_eth: Implement software TSO")
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 33 ++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index e8485defd..079ba3a91 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -52,6 +52,8 @@
+ #include <linux/of_irq.h>
+ #include <linux/of_net.h>
+ #include <linux/of_mdio.h>
++#include <linux/if_vlan.h>
++#include <net/gso.h>
+ 
+ static char mv643xx_eth_driver_name[] = "mv643xx_eth";
+ static char mv643xx_eth_driver_version[] = "1.4";
+@@ -1028,6 +1030,36 @@ static netdev_tx_t mv643xx_eth_xmit(struct sk_buff *skb, struct net_device *dev)
+ }
+ 
+ 
++/*
++ * On some SoCs the MAC generates checksums only for packets up to a limit, 1600
++ * bytes on Kirkwood. The checksum of a larger packet has to be ready when it
++ * gets here, and as TSO relies on the MAC for it, so does the segmentation.
++ */
++static netdev_features_t
++mv643xx_eth_features_check(struct sk_buff *skb, struct net_device *dev,
++			   netdev_features_t features)
++{
++	struct mv643xx_eth_private *mp = netdev_priv(dev);
++	unsigned int limit = mp->shared->tx_csum_limit;
++	bool fits;
++
++	features = vlan_features_check(skb, features);
++
++	if (skb->ip_summed != CHECKSUM_PARTIAL)
++		return features;
++
++	if (skb_is_gso(skb))
++		fits = skb_gso_validate_network_len(skb, limit);
++	else
++		fits = skb->len - skb_network_offset(skb) <= limit;
++
++	if (!fits)
++		features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
++
++	return features;
++}
++
++
+ /* tx napi ******************************************************************/
+ static void txq_kick(struct tx_queue *txq)
+ {
+@@ -3068,6 +3100,7 @@ static const struct net_device_ops mv643xx_eth_netdev_ops = {
+ 	.ndo_open		= mv643xx_eth_open,
+ 	.ndo_stop		= mv643xx_eth_stop,
+ 	.ndo_start_xmit		= mv643xx_eth_xmit,
++	.ndo_features_check	= mv643xx_eth_features_check,
+ 	.ndo_set_rx_mode	= mv643xx_eth_set_rx_mode,
+ 	.ndo_set_mac_address	= mv643xx_eth_set_mac_address,
+ 	.ndo_validate_addr	= eth_validate_addr,

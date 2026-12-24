@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 06:20:31 +0100
+Subject: [PATCH 19/19] net: mv643xx_eth: do not linearize TSO packets
+
+The MAC cannot send a piece of up to 8 bytes that is not aligned to 8
+bytes. If one of the fragments of an skb is like that, the driver copies the
+skb into one buffer. For a TSO packet that is an allocation of up to 64 KiB
+from atomic context. When it fails, which is likely once the page cache has
+taken the memory, the packet is returned to the qdisc as busy. The qdisc tries
+again and again, and nothing else is sent until there is memory.
+
+Such fragments come from data that is sent out of the page cache, by
+sendfile() or now by ksmbd, whenever a packet starts or ends with the last
+bytes of a page.
+
+TSO does not need it. txq_put_data_tso() looks at every piece it makes and
+copies short, unaligned ones to the header buffer.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 80af87c55..3e31fbca3 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -1091,7 +1091,13 @@ static netdev_tx_t mv643xx_eth_xmit(struct sk_buff *skb, struct net_device *dev)
+ 	txq = mp->txq + queue;
+ 	nq = netdev_get_tx_queue(dev, queue);
+ 
+-	if (has_tiny_unaligned_frags(skb) && __skb_linearize(skb)) {
++	/*
++	 * For TSO, txq_put_data_tso() deals with such pieces. Here it would take
++	 * 64 KiB of contiguous memory, without waiting, and with none available
++	 * the queue would be stuck.
++	 */
++	if (!skb_is_gso(skb) && has_tiny_unaligned_frags(skb) &&
++	    __skb_linearize(skb)) {
+ 		netdev_printk(KERN_DEBUG, dev,
+ 			      "failed to linearize skb with tiny unaligned fragment\n");
+ 		return NETDEV_TX_BUSY;

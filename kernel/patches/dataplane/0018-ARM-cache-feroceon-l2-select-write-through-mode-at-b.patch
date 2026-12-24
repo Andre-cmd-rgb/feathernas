@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:07:38 +0100
+Subject: [PATCH 18/19] ARM: cache-feroceon-l2: select write-through mode at
+ boot
+
+Whether the L2 cache of Kirkwood is faster in write-back or write-through
+mode depends on the load. A file server moves most of its data by DMA. In
+write-back mode every buffer has to be written back from the L2 before the
+disk or the network device can read it. In write-through mode that step
+disappears, but the CPU waits for the DRAM more often.
+
+Comparing the two needed two kernels. Add the parameter
+cache_feroceon_l2.writethrough, so that one is enough. The default does not
+change. A kernel configured for write-through has to stay in that mode,
+because it leaves out some of the necessary cache maintenance.
+
+If the boot loader has left the cache on, ignore the parameter. There can be
+data that only the L2 has, and nothing would write it back any more when a
+device needs it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/mm/cache-feroceon-l2.c | 26 +++++++++++++++++++++-----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mm/cache-feroceon-l2.c b/arch/arm/mm/cache-feroceon-l2.c
+index 2bfefb252..eb4e4b771 100644
+--- a/arch/arm/mm/cache-feroceon-l2.c
++++ b/arch/arm/mm/cache-feroceon-l2.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <linux/init.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/highmem.h>
+@@ -136,6 +137,16 @@ static inline void l2_inv_all(void)
+ 
+ static int l2_wt_override;
+ 
++/*
++ * Without CONFIG_CACHE_FEROCEON_L2_WRITETHROUGH the kernel writes back the L2
++ * cache wherever that is needed. In write-through mode there is just nothing to
++ * write back, so that mode can be selected at boot. The other way round it
++ * cannot.
++ */
++static bool writethrough;
++module_param(writethrough, bool, 0444);
++MODULE_PARM_DESC(writethrough, "Run the L2 cache in write-through mode on Kirkwood");
++
+ static unsigned long calc_range_end(unsigned long start, unsigned long end)
+ {
+ 	unsigned long range_end;
+@@ -364,11 +375,7 @@ int __init feroceon_of_init(void)
+ {
+ 	struct device_node *node;
+ 	void __iomem *base;
+-	bool l2_wt_override = false;
+-
+-#if defined(CONFIG_CACHE_FEROCEON_L2_WRITETHROUGH)
+-	l2_wt_override = true;
+-#endif
++	bool l2_wt_override = IS_ENABLED(CONFIG_CACHE_FEROCEON_L2_WRITETHROUGH);
+ 
+ 	node = of_find_matching_node(NULL, feroceon_ids);
+ 	if (node && of_device_is_compatible(node, "marvell,kirkwood-cache")) {
+@@ -376,6 +383,15 @@ int __init feroceon_of_init(void)
+ 		if (!base)
+ 			return -ENOMEM;
+ 
++		/*
++		 * Data that is only in the L2 from before the switch would
++		 * never be written back for a device. If the boot loader left
++		 * the cache on, there can be some.
++		 */
++		if (writethrough && !(read_extra_features() & 0x00400000))
++			l2_wt_override = true;
++		else if (writethrough)
++			pr_warn("Feroceon L2: already on, not switching to write-through\n");
+ 		if (l2_wt_override)
+ 			writel(readl(base) | L2_WRITETHROUGH_KIRKWOOD, base);
+ 		else

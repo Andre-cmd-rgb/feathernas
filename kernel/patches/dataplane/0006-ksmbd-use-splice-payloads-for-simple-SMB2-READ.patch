@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wang Zhaolong <wangzhaolong1@huawei.com>
+Date: Thu, 24 Dec 2026 00:44:58 +0100
+Subject: [PATCH 06/19] ksmbd: use splice payloads for simple SMB2 READ
+
+Use the page-backed payload path for plain TCP SMB2 READ requests of at
+least 64 KiB. Unsupported collection results fall back before response
+ownership is committed; permission, locking and allocation failures retain
+the existing error handling.
+
+Keep signed, encrypted, compound and RDMA requests on the buffered path
+because they require signing, response transforms, compound response layout,
+or alternate transport handling. Streams, non-regular files, O_DIRECT and
+DAX reads also remain on the buffered path.
+
+The buffered path moves every byte three times over the memory bus of a
+small CPU: from the page cache into the buffer, from there into the socket
+buffer, and by DMA. On this path only the DMA is left.
+
+The parameter splice_read switches it off at run time.
+
+Link: https://ratatoskr.run/lkml/2026/07/17249776/t [RFC 3/3]
+[feathernas: adapted to 6.18, which has no compression; add the parameter]
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 65 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 3fc36463e..82041c2f5 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7221,6 +7221,35 @@ static ssize_t smb2_read_rdma_channel(struct ksmbd_work *work,
+ 	return length;
+ }
+ 
++static bool splice_read = true;
++module_param(splice_read, bool, 0644);
++MODULE_PARM_DESC(splice_read,
++		 "Send large READ responses from the page cache without copying (default: Y)");
++
++/* Below this, collecting pages does not pay off against copying */
++#define KSMBD_READ_PAYLOAD_MIN_IO_SIZE	SZ_64K
++
++/*
++ * The pages of the page cache can change until they have been transmitted. This
++ * is fine for a plain response, but a signature or a transform is computed
++ * before that and the client would reject the message.
++ */
++static bool smb2_read_payload_allowed(struct ksmbd_work *work,
++				      struct smb2_read_req *req,
++				      size_t length)
++{
++	struct ksmbd_conn *conn = work->conn;
++
++	if (!READ_ONCE(splice_read) || length < KSMBD_READ_PAYLOAD_MIN_IO_SIZE ||
++	    !conn->transport->ops->write_read_payload)
++		return false;
++	/* The payload is always the end of the message */
++	if (work->next_smb2_rcv_hdr_off || req->hdr.NextCommand)
++		return false;
++	return !work->encrypted && work->sess && !work->sess->sign &&
++	       !conn->ops->is_sign_req(work, SMB2_READ_HE);
++}
++
+ /**
+  * smb2_read() - handler for smb2 read from file
+  * @work:	smb work containing read command buffer
+@@ -7240,6 +7269,7 @@ int smb2_read(struct ksmbd_work *work)
+ 	bool is_rdma_channel = false;
+ 	unsigned int max_read_size = conn->vals->max_read_size;
+ 	unsigned int id = KSMBD_NO_FID, pid = KSMBD_NO_FID;
++	struct ksmbd_read_payload *payload = NULL;
+ 	void *aux_payload_buf;
+ 
+ 	ksmbd_debug(SMB, "Received smb2 read request\n");
+@@ -7325,6 +7355,41 @@ int smb2_read(struct ksmbd_work *work)
+ 	ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 		    fp->filp, offset, length);
+ 
++	if (!is_rdma_channel && smb2_read_payload_allowed(work, req, length)) {
++		nbytes = ksmbd_vfs_read_payload(work, fp, length, &offset,
++						&payload);
++		if (nbytes == -EOPNOTSUPP)
++			goto buffered;
++		if (nbytes < 0) {
++			err = nbytes;
++			goto out;
++		}
++		if (nbytes == 0 || nbytes < mincount) {
++			ksmbd_read_payload_release(payload);
++			rsp->hdr.Status = STATUS_END_OF_FILE;
++			smb2_set_err_rsp(work);
++			ksmbd_fd_put(work, fp);
++			return 0;
++		}
++
++		rsp->StructureSize = cpu_to_le16(17);
++		rsp->DataOffset = 80;
++		rsp->Reserved = 0;
++		rsp->DataLength = cpu_to_le32(nbytes);
++		rsp->DataRemaining = 0;
++		rsp->Flags = 0;
++		err = ksmbd_iov_pin_rsp_read_payload(work, rsp,
++						     offsetof(struct smb2_read_rsp, Buffer),
++						     payload);
++		if (err) {
++			ksmbd_read_payload_release(payload);
++			goto out;
++		}
++		ksmbd_fd_put(work, fp);
++		return 0;
++	}
++
++buffered:
+ 	aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
+ 	if (!aux_payload_buf) {
+ 		err = -ENOMEM;

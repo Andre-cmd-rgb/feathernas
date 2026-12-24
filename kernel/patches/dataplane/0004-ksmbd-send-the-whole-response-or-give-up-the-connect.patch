@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:44:15 +0100
+Subject: [PATCH 04/19] ksmbd: send the whole response or give up the
+ connection
+
+The sockets of ksmbd have a send timeout of five seconds. When the client
+does not read for that long, or just not fast enough for a large response,
+kernel_sendmsg() returns the number of bytes it could queue so far.
+ksmbd_conn_write() only looks for negative values, so the rest of the
+response is lost and the next one is sent in its place.
+
+The client still expects the missing bytes. If the short response was a
+READ, it takes the header and data of the following responses for file data.
+Without signing nothing detects this and the copy of the file is silently
+wrong.
+
+Continue after a short send as long as the socket makes progress, and shut
+the connection down if it does not. The client then reconnects and repeats
+the request.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/transport_tcp.c | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index b470ae7a0..743de2c4a 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -431,16 +431,6 @@ static int ksmbd_tcp_read(struct ksmbd_transport *t, char *buf,
+ 	return ksmbd_tcp_readv(TCP_TRANS(t), &iov, 1, to_read, max_retries);
+ }
+ 
+-static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
+-			    int nvecs, int size, bool need_invalidate,
+-			    unsigned int remote_key)
+-
+-{
+-	struct msghdr smb_msg = {.msg_flags = MSG_NOSIGNAL};
+-
+-	return kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
+-}
+-
+ static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
+ 			       unsigned int flags)
+ {
+@@ -460,6 +450,22 @@ static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
+ 	return sent;
+ }
+ 
++static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
++			    int nvecs, int size, bool need_invalidate,
++			    unsigned int remote_key)
++
++{
++	struct iov_iter iter;
++	int ret;
++
++	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, size);
++	ret = ksmbd_tcp_send_iter(TCP_TRANS(t)->sock, &iter, 0);
++	/* See ksmbd_tcp_write_read_payload() */
++	if (ret < 0)
++		ksmbd_conn_abort(t->conn);
++	return ret;
++}
++
+ /**
+  * ksmbd_tcp_write_read_payload() - send a READ response with a page payload
+  * @t:		TCP transport instance

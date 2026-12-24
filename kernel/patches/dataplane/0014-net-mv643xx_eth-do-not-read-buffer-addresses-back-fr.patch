@@ -1,0 +1,379 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 01:06:22 +0100
+Subject: [PATCH 14/19] net: mv643xx_eth: do not read buffer addresses back
+ from the rings
+
+The descriptor rings are uncached. To unmap a buffer, the driver reads its
+address and length back from the descriptor, one bus access to the DRAM
+each. For received packets that is two of four reads per packet, for
+transmitted ones two or three of up to four per descriptor, and a TSO
+segment has at least two descriptors.
+
+Keep the address and the length in an array in cached memory, next to the
+skb pointer and the kind of mapping, which were in cached memory already.
+A TSO header is marked there as well instead of being recognised by its
+address. Commit f88bee1c4bfa ("net: mvneta: Use cacheable memory to store
+the rx buffer virtual address") did the same for a related driver.
+
+Unmap the buffers that are still in the RX ring when it is freed. That was
+missing.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 141 +++++++++++++--------
+ 1 file changed, 85 insertions(+), 56 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 079ba3a91..91c639326 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -178,12 +178,10 @@ static char mv643xx_eth_driver_version[] = "1.4";
+ #define MV643XX_MAX_TSO_SEGS 100
+ #define MV643XX_MAX_SKB_DESCS (MV643XX_MAX_TSO_SEGS * 2 + MAX_SKB_FRAGS)
+ 
+-#define IS_TSO_HEADER(txq, addr) \
+-	((addr >= txq->tso_hdrs_dma) && \
+-	 (addr < txq->tso_hdrs_dma + txq->tx_ring_size * TSO_HEADER_SIZE))
+-
+-#define DESC_DMA_MAP_SINGLE 0
+-#define DESC_DMA_MAP_PAGE 1
++/* What a TX descriptor points to, for unmapping it */
++#define DESC_DMA_MAP_NONE 0
++#define DESC_DMA_MAP_SINGLE 1
++#define DESC_DMA_MAP_PAGE 2
+ 
+ /*
+  * RX/TX descriptors.
+@@ -324,6 +322,23 @@ struct mib_counters {
+ 	u32 rx_overrun;
+ };
+ 
++/*
++ * The descriptor rings are in uncached memory, where the CPU waits for the DRAM
++ * on every read. These hold what the driver has written to a descriptor and
++ * needs again later.
++ */
++struct rx_buf {
++	struct sk_buff *skb;
++	dma_addr_t dma;
++	u32 size;
++};
++
++struct tx_buf {
++	dma_addr_t dma;
++	u16 size;
++	u8 mapping;
++};
++
+ struct rx_queue {
+ 	int index;
+ 
+@@ -336,7 +351,7 @@ struct rx_queue {
+ 	struct rx_desc *rx_desc_area;
+ 	dma_addr_t rx_desc_dma;
+ 	int rx_desc_area_size;
+-	struct sk_buff **rx_skb;
++	struct rx_buf *rx_buf;
+ };
+ 
+ struct tx_queue {
+@@ -355,7 +370,7 @@ struct tx_queue {
+ 	dma_addr_t tso_hdrs_dma;
+ 
+ 	struct tx_desc *tx_desc_area;
+-	char *tx_desc_mapping; /* array to track the type of the dma mapping */
++	struct tx_buf *tx_buf;
+ 	dma_addr_t tx_desc_dma;
+ 	int tx_desc_area_size;
+ 
+@@ -515,6 +530,7 @@ static int rxq_process(struct rx_queue *rxq, int budget)
+ 	while (rx < budget && rxq->rx_desc_count) {
+ 		struct rx_desc *rx_desc;
+ 		unsigned int cmd_sts;
++		struct rx_buf *rx_buf;
+ 		struct sk_buff *skb;
+ 		u16 byte_cnt;
+ 
+@@ -525,15 +541,16 @@ static int rxq_process(struct rx_queue *rxq, int budget)
+ 			break;
+ 		rmb();
+ 
+-		skb = rxq->rx_skb[rxq->rx_curr_desc];
+-		rxq->rx_skb[rxq->rx_curr_desc] = NULL;
++		rx_buf = &rxq->rx_buf[rxq->rx_curr_desc];
++		skb = rx_buf->skb;
++		rx_buf->skb = NULL;
+ 
+ 		rxq->rx_curr_desc++;
+ 		if (rxq->rx_curr_desc == rxq->rx_ring_size)
+ 			rxq->rx_curr_desc = 0;
+ 
+-		dma_unmap_single(mp->dev->dev.parent, rx_desc->buf_ptr,
+-				 rx_desc->buf_size, DMA_FROM_DEVICE);
++		dma_unmap_single(mp->dev->dev.parent, rx_buf->dma,
++				 rx_buf->size, DMA_FROM_DEVICE);
+ 		rxq->rx_desc_count--;
+ 		rx++;
+ 
+@@ -607,6 +624,7 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 		struct sk_buff *skb;
+ 		int rx;
+ 		struct rx_desc *rx_desc;
++		struct rx_buf *rx_buf;
+ 		int size;
+ 
+ 		skb = netdev_alloc_skb(mp->dev, mp->skb_size);
+@@ -627,13 +645,16 @@ static int rxq_refill(struct rx_queue *rxq, int budget)
+ 			rxq->rx_used_desc = 0;
+ 
+ 		rx_desc = rxq->rx_desc_area + rx;
++		rx_buf = rxq->rx_buf + rx;
+ 
+ 		size = skb_end_pointer(skb) - skb->data;
+-		rx_desc->buf_ptr = dma_map_single(mp->dev->dev.parent,
+-						  skb->data, size,
+-						  DMA_FROM_DEVICE);
++		rx_buf->dma = dma_map_single(mp->dev->dev.parent,
++					     skb->data, size,
++					     DMA_FROM_DEVICE);
++		rx_buf->size = size;
++		rx_buf->skb = skb;
++		rx_desc->buf_ptr = rx_buf->dma;
+ 		rx_desc->buf_size = size;
+-		rxq->rx_skb[rx] = skb;
+ 		wmb();
+ 		rx_desc->cmd_sts = BUFFER_OWNED_BY_DMA | RX_ENABLE_INTERRUPT;
+ 		wmb();
+@@ -733,12 +754,13 @@ txq_put_data_tso(struct net_device *dev, struct tx_queue *txq,
+ 	int tx_index;
+ 	u32 cmd_sts;
+ 	struct tx_desc *desc;
++	struct tx_buf *buf;
+ 
+ 	tx_index = txq->tx_curr_desc++;
+ 	if (txq->tx_curr_desc == txq->tx_ring_size)
+ 		txq->tx_curr_desc = 0;
+ 	desc = &txq->tx_desc_area[tx_index];
+-	txq->tx_desc_mapping[tx_index] = DESC_DMA_MAP_SINGLE;
++	buf = &txq->tx_buf[tx_index];
+ 
+ 	desc->l4i_chk = 0;
+ 	desc->byte_cnt = length;
+@@ -747,18 +769,20 @@ txq_put_data_tso(struct net_device *dev, struct tx_queue *txq,
+ 		/* Copy unaligned small data fragment to TSO header data area */
+ 		memcpy(txq->tso_hdrs + tx_index * TSO_HEADER_SIZE,
+ 		       data, length);
++		buf->mapping = DESC_DMA_MAP_NONE;
+ 		desc->buf_ptr = txq->tso_hdrs_dma
+ 			+ tx_index * TSO_HEADER_SIZE;
+ 	} else {
+ 		/* Alignment is okay, map buffer and hand off to hardware */
+-		txq->tx_desc_mapping[tx_index] = DESC_DMA_MAP_SINGLE;
+-		desc->buf_ptr = dma_map_single(dev->dev.parent, data,
++		buf->mapping = DESC_DMA_MAP_SINGLE;
++		buf->size = length;
++		buf->dma = dma_map_single(dev->dev.parent, data,
+ 			length, DMA_TO_DEVICE);
+-		if (unlikely(dma_mapping_error(dev->dev.parent,
+-					       desc->buf_ptr))) {
++		if (unlikely(dma_mapping_error(dev->dev.parent, buf->dma))) {
+ 			WARN(1, "dma_map_single failed!\n");
+ 			return -ENOMEM;
+ 		}
++		desc->buf_ptr = buf->dma;
+ 	}
+ 
+ 	cmd_sts = BUFFER_OWNED_BY_DMA;
+@@ -788,6 +812,7 @@ txq_put_hdr_tso(struct sk_buff *skb, struct tx_queue *txq, int length,
+ 
+ 	tx_index = txq->tx_curr_desc;
+ 	desc = &txq->tx_desc_area[tx_index];
++	txq->tx_buf[tx_index].mapping = DESC_DMA_MAP_NONE;
+ 
+ 	ret = skb_tx_csum(mp, skb, &l4i_chk, &cmd_csum, length);
+ 	if (ret)
+@@ -900,13 +925,14 @@ static void txq_submit_frag_skb(struct tx_queue *txq, struct sk_buff *skb)
+ 		skb_frag_t *this_frag;
+ 		int tx_index;
+ 		struct tx_desc *desc;
++		struct tx_buf *buf;
+ 
+ 		this_frag = &skb_shinfo(skb)->frags[frag];
+ 		tx_index = txq->tx_curr_desc++;
+ 		if (txq->tx_curr_desc == txq->tx_ring_size)
+ 			txq->tx_curr_desc = 0;
+ 		desc = &txq->tx_desc_area[tx_index];
+-		txq->tx_desc_mapping[tx_index] = DESC_DMA_MAP_PAGE;
++		buf = &txq->tx_buf[tx_index];
+ 
+ 		/*
+ 		 * The last fragment will generate an interrupt
+@@ -920,11 +946,14 @@ static void txq_submit_frag_skb(struct tx_queue *txq, struct sk_buff *skb)
+ 			desc->cmd_sts = BUFFER_OWNED_BY_DMA;
+ 		}
+ 
++		buf->mapping = DESC_DMA_MAP_PAGE;
++		buf->size = skb_frag_size(this_frag);
++		buf->dma = skb_frag_dma_map(mp->dev->dev.parent,
++					    this_frag, 0, buf->size,
++					    DMA_TO_DEVICE);
+ 		desc->l4i_chk = 0;
+-		desc->byte_cnt = skb_frag_size(this_frag);
+-		desc->buf_ptr = skb_frag_dma_map(mp->dev->dev.parent,
+-						 this_frag, 0, desc->byte_cnt,
+-						 DMA_TO_DEVICE);
++		desc->byte_cnt = buf->size;
++		desc->buf_ptr = buf->dma;
+ 	}
+ }
+ 
+@@ -935,6 +964,7 @@ static int txq_submit_skb(struct tx_queue *txq, struct sk_buff *skb,
+ 	int nr_frags = skb_shinfo(skb)->nr_frags;
+ 	int tx_index;
+ 	struct tx_desc *desc;
++	struct tx_buf *buf;
+ 	u32 cmd_sts;
+ 	u16 l4i_chk;
+ 	int length, ret;
+@@ -957,7 +987,7 @@ static int txq_submit_skb(struct tx_queue *txq, struct sk_buff *skb,
+ 	if (txq->tx_curr_desc == txq->tx_ring_size)
+ 		txq->tx_curr_desc = 0;
+ 	desc = &txq->tx_desc_area[tx_index];
+-	txq->tx_desc_mapping[tx_index] = DESC_DMA_MAP_SINGLE;
++	buf = &txq->tx_buf[tx_index];
+ 
+ 	if (nr_frags) {
+ 		txq_submit_frag_skb(txq, skb);
+@@ -967,10 +997,13 @@ static int txq_submit_skb(struct tx_queue *txq, struct sk_buff *skb,
+ 		length = skb->len;
+ 	}
+ 
++	buf->mapping = DESC_DMA_MAP_SINGLE;
++	buf->size = length;
++	buf->dma = dma_map_single(mp->dev->dev.parent, skb->data,
++				  length, DMA_TO_DEVICE);
+ 	desc->l4i_chk = l4i_chk;
+ 	desc->byte_cnt = length;
+-	desc->buf_ptr = dma_map_single(mp->dev->dev.parent, skb->data,
+-				       length, DMA_TO_DEVICE);
++	desc->buf_ptr = buf->dma;
+ 
+ 	__skb_queue_tail(&txq->tx_skb, skb);
+ 
+@@ -1098,12 +1131,12 @@ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ 	while (reclaimed < budget && txq->tx_desc_count > 0) {
+ 		int tx_index;
+ 		struct tx_desc *desc;
++		struct tx_buf *buf;
+ 		u32 cmd_sts;
+-		char desc_dma_map;
+ 
+ 		tx_index = txq->tx_used_desc;
+ 		desc = &txq->tx_desc_area[tx_index];
+-		desc_dma_map = txq->tx_desc_mapping[tx_index];
++		buf = &txq->tx_buf[tx_index];
+ 
+ 		cmd_sts = desc->cmd_sts;
+ 
+@@ -1120,19 +1153,12 @@ static int txq_reclaim(struct tx_queue *txq, int budget, int force)
+ 		reclaimed++;
+ 		txq->tx_desc_count--;
+ 
+-		if (!IS_TSO_HEADER(txq, desc->buf_ptr)) {
+-
+-			if (desc_dma_map == DESC_DMA_MAP_PAGE)
+-				dma_unmap_page(mp->dev->dev.parent,
+-					       desc->buf_ptr,
+-					       desc->byte_cnt,
+-					       DMA_TO_DEVICE);
+-			else
+-				dma_unmap_single(mp->dev->dev.parent,
+-						 desc->buf_ptr,
+-						 desc->byte_cnt,
+-						 DMA_TO_DEVICE);
+-		}
++		if (buf->mapping == DESC_DMA_MAP_PAGE)
++			dma_unmap_page(mp->dev->dev.parent, buf->dma,
++				       buf->size, DMA_TO_DEVICE);
++		else if (buf->mapping == DESC_DMA_MAP_SINGLE)
++			dma_unmap_single(mp->dev->dev.parent, buf->dma,
++					 buf->size, DMA_TO_DEVICE);
+ 
+ 		if (cmd_sts & TX_ENABLE_INTERRUPT) {
+ 			struct sk_buff *skb = __skb_dequeue(&txq->tx_skb);
+@@ -1999,9 +2025,9 @@ static int rxq_init(struct mv643xx_eth_private *mp, int index)
+ 	memset(rxq->rx_desc_area, 0, size);
+ 
+ 	rxq->rx_desc_area_size = size;
+-	rxq->rx_skb = kcalloc(rxq->rx_ring_size, sizeof(*rxq->rx_skb),
++	rxq->rx_buf = kcalloc(rxq->rx_ring_size, sizeof(*rxq->rx_buf),
+ 				    GFP_KERNEL);
+-	if (rxq->rx_skb == NULL)
++	if (rxq->rx_buf == NULL)
+ 		goto out_free;
+ 
+ 	rx_desc = rxq->rx_desc_area;
+@@ -2039,8 +2065,11 @@ static void rxq_deinit(struct rx_queue *rxq)
+ 	rxq_disable(rxq);
+ 
+ 	for (i = 0; i < rxq->rx_ring_size; i++) {
+-		if (rxq->rx_skb[i]) {
+-			dev_consume_skb_any(rxq->rx_skb[i]);
++		if (rxq->rx_buf[i].skb) {
++			dma_unmap_single(mp->dev->dev.parent,
++					 rxq->rx_buf[i].dma,
++					 rxq->rx_buf[i].size, DMA_FROM_DEVICE);
++			dev_consume_skb_any(rxq->rx_buf[i].skb);
+ 			rxq->rx_desc_count--;
+ 		}
+ 	}
+@@ -2057,7 +2086,7 @@ static void rxq_deinit(struct rx_queue *rxq)
+ 		dma_free_coherent(mp->dev->dev.parent, rxq->rx_desc_area_size,
+ 				  rxq->rx_desc_area, rxq->rx_desc_dma);
+ 
+-	kfree(rxq->rx_skb);
++	kfree(rxq->rx_buf);
+ }
+ 
+ static int txq_init(struct mv643xx_eth_private *mp, int index)
+@@ -2118,9 +2147,9 @@ static int txq_init(struct mv643xx_eth_private *mp, int index)
+ 					nexti * sizeof(struct tx_desc);
+ 	}
+ 
+-	txq->tx_desc_mapping = kcalloc(txq->tx_ring_size, sizeof(char),
+-				       GFP_KERNEL);
+-	if (!txq->tx_desc_mapping) {
++	txq->tx_buf = kcalloc(txq->tx_ring_size, sizeof(*txq->tx_buf),
++			      GFP_KERNEL);
++	if (!txq->tx_buf) {
+ 		ret = -ENOMEM;
+ 		goto err_free_desc_area;
+ 	}
+@@ -2131,14 +2160,14 @@ static int txq_init(struct mv643xx_eth_private *mp, int index)
+ 					   &txq->tso_hdrs_dma, GFP_KERNEL);
+ 	if (txq->tso_hdrs == NULL) {
+ 		ret = -ENOMEM;
+-		goto err_free_desc_mapping;
++		goto err_free_tx_buf;
+ 	}
+ 	skb_queue_head_init(&txq->tx_skb);
+ 
+ 	return 0;
+ 
+-err_free_desc_mapping:
+-	kfree(txq->tx_desc_mapping);
++err_free_tx_buf:
++	kfree(txq->tx_buf);
+ err_free_desc_area:
+ 	if (index == 0 && size <= mp->tx_desc_sram_size)
+ 		iounmap(txq->tx_desc_area);
+@@ -2163,7 +2192,7 @@ static void txq_deinit(struct tx_queue *txq)
+ 	else
+ 		dma_free_coherent(mp->dev->dev.parent, txq->tx_desc_area_size,
+ 				  txq->tx_desc_area, txq->tx_desc_dma);
+-	kfree(txq->tx_desc_mapping);
++	kfree(txq->tx_buf);
+ 
+ 	if (txq->tso_hdrs)
+ 		dma_free_coherent(mp->dev->dev.parent,

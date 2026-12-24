@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 00:46:49 +0100
+Subject: [PATCH 08/19] ksmbd: keep vmalloc'ed messages coherent for the cipher
+
+Large requests and responses live in vmalloc'ed buffers. ksmbd_init_sg()
+passes their pages to the crypto API, which accesses them through the
+linear mapping, and the result is used through the vmalloc address again.
+
+On CPUs with a virtually indexed cache these are different cache lines. The
+cipher can read memory that the copy from the page cache or the socket has
+not reached yet, and WRITE can store data from before the decryption. The
+authentication tag does not cover either mistake: a response is encrypted
+and signed with the wrong content, and a request is authenticated before it
+is read back.
+
+The authentication tag is worse off. It is on the stack, which is vmalloc'ed
+too with CONFIG_VMAP_STACK. The cipher compares the message with what was in
+that memory before, and the tag it computes is not seen. Unless the cache
+line is evicted in time, both sides refuse every encrypted message.
+
+Write the buffers back before the cipher runs and drop them from the cache
+afterwards. This includes the header, which is authenticated. Both calls do
+nothing on CPUs without aliasing caches. Take the tag off the stack: its
+cache lines hold other variables, so it cannot be flushed safely.
+
+Found by reading the code while preparing ksmbd for an ARMv5 machine.
+
+Fixes: 0626e6641f6b ("cifsd: add server handler for central processing and tranport layers")
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/auth.c | 33 +++++++++++++++++++++++++++++----
+ 1 file changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/fs/smb/server/auth.c b/fs/smb/server/auth.c
+index 698fb83ee..2a344d4b6 100644
+--- a/fs/smb/server/auth.c
++++ b/fs/smb/server/auth.c
+@@ -8,6 +8,7 @@
+ #include <linux/fs.h>
+ #include <linux/uaccess.h>
+ #include <linux/backing-dev.h>
++#include <linux/highmem.h>
+ #include <linux/writeback.h>
+ #include <linux/uio.h>
+ #include <linux/xattr.h>
+@@ -752,10 +753,13 @@ static inline void smb2_sg_set_buf(struct scatterlist *sg, const void *buf,
+ {
+ 	void *addr;
+ 
+-	if (is_vmalloc_addr(buf))
++	if (is_vmalloc_addr(buf)) {
++		/* The cipher uses the linear mapping of the page */
++		flush_kernel_vmap_range((void *)buf, buflen);
+ 		addr = vmalloc_to_page(buf);
+-	else
++	} else {
+ 		addr = virt_to_page(buf);
++	}
+ 	sg_set_page(sg, addr, buflen, offset_in_page(buf));
+ }
+ 
+@@ -805,6 +809,9 @@ static struct scatterlist *ksmbd_init_sg(struct kvec *iov, unsigned int nvec,
+ 		if (is_vmalloc_addr(data)) {
+ 			int j, offset = offset_in_page(data);
+ 
++			/* The cipher uses the linear mapping of the pages */
++			flush_kernel_vmap_range(data, len);
++
+ 			for (j = 0; j < nr_entries[i]; j++) {
+ 				unsigned int bytes = PAGE_SIZE - offset;
+ 
+@@ -838,10 +845,11 @@ int ksmbd_crypt_message(struct ksmbd_work *work, struct kvec *iov,
+ 	struct ksmbd_conn *conn = work->conn;
+ 	struct smb2_transform_hdr *tr_hdr = smb_get_msg(iov[0].iov_base);
+ 	unsigned int assoc_data_len = sizeof(struct smb2_transform_hdr) - 20;
++	unsigned int i;
+ 	int rc;
+ 	DECLARE_CRYPTO_WAIT(wait);
+ 	struct scatterlist *sg;
+-	u8 sign[SMB2_SIGNATURE_SIZE] = {};
++	u8 *sign;
+ 	u8 key[SMB3_ENC_DEC_KEY_SIZE];
+ 	struct aead_request *req;
+ 	char *iv;
+@@ -897,6 +905,16 @@ int ksmbd_crypt_message(struct ksmbd_work *work, struct kvec *iov,
+ 		goto free_ctx;
+ 	}
+ 
++	/*
++	 * Not on the stack. That can be vmalloc'ed as well, and the cache lines
++	 * of a stack are in use, so there is no way to make it coherent.
++	 */
++	sign = kzalloc(SMB2_SIGNATURE_SIZE, KSMBD_DEFAULT_GFP);
++	if (!sign) {
++		rc = -ENOMEM;
++		goto free_req;
++	}
++
+ 	if (!enc) {
+ 		memcpy(sign, &tr_hdr->Signature, SMB2_SIGNATURE_SIZE);
+ 		crypt_len += SMB2_SIGNATURE_SIZE;
+@@ -906,7 +924,7 @@ int ksmbd_crypt_message(struct ksmbd_work *work, struct kvec *iov,
+ 	if (!sg) {
+ 		pr_err("Failed to init sg\n");
+ 		rc = -ENOMEM;
+-		goto free_req;
++		goto free_sign;
+ 	}
+ 
+ 	iv_len = crypto_aead_ivsize(tfm);
+@@ -935,6 +953,11 @@ int ksmbd_crypt_message(struct ksmbd_work *work, struct kvec *iov,
+ 	if (rc)
+ 		goto free_iv;
+ 
++	for (i = 1; i < nvec; i++)
++		if (is_vmalloc_addr(iov[i].iov_base))
++			invalidate_kernel_vmap_range(iov[i].iov_base,
++						     iov[i].iov_len);
++
+ 	if (enc)
+ 		memcpy(&tr_hdr->Signature, sign, SMB2_SIGNATURE_SIZE);
+ 
+@@ -942,6 +965,8 @@ int ksmbd_crypt_message(struct ksmbd_work *work, struct kvec *iov,
+ 	kfree(iv);
+ free_sg:
+ 	kfree(sg);
++free_sign:
++	kfree(sign);
+ free_req:
+ 	aead_request_free(req);
+ free_ctx:

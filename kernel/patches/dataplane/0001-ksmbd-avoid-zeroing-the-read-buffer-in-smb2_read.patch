@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Fri, 26 Jun 2026 10:49:16 +0900
+Subject: [PATCH 01/19] ksmbd: avoid zeroing the read buffer in smb2_read()
+
+commit 6b9a2e09d4cc5cea824ce4b457bf91dffa4a41cb upstream.
+
+smb2_read() allocates the read payload buffer with kvzalloc(), zeroing up
+to max_read_size bytes (1MB or more with multichannel) on every read,
+only to immediately overwrite the region with file data via kernel_read().
+
+The zero-fill is pure overhead: ksmbd_vfs_read() returns the number of
+bytes actually read ('nbytes'), and only those nbytes are ever consumed -
+they are pinned into the response iov (ksmbd_iov_pin_rsp_read()), sent
+over the RDMA channel (smb2_read_rdma_channel()), or copied by the
+compression path (ksmbd_compress_response() uses iov_len == nbytes). The
+ALIGN(length, 8) tail padding and any short-read remainder are never read
+or transmitted, so they need not be initialized.
+
+Use kvmalloc() instead to skip the redundant zeroing. This reduces CPU
+and memory-bandwidth usage on large sequential reads.
+
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Steve French <stfrench@microsoft.com>
+---
+ fs/smb/server/smb2pdu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index c5b3ed4e4..a3aebac0d 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7322,7 +7322,7 @@ int smb2_read(struct ksmbd_work *work)
+ 	ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 		    fp->filp, offset, length);
+ 
+-	aux_payload_buf = kvzalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
++	aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
+ 	if (!aux_payload_buf) {
+ 		err = -ENOMEM;
+ 		goto out;

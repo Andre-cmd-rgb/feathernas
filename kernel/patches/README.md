@@ -6,7 +6,7 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 |---|---|---|
 | `fixes/` | Makes ksmbd work with Windows 11: correct signatures on every reply, and unsigned requests refused when signing is required | in every kernel |
 | `crypto/` | Signs large SMB3 messages with the chip's crypto engine instead of the CPU | reviewed, not yet run on the NAS |
-| `dataplane/` | Fewer memory copies when reading and writing files, network driver fixes | in progress |
+| `dataplane/` | Fewer memory copies when reading and writing files, network driver and cache fixes. Encrypted SMB needs it on this CPU | reviewed, not yet run on the NAS |
 | `shares/` | Recycle bin for deleted files | in progress |
 
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
