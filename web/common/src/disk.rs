@@ -45,6 +45,12 @@ fn bay_hosts(root: &Path) -> Vec<u32> {
     v
 }
 
+/// The first port is not always the bay that the case calls 1. The script `disk-name` reads the same setting for the messages
+/// of the NAS: both must name the same disk, because somebody will pull it out
+fn number(port: u8, set: &Settings) -> u8 {
+    if set.swap_bays && port < 2 { 2 - port } else { port + 1 }
+}
+
 /// `None` if there is no such controller, as in an emulator. Then every disk that is not on USB counts
 /// as inside, in the order of the names.
 fn place(path: &str, set: &Settings, bays: &[u32]) -> Option<Place> {
@@ -57,8 +63,7 @@ fn place(path: &str, set: &Settings, bays: &[u32]) -> Option<Place> {
     let Some(i) = host(path).and_then(|h| bays.iter().position(|b| *b == h)) else {
         return Some(Place::Cable);
     };
-    let bay = i as u8 + 1;
-    Some(Place::Bay(if set.swap_bays && bay <= 2 { 3 - bay } else { bay }))
+    Some(Place::Bay(number(i as u8, set)))
 }
 
 pub fn list(root: &Path, set: &Settings) -> Vec<Disk> {
@@ -85,11 +90,11 @@ pub fn list(root: &Path, set: &Settings) -> Vec<Disk> {
         v.push((d, known.is_some()));
     }
     v.sort_by(|a, b| a.0.dev.cmp(&b.0.dev));
-    let mut next = 1;
+    let mut port = 0;
     for (d, known) in &mut v {
         if !*known {
-            d.place = Place::Bay(next);
-            next += 1;
+            d.place = Place::Bay(number(port, set));
+            port += 1;
         }
     }
     let mut v: Vec<Disk> = v.into_iter().map(|(d, _)| d).collect();
@@ -132,6 +137,8 @@ mod tests {
             fs::write(p.join("device/model"), "ST1000VX000-1CU1\n").unwrap();
         }
         let v = list(&root, &Settings::default());
+        let swapped = list(&root, &Settings { swap_bays: true, ..Default::default() });
+        assert_eq!(swapped.iter().map(|d| (d.dev.as_str(), d.place)).collect::<Vec<_>>(), [("sdb", Place::Bay(1)), ("sda", Place::Bay(2))]);
         for (n, name) in [(0, "ahci"), (4, "sata_mv"), (3, "sata_mv")] {
             let p = root.join(format!("sys/class/scsi_host/host{n}"));
             fs::create_dir_all(&p).unwrap();
