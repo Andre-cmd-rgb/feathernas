@@ -803,6 +803,17 @@ def folder_rules(s):
     n.sh(ctl + "folder access Family Private anna=write")
     works("anna", "cd Private; cd stick; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
     fails("marc", "cd Private; cd stick; ls", "sees the copy")
+    # Whoever is shut out moves the folder around it into the bin. Nothing empties it without a question
+    n.sh(ctl + "folder same Family Private")
+    works("anna", "mkdir Around; rename Private Around/Private", "puts it into another folder")
+    n.sh(ctl + "folder access Family Around/Private anna=write")
+    works("marc", 'rename Around "Recycle bin/Around"', "moves both into the bin")
+    n.sh(ctl + "share empty-bin Family", seconds=120)
+    kept = "/srv/data/Family/Recycle bin/Around/Private/in/b.bin"
+    check(n.sh(f"sha256sum '{kept}'").startswith(want), "emptying the bin has deleted a closed folder")
+    works("anna", 'rename "Recycle bin/Around" Around; rename Around/Private Private; rmdir Around', "takes it back")
+    n.smb("hardlink Private/a.bin b.bin", **who["anna"])
+    check(n.ssh("ls /srv/data/Family/b.bin") == "", "a hard link was made")
     # Somebody else with the same name
     number = n.sh("grep '^marc ' /etc/feather/people")
     n.sh(ctl + "folder access Family Private marc=write")
