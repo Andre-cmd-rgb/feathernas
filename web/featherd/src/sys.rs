@@ -254,7 +254,9 @@ impl Sys {
 
     pub fn state(&self) -> Json {
         let smart = self.json("smart");
-        let disks = disk::list(&self.root, &self.set).into_iter().map(|d| {
+        let known = disk::list(&self.root, &self.set);
+        let scan = renumbered(self.json("disks"), &known);
+        let disks = known.into_iter().map(|d| {
             let info = smart.get("disks").items().iter().find(|j| health::device(j) == Some(&d.dev));
             // After a swap, the old values belong to another disk
             let info = info.map(health::summary).filter(|i| {
@@ -266,7 +268,7 @@ impl Sys {
                 "seq": Json::str(&d.seq),
                 "bytes": Json::num(d.bytes),
                 "model": Json::str(&d.model),
-                "bay": match d.place { Place::Bay(n) => Json::num(n), _ => Json::Null },
+                "bay": bay(&d),
                 "usb": Json::Bool(d.place == Place::Usb),
                 "health": info.unwrap_or(Json::Null),
             }
@@ -275,7 +277,7 @@ impl Sys {
             "now": Json::num(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())),
             "conf": self.json("state"),
             "disks": Json::Arr(disks.collect()),
-            "scan": self.json("disks"),
+            "scan": scan,
             "update": self.json("update"),
             "check": self.json("check").get("at").clone(),
             "trial": Json::Bool(self.trial()),
@@ -283,6 +285,30 @@ impl Sys {
             "left": Json::opt(self.set.left_bay()),
         }
     }
+}
+
+fn bay(d: &disk::Disk) -> Json {
+    match d.place {
+        Place::Bay(n) => Json::num(n),
+        _ => Json::Null,
+    }
+}
+
+/// `disks.json` may be older than a change of `swap_bays`: feather-ctl needs some seconds for a new one after a restart. Each disk
+/// gets the number it has now, or the page would have two for the same one, and somebody could pull out the wrong disk
+fn renumbered(mut scan: Json, known: &[disk::Disk]) -> Json {
+    let Json::Obj(all) = &mut scan else { return scan };
+    for (_, list) in all.iter_mut().filter(|(k, _)| k == "disks") {
+        let Json::Arr(list) = list else { continue };
+        for one in list {
+            let is = |k: &str, v: &str| one.get(k).as_str() == Some(v);
+            let Some(now) = known.iter().find(|d| is("dev", &d.dev) && is("seq", &d.seq)).map(bay) else { continue };
+            if let Json::Obj(one) = one {
+                one.iter_mut().filter(|(k, _)| k == "bay").for_each(|(_, v)| *v = now.clone());
+            }
+        }
+    }
+    scan
 }
 
 #[cfg(test)]
@@ -331,6 +357,28 @@ mod tests {
         assert_eq!(Json::parse(&t.text()), Some(t.clone()));
         assert!(t.get("disks").items().is_empty());
         assert_eq!(s.pressed(300), None);
+    }
+
+    /// The list of the last look at the disks has the numbers from before a change of the setting
+    #[test]
+    fn one_number_for_a_disk() {
+        let (s, root) = tree("numbers");
+        let put = |p: &str, t: &str| {
+            let p = root.join(p);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, t).unwrap();
+        };
+        put("sys/block/sda/size", "1953525168");
+        put("sys/block/sdb/size", "1953525168");
+        let entry = |d, seq, bay| format!("{{\"dev\":\"{d}\",\"seq\":\"{seq}\",\"serial\":\"S-{d}\",\"bay\":{bay}}}");
+        put("run/feather/disks.json", &format!("{{\"data\":\"ok\",\"disks\":[{},{},{}]}}", entry("sdb", "", 1), entry("sda", "", 2), entry("sda", "old", 2)));
+        let t = s.state();
+        let bays = |list: &Json| list.items().iter().map(|d| (d.get("dev").as_str().unwrap().to_string(), d.get("bay").as_u64())).collect::<Vec<_>>();
+        assert_eq!(bays(t.get("disks")), [("sda".to_string(), Some(1)), ("sdb".to_string(), Some(2))]);
+        assert_eq!(bays(t.get("scan").get("disks")), [("sdb".to_string(), Some(2)), ("sda".to_string(), Some(1)), ("sda".to_string(), Some(2))], "a disk that is gone keeps its own");
+        assert_eq!((t.get("scan").get("data").as_str(), t.get("scan").get("disks").items()[0].get("serial").as_str()), (Some("ok"), Some("S-sdb")));
+        put("run/feather/disks.json", "[]");
+        assert_eq!(s.state().get("scan"), &Json::Arr(vec![]));
     }
 
     #[test]
