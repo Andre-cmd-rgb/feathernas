@@ -463,6 +463,10 @@ details[open] > summary .pic { transform: rotate(180deg); }
   .legend b { min-width: 4.4em; }
   #net, .work:not([hidden]) ~ .cols #net { min-height: 12rem; }
   .row .copy code { display: none; }
+  /* A long message with a button: the button gets a line of its own */
+  .toast.long { flex-wrap: wrap; }
+  .toast.long > div { flex: 1 1 0; min-width: 60%; }
+  .toast.long > .btn:not(.round) { order: 1; margin-left: auto; }
   .row .pick { width: 8.75rem; }
   dialog { margin: auto 0 0; width: 100%; bottom: var(--keys, 0); max-height: calc(100dvh - var(--keys, 0px) - 2rem); border-width: 1px 0 0; border-radius: var(--R) var(--R) 0 0; }
   @keyframes rise { from { transform: translateY(3rem); opacity: 0; } }

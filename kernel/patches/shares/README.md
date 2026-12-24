@@ -91,7 +91,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 12 | the recycle bin | new |
 | 13 | files made to be deleted again (lock files of Office) do not go into the bin | new |
 | 15 | a folder in a share can have [rules of its own](rules.md) | new |
-| 16 | open files are closed if new rules do not allow them any more | new |
+| 16 | new rules also count for what is under way: open files, files that are marked to be deleted | new |
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more

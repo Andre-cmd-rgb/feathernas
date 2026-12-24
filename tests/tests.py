@@ -749,6 +749,93 @@ def smb(s):
     check(got.startswith("feather-files:feather-files 6") and got.endswith("4"), f"wrong owner or mode: {got}")
 
 
+@test("Rules of single folders: people, bin, USB copy, restart, a name that comes back, no kernel for it")
+def folder_rules(s):
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
+        check("no rules for single folders" in n.ssh(ctl + "folder access Family Private anna=write 2>&1; true"), "offered without a kernel for it")
+        note("Rules of single folders", "this kernel does not know them")
+        return
+    for p in ("anna", "marc"):
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write")
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 3 << 20, 5)
+    who = {p: dict(user=f"{p}%{PW}-{p}", share="Family") for p in ("anna", "marc")}
+
+    def fails(p, commands, what):
+        out = n.smb(commands, **who[p])
+        check("NT_STATUS" in out, f"{p} {what}: {out}")
+
+    def works(p, commands, what):
+        out = n.smb(commands, **who[p])
+        check(n.code == 0 and "NT_STATUS" not in out, f"{p} {what}: {out}")
+        return out
+    works("anna", "mkdir Private; cd Private; mkdir in; put src.bin a.bin; cd in; put src.bin b.bin", "makes a folder")
+    works("marc", "cd Private; get a.bin back.bin", "opens it")
+    # The page says it, and Windows notices at once
+    n.sh(ctl + "folder access Family Private anna=write marc=none")
+    check(n.sh("stat -c '%u:%g %a' /srv/data/Family/Private") == "0:0 770", "owner and mode")
+    state = json.loads(n.sh("cat /run/feather/state.json"))
+    check(state["can_rules"] is True and {"anna", "marc"} <= set(state["people"]), f"state: {state}")
+    for c in ("ls Private/*", "get Private/a.bin back.bin", "get Private/in/b.bin back.bin", "put src.bin Private/n.bin", "del Private/a.bin", "rename Private P2",
+              "rmdir Private"):
+        fails("marc", c, c)
+    check("Private" in works("marc", "ls", "sees the name"), "the name is gone")
+    works("anna", "cd Private; get a.bin back.bin; put src.bin n.bin; del n.bin; cd in; get b.bin back.bin", "goes on")
+    check(sha(os.path.join(n.work, "back.bin")) == want, "content")
+    # Deleted files, also when the page changes the rules later
+    check(n.ssh("ls '/srv/data/Family/Recycle bin/Private/n.bin'"), "not in the bin: " + n.ssh("find /srv/data/Family"))
+    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "reads a deleted file")
+    # Only open
+    n.sh(ctl + "folder access Family Private anna=write marc=read")
+    works("marc", "cd Private; get a.bin back.bin; cd in; get b.bin back.bin", "may open again")
+    for c in ("put src.bin Private/n.bin", "put src.bin Private/in/b.bin", "del Private/in/b.bin", "mkdir Private/x", "rename Private/a.bin a.bin"):
+        fails("marc", c, c)
+    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "gets back what was closed")
+    check(n.sh("sha256sum /srv/data/Family/Private/in/b.bin").startswith(want), "changed by somebody who may only open it")
+    # The security tab and smbclient's chmod do nothing
+    n.smb("cd Private; setmode a.bin +r; chmod 777 a.bin", **who["marc"])
+    check(n.sh("stat -c '%u %a' /srv/data/Family/Private /srv/data/Family/Private/a.bin").split("\n")[0] == "0 770", "rights changed over SMB")
+    # Copies to a closed folder, as the button on the front makes them
+    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /tmp/stick /srv/data/Family/Private/stick /run/feather/usb.json")
+    n.sh(ctl + "folder access Family Private anna=write")
+    works("anna", "cd Private; cd stick; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
+    fails("marc", "cd Private; cd stick; ls", "sees the copy")
+    # Somebody else with the same name
+    number = n.sh("grep '^marc ' /etc/feather/people")
+    n.sh(ctl + "folder access Family Private marc=write")
+    works("marc", "cd Private; ls", "before")
+    n.sh(ctl + "user remove marc", seconds=120)
+    check("marc" not in n.sh("cat /etc/group /etc/passwd /etc/feather/people /etc/ksmbd/ksmbdpwd.db"), "traces of a person who is gone")
+    n.sh(f"echo {PW}-marc | {ctl} user add marc Family=write")
+    check(n.sh("grep '^marc ' /etc/feather/people") != number, "the same number again")
+    works("marc", "ls", "the new one")
+    fails("marc", "ls Private/*", "the new one sees the old one's folder")
+    n.sh(ctl + "folder access Family Private anna=write")
+    # Everything stays after a restart
+    check(n.reboot() == "reset", "did not restart")
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    works("anna", "cd Private; get a.bin back.bin", "after the restart")
+    fails("marc", "ls Private/*", "after the restart")
+    # An older version has no numbers. This is what it sees
+    n.sh("cp /etc/group /etc/passwd /tmp; sed -i '/^p-/d' /etc/group; sed -i '/featherNAS person/d' /etc/passwd; sv restart ksmbd; sleep 3")
+    for p in who:
+        fails(p, "ls Private/*", "without numbers")
+        works(p, "ls", "without numbers, the rest")
+    n.sh("cp /tmp/group /tmp/passwd /etc; sv restart ksmbd; sleep 3")
+    # Damaged, then made again on the page
+    n.sh("chmod 0 /srv/data/Family/Private")
+    fails("anna", "ls Private/*", "damaged")
+    n.sh(ctl + "folder access Family Private anna=write")
+    works("anna", "cd Private; ls", "repaired")
+    n.sh(ctl + "folder same Family Private")
+    works("marc", "cd Private; get a.bin back.bin", "without rules again")
+    n.sh(ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
+
+
 @test("Many small files")
 def small_files(s):
     n = s.mirror()

@@ -45,8 +45,8 @@ You do not need to report these:
   changing and deleting all files in the shared folders, also in folders that you have closed for others.
 - **New access rules for a whole shared folder count from the next connection.** Somebody who is connected keeps the old rights until then.
   The rules of a folder inside count at once, and for files that are open after about one second.
-- **A folder that is closed for somebody still shows its name** in the folder above, and a file that had a second name (hard link)
-  elsewhere before the folder was closed can still be reached through that name.
+- **A folder that is closed for somebody still shows its name** in the folder above, and a file that got a second name (hard link)
+  elsewhere over SSH or with an older version can still be reached through that name.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.
 - **The processor is old.** It cannot forbid running data as code, a protection that newer ones have.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new

@@ -198,7 +198,7 @@ async function test() {
 		if (innerWidth >= 1000) { ok(/smb:\/\/nas\.local\/Photos\/2026\/a%20b/.test(text()), 'the address of a folder in a share, for a Mac', text()); press('caf� 1.txt'); await wait(50); ok(/caf%e9%201\.txt/.test(text()), 'also if its name is not UTF-8', text()); } delete navigator.userAgent;
 	});
 	await one('Emptying the recycle bin', async () => {
-		await go('folders'); press('Photos'); await wait(50); menu('Photos'); await wait(50); by('Recycle bin').click(); await wait(50); ok(/Folders with rules of their own wait until you empty it/.test($('dialog').textContent), 'the window says what waits longer');
+		await go('folders'); press('Photos'); await wait(50); menu('Photos'); await wait(50); by('Recycle bin').click(); await wait(50); ok(/Files from folders with rules of their own stay until you empty the bin\./.test($('dialog').textContent), 'the window says what waits longer');
 		by('Empty it now').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos' && !$('dialog'), 'the first time only what has no rules', sent);
 		nas.live.job = { name: 'bin', state: 'run', at: 77, text: 'Emptying the recycle bin' }; await go('folders/Photos/Recycle bin'); await wait(2500); tree['Photos/Recycle bin'] = [['d', 'Secret', T0, 0]];
 		nas.live.job = { name: 'bin', state: 'done', at: 77, text: '1 files deleted from the recycle bin. Secret has rules of its own and is still there.', result: { ask: 'Secret has rules of its own for who can use it. Delete it for good as well?' } }; await wait(2500);

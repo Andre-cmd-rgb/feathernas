@@ -504,35 +504,36 @@ def move_in_and_out_by_hand():
 
 @test
 def hard_links():
+    """In a share without "force user", the others have none"""
     a = P.anna
-    a.write("Files", "f", b"1")
-    h = a.open("Files", "f")
+    a.write("Unix", "f", b"1")
+    h = a.open("Unix", "f")
     a.link_handle(h, "g")
     a.close(h)
-    eq(files(f"{R}/Files"), {"f": "1", "g": "1"})
-    a.delete("Files", "f")
-    eq(files(f"{R}/Files"), {"g": "1", f"{BIN}/f": "1"})
-    a.delete("Files", f"{BIN}/f")
-    eq(files(f"{R}/Files"), {"g": "1"})
-    eq(stat(f"{R}/Files/g", "%h"), "1", "links")
+    eq(files(f"{R}/Unix"), {"f": "1", "g": "1"})
+    a.delete("Unix", "f")
+    eq(files(f"{R}/Unix"), {"g": "1", f"{BIN}/f": "1"})
+    a.delete("Unix", f"{BIN}/f")
+    eq(files(f"{R}/Unix"), {"g": "1"})
+    eq(stat(f"{R}/Unix/g", "%h"), "1", "links")
 
 
 @test
 def hard_link_over_a_file():
     a = P.anna
-    a.write("Files", "f", b"1")
-    a.write("Files", "g", b"2")
-    h = a.open("Files", "f")
+    a.write("Unix", "f", b"1")
+    a.write("Unix", "g", b"2")
+    h = a.open("Unix", "f")
     fails("COLLISION", a.link_handle, h, "g")
     a.link_handle(h, "g", True)
     fails("ACCESS_DENIED", a.link_handle, h, BIN, True)
     a.close(h)
-    eq(files(f"{R}/Files"), {"f": "1", "g": "1", f"{BIN}/g": "2"})
+    eq(files(f"{R}/Unix"), {"f": "1", "g": "1", f"{BIN}/g": "2"})
 
 
 @test
 def hard_link_over_itself():
-    for share in ("Files", "NoBin"):
+    for share in ("Unix",):
         P.anna.write(share, "f", b"1")
         h = P.anna.open(share, "f")
         P.anna.link_handle(h, "f", True)

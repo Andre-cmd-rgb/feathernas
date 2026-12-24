@@ -61,7 +61,8 @@ pub enum Cmd {
     BinPrepare { share: String, path: String },
     /// Deleted files go to a folder in the share instead of being gone
     ShareBin { name: String, on: bool },
-    ShareEmptyBin { name: String },
+    /// `sure`: also folders in it that have rules of their own
+    ShareEmptyBin { name: String, sure: bool },
     /// Password on stdin. `access` lists shares, not users
     UserAdd { name: String, access: Access },
     UserRemove { name: String },
@@ -161,7 +162,8 @@ impl Cmd {
             ["folder", "same", name, path] => Cmd::FolderSame { share: share(name)?, path: below(path)? },
             ["bin", "prepare", name, path] => Cmd::BinPrepare { share: share(name)?, path: below(path)? },
             ["share", "bin", name, on @ ("on" | "off")] => Cmd::ShareBin { name: share(name)?, on: *on == "on" },
-            ["share", "empty-bin", name] => Cmd::ShareEmptyBin { name: share(name)? },
+            ["share", "empty-bin", name] => Cmd::ShareEmptyBin { name: share(name)?, sure: false },
+            ["share", "empty-bin", name, "sure"] => Cmd::ShareEmptyBin { name: share(name)?, sure: true },
             ["user", "add", name, rest @ ..] => Cmd::UserAdd { name: user(name)?, access: shares(rest)? },
             ["user", "remove", name] => Cmd::UserRemove { name: user(name)? },
             ["user", "passwd", name] => Cmd::UserPasswd { name: user(name)? },
@@ -232,7 +234,8 @@ impl Cmd {
             Cmd::FolderSame { share, path } => own(&["folder", "same", share, path]),
             Cmd::BinPrepare { share, path } => own(&["bin", "prepare", share, path]),
             Cmd::ShareBin { name, on } => own(&["share", "bin", name, if *on { "on" } else { "off" }]),
-            Cmd::ShareEmptyBin { name } => own(&["share", "empty-bin", name]),
+            Cmd::ShareEmptyBin { name, sure: false } => own(&["share", "empty-bin", name]),
+            Cmd::ShareEmptyBin { name, sure: true } => own(&["share", "empty-bin", name, "sure"]),
             Cmd::UserAdd { name, access } => with(&["user", "add", name], access),
             Cmd::UserRemove { name } => own(&["user", "remove", name]),
             Cmd::UserPasswd { name } => own(&["user", "passwd", name]),
@@ -324,6 +327,7 @@ mod tests {
             "share|bin|x|off",
             "bin|prepare|x|Private/in",
             "share|empty-bin|x",
+            "share|empty-bin|x|sure",
             "updates|undo",
             "usb|copy",
             "disks|speed|sda",
@@ -354,7 +358,7 @@ mod tests {
             "disks|plan|safe", "disks|plan|safe|sda|sda", "disks|plan|safe|sda|sdb|sdc", "disks|plan|x|sda",
             "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
             "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",
-            "disks|adopt|../x", "share|bin|x", "share|bin|x|maybe", "disks|speed|sda/../sdb", "smart|sda", "job|disks", "share|add|x\n[y]",
+            "disks|adopt|../x", "share|bin|x", "share|bin|x|maybe", "share|empty-bin|x|yes", "disks|speed|sda/../sdb", "smart|sda", "job|disks", "share|add|x\n[y]",
         ] {
             let v: Vec<&str> = a.split('|').collect();
             assert!(Cmd::parse(&v).is_err(), "{a:?} must be refused");

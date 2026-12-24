@@ -3,6 +3,8 @@
 """Directories with rules of their own: who can do what, with raw SMB3 requests. Needs the machine from vm.sh.
 
 Usage: test_rules.py [part of a test name...]     one line for each check that is wrong, and a sum for each test"""
+import random
+import socket
 import struct
 import sys
 import threading
@@ -256,8 +258,8 @@ def t_more_than_above():
     }.items():
         check(f"tv {what}", tried(fn), DENIED)
     h = tv.open("Rules", "Drop/n.txt", S.READ | S.WRITE | S.DELETE)
-    check("tv link from Drop to Rest", tried(tv.link_handle, h, "Rest/link.txt"), GONE | {"INVALID_PARAMETER"})
-    check("tv link over a file in Rest", tried(tv.link_handle, h, "Rest/a.txt", True), GONE | {"INVALID_PARAMETER"})
+    check("tv link from Drop to Rest", tried(tv.link_handle, h, "Rest/link.txt"), NO_LINKS)
+    check("tv link over a file in Rest", tried(tv.link_handle, h, "Rest/a.txt", True), NO_LINKS)
     tv.close(h)
     check("Rest is as before", srv(f"ls {DATA}/Rules/Rest; cat {DATA}/Rules/Rest/a.txt"), "a.txt\nold a.txt\n")
     check("nothing from Rest in the bin", srv(f"ls '{DATA}/Rules/{BIN}/Rest' 2> /dev/null", check=False), "")
@@ -271,36 +273,28 @@ def t_more_than_above():
         h = me.open("Look", "a/a.txt", MAX)
         check(f"{p} maximum handle there", tried(me.pwrite, h, b"X"), DENIED)
         check(f"{p} times there", tried(me.info, h, 4, basic()), DENIED)
-        check(f"{p} link there", tried(me.link_handle, h, "a/l.txt"), DENIED)
+        check(f"{p} link there", tried(me.link_handle, h, "a/l.txt"), DENIED | NO_LINKS)
         me.close(h)
     check("Look is as before", srv(f"cd {DATA}/Look && find . && cat a/a.txt"), ".\n./a\n./a/a.txt\nold a.txt\n")
 
 
+NO_LINKS = {"0xc00000bb"}  # NOT_SUPPORTED
+
+
 def t_links():
-    """A second name must not open a door"""
+    """A second name would stay open when the folder is closed later. So there are none in these shares, for nobody"""
     c = people()
     make("Rules/R", "a.txt")
     make("Rules/Out", "o.txt")
     rule("Rules/R", anna="write", marc="read")
-    m, a = c["marc"], c["anna"]
-    h = m.open("Rules", "R/a.txt", S.READ)
-    for replace in (False, True):
-        check(f"marc links what he may only open to his place, replace {replace}",
-              tried(m.link_handle, h, "Out/mine.txt", replace), GONE | {"INVALID_PARAMETER"})
-        check(f"marc links over his own file, replace {replace}",
-              tried(m.link_handle, h, "Out/o.txt", replace), GONE | {"INVALID_PARAMETER", "COLLISION"})
-        check(f"marc links into the folder, replace {replace}",
-              tried(m.link_handle, m.open("Rules", "Out/o.txt", S.READ | S.DELETE), "R/n.txt", replace),
-              GONE | {"INVALID_PARAMETER"})
-        check(f"marc links over a file in the folder, replace {replace}",
-              tried(m.link_handle, m.open("Rules", "Out/o.txt", S.READ | S.DELETE), "R/a.txt", replace),
-              GONE | {"INVALID_PARAMETER", "COLLISION"})
-    m.close(h)
-    check("a.txt has one name", srv(f"stat -c %h {DATA}/Rules/R/a.txt").strip(), "1")
-    check("a.txt is as before", content("Rules/R/a.txt"), "old a.txt\n")
-    h = a.open("Rules", "R/a.txt", S.READ | S.DELETE | S.WRITE)
-    check("anna links inside", tried(a.link_handle, h, "R/b.txt"), "ok")
-    a.close(h)
+    before = snapshot("Rules")
+    for p, name, access in (("marc", "R/a.txt", S.READ), ("marc", "Out/o.txt", MAX), ("anna", "R/a.txt", MAX), ("anna", "Out/o.txt", MAX)):
+        h = c[p].open("Rules", name, access)
+        for replace in (False, True):
+            for to in ("Out/mine.txt", "Out/o.txt", "R/n.txt", "R/a.txt", "R", name, f"{BIN}/x"):
+                check(f"{p} links {name} to {to}, replace {replace}", tried(c[p].link_handle, h, to, replace), NO_LINKS | (DENIED if access != MAX else set()))
+        c[p].close(h)
+    check("nothing has changed", snapshot("Rules") == before, True)
 
 
 def t_server_copy():
@@ -569,15 +563,14 @@ def t_links_without_access():
     rule("Rules/Closed", anna="write")
     # At once, without waiting for the check that comes once per second
     for replace in (False, True):
-        check(f"with a handle from before, replace {replace}", tried(m.link_handle, old, "Out/mine.txt", replace), GONE)
-        check(f"over an own file, replace {replace}", tried(m.link_handle, old, "Out/o.txt", replace), GONE)
+        check(f"with a handle from before, replace {replace}", tried(m.link_handle, old, "Out/mine.txt", replace), GONE | NO_LINKS)
+        check(f"over an own file, replace {replace}", tried(m.link_handle, old, "Out/o.txt", replace), GONE | NO_LINKS)
     check("move it out with that handle", tried(m.rename_handle, old, "Out/mine.txt"), GONE)
     tried(m.close, old)
     mine = m.open("Rules", "Out/o.txt", S.READ | S.WRITE | S.DELETE)
     for replace in (False, True):
         for n in ("Closed/n.txt", "Closed/a.txt", "Out/../Closed/n.txt"):
-            check(f"own file into the closed folder as {n}, replace {replace}", tried(m.link_handle, mine, n, replace),
-                  GONE | {"INVALID_PARAMETER", "PATH_NOT_FOUND"})
+            check(f"own file into the closed folder as {n}, replace {replace}", tried(m.link_handle, mine, n, replace), NO_LINKS)
             check(f"rename to {n}, replace {replace}", tried(m.rename_handle, mine, n, replace),
                   GONE | {"INVALID_PARAMETER", "PATH_NOT_FOUND"})
     m.close(mine)
@@ -588,7 +581,7 @@ def t_links_without_access():
             r = tried(m.open, "Rules", raw.decode("utf-16le"), S.READ, S.OPEN, 0x2000)
         except UnicodeError:
             continue
-        check(f"by file id of {size} bytes", r, {"0xc00000bb", "INVALID_PARAMETER"})
+        check(f"by file id of {size} bytes", r, GONE | {"0xc00000bb", "INVALID_PARAMETER"})
     check("one name each", srv(f"stat -c '%h %n' {DATA}/Rules/Closed/* {DATA}/Rules/Out/*"),
           f"1 {DATA}/Rules/Closed/a.txt\n1 {DATA}/Rules/Out/o.txt\n")
     check("as before", content("Rules/Closed/a.txt"), "old a.txt\n")
@@ -979,6 +972,204 @@ def t_guests():
         check("marc does not", tried(Client("marc").read, "Open", "closed/in/b.txt"), DENIED)
     finally:
         srv(f"cp /tmp/conf {conf}; {again}")
+
+
+def when_asked_back(c, h, during):
+    """Holds a lease. When the server asks for it back, does something first and answers then. So the server waits in
+    the middle of the request of somebody else, up to 35 seconds"""
+    did = []
+
+    def wait():
+        sock = c.c.get_socket()
+        sock.settimeout(30)
+        while True:
+            try:
+                size = struct.unpack(">I", sock.recv(4, socket.MSG_WAITALL))[0]
+                msg = sock.recv(size, socket.MSG_WAITALL)
+            except (OSError, struct.error):
+                return
+            if struct.unpack_from("<H", msg, 12)[0] != 0x12:
+                continue
+            flags, key, _, new = struct.unpack_from("<I16sII", msg, 68)
+            did.append(during())
+            if flags & 1:
+                p = c.c.SMB_PACKET()
+                p["Command"], p["TreeID"] = 0x12, h[0]
+                p["Data"] = struct.pack("<HHI16sIQ", 36, 0, 0, key, new, 0)
+                c.c.sendSMB(p)
+            return
+    t = threading.Thread(target=wait)
+    t.start()
+    return t, did
+
+
+def t_already_under_way():
+    """What was asked for before the folder was closed, and happens afterwards. Found by the review of 24 December 2026"""
+    for with_bin in (True, False):
+        b = q(f"{DATA}/Rules/{BIN}")
+        srv(f"rm -rf {b}" + (f"; install -d -o 990 -g 990 -m 0770 {b}" if with_bin else ""))
+        make("Rules/W", "sub/a", "sub/b", "sub/c", "sub/d", "sub/e/x")
+        srv(f"cd {DATA}/Rules/W/sub && mkdir -p dir && chown 990:990 dir")
+        m = Client("marc")
+        closing = S.DELETE | S.ATTRS
+        h1 = m.open("Rules", "W/sub/a", closing, S.OPEN, S.DELETE_ON_CLOSE)
+        h2 = m.open("Rules", "W/sub/b", closing)
+        m.mark(h2)
+        h3 = m.open("Rules", "W/sub/c", closing, S.OPEN, S.DELETE_ON_CLOSE)
+        h4 = m.open("Rules", "W/sub/d", closing)
+        h5 = m.open("Rules", "W/sub/dir", closing, S.OPEN, S.DELETE_ON_CLOSE | S.DIRECTORY)
+        # A file that he has made only to delete it, and that others use as well
+        h6 = m.open("Rules", "W/sub/tmp", S.READ | S.WRITE | S.DELETE, S.CREATE, S.DELETE_ON_CLOSE)
+        rule("Rules/W", anna="write")
+        srv(f"for f in a b c d tmp; do echo new > {DATA}/Rules/W/sub/$f; done")
+        time.sleep(1.6)
+        what = "with a bin" if with_bin else "without a bin"
+        check(f"{what}: mark it now", tried(m.mark, h4), GONE)
+        check(f"{what}: use a file that goes when it is closed", tried(m.mark, h3, False), GONE)
+        for h in (h1, h2, h5, h6):
+            tried(m.close, h)
+        m.c.get_socket().close()
+        time.sleep(1)
+        check(f"{what}: all is still there", srv(f"cd {DATA}/Rules/W/sub && ls && cat a b c d tmp").split(), ["a", "b", "c", "d", "dir", "e", "tmp"] + 5 * ["new"])
+        check(f"{what}: nothing in the bin", srv(f"find {b} -type f 2> /dev/null; true"), "")
+    srv(f"install -d -o 990 -g 990 -m 0770 {q(DATA + '/Rules/' + BIN)}")
+    # Those who may still do it are not in the way of each other
+    a = Client("anna")
+    a.delete("Rules", "W/sub/a", True)
+    check("anna deletes", tried(a.read, "Rules", "W/sub/a"), {"NOT_FOUND", "NAME_INVALID"})
+
+    # Overwriting waits for a lease of the same person, and meanwhile the folder is closed and written to by others
+    make("Rules/W", "sub/f")
+    m, m2 = Client("marc"), Client("marc")
+    m.tree("Rules")
+    h = m2.lease_folder("Rules", "W/sub/f", 7, S.NOT_DIRECTORY)
+
+    def close_it():
+        rule("Rules/W", anna="write")
+        srv(f"echo 'written by anna' > {DATA}/Rules/W/sub/f")
+        return "closed"
+    t, did = when_asked_back(m2, h, close_it)
+    r = tried(m.open, "Rules", "W/sub/f", S.READ | S.WRITE, S.OVERWRITE)
+    t.join()
+    check("the server has waited", did, ["closed"])
+    check("a late cut", r, DENIED)
+    check("anna's text", content("Rules/W/sub/f"), "written by anna\n")
+
+
+def t_folders_change_places():
+    """A new file is looked up again by its name. Meanwhile somebody puts another folder there"""
+    for d in ("D/Read", "E/Read"):
+        make(f"Rules/{d}", *(["x"] if d[0] == "D" else []))
+    srv(f"cd {DATA}/Rules/E/Read && seq -f 'filler-%06g' 40000 | xargs touch && chown -R 990:990 .", timeout=900)
+    rule("Rules/D/Read", anna="write", marc="read")
+    maker, mover = Client("marc"), Client("marc")
+    fillers = [Client("marc") for _ in range(3)]
+    for c in (*fillers, maker, mover):
+        c.tree("Rules")
+    stop = threading.Event()
+
+    def busy(c):
+        while not stop.is_set():
+            tried(c.open, "Rules", "E/Read/none", S.READ)
+    threads = [threading.Thread(target=busy, args=(c,)) for c in fillers]
+    for t in threads:
+        t.start()
+    began = time.time()
+    for _ in range(5):
+        tried(maker.open, "Rules", "E/Read/none2", S.READ)
+    one = (time.time() - began) / 5
+    rnd, swapped, hits, how = random.Random(7), 0, [], {}
+    for i in range(80):
+        got = []
+
+        def new():
+            try:
+                got.append(maker.open("Rules", "E/Read/x", S.READ | S.WRITE, S.OPEN_IF, S.NOT_DIRECTORY))
+            except SmbError as e:
+                got.append(e.name)
+        t = threading.Thread(target=new)
+        t.start()
+        time.sleep(rnd.uniform(0.3, 2.5) * one)
+        r1 = tried(mover.rename, "Rules", "E", "F0")
+        r2 = tried(mover.rename, "Rules", "D", "E") if r1 == "ok" else ""
+        t.join()
+        k = (got[0] if isinstance(got[0], str) else "open", r1, r2)
+        how[k] = how.get(k, 0) + 1
+        if not isinstance(got[0], str):
+            tried(maker.pwrite, got[0], b"HACKED")
+            tried(maker.close, got[0])
+        swapped += r2 == "ok"
+        real = "Rules/E/Read/x" if r2 == "ok" else "Rules/D/Read/x"
+        if content(real) != "old x\n":
+            hits.append((i, content(real)))
+            break
+        if r2 == "ok":
+            mover.rename("Rules", "E", "D")
+        if r1 == "ok":
+            mover.rename("Rules", "F0", "E")
+        srv(f"rm -f {DATA}/Rules/E/Read/x")
+    stop.set()
+    for t in threads:
+        t.join()
+    check("rounds in which a protected file was written", hits, [])
+    check("the folders did change places", swapped > 5, True)
+    print(f"    note: they did so in {swapped} rounds. New file, first and second rename: {how}")
+
+
+def t_names_by_time():
+    """How long an answer takes must not tell whether a name exists in a closed folder"""
+    make("Rules/Priv")
+    srv(f"cd {DATA}/Rules/Priv && seq -f %06g-filler 60000 | xargs touch; chown -R 990:990 .", timeout=900)
+    there = srv(f"ls -U {DATA}/Rules/Priv 2> /dev/null | head -1").split()[0]
+    rule("Rules/Priv", anna="write", tv="read")
+    m = Client("marc")
+    m.tree("Rules")
+    took = {}
+    for _ in range(4):
+        for n in (there, there[:-1] + "X"):
+            t = time.time()
+            for _ in range(10):
+                check(f"marc and {n} in another spelling of the folder", tried(m.open, "Rules", "priv/" + n, S.READ), DENIED)
+            took[n] = min(took.get(n, 9), time.time() - t)
+    a, b = took.values()
+    print(f"    note: a name that exists {a * 100:.1f} ms, one that does not {b * 100:.1f} ms")
+    # Reading the folder would take some 30 ms, ten times as long as the rest
+    check("both take the same time", max(a, b) < 3 * min(a, b), True)
+    # Who may open it finds names in any spelling
+    check("tv finds it", tried(Client("tv").read, "Rules", "PRIV/" + there.upper()), b"")
+
+
+def t_moved_out_of_a_mount():
+    """A share on a bind mount, and an open file is moved out of it: the server must not search for ever"""
+    conf = "/etc/ksmbd/ksmbd.conf"
+    srv(f"mkdir -p {DATA}/B/sub /srv/bind; chown 990:990 {DATA}/B {DATA}/B/sub; mount --bind {DATA}/B/sub /srv/bind; echo x > /srv/bind/f; "
+        f"chown 990:990 /srv/bind/f; grep -q '^.Bind' {conf} || printf '[Bind]\npath = /srv/bind\nread only = no\nforce user = files\nforce group = files\n' >> {conf}; "
+        "ksmbd.control --reload; sleep 1")
+    a = Client("anna", timeout=8)
+    h = a.open("Bind", "f", S.READ)
+    check("before", tried(a.pread, h), b"x\n")
+    srv(f"mv {DATA}/B/sub/f {DATA}/B/f")
+    time.sleep(1.5)
+    try:
+        r = tried(a.pread, h)
+    except Exception as e:  # noqa: BLE001
+        r = f"no answer: {type(e).__name__}"
+    check("after the move", r, GONE)
+
+
+def t_into_the_bin():
+    """Somebody who is shut out moves the folder around a closed one into the bin. It stays closed there, and whole.
+    What feather-ctl does with it when it empties the bin has a test of its own"""
+    c = people()
+    make("Rules/P/Secret", "s")
+    rule("Rules/P/Secret", anna="write")
+    check("marc moves P", tried(c["marc"].rename, "Rules", "P", f"{BIN}/P"), "ok")
+    for fn in (c["marc"].read, c["marc"].delete):
+        check(f"marc and Secret: {fn.__name__}", tried(fn, "Rules", f"{BIN}/P/Secret/s"), DENIED)
+    check("marc deletes Secret", tried(c["marc"].delete, "Rules", f"{BIN}/P/Secret", False, S.DIRECTORY), DENIED)
+    check("marc deletes P", tried(c["marc"].delete, "Rules", f"{BIN}/P", False, S.DIRECTORY), {"NOT_EMPTY"})
+    check("anna takes it back", tried(c["anna"].rename, "Rules", f"{BIN}/P/Secret", "Secret"), "ok")
+    check("whole", tried(c["anna"].read, "Rules", "Secret/s"), b"old s\n")
 
 
 def t_damaged():

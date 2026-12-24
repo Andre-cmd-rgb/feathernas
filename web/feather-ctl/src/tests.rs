@@ -429,6 +429,7 @@ mod with_programs {
         list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"looking":'$(cat $R/looking)',"disks":[
             {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
             {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":""}]}';;
+        status) cat $R/status 2> /dev/null;;
         *) echo "$@" >> $R/calls;;
         esac"#;
 
@@ -462,6 +463,22 @@ mod with_programs {
         t.put("/looking", "true");
         assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").is_err(), "also at the last moment");
         assert!(t.calls().is_empty());
+    }
+
+    #[test]
+    fn what_the_comparison_has_evened_out() {
+        let t = with_disks("evened");
+        let published = |t: &Tree| {
+            t.run("disks|scan", "").unwrap();
+            let j = Json::parse(&t.read("/run/feather/disks.json")).unwrap();
+            (j.get("evened").as_u64(), j.get("evened_time").as_u64())
+        };
+        t.put("/status", r#"{"state":"ok","mode":"mirror","evened":19,"evened_time":1798930800}"#);
+        assert_eq!(published(&t), (Some(0), Some(0)), "there is no mirror");
+        t.put("/mode", "mirror");
+        assert_eq!(published(&t), (Some(19), Some(1_798_930_800)));
+        t.put("/status", r#"{"state":"ok","mode":"mirror"}"#);
+        assert_eq!(published(&t), (Some(0), Some(0)), "an older system does not say it");
     }
 
     fn token(t: &Tree, plan: &str) -> String {
@@ -711,7 +728,12 @@ mod with_programs {
         let limit = crate::env::now() - 1;
         fs::rename(t.0.path("/share/holiday"), t.0.path("/bin/holiday")).unwrap();
         t.put("/bin/d/new.txt", "x");
-        let (bin, tidy) = (t.0.path("/bin"), |l| ops::empty(&t.0.path("/bin"), Some(l), ops::MAX_DEPTH).unwrap());
+        let clean = |limit| {
+            let mut done = ops::Emptied { account: ids().0, ..Default::default() };
+            ops::empty(&t.0.path("/bin"), limit, ops::MAX_DEPTH, &mut done).unwrap();
+            done.files
+        };
+        let (bin, tidy) = (t.0.path("/bin"), |l| clean(Some(l)));
         assert_eq!(tidy(limit), 4, "three old files and the link itself");
         assert!(!bin.join("old.txt").exists() && !bin.join("kept").exists() && !bin.join("d/old.txt").exists());
         assert!(bin.join("d/new.txt").exists() && bin.join("holiday/deep/photo").exists());
@@ -748,7 +770,7 @@ mod with_programs {
             });
             let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while std::time::Instant::now() < end && outside.join("keep").exists() {
-                let _ = ops::empty(&bin, None, ops::MAX_DEPTH);
+                let _ = ops::empty(&bin, None, ops::MAX_DEPTH, &mut ops::Emptied { account: ids().0, ..Default::default() });
             }
             stop.store(true, Relaxed);
         });

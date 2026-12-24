@@ -207,6 +207,7 @@ function say(text, kind = 'good', stay = kind !== 'good', act) {
   // Only one piece of good news at a time, and nothing twice
   [...toasts.children].forEach(t => { if ((!stay && t.classList.contains('brief')) || t.textContent === text) t.remove(); });
   el.classList.toggle('brief', !stay);
+  el.classList.toggle('long', !!act && text.length > 55);
   overAll(el);
   speak(text);
   if (!stay) setTimeout(go, act ? 12000 : 3500);
@@ -965,7 +966,8 @@ function mirror() {
     const m = live.arrays.find(isMirror);
     rest.hidden = !!m?.work;
     el.hidden = !m?.work && !(m?.working >= m?.places);
-    text.textContent = (conf?.check ? 'Last compared on ' + day(conf.check) + '. ' : '') + 'The two disks are compared every month by themselves.';
+    const { evened, evened_time: at } = conf?.scan || {};
+    text.textContent = (conf?.check ? 'Last compared on ' + day(conf.check) + '. ' : '') + (evened > 0 && at > 0 ? 'On ' + day(at) + ' it evened out ' + count(evened, 'place') + '. That is normal. ' : '') + 'The two disks are compared every month by themselves.';
   });
   return el;
 }
@@ -1635,7 +1637,7 @@ async function emptyBin(shut, ...sure) {
   poll();
 }
 const binWindow = f => dialog('Recycle bin of ' + f.name, shut => {
-  const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the folder “Recycle bin”.' + (conf.conf.can_rules ? ' Folders with rules of their own wait until you empty it.' : ''), f.bin);
+  const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the folder “Recycle bin”.' + (conf.conf.can_rules ? ' Files from folders with rules of their own stay until you empty the bin.' : ''), f.bin);
   const gone = () => { sure('Empty the recycle bin?', 'The deleted files of ' + f.name + ' will be gone for good.', 'Empty it', close => {
     emptying = f.name;
     return emptyBin(() => { close(); shut(); });

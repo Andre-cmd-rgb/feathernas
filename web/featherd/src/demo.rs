@@ -315,7 +315,7 @@ impl Demo {
             Cmd::FolderSame { share, path } => self.files.set_rules(share, path, None)?,
             _ => {}
         }
-        let gone = if let Cmd::ShareEmptyBin { name } = cmd { self.files.empty_bin(name, true)?.0 } else { 0 };
+        let (gone, stay) = if let Cmd::ShareEmptyBin { name, sure } = cmd { self.files.empty_bin(name, *sure)? } else { (0, vec![]) };
         let mut i = self.lock();
         i.rev += 1;
         let i = &mut *i;
@@ -357,7 +357,18 @@ impl Demo {
                 ok
             }
             Cmd::ShareEmptyBin { .. } => {
-                work(i, "bin", "Emptying the recycle bin", 3, false, &format!("The recycle bin is empty. {gone} files deleted."), Json::Null, |_| ())
+                let (said, result) = match &stay[..] {
+                    [] => (format!("The recycle bin is empty. {gone} files deleted."), Json::Null),
+                    [one] => (
+                        format!("{gone} files deleted from the recycle bin. {one} has rules of its own and is still there."),
+                        obj! { "ask": Json::Str(format!("{one} has rules of its own for who can use it. Delete it for good as well?")) },
+                    ),
+                    all => (
+                        format!("{gone} files deleted from the recycle bin. These folders have rules of their own and are still there: {}.", all.join(", ")),
+                        obj! { "ask": Json::Str(format!("These folders have rules of their own for who can use them: {}. Delete them for good as well?", all.join(", "))) },
+                    ),
+                };
+                work(i, "bin", "Emptying the recycle bin", 3, false, &said, result, |_| ())
             }
             Cmd::UserAdd { name, access } => {
                 names::password(secrets[0])?;
