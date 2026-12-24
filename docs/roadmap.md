@@ -3,15 +3,14 @@
 What comes next, in this order. There are no dates.
 
 ## Now: prove what is there
-1. Try on the real NAS what only the emulator has seen so far: the recycle bin, the copy button, the fan, a disk that is
-   replaced.
+1. Try on the real NAS what only the emulator has seen so far: the files in the browser, rules for single folders, the copy
+   button, the fan, a disk that is replaced.
 2. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
 3. Weeks of normal use without a surprise.
 
 ## Later, if it stays small
 - Warnings by e-mail or on the phone
 - Copies to a backup disk, at fixed times
-- A light file browser on the web page
 
 ## Stage 2: running from the flash memory
 Today the system lies on the disks and QNAP's system in the flash memory. Stage 2 would put featherNAS into the flash.

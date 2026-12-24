@@ -4,6 +4,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
 ## Next
+- **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
+  download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
