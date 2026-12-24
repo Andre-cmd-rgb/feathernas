@@ -218,6 +218,8 @@ const bayName = d => d.bay ? 'Disk ' + d.bay : d.usb ? 'USB disk' : 'External di
 // One disk alone is also a RAID 1 array for the kernel, but with a single place
 const isMirror = a => a.level === 'raid1' && a.places > 1;
 const inside = () => (conf?.disks || []).filter(d => d.bay);
+// A power cut during a start can bring up QNAP's system once. It offers to set up the disks, which erases them
+const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.';
 
 function whoOpens(f) {
   if (f.guest) return 'Everybody, without a password';
@@ -779,7 +781,7 @@ function settings() {
     h('section', {}, h('h2', {}, 'Power'),
       line('Restart', null, item => opener('restart', 'Restart', item, sure('Copies that are running will stop.', 'Restart now', () => power(['power', 'restart'], true), false))),
       line('Shut down', null, item => opener('off', 'Shut down', item, sure('To start it again, press the power button on the NAS.', 'Shut down now', () => power(['power', 'off'], false), false))),
-      c.can_rescue && line('QNAP system', 'Starts the original system one time', item => opener('rescue', 'Start it', item, sure('The NAS restarts into the original QNAP system. This page and your folders are gone until the next restart. After that, featherNAS starts again.', 'Start the QNAP system', () => power(['rescue-once'], false), false))))];
+      c.can_rescue && line('QNAP system', 'Starts the original system one time. ' + QNAP_PAGE, item => opener('rescue', 'Start it', item, sure('The NAS restarts into the original QNAP system. This page and your folders are gone until the next restart. After that, featherNAS starts again.', 'Start the QNAP system', () => power(['rescue-once'], false), false))))];
 }
 
 function netFields(now) {
@@ -804,7 +806,7 @@ async function power(args, back) {
   const r = await change(args);
   if (!r.ok) return r.text;
   leaving(back ? 'The NAS restarts' : args[0] === 'rescue-once' ? 'The QNAP system starts' : 'The NAS shuts down',
-    back ? 'This page comes back by itself.' : args[0] === 'rescue-once' ? 'Open it with the QNAP address you used before. featherNAS is back after the next restart.' : 'You can close this page.', back);
+    back ? 'This page comes back by itself.' : args[0] === 'rescue-once' ? 'Do not set anything up there: that would erase your disks. Your router shows its address. featherNAS is back after the next restart.' : 'You can close this page.', back);
 }
 
 function leaving(title, text, back) {
@@ -1132,6 +1134,7 @@ function stepDone() {
     h('div', {}, way('Windows', 'Paste this into the address bar of the Explorer.', copyable(windows(f), 'Address for Windows')),
       way('Mac', 'In the Finder, choose Go, then Connect to Server.', copyable(mac(f), 'Address for Mac')),
       way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', copyable('smb://' + (ip || host() + '.local'), 'Address for phones'))),
+    h('p', { class: 'note' }, icon('warn', 18), h('span', {}, QNAP_PAGE)),
     draft.fixed && h('p', { class: 'note' }, icon('warn', 18), h('span', {}, 'The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.')),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {
       try { sessionStorage.removeItem('draft'); } catch { /* nothing kept */ }

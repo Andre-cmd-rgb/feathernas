@@ -1,0 +1,42 @@
+# Security
+
+## Report a hole
+Please do not open a public issue. Use the private form on GitHub:
+**[Report a vulnerability](https://github.com/Andre-cmd-rgb/feathernas/security/advisories/new)**.
+
+Say what you did, what happened, and which version it was (web page, Settings). A short example helps most.
+Leave out anything private: passwords, serial numbers, and copies of your flash memory.
+
+There is no promised time for an answer, and no reward.
+
+## What gets fixes
+Only the **newest release**. An update always replaces the whole system, so there are no fixes for older versions.
+Some parts come from others, such as Linux, ksmbd and BusyBox. If the hole is in one of them, please tell its authors as
+well.
+
+## What it is made for
+A home network behind a router, with people you mostly trust. **Do not open ports 80 or 445 to the internet.** The NAS
+refuses visitors from public addresses, but that is only a safety net.
+
+How the web page defends itself is in [web/README.md](web/README.md#security).
+
+## Known limits
+You do not need to report these:
+
+- **The web page is not encrypted.** Whoever can listen in on the network can read the password while you sign in,
+  and use your session.
+- **Whether file transfers are signed is up to the PC.** Windows 11 24H2 asks for it. Without signing, somebody in the
+  network could change files on the way.
+- **Transfers are not encrypted** unless the kernel has the `dataplane` patches and the PC asks for it.
+- **The files on the disks are not encrypted.** Whoever has a disk can read it.
+- **The first gigabyte of each disk holds password hashes and keys.** Erase the whole disk before you sell it or send
+  it back.
+- **Passwords for file sharing are stored as NT hashes**, because SMB needs them. Only root can read them, but whoever
+  gets them can use them.
+- **A taken-over web server can do what you can do on the page**, except erase disks, which needs your password.
+- **New access rules count from the next connection.** Somebody who is connected keeps the old rights until then.
+- **The file server is part of the kernel.** A bad hole in it would open the whole system.
+- **The processor is old.** It cannot forbid running data as code, a protection that newer ones have.
+- **QNAP's rescue system has QNAP's default password** and software from years ago. Leave it as soon as you can.
+- **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new
+  versions from you. The page always shows how old your version is.

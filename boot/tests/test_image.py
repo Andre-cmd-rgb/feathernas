@@ -94,6 +94,7 @@ class Box:
         os.chmod(R + "/sbin/reboot", 0o755)
         put(R + "/proc/cpuinfo.nas", "model name\t: Feroceon 88FR131 rev 1 (v5l)\nHardware\t: Marvell Kirkwood (Flattened Device Tree)\n")
         self.loops, self.bays, self.out, self.log, self.ro = {}, [None, None], "", [], set()
+        self.foreign, self.seq = set(), 0                # disks of another NAS
         for n in ("one", "two", "three"):
             with open(W + "/" + n, "wb") as f:
                 f.truncate((A + N) * 512 + (1 << 20))
@@ -131,11 +132,23 @@ class Box:
         if name:
             os.mknod(R + "/dev/" + dev, 0o60600, os.stat(self.loops[name]).st_rdev)
             put(port + "/queue/logical_block_size", "512\n")
+            self.seq += 1
+            put(port + "/diskseq", "%d\n" % self.seq)
             for i, s, c in ((1, A, N), (2, A + N, 1000000)):
                 put("%s/%s%d/start" % (port, dev, i), "%d\n" % s)
                 put("%s/%s%d/size" % (port, dev, i), "%d\n" % c)
             os.symlink("../../../" + os.path.basename(scsi), port + "/device")
             os.symlink(port.replace(R + "/sys", ".."), R + "/sys/block/" + dev)
+        self.judge()
+
+    def judge(self):
+        """What the script "settings" does in the image, at the start and when a disk comes or goes."""
+        text = ""
+        for n, name in enumerate(self.bays):
+            if name:
+                dev = "sd" + "ba"[n]
+                text += "%s %s %s\n" % (dev, open(R + "/sys/block/" + dev + "/diskseq").read().strip(), "foreign" if name in self.foreign else "own")
+        put(R + "/run/feather/foreign", text)
 
     def readonly(self, name, on=True):
         subprocess.run(["blockdev", "--setro" if on else "--setrw", self.loops[name]], check=True)
@@ -164,6 +177,7 @@ class Box:
         for d in ("/tmp", "/run"):
             shutil.rmtree(R + d)
             os.makedirs(R + d)
+        self.judge()
         disks = [FileDisk(self.loops[n]) if n else None for n in self.bays]
         for d, n in zip(disks, self.bays):
             if n in self.ro:
@@ -352,6 +366,102 @@ def review_cases(b):
         b.readonly(name, False)
 
 
+def foreign_cases(b):
+    """A disk from another featherNAS in the second bay: nothing is ever written to it."""
+    v1, v2, v3 = image(1), image(2), image(3)
+
+    def fresh(ours, theirs):
+        """ours in the left bay, version 1, confirmed; theirs in the right one, confirmed by its own NAS"""
+        b.foreign = set()
+        for name, img in ((ours, v1), (theirs, v2)):
+            b.bay(0, name), b.bay(1, None)
+            b.install(name, img)
+            assert b.power_on()[0] == "OURS" and b.ctl("good first") == 0, b.out
+        b.foreign = {theirs}
+
+    def content(name):
+        return FileDisk(b.loops[name]).read(A, N)
+
+    def armed(name):
+        return FileDisk(b.loops[name]).read(A + int(L["FLAG_a"]), 1)[:4]
+    fresh("one", "two")
+    b.bay(0, "one"), b.bay(1, "two")
+    check("foreign disk on the right: ours starts", b.power_on() == ("OURS", 1, True, "a", 0))
+    before = content("two")
+    t0 = time.time()
+    check("  confirmed, and nothing is written to the foreign one", b.ctl("good") == 0 and armed("one") == b"FN1+" and content("two") == before, b.out)
+    check("  without waiting", time.time() - t0 < 20)
+    check("  update", b.ctl("write b /tmp/img", img=v3) == 0 and b.ctl("try b") == 0 and b.state().startswith("default=a next=b trial=0") and content("two") == before, b.out)
+    check("  rescue", b.ctl("rescue") == 0 and content("two") == before, b.out)
+    check("  it gets no copy of our system", b.ctl("disk sda") == 1 and "another NAS" in b.out and content("two") == before, b.out)
+    b.foreign = set()
+    b.judge()
+    check("  after somebody has chosen it, it does", b.ctl("disk sda") == 0 and content("two")[2048 * 512:][:len(v1)] == v1, b.out)
+
+    # The foreign disk is on the left, so U-Boot takes the system on it
+    fresh("one", "two")
+    b.bay(0, "two"), b.bay(1, "one")
+    check("foreign disk on the left: U-Boot starts its system", b.power_on() == ("OURS", 2, True, "a", 0))
+    before = content("two")
+    check("  U-Boot has used up our marker as well", armed("one") == b"FN1-")
+    check("  our disk gets it back, the foreign one is not written", b.ctl("good") == 0 and armed("one") == b"FN1+" and content("two") == before, b.out)
+    check("  our own images stay as they are", content("one")[2048 * 512:][:len(v1)] == v1)
+    check("  the next start is our system, and it stays that way", [(b.power_on()[1], b.ctl("good")) for _ in range(3)] == [(1, 0)] * 3 and content("two") == before, b.out)
+    # The same while an update of ours waits for its first start: the start of the foreign one does not confirm it
+    fresh("one", "two")
+    b.bay(0, "one"), b.bay(1, None)
+    b.power_on(), b.ctl("good")
+    b.ctl("write b /tmp/img", img=v3), b.ctl("try b"), b.power_on(), b.ctl("good")                 # 3 runs in b
+    b.ctl("write a /tmp/img", img=image(4, False)), b.ctl("try a")                                 # and a is a trial
+    b.bay(0, "two"), b.bay(1, "one")
+    check("foreign start instead of a trial", b.power_on()[1] == 2)
+    check("  does not confirm the trial", b.ctl("good", env={"FIRST_WAIT": "1"}) == 1 and FileDisk(b.loops["one"]).read(A + int(L["INFO_a"]), 1).startswith(b"confirmed=0"), b.out)
+    time.sleep(3)
+    os.path.exists(R + "/ctl/rebooted") and os.unlink(R + "/ctl/rebooted")
+    check("  the next start is our confirmed version", b.power_on()[1] == 3 and b.ctl("good") == 0, b.out)
+
+    # A disk that comes late, before anybody has looked at it
+    fresh("one", "two")
+    b.bay(0, "one"), b.bay(1, None)
+    b.power_on()
+    b.bay(1, "two")
+    put(R + "/run/feather/foreign", "sdb %s own\n" % open(R + "/sys/block/sdb/diskseq").read().strip())
+    before = content("two")
+    check("late disk: state does not wait", (lambda t: b.state().startswith("default=a") and time.time() - t < 10)(time.time()), b.out)
+    t0 = time.time()
+    p = subprocess.Popen(["/usr/sbin/chroot", R, "/bin/sh", "/usr/lib/feather/boot-ctl", "good"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={})
+    time.sleep(5)
+    check("  good waits for the judgement", p.poll() is None and content("two") == before)
+    b.judge()                                                       # it is a foreign one
+    out = p.communicate(timeout=60)[0].decode("latin1")
+    check("  and then leaves the disk alone", p.returncode == 0 and content("two") == before and armed("one") == b"FN1+", out)
+    b.power_on()
+    b.bay(1, None), b.bay(1, "two")
+    put(R + "/run/feather/foreign", "sdb %s own\n" % open(R + "/sys/block/sdb/diskseq").read().strip())
+    before = content("two")
+    t0 = time.time()
+    check("  nobody looks at it: good goes on without it after a minute", b.ctl("good") == 0 and 55 < time.time() - t0 < 100 and content("two") == before, (time.time() - t0, b.out))
+    # No list at all: the script that makes it does not work, so this system is not good
+    fresh("one", "two")
+    b.bay(0, "one"), b.bay(1, "two")
+    b.power_on()
+    os.unlink(R + "/run/feather/foreign")
+    before = content("one"), content("two")
+    check("no list at all: state works, good refuses and writes nothing", b.state().startswith("default=a next=a trial=0") and
+          b.ctl("good", env={"FIRST_WAIT": "600"}) == 1 and (content("one"), content("two")) == before, b.out)
+    # Only a foreign disk, whose settings are in use: it is confirmed, but gets no other system
+    fresh("one", "two")
+    b.bay(0, "two"), b.bay(1, None)
+    b.power_on()
+    put(R + "/run/feather/foreign", "sdb %s borrowed\n" % open(R + "/sys/block/sdb/diskseq").read().strip())
+    before = content("two")
+    check("borrowed: the start is confirmed", b.ctl("good") == 0 and armed("two") == b"FN1+", b.out)
+    now = content("two")
+    check("  only markers are written", now[2048 * 512:] == before[2048 * 512:] and now[128 * 512:384 * 512] == before[128 * 512:384 * 512])
+    check("  no other system", b.ctl("write b /tmp/img", img=v3) == 1 and content("two") == now, b.out)
+    b.foreign = set()
+
+
 def cuts(b):
     """Pull the plug at every single write of an update and of its confirmation."""
     n, bad = 0, []
@@ -492,6 +602,7 @@ if __name__ == "__main__":
         else:
             scenarios(b)
             review_cases(b)
+            foreign_cases(b)
             cuts(b)
             for s in range(1, 5):
                 life(b, s, 120)

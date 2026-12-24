@@ -82,15 +82,15 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 5 | the root of a share could be deleted | ksmbd-for-next fb02673f34b2, Ukhyeon Lee |
 | 6 | a file that somebody has open cannot be replaced, as in Windows | mainline 6a8292d379d6, ChenXiaoSong |
 | 7 | **a rename and a close at the same time could hang the server for good** | mainline 0b5e77f6ee36, Ian Bridges |
-| 8, 9 | **the kernel read freed memory and could crash** if a file is opened while it is moved and its folder deleted. Hardly possible without a bin | mainline 3f99b7903323 (Xingyuan Mo), b2d0a478912c (Yuansheng Yang) |
-| 10 | **Windows 11 hung for minutes if its request had to wait for another PC** | new |
-| 11 | a file that another PC only keeps open could not be deleted or replaced for some seconds | new |
-| 12 | without access and with encryption, the client got garbage instead of "access denied" | new |
-| 13 | a file that is linked to its own name was destroyed | new |
-| 14 | preparation, no change | new |
-| 15 | the recycle bin | new |
+| 8 | a file that another PC only keeps open could not be deleted or replaced for some seconds | new |
+| 9 | without access and with encryption, the client got garbage instead of "access denied" | new |
+| 10 | a file that is linked to its own name was destroyed | new |
+| 11 | preparation, no change | new |
+| 12 | the recycle bin | new |
+| 13 | files made to be deleted again (lock files of Office) do not go into the bin | new |
 
-1 to 13 fix bugs that ksmbd in 6.18.71 has with or without a bin. 10, 12 and 13 are still open upstream, 11 partly. The new
+1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
+that were found on the way are in `fixes/` now (0003 to 0005). The new
 commits have no Signed-off-by: a person has to review and sign them before they could go upstream.
 
 ## Tests

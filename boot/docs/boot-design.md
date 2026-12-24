@@ -29,6 +29,8 @@ later does not touch the boot area. Each of the two slots takes an image of up t
 
 Rules, all tested:
 - U-Boot writes a sector only if it holds one of our four marker words. A foreign disk is never written.
+- **Exception: a disk from another featherNAS.** U-Boot cannot tell it from ours, so it sets its "tried" marker there too and may start
+  the system on it once. Our own system then leaves that disk alone and arms only ours, so the next start is ours again.
 - An image whose load address is not `0x02000000` is refused everywhere. With the usual `0x8000`, an image
   above 5.9 MB overwrites the running U-Boot while it is being copied.
 - Disks are found by controller port, never by name. U-Boot's `ide 0` is the port at `f1082000`, `ide 1`
@@ -60,6 +62,7 @@ Rules, all tested:
 | Disk on port 0 missing **and** U-Boot does not see port 1 | QNAP's page | put the good disk into the other bay |
 | Either disk missing, disks swapped | our system | nothing |
 | New or foreign disk in one bay | our system, disk is not touched | set it up on the web page |
+| Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out |
 | Both disks missing or foreign | QNAP's page | put a disk back |
 | Disk that blocks U-Boot (never answers) | nothing on the network, also after unplug, plug in | pull that disk out, or both: QTS then starts |
 | **Kernel hangs or crashes** | restarts by itself into the other version, or QTS | nothing |

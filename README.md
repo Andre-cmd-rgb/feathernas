@@ -1,15 +1,154 @@
 # featherNAS
 
-A tiny, modern Linux for the QNAP TS-219P+ NAS (Marvell 88F6282, ARMv5, 512 MB RAM), which QNAP and
-Debian no longer keep up to date.
+A tiny Linux system for one old NAS, the **QNAP TS-219P+**. It starts instead of QNAP's system and makes the box a
+simple file server: shared folders for Windows, Mac and phones, and one small web page to look after them.
 
-**Status: early development. Not ready to install.** Nothing here has been proven on real hardware yet.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
+  <img src="docs/images/home-light.png" width="640" alt="The home page: everything is fine, storage, processor, memory, network speed, two healthy disks, three folders">
+</picture>
 
-- Linux 6.18 LTS, built only for this board
-- Fast file sharing for Windows, Mac and phones (SMB3)
-- One small web page: setup, disks, folders, people, updates
-- Meant to fit in the NAS's 16 MB flash, so the disks hold only your data
+*The page with made-up demo data. The speeds in the picture are not measurements.*
 
-How it works and what has been measured: [docs/design.md](docs/design.md).
+> **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
+> Do not give it the only copy of your files.
 
-Not affiliated with QNAP. Use at your own risk: installing it erases the disks.
+## Is it for you?
+- You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
+  try it on another one, also not on a TS-219P or TS-219P II.
+- It runs **QTS 4.1.3**. The install scripts were only checked with that version and refuse others.
+- You can use SSH and a Linux command line. There is no installer to click.
+- You have a second copy of everything that is on the NAS.
+
+## Read this first
+1. **It erases your disks.** The setup page wipes the disks that you choose there. You type ERASE first.
+2. **Your NAS can end up dead.** You need no serial cable, and most failures lead back to QNAP's system by
+   themselves or after you unplug the box. But not every case is covered, and without a serial cable there may
+   be nothing you can do.
+3. **The web page has no encryption.** Someone who can listen in on your network can read your password while you
+   sign in. Use it at home only.
+4. **Never open ports 80 or 445 in your router.** The NAS does not belong on the internet.
+5. **A mirror is not a backup.** It helps when a disk dies. It does not help when you delete a file, or when the
+   NAS is stolen. Keep another copy somewhere else.
+6. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It installs nothing without a
+   click. It also gets the time from pool.ntp.org.
+7. **If you ever see a QNAP page, do not set anything up there.** That would erase your disks. Unplug the NAS and
+   plug it in again. This can happen after a power cut in the middle of a start.
+
+There is no warranty. featherNAS is not made, supported or approved by QNAP.
+
+## What works
+**On the real NAS:** it starts from the disks, restarts, gets its address and shows the web page.
+
+**Tested in an emulator**, where the disks, the network and the start program are not the real ones:
+- setup in the browser: your login, a name, the disks, the first folder
+- a mirror of two disks: one missing, one replaced, power cut while writing
+- shared folders over SMB3, with Linux and Windows 11 as clients, and a list of people for each folder
+- finding the NAS by its name
+- signed updates, with a way back to the version before
+- disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
+
+**Written, but not proven yet:**
+- how fast files are copied: not measured on the NAS
+- a recycle bin, faster copies, and signing with the NAS's crypto chip: these
+  [kernel patches](kernel/patches/README.md) passed their tests in emulators, but have not run on the NAS
+- the copy button for USB sticks and the fan control: their tests in the emulator have not passed completely
+
+**Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
+IPv6, apps. What may come is in the [roadmap](docs/roadmap.md).
+
+## Measured
+On one TS-219P+, 24 December 2026, with a PC connected by cable and the first image:
+
+| | QTS 4.1.3 | featherNAS |
+|---|---|---|
+| Restart until it answers | more than 3 minutes | 28 s |
+| Memory in use (featherNAS: before its setup) | 137 MB | 16 MB |
+| Network only, NAS to PC | 113 MB/s | 118.5 MB/s |
+| Network only, PC to NAS | 107 MB/s | 111.7 MB/s |
+
+"Network only" is raw TCP, without disks and file sharing. Copying files will be slower.
+[All numbers and how they were made](docs/measurements.md).
+
+## How the installation stays safe
+- **Everything is checked first.** A script that only reads compares the model, the QTS version, the flash memory
+  and the disks with what is expected, and stops if anything differs.
+- **Nothing is written by accident.** The scripts that run under QTS only show what they would do, until you add
+  `--write`.
+- **One write to the flash memory.** Only the settings of the start program (U-Boot) are changed, after a
+  comparison with your backup. The result is read back, and the backup is put back if it is wrong. U-Boot itself
+  and QNAP's system are never written.
+- **A trial run before the real one.** The first restart after that write ends in QTS on purpose.
+- **One try per start.** A start uses up its permission. Only a system that has worked for a while gets a new one.
+  Otherwise the next start takes the older version, or QNAP's system.
+- **Your files are not touched** until you choose the disks on the setup page. Before that, only an unused corner
+  of QNAP's swap space is written.
+
+Some things no script can prevent. U-Boot waits for ever if a disk stops answering while it is read, and then you
+have to pull the disk out. All known cases are in the
+[failure table](boot/docs/boot-design.md#failure-table).
+
+To install, read the [install plan](boot/docs/install-plan.md) from top to bottom before the first command. It is
+written for people who know what they are doing, and it has been done on one NAS.
+
+## Try the page without a NAS
+On Windows, macOS or Linux, with [Rust](https://rustup.rs):
+
+```sh
+cd web
+cargo run -p featherd -- --demo          # then open http://127.0.0.1:8080, name robin, password feather-demo
+cargo run -p featherd -- --demo=setup    # the first start of a new NAS
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-dark.png">
+  <img src="docs/images/setup-light.png" width="640" alt="The setup asks how two disks should work: safe, big or separate">
+</picture>
+
+## Build it
+On Debian 13. The build itself needs no root. The packages to install are listed at the top of
+[rootfs/build.sh](rootfs/build.sh) and [tests/run.sh](tests/run.sh), and the web part needs Rust with
+`rustup target add armv5te-unknown-linux-musleabi`. In the folder of this repository:
+
+```sh
+web/build.sh                                         # the two programs of the web page
+rootfs/build.sh                                      # the system, with Buildroot
+rootfs/kernel-tree.sh ~/linux                        # the kernel source with our fixes
+OUT=~/kernel scripts/build-kernel.sh ~/linux         # the kernel
+rootfs/image.sh ~/linux ~/kernel marvell/kirkwood-ts219-6282.dtb
+```
+
+The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. To log in to your own image by SSH, set
+`FEATHER_SSH_KEY` to your public key for `rootfs/build.sh`. The first installation needs that. More in
+[rootfs/README.md](rootfs/README.md).
+
+`KERNEL_SRC=~/linux tests/run.sh` builds an image for the emulator and runs all tests.
+
+## What is where
+| Folder | What is in it |
+|---|---|
+| [docs/](docs/how-it-works.md) | [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
+| [boot/](boot/README.md) | how the NAS starts, the install scripts, and the way back to QNAP |
+| [kernel/](kernel/patches/README.md) | settings and patches for Linux 6.18 |
+| [rootfs/](rootfs/README.md) | the system: programs, start scripts, signing of updates |
+| [web/](web/README.md) | the web page and the helper that makes the changes, in Rust |
+| `scripts/` | build the kernel, for the NAS and for the emulator |
+| `tests/` | start the whole system in an emulator and test it |
+| `bench/` | measure [file transfers](bench/transfer/README.md) and [signing](bench/crypto/README.md) on the NAS |
+
+Found a hole? [SECURITY.md](SECURITY.md). Want to help? [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Thanks
+- [Oignontom8283/qnap-ts219-debian-omv](https://github.com/Oignontom8283/qnap-ts219-debian-omv): the idea to load the
+  system from the disk, with a marker that is used up before the start.
+- [DrMeosch/ts219p-kernel](https://github.com/DrMeosch/ts219p-kernel): facts about the board.
+- qcontrol by Martin Michlmayr and Ian Campbell: how to talk to the chip that runs the fan and the lights.
+- The authors of Linux, ksmbd and ksmbd-tools, Buildroot, BusyBox, musl, mdadm, e2fsprogs, nftables, dropbear,
+  wsdd2, mdnsd, Monocypher and the RustCrypto crates. Patches that come from others name their authors.
+
+## Licence
+- Our own code: GPL-2.0, or any later version ([LICENSE](LICENSE)). A file with an SPDX line of its own follows that
+  line: some tools in `bench/` are GPL-2.0 only.
+- The kernel patches in `kernel/patches/`: GPL-2.0 only, like Linux itself.
+- An image also contains the programs named above, under their own licences. Every release has their source and
+  licence texts in one file, `feathernas-<version>-sources.tar`.

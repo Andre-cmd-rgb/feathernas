@@ -4,7 +4,6 @@
 |---|---|
 | [docs/boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
 | [docs/install-plan.md](docs/install-plan.md) | the install step by step, and back to a plain QNAP |
-| [docs/live-checks.md](docs/live-checks.md) | commands to run on the NAS before the install |
 | [docs/watchdogs.md](docs/watchdogs.md) | PIC, chip watchdog, crash restart, kernel messages without a serial console |
 | [docs/qts.md](docs/qts.md) | QTS as rescue system, what it does to disks it does not know |
 | [docs/stage2-flash.md](docs/stage2-flash.md) | the system in flash: design and risks, no code |

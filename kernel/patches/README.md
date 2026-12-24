@@ -12,4 +12,4 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured
-numbers are in [docs/design.md](../../docs/design.md).
+numbers are in [docs/measurements.md](../../docs/measurements.md).

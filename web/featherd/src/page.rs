@@ -61,6 +61,18 @@ mod tests {
         }
     }
 
+    /// A power cut during a start can bring up QNAP's system, and its setup would erase the disks
+    #[test]
+    fn says_what_to_do_with_a_qnap_page() {
+        let js = include_str!("../ui/app.js");
+        let text = "If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.";
+        assert!(js.contains(&format!("const QNAP_PAGE = '{text}';")));
+        for place in ["function stepDone()", "function settings()"] {
+            let body = js.split_once(place).unwrap().1.split("\n}\n").next().unwrap();
+            assert!(body.contains("QNAP_PAGE"), "missing in {place}");
+        }
+    }
+
     #[test]
     fn page() {
         let a = answer(&Request::default());

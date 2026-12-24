@@ -33,7 +33,9 @@ export PATH
 
 . "$HERE/layout.conf" || exit 1
 
+# In our own system /run/feather belongs to root, while every account may write to /tmp. QTS has only /tmp
 T=/tmp/feather.$$
+[ ! -d /run/feather ] || T=/run/feather/boot.$$
 umask 077
 $BB mkdir "$T" || exit 1
 trap '$BB rm -rf "$T"' 0
@@ -251,17 +253,48 @@ slot_ok() { # DISK SLOT: is there a complete image? Reads all of it
 	image_ok "$T/slot"
 }
 
+# A disk may come from another featherNAS. The script "settings" looks at the settings on every disk and says so
+# in this file, a line "DISK NUMBER own|foreign|borrowed" for each. NUMBER: a disk that is put in again gets a new
+# one. "borrowed": from another NAS, but its settings are in use because there were no others
+JUDGED=/run/feather/foreign
+judged() { $BB sed -n "s/^$1 $($BB cat "/sys/block/$1/diskseq" 2> /dev/null) //p" $JUDGED 2> /dev/null; }
+# May COMMAND use this disk? What writes waits up to a minute for a disk that has only just appeared
+WAITED=0
+usable() { # DISK COMMAND
+	local v
+	v=$(judged "$1")
+	case $2 in
+	good | write | try)
+		while [ -z "$v" ] && [ $WAITED -lt 60 ]; do
+			$BB sleep 1
+			WAITED=$((WAITED + 1))
+			v=$(judged "$1")
+		done ;;
+	esac
+	case $2:$v in
+	*:own | good:borrowed | try:borrowed) return 0 ;;
+	good:* | write:* | try:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
+	*:foreign) return 1 ;;
+	esac
+}
+
 # Disks with a boot area of ours, and the one this system was started from
 DISKS= FROM=
 for d in $INTERNAL; do
+	usable "$d" "$1" || continue
 	case $(area_place "$d") in swap | own) area_is_ours "$d" && DISKS="$DISKS $d" ;; esac
 done
 RUN=$(word feather.slot)
 case $RUN in a | b) ;; *) RUN= ;; esac
 FROM=$(bays | $BB sed -n "s/^$(word feather.disk) //p")
+# U-Boot knows nothing of foreign disks and may have started the system on one. That proves nothing about ours:
+# only an image that was confirmed before gets its marker back
+GUEST=
+[ "$(judged "${FROM:-none}")" != foreign ] || GUEST=1
 case " $DISKS " in *" ${FROM:-none} "*) ;; *) FROM= ;; esac
 # The disk may have been pulled since. Then any disk that was marked "tried" for this start will do
 [ -n "$FROM" ] || for d in $DISKS; do
+	[ -z "$GUEST" ] || [ "$(info "$d" "${RUN:-a}" confirmed)" = 1 ] || continue
 	case $(flag_get "$d" "${RUN:-a}") in *-) FROM=$d ;; esac
 done
 need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started from a boot area"; }
@@ -396,6 +429,7 @@ rescue() {
 disk() { # DISK
 	case " $INTERNAL " in *" $1 "*) ;; *) die "$1 is not a built-in disk" ;; esac
 	[ "$(area_place "$1")" = own ] || die "$1 does not have our partitions"
+	[ "$(judged "$1")" != foreign ] || die "$1 belongs to another NAS. First: settings take $1"
 	[ "$1" != "$FROM" ] || return 0
 	local s d
 	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done

@@ -1,0 +1,64 @@
+# Decisions, and why
+
+Short answers to "why did you not simply ...". Decisions about single programs are in
+[rootfs/README.md](../rootfs/README.md#decisions), about signing in [bench/crypto/README.md](../bench/crypto/README.md).
+
+## The project
+**Only one model.** Fan, lights, buttons, start program and flash memory differ from box to box, and only this one can
+be tested. A system for one model is also small.
+
+**No number without a measurement.** Speeds are only given if they were measured on the real NAS. Results from the
+emulator and estimates say what they are.
+
+## Installing and starting
+**QTS stays in the flash memory.** It is the way back when everything else fails, and it needs no serial cable. The price
+is that both disks give up a little space, and that the NAS does not start featherNAS without a disk. Moving into the
+flash memory is [a later step](roadmap.md#stage-2-running-from-the-flash-memory).
+
+**One try per start.** Without a serial cable nobody can see why a system does not start. So a start that is not
+confirmed is never repeated by itself.
+
+**The same system on both disks.** The NAS starts with either of them.
+
+## The system
+**One image instead of a normal Linux.** The flash memory has room for 14 MB, which rules out Debian and its
+relatives. One read-only file is also easier to test, to sign and to undo than a list of packages.
+
+**Everything runs from memory.** So the disks hold only your files and can sleep.
+
+**Updates replace everything, and only after a click.** Nothing changes behind your back, and the version before is
+always there. The price: security fixes in any part need a new release of ours. The page shows how old the system is.
+
+**Updates are signed.** The NAS trusts the signature, not the server. A changed download or a server in the wrong hands
+cannot put another system on the NAS.
+
+## Disks
+**The mirror is the recommended choice.** Most people would rather lose space than files.
+
+**USB and eSATA disks never join the mirror.** A loose cable would break it.
+
+**You type ERASE.** A click is too easy for something that cannot be undone. After the setup you also need your password.
+
+## Sharing files
+**ksmbd instead of Samba.** It runs inside the kernel, so data takes fewer detours, and it can use the chip's crypto
+engine. On a processor this slow that matters. This comes from reading the code. The two have not been compared
+on the NAS yet. The price: a mistake in ksmbd is a mistake in the kernel, so its fixes have to be watched closely.
+
+**Only SMB3, and no guests.** Everything since Windows 8 can do SMB3. Older versions would only be more to attack.
+
+**Folder names are visible to everybody with a login, their content is not.** That is simple and does no harm at home.
+
+**All files belong to one account.** Who may do what is decided for each folder, not for each file.
+
+## The web page
+**The button on the front makes you the owner.** A default password would be the same everywhere, and without any
+proof, the first one in your network to open the page would own the NAS.
+
+**No encryption for the page.** Browsers do not trust a certificate that a device at home makes for itself, and a real one
+needs help from outside. A warning that people learn to click away helps little. If you need a safe way,
+use SSH, see [web/README.md](../web/README.md#security).
+
+**No frameworks, no web fonts, nothing from other servers.** The page loads fast, works without the internet, and there
+is less that can break or be attacked.
+
+**IPv4 only.** Every home network has it. Leaving out IPv6 saves space and half of the attack surface.

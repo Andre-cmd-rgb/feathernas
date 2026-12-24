@@ -1,0 +1,118 @@
+# How featherNAS works
+
+An overview. Each part links to the document with the details.
+
+## The box
+| | |
+|---|---|
+| Chip | Marvell 88F6282: one ARMv5 core at 1.6 GHz, no floating point, with an engine for encryption |
+| Memory | 512 MB |
+| Flash memory | 16 MB. Holds the start program (U-Boot), its settings, and QNAP's system |
+| Disks | two bays. Also USB and eSATA ports |
+| Network | one port, 1 Gbit/s |
+| Board controller | a small chip of its own for the fan, the lights, the buzzer and the power button |
+
+Two names come up often: **U-Boot** is the program in the flash memory that starts the system. **QTS** is QNAP's
+own system.
+
+## Starting
+QTS stays in the flash memory, unchanged. Our system lies in a small area of 64 MB on **both** disks, and U-Boot's
+settings tell it to look there first.
+
+1. U-Boot looks for a start marker on the disks: "this system may be started".
+2. It loads that system into memory, checks it, and **uses the marker up** before it starts anything.
+3. It switches on the chip's watchdog. If the system hangs, the box restarts after about 20 seconds.
+4. Our system starts. When the network, the web page and the file server have worked for 30 seconds in a row, it
+   renews the marker.
+5. If there is no usable marker, U-Boot starts QTS, and renews the markers for the next time.
+
+So a system that does not work gets one try, and then something else starts: the other version, or QTS. A power cut
+during a start can also use a marker up. Then QNAP's page may appear once, and unplugging the box brings
+featherNAS back.
+
+The first start after an installation is special: a person has to confirm it by hand.
+
+More: [boot-design.md](../boot/docs/boot-design.md), with a table of everything that can go wrong,
+[watchdogs.md](../boot/docs/watchdogs.md) and [qts.md](../boot/docs/qts.md).
+
+## The system
+One file holds the kernel (Linux 6.18) and all programs. It is unpacked into memory at every start and never changes
+while it runs. Whatever happens to a running system, the next start is clean.
+
+- It is built with Buildroot, from sources with fixed versions and checksums.
+- A few small files survive a restart: logins, folders, name, network. They are packed into one block of 64 KB, stored
+  twice in turn on each disk. A power cut while saving costs at most the last change.
+- SSH only listens if there is a key, stored by you or built into your own image. There are no passwords for it.
+- The firewall lets in only what is used, and only from private addresses.
+
+More: [rootfs/README.md](../rootfs/README.md), and [INTERFACES.md](../rootfs/INTERFACES.md) with the names of all files
+and commands.
+
+## The disks
+Every disk is divided the same way:
+
+| From | What |
+|---|---|
+| 0 | the table of partitions, then nothing |
+| 960 MB | 64 MB: two places for the system, the start markers, the settings |
+| 1 GB | your files, up to 200 MB before the end, because a new disk may be a little smaller |
+
+In the setup you choose what the two disks do:
+
+| | | Space | If one disk dies |
+|---|---|---|---|
+| **Safe** | mirror, RAID 1 | one disk | you lose nothing |
+| **Big** | RAID 0 | both disks | you lose everything |
+| **Separate** | no RAID | both, as two areas | you lose what was on it |
+
+One disk alone works too. A second one can join later and makes it a mirror.
+
+- Nothing is written to a new disk until somebody chooses it. Disks at the USB and eSATA ports are never part of this.
+- If both halves of a mirror were used without each other, they are never mixed. One is used, the other is left as it
+  is, and you decide.
+- Once a month the two halves are compared.
+- After 20 minutes without use the disks go to sleep. Looking at the web page does not wake them.
+
+The file system is ext4, on Linux software RAID. So you can read the disks with a Linux PC as well.
+
+## Sharing files
+The file server is **ksmbd**, a part of the Linux kernel. It speaks SMB3, which Windows 8 and later, macOS, Linux and
+phones understand. Older versions of SMB and guests without a password are refused.
+
+- For each folder you choose who can open it and who can change it. Everybody with a login sees the names of all
+  folders.
+- The NAS shows up under its name in Windows and on a Mac.
+- Our [kernel patches](../kernel/patches/README.md) come in four series. `fixes` is always there: without it, Windows 11
+  refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, and for a
+  recycle bin.
+- Encrypted SMB is switched off if the kernel does not have the `dataplane` series. Without it, encryption is not safe
+  on this processor.
+
+## The web page
+Two small programs in Rust:
+
+- `featherd` shows the page. It has no rights and cannot read your files.
+- `feather-ctl` runs as root and makes the changes. It accepts a short list of commands and checks each one again.
+
+The page is one file with no parts from elsewhere, 22 KB on the wire. It asks for new numbers only while somebody looks
+at it.
+
+There is no default password. For the first login you press the button on the front of the NAS, which shows that
+the box is yours.
+
+More: [web/README.md](../web/README.md), also on what is done against attackers.
+
+## Updates
+An update is always the whole system.
+
+1. Once a day the NAS asks GitHub for the first 512 bytes of the newest release: version, one line of news, signature.
+2. If there is something newer, the web page says so. Nothing is installed without a click.
+3. The NAS downloads it and checks the signature. Older versions and foreign files are refused.
+4. It goes into the place that is not in use, and is read back. The running version stays.
+5. The NAS restarts into the new version, for one try. If that is not healthy after 10 minutes, the NAS restarts into
+   the old one.
+
+The page also has a button to go back to the version before. A system that you build yourself asks nobody, unless you
+give it an address with `UPDATE_URL`.
+
+How releases are made: [releases.md](releases.md).

@@ -13,7 +13,9 @@ export PATH
 
 . "$HERE/layout.conf" || exit 1
 
+# In our own system /run/feather belongs to root, while every account may write to /tmp. QTS has only /tmp
 T=/tmp/feather.$$
+[ ! -d /run/feather ] || T=/run/feather/boot.$$
 umask 077
 $BB mkdir "$T" || exit 1
 trap '$BB rm -rf "$T"' 0

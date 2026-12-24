@@ -4,7 +4,7 @@ Faster SMB3 copies on the TS-219P+ (88F6282, one ARMv5 core, two disks in RAID1)
 19 commits for Linux 6.18.71, for `git am` on tag `base` after `kernel/patches/fixes`. `crypto` and `shares` can
 be added in any order: eight combinations were tried, and the order makes no difference to the source.
 
-**Always use it together with `kernel/patches/fixes/`.** Without those two patches Windows 11 cannot copy files
+**Always use it together with `kernel/patches/fixes/`.** Without those patches Windows 11 cannot copy files
 (wrong signatures), and a request without a signature is accepted although one is required.
 
 **Which path a client uses depends on signing.** Windows 11 signs by default. Then a READ is copied once and a
@@ -151,7 +151,7 @@ it still fits an 8 KiB buffer. 9000 would need 16 KiB for each packet, in one pi
 - **Skipping the second L2 invalidation after DMA**: probably safe on this CPU, small gain, and the price of
   being wrong is corrupt data.
 - **Receiving signed WRITEs without the extra copy**: possible, `ksmbd_sign_smb3_pdu()` already takes a list
-  of buffers. It touches the code of the crypto series, so it is a decision for the lead.
+  of buffers. It touches the code of the crypto series, so it is left for later.
 - **The 7.5 change that separates receive and worker threads**: it uses a second CPU core.
 
 ## RAID1
