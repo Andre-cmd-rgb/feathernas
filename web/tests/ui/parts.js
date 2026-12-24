@@ -3,7 +3,8 @@ async function test() {
 	// Home: numbers and progress
 	const memory = () => $('#ring-mem').textContent.replace(/\s+/g, ' ');
 	ok(memory().includes('62 MB programs') && memory().includes('390 MB speeds up files'), 'memory shows programs and files', memory());
-	ok(/Copying your disks for the first time/.test($('main').innerText) && /2 hours left/.test($('main').innerText) && /31 % done\. You can use the NAS meanwhile/.test($('main').innerText), 'the first copy is shown with the time it needs');
+	const copying = () => $('.storage').innerText.replace(/\s+/g, ' ');
+	ok(/First copy of your disks 31 % 2 hours left\. After that, one disk can fail\./.test(copying()) && !$('.safe').checkVisibility(), 'the first copy is shown with the time it needs', copying());
 	ok($('h1').textContent === 'Everything is fine', 'and nothing is wrong');
 	const node = $('.ring'), before = asked.length;
 	await wait(5000);
@@ -13,7 +14,7 @@ async function test() {
 	nas.live.arrays[0].work = null;
 	await wait(1500);
 	ok(memory().includes('62 MB of 496 MB'), 'memory also works without the third number', memory());
-	ok(!/first time/.test($('main').innerText), 'the progress goes away when the copy is done');
+	ok(!/First copy/.test(copying()) && /Both disks hold the same files/.test(copying()), 'the progress goes away when the copy is done', copying());
 	nas.live.arrays[0].working = 1;
 	nas.live.arrays[0].disks = ['sda'];
 	nas.live.alerts = ['The fan is slow. Clean it.'];
@@ -90,7 +91,7 @@ async function test() {
 	ok(document.activeElement === last, 'and back');
 	// A slow computer may still be moving things after a fixed time
 	const still = () => Promise.all(all('dialog').flatMap(x => x.getAnimations()).map(a => a.finished));
-	await still(); const dad = by('Access for dad: Can open'), top = d.getBoundingClientRect().top;
+	await still(); const dad = by('dad, Photos: Can open'), top = d.getBoundingClientRect().top;
 	dad.focus(); key('ArrowDown'); await wait(300); await still();
 	const menu = $('.menu'), at = () => document.activeElement.querySelector('span')?.firstChild.textContent;
 	ok(dad.getAttribute('aria-expanded') === 'true' && document.activeElement.getAttribute('role') === 'option' && document.activeElement.getAttribute('aria-selected') === 'true' && at() === 'Can open', 'the dropdown opens at the present choice');
@@ -104,17 +105,20 @@ async function test() {
 	ok(typed === 'Can change' && at() === 'No access', 'typing finds', [typed, at()]);
 	key('Escape'); await wait(50);
 	ok(!$('.menu') && $('dialog') && document.activeElement === dad && dad.value === 'read' && dad.getAttribute('aria-expanded') === 'false', 'Escape closes only the list and changes nothing');
-	key('Enter'); dad.click(); await wait(50); key('End'); key('Enter'); await wait(50);
-	ok(dad.value === 'write' && dad.getAttribute('aria-label') === 'Access for dad: Can change', 'Enter chooses');
-	d.dispatchEvent(new PointerEvent('pointerdown')); d.dispatchEvent(new MouseEvent('click'));
-	ok($('dialog'), 'a press beside the window does not lose changes');
+	sent.length = 0; key('Enter'); dad.click(); await wait(50); key('End'); key('Enter'); await wait(50);
+	ok(dad.value === 'write' && dad.getAttribute('aria-label') === 'dad, Photos: Can change', 'Enter chooses');
+	await wait(300); ok(sent.join('; ') === 'share access Photos dad=write robin=write' && /dad can change Photos/.test($('#toasts').textContent) && !by('Undo', $('#toasts')) && $('dialog') === d, 'it counts at once, and the window stays', [sent, $('#toasts').textContent]);
+	nas.says = () => ({ ok: false, text: 'The NAS could not store that.' }); dad.click(); await wait(50); key('Home'); key('Enter'); await wait(400); ok(/could not store/.test($('#toasts').textContent) && dad.value === levelOf(shares()[0], 'dad'), 'what cannot be stored goes back', dad.value); nas.says = () => ({ ok: true, text: '' }); all('#toasts button').forEach(b => b.click());
+	d.dispatchEvent(new PointerEvent('pointerdown')); d.dispatchEvent(new MouseEvent('click')); ok(!$('dialog'), 'a press beside the window closes it, nothing is open there');
+	nas.state.conf.shares[0].custom = true; nas.live.rev += 'h'; await wait(2500); sent.length = 0; await row('Photos', 'Who can use it'); by('dad, Photos: Can open').click(); await wait(50); key('End'); key('Enter'); await wait(50); ok(!sent.length && /set by hand/.test(all('dialog').pop().textContent), 'rules that were set by hand are not replaced without a question', sent); key('Escape'); await wait(50); by('Done').click(); await wait(50); ok(!sent.length && !$('dialog') && document.activeElement === $('#files'), 'Done closes the window, the focus is back in the list', document.activeElement.id); nas.state.conf.shares[0].custom = false; nas.live.rev += 'h'; await wait(2500);
 
 	// Saving: once, and it says so
-	nas.slow = 400; sent.length = 0;
+	await row('Photos', 'Recycle bin'); $('dialog [role=switch]').click(); nas.slow = 400; sent.length = 0;
+	const w = $('dialog'); w.dispatchEvent(new PointerEvent('pointerdown')); w.dispatchEvent(new MouseEvent('click')); ok($('dialog') === w, 'a press beside a window does not lose changes');
 	by('Save').click(); by('Save').click(); await wait(250);
 	ok(by('Save')?.getAttribute('aria-busy') === 'true', 'a slow answer shows on the button');
 	await wait(1500); nas.slow = 0;
-	ok(sent.join('; ') === 'share access Photos dad=write robin=write', 'saving sends a change once', sent);
+	ok(sent.join('; ') === 'share bin Photos off', 'saving sends a change once', sent);
 	ok(!$('dialog') && /Saved/.test($('#toasts').textContent) && document.activeElement === $('#files'), 'the window closes, a message comes, the focus is back in the list');
 	await wait(4500);
 	ok(!$('#toasts').textContent, 'the message goes away');
@@ -189,7 +193,7 @@ async function test() {
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
 	const rows = all('.folders .rows > *'); ok(rows.length === 4 && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth), 'many folders and long names keep Home short', rows.map(r => r.getBoundingClientRect().height));
-	await go('folders'); ok($('#seek').checkVisibility() === false && phone === !$('.how').checkVisibility(), 'eight folders need no search');
+	await go('folders'); ok($('#seek').checkVisibility() === false && $('.how').checkVisibility(), 'eight folders need no search, and below them is how to get there'); if (phone) ok(W.scrollHeight > innerHeight && $('#files').scrollHeight <= $('#files').clientHeight + 1, 'on a phone that scrolls as one page', [W.scrollHeight, $('#files').scrollHeight, $('#files').clientHeight]);
 	nas.state.conf.shares = Array.from({ length: 30 }, (_, i) => ({ ...photos, name: 'Folder ' + i, access: { robin: 'write' } })); nas.live.rev = '6b'; await wait(2500);
 	const field = $('.seek').getBoundingClientRect(); ok(field.left > 0 && field.width > 150 && field.right < $('#add-folder').getBoundingClientRect().left && inWindow($('#add-folder')), 'the search stands beside the button', [field.left, field.right]);
 	type($('#seek'), ' OLDER 2'); await wait(50); ok(F.rows.length === 11 && document.activeElement === $('#seek') && !$('.how').checkVisibility(), 'thirty do', F.rows.length); nas.live.rev = '6c'; nas.state.conf.shares[0].guest = true; await wait(2500); ok(document.activeElement === $('#seek') && F.rows.length === 11, 'it stays while the page is drawn again');

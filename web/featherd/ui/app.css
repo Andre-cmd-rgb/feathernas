@@ -25,7 +25,7 @@
   --bad: #b3261e;
   --bad-fill: #fde8e4;
   --pick: #fbdbea;
-  --dim: #7e797a;
+  --night: #2c1230;
   --glow: #fdf1ec;
   --dusk: #fdf1ec;
   --g1: #e0348f;
@@ -49,7 +49,7 @@
   --bad: #b3261e;
   --bad-fill: #fdecee;
   --pick: #dbe5ff;
-  --dim: #777e93;
+  --night: #111a3a;
   --glow: #edf1fb;
   --dusk: #edf1fb;
   --g1: #19a7d8;
@@ -74,7 +74,7 @@
     --bad: #ff9484;
     --bad-fill: #47171e;
     --pick: #4c2255;
-    --dim: #100716;
+    --night: #08020e;
     --glow: #471a5e;
     --dusk: #3d1230;
     --g1: #ff4fa3;
@@ -98,7 +98,7 @@
     --bad: #ff8d8d;
     --bad-fill: #3b1a2e;
     --pick: #1d3166;
-    --dim: #050812;
+    --night: #020512;
     --glow: #1f2d78;
     --dusk: #0c3a5c;
     --g1: #35d6f5;
@@ -119,6 +119,11 @@ html {
   --ease: cubic-bezier(.2, .7, .2, 1);
   --hair: color-mix(in srgb, var(--line) 80%, transparent);
   --shine: rgb(255 255 255 / .9);
+  /* Behind a window: this much of --night */
+  --veil: 38%;
+  /* The page that is open, in the menu */
+  --open: var(--card);
+  --rim: inset 0 0 0 1px var(--hair), var(--lift);
   --lift: 0 1px 2px rgb(44 18 48 / .05), 0 .6rem 1.8rem rgb(44 18 48 / .07);
   --float: 0 0 0 1px var(--line), 0 1rem 3rem rgb(44 18 48 / .22);
   --metal: color-mix(in srgb, var(--fill), var(--edge) 12%);
@@ -130,6 +135,9 @@ html {
 @media (prefers-color-scheme: dark) {
   html {
     --shine: rgb(255 255 255 / .055);
+    --veil: 62%;
+    --open: color-mix(in srgb, var(--fill) 88%, transparent);
+    --rim: inset 0 1px 0 var(--shine);
     --lift: 0 1px 2px rgb(0 0 0 / .25), 0 .8rem 2rem rgb(8 0 12 / .28);
     --float: 0 0 0 1px color-mix(in srgb, var(--edge) 45%, transparent), 0 1.2rem 3.5rem rgb(4 0 8 / .6);
     --metal: color-mix(in srgb, var(--fill), #000 22%);
@@ -137,8 +145,8 @@ html {
 }
 /* The room for the scrollbar is not covered by the veil of a window, so it gets the same colour */
 html:has(dialog[open]) { overflow: hidden; }
-html:has(dialog[open]:not(.menu)) { background: var(--dim); }
-html:has(dialog[open]:not(.menu) ~ dialog[open]:not(.menu)) { background: color-mix(in srgb, var(--dim) 65%, rgb(8 18 25)); }
+html:has(dialog[open]:not(.menu)) { --dim: color-mix(in srgb, var(--night) var(--veil), var(--page)); background: var(--dim); }
+html:has(dialog[open]:not(.menu) ~ dialog[open]:not(.menu)) { background: color-mix(in srgb, var(--night) 35%, var(--dim)); }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -167,6 +175,9 @@ button, summary, label.choice, .look, [role=option], [role=switch] { cursor: poi
   ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
   ::-webkit-scrollbar-thumb { min-height: 3rem; border: .25rem solid transparent; border-radius: 99px; background: color-mix(in srgb, var(--edge) 60%, transparent) content-box; }
   ::-webkit-scrollbar-thumb:hover { background: var(--edge) content-box; }
+  /* As much room as at the left side of the list */
+  .list::-webkit-scrollbar, .heads::-webkit-scrollbar { width: .45rem; }
+  .list::-webkit-scrollbar-thumb { border-width: .1rem; }
 }
 ::selection { background: var(--main); color: var(--on-main); }
 input { caret-color: var(--main); }
@@ -205,7 +216,7 @@ body > .sr { top: 0; }
 .rail nav { display: grid; gap: .2rem; margin-top: 1.6rem; }
 .rail nav a { position: relative; display: flex; align-items: center; gap: .8rem; height: 2.6rem; padding: 0 .85rem; border-radius: var(--r); color: var(--soft); text-decoration: none; transition: color var(--fast), background var(--fast); }
 .rail nav a:hover { color: var(--text); background: color-mix(in srgb, var(--fill) 60%, transparent); }
-.rail nav a[aria-current] { color: var(--text); font-weight: 600; background: color-mix(in srgb, var(--fill) 88%, transparent); box-shadow: inset 0 1px 0 var(--shine); }
+.rail nav a[aria-current] { color: var(--text); font-weight: 600; background: var(--open); box-shadow: var(--rim); }
 .rail nav a[aria-current] .pic { color: var(--main); fill: color-mix(in srgb, var(--main) 22%, transparent); }
 .rail nav a[aria-current]::before { content: ""; position: absolute; left: -.05rem; top: .75rem; bottom: .75rem; width: 3px; border-radius: 3px; background: linear-gradient(var(--g1), var(--g2)); }
 .you { display: flex; align-items: center; gap: .7rem; margin-top: auto; padding: .45rem .5rem; border-radius: var(--r); width: 100%; transition: background var(--fast); }
@@ -251,6 +262,7 @@ main { display: flex; flex-direction: column; min-width: 0; transition: opacity 
 .rows .grow > * { display: block; }
 b.grow { font-weight: 400; }
 .value { color: var(--soft); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rows:has(.dir) > * { --from: 3.2rem; }
 .rows .enter { width: 1.05rem; height: 1.05rem; color: var(--soft); margin-left: -.35rem; transition: transform var(--fast) var(--ease), color var(--fast); }
 .rows > button { transition: background var(--fast); }
 .rows > button:hover { background: color-mix(in srgb, var(--fill) 55%, transparent); }
@@ -314,7 +326,9 @@ b.grow { font-weight: 400; }
 .input input[readonly] { color: var(--soft); }
 .input:has(input:focus), .pick[aria-expanded=true] { box-shadow: inset 0 0 0 2px var(--main), 0 0 0 4px color-mix(in srgb, var(--main) 22%, transparent); }
 .input:has([aria-invalid=true]) { box-shadow: inset 0 0 0 2px var(--bad); }
-.input .btn { min-height: calc(var(--tall) - .4rem); margin-right: .3rem; min-width: 4.6rem; }
+.input .btn { min-height: calc(var(--tall) - .4rem); margin-right: .3rem; }
+.input .btn:not(.sign) { min-width: 4.6rem; }
+.sign[aria-pressed=true] { color: var(--main); }
 .pick { padding: 0 .85rem 0 .95rem; justify-content: space-between; gap: .5rem; }
 .pick:hover { background: color-mix(in srgb, var(--fill) 80%, var(--card)); }
 .pick .pic { width: 1rem; height: 1rem; color: var(--soft); }
@@ -335,10 +349,13 @@ b.grow { font-weight: 400; }
 .choice > strong { display: block; font: 600 1.3rem/1.3 var(--display); margin: .6rem 0 .3rem; }
 .pickme { float: right; font-size: .867rem; font-weight: 600; color: var(--main); }
 /* One of a few */
-.segments { display: inline-flex; flex: none; padding: 3px; border-radius: 99px; background: var(--fill); }
-.segments label { position: relative; padding: .2rem .8rem; border-radius: 99px; font-size: .933rem; font-weight: 500; color: var(--soft); cursor: pointer; transition: color var(--fast); }
+.segments { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; padding: 3px; border-radius: 99px; background: var(--fill); }
+/* The light slides to what was chosen. There are always two */
+.segments::before { content: ""; position: absolute; inset: 3px 50% 3px 3px; border-radius: 99px; background: var(--card); box-shadow: inset 0 1px 0 var(--shine), 0 1px 4px rgb(0 0 0 / .18); transition: transform var(--slow) var(--ease); }
+.segments:has(label:last-child :checked)::before { transform: translateX(100%); }
+.segments label { position: relative; text-align: center; padding: .2rem .8rem; border-radius: 99px; font-size: .933rem; font-weight: 500; color: var(--soft); cursor: pointer; transition: color var(--fast); }
 .segments label:hover { color: var(--text); }
-.segments label:has(:checked) { background: var(--card); color: var(--text); box-shadow: inset 0 1px 0 var(--shine), 0 1px 4px rgb(0 0 0 / .18); }
+.segments label:has(:checked) { color: var(--text); }
 .segments label:has(:focus-visible) { outline: 2px solid var(--main); outline-offset: 1px; }
 .segments input { position: absolute; inset: 0; opacity: 0; }
 /* The looks, each a small picture in its own colours */
@@ -361,10 +378,11 @@ b.grow { font-weight: 400; }
 /* --- Windows over the page. On phones a sheet from below --- */
 dialog { position: fixed; inset: 0; margin: auto; padding: 0; width: min(32rem, 100vw - 2rem); max-width: none; height: fit-content; max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 0; border-radius: 1.6rem; background: var(--card); color: var(--text); box-shadow: var(--float); }
 dialog[open] { display: flex; flex-direction: column; animation: rise var(--slow) var(--ease); }
-dialog::backdrop { background: rgb(8 18 25 / .5); animation: fade var(--slow); }
-dialog:not(.menu) ~ dialog:not(.menu)::backdrop { background: rgb(8 18 25 / .35); }
+dialog::backdrop { background: color-mix(in srgb, var(--night) var(--veil), transparent); animation: fade var(--slow); }
+dialog:not(.menu) ~ dialog:not(.menu)::backdrop { background: color-mix(in srgb, var(--night) 35%, transparent); }
 @keyframes rise { from { opacity: 0; transform: translateY(.7rem); } }
 @keyframes fade { from { opacity: 0; } }
+@keyframes grow { from { opacity: 0; transform: scale(.97); } }
 dialog > .head { padding: 1rem 1rem .4rem 1.5rem; }
 dialog > .head h2 { font: 600 1.3rem/1.3 var(--display); letter-spacing: -.01em; overflow-wrap: anywhere; }
 dialog form { display: flex; flex-direction: column; min-height: 0; }
@@ -382,7 +400,7 @@ dialog form { display: flex; flex-direction: column; min-height: 0; }
 .foot { display: flex; justify-content: flex-end; gap: .6rem; padding: 1rem 1.5rem; border-top: 1px solid var(--hair); }
 .foot > .bad:first-child { margin: 0 auto 0 -.75rem; }
 .menu { margin: 0; inset: auto; width: max-content; min-width: 12rem; max-width: calc(100vw - 1rem); padding: .35rem; border-radius: 1.1rem; }
-.menu[open] { animation: fade var(--fast); }
+.menu[open] { animation: grow var(--fast) var(--ease); }
 dialog.menu::backdrop { background: none; }
 .menu > b { display: none; }
 [role=listbox] { overflow: auto; overscroll-behavior: contain; }
@@ -410,7 +428,7 @@ dialog.menu::backdrop { background: none; }
 .toast .btn { margin-left: auto; }
 .line { display: flex; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; flex-wrap: wrap; }
 .meter { height: .55rem; border-radius: 99px; background: var(--fill); overflow: hidden; margin: .5rem 0; }
-.meter i { display: block; height: 100%; min-width: .55rem; background: linear-gradient(90deg, var(--g1), var(--g2)); border-radius: 99px; transition: width .4s var(--ease); }
+.meter i { display: block; height: 100%; min-width: .55rem; background: linear-gradient(90deg, var(--g2), var(--g1)); border-radius: 99px; transition: width .4s var(--ease); }
 .meter.hot i { background: var(--warn); }
 .meter.wait i { width: 35%; animation: wait 1.6s ease-in-out infinite alternate; }
 @keyframes wait { to { transform: translateX(186%); } }
@@ -439,6 +457,7 @@ dialog.menu::backdrop { background: none; }
 .part .near { display: flex; gap: .35rem; }
 /* The NAS itself, beside its settings */
 .device { padding: 0; overflow: hidden; }
+.nas .copy { stroke-width: 1; }
 .device .who { position: relative; text-align: center; padding: 0 var(--pad) 1.1rem; }
 .device .who h2 { font: 600 1.4rem/1.25 var(--display); overflow-wrap: anywhere; }
 .device .facts { padding: 1.1rem var(--pad) 1.25rem; margin: 0; border-top: 1px solid var(--hair); }
@@ -512,7 +531,6 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .alarm .btn { background: var(--tone); color: var(--card); font-weight: 600; box-shadow: none; }
 .alarm .btn:hover { background: color-mix(in srgb, var(--tone), var(--text) 12%); }
 .alarm.is-info .btn { background: color-mix(in srgb, var(--up) 26%, var(--card)); color: var(--text); }
-.card.work { margin-bottom: var(--gap); }
 .home { grid-template: "net store" auto "vals store" auto "dirs dirs" auto / minmax(0, 1fr) var(--side); align-items: stretch; }
 .flow { grid-area: net; display: grid; grid-template: auto 11.9rem / 11.5rem minmax(0, 1fr); gap: .3rem 1rem; padding-bottom: .7rem; }
 .flow .head { grid-column: 1 / -1; }
@@ -526,6 +544,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .storage .meter { position: relative; margin: .9rem 0 1rem; }
 .safe { display: flex; gap: .6rem; color: var(--soft); font-size: .933rem; }
 .safe.yes .pic { color: var(--good); }
+.copying { font-size: .933rem; }
+.copying .meter { height: .4rem; margin: .45rem 0 .5rem; }
 .folders { grid-area: dirs; padding-bottom: .75rem; }
 /* The folders next to each other, as many as fit. The whole row opens one, not only its name */
 .folders .rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0 1rem; margin: .35rem -.6rem 0; }
@@ -554,7 +574,10 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .ring .rest { stroke: var(--quiet); }
 /* Between the end of the arc and what is behind it */
 .ring .gap { stroke: var(--under); stroke-width: 17; transition: stroke-dasharray .45s var(--ease), stroke var(--fast); }
-.ring.hot .arc { stroke: var(--warn); }
+.ring .show { stroke: #fff; }
+.ring .half { stroke-linecap: butt; }
+.ring .down- { stroke-linecap: round; }
+.ring.hot .half { stroke: var(--warn); }
 .ring text { font: 600 31px var(--display); letter-spacing: -.02em; fill: var(--text); text-anchor: middle; dominant-baseline: central; }
 .ring .unit { font-size: 19px; fill: var(--soft); }
 .says { min-width: 0; }
@@ -577,6 +600,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .blends { position: absolute; }
 .g1 { stop-color: var(--g1); }
 .g2 { stop-color: var(--g2); }
+.gm { stop-color: color-mix(in srgb, var(--g1) var(--mid), var(--g2)); }
 .d1 { stop-color: var(--down); stop-opacity: .34; }
 .u1 { stop-color: var(--up); stop-opacity: .3; }
 .off { stop-opacity: 0; }
@@ -614,7 +638,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .path { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .3rem; min-width: 0; font: 600 1.6rem/1.2 var(--display); letter-spacing: -.015em; }
 .path a { padding: .15rem .55rem; margin-left: -.55rem; border-radius: .7rem; color: var(--soft); text-decoration: none; transition: background var(--fast), color var(--fast); }
 .path a:hover { background: var(--fill); color: var(--text); }
-.path .pic { color: var(--soft); width: 1.1rem; height: 1.1rem; }
+.path .pic { color: var(--soft); width: 1.1rem; height: 1.1rem; margin-left: -.35rem; }
 .path h1 { padding-left: .15rem; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .path h1:first-child { padding: 0; }
 .pane { display: flex; flex-direction: column; min-height: 8.5rem; padding: .35rem 0 0; overflow: hidden; }
@@ -642,7 +666,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .file .who { display: flex; align-items: center; gap: .7rem; }
 .who > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .faces { display: flex; flex: none; }
-.faces .face { width: 1.7rem; height: 1.7rem; font-size: .76rem; }
+.faces .face { width: 1.7rem; height: 1.7rem; font-size: .76rem; color: var(--text); box-shadow: 0 0 0 2px var(--card); }
+.file[aria-selected=true] .face { box-shadow: 0 0 0 2px var(--pick); }
 .faces .face + .face { margin-left: -.45rem; }
 .first .file b { font-weight: 600; }
 .first .file .who { font-size: 1rem; }
@@ -727,20 +752,26 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .next small { display: block; }
 
 /* --- Signing in and setup --- */
-.alone { max-width: 26rem; margin: 0 auto; padding: 12vh 1rem var(--below); }
-.alone .card { padding: 1.5rem; }
-.alone h1 { display: flex; align-items: center; gap: .6rem; }
-.alone p { color: var(--soft); margin-top: .25rem; }
+.alone { min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; padding: 1.5rem 1rem; }
+.alone .card { width: min(25rem, 100%); padding: 0 2rem 2rem; overflow: hidden; }
+.alone .scene { --tall-box: 8rem; margin: 0 -2rem; padding: 2.2rem 0 1.3rem; }
+.alone h1, .alone p { text-align: center; overflow-wrap: anywhere; }
+.alone p { color: var(--soft); margin-top: .2rem; }
 .alone p.error { color: var(--bad); margin-top: 1rem; }
-.alone form .btn.main { width: 100%; margin-top: 1.25rem; }
-.setup { max-width: 52rem; margin: 0 auto; padding: 4vh 1rem var(--below); }
+.alone form { margin-top: 1.4rem; }
+.alone form .btn.main { width: 100%; min-height: 2.8rem; margin-top: 1.1rem; }
+.alone form + p { margin-top: 1.2rem; }
+.setup { max-width: 66rem; margin: 0 auto; padding: 4vh 1.5rem var(--below); }
 .setup .brand { margin-bottom: 1.25rem; }
 .stages { display: flex; gap: .25rem; flex-wrap: wrap; margin: 0 0 1.25rem; }
 .stages button { background: none; border: 0; border-radius: 99px; min-height: 2.1rem; padding: 0 .8rem; color: var(--soft); }
 .stages button:enabled:hover { background: var(--fill); }
 .stages button:disabled { cursor: default; }
-.stages button[aria-current] { background: var(--text); color: var(--card); font-weight: 600; }
-.step { display: flex; flex-direction: column; min-height: 27rem; padding: 1.5rem; }
+.stages button[aria-current] { background: var(--open); color: var(--text); font-weight: 600; box-shadow: var(--rim); }
+/* What to do at the left, and at the right the NAS as it stands there, with its real lights */
+.step { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; min-height: 29rem; padding: 0; overflow: hidden; }
+.step > :first-child { display: flex; flex-direction: column; min-width: 0; padding: 1.75rem; }
+.step > .scene { --tall-box: 14rem; }
 .step form { display: flex; flex-direction: column; flex: 1; }
 .step h1 + p { color: var(--soft); margin-top: .25rem; }
 .step .field, .slim { max-width: 26rem; }
@@ -753,10 +784,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .fact.row:last-child { padding-bottom: .7rem; }
 .person { border-top: 1px solid var(--line); margin-top: .5rem; }
 .person .row { border: 0; }
-.knob { fill: var(--fill); stroke: var(--edge); }
-.knob:first-child { fill: none; stroke-width: 2; }
-.dot { fill: var(--main); }
-.press { display: flex; gap: 1.25rem; align-items: center; margin: 1.25rem 0; }
+.press { margin: 1.5rem 0; }
+/* The button to press */
+.step:has(.press) .copy { fill: var(--main); stroke: color-mix(in srgb, var(--main) 38%, transparent); stroke-width: 6; }
 .way { margin-top: 1.1rem; }
 .way .input { margin-top: .4rem; max-width: 26rem; }
 .start { padding: 1.5rem; color: var(--soft); animation: fade .3s .4s backwards; }
@@ -799,6 +829,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .rail nav a[aria-current]::before { display: none; }
   .rail nav a[aria-current] { color: var(--main); }
   .top { flex-wrap: wrap; margin-bottom: .9rem; padding: 0 .2rem; }
+  /* The button stays beside the title, what is said goes below both. So the title is at the same place on every page */
+  .top:not(:has(> div:first-child > svg)) { display: grid; grid-template: minmax(2.75rem, auto) auto / minmax(0, 1fr) auto; gap: .1rem 1rem; min-height: 0; }
+  .top:not(:has(> div:first-child > svg)) > div:first-child, .top:not(:has(> div:first-child > svg)) > div:first-child > div { display: contents; }
+  .top:not(:has(> div:first-child > svg)) p { grid-area: 2 / 1 / 3 / 3; }
   .at-home .top { margin: .3rem 0 1.1rem .3rem; }
   .at-home .top > div { gap: 1.05rem; }
   .at-home h1 { font-size: 1.75rem; }
@@ -848,7 +882,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .foot { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
   dialog .foot .btn:not(.bad) { flex: 1; }
   .menu { inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); margin: 0; width: auto; max-width: none; padding: 1.1rem .5rem .5rem; border-radius: 1.6rem; }
-  dialog.menu::backdrop { background: rgb(8 18 25 / .5); }
+  dialog.menu::backdrop { background: color-mix(in srgb, var(--night) var(--veil), transparent); }
   .input .btn { min-height: 2.3rem; }
   .menu > b { display: block; padding: 0 .85rem .5rem; }
   .menu [role=option] { padding: .75rem .85rem; }
@@ -856,18 +890,22 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .menu [role=menuitem] small { display: none; }
   #toasts { inset: auto .9rem calc(5rem + env(safe-area-inset-bottom)); padding: 0; }
   .toast { width: 100%; }
-  .alone { padding-top: 3rem; }
-  .alone .card, .step { background: none; box-shadow: none; padding: 0; }
-  .setup { padding-top: 1rem; }
+  .alone .card { padding: 0 1.3rem 1.5rem; }
+  .step { display: flex; flex-direction: column-reverse; justify-content: flex-end; background: none; box-shadow: none; overflow: visible; }
+  .step > :first-child { flex: 1; padding: 0; }
+  .step:not(:has(.press)) > .scene { display: none; }
+  .step > .scene { --tall-box: 11rem; }
+  .setup { padding: 1rem 1rem var(--below); overflow-x: clip; }
   .stages { gap: 0; margin: 0 -.5rem 1.25rem; }
   .stages button { padding: 0 .55rem; font-size: .867rem; }
   .step { min-height: min(30rem, 100dvh - 9rem); }
   .shell:has(.files) { display: flex; flex-direction: column; padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
   .shell:has(.files) > main { flex: 1; }
   .shell:has(.files) > .rail { align-self: stretch; }
-  .files .top { margin-bottom: .5rem; }
+  .files .top { display: flex !important; min-height: 2.75rem; margin-bottom: .5rem; }
   .files .acts { flex: 1; justify-content: flex-end; }
-  .acts:has(.seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
+  .files .acts:has(#new, .seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
+  #new, #upload { flex: 1; }
   .seek { flex: 1; min-width: 0; }
   .pane { flex: 1; margin: 0 -.9rem; border-radius: 0; background: none; box-shadow: none; padding: 0; }
   .list { padding: 0 .4rem; }
@@ -880,7 +918,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .file .who { display: none; }
   .first .file .who { display: flex; grid-area: 2 / 2; }
   .file .faces { display: none; }
-  .zone, .sum, .how { display: none; }
+  .zone, .sum { display: none; }
+  /* A few folders, and below them how to get there: that scrolls as one page */
+  .shell:has(.few) { display: block; height: auto; min-height: 100dvh; padding-bottom: calc(5.8rem + env(safe-area-inset-bottom)); }
+  .few .pane { min-height: 0; margin-bottom: .5rem; }
   tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 7.8rem; min-width: 7.8rem; }
   /* Three people fit, more can be pushed to the side */
   thead th + th, td { padding-inline: .05rem; }

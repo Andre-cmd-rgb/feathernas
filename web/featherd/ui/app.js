@@ -308,12 +308,11 @@ function field(text, props, hint, wrong) {
 function password(text, auto, least) {
   const f = field(text, { type: 'password', autocomplete: auto, maxlength: 64, required: true }, least && 'At least ' + least + ' characters',
     v => v.length < (least || 0) && 'Too short. Use at least ' + least + ' characters.');
-  const eye = button('Show', () => {
+  const eye = button(pic('read'), () => {
     const show = f.input.type === 'password';
     f.input.type = show ? 'text' : 'password';
     eye.setAttribute('aria-pressed', show);
-    eye.textContent = show ? 'Hide' : 'Show';
-  }, 'quiet', { 'aria-pressed': 'false', 'aria-label': 'Show the password' });
+  }, 'sign', { 'aria-pressed': 'false', 'aria-label': 'Show the password' });
   f.input.after(eye);
   return f;
 }
@@ -558,7 +557,7 @@ const windows = share => '\\\\' + host() + '\\' + share;
 const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
-const shares = () => conf?.conf?.shares || [];
+const shares = () => [...conf?.conf?.shares || []].sort((a, b) => order(a.name, b.name));
 const people = () => conf?.conf?.users || [];
 const bayName = d => d.bay ? 'Disk ' + d.bay : d.usb ? 'USB disk' : 'External disk';
 // One disk alone is also a RAID 1 array for the kernel, but with a single place
@@ -875,12 +874,14 @@ document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidd
 // middle, how far round from 0 to 1, a second part behind it, and two lines beside it. `limit`: from there on it is too much
 function ring(k, name, read, curve, limit) {
   const way = (cls, len = 100, from = 0) => s('path', { class: cls, pathLength: 100, d: 'M60 10a50 50 0 1 1-.01 0', 'stroke-dasharray': len + ' 200', 'stroke-dashoffset': -from });
-  // It gets pinker along the way, so the end of the colours goes with the end of the arc
-  const colours = s('linearGradient', { id: 'way-' + k, gradientUnits: 'userSpaceOnUse', x1: 60, y1: 10, x2: 60, y2: 110 }, stops('g2', 'g1'));
-  const gap = way('gap', 0), arc = way('arc', 0), more = way('rest', 0), n = s('tspan', {}, '–'), unit = s('tspan', { class: 'unit' });
-  arc.setAttribute('stroke', 'url(#way-' + k + ')');
+  // The colour runs along the way. A gradient is a straight line, so the circle has two halves with one each, the right one down and
+  // the left one up. Both are always whole, and a mask shows the part that counts
+  const half = (id, y1, d, a, b) => [s('linearGradient', { id: id + k, gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1 }, stops(a, b)), s('path', { class: 'half ' + id, d, stroke: `url(#${id + k})` })];
+  const [down, right] = half('down-', 10, 'M60 10a50 50 0 0 1 0 100', 'g2', 'gm'), [up, left] = half('up-', 110, 'M60 110a50 50 0 0 1 0-100', 'gm', 'g1');
+  const show = way('show', 0), gap = way('gap', 0), more = way('rest', 0), n = s('tspan', {}, '–'), unit = s('tspan', { class: 'unit' });
+  const arc = s('g', { class: 'arc' }, gap, s('g', { mask: 'url(#part-' + k + ')' }, left, right));
   // The round ends need room, so each part is a little shorter than it counts
-  const drawing = s('svg', { class: 'ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' }, colours, limit ? [way('track', limit * 100 - 3.6), way('track limit', 96.5 - limit * 100, limit * 100 + 1.6)] : way('track'), more, gap, arc, s('text', { x: 60, y: 61 }, n, unit));
+  const drawing = s('svg', { class: 'ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' }, down, up, s('mask', { id: 'part-' + k, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 120, height: 120 }, show), limit ? [way('track', limit * 100 - 3.6), way('track limit', 96.5 - limit * 100, limit * 100 + 1.6)] : way('track'), more, arc, s('text', { x: 60, y: 61 }, n, unit));
   const one = h('small'), two = h('small');
   const el = h('button', { type: 'button', class: 'card vital', id: 'ring-' + k, 'aria-haspopup': 'dialog', onclick: () => { el.focus({ preventScroll: true }); peek(el, name, k, curve); } },
     drawing, h('span', { class: 'says' }, h('b', {}, name), one, two), pic('trend', 'trend'));
@@ -893,14 +894,14 @@ function ring(k, name, read, curve, limit) {
     was = key;
     n.textContent = r.text;
     unit.textContent = r.unit;
-    const end = Math.min(share, 50) / 50 * Math.PI;
-    colours.setAttribute('x2', (60 + 50 * Math.sin(end)).toFixed(1));
-    colours.setAttribute('y2', (60 - 50 * Math.cos(end)).toFixed(1));
-    for (const p of [gap, arc]) {
-      p.setAttribute('stroke-dasharray', share + ' 200');
-      // Even an empty arc would show its round ends
-      p.style.visibility = share ? '' : 'hidden';
-    }
+    // `--mid` is the colour where the halves meet
+    const far = share > 50, y = 60 - 50 * Math.cos(share / 50 * Math.PI);
+    drawing.style.setProperty('--mid', (far ? 5000 / share : 100) + '%');
+    down.setAttribute('y2', far ? 110 : Math.max(11, y));
+    up.setAttribute('y2', far ? Math.min(109, y) : 10);
+    for (const p of [gap, show]) p.setAttribute('stroke-dasharray', share + ' 200');
+    // Even an empty arc would show its round ends
+    arc.style.visibility = share ? '' : 'hidden';
     more.setAttribute('stroke-dasharray', rest + ' 200');
     more.setAttribute('stroke-dashoffset', -share);
     more.style.visibility = rest ? '' : 'hidden';
@@ -933,20 +934,18 @@ const mb = kb => num(kb / 1024, 0) + ' MB';
 
 // What the mirror is doing, with the time it still needs. Hidden while it rests
 function progress(cls) {
-  const name = h('b'), time = h('span'), bar = meter('Progress'), text = h('small');
-  const el = h('section', { class: cls, hidden: true }, h('div', { class: 'line' }, name, time), bar, text);
+  const name = h('b'), part = h('span', { class: 'soft' }), bar = meter('Progress'), text = h('small');
+  const el = h('section', { class: cls, hidden: true }, h('div', { class: 'line' }, name, part), bar, text);
   tick.push(() => {
     const w = (live?.arrays || []).find(isMirror)?.work;
     el.hidden = !w;
     if (!w) return;
-    name.textContent = {
-      // After a power cut, a mirror that is older than its first check does this too, but only for a moment
-      resync: conf?.check ? 'Making both disks equal again' : 'Copying your disks for the first time',
-      recovery: 'Copying everything to the second disk', check: 'Comparing the two disks',
-    }[w.kind] || 'The mirror is busy';
-    time.textContent = w.minutes ? left(w.minutes) : w.done == null ? 'Waiting' : '';
+    // After a power cut, a mirror that is older than its first check does this too, but only for a moment
+    const first = w.kind === 'resync' && !conf?.check;
+    name.textContent = first ? 'First copy of your disks' : { resync: 'Making both disks equal again', recovery: 'Copying to the second disk', check: 'Comparing the two disks' }[w.kind] || 'The mirror is busy';
+    part.textContent = w.done == null ? '' : Math.floor(w.done / 10) + ' %';
     bar.set(w.done == null ? null : w.done / 10);
-    text.textContent = (w.done == null ? '' : Math.floor(w.done / 10) + ' % done. ') + 'You can use the NAS meanwhile.';
+    text.textContent = (w.done == null ? 'Waiting. ' : w.minutes ? left(w.minutes) + '. ' : '') + (first ? 'After that, one disk can fail.' : w.kind === 'recovery' ? 'Until then there is only one copy.' : 'You can use the NAS meanwhile.');
   });
   return el;
 }
@@ -999,7 +998,7 @@ function home() {
   });
   const net = plot('net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], { high: p => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= p) || Math.ceil(p / 1e8) * 1e8, tag: v => String(v / 1e6), unit: ' MB/s' });
   tick.push(net.draw);
-  return [top, list, progress('card work'), h('div', { class: 'two home' },
+  return [top, list, h('div', { class: 'two home' },
     h('section', { class: 'card flow' }, h('div', { class: 'head' }, h('h2', {}, 'Network'), segments('range-net', 'How far back', RANGES, range, reachBack)), h('div', { class: 'speeds' }, speeds), net),
     stored(),
     h('div', { class: 'vitals' },
@@ -1024,8 +1023,9 @@ function home() {
 }
 // How much room there is, with the NAS that keeps it
 function stored() {
-  const much = h('p', { class: 'num' }), of = h('p', { class: 'soft' }), bar = meter('Used'), a = live?.arrays.find(isMirror), safe = a && a.working >= a.places && !(a.work?.kind === 'resync' && !conf?.check);
+  const much = h('p', { class: 'num' }), of = h('p', { class: 'soft' }), bar = meter('Used'), how = h('p'), work = progress('copying'), a = live?.arrays.find(isMirror), safe = a && a.working >= a.places && !(a.work?.kind === 'resync' && !conf?.check);
   tick.push(() => {
+    how.hidden = !work.hidden;
     const v = live?.volumes || [], used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0), [n, unit] = space(all - used).split(' ');
     if (much.now === n + unit + all) return;
     much.now = n + unit + all;
@@ -1033,8 +1033,9 @@ function stored() {
     of.textContent = all ? 'of ' + space(all) : '';
     bar.set(all ? used / all * 100 : 0).classList.toggle('hot', used / all > .9);
   });
+  put(how, { class: 'safe' + (safe ? ' yes' : '') }, [safe ? pic('shield') : icon(a?.working < a?.places ? 'warn' : 'info', '1.15rem'), h('span', {}, layout(conf?.scan || {}))]);
   return h('section', { class: 'card storage' }, h('div', { class: 'head' }, h('h2', {}, 'Storage'), h('a', { class: 'forth', href: '#disks' }, 'Disks', pic('next'))), scene(),
-    h('div', { class: 'store' }, much, of), bar, h('p', { class: 'safe' + (safe ? ' yes' : '') }, safe ? pic('shield') : icon(a?.working < a?.places ? 'warn' : 'info', '1.15rem'), h('span', {}, layout(conf?.scan || {}))));
+    h('div', { class: 'store' }, much, of), bar, how, work);
 }
 
 // Names and values that follow the live numbers. What the NAS does not know is not there
@@ -1046,21 +1047,22 @@ const follow = lines => h('dl', { class: 'facts' }, lines.map(([t, get]) => {
 const cable = () => live?.net && (live.net.link === 0 ? 'Not connected' : !live.net.speed ? 'Connected' : live.net.speed >= 1000 ? live.net.speed / 1000 + ' Gbit/s' : live.net.speed + ' Mbit/s');
 // The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message
 const redLight = () => (live?.alerts || []).some(t => !live.notes?.includes(t));
-function scene() {
+// `lights`: before anybody has signed in, nothing is known about the disks. Then the NAS has only these lights, "good" or "off"
+function scene(lights) {
   const lamp = (kind, cx, cy, r) => s('circle', { class: 'is-' + kind, cx, cy, r });
   const slot = (bay, x) => {
-    const d = inside().find(d => d.bay === bay), kind = d && health(d)[0];
-    return [s('rect', { class: d ? 'slot' : 'slot hollow', x, y: 12, width: 35, height: 126, rx: 5 }),
-      ...(d ? [s('path', { class: 'grip', d: `M${x + 9} 22h17M${x + 9} 27h17M${x + 9} 32h17` }), lamp(kind + ' halo', x + 17.5, 126, 6), lamp(kind, x + 17.5, 126, 2.6)] : [])];
+    const d = inside().find(d => d.bay === bay), kind = !lights && d && health(d)[0];
+    return [s('rect', { class: d || lights ? 'slot' : 'slot hollow', x, y: 12, width: 35, height: 126, rx: 5 }),
+      ...(d || lights ? [s('path', { class: 'grip', d: `M${x + 9} 22h17M${x + 9} 27h17M${x + 9} 32h17` })] : []), ...(kind ? [lamp(kind + ' halo', x + 17.5, 126, 6), lamp(kind, x + 17.5, 126, 2.6)] : [])];
   };
   const box = s('svg', { class: 'nas', viewBox: '0 0 120 150', 'aria-hidden': 'true' });
   tick.push(() => {
-    const now = JSON.stringify([inside().map(d => [d.bay, health(d)[0]]), redLight(), live?.net?.link]);
+    const now = lights || JSON.stringify([inside().map(d => [d.bay, health(d)[0]]), redLight(), live?.net?.link]);
     if (box.now === now) return;
     box.now = now;
     box.replaceChildren(s('rect', { class: 'case', x: 1, y: 1, width: 118, height: 148, rx: 13 }), ...slot(bays()[0], 36), ...slot(bays()[1], 77),
-      lamp(redLight() ? 'bad' : 'good', 18.5, 24, 2.3), lamp(live?.net?.link === 0 ? 'off' : 'good', 18.5, 34, 2.3),
-      s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
+      lamp(lights || (redLight() ? 'bad' : 'good'), 18.5, 24, 2.3), lamp(lights || (live?.net?.link === 0 ? 'off' : 'good'), 18.5, 34, 2.3),
+      s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
   });
   return h('div', { class: 'scene' }, box);
 }
@@ -1593,6 +1595,7 @@ function drawFiles() {
   fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
   zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');
   how.hidden = !top || !rows.length || several;
+  filesView.classList.toggle('few', !how.hidden);
   if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address line of the Explorer.')),
     h('div', {}, h('h2', {}, 'On a Mac or an iPhone'), addr(mac('').slice(0, -1)), h('p', { class: 'soft' }, 'In the Finder or in the app Files: Connect to Server.')));
   listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
@@ -1966,12 +1969,10 @@ function measure(path, show) {
 const whoWindow = r => r[0] === 's' ? shareWho(r[4])
   // A name goes another way there, as text. Half characters would arrive as another name, and that may exist too
   : /[\0-\x1f\x7f]|[\ud800-\udfff]/u.test([...F.path, r[1]].join('/')) ? say('Give this folder a name without strange signs first.', 'warn') : folderWho(r);
-const shareWho = f => dialog('Who can use ' + f.name + '?', shut => {
-  const [picks, rows] = accessRows(people(), u => f.access[u] || 'none'), before = words(picks).join();
-  return form(h('div', { class: 'body' }, f.custom && h('p', { class: 'soft' }, 'This folder has rules that were set by hand. Saving here replaces them.'), rows,
-    h('small', {}, 'Counts from the next time somebody connects.')), windowFoot(shut, submit('Save')), () =>
-    apply(shut, 'Saved.', ...(f.custom || words(picks).join() !== before ? [[['share', 'access', f.name, ...words(picks)]]] : [])));
-});
+// As on the page People: each choice counts at once. So a press beside the window may close it
+const shareWho = f => dialog('Who can use ' + f.name + '?', shut => [
+  h('div', { class: 'body', oninput: e => e.stopPropagation() }, people().map(u => h('div', { class: 'row' }, h('span', {}, u), cell(f, u).firstChild)), h('small', {}, 'Counts from the next time somebody connects.')),
+  h('div', { class: 'foot' }, button('Done', shut, 'main'))]);
 // The fields of `now` are explained in web/README.md
 function folderWho(r) {
   const now = r[4] || { ...F.head.rights, own: false }, path = [...F.path.slice(1), r[1]].join('/'), above = placeOf(r[4] ? F.head.rights?.from : now.from);
@@ -2188,10 +2189,13 @@ function allow(name, u, level, back) {
     const f = shares().find(x => x.name === name), r = f ? await change(['share', 'access', name, ...people().map(p => p + '=' + levelOf(f, p))]) : { text: SILENT };
     if (wished.get(key) === level) wished.delete(key);
     await refresh();
-    if (!r.ok && page === 'people' && me.user) frame();
-    if (!r.ok) return say(r.text, 'warn');
+    if (!r.ok) {
+      if (page === 'people' && me.user) frame(); else document.getElementById('may ' + u + '/' + name)?.set(was);
+      return say(r.text, 'warn');
+    }
     const self = u === me.user, may = { none: ' cannot open ', read: ' can open ', write: ' can change ' }[level];
-    const undo = !back && ['Undo', () => {
+    // In the window of one folder the dropdown is still there
+    const undo = !back && page === 'people' && ['Undo', () => {
       allow(name, u, was, true);
       if (page === 'people') frame();
     }, 10];
@@ -2207,7 +2211,7 @@ function cell(f, u, sign) {
   p.addEventListener('input', () => {
     const level = p.value;
     look();
-    if (!f.custom) return allow(f.name, u, level);
+    if (!shares().find(x => x.name === f.name)?.custom) return allow(f.name, u, level);
     p.set(now);
     look();
     sure('Replace the rules of ' + f.name + '?', 'They were set by hand, and this page cannot show them.', 'Replace', shut => { shut(); p.set(level); look(); allow(f.name, u, level); });
@@ -2219,7 +2223,7 @@ function persons() {
   const own = shares().filter(f => f.editable), all = folks(), signs = all.length > (wide('(max-width: 699px)') ? 1 : 3);
   if (!all.includes(chosen)) chosen = all[0];
   // Nobody but the owner: a list is easier to read than a table with one column
-  const alone = all.length === 1 && h('div', { class: 'rows' }, own.map(f => h('div', {}, h('span', { class: 'dir' }, pic('folders', 'fold')), h('b', { class: 'grow' }, f.name), cell(f, all[0]).firstChild)));
+  const alone = all.length === 1 && [own.length > 0 && h('h2', {}, 'What you can open'), h('div', { class: 'rows' }, own.map(f => h('div', {}, h('span', { class: 'dir' }, pic('folders', 'fold')), h('b', { class: 'grow' }, f.name), cell(f, all[0]).firstChild)))];
   const table = h('table', { role: 'grid', 'aria-label': 'Who can use which folder' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Folders'), all.map(u => h('th', { scope: 'col' }, h('button', { type: 'button', id: 'who ' + u, 'aria-pressed': String(u === chosen), onclick: () => {
       chosen = u;
@@ -2367,9 +2371,14 @@ async function power(args, back) {
 }
 
 // A page with only a few words
+function door(lights, ...kids) {
+  tick = [];
+  show(h('main', { class: 'alone' }, h('section', { class: 'card' }, scene(lights), kids)));
+  run();
+}
 function plain(title, text, ...more) {
   const top = h('h1', { tabindex: -1 }, title);
-  show(h('main', { class: 'alone' }, h('div', { class: 'card' }, top, text && h('p', {}, text), more)));
+  door('off', top, text && h('p', {}, text), more);
   top.focus();
 }
 
@@ -2419,7 +2428,7 @@ function login(text) {
       await start(r);
     } catch { return SILENT; }
   });
-  show(h('main', { class: 'alone' }, h('div', { class: 'card' }, h('h1', {}, brand(me.name || 'NAS')), h('p', {}, text || 'Sign in to look after your NAS.'), f)));
+  door('good', h('h1', {}, me.name || 'NAS'), h('p', {}, text || 'Sign in to look after your NAS.'), f, me.demo && h('p', {}, h('span', { class: 'tag' }, 'Demo')));
   name.input.focus();
 }
 
@@ -2442,13 +2451,14 @@ function wizard(to, first, ...kids) {
   tick = [];
   setTitle('Setup: ' + STEPS[to]);
   const reach = i => me.user && i > 0 && i < 4 && to < 4 && (i <= to || i <= (draft.reach || 0));
-  const body = h('main', { class: 'card step' }, kids);
+  const body = h('main', { class: 'card step' }, h('div', {}, kids), scene(!me.user && 'good'));
   show(h('div', { class: 'setup' }, brand('featherNAS'),
     h('ol', { class: 'stages', 'aria-label': 'Steps' }, STEPS.map((t, i) => h('li', {}, h('button', { type: 'button', 'aria-current': i === to && 'step', disabled: i !== to && !reach(i), onclick: () => go(i) }, i + 1 + ' ' + t)))), body));
   draft.reach = Math.max(draft.reach || 0, to);
   const top = body.querySelector('h1');
   top.setAttribute('tabindex', -1);
   focusFirst(body, first, top);
+  run();
 }
 const go = i => [stepYou, stepName, stepDisks, stepFolder, stepDone][i]();
 const foot = (back, next, action) => h('div', { class: 'foot' }, back != null ? button('Back', () => go(back)) : h('span'), next && (action ? button(next, action, 'main') : submit(next)));
@@ -2492,11 +2502,10 @@ function stepYou() {
       withCode.append(form(code, h('div', { class: 'acts' }, submit('Go on')), async () => { try { return await claim(); } catch { return SILENT; } }));
       code.input.focus();
     }, 'quiet');
-    const box = [[2, 2, 60, 80, 6], [20, 10, 16, 64, 2], [40, 10, 16, 64, 2]].map(([x, y, width, height, rx]) => s('rect', { x, y, width, height, rx, class: 'knob' }));
+
     wizard(0, '', h('h1', {}, 'Press the button on the NAS'), h('p', {}, 'This shows that the NAS is yours and not somebody else’s on the network.'),
       me.first_start && h('p', { class: 'note' }, icon('info', '1.25rem'), h('span', {}, 'This NAS runs featherNAS for the first time. If nobody presses the button within 15 minutes, it goes back to QNAP’s system. Nothing is lost then: restart the NAS to try again.')),
-      h('div', { class: 'press' }, s('svg', { width: 64, height: 84, viewBox: '0 0 64 84', 'aria-hidden': 'true' }, box, s('circle', { cx: 11, cy: 62, r: 5, class: 'dot' })),
-        h('div', {}, h('b', {}, 'The copy button on the front, at the USB port'), h('p', { class: 'soft' }, 'Then this goes on by itself.'))),
+      h('div', { class: 'press' }, h('b', {}, 'The copy button on the front, at the USB port'), h('p', { class: 'soft' }, 'Then this goes on by itself.')),
       err, withCode, h('div', { class: 'foot' }, button('Back', () => { waiting = null; code = null; draw(); }), other));
     if (pressed === 'yours') listen();
   };
