@@ -426,7 +426,7 @@ def port_open(port):
             return False
 
 
-def after_setup(s, n, b):
+def after_setup(s, n, b, older=False):
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 5 << 20, 2)
     out = n.smb("put src.bin bild.bin; get bild.bin back.bin", user=f"robin%{PW}", share="Our photos")
@@ -436,7 +436,8 @@ def after_setup(s, n, b):
     check("Our photos" in json.dumps(j), f"state: {j}")
     j = b.ask("/api/live")[1]
     check(j, "live")
-    files_on_the_page(s, n, b)
+    if not older:
+        files_on_the_page(s, n, b)
 
 
 def files_on_the_page(s, n, b):
@@ -1472,7 +1473,7 @@ def from_four(s):
         check(n.reachable(), "SSH")
         if finished:
             b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
-            after_setup(s, n, b)
+            after_setup(s, n, b, older=True)
             name = "wohnzimmer"
         else:
             name = "feathernas"
@@ -1495,7 +1496,7 @@ def from_four(s):
             b = Browser(n)
             c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
             check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
-            after_setup(s, n, b)
+            after_setup(s, n, b, older=image is old)
             check(s.status()["state"] == "ok", f"{s.status()}")
         check(n.start(disks=disks) == "b", "the new version was not started")
         second = now(s.image, "b", disks, name, True)
