@@ -13,6 +13,7 @@ use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, O
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
+use feather_common::torrents;
 use feather_common::util::{hex, random};
 use feather_common::{log, Msg, Res};
 use std::collections::HashSet;
@@ -553,6 +554,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             t.say(&Say::Sum(Sum::default()), Some(&d.unnamed(NEW_FILE)?))?;
             Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, takes_place(a.flag))?.as_deref().unwrap_or(to)) })
         }
+        Word::Place => place(env, &root, path, to, t),
         Word::Finish => {
             changeable(path)?;
             finish(&root, path, a, t)
@@ -1113,6 +1115,105 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
     t.flush()?;
     from.sync()?;
     Ok(vec![])
+}
+
+// --- Downloads --------------------------------------------------------------------------------
+
+/// Puts files that Transmission has loaded into a shared folder, see `common/src/torrents.rs`
+struct Placer<'a> {
+    t: &'a mut Talk,
+    news: News,
+    sum: Sum,
+    /// The folder is on another disk, so a second name is not possible there
+    copy: bool,
+}
+
+impl Placer<'_> {
+    fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        if !self.copy {
+            return from.link(name, to, new);
+        }
+        let mut old = from.file(name)?;
+        let f = to.unnamed(NEW_FILE)?;
+        kernel::reads_on(&old);
+        io::copy(&mut old, &mut &f)?;
+        if let Ok(time) = old.metadata()?.modified() {
+            f.set_times(FileTimes::new().set_modified(time))?;
+        }
+        f.sync_all()?;
+        to.name(&f, new)
+    }
+
+    fn all(&mut self, from: &Dir, to: &Dir, depth: usize) -> Do<()> {
+        if depth > 60 {
+            return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG).into());
+        }
+        let mut inside = vec![];
+        names(from, |_, n| {
+            inside.push(n.to_vec());
+            true
+        })?;
+        for n in inside {
+            let s = from.stat(&n)?;
+            if s.is_dir() {
+                to.mkdir(&n, NEW_FOLDER)?;
+                self.all(&from.dir(&n)?, &to.dir(&n)?, depth + 1)?;
+                self.sum.folders += 1;
+            } else if s.is_file() {
+                self.file(from, &n, to, &n)?;
+                self.sum.files += 1;
+                self.sum.bytes += s.size;
+            }
+            tell(self.t, &mut self.news, self.sum)?;
+        }
+        Ok(())
+    }
+}
+
+/// `id`: the number of a torrent whose files belong to us now. The answer is the name in this folder. A folder gets that name
+/// only when everything is in it, so nobody ever sees half of one, also not after a power cut
+fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<u8>> {
+    if in_bin(path) {
+        return Err("Nothing can be loaded into the recycle bin.".into());
+    }
+    let id = std::str::from_utf8(id).ok().filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
+    let way = torrents::Way::parse(env.read(torrents::NETWORK).as_deref()).ok_or(DAMAGED)?;
+    let from = Dir::top(&env.path(torrents::HOME))?.dir(format!("{}/files/{id}", way.name()).as_bytes())?;
+    let into = root.dir(path)?;
+    let copy = stat_open(&from)?.dev != stat_open(&into)?.dev;
+    if copy && t.is_stopped() {
+        return Err(Fail::Stopped);
+    }
+    // A torrent is one file, or one folder with everything in it
+    let mut name = None;
+    names(&from, |_, n| name.replace(n.to_vec()).is_none())?;
+    let name = name.ok_or(GONE)?;
+    let s = from.stat(&name)?;
+    let mut used = Used::new(&into)?;
+    let mut p = Placer { t, news: News(Instant::now()), sum: Sum::default(), copy };
+    let done = if s.is_dir() {
+        let part = format!(".feather-{}", &id[..16]).into_bytes();
+        let clean = |p: &mut Placer| Cleaner { t: &mut *p.t, sum: Sum::default(), news: News(Instant::now()) }.gone(&into, &part);
+        // From a time when the power failed
+        if into.stat(&part).is_ok() {
+            clean(&mut p)?;
+        }
+        into.mkdir(&part, NEW_FOLDER)?;
+        let r = into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0));
+        match r.and_then(|()| Ok(used.free(&name, |n| into.rename(&part, &into, n))?)) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = clean(&mut p);
+                return Err(e);
+            }
+        }
+    } else if s.is_file() {
+        used.free(&name, |n| p.file(&from, &name, &into, n))?
+    } else {
+        return Err(DAMAGED.into());
+    };
+    into.sync()?;
+    Ok(done)
 }
 
 // --- Uploads ----------------------------------------------------------------------------------
