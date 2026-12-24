@@ -1,0 +1,27 @@
+Control over a unix socket with musl
+
+The first request ended the program: libevent asks getnameinfo() for the name of a unix address. glibc knows one, musl does not.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/third-party/libevent/http.c
++++ b/third-party/libevent/http.c
+@@ -4229,14 +4229,12 @@
+ 	char *hostname = NULL, *portname = NULL;
+ 	struct bufferevent* bev = NULL;
+ 
+-#ifdef EVENT__HAVE_STRUCT_SOCKADDR_UN
++	/* musl has no name for such an address, and name_from_addr() would end the program */
+ 	if (sa->sa_family == AF_UNIX) {
+-		struct sockaddr_un *sa_un = (struct sockaddr_un *)sa;
+-		sa_un->sun_path[0] = '\0';
+-	}
+-#endif
+-
+-	name_from_addr(sa, salen, &hostname, &portname);
++		hostname = mm_strdup("localhost");
++		portname = mm_strdup("0");
++	} else
++		name_from_addr(sa, salen, &hostname, &portname);
+ 	if (hostname == NULL || portname == NULL) {
+ 		if (hostname) mm_free(hostname);
+ 		if (portname) mm_free(portname);
