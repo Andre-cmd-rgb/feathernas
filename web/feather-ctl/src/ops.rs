@@ -913,6 +913,8 @@ pub fn publish(env: &Env) -> Res<()> {
         "update_state": update.get("state").clone(),
         "other_version": update.get("other").clone(),
         "version": Json::opt_str(rel("VERSION")),
+        // The name of a release, such as `v0.7`. Empty for test versions
+        "release": Json::str(rel("RELEASE").unwrap_or("")),
         "built": Json::opt(rel("BUILT").and_then(|b| b.parse::<u64>().ok())),
         "users": Json::Arr(users.iter().map(Json::str).collect()),
         "shares": Json::Arr(list.collect()),
