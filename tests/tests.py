@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -2024,11 +2025,11 @@ def find(disk, words):
         while True:
             f.seek(at)
             b = f.read(4 << 20)
-            if not b:
-                raise Failed("the text is not on the disk")
             i = b.find(words)
             if i >= 0:
                 return (at + i) // 512
+            if len(b) < 4 << 20:
+                raise Failed("the text is not on the disk")
             at += len(b) - 4096
 
 
@@ -3040,9 +3041,12 @@ def copy_of(disk, folder):
     return Disk(path)
 
 
+IDLE_MINUTES = int(os.environ.get("IDLE_MINUTES", "30"))
+
+
 @test("Idle: no access to the disks at all, before and after the setup")
 def idle(s):
-    minutes = int(os.environ.get("IDLE_MINUTES", "30"))
+    minutes = IDLE_MINUTES
 
     def quiet(n, disks, what):
         n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
@@ -3079,6 +3083,22 @@ def idle(s):
 
 # --- Report ---
 
+# No test runs for ever, whatever it waits for. The longest one, "way_back", needs 34 minutes. "idle" gets its waiting on top
+LIMIT = 45
+
+
+class TooLong(Exception):
+    """Not a Failed: some tests go on after one of those"""
+
+
+def limit(seconds):
+    """After this time the test fails, at the line where it is"""
+    def ends(*_):
+        raise TooLong(f"not finished after {seconds // 60} minutes, in: " + " < ".join(f"{x.name} line {x.lineno}" for x in reversed(traceback.extract_stack()[:-1]) if x.filename.endswith("tests.py"))[:300])
+    signal.signal(signal.SIGALRM, ends)
+    signal.alarm(seconds)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
@@ -3098,6 +3118,7 @@ def main():
         print(f"----  {title}", flush=True)
         t, first = time.time(), len(NOTES)
         try:
+            limit(int((LIMIT + (2 * IDLE_MINUTES if f is idle else 0)) * 60 * emu.SLOW))
             f(s)
             r, why = "ok", ""
         except Failed as e:
@@ -3105,6 +3126,7 @@ def main():
         except Exception as e:  # noqa: a broken test is a failed test
             r, why = "FAILED", f"{type(e).__name__}: {e}"
             traceback.print_exc()
+        limit(600)  # for cleaning up. If that hangs, everything ends here
         # Keep the disks of a failed test for a look, delete all others at once
         if s.nas and r != "ok":
             s.nas.kill()
