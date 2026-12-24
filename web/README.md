@@ -250,14 +250,17 @@ Transmission, or `demo_downloads.rs`. How the parts of the system work together:
 | `do=` | With |
 |---|---|
 | `on`, `off`, `clear` | `clear` takes all that are ready and no longer shared off the list |
-| `add` | `link`, and if wanted `share` and `path`. Only magnet links, reduced to number, name and trackers |
-| `pause`, `go` | `id`, or `id=all` |
+| `add` | `link`, and if wanted `share` and `path`. Only magnet links, reduced to number, name and trackers. Works whenever the disks are there |
+| `pause`, `go` | `id`, or `id=all`. `go` for a `problem`: what is really on the disk is checked, then it goes on |
 | `remove` | `id`, `files=yes` or `no`. With files, a ready one goes to the recycle bin |
 | `folder` | `id`, `share`, `path`: another folder for one that is not ready |
 | `set` | `share` and `path` for new ones, `speed`, `up` (KB per second), `after` (`none`, `fair`, `long`) |
 
 - **`state` of everything:** `off`, `getting`, `failed`, `nodisk`, `offline`, `waiting` (for the VPN), `full`, `on`. With a sentence in `text` where one is needed.
 - **`state` of one:** `looking`, `loading`, `waiting`, `paused`, `checking`, `moving`, `shared`, `ready`, `problem`.
+- **A link goes on our own list first,** then to Transmission. So it can be added while the program is still being loaded or cannot be loaded, and starts
+  by itself later. If Transmission has forgotten one, it gets it again from there. A .torrent file is not kept, and is refused without the program.
+- What Transmission says about a fault goes into the log without names. The page gets a sentence of our own (`fault()` in `downloads.rs`).
 - `featherd` asks Transmission every 2 seconds while somebody looks, else every 15, or every 2 minutes if there is nothing to do. When something is
   complete, it asks `feather-ctl` to take the files, and then the file helper to put them into their folder.
 - **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 4 MB and only read as data, its names are only text, and it can never say

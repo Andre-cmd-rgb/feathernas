@@ -2508,7 +2508,8 @@ def torrents_part(s, version, key="sign.key"):
 @test("Downloads: torrents with a tracker and a partner of our own, from the switch on the page to the file on the PC")
 def downloads(s):
     if not os.environ.get("TORRENTS_IMAGE"):
-        raise Failed("TORRENTS_IMAGE is not set")
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
     import http.server
     from swarm import Swarm, Torrent
     n = s.mirror()
@@ -2531,7 +2532,7 @@ def downloads(s):
     wan = ["-netdev", "user,id=wan,net=198.51.100.0/24,host=198.51.100.2,dhcpstart=198.51.100.15", "-device", "virtio-net-pci,netdev=wan"]
 
     def start():
-        s.again([s.a, s.b], neighbour=False, host=True, more=wan)
+        s.again([s.a, s.b], neighbour=False, host=True, args=wan)
         n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up")
     n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
     n.reboot()
@@ -2591,6 +2592,17 @@ def downloads(s):
     pub = open(os.path.join(s.work, "sign.key.pub")).read()
     ok(do="on")
     until(lambda: view()["state"] == "failed" and "not from featherNAS" in view()["text"], 60, "a part with a wrong signature")
+    # The program is not there yet, but a link can wait for it. A file cannot, and what is removed does not come back
+    early, never = world.add(Torrent("Early one.bin", 700_000)), world.add(Torrent("Changed my mind.bin", 700_000))
+    for t in (early, never):
+        ok(do="add", link=t.magnet(world.tracker))
+        check((one(t)["state"], one(t)["name"]) == ("waiting", t.name), f"a link that waits: {one(t)}")
+    ok(do="remove", id=never.id, files="yes")
+    try:
+        upload(never)
+        raise Failed("a file was accepted without the program")
+    except urllib.error.HTTPError as e:
+        check("not running yet" in json.loads(e.read())["text"], "a file without the program")
     n.sh(f"echo {pub} > /etc/feather-update.pub")
     # An old one with a good signature: it may have holes that everybody knows by now
     offer["/feathernas-torrents.part"] = torrents_part(s, "2026.01.01")
@@ -2605,6 +2617,9 @@ def downloads(s):
     until(lambda: view()["state"] == "on", 120, "switched on")
     note("Downloads: from the switch to running", f"{time.time() - t0:.0f} s")
     check(view()["set"]["share"] == "Downloads" and "Downloads" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "no folder for downloads")
+    until(lambda: one(early)["state"] == "shared", 120, "a link that was added before the program was there")
+    same(early, "/srv/data/Downloads")
+    check([x["id"] for x in view()["list"]] == [early.id], f"something else is on the list: {view()['list']}")
 
     # What Transmission is, and what it can see
     out = n.sh("p=$(pidof transmission-daemon); grep -E '^(Uid|Gid|Groups|CapEff|NoNewPrivs|Seccomp|VmRSS)' /proc/$p/status; ls /proc/$p/root/ /proc/$p/root/run -l; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat; ls -ld /srv/data/.feather /srv/data/.feather/torrents")
@@ -2683,7 +2698,7 @@ def downloads(s):
     ok(do="remove", id=again.id, files="yes")
     check("(2)" not in n.sh("ls /srv/data/Files/Private") and "(2)" in n.sh("find '/srv/data/Files/Recycle bin' -type f"), "a removed one is not in the recycle bin")
     ok(do="clear")
-    check({x["id"] for x in view()["list"]} <= {many.id, film.id}, f"after clearing: {view()['list']}")
+    check({x["id"] for x in view()["list"]} <= {many.id, film.id, early.id}, f"after clearing: {view()['list']}")
 
     # What it has to refuse
     for f, why in ((dict(do="add", link="http://198.51.100.2/x.torrent"), "a link that is no magnet link"), (dict(do="add", link=film.magnet("x"), share="Files", path="nothing"), "a folder that does not exist"),
