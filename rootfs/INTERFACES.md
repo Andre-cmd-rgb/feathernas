@@ -324,8 +324,13 @@ that was there can be read, every other request gets "write protected", and `/ru
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
 of the mirror is never taken or filled by itself. Until somebody has copied the files off, the disk does not go to sleep: it may never start again.
 
-**The same if a block cannot be read** that `e2fsck` needs, and there is no other disk that has it. `e2fsck -fy` answers "Force rewrite?" with yes and writes zeros over such
-a block, although it may be readable the next time, or md has only noted it after a refused write. One block of inodes is 16 files, the first one is all names. So: `-p`, which
+**What the last disk refuses is not noted as bad.** md notes a refused place in `bad_blocks` and never reads it again. That is right if the other disk has taken the write. If
+nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). Otherwise the
+superblock was always lost, because ext4 writes into it when it stops, and nothing could be opened any more, also with a disk that was well again. Entries from the time with two
+disks stay, that content is outdated.
+
+**Reading only also if a block cannot be read** that `e2fsck` needs, and there is no other disk that has it. `e2fsck -fy` answers "Force rewrite?" with yes and writes zeros over such
+a block, although it may be readable the next time. One block of inodes is 16 files, the first one is all names. So: `-p`, which
 ends at a read error without writing. Then `-fn`, which only looks. Then `-fy`, and our patch `patches/e2fsprogs/0100` ends that at a read error as well, because `-fn` may give up
 before it has seen everything. `only-read-md0` contains the reason: `refused`, `unread`, or `damaged` if the repair did not help. For a superblock that cannot be read, the copy of ext4 is used (`sb=131072`). If it cannot even be mounted, or the uppermost
 folder cannot be read, nothing is opened and nothing is changed. A block in the content of a file does not count: only that file gives an error.
