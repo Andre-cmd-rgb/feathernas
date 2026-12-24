@@ -7,6 +7,7 @@
 Every number in the report is from an emulated 2002 ARM board and says nothing about the speed of the NAS.
 """
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -501,6 +502,16 @@ class Browser:
         return j
 
 
+def page_look(n):
+    """The look of the page for somebody who is not signed in: what the NAS says and what comes. None: a version without looks"""
+    b = Browser(n)
+    said, (code, page) = b.ask("/api/hello")[1].get("look"), b.ask("/")
+    found = re.search(rb'<html[^>]* data-look="(\w+)"', gzip.decompress(page) if page[:2] == b"\x1f\x8b" else page)
+    comes = found and found.group(1).decode()
+    check(code == 200 and said == comes, f"the NAS says {said}, the page comes in {comes} ({code})")
+    return said
+
+
 def browser_setup(s, n, disks, by_button):
     """The whole first setup, only over HTTP."""
     b = Browser(n)
@@ -508,6 +519,8 @@ def browser_setup(s, n, disks, by_button):
     note("Start of the emulator to the setup page", f"{time.time() - n.began:.0f} s, emulator")
     code, page = b.ask("/")
     check(code == 200 and (b"<!doctype html" in page[:200].lower() or page[:2] == b"\x1f\x8b"), f"page: {code} {page[:80]}")
+    look = page_look(n)
+    check(look in (None, "sunset"), f"a new NAS has the look {look}")
     login = [("name", "robin"), ("password", PW)]
     code, j = b.ask("/api/claim", login)
     check(code == 403, f"a login without proof: {code} {j}")
@@ -522,6 +535,8 @@ def browser_setup(s, n, disks, by_button):
         code, j = b.ask("/api/claim", login + [("code", m.group(1))])
     check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
     b.do("name", "wohnzimmer")
+    if look:
+        b.do("look", "midnight")
     j = b.do("disks", "plan", "safe", *disks)
     plan = json.loads(j["msg"]) if j.get("msg", "").startswith("{") else j
     text = json.dumps(plan)
@@ -549,12 +564,13 @@ def port_open(port):
             return False
 
 
-def after_setup(s, n, b, older=False):
+def after_setup(s, n, b, older=False, look="midnight"):
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 5 << 20, 2)
     out = n.smb("put src.bin bild.bin; get bild.bin back.bin", user=f"robin%{PW}", share="Our photos")
     check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"file sharing after the setup: {out}")
     check(n.sh("hostname") == "wohnzimmer", "name")
+    check(page_look(n) == look, f"the look is {page_look(n)}, not {look}")
     j = b.ask("/api/state")[1]
     check("Our photos" in json.dumps(j), f"state: {j}")
     j = b.ask("/api/live")[1]
@@ -1525,6 +1541,7 @@ def update(s):
     st = json.loads(n.sh("/usr/lib/feather/update status"))
     check(st["slot"] == "a" and st["next"] == "a" and st["state"] == "good", f"{st}")
 
+    n.sh(CTL + "look midnight")
     out = install(good)
     check(n.code == 0, f"install: {out}")
     check(json.loads(n.sh("/usr/lib/feather/update status"))["next"] == "b", "not armed")
@@ -1534,6 +1551,7 @@ def update(s):
     st = json.loads(n.sh("/usr/lib/feather/update status"))
     check(st["slot"] == "b" and st["state"] == "good", f"{st}")
     check(n.smb("ls") and n.code == 0, "file sharing does not work after the update")
+    check(page_look(n) == "midnight", f"the look after the update: {page_look(n)}")
     check(s.a.flag("b") == "FN1+" == s.b.flag("b"), "the new version is not the first choice")
 
     # A version that starts but never becomes healthy (power cycled by the owner)
@@ -1597,7 +1615,11 @@ def update_between(s):
             check(n.code != 0, f"{got}: encryption was not refused")
         st = json.loads(n.sh("/usr/lib/feather/update status"))
         check(st["slot"] == slot and st["state"] == "good", f"{st}")
+        # The other version may be one without looks. It keeps what it does not know
+        look = page_look(n)
+        check(look == "midnight" or (look is None and image is other), f"{got}: the look is {look}")
         return f"{got[0][8:]} ({got[1]})"
+    n.sh(CTL + "look midnight")
     trail = [works(s.image, "a")]
     n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
     out = n.ssh("FORCE=1 /usr/lib/feather/update install /tmp/u.img", seconds=200) + n.err
@@ -1605,6 +1627,7 @@ def update_between(s):
     n.reboot()
     check(n.start(disks=[s.a, s.b]) == "b", "the other version was not started")
     trail.append(works(other, "b"))
+    n.sh(f"echo x > /etc/feather/some-setting; {KEEP}")
     n.sh("/usr/lib/feather/update rollback", seconds=300)
     n.reboot()
     check(n.start(disks=[s.a, s.b]) == "a", "going back did not start the first version")
@@ -1717,6 +1740,7 @@ def update_server(s):
 # --- Disks and settings of another NAS, and of older versions ---
 
 KEEP = "/usr/lib/feather/settings save"
+CTL = "/usr/lib/feather/feather-ctl "
 NAME = "cat /etc/hostname; cat /run/feather/settings; ls /run/feather/alerts"
 
 
@@ -1938,7 +1962,7 @@ def from_four(s):
         check(n.reachable(), "SSH")
         if finished:
             b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
-            after_setup(s, n, b, older=True)
+            after_setup(s, n, b, older=True, look=None)
             name = "wohnzimmer"
         else:
             name = "feathernas"
@@ -1953,36 +1977,40 @@ def from_four(s):
         check(n.code == 0, f"install: {out}")
         n.reboot()
 
-        def fine(image):
+        def fine(image, look):
             """The page and the files, as the owner sees them"""
+            check(page_look(n) == look, f"{version(image)}: the look is {page_look(n)}, not {look}")
             if not finished:
                 check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and n.ssh("cat /etc/feather/setup-code") == code, "the setup page")
                 return
             b = Browser(n)
             c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
             check(c == 200 and j.get("ok"), f"{version(image)}: login: {c} {j}")
-            after_setup(s, n, b, older=image is old)
+            after_setup(s, n, b, older=image is old, look=look)
             check(s.status()["state"] == "ok", f"{s.status()}")
         check(n.start(disks=disks) == "b", "the new version was not started")
         second = now(s.image, "b", disks, name, True)
         # Once for all that the new version changes, and once more if the second disk came later
         check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
-        fine(s.image)
+        # Nobody has chosen a look yet
+        fine(s.image, "sunset")
+        n.sh(CTL + "look midnight")
         # The way back. The old version reads the settings with the mark, and stores some without
         n.sh("/usr/lib/feather/update rollback", seconds=300)
         n.reboot()
         check(n.start(disks=disks) == "a", "going back")
         now(old, "a", disks, name, None)
-        fine(old)
+        fine(old, None)
         for i in range(2 if finished else 1):  # one or both places without a mark
             n.sh(f"echo {i} > /etc/feather/some-setting; {KEEP}")
         third = now(old, "a", disks, name, False)
+        check(all(d.settings()[-1][2].get("etc/feather/look") == b"midnight\n" for d in disks), "the old version has dropped a setting that it does not know")
         n.sh("/usr/lib/feather/update rollback", seconds=300)
         n.reboot()
         check(n.start(disks=disks) == "b", "forward again")
         now(s.image, "b", disks, name, True)
         check(n.sh("cat /etc/feather/some-setting") == ("1" if finished else "0"), "what the old version stored is lost")
-        fine(s.image)
+        fine(s.image, "midnight")
         check(disks[0].settings()[-1][0] > third, "number")
         # And the next start writes nothing
         last = disks[0].settings()[-1][0]
