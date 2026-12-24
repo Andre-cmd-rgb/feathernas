@@ -154,13 +154,18 @@ lost() { # sda2 file-with-the-spots file-with-the-old-spots
 }
 stop_writing() { echo "the disks refuse to be written" > "/sys/fs/ext4/$1/trigger_fs_error"; }
 stored() {
-	local md reading
+	local md reading steps
 	stuck='' reading=''
 	for md in md0 md1; do
 		mounted $md || continue
-		# "disks" has opened it for reading only: the disk had refused everything already before
+		# "disks" has opened it for reading only: the disk had refused everything already before, or a repair could have cost files
 		if [ -e $run/only-read-$md ]; then
-			reading="The disk with your files does not accept anything new. Everything on it can still be read. Copy it to another computer now, before you restart the NAS. Files that were saved last may be missing."
+			steps="1. Copy your files to another computer now. What cannot be copied is damaged, leave it out. 2. Shut the NAS down and put a new disk in its place. 3. Set the NAS up again, see the installation guide, and copy your files back. Keep the old disk until you have seen that everything is there."
+			case $(value $run/only-read-$md) in
+			unread) reading="Some places on the disk with your files cannot be read. So that nothing gets lost, it is opened for reading only. $steps" ;;
+			damaged) reading="The disk with your files is damaged and could not be repaired. What is still there is opened for reading only. $steps" ;;
+			*) reading="The disk with your files does not accept anything new. Everything on it can still be read. Copy it to another computer now, before you restart the NAS. Files that were saved last may be missing." ;;
+			esac
 			continue
 		fi
 		# Once is enough, until "disks" mounts it again. The file system itself says "read-only" only when the disk has answered: md

@@ -260,6 +260,7 @@ refuses() { # md: and does it refuse the next write, too? One bad spot is no rea
 	done
 	[ "$(attr "$1" level)" != raid0 ]
 }
+unread() { case $out in *"rror reading "* | *"I/O error"* | *"nput/output error"* | *"hort read"*) return 0 ;; esac; return 1; } # what e2fsck could not read
 check_fs() { # option md: e2fsck. Sets out and code. Ended once the disk refuses everything, a real repair (-fy) already at the first refusal:
 	out='' # half a repair can make it worse
 	e2fsck "$1" "/dev/$2" > $run/e2fsck.out 2>&1 &
@@ -279,15 +280,19 @@ reopen() { # md [option]: the same disks once more
 	mdadm --stop "/dev/$1"
 	mdadm --assemble ${2:-} --run "/dev/$1" --uuid="$id" $(for p in $held; do echo "/dev/$p"; done)
 }
-only_read() { # device directory
-	echo "$1 does not take anything any more, it is opened for reading only"
+only_read() { # device directory [unread|damaged]
+	why=${3:-refused}
+	echo "$1 is opened for reading only: $why"
+	echo $why > "$run/only-read-$1" # "watch" says it
 	! mountpoint -q "$2" || umount "$2"
 	reopen "$1" --readonly
+	running "$1" || { why='' && return 1; } # pulled out just now
 	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
-	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/$1" "$2" || return 1
-	: > "$run/only-read-$1" # "watch" says it
+	# If it is the superblock: ext4 has a copy, 128 MB behind it (the number counts in 1 KB)
+	mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/$1" "$2" || mount -t ext4 -o ro,noload,nosuid,nodev,noexec,sb=131072 "/dev/$1" "$2" || return 1
+	ls "$2" > /dev/null || { umount "$2"; return 1; } # without the uppermost folder nothing can be found
 	# For the note, as soon as it is opened in the normal way again
-	[ -e /etc/feather/disks-refused ] || { date +%s > /etc/feather/disks-refused; $lib/settings save & }
+	[ $why != refused ] || [ -e /etc/feather/disks-refused ] || { date +%s > /etc/feather/disks-refused; $lib/settings save & }
 }
 
 mount_data() { # device directory
@@ -305,9 +310,12 @@ mount_data() { # device directory
 	case $c:$fault:$said in start::*"recovering journal"*) $lib/last-end dirty ;; esac
 	if [ $code -ge 4 ]; then
 		echo "$1 needs repair"
-		check_fs -fy "$1"
-		if [ $code -ge 4 ]; then
-			hurt "$1" && only_read "$1" "$2"
+		# Never over a block that cannot be read: its content may still be there, and "e2fsck -fy" would write zeros over it. That costs 16 files, or
+		# the names of all. -p ends there. -fn only looks, but may give up early. So -fy ends there, too, by our patch
+		unread || check_fs -fn "$1"
+		unread || check_fs -fy "$1"
+		if [ $code -ge 4 ] || unread; then
+			if hurt "$1"; then only_read "$1" "$2"; elif unread; then only_read "$1" "$2" unread; else only_read "$1" "$2" damaged; fi
 			return
 		fi
 		fault=1
@@ -318,7 +326,7 @@ mount_data() { # device directory
 	rm -f "/run/feather/watch/$1.refused" # "watch" has stopped it because something was lost. This is a new beginning
 	# noatime: reading must not write. commit=15: fewer interruptions of a large copy; what a client
 	# asks to be flushed is on disk at once anyway
-	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2" || hurt "$1" || return 1
+	mount -t ext4 -o noatime,commit=15,errors=remount-ro,nosuid,nodev,noexec "/dev/$1" "$2" || hurt "$1" || { only_read "$1" "$2" damaged; return; }
 	if ! mountpoint -q "$2" || refuses "$1"; then only_read "$1" "$2"; return; fi
 	echo 1024 > "/sys/block/$1/queue/read_ahead_kb"
 	{ [ -z "$fault" ] && [ ! -e /etc/feather/disks-refused ]; } || say_repaired "$2"
@@ -337,12 +345,14 @@ say_repaired() { # directory
 
 start() {
 	[ -n "$uuid" ] || return 0
-	only='' unsure=''
+	only='' unsure='' why=''
 	rm -f /run/feather/only-failed
 	if start_array md0 "$uuid" && mount_data md0 /srv/data; then rm -f /run/feather/alerts/data
 	elif [ -n "$only" ]; then
 		: > $run/only-failed
 		alert data "Only $only is there, and it had stopped working before. Put the other disk in again, it has the newer files. If you do not have it any more, restart the NAS to use $only."
+	elif [ -n "$why" ]; then
+		alert data "The disk with your files is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not set the NAS up again with this disk: a program for data recovery may still find your files."
 	else alert data "The data disks cannot be started. Check that they are plugged in."; fi
 	[ -n "$uuid2" ] || return 0
 	if start_array md1 "$uuid2" && mount_data md1 /srv/data2; then rm -f /run/feather/alerts/data2
@@ -625,7 +635,7 @@ replace() {
 	check_disk "$1"
 	case $mode in mirror | single) ;; *) fail "Only a mirror has a second half." ;; esac
 	running md0 || fail "The data area is not running."
-	[ ! -e $run/only-read-md0 ] || fail "The disk with your files does not accept anything new, so no other one can be filled from it. Copy your files to another computer first."
+	[ ! -e $run/only-read-md0 ] || fail "The disk with your files is opened for reading only, so no other one can be filled from it. Copy your files to another computer first."
 	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
 	# Not the one that has more. After a restart it is in use, and then the other one can be erased
 	for p in $(own_files "$1"); do

@@ -99,6 +99,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **If the last disk does not take anything new any more,** everything on it can still be read and copied off, also after a restart.
 - **A dying disk** that refuses whole files no longer makes all copies stand still for minutes. The NAS goes on with the other one. A single bad
   spot can still take a while.
+- **No repair over places that cannot be read.** If only one disk was in use and could not be read at an important place, the check at the start
+  could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
