@@ -51,8 +51,10 @@ There is no warranty. featherNAS is not made, supported or approved by QNAP.
 
 ## What works
 **On the real NAS:** it starts from the disks and restarts, the setup in the browser made a mirror and a shared folder, and
-Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine. Deleted files went to
-the recycle bin and came back out of it. If a start is not confirmed, the NAS goes back to QNAP's system by itself.
+Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine, large ones and 40,000 small
+ones. Deleted files went to the recycle bin and came back out of it. The files in the browser and the rules for single folders
+work, tried with two people from Windows. Several updates went in, each with a way back to the version before. A file server that
+hangs was noticed and started again. If a start is not confirmed, the NAS goes back to the older version or to QNAP's system.
 
 **Tested in an emulator**, where the disks, the network and the start program are not the real ones:
 - setup in the browser: your login, a name, the disks, the first folder
@@ -63,8 +65,8 @@ the recycle bin and came back out of it. If a start is not confirmed, the NAS go
 - disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
 
 **Written, but not proven yet:**
-- the files in the browser, and rules for single folders: tested with the programs for the NAS in an emulator, not on the NAS
-- copying from many computers at once, and very many small files
+- copying from many computers at once
+- what happens with real disks that die: so far only with disks of the emulator that go wrong on command
 - the copy button for USB sticks and the fan control: their tests in the emulator have not passed completely
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
@@ -76,12 +78,13 @@ first image:
 
 | | QTS 4.1.3 | featherNAS |
 |---|---|---|
-| Restart until it answers | more than 3 minutes | 28 s |
+| Restart until it answers | more than 3 minutes | 28 s, 40 to 51 s with everything that has come since |
 | Memory in use (featherNAS: before its setup) | 137 MB | 16 MB |
 | Network only, NAS to PC | 113 MB/s | 118.5 MB/s |
 | Network only, PC to NAS | 107 MB/s | 111.7 MB/s |
-| Copy from Windows 11 to the NAS, signed | not measured | 50 to 56 MB/s |
-| Copy from the NAS to Windows 11, signed | not measured | 64 to 71 MB/s |
+| Copy from Windows 11 to the NAS, signed (without signing) | not measured | 55 MB/s (71) |
+| Copy from the NAS to Windows 11, signed (without signing) | not measured | 73 MB/s (109) |
+| 10,000 files of 4 KB, one after the other: to the NAS, from it | not measured | 132 s, 70 s |
 
 "Network only" is raw TCP, without disks and file sharing. Copying files will be slower.
 [All numbers and how they were made](docs/measurements.md).

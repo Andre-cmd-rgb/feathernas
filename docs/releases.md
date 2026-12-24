@@ -11,7 +11,7 @@
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
 what everybody may see. These runs use what `main` keeps for later runs, and keep nothing themselves.
 
-**How long Image takes:** the build, then 27 groups of tests, 20 at a time. Most answers are there about 20 minutes after
+**How long Image takes:** the build, then 28 groups of tests, 20 at a time. Most answers are there about 20 minutes after
 the build, all after about 40. It cannot be shorter: one test waits 25 minutes in real time until the NAS gives up on
 a bad update. A new test runs in the last group of `.github/scripts/emulator-tests.py` until it gets a place there. No
 group should need more than 20 minutes.
