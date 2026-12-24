@@ -401,6 +401,10 @@ dialog form { display: flex; flex-direction: column; min-height: 0; }
 .warned { background: var(--bad-fill); border-radius: var(--r); padding: .8rem 1rem; }
 .warned li { margin-top: .5rem; }
 .foot { display: flex; justify-content: flex-end; gap: .5715rem; padding: .8572rem 1.143rem; border-top: 1px solid var(--hair); }
+/* A long name in a button is cut, so that the others keep their place */
+dialog .foot > .btn { min-width: 0; }
+dialog .foot > .btn:not([type=submit]) { flex-shrink: 0; }
+.foot .btn > span { overflow: hidden; text-overflow: ellipsis; }
 .foot > .bad:first-child { margin: 0 auto 0 -.75rem; }
 .menu { margin: 0; inset: auto; width: max-content; min-width: 12rem; max-width: calc(100vw - 1rem); padding: .2858rem; border-radius: .5715rem; }
 .menu[open] { animation: grow var(--fast) var(--ease); }
