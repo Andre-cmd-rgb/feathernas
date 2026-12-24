@@ -170,6 +170,7 @@ button, summary, label.choice, .look, [role=option], [role=switch] { cursor: poi
 }
 ::selection { background: var(--main); color: var(--on-main); }
 input { caret-color: var(--main); }
+::placeholder { color: var(--soft); opacity: 1; }
 /* What the browser fills in keeps our colours */
 input:autofill { -webkit-text-fill-color: var(--text); box-shadow: inset 0 0 0 9rem var(--card); }
 ::-ms-reveal, ::-ms-clear { display: none; }
@@ -241,8 +242,6 @@ main { display: flex; flex-direction: column; min-width: 0; transition: opacity 
 .head + .meter { margin: .9rem 0 .2rem; }
 .card > .btn { margin-top: 1.1rem; }
 .card > .btn.quiet { margin: .7rem 0 -.5rem -1.05rem; }
-.grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); }
-.cols { display: grid; gap: var(--gap); }
 
 /* --- Rows: name and explanation, value, what one can do. The line starts where the text starts --- */
 .rows > * { position: relative; display: flex; align-items: center; gap: .9rem; min-height: 3.5rem; padding: .55rem 0; width: 100%; text-align: left; }
@@ -283,7 +282,7 @@ b.grow { font-weight: 400; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: var(--tall); padding: 0 1.05rem; border-radius: 99px; background: var(--fill); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edge) 32%, transparent), inset 0 1px 0 var(--shine); white-space: nowrap; font-weight: 500; text-decoration: none; transition: background var(--fast), transform var(--fast) var(--ease); }
 .btn:hover { background: color-mix(in srgb, var(--fill), var(--text) 9%); }
 .btn:active { transform: scale(.97); }
-.btn:not(.round, .sign, .copy) > .pic { width: 1.1rem; height: 1.1rem; margin-left: -.2rem; }
+.btn:not(.round, .sign) > .pic { width: 1.1rem; height: 1.1rem; margin-left: -.2rem; }
 .btn.main { background: var(--main); color: var(--on-main); font-weight: 600; box-shadow: inset 0 1px 0 rgb(255 255 255 / .28), 0 .3rem 1rem color-mix(in srgb, var(--main) 24%, transparent); }
 .btn.main:hover { background: color-mix(in srgb, var(--main), var(--on-main) 9%); }
 .btn.danger { background: var(--bad); color: var(--card); font-weight: 600; box-shadow: none; }
@@ -358,15 +357,6 @@ b.grow { font-weight: 400; }
 .mini .g { stroke: var(--g1); }
 .mini path { stroke: var(--down); stroke-width: 3; stroke-linejoin: round; }
 .mini .u { stroke: var(--up); }
-.btn.copy { gap: .5rem; padding: 0 .6rem; min-width: 0; max-width: calc(100% + .6rem); margin-right: -.6rem; color: var(--soft); font-weight: 400; }
-.btn.copy:hover { color: var(--text); }
-.btn.copy code { overflow: hidden; text-overflow: ellipsis; }
-/* The address beside the name, or below it if there is not enough room: it is there to be read */
-.row:has(> .copy) { flex-wrap: wrap; row-gap: .1rem; }
-.row > .btn.copy { flex: 0 1 auto; margin-left: -.6rem; }
-.row > :has(+ .copy) { flex: 1 1 7rem; }
-.copy .pic { width: 1.1rem; height: 1.1rem; }
-.btn.copy.done { color: var(--good); }
 
 /* --- Windows over the page. On phones a sheet from below --- */
 dialog { position: fixed; inset: 0; margin: auto; padding: 0; width: min(32rem, 100vw - 2rem); max-width: none; height: fit-content; max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 0; border-radius: 1.6rem; background: var(--card); color: var(--text); box-shadow: var(--float); }
@@ -408,11 +398,12 @@ dialog.menu::backdrop { background: none; }
 .menu [role=menuitem] small { margin-left: auto; padding-left: 1.25rem; }
 
 /* --- Messages and progress --- */
-#toasts { position: fixed; z-index: 3; inset: auto 1rem 1.25rem; width: auto; height: auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: center; gap: .6rem; pointer-events: none; }
-.toast { pointer-events: auto; display: flex; align-items: center; gap: .75rem; width: fit-content; max-width: min(36rem, 100%); padding: .55rem .6rem .55rem 1.1rem; min-height: 3.3rem; background: var(--card); border-radius: 1.2rem; box-shadow: var(--float); animation: rise var(--slow) var(--ease); }
+/* At the lower right, below the side part and as wide as it is */
+#toasts { position: fixed; z-index: 3; inset: auto 0 1.5rem; width: auto; max-width: calc(var(--rail) + var(--max) + 5rem); height: auto; margin: 0 auto; padding: 0 1.5rem; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: .75rem; width: min(var(--side), 100%); padding: .65rem .6rem .65rem 1.1rem; min-height: 3.3rem; overflow-wrap: anywhere; background: var(--card); border-radius: 1.2rem; box-shadow: var(--float); animation: rise var(--slow) var(--ease); }
 .toast > div { flex: 1; min-width: 0; padding-right: .5rem; }
 /* It never changes its height, else "Cancel" would move away from under the finger */
-.toast.work { width: 30rem; padding: .8rem 1.1rem; }
+.toast.work { padding: .8rem 1.1rem; }
 .toast.work .line { flex-wrap: nowrap; }
 .toast.work .line span { flex: none; }
 .toast.work b, .toast.work small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -437,6 +428,7 @@ dialog.menu::backdrop { background: none; }
 .is-warn { fill: var(--warn); --tone: var(--warn); }
 .is-bad { fill: var(--bad); --tone: var(--bad); }
 .is-off { fill: var(--edge); --tone: var(--edge); }
+.is-info { --tone: var(--up); }
 
 /* --- Settings: one list with parts. What is chosen stands at the right, and the whole row can be pressed --- */
 .part > h2 { padding: 0 var(--pad) .5rem; color: var(--soft); font-size: .933rem; }
@@ -468,14 +460,14 @@ dialog.menu::backdrop { background: none; }
 .lever .lamp { order: 2; }
 .name { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .3rem .75rem; }
 .tray h2 { font: 600 1.4rem/1.2 var(--display); }
-/* Temperature: the number, where it stands between cool and too hot, and the last day beside it */
-.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; gap: .1rem 1.25rem; margin: 1.1rem 0 1.15rem; }
-.heat .plot { height: 2.9rem; min-height: 0; margin: 0; }
-.scale { grid-column: 1 / -1; margin-top: .55rem; }
+/* Temperature: the number, the last day beside it, and where it stands between cool and too hot */
+.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; gap: .55rem 1.5rem; margin-top: 1rem; padding: 1.05rem 0 .1rem; border-top: 1px solid var(--hair); }
+.heat .plot { height: 2.9rem; }
+.scale { grid-column: 1 / -1; }
 .scale > div { position: relative; height: .45rem; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--g2) 55%, var(--fill)), var(--g1)); }
 .scale > div i { position: absolute; top: 50%; width: 1rem; height: 1rem; margin: -.5rem; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--card); }
 .scale > p { display: flex; justify-content: space-between; margin-top: .4rem; font-size: .8rem; color: var(--soft); }
-.tray .facts { gap: .6rem 1rem; margin: 0; padding-top: 1.05rem; border-top: 1px solid var(--hair); }
+.tray .facts { gap: .6rem 1rem; margin-top: 1.15rem; }
 .tray .facts dd { white-space: normal; overflow-wrap: anywhere; }
 .tray .end { display: flex; align-items: center; justify-content: space-between; gap: .4rem .75rem; margin-top: auto; padding-top: 1rem; min-height: 3rem; }
 .tray .end .btn { margin-right: -.85rem; }
@@ -504,44 +496,102 @@ summary::-webkit-details-marker { display: none; }
 summary .pic { width: 1rem; height: 1rem; transition: transform .15s; }
 details[open] > summary .pic { transform: rotate(180deg); }
 
-/* --- Home --- */
-.work { margin-bottom: 1rem; }
-.worry { display: flex; gap: .7rem; }
-.worry svg { margin-top: .1rem; }
-.go { gap: .2rem; margin-right: -.6rem; padding: 0 .6rem; }
-.go .pic { width: 1rem; height: 1rem; }
-.toast.work { margin: 0; }
-/* Small parts: a value, what it means, and nothing larger than it has to be */
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; min-width: 0; }
-.ring { display: flex; align-items: center; gap: .9rem; padding: .7rem 1rem; }
-.ring > div { min-width: 0; }
-.ring svg { width: 4.4rem; height: 4.4rem; }
-.ring circle { fill: none; stroke-width: 10; stroke: var(--fill); }
-.ring .arc { stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray .4s, stroke-dashoffset .4s; stroke: url(#arc); }
-.ring .arc.more { stroke: var(--quiet); }
+/* --- Home. The numbers are what one reads, the curves only go with them. Nothing grows with the window --- */
+/* The sentence one opens the page for */
+.at-home .top { min-height: 4.2rem; margin: -.3rem 0 1.3rem .3rem; }
+.at-home .top > div { gap: 1.25rem; }
+.at-home h1 { font-size: 2.15rem; letter-spacing: -.022em; }
+.at-home .top p { font-size: 1.067rem; margin-top: .2rem; }
+.at-home .top svg { width: 3rem; height: 3rem; border-radius: 50%; box-shadow: 0 0 0 .4rem color-mix(in srgb, var(--tone) 13%, transparent), 0 0 2.6rem .5rem color-mix(in srgb, var(--tone) 26%, transparent); }
+.at-home .top .is-warn { border-radius: 0; box-shadow: none; filter: drop-shadow(0 0 1rem color-mix(in srgb, var(--tone) 45%, transparent)); }
+/* A warning is the only thing with red or orange: a sign, what it is, and what to do */
+.alarms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
+.alarm { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.1rem 1rem 1.25rem; border-radius: var(--R); background: color-mix(in oklab, var(--tone) 15%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 60%, transparent), var(--lift); }
+.alarm > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.alarm small { display: block; color: inherit; }
+.alarm .btn { background: var(--tone); color: var(--card); font-weight: 600; box-shadow: none; }
+.alarm .btn:hover { background: color-mix(in srgb, var(--tone), var(--text) 12%); }
+.alarm.is-info .btn { background: color-mix(in srgb, var(--up) 26%, var(--card)); color: var(--text); }
+.card.work { margin-bottom: var(--gap); }
+.home { grid-template: "net store" auto "vals store" auto "dirs dirs" auto / minmax(0, 1fr) var(--side); align-items: stretch; }
+.flow { grid-area: net; display: grid; grid-template: auto 11.9rem / 11.5rem minmax(0, 1fr); gap: .3rem 1rem; padding-bottom: .7rem; }
+.flow .head { grid-column: 1 / -1; }
+.speeds { display: grid; align-content: center; gap: .9rem; padding-bottom: 1.4rem; }
+.speeds p > span { display: flex; align-items: center; gap: .1rem; color: var(--soft); font-size: .933rem; margin-bottom: .1rem; }
+.speeds .num { display: block; }
+.vitals { container-type: inline-size; grid-area: vals; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+.storage { grid-area: store; display: flex; flex-direction: column; overflow: hidden; }
+.storage .scene { flex: 1; min-height: 9.5rem; margin: .3rem calc(var(--pad) * -1) 0; padding: 0; }
+.store { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .6rem; }
+.storage .meter { position: relative; margin: .9rem 0 1rem; }
+.safe { display: flex; gap: .6rem; color: var(--soft); font-size: .933rem; }
+.safe.yes .pic { color: var(--good); }
+.folders { grid-area: dirs; padding-bottom: .75rem; }
+/* The folders next to each other, as many as fit. The whole row opens one, not only its name */
+.folders .rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0 1rem; margin: .35rem -.6rem 0; }
+.folders .rows > * { padding: .4rem .6rem; border-radius: var(--r); transition: background var(--fast); }
+.folders .rows > ::before { display: none; }
+.folders .rows > :hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
+.folders .grow { color: inherit; text-decoration: none; }
+.folders .grow > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folders .grow::after { content: ""; position: absolute; inset: 0; border-radius: var(--r); }
+.folders .grow:focus-visible { outline: 0; }
+.folders .grow:focus-visible::after { outline: 2px solid var(--main); outline-offset: -2px; }
+.folders .btn { position: relative; z-index: 1; }
+.forth { display: inline-flex; align-items: center; gap: .15rem; margin: -.3rem -.6rem -.3rem 0; padding: .3rem .4rem .3rem .65rem; border-radius: 99px; font-size: .933rem; text-decoration: none; transition: background var(--fast); }
+.forth:hover { background: var(--fill); }
+.forth .pic { width: 1rem; height: 1rem; transition: transform var(--fast) var(--ease); }
+.forth:hover .pic { transform: translateX(2px); }
+
+/* A ring: from violet to pink along the way, a soft track, the number in the middle. A press opens its curve */
+.vital { --under: var(--card); display: flex; align-items: center; gap: 1.05rem; padding: 1.05rem 1.1rem; text-align: left; transition: background var(--fast); }
+.vital:is(:hover, [aria-expanded=true]) { --under: color-mix(in srgb, var(--fill) 45%, var(--card)); background: var(--under); }
+.vital:active .ring { transform: scale(.97); }
+.ring { width: 5.1rem; height: 5.1rem; transition: transform var(--fast) var(--ease); }
+.ring path { fill: none; stroke-width: 10.5; stroke-linecap: round; transition: stroke-dasharray .45s var(--ease), stroke-dashoffset .45s var(--ease); }
+.ring .track { stroke: color-mix(in srgb, var(--fill) 88%, var(--text) 2%); }
+.ring .limit { stroke: color-mix(in srgb, var(--edge) 62%, var(--fill)); }
+.ring .rest { stroke: var(--quiet); }
+/* Between the end of the arc and what is behind it */
+.ring .gap { stroke: var(--under); stroke-width: 17; transition: stroke-dasharray .45s var(--ease), stroke var(--fast); }
 .ring.hot .arc { stroke: var(--warn); }
-.ring text { fill: var(--text); font-size: 30px; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
-.ring b, .ring small { display: block; }
+.ring text { font: 600 31px var(--display); letter-spacing: -.02em; fill: var(--text); text-anchor: middle; dominant-baseline: central; }
+.ring .unit { font-size: 19px; fill: var(--soft); }
+.says { min-width: 0; }
+.says > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trend { position: absolute; top: .8rem; right: .9rem; width: 1.05rem; height: 1.05rem; color: var(--soft); opacity: 0; transition: opacity var(--fast); }
+.vital:is(:hover, :focus-visible, [aria-expanded=true]) .trend { opacity: 1; }
+/* Not enough room beside the ring: the words stand below it */
+@container (max-width: 57rem) {
+  .vital { flex-direction: column; justify-content: center; gap: .6rem; text-align: center; }
+  .says { max-width: 100%; }
+  .says:has(.key) small { text-align: left; }
+}
+/* The curve of one ring, just below it */
+.menu.peek { width: 26rem; padding: 1.05rem 1.2rem .95rem; border-radius: 1.3rem; }
+.peek > .head { padding: 0; }
+.peek > .head h2 { font-size: 1rem; }
+.peek .plot { height: 9.5rem; margin: .7rem 0 .45rem; }
+.peek small { display: block; }
+.peek small + small { display: none; }
 .blends { position: absolute; }
 .g1 { stop-color: var(--g1); }
 .g2 { stop-color: var(--g2); }
-.d1 { stop-color: var(--down); stop-opacity: .38; }
+.d1 { stop-color: var(--down); stop-opacity: .34; }
 .u1 { stop-color: var(--up); stop-opacity: .3; }
 .off { stop-opacity: 0; }
 .d1 + .off { stop-color: var(--down); }
 .u1 + .off { stop-color: var(--up); }
-.key { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; margin-right: .35rem; background: var(--down); }
-.key.more { background: var(--quiet); }
+.key { display: inline-block; flex: none; width: .55rem; height: .55rem; border-radius: 50%; margin-right: .35rem; background: var(--down); }
+.key.rest { background: var(--quiet); }
 .key.up { background: var(--up); }
-.legend { display: flex; gap: .25rem 1.25rem; flex-wrap: wrap; color: var(--soft); font-size: .933rem; }
-.legend b { color: var(--text); display: inline-block; min-width: 4.4em; }
-.load .legend b { min-width: 2.6em; }
-.netcard { display: flex; flex-direction: column; }
-.plot { position: relative; flex: 1; min-height: clamp(8.5rem, 20vh, 15rem); margin-top: .6rem; touch-action: pan-y; }
+
+/* --- Graphs. They have a fixed height and go to the edge of their card --- */
+.plot { position: relative; min-width: 0; touch-action: pan-y; }
 .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.plot text { font-size: .8rem; fill: var(--soft); }
-.plot line { stroke: var(--line); }
-.plot .aim { stroke: var(--soft); }
+.plot text { font-size: .8rem; fill: var(--soft); stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+.plot line { stroke: var(--hair); stroke-dasharray: 2 5; }
+.plot .aim { stroke: var(--edge); stroke-dasharray: none; }
 .plot path { stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; fill: none; }
 .plot .s1 { stroke: var(--down); }
 .plot .s2 { stroke: var(--up); }
@@ -550,7 +600,10 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .plot .area.s2 { fill: url(#a2); }
 .plot .high.s1 { fill: var(--down); opacity: .3; }
 .plot .high.s2 { fill: var(--up); opacity: .3; }
-.plot .now { fill: var(--down); }
+.plot .now { stroke: none; fill: var(--down); }
+.plot .now.s2 { fill: var(--up); }
+.plot .halo { opacity: .22; }
+.tip { position: absolute; z-index: 1; top: .5rem; left: 0; padding: .55rem .8rem; border-radius: var(--r); background: var(--card); box-shadow: var(--float); font-size: .867rem; white-space: nowrap; pointer-events: none; }
 
 /* --- Folders. The list ends where the files end. Only if there are more than fit, it scrolls inside its card, never the page --- */
 .shell:has(.files) { height: 100vh; height: 100dvh; min-height: 0; }
@@ -591,6 +644,11 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .faces { display: flex; flex: none; }
 .faces .face { width: 1.7rem; height: 1.7rem; font-size: .76rem; }
 .faces .face + .face { margin-left: -.45rem; }
+.first .file b { font-weight: 600; }
+.first .file .who { font-size: 1rem; }
+.seek { width: 15rem; min-height: var(--tall); padding-left: .85rem; }
+.seek input { padding-left: .6rem; }
+.seek .pic { width: 1.15rem; height: 1.15rem; color: var(--soft); }
 .heads { height: 2.5rem; flex: none; margin-left: .45rem; overflow: hidden; scrollbar-gutter: stable; color: var(--soft); font-size: .867rem; }
 .heads button { display: inline-flex; align-items: center; gap: .25rem; min-height: 1.8rem; margin: 0 -.5rem; padding: 0 .5rem; border-radius: .6rem; justify-self: start; }
 .heads button.size { justify-self: end; }
@@ -633,12 +691,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .deeds .main, .deeds > :only-child { grid-column: 1 / -1; }
 .deeds:empty { display: none; }
 .own { border-bottom: 1px solid var(--hair); margin-bottom: .5rem; padding-bottom: .5rem; }
-.plainly { color: inherit; text-decoration: none; }
-.plainly:hover { text-decoration: underline; }
-/* A thumb may also press the line below the name */
-:has(> .plainly) { position: relative; }
-.plainly::after { content: ""; position: absolute; inset: -.3rem 0; }
-.toast small { display: block; min-height: 1.3em; }
+.toast :is(b, small) { display: block; }
+.toast.work small { min-height: 1.3em; }
 
 /* --- People: who may do what, as one picture --- */
 .table { overflow-x: auto; }
@@ -711,6 +765,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 /* --- By width --- */
 @media (max-width: 1199px) {
   .two { grid-template-columns: minmax(0, 1fr); }
+  .home { grid-template: "net" auto "vals" auto "store" auto "dirs" auto / minmax(0, 1fr); }
   .col.stay { position: static; }
   /* No side part for what is selected: the menu of a row has it */
   .files .side { display: none; }
@@ -724,17 +779,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .two > .col:last-of-type:not(:first-child) { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
   .device { display: grid; grid-column: 1 / -1; grid-template: auto auto / 1fr 1fr; }
   .device .facts { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
-}
-@media (min-width: 700px) and (max-width: 1099px) {
-  .cols { grid-template-columns: 1fr 1fr; }
-  .cols > .tiles, .cols > :last-child { grid-column: 1 / -1; }
-  .tiles { grid-template-columns: 1fr 1fr; }
-}
-@media (min-width: 1100px) {
-  .cols { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .cols > * { grid-column: span 2; }
-  .cols > .tiles { grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .cols > .netcard { grid-column: span 3; }
 }
 /* Large screens: the page does not grow any more, only the text is a little larger */
 @media (min-width: 2200px) {
@@ -755,20 +799,26 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .rail nav a[aria-current]::before { display: none; }
   .rail nav a[aria-current] { color: var(--main); }
   .top { flex-wrap: wrap; margin-bottom: .9rem; padding: 0 .2rem; }
-  .work { margin-bottom: 1rem; }
-  .key { margin-right: .25rem; }
-  .tiles { gap: .6rem; }
-  .card.ring { flex-direction: column; text-align: center; padding: .8rem .5rem .7rem; gap: .4rem; }
-  .ring svg { width: 3.8rem; height: 3.8rem; }
-  .ring text { font-size: 32px; }
-  .ring small { font-size: .8rem; }
-  .cols > .load { display: none; }
-  .legend { font-size: .867rem; }
-  .legend b { min-width: 4.4em; }
-  .plot { min-height: 9.5rem; }
+  .at-home .top { margin: .3rem 0 1.1rem .3rem; }
+  .at-home .top > div { gap: 1.05rem; }
+  .at-home h1 { font-size: 1.75rem; }
+  .at-home .top p { font-size: 1rem; margin-top: 0; }
+  .at-home .top svg { width: 2.6rem; height: 2.6rem; }
+  .alarm { gap: .8rem; padding: .85rem .9rem .85rem 1rem; }
+  .alarms { gap: .5rem; }
+  .flow { grid-template: auto auto 10rem / minmax(0, 1fr); }
+  .speeds { grid-auto-flow: column; justify-content: start; gap: 1.5rem; padding: .2rem 0 .3rem; }
+  .speeds .num { min-width: 7.6rem; }
+  /* One card with all three, and what else there is to say comes with the curve */
+  .vitals { gap: 0; padding: .4rem; border-radius: var(--R); background: var(--card); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), var(--lift); }
+  .vital { gap: .5rem; padding: .85rem .3rem .75rem; border-radius: 1.05rem; box-shadow: none; }
+  .vital b { font-size: .933rem; }
+  .vital small, .trend { display: none; }
+  .menu.peek { width: auto; padding: 1.3rem 1.2rem 1.2rem; }
+  .peek small + small { display: block; }
+  .storage .scene { --tall-box: 8rem; min-height: 8.5rem; }
+  .forth { margin: -.6rem -.6rem -.6rem 0; padding-block: .6rem; }
   .segments label { padding: .4rem .8rem; }
-  .row .copy code { display: none; }
-  .row:has(> .copy) { flex-wrap: nowrap; }
   /* The NAS first, then its settings */
   .settings { display: flex; flex-direction: column; align-items: stretch; }
   .settings .col:last-child { order: -1; }
@@ -804,7 +854,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .menu [role=option] { padding: .75rem .85rem; }
   .menu [role=menuitem] { min-height: 3.1rem; }
   .menu [role=menuitem] small { display: none; }
-  #toasts { inset: auto .9rem calc(5rem + env(safe-area-inset-bottom)); }
+  #toasts { inset: auto .9rem calc(5rem + env(safe-area-inset-bottom)); padding: 0; }
   .toast { width: 100%; }
   .alone { padding-top: 3rem; }
   .alone .card, .step { background: none; box-shadow: none; padding: 0; }
@@ -816,6 +866,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .shell:has(.files) > main { flex: 1; }
   .shell:has(.files) > .rail { align-self: stretch; }
   .files .top { margin-bottom: .5rem; }
+  .files .acts { flex: 1; justify-content: flex-end; }
+  .acts:has(.seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
+  .seek { flex: 1; min-width: 0; }
   .pane { flex: 1; margin: 0 -.9rem; border-radius: 0; background: none; box-shadow: none; padding: 0; }
   .list { padding: 0 .4rem; }
   .file { --cols: 1.6rem minmax(0, 1fr) auto; grid-template-rows: auto auto; align-content: center; gap: 0 .9rem; height: 3.8rem; padding: 0 0 0 .8rem; }
@@ -828,7 +881,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .first .file .who { display: flex; grid-area: 2 / 2; }
   .file .faces { display: none; }
   .zone, .sum, .how { display: none; }
-  tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 8.5rem; min-width: 8.5rem; }
+  tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 7.8rem; min-width: 7.8rem; }
+  /* Three people fit, more can be pushed to the side */
+  thead th + th, td { padding-inline: .05rem; }
+  thead button { width: 4rem; }
   .two > .side { display: none; }
   .file .when { grid-area: 2 / 2; }
   .file .size { grid-area: 2 / 2; }

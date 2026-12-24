@@ -9,9 +9,9 @@ async function test() {
 	const said = () => $('#toasts').textContent, main = () => $('#main')?.innerText || '';
 	// The lines of the graph as points. All of them have to be in the box, from the left to the right
 	const lines = () => all('#net path:not(.area)').map(p => p.getAttribute('d').split(/[ML]/).slice(1).map(x => x.trim().split(' ').map(Number)));
-	const straight = () => { const W = $('#net').clientWidth, H = $('#net').clientHeight; return lines().every(l => l.every(([x, y], i) => x >= 29 && x <= W - 1 && y >= 0 && y <= H && (!i || x > l[i - 1][0]))); };
+	const straight = () => { const W = $('#net').clientWidth, H = $('#net').clientHeight; return lines().every(l => l.every(([x, y], i) => x >= 0 && x <= W - 11 && y >= 0 && y <= H && (!i || x > l[i - 1][0]))); };
 	const points = () => lines()[0]?.length || 0;
-	const top = () => Math.max(...all('#net text[text-anchor=end]').map(t => +t.textContent || 0));
+	const top = () => Math.max(...all('#net .much').map(t => parseFloat(t.textContent)));
 
 	// It has been on for two hours, and something large is copied
 	nas.ms = 72e5;

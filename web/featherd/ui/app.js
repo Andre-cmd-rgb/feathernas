@@ -23,7 +23,7 @@ const wide = q => matchMedia(q).matches;
 
 // Signs with a meaning: always with a word next to them, never only a colour
 const MARKS = { good: 'M4.5 8.2l2.4 2.4 4.6-5', bad: 'M8 4v5M8 11v1.4', off: 'M5 8h6', warn: 'M8 5.8v4.1M8 11.6v1.3', info: 'M8 7v5M8 3.8v1.4' };
-const TONES = { good: 'good', bad: 'bad', off: 'edge', warn: 'warn', info: 'down' };
+const TONES = { good: 'good', bad: 'bad', off: 'edge', warn: 'warn', info: 'up' };
 function icon(kind, size = '1.1rem') {
   const paint = 'fill:var(--' + TONES[kind] + ')';
   const shape = kind === 'warn' ? s('path', { d: 'M8 .9L15.6 15H.4z' }) : s('circle', { cx: 8, cy: 8, r: 8 });
@@ -52,6 +52,9 @@ const LINES = {
   down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
+  find: 'M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.3 13.3L17 17',
+  shield: 'M10 2.8l6 2.2v4.5c0 3.7-2.5 6.3-6 7.7-3.5-1.4-6-4-6-7.7V5zM7.3 10l2 2 3.5-3.8',
+  trend: 'M3 13.5l4.2-4.2 3 3L17 5.5M12.8 5.5H17v4.2',
   both: 'M6.5 8L10 4.5 13.5 8M6.5 12l3.5 3.5 3.5-3.5',
   key: 'M12.5 11a4 4 0 1 0-3.8-2.8L3.5 13.4v3.1h3v-2h2v-2l1.2-1.2a4 4 0 0 0 2.8-.3zM13.5 6.5h.01',
   leave: 'M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M13 13.5l3.5-3.5L13 6.5M16.5 10H8',
@@ -195,23 +198,8 @@ function copyable(text, what) {
   }, 'quiet', { 'aria-label': 'Copy ' + what });
   return h('div', { class: 'input' }, input, b);
 }
-// The same in a row: the address itself is the button
-function copyCode(text, what, id) {
-  let t;
-  const b = button([h('code', {}, text), pic('copy')], async () => {
-    const ok = await copy(text, b);
-    if (!ok) return say('Copying did not work. The address is ' + text, 'warn', true);
-    speak('Copied');
-    b.classList.add('done');
-    b.lastChild.replaceWith(pic('check'));
-    clearTimeout(t);
-    t = setTimeout(() => { b.classList.remove('done'); b.lastChild.replaceWith(pic('copy')); }, 1500);
-  }, 'quiet copy', { id, 'aria-label': 'Copy ' + what });
-  return b;
-}
-
 // The same without words, for an address that stands beside it already
-function copySign(text) {
+function copySign(text, id) {
   let t;
   const b = button(pic('copy'), async () => {
     const ok = await copy(text, b);
@@ -221,7 +209,7 @@ function copySign(text) {
     fill(b, pic('check'));
     clearTimeout(t);
     t = setTimeout(() => { b.classList.remove('done'); fill(b, pic('copy')); }, 1500);
-  }, 'sign', { 'aria-label': 'Copy ' + text });
+  }, 'sign', { id, 'aria-label': 'Copy ' + text });
   return b;
 }
 const addr = text => h('div', { class: 'addr' }, h('code', {}, text), copySign(text));
@@ -235,9 +223,9 @@ function speak(text) {
   setTimeout(() => { voice.textContent = text; }, 50);
 }
 // A short message at the bottom. Good news goes away by itself, the rest stays until it is closed
-// `act` is [text, what it does, for how many seconds], for example to undo what was just done
-function say(text, kind = 'good', stay = kind !== 'good', act) {
-  const el = h('div', { class: 'toast' }, icon(kind), h('div', {}, text), act && button(act[0], () => { el.remove(); act[1](); }, 'quiet'), closer(() => el.remove()));
+// `act` is [text, what it does, for how many seconds], for example to undo what was just done. `more` is a small line below
+function say(text, kind = 'good', stay = kind !== 'good', act, more) {
+  const el = h('div', { class: 'toast' }, icon(kind), h('div', {}, more ? [h('b', {}, text), h('small', {}, more)] : text), act && button(act[0], () => { el.remove(); act[1](); }, 'quiet'), !(more && act) && closer(() => el.remove()));
   const go = () => { el.matches(':hover,:focus-within') ? setTimeout(go, 1000) : el.remove(); };
   // Only one piece of good news at a time, and nothing twice
   [...toasts.children].forEach(t => { if ((!stay && t.classList.contains('brief')) || t.textContent === text) t.remove(); });
@@ -245,7 +233,7 @@ function say(text, kind = 'good', stay = kind !== 'good', act) {
   el.classList.toggle('long', !!act && text.length > 55);
   el.classList.toggle('acts', !!act);
   overAll(el);
-  speak(text);
+  speak(more ? text + '. ' + more : text);
   if (!stay) setTimeout(go, act ? (act[2] || 12) * 1000 : 3500);
   return el;
 }
@@ -600,7 +588,6 @@ function health(d) {
     bad: ['bad', 'Replace it now'],
   }[i?.health] || ['off', 'Not checked yet'];
 }
-const facts = d => [label(d.bytes), d.health?.temp && d.health.temp + ' °C', live?.sleep?.[d.dev] === 'asleep' && 'asleep'].filter(Boolean).join(', ');
 
 // All worries, the worst first: [kind, text, page that helps]. The first sentence is the title
 function worries() {
@@ -688,7 +675,7 @@ let timer = 0, quiet = false, known = '';
 
 const main = h('main', { id: 'main', tabindex: -1 });
 const bar = h('header', { class: 'rail' });
-const run = () => tick.forEach(f => f());
+const run = () => { tick.forEach(f => f()); lens?.(); };
 
 const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 9, fill: 'url(#arc)' }),
   s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
@@ -721,6 +708,7 @@ function frame() {
   // The list of files looks after itself, so that it does not lose its place
   if (!moved && now === 'folders') { folders(); return strip(); }
   page = now;
+  main.className = page === 'home' ? 'at-home' : '';
   tick = [];
   setTitle(PAGES[page][0]);
   if (fresh || bar.host !== host()) {
@@ -879,42 +867,69 @@ function note() {
 const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 1e6, 0)) + ' MB/s';
 
 // Colours that run from one into another. CSS cannot make them for a line, so they are here once and take the tokens
-const blend = (id, a, b, down) => s('linearGradient', { id, x1: 0, y1: 0, x2: down ? 0 : 1, y2: 1 }, s('stop', { offset: 0, class: a }), s('stop', { offset: 1, class: b }));
+const stops = (a, b) => [s('stop', { offset: 0, class: a }), s('stop', { offset: 1, class: b })];
+const blend = (id, a, b, down) => s('linearGradient', { id, x1: 0, y1: 0, x2: down ? 0 : 1, y2: 1 }, stops(a, b));
 document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('arc', 'g1', 'g2'), blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1)));
 
-// `read` returns { share, text, hot, more: [share, text], say: in the ring instead of per cent, also: one more line }
-function ring(name, read) {
-  const C = 2 * Math.PI * 52;
-  const arc = cls => s('circle', { class: 'arc ' + cls, cx: 60, cy: 60, r: 52 });
-  const a = arc(''), b = arc('more'), t = s('text', { x: 60, y: 61 }, '–');
-  const text = h('small'), extra = h('small');
-  const drawing = s('svg', { viewBox: '0 0 120 120', role: 'img' }, s('circle', { cx: 60, cy: 60, r: 52 }), b, a, t);
-  const el = h('div', { class: 'card ring' }, drawing, h('div', {}, h('b', {}, name), text, extra));
-  const set = (c, from, share) => {
-    c.setAttribute('stroke-dasharray', C * share + ' ' + C);
-    c.setAttribute('stroke-dashoffset', -C * from);
-    // Even an empty arc would show its round ends
-    c.style.visibility = share < .005 ? 'hidden' : '';
-  };
-  const words = (into, key, now) => {
-    if (into.now === now) return;
-    into.now = now;
-    fill(into, key && h('i', { class: 'key ' + key }), now);
-  };
+// A value as a ring, and what belongs to it. A press opens its curve. `read` returns { text, unit, share, hot, more, lines }: in the
+// middle, how far round from 0 to 1, a second part behind it, and two lines beside it. `limit`: from there on it is too much
+function ring(k, name, read, curve, limit) {
+  const way = (cls, len = 100, from = 0) => s('path', { class: cls, pathLength: 100, d: 'M60 10a50 50 0 1 1-.01 0', 'stroke-dasharray': len + ' 200', 'stroke-dashoffset': -from });
+  // It gets pinker along the way, so the end of the colours goes with the end of the arc
+  const colours = s('linearGradient', { id: 'way-' + k, gradientUnits: 'userSpaceOnUse', x1: 60, y1: 10, x2: 60, y2: 110 }, stops('g2', 'g1'));
+  const gap = way('gap', 0), arc = way('arc', 0), more = way('rest', 0), n = s('tspan', {}, '–'), unit = s('tspan', { class: 'unit' });
+  arc.setAttribute('stroke', 'url(#way-' + k + ')');
+  // The round ends need room, so each part is a little shorter than it counts
+  const drawing = s('svg', { class: 'ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' }, colours, limit ? [way('track', limit * 100 - 3.6), way('track limit', 96.5 - limit * 100, limit * 100 + 1.6)] : way('track'), more, gap, arc, s('text', { x: 60, y: 61 }, n, unit));
+  const one = h('small'), two = h('small');
+  const el = h('button', { type: 'button', class: 'card vital', id: 'ring-' + k, 'aria-haspopup': 'dialog', onclick: () => { el.focus({ preventScroll: true }); peek(el, name, k, curve); } },
+    drawing, h('span', { class: 'says' }, h('b', {}, name), one, two), pic('trend', 'trend'));
+  let was;
   tick.push(() => {
-    const r = read(), p = r && (r.say || Math.round(r.share * 100) + '%'), more = r?.more;
-    t.textContent = p || '–';
-    set(a, 0, r ? r.share : 0);
-    set(b, more ? r.share : 0, more ? more[0] : 0);
-    words(text, more && 'one', r ? r.text : 'Not available');
-    words(extra, more && 'more', more ? more[1] : r?.also || '');
-    extra.hidden = !more && !r?.also;
-    el.classList.toggle('hot', !!r?.hot);
-    drawing.setAttribute('aria-label', name + ': ' + (p || 'not available'));
+    const r = read() || { text: '–', unit: '', share: 0, lines: ['Not available'] }, share = Math.round(Math.min(1, Math.max(0, r.share)) * 100), rest = Math.round((r.more || 0) * 100);
+    // It turns only if there is something new to show, and never by itself
+    const key = JSON.stringify([r, share, rest]);
+    if (key === was) return;
+    was = key;
+    n.textContent = r.text;
+    unit.textContent = r.unit;
+    const end = Math.min(share, 50) / 50 * Math.PI;
+    colours.setAttribute('x2', (60 + 50 * Math.sin(end)).toFixed(1));
+    colours.setAttribute('y2', (60 - 50 * Math.cos(end)).toFixed(1));
+    for (const p of [gap, arc]) {
+      p.setAttribute('stroke-dasharray', share + ' 200');
+      // Even an empty arc would show its round ends
+      p.style.visibility = share ? '' : 'hidden';
+    }
+    more.setAttribute('stroke-dasharray', rest + ' 200');
+    more.setAttribute('stroke-dashoffset', -share);
+    more.style.visibility = rest ? '' : 'hidden';
+    drawing.classList.toggle('hot', !!r.hot);
+    [one, two].forEach((to, i) => fill(to, r.more && h('i', { class: i ? 'key rest' : 'key' }), r.lines[i] || ''));
+    el.setAttribute('aria-label', name + ': ' + (r.unit ? r.text + (r.unit === '°' ? ' °C' : ' %') : 'not available') + '. Show the curve');
   });
   return el;
 }
-const mb = kb => num(kb / 1024, 0) + '\u00a0MB';
+// The curve of one ring, in a small panel beside it. `lens` draws it, also when the page below is drawn again
+let lens = null;
+function peek(from, name, k, curve) {
+  const box = plot(k, name, [[k, name, curve.say]], curve), span = h('small'), more = h('small');
+  const d = h('dialog', { class: 'menu peek', 'aria-label': name }, h('div', { class: 'head' }, h('h2', { tabindex: -1 }, name), segments('range-' + k, 'How far back', RANGES, range, reachBack)), box, span, more);
+  lens = () => {
+    box.draw();
+    const v = box.seen.map(f => f[k]).filter(x => x != null);
+    span.textContent = v.length ? parseInt(curve.say(Math.min(...v))) + ' to ' + curve.say(Math.max(...v)) : 'Nothing is known yet';
+    more.textContent = [...document.getElementById(from.id)?.querySelectorAll('.says small') || []].map(x => x.textContent).join(', ').replace(', in ', ' in ');
+  };
+  from.setAttribute('aria-expanded', 'true');
+  lift(d, from);
+  d.addEventListener('close', () => { lens = null; document.getElementById(from.id)?.removeAttribute('aria-expanded'); });
+  if (wide('(min-width: 700px)')) place(d, from.getBoundingClientRect());
+  lens();
+  daily();
+  d.querySelector('input:checked').focus();
+}
+const mb = kb => num(kb / 1024, 0) + ' MB';
 
 // What the mirror is doing, with the time it still needs. Hidden while it rests
 function progress(cls) {
@@ -936,10 +951,12 @@ function progress(cls) {
   return el;
 }
 
+// Two seconds of a processor say nothing: the mean of the last ones
+const calm = () => { const v = flow.filter(f => f.cpu != null && f.at > live.ms - 13000).map(f => f.cpu); return v.length ? v.reduce((a, b) => a + b) / v.length : load(); };
+const whole = v => String(Math.round(v * 100)), cent = v => whole(v) + ' %', degrees = v => Math.round(v) + ' °C';
+const above = list => peak => list.find(t => t > peak) || list.at(-1);
 function home() {
-  const top = h('div'), list = h('section', { class: 'card work', hidden: true });
-  // Many folders would make Home long, they have their own page
-  const few = shares().length > 6 ? 5 : undefined;
+  const top = h('div'), list = h('div', { class: 'alarms', hidden: true });
   let first;
   tick.push(() => {
     const w = worries(), n = w.length;
@@ -961,58 +978,65 @@ function home() {
       run();
     }, '', { 'aria-label': 'OK, do not show this again' })
       : p === 'retry' ? button('Try again', () => { retry(inside().find(gaveUp)); }, '', { id: 'retry' })
-        : p && h('a', { class: 'btn quiet go', href: '#' + p }, PAGES[p][0], pic('next'));
-    const sign = icon(n ? w[0][0] : 'good', '1.7rem'), fine = 'Everything is fine';
-    // One thing is said at the top, more get a list
+        : p && h('a', { class: 'btn', href: '#' + p }, PAGES[p][0]);
+    const kind = n ? w[0][0] : 'good', sign = icon(kind, ''), fine = 'Everything is fine';
+    sign.classList.add('is-' + kind);
+    // One thing is said at the top, more get a line each
     list.hidden = w.length < 2;
     const [title, text] = !list.hidden ? [n > 1 ? n + ' things need your attention' : n ? 'One thing needs your attention' : fine, up] : n ? halves(w[0][1]) : [fine, w[0]?.[1] || up];
     fill(top, head(title, text, list.hidden && w[0] && go(w[0][2], w[0][1]), sign));
     fill(list, !list.hidden && w.map(([kind, t, p]) => {
       const [title, text] = halves(t);
-      return h('div', { class: 'row' }, h('div', { class: 'worry' }, icon(kind, '1.25rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text))), go(p, t));
+      return h('section', { class: 'alarm is-' + kind }, icon(kind, '1.6rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text)), go(p, t));
     }));
   });
-  return [top, list, progress('card work'),
-    h('div', { class: 'cols' },
-      h('section', { class: 'tiles', 'aria-label': 'Now' },
-        ring('Storage', () => {
-          const v = live?.volumes || [];
-          if (!v.length) return null;
-          const used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0);
-          return { share: used / all, text: space(all - used) + ' free', also: 'of ' + space(all), hot: used / all > .9 };
-        }),
-        ring('Processor', () => {
-          if (!live?.cpu) return null;
-          const all = flow.filter(f => f.cpu != null && f.at > live.ms - 61000).map(f => f.cpu);
-          return { share: load(), text: 'Average ' + cent(all.reduce((a, b) => a + b, 0) / (all.length || 1)), also: live.chip && live.up ? 'On for ' + span(live.up) : '' };
-        }),
-        ring('Memory', () => {
-          const [used, all, files] = live?.memory || [];
-          if (!all) return null;
-          // What programs do not need keeps files that were read. Without this, memory looks unused
-          return files ? { share: used / all, text: mb(used) + ' programs', more: [files / all, mb(files) + ' speeds up files'] } : { share: used / all, text: mb(used) + ' of ' + mb(all) };
-        }),
-        ring('Temperature', () => {
-          if (!live?.chip) return null;
-          const t = inside().map(d => d.health?.temp).filter(Boolean);
-          return { share: part(live.chip, 90), say: live.chip + '°', hot: live.chip > 80, text: t.length ? 'Disks ' + and(t.map(x => x + '°')) : 'Processor', also: !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) ? 'Look at the fan' : 'Fan is fine' };
-        })),
-      graph('Network', 'net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], peak => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= peak) || Math.ceil(peak / 1e8) * 1e8, v => String(v / 1e6), 'now, MB/s'),
-      graph('Processor and memory', 'load', 'Processor and memory', [['cpu', 'Processor', cent], ['mem', 'Memory', cent]], () => 1, v => String(v * 100), 'now, %'),
-      h('section', { class: 'card' }, h('h2', {}, 'Disks'), inside().map(d => {
-        const small = h('small');
-        tick.push(() => { small.textContent = facts(d); });
-        return h('div', { class: 'row' }, h('span', {}, bayName(d), small), state(...health(d)));
-      }), h('div', { class: 'row soft' }, inside().length ? h('small', {}, layout(conf?.scan || {})) : 'No disks found.')),
-      h('section', { class: 'card' }, h('h2', {}, 'Folders'), shares().slice(0, few).map((f, n) => h('div', { class: 'row' },
-        h('span', {}, h('a', { href: hashOf([f.name]), class: 'plainly' }, f.name), h('small', {}, whoOpens(f))), copyCode(address(f.name), 'the address of ' + f.name, 'copy-' + n))),
-        few && h('div', { class: 'row' }, h('span', { class: 'soft' }, many(shares().length - few, 'more folder')), h('a', { class: 'btn quiet go', href: '#folders' }, 'All folders', pic('next'))),
-        !shares().length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder'))),
-      thisNas())];
+  // Nobody has chosen, and nothing was sent for 10 minutes: the day says more
+  if (!store.get('range') && flow.length > 200 && flow.every(f => f.tx + f.rx < 3e5)) range = 86400;
+  const speeds = [['tx', 'To your PC', 'key'], ['rx', 'To the NAS', 'key up']].map(([k, name, key]) => {
+    const n = h('span', {}, '–');
+    tick.push(() => { const v = flow.at(-1)?.[k]; n.textContent = v == null ? '–' : speed(v).split(' ')[0]; });
+    return h('p', {}, h('span', {}, h('i', { class: key }), name), h('b', { class: 'num' }, n, h('small', {}, 'MB/s')));
+  });
+  const net = plot('net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], { high: p => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= p) || Math.ceil(p / 1e8) * 1e8, tag: v => String(v / 1e6), unit: ' MB/s' });
+  tick.push(net.draw);
+  return [top, list, progress('card work'), h('div', { class: 'two home' },
+    h('section', { class: 'card flow' }, h('div', { class: 'head' }, h('h2', {}, 'Network'), segments('range-net', 'How far back', RANGES, range, reachBack)), h('div', { class: 'speeds' }, speeds), net),
+    stored(),
+    h('div', { class: 'vitals' },
+      ring('cpu', 'Processor', () => {
+        if (!live?.cpu) return null;
+        const all = flow.filter(f => f.cpu != null).map(f => f.cpu), now = calm();
+        return { text: whole(now), unit: '%', share: now, lines: ['Average ' + cent(all.reduce((a, b) => a + b, 0) / (all.length || 1)), 'in 10 minutes'] };
+      }, { high: above([.2, .5, .8, 1]), tag: whole, unit: ' %', say: cent, mean: 13000 }),
+      ring('mem', 'Memory', () => {
+        const [used, all, files] = live?.memory || [];
+        // What programs do not need keeps files that were read. Without this, memory looks unused
+        return all && { text: whole(used / all), unit: '%', share: used / all, more: files && files / all, lines: files ? [mb(used) + ' programs', mb(files) + ' speeds up files'] : [mb(used) + ' of ' + mb(all)] };
+      }, { high: above([.3, .5, .8, 1]), tag: whole, unit: ' %', say: cent }),
+      ring('chip', 'Temperature', () => {
+        if (!live?.chip) return null;
+        const t = inside().map(d => d.health?.temp).filter(Boolean);
+        return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: [t.length ? 'Disks ' + and(t.map(x => x + '°')) : 'Processor', !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) ? 'Look at the fan' : 'Fan is fine'] };
+      }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: ' °C', say: degrees }, 80 / 90)),
+    h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
+      shares().length ? h('div', { class: 'rows' }, shares().slice(0, 4).map((f, n) => h('div', {}, h('span', { class: 'dir' }, pic('folders', 'fold')), h('a', { class: 'grow', id: 'folder-' + n, href: hashOf([f.name]) }, h('b', {}, f.name), h('small', {}, whoOpens(f))), copySign(address(f.name), 'copy-' + n))))
+        : h('p', {}, h('a', { href: '#folders' }, 'Make your first folder'))))];
 }
-const cent = v => Math.round(v * 100) + ' %';
+// How much room there is, with the NAS that keeps it
+function stored() {
+  const much = h('p', { class: 'num' }), of = h('p', { class: 'soft' }), bar = meter('Used'), a = live?.arrays.find(isMirror), safe = a && a.working >= a.places && !(a.work?.kind === 'resync' && !conf?.check);
+  tick.push(() => {
+    const v = live?.volumes || [], used = v.reduce((a, x) => a + x[0], 0), all = v.reduce((a, x) => a + x[1], 0), [n, unit] = space(all - used).split(' ');
+    if (much.now === n + unit + all) return;
+    much.now = n + unit + all;
+    fill(much, all ? n : '–', h('small', {}, all ? unit + ' free' : ''));
+    of.textContent = all ? 'of ' + space(all) : '';
+    bar.set(all ? used / all * 100 : 0).classList.toggle('hot', used / all > .9);
+  });
+  return h('section', { class: 'card storage' }, h('div', { class: 'head' }, h('h2', {}, 'Storage'), h('a', { class: 'forth', href: '#disks' }, 'Disks', pic('next'))), scene(),
+    h('div', { class: 'store' }, much, of), bar, h('p', { class: 'safe' + (safe ? ' yes' : '') }, safe ? pic('shield') : icon(a?.working < a?.places ? 'warn' : 'info', '1.15rem'), h('span', {}, layout(conf?.scan || {}))));
+}
 
-// What the NAS knows and nobody has to ask for: nothing here costs a request
 // Names and values that follow the live numbers. What the NAS does not know is not there
 const follow = lines => h('dl', { class: 'facts' }, lines.map(([t, get]) => {
   const v = h('dd'), k = h('dt', {}, t);
@@ -1020,18 +1044,6 @@ const follow = lines => h('dl', { class: 'facts' }, lines.map(([t, get]) => {
   return [k, v];
 }));
 const cable = () => live?.net && (live.net.link === 0 ? 'Not connected' : !live.net.speed ? 'Connected' : live.net.speed >= 1000 ? live.net.speed / 1000 + ' Gbit/s' : live.net.speed + ' Mbit/s');
-// What the NAS knows and nobody has to ask for: nothing here costs a request
-function thisNas() {
-  const c = conf?.conf || {}, u = conf?.update || {};
-  return h('section', { class: 'card' }, h('h2', {}, 'This NAS'), follow([
-    ['Sent since it is on', () => live?.net && space(live.net.tx)],
-    ['Received since then', () => live?.net && space(live.net.rx)],
-    ['Network cable', cable],
-    ['Disks compared', () => live?.arrays.some(isMirror) && (conf?.check ? day(conf.check) : 'Not yet')],
-    ['Updates', () => u.version ? 'One is ready' : u.checked ? 'None on ' + dayOf(u.checked) : null],
-    ['Version', () => c.release || c.version]]));
-}
-
 // The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message
 const redLight = () => (live?.alerts || []).some(t => !live.notes?.includes(t));
 function scene() {
@@ -1054,7 +1066,7 @@ function scene() {
 }
 
 // How far back the graphs go, in seconds. All of them the same
-const RANGES = [[600, '10 min', '10 minutes'], [86400, '24 h', '24 hours']];
+const RANGES = [[600, '10 minutes', '10 minutes'], [86400, '24 hours', '24 hours']];
 let range = RANGES.find(r => r[0] === store.get('range'))?.[0] || 600;
 function reachBack(v) {
   range = v;
@@ -1064,64 +1076,68 @@ function reachBack(v) {
   daily();
 }
 
-// `lines`: [key in `flow`, name, how to write it], `scale`: the peak -> the top of the graph
-function graph(title, id, label, lines, scale, tag, right) {
-  const svg = s('svg', { role: 'img' });
-  const tip = h('div', { class: 'tip', hidden: true });
-  const box = h('div', { id, class: 'plot' }, svg, tip);
-  const shown = lines.map(() => h('b', {}, '–'));
-  const L = 30, R = 2, T = 8, B = 22;
+// Lines of the last minutes or of the day, in a box of a fixed height. `lines`: [key in `flow`, name, how to write it]. `low` to `high` is what
+// is shown, `high` gets the greatest value. `tag` writes a number at the side. `mean`: each point is the mean of so many ms around it
+function plot(id, label, lines, { low = 0, high, tag, unit, mean }) {
+  const svg = s('svg', { role: 'img' }), tip = h('div', { class: 'tip', hidden: true }), box = h('div', { id, class: 'plot' }, svg, tip);
+  const R = 12, T = 20, B = 25;
   let aim = null;
-  const draw = () => {
+  const around = (list, k) => { let a = 0, b = 0, sum = 0, n = 0; return list.map(f => {
+    for (; b < list.length && list[b].at <= f.at + mean; b++) if (list[b][k] != null) { sum += list[b][k]; n++; }
+    for (; list[a].at < f.at - mean; a++) if (list[a][k] != null) { sum -= list[a][k]; n--; }
+    return { ...f, [k]: n ? sum / n : null };
+  }); };
+  box.seen = [];
+  box.draw = () => {
     const W = box.clientWidth, H = box.clientHeight;
     if (!W) return;
-    const now = flow[flow.length - 1], day = range > 600, name = RANGES.find(r => r[0] === range)[2];
-    if (now) lines.forEach(([k, , say], i) => { shown[i].textContent = now[k] == null ? '–' : say(now[k]); });
-    const end = day ? live?.ms || 0 : now ? now.at : 0;
+    const day = range > 600, name = RANGES.find(r => r[0] === range)[2], end = day ? live?.ms || 0 : flow.at(-1)?.at || 0;
     // Only what belongs into the box, whatever the clock of the NAS did
-    const seen = (day ? days : flow).filter(f => f.at <= end && end - f.at <= range * 1000);
-    const top = scale(Math.max(0, ...seen.flatMap(f => lines.map(l => (f.top || f)[l[0]]))));
-    const at = ago => L + (W - L - R) * (1 - ago / range), x = f => at((end - f.at) / 1000);
-    const y = v => T + (H - T - B) * (1 - v / top);
+    let seen = (day ? days : flow).filter(f => f.at <= end && end - f.at <= range * 1000);
+    if (mean && !day) seen = around(seen, lines[0][0]);
+    box.seen = seen;
+    const most = high(Math.max(low, ...seen.flatMap(f => lines.map(l => (f.top || f)[l[0]] ?? low))));
+    const at = ago => (W - R) * (1 - ago / range), x = f => at((end - f.at) / 1000), y = v => T + (H - T - B) * (1 - (Math.max(low, v) - low) / (most - low)), floor = y(low);
     const go = (points, v) => points.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(v(f)).toFixed(1)).join('');
-    // Where something is not known, the line has a hole
-    const both = (k, c) => seen.reduce((a, f) => { f[k] == null ? a.push([]) : a[a.length - 1].push(f); return a; }, [[]]).filter(r => r.length > 1).flatMap(r => {
-      const line = go(r, f => f[k]);
-      return [
-        s('path', { class: 'area ' + c, d: line + 'L' + x(r[r.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(r[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
+    const drawn = [], lights = [];
+    lines.forEach(([k], i) => {
+      const c = 's' + (i + 1), runs = seen.reduce((a, f) => { f[k] == null ? a.push([]) : a.at(-1).push(f); return a; }, [[]]).filter(r => r.length > 1);
+      // Where something is not known, the line has a hole
+      for (const r of runs) {
+        const line = go(r, f => f[k]);
+        drawn.push(s('path', { class: 'area ' + c, d: line + 'L' + x(r.at(-1)).toFixed(1) + ' ' + floor + 'L' + x(r[0]).toFixed(1) + ' ' + floor + 'Z' }));
         // Up to the highest value of each minute
-        day && s('path', { class: 'area high ' + c, d: line + go([...r].reverse(), f => f.top[k]).replace('M', 'L') + 'Z' }),
-        s('path', { class: c, d: line })];
-    }).filter(Boolean);
+        if (day) drawn.push(s('path', { class: 'area high ' + c, d: line + go([...r].reverse(), f => f.top[k]).replace('M', 'L') + 'Z' }));
+        drawn.push(s('path', { class: c, d: line }));
+      }
+      // The last point is now: a small light
+      const last = seen.at(-1);
+      if (last?.[k] != null) lights.push(...[8, 3.5].map(r => s('circle', { class: 'now ' + c + (r > 4 ? ' halo' : ''), cx: x(last), cy: y(last[k]), r })));
+    });
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     svg.setAttribute('aria-label', label + ' in the last ' + name);
     // The hours of the clock on this device, where there is room for them
-    const clock = new Date(), hours = day ? [1, 2, 3, 4].map(i => ((clock.getHours() % 6) + clock.getMinutes() / 60 + (i - 1) * 6) * 3600).filter(ago => at(ago) > L + 110 && at(ago) < W - 90) : [];
+    const clock = new Date(), below = (px, where, t) => s('text', { x: px, y: H - 6, 'text-anchor': where }, t), room = W > 330;
+    const times = !day ? room ? [[300, '5 minutes ago']] : [] : [1, 2, 3, 4].map(i => ((clock.getHours() % 6) + clock.getMinutes() / 60 + (i - 1) * 6) * 3600).filter(ago => at(ago) > 115 && at(ago) < W - 60).map(ago => [ago, clockAt(ago)]);
     let mark = [];
     tip.hidden = aim == null || !seen.length;
     if (!tip.hidden) {
       const f = seen.reduce((a, b) => Math.abs(x(b) - aim) < Math.abs(x(a) - aim) ? b : a), ago = Math.round((end - f.at) / 1000);
-      mark = s('line', { class: 'aim', x1: x(f), x2: x(f), y1: T, y2: y(0) });
+      mark = [s('line', { class: 'aim', x1: x(f), x2: x(f), y1: T, y2: floor }), ...lines.map(([k], i) => f[k] != null && s('circle', { class: 'now s' + (i + 1), cx: x(f), cy: y(f[k]), r: 4 })).filter(Boolean)];
       const when = day ? clockAt(ago) : ago < 60 ? ago + ' s ago' : Math.floor(ago / 60) + ':' + String(ago % 60).padStart(2, 0) + ' min ago';
       fill(tip, h('div', { class: 'soft' }, when), lines.map(([k, name, say], i) => h('div', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', h('b', {}, f[k] == null ? '–' : say(f[k])),
         day && f[k] != null && h('span', { class: 'soft' }, ', up to ' + say(f.top[k])))));
       const w = tip.offsetWidth;
-      tip.style.left = (x(f) + 12 + w > W ? Math.max(0, x(f) - 12 - w) : x(f) + 12) + 'px';
+      tip.style.left = Math.max(0, Math.min(W - w, x(f) + 12 + w > W ? x(f) - 12 - w : x(f) + 12)) + 'px';
     }
-    svg.replaceChildren(
-      // More lines when there is more room
-      ...(H > 230 ? [0, .25, .5, .75, 1] : [0, .5, 1]).map(p => p * top).flatMap(v => [s('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }), s('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, tag(v))]),
-      ...lines.flatMap(([k], i) => both(k, 's' + (i + 1))),
-      ...hours.flatMap(ago => [s('line', { x1: at(ago), x2: at(ago), y1: T, y2: y(0) }), s('text', { x: at(ago), y: H - 3, 'text-anchor': 'middle' }, clockAt(ago))]),
-      s('text', { x: L, y: H - 3 }, name + ' ago'), s('text', { x: W - R, y: H - 3, 'text-anchor': 'end' }, right), ...[mark].flat());
+    svg.replaceChildren(...[1, .5, 0].flatMap(p => { const v = low + (most - low) * p, to = Math.round(y(v)) + .5; return [s('line', { x1: 0, x2: W, y1: to, y2: to }), ...(p ? [s('text', { class: 'much', x: 0, y: to - 6 }, tag(v) + (p === 1 ? unit : ''))] : [])]; }),
+      ...drawn, ...times.map(([ago, t]) => below(at(ago), 'middle', t)), below(0, 'start', name + ' ago'), below(W, 'end', 'now'), ...lights, ...mark);
   };
-  const point = e => { aim = e.clientX - box.getBoundingClientRect().left; draw(); };
+  const point = e => { aim = e.clientX - box.getBoundingClientRect().left; box.draw(); };
   box.addEventListener('pointermove', point);
   box.addEventListener('pointerdown', point);
-  box.addEventListener('pointerleave', () => { aim = null; draw(); });
-  tick.push(draw);
-  return h('section', { class: 'card netcard ' + id }, h('div', { class: 'line' }, h('h2', {}, title), segments('range-' + id, 'How far back', RANGES, range, reachBack),
-    h('div', { class: 'legend' }, lines.map(([, name], i) => h('span', {}, h('i', { class: i ? 'key up' : 'key' }), name + ' ', shown[i])))), box);
+  box.addEventListener('pointerleave', () => { aim = null; box.draw(); });
+  return box;
 }
 
 const clockAt = ago => new Date(Date.now() - ago * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -1197,7 +1213,7 @@ function storage() {
     fill(rows, v.map(([used, all], i) => {
       const bar = meter('Storage' + (v.length > 1 ? ' ' + (i + 1) : '')).set(all ? Math.min(100, used / all * 100) : 0);
       bar.classList.toggle('hot', used / all > .9);
-      return [h('div', { class: 'head' }, h('h2', {}, v.length > 1 ? 'Storage ' + (i + 1) : 'Storage'), h('span', { class: 'soft' }, space(used) + ' of ' + space(all) + ' used')), bar];
+      return [h('div', { class: 'head' }, h('h2', {}, v.length > 1 ? 'Storage ' + (i + 1) : 'Storage'), h('span', { class: 'soft' }, space(used).replace(space(all).replace(/^[\d.,]+/, ''), '') + ' of ' + space(all) + ' used')), bar];
     }));
   });
   return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
@@ -1238,8 +1254,8 @@ function tray(d) {
   const list = [['In use for', i.hours != null && span(i.hours * 3600)], ['Bad spots', i.moved != null && spots(i.moved)], ['Unsure spots', i.waiting ? spots(i.waiting) : null],
     ['Model', i.model || d.model], ['Serial number', i.serial && h('code', {}, i.serial)]].filter(x => x[1]);
   const size = h('small'), said = h('small', { role: 'status' }, gone && 'Since ' + day(gone)), warm = h('p', { class: 'num' }), dot = h('i'), mark = h('span', { class: 'state' });
-  const curve = spark('d' + d.bay, 'Temperature of ' + bayName(d).toLowerCase());
-  const scale = h('div', { class: 'scale' }, h('div', { 'aria-hidden': 'true' }, dot), h('p', { 'aria-hidden': 'true' }, h('span', {}, COOL), h('span', {}, HOT + ' is too hot')));
+  const reach = h('span'), curve = spark('d' + d.bay, 'Temperature of ' + bayName(d).toLowerCase(), reach);
+  const scale = h('div', { class: 'scale' }, h('div', { 'aria-hidden': 'true' }, dot), h('p', { 'aria-hidden': 'true' }, h('span', {}, COOL), reach, h('span', {}, HOT + ' is too hot')));
   const test = !gone && work(button('Test the speed', async () => {
     const r = await change(['disks', 'speed', d.dev]);
     said.textContent = r.ok ? '' : r.text;
@@ -1259,13 +1275,13 @@ function tray(d) {
   });
   return h('section', { class: 'tray' + (kind === 'bad' ? ' bad' : ''), 'aria-label': bayName(d) }, lever(d.bay, kind),
     h('div', { class: 'name' }, h('div', {}, h('h2', {}, bayName(d)), size), mark),
-    h('div', { class: 'heat' }, warm, curve, scale),
     h('dl', { class: 'facts' }, list.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-    h('div', { class: 'end' }, said, test));
+    h('div', { class: 'end' }, said, test),
+    h('div', { class: 'heat' }, warm, curve, scale));
 }
-// The last 24 hours of one value as a small line, without numbers: they stand beside it. Points of a quarter of an hour, so that
-// one degree more or less does not make stairs
-function spark(k, name) {
+// The last 24 hours of one value as a small line. The lowest and the highest go into `reach`. Points of a quarter of an hour, so
+// that one degree more or less does not make stairs
+function spark(k, name, reach) {
   const svg = s('svg', { role: 'img' }), box = h('div', { class: 'plot' }, svg);
   tick.push(() => {
     const W = box.clientWidth, H = box.clientHeight, end = live?.ms || 0, sums = new Map();
@@ -1275,7 +1291,9 @@ function spark(k, name) {
       sums.set(at, [n + 1, sum + f[k]]);
     }
     const p = [...sums].map(([at, [n, sum]]) => [at, sum / n]), v = p.map(x => x[1]), low = Math.min(...v), high = Math.max(...v);
-    svg.setAttribute('aria-label', name + (p.length ? ' in the last 24 hours: ' + Math.round(low) + ' to ' + Math.round(high) + ' °C' : ''));
+    const said = p.length ? Math.round(low) + ' to ' + Math.round(high) + ' °C' : '';
+    svg.setAttribute('aria-label', name + (said && ' in the last 24 hours: ' + said));
+    reach.textContent = said && said + ' in 24 hours';
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     if (p.length < 2) return svg.replaceChildren();
     // At least 4 degrees from top to bottom, or one more or less would look like a mountain
@@ -1285,7 +1303,7 @@ function spark(k, name) {
     const runs = p.reduce((a, q, i) => { i && q[0] - p[i - 1][0] < 3 ? a.at(-1).push(q) : a.push([q]); return a; }, []);
     const go = r => r.map(([at, v], i) => (i ? 'L' : 'M') + x(at).toFixed(1) + ' ' + y(v).toFixed(1)).join('');
     svg.replaceChildren(...runs.flatMap(r => [s('path', { class: 'area s1', d: go(r) + 'L' + x(r.at(-1)[0]).toFixed(1) + ' ' + H + 'L' + x(r[0][0]).toFixed(1) + ' ' + H + 'Z' }), s('path', { class: 's1', d: go(r) })]),
-      s('circle', { class: 'now', cx: x(last), cy: y(v.at(-1)), r: 3 }));
+      ...[5.5, 2.5].map(r => s('circle', { class: 'now' + (r > 3 ? ' halo' : ''), cx: x(last), cy: y(v.at(-1)), r })));
   });
   return box;
 }
@@ -1449,6 +1467,7 @@ function folders() {
     return filesView;
   }
   F.path = path;
+  seek.value = '';
   F.pick = new Set();
   F.fresh = new Set();
   F.at = F.from = 0;
@@ -1461,9 +1480,15 @@ function folders() {
 }
 // The name with the frame, if one has moved it or selected something
 const framed = () => F.pick.size || F.at ? F.rows[F.at]?.[1] : undefined;
+// With many of them one can look for a name
+const seek = h('input', { id: 'seek', 'aria-label': 'Find a folder', placeholder: 'Find a folder', autocomplete: 'off', spellcheck: 'false', oninput: () => { F.pick = new Set(); shareRows(); drawFiles(); }, onkeydown: e => {
+  if (e.key === 'Escape' && seek.value) { seek.value = ''; seek.dispatchEvent(new Event('input')); }
+  if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); listBox.focus(); }
+} });
+const seekBox = h('div', { class: 'input seek' }, pic('find'), seek), adding = button([pic('plus'), 'Add a folder'], () => { addFolder(); }, 'main', { id: 'add-folder' });
 function shareRows() {
-  const at = framed();
-  F.rows = shares().map(f => ['s', f.name, 0, 0, f]);
+  const at = framed(), text = seek.value.trim().toLowerCase();
+  F.rows = shares().filter(f => f.name.toLowerCase().includes(text)).map(f => ['s', f.name, 0, 0, f]);
   sortFiles(at);
 }
 
@@ -1546,8 +1571,10 @@ function drawFiles() {
   const step = (name, n) => [pic('next'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
   fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), path.map((p, i) => step(p, i + 1)));
   if (page === 'folders') setTitle(top ? 'Folders' : safe(here()));
-  fill(tools, top ? button([pic('plus'), 'Add a folder'], () => { addFolder(); }, 'main', { id: 'add-folder' })
-    : write && !bin && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
+  // Whoever is typing stays there
+  const several = shares().length > 12;
+  seekBox.hidden = !several;
+  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, adding] : write && !bin && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
   const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
   const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
@@ -1559,17 +1586,18 @@ function drawFiles() {
   } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
   heads.classList.toggle('first', top);
   listBox.classList.toggle('first', top);
-  fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who'), !top && [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
+  fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who can use it'), top ? h('span', { class: 'sign' }, 'Address') : [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
   const dirs = rows.filter(r => r[0] !== 'f').length, files = rows.length - dirs, free = freeHere();
   heads.hidden = listBox.hidden = !rows.length;
   sum.hidden = !rows.length || F.part;
   fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
   zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');
-  how.hidden = !top || !rows.length;
+  how.hidden = !top || !rows.length || several;
   if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address line of the Explorer.')),
     h('div', {}, h('h2', {}, 'On a Mac or an iPhone'), addr(mac('').slice(0, -1)), h('p', { class: 'soft' }, 'In the Finder or in the app Files: Connect to Server.')));
   listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
   fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
+    : top && seek.value ? [pic('find'), h('b', {}, 'No folder with this name')]
     : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
       : [pic('folders'), h('b', {}, bin ? 'Nothing was deleted' : 'This folder is empty'), write && !bin && (wide('(hover: hover)') ? 'Drag files here to upload them.' : '')]);
   drawRows();
@@ -2162,11 +2190,13 @@ function allow(name, u, level, back) {
     await refresh();
     if (!r.ok && page === 'people' && me.user) frame();
     if (!r.ok) return say(r.text, 'warn');
-    const words = LEVELS.find(l => l[0] === level)[1].toLowerCase();
-    say(r.text || (u === me.user ? 'You: ' : u + ': ') + words + ', from the next time ' + (u === me.user ? 'you connect.' : u + ' connects.'), r.text ? 'info' : 'good', !!r.text, back ? undefined : ['Undo', () => {
+    const self = u === me.user, may = { none: ' cannot open ', read: ' can open ', write: ' can change ' }[level];
+    const undo = !back && ['Undo', () => {
       allow(name, u, was, true);
       if (page === 'people') frame();
-    }, 10]);
+    }, 10];
+    if (r.text) return say(r.text, 'info', true, undo);
+    say((self ? 'You' : u) + may + name + (level === 'none' ? ' any more' : ''), 'good', false, undo, 'From the next time ' + (self ? 'you connect' : u + ' connects'));
   });
 }
 function cell(f, u, sign) {

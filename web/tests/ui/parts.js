@@ -1,8 +1,8 @@
 async function test() {
 	await wait(500);
 	// Home: numbers and progress
-	const rings = all('.ring').map(r => r.innerText.replace(/\s+/g, ' '));
-	ok(rings[2].includes('62 MB programs') && rings[2].includes('390 MB speeds up files'), 'memory shows programs and files', rings[2]);
+	const memory = () => $('#ring-mem').textContent.replace(/\s+/g, ' ');
+	ok(memory().includes('62 MB programs') && memory().includes('390 MB speeds up files'), 'memory shows programs and files', memory());
 	ok(/Copying your disks for the first time/.test($('main').innerText) && /2 hours left/.test($('main').innerText) && /31 % done\. You can use the NAS meanwhile/.test($('main').innerText), 'the first copy is shown with the time it needs');
 	ok($('h1').textContent === 'Everything is fine', 'and nothing is wrong');
 	const node = $('.ring'), before = asked.length;
@@ -12,7 +12,7 @@ async function test() {
 	nas.live.memory = [63488, 507904];
 	nas.live.arrays[0].work = null;
 	await wait(1500);
-	ok(/62\sMB of 496\sMB/.test(all('.ring')[2].innerText), 'memory also works without the third number');
+	ok(memory().includes('62 MB of 496 MB'), 'memory also works without the third number', memory());
 	ok(!/first time/.test($('main').innerText), 'the progress goes away when the copy is done');
 	nas.live.arrays[0].working = 1;
 	nas.live.arrays[0].disks = ['sda'];
@@ -27,13 +27,13 @@ async function test() {
 	// Notes about something that is over
 	const crash = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.', power = 'The NAS had lost its power or was switched off hard. It started again on 25 December at 08:01.';
 	const say = (alerts, notes) => { Object.assign(nas.live, { alerts: [...alerts, ...notes], notes }); return wait(1500); };
-	const okFor = text => all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && (all('.worry').length < 2 || b.closest('.row').innerText.includes(text)));
+	const okFor = text => all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && (!b.closest('.alarm') || b.closest('.alarm').innerText.includes(text)));
 	await say([], [crash]);
 	ok($('h1').textContent === 'Everything is fine' && $('main').innerText.split(crash).length === 2 && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note, shown once', $('.top').innerText);
 	await say(['The fan is slow. Clean it.'], [crash, power]);
-	ok($('h1').textContent === 'One thing needs your attention' && all('.worry').length === 3, 'notes do not count as worries', $('h1').textContent);
+	ok($('h1').textContent === 'One thing needs your attention' && all('.alarm').length === 3 && all('.alarm.is-info').length === 2, 'notes do not count as worries', $('h1').textContent);
 	sent.length = 0; nas.slow = 300; okFor('crashed').click(); await wait(100);
-	ok(all('.worry').length === 2 && document.activeElement === $('main'), 'OK puts a note away at once');
+	ok(all('.alarm').length === 2 && document.activeElement === $('main'), 'OK puts a note away at once');
 	await wait(500); nas.slow = 0;
 	ok(sent.join() === 'note read ' + crash, 'and the NAS gets exactly this text', sent);
 	nas.says = () => ({ ok: false, text: 'It did not work.' });
@@ -44,7 +44,7 @@ async function test() {
 	ok($('h1').textContent === 'Everything is fine' && /has been on for/.test($('main').innerText), 'and then nothing is left');
 
 	await say(['The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS.', 'Another one.'], []);
-	ok(all('.worry').every(w => w.getBoundingClientRect().right <= innerWidth), 'a long message stays on the screen');
+	ok(all('.alarm, .alarm *').length > 5 && all('.alarm, .alarm *').every(w => w.getBoundingClientRect().right <= innerWidth), 'a long message stays on the screen');
 	await say([], []);
 
 	// A disk that has stopped working
@@ -175,30 +175,32 @@ async function test() {
 	const photos = nas.state.conf.shares[0];
 	nas.state.conf.shares = [{ ...photos, name: 'Documents' }]; nas.live.rev = '5b'; await go('home'); await wait(1500);
 	// Also the longer one for a Mac, and with a wider font
-	const cutOff = () => all('.copy code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
+	const cutOff = () => all('.addr code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
 	for (const who of ['Windows NT 10.0', 'Macintosh']) for (const more of ['0', '1px']) {
-		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('home'); await wait(200); all('.copy code').forEach(c => { c.style.letterSpacing = more; });
-		ok(phone || (all('.copy code').length > 0 && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
+		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('folders'); selectNone(); select(0); await wait(200); all('.addr code').forEach(c => { c.style.letterSpacing = more; });
+		ok(phone || (all('.addr code').length === 3 && /Documents/.test($('.side .addr').textContent) && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
 	}
 	delete navigator.userAgent; await go('people'); await go('home'); await wait(200);
 	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
 	nas.state.conf.shares = Array.from({ length: 8 }, (_, i) => ({ ...photos, name: 'Holiday pictures from Norway ' + i, access: { 'maximilian-alexander-the-great1': 'read', robin: 'write' } }));
 	nas.live.rev = '6'; await wait(2500);
 	const W = document.documentElement, out = [];
-	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility())) out.push(p); }
+	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility() && !e.closest('.table'))) out.push(p); }
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
-	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 200), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
+	const rows = all('.folders .rows > *'); ok(rows.length === 4 && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth), 'many folders and long names keep Home short', rows.map(r => r.getBoundingClientRect().height));
+	await go('folders'); ok($('#seek').checkVisibility() === false && phone === !$('.how').checkVisibility(), 'eight folders need no search');
+	nas.state.conf.shares = Array.from({ length: 30 }, (_, i) => ({ ...photos, name: 'Folder ' + i, access: { robin: 'write' } })); nas.live.rev = '6b'; await wait(2500);
+	const field = $('.seek').getBoundingClientRect(); ok(field.left > 0 && field.width > 150 && field.right < $('#add-folder').getBoundingClientRect().left && inWindow($('#add-folder')), 'the search stands beside the button', [field.left, field.right]);
+	type($('#seek'), ' OLDER 2'); await wait(50); ok(F.rows.length === 11 && document.activeElement === $('#seek') && !$('.how').checkVisibility(), 'thirty do', F.rows.length); nas.live.rev = '6c'; nas.state.conf.shares[0].guest = true; await wait(2500); ok(document.activeElement === $('#seek') && F.rows.length === 11, 'it stays while the page is drawn again');
+	type($('#seek'), 'nothing'); ok(/No folder with this name/.test($('.nothing').textContent), 'and says when there is none'); key('Escape'); ok(!$('#seek').value && F.rows.length === 30, 'Escape shows all again'); key('ArrowDown'); ok(document.activeElement.id === 'files', 'and the arrow goes into the list', document.activeElement.id);
 
 	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
 	ok(phone || W.scrollHeight <= innerHeight, 'a short page does not scroll', [W.scrollHeight, innerHeight]);
-	// A large screen is used
-	if (innerWidth >= 1700) {
-		await go('home');
-		const net = $('.netcard').getBoundingClientRect(), last = $('.cols').lastElementChild.getBoundingClientRect(), page = $('main').getBoundingClientRect();
-		ok(W.scrollHeight <= innerHeight && net.height > 200 && last.width > 300, 'Home fills a large screen and does not scroll', [innerWidth, innerHeight, last.right, last.bottom, net.height, W.scrollHeight]);
-		ok(all('main p, main small').every(e => e.getBoundingClientRect().width < 1000) && page.width > innerWidth * .45, 'and no line of text gets too long');
-	}
+	// Nothing grows with the window: the graph is small on every screen, and a large one shows more background
+	await go('home'); const rem = parseFloat(getComputedStyle(W).fontSize), plot = $('#net').clientHeight, whole = $('main').getBoundingClientRect(), left = $('.rail').getBoundingClientRect().left;
+	ok(plot > 9 * rem && plot < 13 * rem && near($('.ring').getBoundingClientRect().height, 5.1 * rem), 'the graph and the rings have their size on every screen', [plot / rem, $('.ring').getBoundingClientRect().height / rem]);
+	if (innerWidth >= 1700) ok(W.scrollHeight <= innerHeight && whole.width <= 83 * rem + 1 && Math.abs(left + whole.right - innerWidth) < 20 && all('main p, main small').every(e => e.getBoundingClientRect().width < 1000), 'a large screen has the page in its middle', [whole.width / rem, left, innerWidth - whole.right]);
 
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
 	for (const first of [true, false]) {

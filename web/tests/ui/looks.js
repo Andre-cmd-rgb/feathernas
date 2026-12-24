@@ -55,6 +55,8 @@ async function pages(look, dark, [w, h]) {
 	const tall = () => W.document.documentElement.scrollHeight;
 	n.live.volumes = [[2e11, 9e11]]; n.live.rev = 'a'; await wait(1200); look2('home');
 	if (w > 1000) ok(tall() <= h, name + 'Home fits', [tall(), h]);
+	const cut = [...W.document.querySelectorAll('.says *, .num, .store p, .speeds span')].filter(e => e.checkVisibility() && e.scrollWidth > e.clientWidth + 1 && W.getComputedStyle(e).display !== 'inline').map(e => e.textContent); ok(!cut.length, name + 'nothing beside a number is cut off', cut);
+	W.document.querySelector('#ring-mem').click(); await wait(200); look2('a curve'); ok(W.document.querySelector('.peek').getBoundingClientRect().bottom <= h + 1, name + 'the curve of a ring is on the screen'); run('closeAll()');
 
 	// Four things that need attention, and one to know
 	const note = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.';
