@@ -193,6 +193,8 @@ pub struct Entry {
     pub place: String,
     pub size: u64,
     pub finished: u64,
+    /// The magnet link, until it is ready. It waits here while Transmission is not there, or has forgotten it
+    pub link: String,
 }
 
 impl Entry {
@@ -206,6 +208,7 @@ impl Entry {
             "place": Json::str(&self.place),
             "size": Json::num(self.size),
             "finished": Json::num(self.finished),
+            "link": Json::str(&self.link),
         }
     }
 
@@ -221,10 +224,15 @@ impl Entry {
             place: text("place"),
             size: number("size"),
             finished: number("finished"),
+            link: text("link"),
         })
     }
-}
 
+    /// Its link waits for Transmission
+    pub fn can_wait(&self) -> bool {
+        self.stage == Stage::Loading && !self.link.is_empty()
+    }
+}
 
 /// What `feather-ctl` does for downloads, `feather-ctl torrents ...`
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,8 +241,8 @@ pub enum Do {
     Off,
     Set(Vec<(String, String)>),
     // The rest belongs to `featherd` itself, the page cannot ask for it
-    /// Where something goes that Transmission is about to load, or goes now instead
-    Add { id: String, share: String, path: String },
+    /// Where something goes that Transmission is about to load, or goes now instead. `link` is empty for a .torrent file
+    Add { id: String, share: String, path: String, link: String },
     /// It is complete: gives the files to the account of all shared files, when all of them are on the disk
     Take { id: String },
     /// They have got this name in their folder
@@ -261,7 +269,14 @@ impl Do {
                 }
                 Do::Set(v)
             }
-            ["add", i, share, path] => Do::Add { id: id(i)?, share: names::share(share)?.to_string(), path: below(path)?.to_string() },
+            ["add", i, share, path, link @ ..] if link.len() < 2 => {
+                let link = match link.first().map(|l| magnet(l)).transpose()? {
+                    Some(m) if m.id == *i => m.link,
+                    None => String::new(),
+                    _ => return Err(BAD),
+                };
+                Do::Add { id: id(i)?, share: names::share(share)?.to_string(), path: below(path)?.to_string(), link }
+            }
             ["take", i] => Do::Take { id: id(i)? },
             ["placed", i, size, name] if (1..=255).contains(&name.len()) && !name.contains('/') => {
                 Do::Placed { id: id(i)?, size: size.parse().map_err(|_| BAD)?, name: name.to_string() }
@@ -277,7 +292,8 @@ impl Do {
             Do::On => own(&["on"]),
             Do::Off => own(&["off"]),
             Do::Set(v) => std::iter::once("set".to_string()).chain(v.iter().map(|(k, x)| format!("{k}={x}"))).collect(),
-            Do::Add { id, share, path } => own(&["add", id, share, path]),
+            Do::Add { id, share, path, link } if link.is_empty() => own(&["add", id, share, path]),
+            Do::Add { id, share, path, link } => own(&["add", id, share, path, link]),
             Do::Take { id } => own(&["take", id]),
             Do::Placed { id, size, name } => own(&["placed", id, &size.to_string(), name]),
             Do::Forget { id } => own(&["forget", id]),
@@ -299,12 +315,15 @@ pub fn good_id(s: &str) -> bool {
 }
 
 /// A magnet link, reduced to what is needed: the number, the name and the trackers. Everything else could make the NAS
-/// ask other addresses that somebody has written into the link.
+/// ask other addresses that somebody has written into the link. What does not fit is left out, one tracker is enough.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Magnet {
     pub id: String,
     pub link: String,
 }
+
+/// Up to 200 of them are in our list, and one has to fit into a request to `feather-ctl`
+const LONGEST: usize = 2000;
 
 pub fn magnet(link: &str) -> Res<Magnet> {
     const NO: Msg = Msg::Borrowed("This is not a magnet link. It begins with magnet:?xt=");
@@ -328,7 +347,7 @@ pub fn magnet(link: &str) -> Res<Magnet> {
                 }
                 newer |= low.starts_with("urn:btmh:");
             }
-            "dn" | "tr" => rest.push_str(&format!("&{key}={v}")),
+            "dn" | "tr" if rest.len() + v.len() < LONGEST => rest.push_str(&format!("&{key}={v}")),
             _ => {}
         }
     }
@@ -373,12 +392,13 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "placed|ID|5|x \"y\"", "forget|ID"] {
+        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "add|ID|Films||magnet:?xt=urn:btih:ID&dn=A+b&tr=http%3A%2F%2Ft", "placed|ID|5|x \"y\"", "forget|ID"] {
             let a = a.replace("ID", ID);
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Do::parse(&v).unwrap().args(), v);
         }
-        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "placed|ID|5|a/b", "placed|ID|-1|a", "placed|ID|1|"] {
+        let other = "add|ID|x||magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "add|ID|x||", other, "add|ID|x||magnet:?xt=urn:btih:ID|x", "placed|ID|5|a/b", "placed|ID|-1|a", "placed|ID|1|"] {
             let a = a.replace("ID", ID);
             assert!(Do::parse(&a.split('|').collect::<Vec<_>>()).is_err(), "{a:?} must be refused");
         }
@@ -401,7 +421,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip() {
-        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7 };
+        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7, link: "magnet:?x".into() };
         let j = obj! { "list": Json::Arr(vec![e.json(), obj! { "id": Json::str("../x"), "stage": Json::str("ready") }, Json::Null]) };
         assert_eq!(list(&Json::parse(&j.text()).unwrap()), [e]);
     }
@@ -416,6 +436,10 @@ mod tests {
         for bad in ["", "magnet:?", "magnet:?xt=urn:btih:123", "http://x/a.torrent", "magnet:?xt=urn:sha1:HMSFKBGPL4I3XW7BEAOOU2TL6RNO4G6A", "magnet:?xt=urn:btih:HMSFKBGPL4I3XW7BEAOOU2TL6RNO4G61", "é"] {
             assert!(magnet(bad).is_err(), "{bad:?}");
         }
+        // Many trackers: as many as fit, and what is left is a link that passes again
+        let many = magnet(&format!("magnet:?xt=urn:btih:{ID}&dn=x{}", "&tr=udp%3A%2F%2Ftracker.example%3A1337".repeat(150))).unwrap();
+        assert!(many.link.len() < LONGEST + 100 && many.link.matches("&tr=").count() > 40, "{}", many.link);
+        assert_eq!(magnet(&many.link).unwrap(), many);
         assert!(magnet("magnet:?xt=urn:btmh:1220caf1").unwrap_err().contains("v2"));
     }
 }

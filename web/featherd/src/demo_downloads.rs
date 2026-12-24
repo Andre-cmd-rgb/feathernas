@@ -1,7 +1,7 @@
 //! Made-up downloads for `--demo`. They move, so that the page can be built and looked at. The checks are the real ones.
 
 use crate::api::App;
-use crate::downloads::{words, Act, Done, Loads, Moment, RESERVE};
+use crate::downloads::{name, words, Act, Done, Loads, Moment, NOT_NOW, OFF, RESERVE};
 use feather_common::json::Json;
 use feather_common::torrents::{self, After, Entry, Set, Stage};
 use feather_common::{obj, Res};
@@ -32,6 +32,13 @@ struct Inner {
     all: Vec<One>,
     /// Switched on a moment ago
     since: Option<Instant>,
+}
+
+impl Inner {
+    /// Nothing goes in or out
+    fn dead(&self) -> bool {
+        matches!(self.kind.as_str(), "failed" | "offline" | "waiting")
+    }
 }
 
 pub struct DemoLoads(Mutex<Inner>);
@@ -96,13 +103,15 @@ impl DemoLoads {
             e: Entry {
                 id: id(n), share: "Films".into(), path: String::new(), added: t - 9000 + n * 60, stage,
                 place: if stage == Stage::Ready { name.into() } else { String::new() }, size, finished: if stage == Stage::Ready { t - 40_000 } else { 0 },
+                // Nobody else could say the names then
+                link: if kind == "failed" { format!("magnet:?dn={}", name.replace(' ', "+")) } else { String::new() },
             },
             name: name.into(), size, have, speed: 0, given: 0, partners: 0, status, files: 1, error: "", since: Instant::now(),
         };
         let all = vec![
             One { files: 12, ..one(1, "Maps of the Alps", 2 * GB, 2 * GB, 0, Stage::Ready) },
             One { given: 14 * GB / 10, partners: 4, ..one(2, "debian-13.3.0-amd64-DVD-1.iso", 37 * GB / 10, 37 * GB / 10, 6, Stage::Ready) },
-            One { error: "Permission denied (/files/x)", ..one(3, "Old radio plays", 700_000_000, 90_000_000, 0, Stage::Loading) },
+            One { error: "I/O error", ..one(3, "Old radio plays", 700_000_000, 90_000_000, 0, Stage::Loading) },
             One { files: 214, ..one(4, "All of Bach", 29 * GB / 10, 12 * GB / 10, 0, Stage::Loading) },
             one(5, "Tears of Steel 4K", 6 * GB, 0, 3, Stage::Loading),
             One { files: 0, ..one(6, "Sintel", 0, 0, 4, Stage::Loading) },
@@ -114,14 +123,20 @@ impl DemoLoads {
             "offline" => "open",
             _ => "vpn",
         };
-        DemoLoads(Mutex::new(Inner { set, network, kind: kind.into(), all, since: None }))
+        let mut i = Inner { set, network, kind: kind.into(), all, since: None };
+        if i.dead() {
+            for o in &mut i.all {
+                (o.speed, o.partners) = (0, 0);
+            }
+        }
+        DemoLoads(Mutex::new(i))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         let mut i = self.0.lock().unwrap();
-        let after = i.set.after;
+        let (after, dead) = (i.set.after, i.dead());
         for o in &mut i.all {
-            if o.e.stage == Stage::Loading && o.status == 4 && o.size == 0 && o.since.elapsed().as_secs() > 25 {
+            if !dead && o.e.stage == Stage::Loading && o.status == 4 && o.size == 0 && o.since.elapsed().as_secs() > 25 {
                 // Somebody was found
                 (o.size, o.files, o.partners, o.speed, o.since) = (12 * GB / 10, 2, 2, 6_000_000, Instant::now());
             }
@@ -166,7 +181,9 @@ impl Loads for DemoLoads {
             },
             service: obj! { "state": Json::str(service.0), "text": Json::str(service.1) },
             vpn,
-            torrents: Some(i.all.iter().filter(|o| o.e.stage != Stage::Ready || o.status != 0).map(One::json).collect()),
+            // Without a way out Transmission may never have been loaded. Then new links only wait on our own list
+            torrents: Some(i.all.iter().filter(|o| (o.e.stage != Stage::Ready || o.status != 0) && !(i.dead() && o.e.can_wait())).map(One::json).collect())
+                .filter(|_| i.kind != "failed"),
             free: Some(if i.kind == "full" { RESERVE / 2 } else { 727_400_000_000 }),
             route: i.kind != "offline",
             ..Default::default()
@@ -195,23 +212,25 @@ impl Loads for DemoLoads {
                 done
             }
             Act::Add { .. } | Act::File { .. } => {
-                let (name, id, to) = match a {
+                if !i.set.on {
+                    return Err(OFF.into());
+                }
+                let (link, id, to) = match a {
                     Act::Add { link, to } => {
                         let m = torrents::magnet(&link)?;
-                        let name = m.link.split('&').find_map(|p| p.strip_prefix("dn=")).unwrap_or("A new download").replace(['+', '%'], " ");
-                        (name, m.id, to)
+                        (m.link, m.id, to)
                     }
-                    Act::File { data, to } => ("From a file".into(), id(1000 + data.len() as u64), to),
+                    Act::File { .. } if i.kind == "failed" => return Err(NOT_NOW.into()),
+                    Act::File { data, to } => (String::new(), id(1000 + data.len() as u64), to),
                     _ => return done,
                 };
                 if i.all.iter().any(|o| o.e.id == id) {
                     return Ok(("This is on the list already.".into(), Some(id)));
                 }
                 let (share, path) = to.as_ref().map_or(Ok(standard), words)?;
-                i.all.push(One {
-                    e: Entry { id: id.clone(), share, path, added: now(), ..Default::default() },
-                    name, size: 0, have: 0, speed: 0, given: 0, partners: 0, status: 4, files: 0, error: "", since: Instant::now(),
-                });
+                let e = Entry { id: id.clone(), share, path, added: now(), link, ..Default::default() };
+                let name = name(&e);
+                i.all.push(One { e, name, size: 0, have: 0, speed: 0, given: 0, partners: 0, status: 4, files: 0, error: "", since: Instant::now() });
                 Ok((String::new(), Some(id)))
             }
             Act::Pause(id) => {
