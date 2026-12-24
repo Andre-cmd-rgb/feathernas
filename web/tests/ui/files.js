@@ -2,13 +2,14 @@
 async function test() {
 	const T0 = 1798106400; // today, by the clock of this test's NAS
 	const tree = {
-		Photos: [['d', '2026', T0, 0], ['d', 'Private', T0 - 9e6, 0, { dad: 'none', robin: 'write' }], ['f', 'b.jpg', T0, 3e6], ['f', 'a10.jpg', T0 - 4e7, 2e9], ['f', 'a9.jpg', T0 - 9e7, 5], ['d', 'Recycle bin', T0, 0]],
+		Photos: [['d', '2026', T0, 0], ['d', 'Private', T0 - 9e6, 0, { own: true, from: 'Private', access: { dad: 'none', robin: 'write' }, shut: {}, rules: { dad: 'none', robin: 'write' }, unknown: 0 }], ['f', 'b.jpg', T0, 3e6], ['f', 'a10.jpg', T0 - 4e7, 2e9], ['f', 'a9.jpg', T0 - 9e7, 5], ['d', 'Recycle bin', T0, 0]],
 		'Photos/2026': [['f', 'one.txt', T0, 1]],
 		'Photos/2026/odd': ['["f","<b>bold</b>",1,1]', '["f","two\\nlines",1,1]', '["f","x\\u202egpj.exe",1,1]', '["f","caf\\udce9",1,1]', '["d","\\udcff\\udcc3",1,0]', '["f","ä 😀 %41~#?&=+",1,1]'],
 		'Photos/Recycle bin': [['f', 'old.txt', T0, 1]],
 		Large: Array.from({ length: 100000 }, (_, i) => `["f","IMG_${i}.jpg",${T0 - i},${i * 7919 % 100003}]`),
 	};
-	const did = [];
+	const did = [], rights = {};
+	nas.state.conf.can_rules = true;
 	let gone = null, can = 'write', bin = true, taken = [], stopped = 0;
 	nas.state.conf.shares = [nas.state.conf.shares[0], { ...nas.state.conf.shares[0], name: 'Large', path: '/srv/data/Large', bin: false }];
 	nas.live.rev = 'more';
@@ -17,7 +18,7 @@ async function test() {
 		const raw = body.split('&').map(p => p.split('=')), q = k => raw.filter(p => p[0] === k).map(p => decode(p[1]));
 		const path = q('path')[0], word = q('do')[0];
 		did.push([word, path, ...raw.filter(p => !['do', 'path'].includes(p[0])).map(p => p.join('='))].filter(x => x !== undefined).join(' '));
-		if (word === 'list') return [{ can, bin, free: 5e11, who: { dad: 'read', robin: 'write' } }, ...(tree[path] || []), tree[path] ? { ok: true } : { ok: false, text: 'It is not there any more.' }];
+		if (word === 'list') return [{ can, bin, free: 5e11, rights: rights[path] || { own: false, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...(tree[path] || []), tree[path] ? { ok: true } : { ok: false, text: 'It is not there any more.' }];
 		if (word === 'count') {
 			await wait(300);
 			if (signal?.aborted) { stopped++; throw new DOMException('', 'AbortError'); }
@@ -102,10 +103,24 @@ async function test() {
 	did.length = 0; $('#files').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await menu('b.jpg', 'Download'); await wait(100); ok(did.at(-1) === 'get Photos', 'everything is the folder itself', did);
 
 	// Own rules
-	did.length = 0; press('2026'); await menu('2026', 'Who can use it');
-	const [dad] = all('dialog .pick'); ok(all('dialog .pick').every(p => p.disabled) && dad.value === 'read', 'without own rules one sees those from above');
-	$('dialog [role=switch]').click(); ok(!dad.disabled, 'own rules'); dad.click(); await wait(50); key('Home'); key('Enter'); by('Save').click(); await wait(200);
-	ok(did[0] === 'rules Photos/2026 own=1 who=dad%3Dnone who=robin%3Dwrite', 'are sent as a whole', did);
+	sent.length = 0; press('2026'); await menu('2026', 'Who can use it');
+	const [dad] = all('dialog .pick'); ok(all('dialog .pick').every(p => p.disabled) && dad.value === 'read' && /Else the same as Photos/.test($('dialog').textContent), 'without own rules one sees those from above');
+	$('dialog [role=switch]').click(); ok(!dad.disabled && dad.value === 'read' && /count at once/.test($('dialog').textContent), 'own rules begin with what counts now'); dad.click(); await wait(50); key('Home'); key('Enter'); by('Save').click(); await wait(200);
+	ok(sent.join() === 'folder access Photos 2026 dad=none robin=write', 'and are sent as a whole', sent);
+	sent.length = 0; press('Private'); await menu('Private', 'Who can use it'); by('Save').click(); await wait(100); ok(!sent.length && !$('dialog'), 'nothing is sent if nothing was changed', sent);
+	await menu('Private', 'Who can use it'); $('dialog [role=switch]').click(); ok(all('dialog .pick')[0].value === 'read', 'switched off, one sees what will count then'); by('Save').click(); await wait(200);
+	ok(sent.join() === 'folder same Photos Private', 'the same as above again', sent);
+	rights['Photos/2026'] = { own: true, from: '2026', access: { dad: 'none', robin: 'write' }, shut: {}, rules: { dad: 'none', robin: 'write' }, unknown: 0 };
+	tree['Photos/2026'].unshift(['d', 'For dad', T0, 0, { own: true, from: '2026/For dad', access: { dad: 'none', robin: 'write' }, shut: { dad: '2026' }, rules: { dad: 'write', robin: 'write' }, unknown: 0 }], ['d', 'Old', T0, 0, { own: true, from: '2026/Old', access: { dad: 'none', robin: 'none' }, shut: {}, rules: { dad: 'none', robin: 'none' }, unknown: 2 }], ['d', 'Plain', T0, 0]);
+	sent.length = 0; await go('folders/Photos/2026'); await wait(200);
+	if (!small) ok(/Same as 2026/.test(at('Plain').textContent) && /Nobody/.test(at('Old').textContent), 'the line says whose rules count', [at('Plain').textContent, at('Old').textContent]);
+	press('For dad'); await menu('For dad', 'Who can use it');
+	ok(/2026 is closed for dad/.test($('dialog').textContent) && all('dialog .pick').length === 1, 'closed above is closed below, and the window says which folder', $('dialog').textContent);
+	all('dialog .pick')[0].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
+	press('Old'); await menu('Old', 'Who can use it'); ok(/Nobody\. Choose again who may use it/.test($('dialog').textContent), 'rules for people who are gone'); key('Escape'); await wait(50);
+	press('Plain'); await menu('Plain', 'Who can use it'); ok(/2026 is closed for dad/.test($('dialog').textContent), 'also without rules of its own'); key('Escape'); await wait(50);
+	nas.state.conf.can_rules = false; nas.live.rev += 'x'; await wait(2500); press('Plain'); await menu('Plain'); ok(!by('Who can use it') && !/Same as/.test($('.list').textContent), 'a system without such rules does not offer them'); key('Escape');
+	nas.state.conf.can_rules = true; nas.live.rev += 'x'; await wait(2500); await go('folders/Photos'); await wait(200);
 
 	// Uploads
 	const sends = [];

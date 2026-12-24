@@ -8,8 +8,8 @@ use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 5] = b"FTHR1";
 const MAX_ARGS: usize = 72;
-/// Also a whole sentence: `note read TEXT` sends back a note of the NAS
-const MAX_ARG: usize = 1000;
+/// Also a whole sentence (`note read TEXT`) or the path of a folder (`folder access SHARE PATH`)
+const MAX_ARG: usize = 4000;
 const MAX_STDIN: usize = 512;
 const MAX_ANSWER: usize = 4096;
 
@@ -115,7 +115,7 @@ mod tests {
         ] {
             assert!(read_request(&mut &b[..]).is_err(), "{b:?}");
         }
-        let long = vec!["x".repeat(1001)];
+        let long = vec!["x".repeat(4001)];
         assert!(send_request(&mut vec![], &long, "").is_err());
         assert!(send_request(&mut vec![], &[], &"x".repeat(513)).is_err());
     }

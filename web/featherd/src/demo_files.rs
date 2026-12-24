@@ -1,6 +1,6 @@
 //! Made-up files for `--demo` and for tests. They live in memory. Not part of the program for the NAS.
 
-use crate::files::{good_name, Arriving, Done, Entry, How, Name, Reader, Spot, Store, Sum, Visit};
+use crate::files::{good_name, Arriving, Done, Entry, How, Name, Reader, Rights, Spot, Store, Sum, Visit};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
 use std::io::{self, Cursor, Write};
@@ -21,6 +21,8 @@ struct Node {
     e: Entry,
     kids: Vec<Node>,
     data: Vec<u8>,
+    /// Rules of its own
+    rules: Option<Access>,
 }
 
 impl Node {
@@ -51,7 +53,7 @@ impl Node {
 
     /// Only what its own rules say. Those above were looked at before
     fn open_to(&self, me: &str) -> bool {
-        self.e.rules.as_ref().is_none_or(|r| r.iter().any(|(u, l)| u == me && *l != Level::None))
+        self.rules.as_ref().is_none_or(|r| r.iter().any(|(u, l)| u == me && *l != Level::None))
     }
 }
 
@@ -64,7 +66,7 @@ fn photos(first: u64, count: u64, days: i64) -> Vec<Node> {
 fn first_files() -> Vec<(String, Node)> {
     let (dir, file) = (Node::dir, |n: &str, d, s| Node::file(n, d, s));
     let only_me = |mut n: Node| {
-        n.e.rules = Some(vec![("dad".into(), Level::None), ("robin".into(), Level::Write), ("sam".into(), Level::None)]);
+        n.rules = Some(vec![("dad".into(), Level::None), ("robin".into(), Level::Write), ("sam".into(), Level::None)]);
         n
     };
     let text = |n: &str, d, t: &str| {
@@ -176,6 +178,18 @@ impl DemoFiles {
         f(walk_to(&mut t[i].1, &at.path).ok_or(GONE)?)
     }
 
+    /// `folder access` and `folder same`. `rules` are for this path in the share
+    pub fn set_rules(&self, share: &str, path: &str, rules: Option<Access>) -> Res<()> {
+        let at = Spot { share: share.into(), path: path.split('/').map(|p| p.as_bytes().to_vec()).collect() };
+        self.with(&at, |n| {
+            if !n.e.dir {
+                return Err("Only folders have rules.".into());
+            }
+            n.rules = rules;
+            Ok(())
+        })
+    }
+
     fn parent(at: &Spot) -> (Spot, &[u8]) {
         let (last, up) = at.path.split_last().expect("never the share itself");
         (Spot { share: at.share.clone(), path: up.to_vec() }, last)
@@ -215,25 +229,34 @@ impl DemoFiles {
 }
 
 impl Store for DemoFiles {
-    fn rules(&self, at: &Spot) -> Res<Access> {
-        let mut rules = self.share(at)?.1;
+    fn rights(&self, at: &Spot) -> Res<Rights> {
+        let mut r = Rights { access: self.share(at)?.1, ..Default::default() };
         let (t, i) = self.root(at)?;
         let mut n = &t[i].1;
-        for p in &at.path {
+        for (k, p) in at.path.iter().enumerate() {
             n = &n.kids[n.kid(p).ok_or(GONE)?];
-            if let Some(r) = &n.e.rules {
-                // Somebody who was added later is not in the list yet
-                rules = rules.iter().map(|(u, _)| (u.clone(), r.iter().find(|x| x.0 == *u).map_or(Level::None, |x| x.1))).collect();
+            if !n.e.dir {
+                break;
+            }
+            // Closed above is closed below
+            for (u, l) in &r.access {
+                if *l == Level::None && !r.shut.iter().any(|s| s.0 == *u) {
+                    r.shut.push((u.clone(), at.path[..k].to_vec()));
+                }
+            }
+            (r.own, r.rules, r.unknown) = (n.rules.is_some(), n.rules.clone(), 0);
+            if let Some(rules) = &n.rules {
+                r.from = at.path[..=k].to_vec();
+                let known = |u: &String| r.access.iter().any(|a| a.0 == *u);
+                r.unknown = rules.iter().filter(|x| !known(&x.0)).count() as u32;
+                let level = |u: &String| rules.iter().find(|x| x.0 == *u).map_or(Level::None, |x| x.1);
+                let shut = |u: &String| r.shut.iter().any(|s| s.0 == *u);
+                // Somebody who was added later is not in the list
+                r.access = r.access.iter().map(|(u, _)| (u.clone(), if shut(u) { Level::None } else { level(u) })).collect();
+                r.rules = Some(r.access.iter().map(|(u, _)| (u.clone(), level(u))).collect());
             }
         }
-        Ok(rules)
-    }
-
-    fn set_rules(&self, at: &Spot, rules: Option<Access>) -> Res<()> {
-        self.with(at, |n| {
-            n.e.rules = rules;
-            Ok(())
-        })
+        Ok(r)
     }
 
     fn free(&self, _: &Spot) -> Option<u64> {
@@ -246,8 +269,11 @@ impl Store for DemoFiles {
     }
 
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()> {
-        let all = self.with(at, |n| Ok(n.kids.iter().map(|k| k.e.clone()).collect::<Vec<_>>()))?;
-        let _ = all.iter().all(each);
+        let mut all = self.with(at, |n| Ok(n.kids.iter().map(|k| (k.rules.is_some(), k.e.clone())).collect::<Vec<_>>()))?;
+        for (_, e) in all.iter_mut().filter(|a| a.0) {
+            e.rights = Some(Box::new(self.rights(&at.with(&e.name))?));
+        }
+        let _ = all.iter().map(|a| &a.1).all(each);
         Ok(())
     }
 
@@ -395,7 +421,7 @@ impl Arriving for Arrives<'_> {
         let e = Entry { time: time.unwrap_or_else(|| self.files.now()), size: self.size, ..Default::default() };
         self.files.with(&up, |d| {
             let name = free_name(d, &name);
-            d.kids.push(Node { e: Entry { name: name.clone(), ..e }, data: self.data, kids: vec![] });
+            d.kids.push(Node { e: Entry { name: name.clone(), ..e }, data: self.data, ..Default::default() });
             Ok(Done::Yes(name))
         })
     }

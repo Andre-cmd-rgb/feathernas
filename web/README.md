@@ -111,7 +111,7 @@ shown as it is. An answer without a line with `ok` was cut off. Refused before a
 
 | `do=` | With | Lines of the answer |
 |---|---|---|
-| `list` | `path` | first `{"can":"write","who":{"dad":"read"},"bin":true,"free":727400000000}`, then one line per entry, in any order: `["d","Name",TIME,SIZE]` or `["f",...]`, then `{"ok":true}`. `can`: what I may do here (`none`, `read`, `write`). `who`: the rules that apply here. `bin`: the shared folder has a recycle bin. `free`: bytes, or `null`. A folder with rules of its own has them as a fifth value: `["d","Private",TIME,0,{"dad":"none","robin":"write"}]`. The first 100 entries are sent at once |
+| `list` | `path` | first `{"can":"write","bin":true,"free":727400000000,"rights":{...}}`, then one line per entry, in any order: `["d","Name",TIME,SIZE]` or `["f",...]`, then `{"ok":true}`. `can`: what I may do here (`none`, `read`, `write`). `bin`: the shared folder has a recycle bin. `free`: bytes, or `null`. `rights`: who can use this folder, see below. A folder **with rules of its own** has its `rights` as a fifth value; every other one has those of the folder that is listed. The first 100 entries are sent at once |
 | `count` | `path` | every quarter of a second `{"files":3,"folders":0,"bytes":10}`, at the end the same with `"ok":true`. After 60 s it ends with `"more":true` as well: "more than ..." |
 | `new` | `path` `name` | makes a folder. Fails if the name is taken |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
@@ -120,9 +120,25 @@ shown as it is. An answer without a line with `ok` was cut off. Refused before a
 | `undo` | `id` | takes back what one `del` has moved. `{"n":5}` while it works. The last 16 deletions are kept, in memory |
 | `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made, a name that is taken gets a number |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
-| `rules` | `path` `own=1` `who=dad=read`... | rules of its own for a folder, one `who` per person: `none`, `read`, `write`. `own=0`: the same as the folder above. Provisional, waits for `folder-rights.md` |
 
 The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed or deleted.
+
+### Who can use a folder
+`rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
+`{"own":true,"from":"Private","access":{"anna":"write","tv":"none"},"shut":{"tv":""},"rules":{"anna":"write","tv":"read"},"unknown":0}`
+
+| Field | Means |
+|---|---|
+| `own` | this folder has rules of its own |
+| `from` | the folder whose rules count here, as a path in the share. Empty: the shared folder itself |
+| `access` | what each person really can do here: `write`, `read`, `none` |
+| `shut` | for whom a folder above is closed, and which one. Closed above is closed below, whatever the rules here say |
+| `rules` | only with `own`, else `null`: what is stored, also for people in `shut` |
+| `unknown` | entries for people who do not exist any more |
+
+Changes go through `feather-ctl` like every other one, with `POST /api/do`: `folder access SHARE PATH anna=write tv=none` and `folder same
+SHARE PATH` (back to those of the folder above). `state.conf.can_rules` says whether this system can do it; without it the page
+does not offer it. A folder whose name has control characters or is not UTF-8 needs another name first.
 
 ### `GET /get/ID`
 One file as it is, anything else as a zip (`zip.rs`: written while it is sent, no compression, zip64, without the recycle
@@ -147,7 +163,7 @@ comes before the whole body was read, the server closes the connection. The file
 connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before.
 
 ### What the server side has to bring
-`Store` with `rules`, `set_rules`, `free`, `look`, `list`, `count`, `mkdir`, `rename`, `delete`, `restore`, `open`, `walk` and `create`
+`Store` with `rights`, `free`, `look`, `list`, `count`, `mkdir`, `rename`, `delete`, `restore`, `open`, `walk` and `create`
 (an `Arriving` that is dropped before `finish` must leave nothing). `me` is the person who is signed in: `count`, `walk` and
 `delete` skip folders that this person may not open. Known gaps that only a real `Store` shows:
 - `delete` returns one pair per thing that was moved. For a folder with very many files it should remember less.

@@ -17,7 +17,8 @@
 //! | `undo` | `id` | takes back what `del` did |
 //! | `back` | `path` `name`... | from the recycle bin to where it was |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
-//! | `rules` | `path` `own` `who`... | who can use a folder |
+//!
+//! Who can use a folder is changed with `POST /api/do`: `folder access` and `folder same`.
 //!
 //! Names of files are bytes. They travel in percent signs to us, and as JSON back: a byte that is not part of
 //! UTF-8 becomes `\udc80` to `\udcff`, so nothing gets lost and the page can send the same name again.
@@ -84,8 +85,49 @@ pub struct Entry {
     pub dir: bool,
     pub time: i64,
     pub size: u64,
-    /// Rules of its own. `None`: the same as the folder above
+    /// Only for a folder with rules of its own. The others have those of the folder they are in
+    pub rights: Option<Box<Rights>>,
+}
+
+/// Who can use a folder, and why. The page shows exactly this, see "Files" in web/README.md
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rights {
+    /// The folder has rules of its own
+    pub own: bool,
+    /// The folder whose rules count here, as a path in the share. Empty: the shared folder itself
+    pub from: Vec<Name>,
+    /// What each person really can do here
+    pub access: Access,
+    /// For whom a folder above is closed, and which one
+    pub shut: Vec<(String, Vec<Name>)>,
+    /// Only with `own`: what is stored, also for people in `shut`
     pub rules: Option<Access>,
+    /// Entries for people who do not exist any more
+    pub unknown: u32,
+}
+
+impl Rights {
+    pub fn level(&self, me: &str) -> Level {
+        self.access.iter().find(|(u, _)| u == me).map_or(Level::None, |(_, l)| *l)
+    }
+
+    fn write(&self, o: &mut String) {
+        o.push_str(&format!("{{\"own\":{},\"from\":", self.own));
+        quote_name(&self.from.join(&b'/'), o);
+        o.push_str(",\"access\":");
+        rules_json(&self.access).write(o);
+        o.push_str(",\"shut\":{");
+        for (i, (u, p)) in self.shut.iter().enumerate() {
+            o.push_str(if i > 0 { "," } else { "" });
+            quote(u, o);
+            o.push(':');
+            quote_name(&p.join(&b'/'), o);
+        }
+        o.push('}');
+        o.push_str(",\"rules\":");
+        self.rules.as_ref().map_or(Json::Null, rules_json).write(o);
+        o.push_str(&format!(",\"unknown\":{}}}", self.unknown));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -120,9 +162,8 @@ pub type Visit<'a> = dyn FnMut(&[Name], &Entry, Option<Reader>) -> io::Result<()
 
 /// Where the files are. `me` is the person who is signed in: folders they may not open are left out.
 pub trait Store {
-    /// The rules that apply to a folder: its own or those of the next one above
-    fn rules(&self, at: &Spot) -> Res<Access>;
-    fn set_rules(&self, at: &Spot, rules: Option<Access>) -> Res<()>;
+    /// Who can use a folder. For a file: the folder it is in
+    fn rights(&self, at: &Spot) -> Res<Rights>;
     fn free(&self, at: &Spot) -> Option<u64>;
     fn look(&self, at: &Spot) -> Res<Entry>;
     /// In any order, until `each` returns false
@@ -201,21 +242,18 @@ fn rules_json(a: &Access) -> Json {
     Json::Obj(a.iter().map(|(u, l)| (u.clone(), Json::str(l.name()))).collect())
 }
 
-/// `["d","Name",time,size,rules]`
+/// `["d","Name",time,size,rights]`
 fn line(e: &Entry, o: &mut String) {
     o.push_str(if e.dir { "[\"d\"," } else { "[\"f\"," });
     quote_name(&e.name, o);
     o.push_str(&format!(",{},{}", e.time, e.size));
-    if let Some(r) = &e.rules {
+    if let Some(r) = &e.rights {
         o.push(',');
-        rules_json(r).write(o);
+        r.write(o);
     }
     o.push_str("]\n");
 }
 
-fn level(rules: &Access, me: &str) -> Level {
-    rules.iter().find(|(u, _)| u == me).map_or(Level::None, |(_, l)| *l)
-}
 
 fn yes(j: Json) -> Response {
     Response::json(200, j.text())
@@ -237,13 +275,11 @@ struct Asked {
     to: Name,
     how: String,
     id: String,
-    who: Vec<String>,
-    own: bool,
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
-        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(), who: vec![], own: false,
+        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(),
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -254,8 +290,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "to" => a.to = Some(v).filter(|v| good_name(v))?,
             "how" => a.how = text(v)?,
             "id" => a.id = text(v)?,
-            "who" => a.who.push(text(v)?),
-            "own" => a.own = v == b"1",
+
             _ => return None,
         }
     }
@@ -265,7 +300,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
 impl App {
     fn can(&self, me: &str, at: &Spot, need: Level) -> Res<&dyn Store> {
         let store = self.store().ok_or("The files are not available.")?;
-        let have = level(&store.rules(at)?, me);
+        let have = store.rights(at)?.level(me);
         match (need, have) {
             (_, Level::None) => Err(NO_LOOK.into()),
             (Level::Write, Level::Read) => Err(NO_CHANGE.into()),
@@ -350,19 +385,7 @@ impl App {
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
             }
-            "rules" => {
-                let store = self.store().ok_or("The files are not available.")?;
-                if a.at.path.is_empty() || a.at.in_bin() {
-                    return Err(OLD_PAGE.into());
-                }
-                let mut rules = vec![];
-                for w in &a.who {
-                    let (u, l) = w.split_once('=').ok_or(OLD_PAGE)?;
-                    rules.push((feather_common::names::user(u)?.to_string(), Level::parse(l).ok_or(OLD_PAGE)?));
-                }
-                store.set_rules(&a.at, a.own.then_some(rules))?;
-                Ok(ok())
-            }
+
             _ => Err(OLD_PAGE.into()),
         }
     }
@@ -474,14 +497,17 @@ impl App {
         };
         match job {
             Job::List { at } => {
-                let rules = store.rules(at).unwrap_or_default();
+                let rights = store.rights(at).unwrap_or_default();
                 let head = obj! {
-                    "can": Json::str(level(&rules, me).name()),
-                    "who": rules_json(&rules),
+                    "can": Json::str(rights.level(me).name()),
                     "bin": Json::Bool(store.look(&Spot { share: at.share.clone(), path: vec![BIN.into()] }).is_ok_and(|e| e.dir)),
                     "free": Json::opt(store.free(at)),
                 };
-                writeln!(o, "{}", head.text())?;
+                let mut head = head.text();
+                head.truncate(head.len() - 1);
+                head.push_str(",\"rights\":");
+                rights.write(&mut head);
+                writeln!(o, "{head}}}")?;
                 let (mut n, mut s, mut bad) = (0u32, String::new(), None);
                 let r = store.list(at, &mut |e| {
                     s.clear();
@@ -672,6 +698,18 @@ mod tests {
         assert_eq!(q("ä😀".as_bytes()), "\"ä😀\"");
         // A lone surrogate written as UTF-8 is not UTF-8, so it cannot be mixed up with a strange byte
         assert_eq!(q(b"\xed\xb2\x80"), "\"\\udced\\udcb2\\udc80\"");
+    }
+
+    #[test]
+    fn rights_as_the_page_reads_them() {
+        let all = |l| vec![("anna".to_string(), l), ("tv".to_string(), Level::None)];
+        let r = Rights {
+            own: true, from: vec![b"A\"b".to_vec(), b"\xff".to_vec()], access: all(Level::Write), shut: vec![("tv".into(), vec![])], rules: Some(all(Level::Read)), unknown: 1,
+        };
+        let mut o = String::new();
+        r.write(&mut o);
+        assert_eq!(o, "{\"own\":true,\"from\":\"A\\\"b/\\udcff\",\"access\":{\"anna\":\"write\",\"tv\":\"none\"},\"shut\":{\"tv\":\"\"},\"rules\":{\"anna\":\"read\",\"tv\":\"none\"},\"unknown\":1}");
+        assert_eq!((r.level("anna"), r.level("tv"), r.level("nobody")), (Level::Write, Level::None, Level::None));
     }
 
     #[test]
