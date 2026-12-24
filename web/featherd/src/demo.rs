@@ -71,6 +71,7 @@ pub struct Demo {
     start: Instant,
     inner: Arc<Mutex<Inner>>,
     pub files: DemoFiles,
+    pub loads: crate::demo_downloads::DemoLoads,
 }
 
 fn sine(ms: u128, period: u64) -> u64 {
@@ -150,7 +151,7 @@ impl Demo {
             let all = shares::list(&i.conf, &i.users).into_iter();
             all.map(|s| (i.bins.contains(&s.name), s)).map(|(bin, s)| (s.name, s.path, s.access, bin)).collect()
         });
-        Demo { start: Instant::now(), inner, files }
+        Demo { start: Instant::now(), inner, files, loads: crate::demo_downloads::DemoLoads::new(kind) }
     }
 
     /// Also finishes work whose time is over.
@@ -576,6 +577,7 @@ impl Demo {
             Cmd::PowerRestart | Cmd::PowerOff | Cmd::RescueOnce | Cmd::UpdatesUndo => {
                 Err("This is only a demo, there is no NAS to restart.".into())
             }
+            Cmd::Torrents(_) => Err("Downloads have a page of their own.".into()),
             Cmd::DisksScan => {
                 i.looked.get_or_insert_with(Instant::now);
                 ok

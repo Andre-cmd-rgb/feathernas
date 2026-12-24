@@ -1,0 +1,470 @@
+//! Downloads (torrents): what the page may ask, and how the answer is put together. The page's side is described in
+//! `web/README.md`, the whole in `common/src/torrents.rs`.
+//!
+//! | Request | Does |
+//! |---|---|
+//! | `GET /api/downloads` | everything the page shows, asked every two seconds while it is open |
+//! | `POST /api/downloads` | one change, the word is in the field `do` |
+//! | `POST /api/torrent` | a .torrent file as it is. Where it goes may be in the header `X-Feather-File` |
+
+use crate::api::App;
+use crate::files::{Entry as FileEntry, Spot};
+use crate::http::{raw_form, Conn, Request, Response};
+use feather_common::json::Json;
+use feather_common::shares::Level;
+use feather_common::torrents::{self, good_id, After, Entry, Stage};
+use feather_common::{obj, Res};
+use std::collections::HashMap;
+
+pub const GET: &str = "/api/downloads";
+/// The largest real ones have about 2 MB. In the memory of the NAS it needs several times its size for a moment
+const MAX_FILE: u64 = 4 << 20;
+/// With less than this nothing is loaded any more, so that other people can still save their files
+pub const RESERVE: u64 = 5_000_000_000;
+const OLD_PAGE: &str = "Load the page again.";
+const OFFLINE: &str = "The NAS has no way to the internet. If its cable goes to a PC, plug it into your router instead.";
+const FULL: &str = "The disk is nearly full. Everything goes on when there are 5 GB free again.";
+
+/// What the page can do
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    On,
+    Off,
+    Add { link: String, to: Option<Spot> },
+    File { data: Vec<u8>, to: Option<Spot> },
+    /// `None`: all that are not ready
+    Pause(Option<String>),
+    Go(Option<String>),
+    Remove { id: String, files: bool },
+    /// Takes all that are ready off the list
+    Clear,
+    Folder { id: String, to: Spot },
+    /// A new standard folder, and settings for `feather-ctl torrents set`
+    Set { to: Option<Spot>, rest: Vec<(String, String)> },
+}
+
+/// A sentence, and the number of what was added
+pub type Done = (String, Option<String>);
+
+pub trait Loads {
+    /// `None`: this system knows nothing about downloads
+    fn view(&self, app: &App) -> Option<Json>;
+    /// How many are loading right now, for the menu. `None`: switched off
+    fn loading(&self) -> Option<u64>;
+    /// Every folder in it was checked: it exists, and the owner may write there
+    fn act(&self, app: &App, me: &str, a: Act) -> Res<Done>;
+}
+
+fn act(body: &[u8]) -> Option<Act> {
+    let (mut word, mut link, mut id, mut files, mut share, mut path) = (String::new(), None, None, None, None, None);
+    let mut rest = vec![];
+    for (k, v) in raw_form(body, 12)? {
+        let v = String::from_utf8(v).ok()?;
+        let slot = match k.as_str() {
+            "do" if word.is_empty() => {
+                word = v;
+                continue;
+            }
+            "link" => &mut link,
+            "id" => &mut id,
+            "files" => &mut files,
+            "share" => &mut share,
+            "path" => &mut path,
+            "speed" | "up" | "after" => {
+                rest.push((k, v));
+                continue;
+            }
+            _ => return None,
+        };
+        // Each at most once
+        if slot.replace(v).is_some() {
+            return None;
+        }
+    }
+    let to = match (share, path) {
+        (None, None) => None,
+        (Some(s), p) => {
+            let p = p.unwrap_or_default();
+            feather_common::names::share(&s).ok()?;
+            torrents::below(&p).ok()?;
+            Some(Spot::new(&s, p.as_bytes()))
+        }
+        _ => return None,
+    };
+    let one = |id: Option<String>| id.filter(|i| good_id(i));
+    let one_or_all = |id: Option<String>| match id {
+        Some(i) if i == "all" => Some(None),
+        i => one(i).map(Some),
+    };
+    Some(match word.as_str() {
+        "on" => Act::On,
+        "off" => Act::Off,
+        "add" => Act::Add { link: link?, to },
+        "pause" => Act::Pause(one_or_all(id)?),
+        "go" => Act::Go(one_or_all(id)?),
+        "remove" => Act::Remove { id: one(id)?, files: matches!(files?.as_str(), "yes") },
+        "clear" => Act::Clear,
+        "folder" => Act::Folder { id: one(id)?, to: to? },
+        "set" if to.is_some() || !rest.is_empty() => Act::Set { to, rest },
+        _ => return None,
+    })
+}
+
+fn no(status: u16, text: &str) -> Response {
+    Response::json(status, obj! { "ok": Json::Bool(false), "text": Json::str(text) }.text())
+}
+
+/// A path as `feather-ctl` wants it. It has passed `torrents::below`, or comes from a header
+pub fn words(at: &Spot) -> Res<(String, String)> {
+    let path = String::from_utf8(at.inside()).map_err(|_| "Give this folder a name without strange signs first.")?;
+    torrents::below(&path)?;
+    Ok((at.share.clone(), path))
+}
+
+impl App {
+    pub fn downloads(&self) -> Response {
+        match self.loads().and_then(|l| l.view(self)) {
+            Some(j) => Response::json(200, j.text()),
+            None => no(404, "There is nothing here."),
+        }
+    }
+
+    pub fn change_downloads(&self, me: &str, body: &[u8]) -> Response {
+        match act(body) {
+            Some(a) => self.do_download(me, a),
+            None => no(400, OLD_PAGE),
+        }
+    }
+
+    pub fn torrent_file(&self, me: &str, r: &Request, c: &mut Conn) -> Response {
+        if r.length > MAX_FILE {
+            return no(413, "This file is too large for a .torrent file.");
+        }
+        let mut to = None;
+        for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 3)).unwrap_or_default() {
+            if k == "path" {
+                match crate::files::spot(&v) {
+                    Some(s) => to = Some(s),
+                    None => return no(400, OLD_PAGE),
+                }
+            }
+        }
+        let (mut data, mut buf) = (Vec::with_capacity(r.length as usize), vec![0; 16 * 1024]);
+        loop {
+            match c.piece(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => data.extend(&buf[..n]),
+                Err(_) => return no(400, "The upload was cut off."),
+            }
+        }
+        // Whether the rest is right, Transmission finds out. This is only for people who take the wrong file
+        if !(data.starts_with(b"d") && data.ends_with(b"e") && data.windows(6).any(|w| w == b"4:info")) {
+            return no(400, "This is not a .torrent file.");
+        }
+        self.do_download(me, Act::File { data, to })
+    }
+
+    fn do_download(&self, me: &str, a: Act) -> Response {
+        let go = || -> Res<Done> {
+            let to = match &a {
+                Act::Add { to, .. } | Act::File { to, .. } | Act::Set { to, .. } => to.as_ref(),
+                Act::Folder { to, .. } => Some(to),
+                _ => None,
+            };
+            if let Some(at) = to {
+                words(at)?;
+                let store = self.can(me, at, Level::Write)?;
+                if !at.path.is_empty() && !matches!(store.look(at), Ok(FileEntry { dir: true, .. })) {
+                    return Err("That folder does not exist any more.".into());
+                }
+            }
+            self.loads().ok_or("There is nothing here.")?.act(self, me, a)
+        };
+        match go() {
+            Ok((text, id)) => {
+                let mut j = obj! { "ok": Json::Bool(true), "text": Json::str(text) };
+                if let (Json::Obj(o), Some(id)) = (&mut j, id) {
+                    o.push(("id".into(), Json::Str(id)));
+                }
+                Response::json(200, j.text())
+            }
+            Err(t) => no(400, &t),
+        }
+    }
+}
+
+/// What everything looks like at one moment
+#[derive(Default)]
+pub struct Moment {
+    /// `/run/feather/downloads.json`, from `feather-ctl`
+    pub ours: Json,
+    /// `/run/feather/torrents.json`, from the service
+    pub service: Json,
+    pub vpn: Json,
+    /// What Transmission says. `None`: it does not answer
+    pub torrents: Option<Vec<Json>>,
+    /// Why something could not be put into its folder
+    pub trouble: HashMap<String, String>,
+    pub free: Option<u64>,
+    /// There is a way out of the home
+    pub route: bool,
+}
+
+/// A number between 0 and 1 in thousandths
+fn thousandths(j: &Json) -> u64 {
+    match j {
+        Json::Num(n) => (n.parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0) * 1000.0) as u64,
+        _ => 0,
+    }
+}
+
+pub fn number(t: &Json, key: &str) -> u64 {
+    // Sizes and counts are never below zero. What is, means "not known"
+    t.get(key).as_i64().map_or(0, |n| n.max(0) as u64)
+}
+
+pub fn is_complete(t: &Json) -> bool {
+    number(t, "size_when_done") > 0 && number(t, "left_until_done") == 0 && !matches!(number(t, "status"), 1 | 2)
+}
+
+/// When it is no longer shared: as much was given back, or the time is over
+pub fn has_given(t: &Json, e: &Entry, after: After, now: u64) -> bool {
+    after == After::None || number(t, "uploaded_ever") >= number(t, "size_when_done") || now > e.finished + after.seconds()
+}
+
+impl Moment {
+    /// The word for everything, and a sentence
+    fn state(&self) -> (&'static str, String) {
+        let text = |j: &Json| j.get("text").as_str().unwrap_or("").to_string();
+        if self.ours.get("on").as_bool() != Some(true) {
+            return ("off", String::new());
+        }
+        // Before anything about the tunnel: without the cable to the router nobody has to look at the VPN
+        if !self.route && !matches!(self.service.get("state").as_str(), Some("nodisk")) {
+            return ("offline", OFFLINE.into());
+        }
+        match self.service.get("state").as_str() {
+            Some("failed") => return ("failed", text(&self.service)),
+            Some("nodisk") => return ("nodisk", text(&self.service)),
+            Some("waiting") => return ("waiting", text(&self.service)),
+            Some("starting") if self.torrents.is_some() => {}
+            _ => return ("getting", String::new()),
+        }
+        let vpn = self.ours.get("network").as_str() != Some("open");
+        if vpn && self.vpn.get("state").as_str() != Some("up") {
+            return ("waiting", text(&self.vpn));
+        }
+        if self.is_full() {
+            return ("full", FULL.into());
+        }
+        ("on", String::new())
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.free.is_some_and(|f| f < RESERVE)
+    }
+
+    fn line(&self, e: &Entry, after: After) -> Json {
+        let none = Json::Null;
+        let t = self.torrents.iter().flatten().find(|t| t.get("hash_string").as_str() == Some(&e.id));
+        let v = t.unwrap_or(&none);
+        let status = number(v, "status");
+        let (size, down, partners) = (number(v, "size_when_done"), number(v, "rate_download"), number(v, "peers_connected"));
+        let have = size.saturating_sub(number(v, "left_until_done"));
+        let ready = e.stage == Stage::Ready;
+        let mut error = self.trouble.get(&e.id).cloned().unwrap_or_default();
+        // 3: something on this NAS. The others are about trackers, and there are other ways to find partners
+        if error.is_empty() && number(v, "error") == 3 && !ready {
+            let why = v.get("error_string").as_str().unwrap_or("");
+            error = if why.contains("No space") { "There is no room for it on the disk.".into() } else { format!("The NAS could not go on with it: {why}") };
+        }
+        if t.is_none() && !ready && self.torrents.is_some() && error.is_empty() {
+            error = "The NAS does not have this download any more. Remove it, and add it again.".into();
+        }
+        let state = match e.stage {
+            Stage::Ready if t.is_some() && status != 0 => "shared",
+            Stage::Ready => "ready",
+            _ if !error.is_empty() => "problem",
+            Stage::Taken => "moving",
+            Stage::Loading if t.is_none() => "waiting",
+            Stage::Loading => match status {
+                1 | 2 => "checking",
+                _ if is_complete(v) => "moving",
+                0 => "paused",
+                3 => "waiting",
+                _ if size == 0 || (partners == 0 && down == 0) => "looking",
+                _ => "loading",
+            },
+        };
+        let size = if ready && size == 0 { e.size } else { size };
+        let part = match state {
+            "checking" => thousandths(v.get("recheck_progress")),
+            _ if ready => 1000,
+            // Never "100 %" for something that is not complete
+            _ => (have * 1000).checked_div(size).unwrap_or(0),
+        };
+        let left = v.get("eta").as_u64().filter(|_| state == "loading");
+        let time = |n: u64| if n == 0 { Json::Null } else { Json::num(n) };
+        obj! {
+            "id": Json::str(&e.id),
+            "name": Json::str(v.get("name").as_str().unwrap_or(&e.place)),
+            "state": Json::str(state),
+            "percent": Json::Num(format!("{}.{}", part / 10, part % 10)),
+            "size": Json::num(size),
+            "have": Json::num(if ready { size } else { have }),
+            "down": Json::num(down),
+            "up": Json::num(number(v, "rate_upload")),
+            "left": Json::opt(left),
+            "partners": Json::num(partners),
+            "given": Json::num(number(v, "uploaded_ever")),
+            "files": Json::num(number(v, "file_count")),
+            "share": Json::str(&e.share),
+            "path": Json::str(&e.path),
+            "place": if ready { Json::str(&e.place) } else { Json::Null },
+            "added": time(e.added),
+            "finished": time(e.finished),
+            "until": if state == "shared" { Json::num(e.finished + after.seconds()) } else { Json::Null },
+            "error": Json::str(if state == "problem" { &error } else { "" }),
+        }
+    }
+
+    pub fn json(&self) -> Option<Json> {
+        if self.ours == Json::Null {
+            return None;
+        }
+        let (state, text) = self.state();
+        let after = self.ours.get("set").get("after").as_str().and_then(After::parse).unwrap_or_default();
+        let mut all = if state == "off" { vec![] } else { torrents::list(&self.ours) };
+        // The newest first. They are added at the end
+        all.reverse();
+        all.sort_by_key(|e| std::cmp::Reverse(e.added));
+        let sum = |key: &str| self.torrents.iter().flatten().map(|t| number(t, key)).sum::<u64>();
+        Some(obj! {
+            "state": Json::str(state),
+            "text": Json::str(text),
+            "network": self.ours.get("network").clone(),
+            "vpn": self.vpn.clone(),
+            "down": Json::num(sum("rate_download")),
+            "up": Json::num(sum("rate_upload")),
+            "free": Json::opt(self.free),
+            "set": self.ours.get("set").clone(),
+            "list": Json::Arr(all.iter().map(|e| self.line(e, after)).collect()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn what_the_page_may_ask() {
+        let films = || Spot::new("Films", b"2026/In");
+        for (body, want) in [
+            ("do=on", Some(Act::On)),
+            ("do=add&link=magnet%3A%3Fxt%3Dx%26dn%3Dy", Some(Act::Add { link: "magnet:?xt=x&dn=y".into(), to: None })),
+            ("do=add&link=x&share=Films&path=2026/In", Some(Act::Add { link: "x".into(), to: Some(films()) })),
+            ("do=pause&id=all", Some(Act::Pause(None))),
+            (&format!("do=go&id={A}")[..], Some(Act::Go(Some(A.into())))),
+            (&format!("do=remove&id={A}&files=yes")[..], Some(Act::Remove { id: A.into(), files: true })),
+            (&format!("do=folder&id={A}&share=Films&path=2026/In")[..], Some(Act::Folder { id: A.into(), to: films() })),
+            ("do=set&share=Films&path=2026/In&up=5", Some(Act::Set { to: Some(films()), rest: vec![("up".into(), "5".into())] })),
+            ("", None),
+            ("do=add", None),
+            ("do=on&do=off", None),
+            ("do=set", None),
+            ("do=set&on=no", None),
+            ("do=add&link=x&path=a", None),
+            ("do=add&link=x&share=Films&path=../..", None),
+            ("do=add&link=x&share=..", None),
+            ("do=remove&id=all&files=yes", None),
+            (&format!("do=remove&id={A}")[..], None),
+            (&format!("do=pause&id={}", A.to_uppercase())[..], None),
+        ] {
+            assert_eq!(act(body.as_bytes()), want, "{body}");
+        }
+    }
+
+    fn moment(service: &str, list: &str, torrents: &str) -> Moment {
+        let j = |t: &str| Json::parse(t).unwrap();
+        Moment {
+            ours: j(&format!(r#"{{"on":true,"network":"open","set":{{"after":"fair"}},"list":{list}}}"#)),
+            service: j(&format!(r#"{{"state":"{service}","text":""}}"#)),
+            torrents: Some(j(torrents).items().to_vec()),
+            free: Some(RESERVE * 2),
+            route: true,
+            ..Default::default()
+        }
+    }
+
+    fn states(m: &Moment) -> Vec<(String, String)> {
+        let of = |l: &Json, k: &str| l.get(k).as_str().unwrap_or("").to_string();
+        m.json().unwrap().get("list").items().iter().map(|l| (of(l, "state"), of(l, "error"))).collect()
+    }
+
+    #[test]
+    fn the_word_for_everything() {
+        let word = |m: &Moment| m.json().unwrap().get("state").as_str().unwrap().to_string();
+        assert_eq!(Moment::default().json(), None, "a system without downloads");
+        let mut m = moment("starting", "[]", "[]");
+        assert_eq!(word(&m), "on");
+        m.free = Some(1);
+        assert_eq!(word(&m), "full");
+        m.route = false;
+        assert_eq!(word(&m), "offline");
+        m.ours = Json::parse(r#"{"on":true,"network":"vpn"}"#).unwrap();
+        assert_eq!(word(&m), "offline", "no way out counts more than no tunnel");
+        m.route = true;
+        assert_eq!(word(&m), "waiting", "no tunnel, so no word about anything else");
+        m.vpn = Json::parse(r#"{"state":"up"}"#).unwrap();
+        assert_eq!(word(&m), "full");
+        m.torrents = None;
+        assert_eq!(word(&m), "getting");
+        m.ours = Json::parse(r#"{"on":false}"#).unwrap();
+        assert_eq!(word(&m), "off");
+    }
+
+    #[test]
+    fn words_for_each_one() {
+        let ours = |id: &str, stage: &str| format!(r#"{{"id":"{id}","share":"Films","path":"","added":5,"stage":"{stage}","place":"Name","size":9,"finished":7}}"#);
+        let t = |id: &str, more: &str| format!(r#"{{"hash_string":"{id}","name":"X",{more}}}"#);
+        let one = |stage: &str, more: &str| {
+            let m = moment("starting", &format!("[{}]", ours(A, stage)), &format!("[{}]", t(A, more)));
+            states(&m).remove(0).0
+        };
+        for (stage, more, want) in [
+            ("loading", r#""status":4,"size_when_done":0,"left_until_done":0"#, "looking"),
+            ("loading", r#""status":4,"size_when_done":10,"left_until_done":5,"peers_connected":1"#, "loading"),
+            ("loading", r#""status":3,"size_when_done":10,"left_until_done":5"#, "waiting"),
+            ("loading", r#""status":0,"size_when_done":10,"left_until_done":5"#, "paused"),
+            ("loading", r#""status":2,"size_when_done":10,"left_until_done":0"#, "checking"),
+            ("loading", r#""status":6,"size_when_done":10,"left_until_done":0"#, "moving"),
+            ("loading", r#""status":0,"size_when_done":10,"left_until_done":5,"error":3,"error_string":"No space left on device""#, "problem"),
+            ("loading", r#""status":4,"size_when_done":10,"left_until_done":5,"peers_connected":1,"error":2"#, "loading"),
+            ("taken", r#""status":6,"size_when_done":10,"left_until_done":0"#, "moving"),
+            ("ready", r#""status":6,"size_when_done":10,"left_until_done":0"#, "shared"),
+            ("ready", r#""status":0,"size_when_done":10,"left_until_done":0"#, "ready"),
+        ] {
+            assert_eq!(one(stage, more), want, "{stage} {more}");
+        }
+        // Gone from Transmission: a ready one is ready, the other one is lost. The newest comes first
+        let m = moment("starting", &format!("[{},{}]", ours(A, "ready"), ours(B, "loading")), "[]");
+        let s = states(&m);
+        assert_eq!((s[1].0.as_str(), s[0].0.as_str()), ("ready", "problem"));
+        assert!(s[0].1.contains("add it again"));
+        let l = m.json().unwrap().get("list").items()[1].clone();
+        assert_eq!((l.get("percent"), l.get("size").as_u64(), l.get("name").as_str()), (&Json::Num("100.0".into()), Some(9), Some("Name")));
+    }
+
+    #[test]
+    fn never_complete_too_early() {
+        let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"loading"}}]"#), &format!(r#"[{{"hash_string":"{A}","status":4,"size_when_done":1000000,"left_until_done":1,"peers_connected":3,"eta":-1,"rate_download":7}}]"#));
+        let j = m.json().unwrap();
+        let l = &j.get("list").items()[0];
+        assert_eq!((l.get("percent"), l.get("left")), (&Json::Num("99.9".into()), &Json::Null));
+        assert_eq!(j.get("down").as_u64(), Some(7));
+    }
+}

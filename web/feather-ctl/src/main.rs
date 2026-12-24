@@ -21,6 +21,8 @@ mod pty;
 mod serve;
 #[cfg(test)]
 mod tests;
+mod torrents;
+mod world;
 
 use env::Env;
 use feather_common::cmd::Cmd;
@@ -63,6 +65,9 @@ System
   updates check|install|undo
   usb copy                               brings what is new on the USB sticks to the NAS
   usb when plugged|button                when a stick is copied. The button always works
+Downloads (torrents)
+  torrents on|off
+  torrents set share=NAME path=PATH speed=KB up=KB after=none|fair|long
   power restart|off
   rescue-once                            restarts into the QNAP system, one time
 Login for the web page
@@ -74,7 +79,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|enter";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -106,6 +111,9 @@ fn main() -> ExitCode {
         }
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["people", "apply"] => ops::start_people(&env),
+        ["torrents", "publish"] => torrents::publish(&env).map(|()| String::new()),
+        #[cfg(target_os = "linux")]
+        ["torrents", "enter"] => torrents::enter(&env),
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),
         ["button", "copy"] => button(&env),

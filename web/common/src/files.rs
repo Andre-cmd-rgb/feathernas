@@ -71,12 +71,14 @@ pub enum Word {
     /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
     /// the others each file. Nothing if there is no recycle bin
     Deleted,
+    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number, the answer its name there
+    Place,
 }
 
-const WORDS: [Word; 16] = [
+const WORDS: [Word; 17] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
-    Word::Deleted,
+    Word::Deleted, Word::Place,
 ];
 
 /// What `Finish` does if the name is taken
