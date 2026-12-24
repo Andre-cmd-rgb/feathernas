@@ -56,6 +56,9 @@ pub enum Cmd {
     FolderAccess { share: String, path: String, access: Access },
     /// Takes them away: from now on the same as the folder above
     FolderSame { share: String, path: String },
+    /// Makes the folders in the recycle bin that files from this folder need. Only root can make those of a folder
+    /// with rules of its own
+    BinPrepare { share: String, path: String },
     /// Deleted files go to a folder in the share instead of being gone
     ShareBin { name: String, on: bool },
     ShareEmptyBin { name: String },
@@ -156,6 +159,7 @@ impl Cmd {
                 Cmd::FolderAccess { share: share(name)?, path: below(path)?, access: users(rest)? }
             }
             ["folder", "same", name, path] => Cmd::FolderSame { share: share(name)?, path: below(path)? },
+            ["bin", "prepare", name, path] => Cmd::BinPrepare { share: share(name)?, path: below(path)? },
             ["share", "bin", name, on @ ("on" | "off")] => Cmd::ShareBin { name: share(name)?, on: *on == "on" },
             ["share", "empty-bin", name] => Cmd::ShareEmptyBin { name: share(name)? },
             ["user", "add", name, rest @ ..] => Cmd::UserAdd { name: user(name)?, access: shares(rest)? },
@@ -226,6 +230,7 @@ impl Cmd {
             Cmd::ShareAccess { name, access } => with(&["share", "access", name], access),
             Cmd::FolderAccess { share, path, access } => with(&["folder", "access", share, path], access),
             Cmd::FolderSame { share, path } => own(&["folder", "same", share, path]),
+            Cmd::BinPrepare { share, path } => own(&["bin", "prepare", share, path]),
             Cmd::ShareBin { name, on } => own(&["share", "bin", name, if *on { "on" } else { "off" }]),
             Cmd::ShareEmptyBin { name } => own(&["share", "empty-bin", name]),
             Cmd::UserAdd { name, access } => with(&["user", "add", name], access),
@@ -317,6 +322,7 @@ mod tests {
             "disks|adopt|1f0c6e0a:4b1d2c3e:9a8b7c6d:5e4f3a2b",
             "share|bin|x|on",
             "share|bin|x|off",
+            "bin|prepare|x|Private/in",
             "share|empty-bin|x",
             "updates|undo",
             "usb|copy",

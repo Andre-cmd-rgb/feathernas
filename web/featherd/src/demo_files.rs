@@ -1,6 +1,6 @@
 //! Made-up files for `--demo` and for tests. They live in memory. Not part of the program for the NAS.
 
-use crate::files::{good_name, Arriving, Done, Entry, How, Name, Reader, Rights, Spot, Store, Sum, Visit};
+use crate::files::{good_name, Arriving, Content, Done, Entry, How, Moved, Name, Opened, Rights, Spot, Store, Sum, Visit};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
 use std::io::{self, Cursor, Write};
@@ -241,19 +241,19 @@ impl Store for DemoFiles {
             // Closed above is closed below
             for (u, l) in &r.access {
                 if *l == Level::None && !r.shut.iter().any(|s| s.0 == *u) {
-                    r.shut.push((u.clone(), at.path[..k].to_vec()));
+                    r.shut.push((u.clone(), at.path[..k].join(&b'/')));
                 }
             }
-            (r.own, r.rules, r.unknown) = (n.rules.is_some(), n.rules.clone(), 0);
+            (r.own, r.rules, r.unknown) = (n.rules.is_some(), vec![], 0);
             if let Some(rules) = &n.rules {
-                r.from = at.path[..=k].to_vec();
+                r.from = at.path[..=k].join(&b'/');
                 let known = |u: &String| r.access.iter().any(|a| a.0 == *u);
-                r.unknown = rules.iter().filter(|x| !known(&x.0)).count() as u32;
+                r.unknown = rules.iter().filter(|x| !known(&x.0)).count();
                 let level = |u: &String| rules.iter().find(|x| x.0 == *u).map_or(Level::None, |x| x.1);
                 let shut = |u: &String| r.shut.iter().any(|s| s.0 == *u);
                 // Somebody who was added later is not in the list
                 r.access = r.access.iter().map(|(u, _)| (u.clone(), if shut(u) { Level::None } else { level(u) })).collect();
-                r.rules = Some(r.access.iter().map(|(u, _)| (u.clone(), level(u))).collect());
+                r.rules = r.access.iter().map(|(u, _)| (u.clone(), level(u))).collect();
             }
         }
         Ok(r)
@@ -312,33 +312,35 @@ impl Store for DemoFiles {
         self.put(from, to, false).map(|_| ())
     }
 
-    fn delete(&self, _: &str, at: &Spot, bin: bool, moved: &mut Vec<(Spot, Spot)>, tell: &mut dyn FnMut() -> bool) -> Res<()> {
-        let has_bin = self.share(at)?.2;
-        if bin && !has_bin {
+    fn delete(&self, _: &str, at: &Spot, names: &[Name], bin: bool, moved: &mut Vec<Moved>, tell: &mut dyn FnMut(u64) -> bool) -> Res<()> {
+        if bin && !self.share(at)?.2 {
             return Err("This folder has no recycle bin.".into());
         }
-        if bin {
-            let mut to = at.clone();
-            to.path.insert(0, BIN.into());
-            let (into, _) = Self::parent(&to);
-            let name = self.put(at, &to, true)?;
-            moved.push((into.with(&name), at.clone()));
-        } else {
-            let (up, name) = Self::parent(at);
-            self.with(&up, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))?;
+        for (n, name) in names.iter().enumerate() {
+            if bin {
+                let mut into = at.clone();
+                into.path.insert(0, BIN.into());
+                let now = self.put(&at.with(name), &into.with(name), true)?;
+                moved.push((into.with(&now).inside(), at.with(name).inside()));
+            } else {
+                self.with(at, |d| d.kid(name).map(|i| drop(d.kids.remove(i))).ok_or(GONE.into()))?;
+            }
+            if !tell(n as u64 + 1) {
+                return Err("Stopped.".into());
+            }
         }
-        if tell() { Ok(()) } else { Err("Stopped.".into()) }
+        Ok(())
     }
 
-    fn restore(&self, from: &Spot, to: &Spot) -> Res<()> {
-        self.put(from, to, true).map(|_| ())
+    fn restore(&self, share: &str, (now, before): &Moved) -> Res<()> {
+        self.put(&Spot::new(share, now), &Spot::new(share, before), true).map(|_| ())
     }
 
-    fn open(&self, at: &Spot, from: u64) -> Res<Reader> {
+    fn open(&self, at: &Spot) -> Res<Opened> {
         self.with(at, |n| {
-            let mut c = Cursor::new(content(n));
-            c.set_position(from);
-            Ok(Box::new(c) as Reader)
+            let data = content(n);
+            let entry = Entry { size: data.len() as u64, ..n.e.clone() };
+            Ok(Opened { tag: format!("{:x}-{:x}", entry.size, entry.time), entry, content: Content::Memory(Cursor::new(data)) })
         })
     }
 
@@ -347,7 +349,7 @@ impl Store for DemoFiles {
             if !n.e.dir {
                 let data = content(n);
                 let e = Entry { size: data.len() as u64, ..n.e.clone() };
-                return visit(below, &e, Some(Box::new(Cursor::new(data))));
+                return visit(below, &e, Some(Content::Memory(Cursor::new(data))));
             }
             if !n.open_to(me) {
                 return Ok(());
@@ -416,7 +418,7 @@ impl Arriving for Arrives<'_> {
         }
         if taken && how == How::Replace {
             let bin = self.files.share(&self.at)?.2 && !self.at.in_bin();
-            self.files.delete("", &self.at, bin, &mut vec![], &mut || true)?;
+            self.files.delete("", &up, std::slice::from_ref(&name), bin, &mut vec![], &mut |_| true)?;
         }
         let e = Entry { time: time.unwrap_or_else(|| self.files.now()), size: self.size, ..Default::default() };
         self.files.with(&up, |d| {

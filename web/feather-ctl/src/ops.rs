@@ -44,6 +44,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         }
         Cmd::FolderAccess { share, path, access } => folders::set(env, share, path, Some(access)),
         Cmd::FolderSame { share, path } => folders::set(env, share, path, None),
+        Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
         Cmd::ShareEmptyBin { name } => bin_empty(env, name),
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),

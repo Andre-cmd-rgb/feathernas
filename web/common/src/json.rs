@@ -318,9 +318,42 @@ impl Parser<'_> {
     }
 }
 
+/// A name of a file, whatever bytes are in it. One that is not a part of UTF-8 becomes `\udc80` to `\udcff`, which UTF-8
+/// cannot contain, so nothing gets lost.
+pub fn quote_name(n: &[u8], o: &mut String) {
+    if let Ok(s) = std::str::from_utf8(n) {
+        return quote(s, o);
+    }
+    let mut part = String::new();
+    o.push('"');
+    for c in n.utf8_chunks() {
+        part.clear();
+        quote(c.valid(), &mut part);
+        o.push_str(&part[1..part.len() - 1]);
+        for b in c.invalid() {
+            let _ = write!(o, "\\udc{b:02x}");
+        }
+    }
+    o.push('"');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_survive() {
+        let q = |n: &[u8]| {
+            let mut o = String::new();
+            quote_name(n, &mut o);
+            o
+        };
+        assert_eq!(q(b"a\"b"), "\"a\\\"b\"");
+        assert_eq!(q(b"\xff<b>\n\xc3"), "\"\\udcff\\u003cb\\u003e\\n\\udcc3\"");
+        assert_eq!(q("ä😀".as_bytes()), "\"ä😀\"");
+        // A lone surrogate written as UTF-8 is not UTF-8, so it cannot be mixed up with a strange byte
+        assert_eq!(q(b"\xed\xb2\x80"), "\"\\udced\\udcb2\\udc80\"");
+    }
 
     #[test]
     fn round_trip() {

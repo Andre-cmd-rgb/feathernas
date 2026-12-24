@@ -133,6 +133,18 @@ fn apply(_: &Path, _: &str, _: Option<&[u8]>) -> Res<String> {
     Err("This system has no rules for single folders yet.".into())
 }
 
+/// The file helper of the page can move files into the recycle bin, but it cannot make a folder there that is closed to
+/// the same people as the one they come from.
+#[cfg(target_os = "linux")]
+pub fn prepare_bin(env: &Env, share: &str, path: &str) -> Res<String> {
+    crate::files::prepare_bin(env, share, path).map(|()| String::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prepare_bin(_: &Env, _: &str, _: &str) -> Res<String> {
+    Err("This system has no recycle bin yet.".into())
+}
+
 /// The folders in the recycle bin that stand for this one. The kernel adds " (2)" to a name if the rules were
 /// different at that time, and takes "Docs" and "docs" for the same.
 #[cfg(target_os = "linux")]

@@ -9,6 +9,8 @@ mod demo;
 mod demo_files;
 mod files;
 mod http;
+#[cfg(target_os = "linux")]
+mod nas_files;
 mod os;
 mod page;
 mod sys;
@@ -70,7 +72,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let source = match demo {
-        None => api::Source::System(sys::Sys { root, set: set.clone() }),
+        None => api::Source::System(sys::Sys::new(root, set.clone())),
         #[cfg(any(test, not(target_arch = "arm")))]
         Some(kind) => {
             println!("Demo data on http://{listen}/   name: {}   password: {}", demo::NAME, demo::PASSWORD);
@@ -163,7 +165,7 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
                 }
                 if let Some(job) = answer.job.filter(|_| !head_only) {
                     let mut out = http::Out::new(&mut c, !answer.headers.contains("Content-Length:"));
-                    if app.work(&app.me(), &job, &mut out).and_then(|()| out.end()).is_err() {
+                    if app.work(&app.me(), *job, &mut out).and_then(|()| out.end()).is_err() {
                         return;
                     }
                 }

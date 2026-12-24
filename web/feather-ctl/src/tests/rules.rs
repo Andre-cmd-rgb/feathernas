@@ -160,3 +160,62 @@ fn folders_on_the_disk() {
     assert!(t.run("share|empty-bin|A", "").unwrap().contains("1 files"));
     assert_eq!(fs::read_dir(top.join(bin)).unwrap().count(), 0);
 }
+
+/// What the page's file helper needs before it can delete a file in a folder with rules
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_in_the_bin() {
+    use feather_common::rules::FILES;
+    use std::os::unix::fs::{chown, symlink, MetadataExt};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("place");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write", "").unwrap();
+    let top = t.0.path("/srv/data/A");
+    for d in ["Open", "Open/Private", "Open/Private/in", "Open/Private/other"] {
+        fs::create_dir(top.join(d)).unwrap();
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+    }
+    t.run("folder|access|A|Open/Private|anna=write", "").unwrap();
+    assert!(t.run("bin|prepare|A|Open/Private/in", "").is_err(), "no recycle bin yet");
+    fs::create_dir(top.join("Recycle bin")).unwrap();
+    chown(top.join("Recycle bin"), Some(FILES), Some(FILES)).unwrap();
+    // Somebody has put a folder there that is open to more people. It is not used
+    fs::create_dir_all(top.join("Recycle bin/open/Private")).unwrap();
+    for d in ["Recycle bin/open", "Recycle bin/open/Private"] {
+        chown(top.join(d), Some(FILES), Some(FILES)).unwrap();
+        fs::set_permissions(top.join(d), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    for _ in 0..2 {
+        t.run("bin|prepare|A|Open/Private/in", "").unwrap();
+    }
+    let all = |d: &str| {
+        let mut v: Vec<String> = fs::read_dir(top.join(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!((all("Recycle bin"), all("Recycle bin/open")), (vec!["open".into()], vec!["Private".into(), "Private (2)".into()]));
+    assert_eq!((all("Recycle bin/open/Private (2)"), all("Recycle bin/open/Private")), (vec!["in".to_string()], vec![]));
+    let look = |d: &str| {
+        let f = rules::walk(&top, d).unwrap().pop().unwrap().1;
+        (f.uid, f.gid, f.mode, f.acl)
+    };
+    assert_eq!(look("Recycle bin/open/Private (2)"), look("Open/Private"));
+    assert_eq!(look("Recycle bin/open/Private (2)/in"), look("Open/Private/in"));
+    assert_eq!(fs::metadata(top.join("Recycle bin/open/Private (2)/in")).unwrap().uid(), FILES);
+
+    // Links are not followed, neither here nor there
+    symlink("/etc", top.join("out")).unwrap();
+    assert!(t.run("bin|prepare|A|out", "").is_err() && t.run("bin|prepare|A|gone", "").is_err());
+    assert!(t.run("bin|prepare|A|Recycle bin/open", "").is_err() && t.run("bin|prepare|A|../A", "").is_err());
+    fs::rename(top.join("Recycle bin"), top.join("old")).unwrap();
+    symlink("old", top.join("Recycle bin")).unwrap();
+    assert!(t.run("bin|prepare|A|Open/Private/other", "").is_err());
+    assert_eq!(all("old/open/Private (2)"), ["in"]);
+}
