@@ -24,18 +24,29 @@ nas.lines = lines => {
 	let i = 0;
 	return new Response(new ReadableStream({ pull(c) { if (i >= b.length) return c.close(); c.enqueue(b.slice(i, i += size)); } }));
 };
-let ms = 1000;
+// `ms`: how long it has been on. `away`: it does not answer. `out`: nobody is signed in. `each`: before every answer to "live"
+Object.assign(nas, { ms: 1000, away: false, out: false, each() {} });
+// As a real one does it: everything that counts begins at 0 again, also the numbers of the disks, and nobody is signed in
+nas.restart = async time => {
+	nas.away = true;
+	await new Promise(r => setTimeout(r, time));
+	Object.assign(nas, { ms: 0, away: false, out: true });
+	Object.assign(nas.live, { up: 40, cpu: [1, 10], job: null, rev: nas.live.rev + 'r', net: { ...nas.live.net, rx: 0, tx: 0 } });
+};
 window.fetch = async (url, o) => {
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
+	if (nas.away) throw new TypeError('Failed to fetch');
 	const copy = x => JSON.parse(JSON.stringify(x));
+	if (nas.out && !['hello', 'button', 'login'].includes(path)) return { status: 401, ok: false, json: async () => ({ ok: false, text: 'Sign in first.' }) };
 	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
 	return { status: 200, ok: true, json: async () => {
-		if (path === 'hello') return copy(nas.hello);
+		if (path === 'login') nas.out = false;
+		if (path === 'hello' || path === 'login') return { ...copy(nas.hello), ...(nas.out && { user: null, token: null }) };
 		if (path === 'button') return { ok: true, id: 'me', button: 'waiting' };
-		if (path === 'live') { ms += 1000; return { ms, ...copy(nas.live) }; }
-		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + ms };
+		if (path === 'live') { nas.ms += 1000; nas.each(); return { ms: nas.ms, ...copy(nas.live) }; }
+		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + nas.ms };
 		const f = new URLSearchParams(o.body), a = f.getAll('a').join(' ');
 		sent.push([a, ...f.getAll('s')].join(' | '));
 		return nas.says(a);

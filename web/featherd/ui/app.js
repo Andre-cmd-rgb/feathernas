@@ -208,6 +208,7 @@ function say(text, kind = 'good', stay = kind !== 'good', act) {
   [...toasts.children].forEach(t => { if ((!stay && t.classList.contains('brief')) || t.textContent === text) t.remove(); });
   el.classList.toggle('brief', !stay);
   el.classList.toggle('long', !!act && text.length > 55);
+  el.classList.toggle('acts', !!act);
   overAll(el);
   speak(text);
   if (!stay) setTimeout(go, act ? 12000 : 3500);
@@ -545,6 +546,23 @@ const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', 'It 
 });
 const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
+// Everything that is known ends with the sign-in. Every restart of the NAS ends that as well, and after it the NAS counts from 0
+// again, numbers its disks anew and cannot take back any more what was deleted. The page may have been open all the time
+function forget() {
+  conf = live = last = null;
+  known = page = '';
+  tick = [];
+  flow.length = 0;
+  asked.clear();
+  read.clear();
+  F.path = null;
+  stopList?.abort();
+  job?.el.remove();
+  // Other disks may be in the NAS by now. So the setup says again if they have files
+  if (draft.erase) draft.erase = 0;
+  toasts.querySelectorAll('.acts').forEach(t => t.remove());
+}
+
 // --- Frame ------------------------------------------------------------------------------------------------
 
 const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], people: ['People', persons], settings: ['Settings', settings] };
@@ -677,6 +695,8 @@ function offline(on) {
   document.body.classList.toggle('away', on);
   lost?.remove();
   lost = on ? say('The NAS does not answer. Trying again…', 'bad') : null;
+  // A list that did not come because of that
+  if (!on && page === 'folders' && F.wrong) loadFiles();
 }
 
 // --- Home ----------------------------------------------------------------------------------------------------
@@ -685,6 +705,8 @@ const POINTS = 61;
 const flow = [];   // one entry per second: { at, tx: to the PC, rx: to the NAS } in bytes per second
 
 function note() {
+  // Without an answer before this one, or if the clock of the NAS went back: the old points are from another time
+  if (!last) flow.length = 0;
   if (!last?.net || !live.net) return;
   const t = (live.ms - last.ms) / 1000;
   // A counter that went back means that the NAS has restarted
@@ -832,12 +854,13 @@ function graph() {
     if (!W) return;
     const now = flow[flow.length - 1];
     if (now) { tx.textContent = speed(now.tx); rx.textContent = speed(now.rx); }
-    const peak = Math.max(4e6, ...flow.map(f => Math.max(f.tx, f.rx))) / 1e6;
-    const top = [4, 8, 20, 40, 80, 120, 200, 400].find(t => t >= peak) || Math.ceil(peak / 100) * 100;
     const end = now ? now.at : 0;
+    // Only what belongs into the box, whatever the clock of the NAS did
+    const seen = flow.filter(f => f.at <= end && end - f.at <= (POINTS - 1) * 1000);
+    const peak = Math.max(4e6, ...seen.map(f => Math.max(f.tx, f.rx))) / 1e6;
+    const top = [4, 8, 20, 40, 80, 120, 200, 400].find(t => t >= peak) || Math.ceil(peak / 100) * 100;
     const x = f => L + (W - L - R) * (1 - (end - f.at) / 1000 / (POINTS - 1));
     const y = v => T + (H - T - B) * (1 - v / 1e6 / top);
-    const seen = flow.filter(f => end - f.at <= (POINTS - 1) * 1000);
     const line = k => seen.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(f[k]).toFixed(1)).join('');
     const both = (k, c) => seen.length > 1 ? [
       s('path', { class: 'area ' + c, d: line(k) + 'L' + x(seen[seen.length - 1]).toFixed(1) + ' ' + y(0) + 'L' + x(seen[0]).toFixed(1) + ' ' + y(0) + 'Z' }),
@@ -1047,7 +1070,7 @@ async function talk(word, path, more = {}, each, signal) {
   let end = {};
   try {
     const r = await fetch('/api/files', { method: 'POST', body, headers: { 'X-Feather-Token': me.token }, cache: 'no-store', credentials: 'same-origin', signal });
-    if (r.status === 401) { signedOut(); throw new Gone(); }
+    if (r.status === 401) { signedOut(); return { ok: false, text: SIGN_IN }; }
     const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = '';
     for (;;) {
@@ -1130,12 +1153,13 @@ function shareRows() {
 // open, and selects `names` only if nobody has chosen something else
 const begin = () => {
   const path = F.path, pick = F.pick;
-  return { path, bin: !!F.head.bin, still: () => F.path === path && F.pick === pick, again: names => F.path.join('/') === path.join('/') && loadFiles(names, pick) };
+  return { path, bin: !!F.head.bin, still: () => F.path === path && F.pick === pick, again: names => F.path?.join('/') === path.join('/') && loadFiles(names, pick) };
 };
 let stopList = null;
 // Reads the list again. `select`: names that are new, they get selected. But only if nobody has selected something
 // else since `was`: a key that is pressed next must mean what the person has chosen
 async function loadFiles(select, was = F.pick) {
+  if (!F.path) return;
   stopList?.abort();
   const stop = stopList = new AbortController(), path = F.path, got = [];
   const done = () => {
@@ -1226,6 +1250,7 @@ function drawFiles() {
 
 // Only the rows that can be seen exist. So a folder with 100,000 files is as quick as one with ten
 function drawRows() {
+  if (!F.path) return;
   const n = F.rows.length, a = Math.max(0, Math.floor(listBox.scrollTop / F.H) - 6), b = Math.min(n, a + Math.ceil((listBox.clientHeight || 800) / F.H) + 12);
   rowsBox.style.height = n * F.H + 'px';
   rowsBox.style.paddingTop = a * F.H + 'px';
@@ -1496,7 +1521,7 @@ function removeRows(all) {
       listBox.focus();
       const r = await moving('undo', null, null, { id }, n => b.set(null, 'Putting back', n && count(n, 'file')));
       b.end();
-      r.ok ? say('Everything is back.') : say(r.text || 'Not everything is back.', 'warn', true, r.undo && ['Try again', back]);
+      r.ok ? say('Everything is back.') : say(r.text || 'Not everything is back.', 'warn', true, (r.undo || r.lost) && ['Try again', back]);
       if (now.path.join('/') === path.join('/')) now.again(names); else at.again();
     };
     const undo = how === 'bin' && (r.undo || r.lost) && ['Undo', back];
@@ -1735,8 +1760,8 @@ async function upload(items, at = begin()) {
   else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'file') + ' were not uploaded.' : ''), 'bad');
   else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
   // Whatever folder is open now: is there something new in it, or below it?
-  const open = F.path.join('/');
-  if (!F.path.length || !Object.keys(fresh).concat(at.path.join('/')).some(k => (k + '/').startsWith(open + '/'))) return;
+  const open = F.path?.join('/');
+  if (!open || !Object.keys(fresh).concat(at.path.join('/')).some(k => (k + '/').startsWith(open + '/'))) return;
   // They are marked, but not selected: who has selected something in the meantime wants to go on with that
   F.fresh = new Set(fresh[open]);
   await loadFiles();
@@ -1945,12 +1970,12 @@ function moved(to, trial) {
 
 // --- Signing in --------------------------------------------------------------------------------------------------------
 
-function signedOut(text = 'You were signed out. Sign in again.') {
+const SIGN_IN = 'You were signed out. Sign in again.';
+function signedOut(text = SIGN_IN) {
   if (!me.user) return;
   me = { ...me, user: null, token: null };
-  conf = live = last = null;
+  forget();
   offline(false);
-  job?.el.remove();
   login(text);
 }
 
@@ -1982,6 +2007,8 @@ const draft = (() => {
 const keep = (f, k) => { f.input.addEventListener('input', () => { draft[k] = f.input.value; }); return f; };
 
 function wizard(to, first, ...kids) {
+  // An answer that comes late must not draw over the sign-in
+  if (to > 0 && !me.user) return;
   step = to;
   tick = [];
   setTitle('Setup: ' + STEPS[to]);
@@ -2227,6 +2254,8 @@ function stepDone() {
 
 // --- Start -------------------------------------------------------------------------------------------------------------------
 
+// The version this page has come with
+let mine = '';
 async function start(answer) {
   try {
     me = answer || await ask('hello');
@@ -2241,8 +2270,12 @@ async function start(answer) {
   if (me.phase === 'claim') return stepYou();
   if (!me.user) return login();
   quiet = false;
-  live = last = conf = null;
+  forget();
   try { [live, conf] = await Promise.all([ask('live'), ask('state')]); } catch { return setTimeout(start, 2000); }
+  // The NAS has come back with another version, for example after an update from another device
+  const version = conf?.conf?.version;
+  if (mine && version && version !== mine) return location.reload();
+  mine ||= version;
   if (me.phase === 'ready') frame();
   // Go on where the last visit stopped. What is already done says where that is
   else if (shares().length) stepFolder();

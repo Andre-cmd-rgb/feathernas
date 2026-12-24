@@ -202,6 +202,8 @@ the session, so that a long film does not end it.
 - An answer that arrives late, when another folder is open or something else selected, changes nothing there (`begin` in `app.js`).
 - What a question has promised is what is sent, also if the folder has changed since.
 - An upload marks what is new, but never changes what is selected. A held key does things once. After Del nothing is selected.
+- What the page knows ends with the sign-in (`forget` in `app.js`), and every restart of the NAS ends that. `tests/ui/restart.js` restarts it
+  while the page is open.
 - `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
 
 `me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
