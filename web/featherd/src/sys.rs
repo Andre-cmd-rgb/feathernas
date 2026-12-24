@@ -22,6 +22,8 @@ pub struct Sys {
     warm: std::sync::Mutex<(Option<std::time::SystemTime>, [Warm; 2])>,
     #[cfg(target_os = "linux")]
     pub files: crate::nas_files::NasFiles,
+    #[cfg(target_os = "linux")]
+    pub loads: crate::nas_downloads::NasLoads,
 }
 
 /// `(busy, total)` in clock ticks since the start
@@ -101,6 +103,11 @@ fn space(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// Bytes that are free for everybody
+pub fn free(dir: &Path) -> Option<u64> {
+    space(dir).map(|(used, all)| all - used)
+}
+
 /// Mixes numbers into one that changes when any of them does (FNV-1a)
 fn mix(h: u64, b: &[u8]) -> u64 {
     b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
@@ -114,6 +121,8 @@ impl Sys {
         Sys {
             #[cfg(target_os = "linux")]
             files: crate::nas_files::NasFiles::new(&root),
+            #[cfg(target_os = "linux")]
+            loads: crate::nas_downloads::NasLoads::new(&root),
             root,
             set,
             warm: Default::default(),

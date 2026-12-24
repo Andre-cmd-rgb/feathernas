@@ -12,7 +12,7 @@ trap 'rm -rf "${t:?}"' EXIT
 # world: all that Transmission ever sees
 install -D -m 755 "$OUT/transmission-daemon" "$t/part/world/bin/transmission-daemon"
 install -D -m 644 "$OUT/cacert.pem" "$t/part/world/etc/ssl/cert.pem"
-[ -z "${ASK:-}" ] || cp -r "$ASK" "$t/part/ask"
+[ -z "${ASK:-}" ] || cp -R "$ASK" "$t/part/ask"
 chmod -R u=rwX,go=rX "$t/part"
 tar -C "$t/part" --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -cf "$t/part.tar" .
 # BusyBox unpacks it: no filter for ARM code there, and it takes as much memory as the dictionary has

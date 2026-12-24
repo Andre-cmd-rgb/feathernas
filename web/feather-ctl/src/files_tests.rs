@@ -999,3 +999,49 @@ fn a_very_large_folder() {
     n.delete("Photos", "Recycle bin", &["many"], true).1.unwrap();
     assert_eq!(n.tree("Photos"), ["Recycle bin/"]);
 }
+
+// --- Downloads ----------------------------------------------------------------------------------
+
+#[test]
+fn finished_downloads() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let n = Nas::new("place");
+    let from = format!(".feather/torrents/open/files/{ID}");
+    let place = |to: &str| n.with_name(Word::Place, "Photos", to, ID);
+    fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
+    fs::write(n.0.root.join("etc/feather/torrents.network"), "open").unwrap();
+    assert!(place("").is_err(), "there is nothing yet");
+
+    // A folder with everything in it. The files are the same ones, so they need no space twice
+    n.put(&format!("{from}/Song.Book/a/1.mp3"), "one");
+    n.put(&format!("{from}/Song.Book/2.mp3"), "two");
+    fs::create_dir_all(n.at("Photos/In")).unwrap();
+    assert_eq!(place("In").unwrap(), "Song.Book");
+    assert_eq!(n.tree("Photos/In"), ["Song.Book/", "Song.Book/2.mp3", "Song.Book/a/", "Song.Book/a/1.mp3"]);
+    assert_eq!(fs::metadata(n.at("Photos/In/Song.Book/2.mp3")).unwrap().nlink(), 2);
+    assert_eq!(fs::metadata(n.at("Photos/In/Song.Book/a")).unwrap().permissions().mode() & 0o777, 0o775);
+    // The name is taken now, also in other letters. Something that a power cut has left behind is cleaned up
+    n.put(&format!("Photos/In/.feather-{}/old", &ID[..16]), "half");
+    fs::rename(n.at("Photos/In/Song.Book"), n.at("Photos/In/song.book")).unwrap();
+    assert_ne!(place("In").unwrap().to_lowercase(), "song.book");
+    assert!(n.tree("Photos/In").iter().all(|p| !p.starts_with(".feather")), "{:?}", n.tree("Photos/In"));
+
+    // One single file
+    fs::remove_dir_all(n.at(&from)).unwrap();
+    n.put(&format!("{from}/film.mkv"), "film");
+    n.put("Photos/film.mkv", "another");
+    assert_eq!(place("").unwrap(), "film (2).mkv");
+    assert_eq!((n.text("Photos/film (2).mkv").as_str(), n.text("Photos/film.mkv").as_str()), ("film", "another"));
+
+    // Not into the bin, not into folders that are not there, nothing that leads out, and no other numbers
+    assert!(place("Recycle bin").is_err() && place("nope").is_err() && place("../Documents").is_err());
+    for id in ["", "..", "../../../../Documents", &ID.to_uppercase()] {
+        assert!(n.with_name(Word::Place, "Photos", "", id).is_err(), "{id:?}");
+    }
+    fs::remove_file(n.at(&format!("{from}/film.mkv"))).unwrap();
+    symlink("/etc/passwd", n.at(&format!("{from}/film.mkv"))).unwrap();
+    assert!(place("In").is_err());
+    // Only what belongs to the way that is chosen
+    fs::write(n.0.root.join("etc/feather/torrents.network"), "vpn").unwrap();
+    assert!(place("In").is_err());
+}
