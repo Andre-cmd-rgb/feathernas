@@ -197,6 +197,12 @@ async function test() {
 		Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh', configurable: true }); tree['Photos/2026'].push('["f","caf\\udce9 1.txt",1798106400,5]', ['d', 'a b', T0, 0]); await go('folders/Photos/2026'); await wait(200); press('a b'); await wait(50); const text = () => ($('dialog.menu') || $('.side')).textContent;
 		if (innerWidth >= 1000) { ok(/smb:\/\/nas\.local\/Photos\/2026\/a%20b/.test(text()), 'the address of a folder in a share, for a Mac', text()); press('caf� 1.txt'); await wait(50); ok(/caf%e9%201\.txt/.test(text()), 'also if its name is not UTF-8', text()); } delete navigator.userAgent;
 	});
+	await one('Cancel stays where it is', async () => {
+		arrives = 6000; $('#toasts').style.maxWidth = '19rem'; const real = Date.now, spot = () => { const r = by('Cancel').getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); };
+		upload([file('a film with a name that is longer than the message is wide, from the holidays.mp4'), ...Array.from({ length: 40 }, (_, i) => file('x' + i))]); await wait(900); $('.toast.work').getAnimations().forEach(a => a.finish()); const first = spot();
+		up.xhr.upload.onprogress({ loaded: 1 }); await wait(20); const a = spot(); Date.now = () => real() + 9000; up.xhr.upload.onprogress({ loaded: 2 }); await wait(20); Date.now = real;
+		ok(/left/.test($('.toast.work small').textContent) && a === first && spot() === a, 'the button does not move when the text gets longer', [first, a, spot(), $('.toast.work small').textContent]); by('Cancel').click(); await wait(100); arrives = 60; $('#toasts').style.maxWidth = '';
+	});
 	await one('Emptying the recycle bin', async () => {
 		await go('folders'); press('Photos'); await wait(50); menu('Photos'); await wait(50); by('Recycle bin').click(); await wait(50); ok(/Files from folders with rules of their own stay until you empty the bin\./.test($('dialog').textContent), 'the window says what waits longer');
 		by('Empty it now').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos' && !$('dialog'), 'the first time only what has no rules', sent);
