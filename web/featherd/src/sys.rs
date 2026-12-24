@@ -282,6 +282,7 @@ mod tests {
         put("run/feather/board.json", "{\"temp_cpu\":55,\"temp_disk\":-1,\"fan_ok\":false,\"disks\":{\"sda\":\"asleep\"}}");
         put("run/feather/smart.json", "{\"updated\":1,\"disks\":[{\"device\":{\"name\":\"/dev/sda\"},\"model_name\":\"ST1000VX000-1CU1\",\"smart_status\":{\"passed\":true}}]}");
         put("run/feather/state.json", "{\"owner\":\"robin\"}");
+        put("run/feather/update.json", "{\"online\":true,\"version\":\"2027.01.03\",\"release\":\"v0.8\"}");
         put("run/feather/claim", "250\n");
         for (d, m) in [("sda", "ST1000VX000-1CU1"), ("sdb", "OTHER")] {
             put(&format!("sys/block/{d}/size"), "1953525168\n");
@@ -297,6 +298,7 @@ mod tests {
         assert_eq!(t.get("disks").items()[0].get("health").get("health").as_str(), Some("good"));
         assert_eq!(t.get("disks").items()[1].get("health"), &Json::Null);
         assert_eq!(t.get("conf").get("owner").as_str(), Some("robin"));
+        assert_eq!(t.get("update").get("release").as_str(), Some("v0.8"));
         assert_eq!((s.pressed(300), s.pressed(10)), (Some(250), None));
 
         let before = l.get("rev").clone();

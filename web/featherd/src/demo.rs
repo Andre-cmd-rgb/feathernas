@@ -272,7 +272,8 @@ impl Demo {
                 "can_address": Json::Bool(true),
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
-                "version": Json::str("2026.12.24"),
+                "version": Json::str("2026.12.24.7"),
+                "release": Json::str("v0.7"),
                 "built": Json::num(now - if i.trouble { 130 } else { 5 } * 86400),
                 "users": Json::Arr(i.users.iter().map(Json::str).collect()),
                 "shares": Json::Arr(list.collect()),
@@ -282,6 +283,7 @@ impl Demo {
             "update": obj! {
                 "checked": Json::num(now - 7200), "online": Json::Bool(true),
                 "version": Json::str(if i.update { "2027.01.03" } else { "" }),
+                "release": Json::str(if i.update { "v0.8" } else { "" }),
                 "notes": Json::str("Newer kernel with security fixes"),
             },
             "check": if i.copying.is_some() { Json::Null } else { Json::num(now - 23 * 86400) },

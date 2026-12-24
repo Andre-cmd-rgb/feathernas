@@ -80,6 +80,9 @@ function left(min) {
   return (m < 55 ? many(Math.max(1, m), 'minute') : many(Math.round(guess / 60), 'hour')) + ' left';
 }
 const day = t => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+// A release has a name, a test version only its number. The number begins with the day it was built
+const built = v => { const [y, m, d] = v.split('.'); return 'built ' + day(new Date(y, m - 1, d) / 1000); };
+const called = x => x.release ? x.release + ', ' + built(x.version) : 'Test version ' + x.version;
 const and = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 
 const store = {
@@ -694,9 +697,11 @@ function progress(cls) {
 
 function home() {
   const top = h('div'), list = h('section', { class: 'card work', hidden: true });
+  // Many folders would make Home long, they have their own page
+  const few = shares().length > 6 ? 5 : undefined;
   let first;
   tick.push(() => {
-    const w = worries(), n = w.length, news = conf?.update?.version && 'Version ' + conf.update.version + ' is ready.';
+    const w = worries(), n = w.length, news = conf?.update?.version && 'An update is ready. ' + called(conf.update);
     if (news) w.push(['info', news, 'settings']);
     const key = JSON.stringify(w), up = 'The NAS has been on for ' + span(live?.up || 0) + '.';
     if (key + up === first) return;
@@ -740,8 +745,9 @@ function home() {
           tick.push(() => { small.textContent = facts(d); });
           return h('div', { class: 'row' }, h('span', {}, bayName(d), small), state(...health(d)));
         }), !inside().length && h('p', { class: 'soft' }, 'No disks found.')),
-        h('section', { class: 'card last' }, h('h2', {}, 'Folders'), shares().map((f, n) => h('div', { class: 'row' },
+        h('section', { class: 'card last' }, h('h2', {}, 'Folders'), shares().slice(0, few).map((f, n) => h('div', { class: 'row' },
           h('span', {}, f.name, h('small', {}, whoOpens(f))), copyCode(address(f.name), 'the address of ' + f.name, 'copy-' + n))),
+          few && h('div', { class: 'row' }, h('span', { class: 'soft' }, many(shares().length - few, 'more folder')), h('a', { class: 'btn quiet go', href: '#folders' }, 'All folders', pic('next'))),
           !shares().length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')))))];
 }
 
@@ -1017,8 +1023,7 @@ const editPerson = (u, own, level) => dialog(u, shut => {
 
 function settings() {
   const c = conf?.conf || {}, u = conf?.update || {};
-  const age = c.built ? (conf.now - c.built) : null;
-  const old = age > 100 * 86400;
+  const old = c.built && conf.now - c.built > 100 * 86400;
   const line = (title, text, ...buttons) => h('div', { class: 'row fold' }, h('span', {}, h('span', {}, title), text && h('small', {}, text)), h('div', { class: 'acts' }, buttons));
   const box = (title, ...lines) => h('section', { class: 'card' }, h('h2', {}, title), lines);
   const opener = (id, text, go, cls) => button(text, () => { go(); }, cls, { id });
@@ -1032,9 +1037,9 @@ function settings() {
       c.can_address && line('Address', c.network ? c.network[0].split('/')[0] + ', fixed' : me.address + ', chosen automatically', opener('address', 'Change address', changeAddress))),
 
     box('Updates',
-      u.version ? line(h('b', {}, 'Version ' + u.version + ' is ready'), u.notes, opener('install', 'Install', () =>
-        sure('Install version ' + u.version + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
-      line(c.version ? 'Version ' + c.version : 'Version unknown', [age != null && 'Made ' + span(Math.max(age, 3600)) + ' ago.', old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
+      u.version ? line(h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
+        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')) : null,
+      line(c.version ? called(c) : 'Version unknown', [old && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
         c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
       c.other_version && line('Version before', c.other_version, opener('undo', 'Go back', () =>
         sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),

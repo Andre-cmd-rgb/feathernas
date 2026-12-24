@@ -180,6 +180,9 @@ main { display: block; min-width: 0; transition: opacity .2s; }
 .pickme { float: right; font-size: .867rem; font-weight: 600; color: var(--main); }
 .btn.copy { gap: .5rem; padding: 0 .5rem; margin-right: -.5rem; color: var(--soft); }
 .btn.copy:hover { color: var(--text); }
+.btn.copy { min-width: 0; max-width: calc(100% + .5rem); }
+.btn.copy code { overflow: hidden; text-overflow: ellipsis; }
+.row > .btn.copy { max-width: 55%; }
 .copy .pic { width: 1.1rem; height: 1.1rem; }
 .btn.copy.done { color: var(--good); }
 
@@ -277,7 +280,7 @@ summary .pic { width: 1rem; height: 1rem; transition: transform .15s; }
 details[open] > summary .pic { transform: rotate(180deg); }
 .card details { margin: .25rem 0 -.4rem; }
 .card details[open] { margin-bottom: 0; }
-.at { margin-left: -.5rem; }
+.at { margin: -.2rem 0 -.4rem -.5rem; }
 .said:empty { display: none; }
 .said { margin-top: .75rem; }
 
@@ -382,8 +385,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
   .meter.wait i { width: 100%; opacity: .4; }
 }
 @media (forced-colors: active) {
-  .meter i, .key { background: Highlight; }
-  .choice:has(input:checked), [role=option]:focus { outline: 3px solid Highlight; }
+  .meter, .key { forced-color-adjust: none; }
+  .choice:has(input:checked), [role=option]:focus { outline: 3px solid Highlight; outline-offset: -3px; }
   .steps button[aria-current], nav a[aria-current] { outline: 2px solid; }
   [role=switch]::before { background: ButtonText; }
 }

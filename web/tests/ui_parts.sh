@@ -30,7 +30,7 @@ const nas = {
 		sleep: {}, alerts: [], job: null, rev: '1' },
 	state: { now: 1798110000, check: null, trial: false, update: {}, disks: [disk(1), disk(2)],
 		scan: { data: 'ok', mode: 'mirror', modes: [], looking: false, disks: [{ ...disk(1), state: 'member' }, { ...disk(2), state: 'member' }] },
-		conf: { owner: 'robin', ready: true, name: 'nas', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '1', built: 1798000000,
+		conf: { owner: 'robin', ready: true, name: 'nas', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
 			shares: [{ name: 'Photos', path: '/srv/data/Photos', editable: true, custom: false, guest: false, bin: true, access: { dad: 'read', robin: 'write' } }] } },
 };
 T.nas = nas;
@@ -161,7 +161,11 @@ async function test() {
 	ok(!sent.length && word.getAttribute('aria-invalid') === 'true' && document.activeElement === word, 'erasing wants the typed word', sent);
 	type(word, 'ERASE'); by('Erase').click(); await wait(200);
 	ok(sent.join() === 'disks create T1 ERASE | pass-word', 'and then the password', sent);
-	await go('settings'); by('Start it').click(); await wait(50);
+	await go('settings');
+	ok(/Test version 2026\.12\.24\.7/.test($('main').innerText), 'a version without a name is a test version');
+	nas.state.conf.release = 'v0.7'; nas.state.update = { version: '2027.01.03', release: 'v0.8', notes: 'New kernel' }; nas.live.rev = '5'; await wait(2500);
+	ok(/v0\.7, built 24 December 2026/.test($('main').innerText) && /New: v0\.8, built 3 January 2027/.test($('main').innerText), 'releases are shown with name and day', $('main').innerText);
+	by('Start it').click(); await wait(50);
 	ok(/do not set anything up there/.test($('dialog').textContent), 'the QNAP system comes with a warning');
 	await go('home');
 	ok(!$('dialog'), 'another page closes the window');
@@ -178,9 +182,15 @@ async function test() {
 		key('Escape'); p.remove();
 	}
 	ok(!cut.length, 'a dropdown is never cut off', cut);
+	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
+	const photos = nas.state.conf.shares[0];
+	nas.state.conf.shares = Array.from({ length: 8 }, (_, i) => ({ ...photos, name: 'Holiday pictures from Norway ' + i, access: { 'maximilian-alexander-the-great1': 'read', robin: 'write' } }));
+	nas.live.rev = '6'; await wait(2500);
 	const W = document.documentElement, out = [];
-	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth) out.push(p); }
-	ok(!out.length, 'no page is wider than the window', out);
+	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility())) out.push(p); }
+	ok(!out.length, 'no page is wider than the window, also with long names', out);
+	await go('home');
+	ok(all('.copy').length === 5 && /3 more folders/.test($('main').innerText) && all('.copy').every(b => b.closest('.row').getBoundingClientRect().height < 140), 'many folders and long names keep Home short', all('.copy').map(b => b.closest('.row').getBoundingClientRect().height));
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }
