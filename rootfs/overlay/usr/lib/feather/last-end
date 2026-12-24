@@ -2,7 +2,8 @@
 # Why did the system end the last time? If nobody had asked for it, the page says so.
 #   last-end look      at the start: what the kernel has left in RAM (pstore, only after a reset without a power cut)
 #   last-end dirty     from "disks": the disks were not left clean
-# /run/feather/last-end: clean, crash, hang or power. /run/feather/last-crash: the last messages, for whoever wants to
+# /run/feather/last-end: clean, crash, hang, power, or disks: they had refused to be written before that, so nothing could be ended
+# properly, whoever ended it. The note about the disks says it, and no other reason shall stand next to it. /run/feather/last-crash: the last messages, for whoever wants to
 # know more. /run/feather/notes/: like alerts, but without the red light, because nothing is wrong now
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -u
@@ -23,6 +24,8 @@ look)
 	end=$(cat $p/console-* 2> /dev/null | tail -c 4000)
 	if ls $p/dmesg-* > /dev/null 2>&1; then
 		tell crash "The NAS restarted by itself%s, because the system had crashed."
+	elif [ -e /etc/feather/disks-refused ]; then
+		echo disks > $run/last-end
 	elif [ -z "$end" ]; then
 		exit 0 # nothing left: it was without power, or QNAP's system ran in between
 	elif echo "$end" | grep -qE 'reboot: |\] stopped$'; then
@@ -32,7 +35,7 @@ look)
 	else
 		tell hang "The NAS restarted by itself%s, because the system had stopped working."
 	fi
-	case $(cat $run/last-end) in crash | hang) (umask 077; cat $p/* > $run/last-crash) ;; esac # may hold the setup code
+	case $(cat $run/last-end) in crash | hang | disks) (umask 077; cat $p/* > $run/last-crash) ;; esac # may hold the setup code
 	# Only the records of crashes. Deleting the console log would also empty the one of this run, and after a silent
 	# hang there would be nothing to tell it from a power cut
 	rm -f $p/dmesg-* ;;

@@ -47,9 +47,13 @@ later() { # name command...: in the background. Each name only once at a time, o
 	: > "$busy"
 	("$@"; rm -f "$busy") &
 }
+# With "up > looked" the file would be empty for a moment. An empty value in $(( )) ends a shell, and then nobody would be on guard
+looked() { up > $seen/looked.new && mv $seen/looked.new $seen/looked; }
 guard() { # as long as this service lives, also when it hangs
+	local last
 	while sleep 30 && kill -0 $$ 2> /dev/null; do
-		[ $(($(up) - $(value $seen/looked))) -gt 180 ] || continue
+		last=$(value $seen/looked)
+		[ -n "$last" ] && [ $(($(up) - last)) -gt 180 ] || continue
 		tell watch "The NAS cannot check itself at the moment, probably because a disk does not answer. Copy what is important to another computer, then restart the NAS."
 	done
 }
@@ -359,7 +363,7 @@ files() {
 	echo "The list of files on this page had stopped answering on $(clock). It was started again." > $run/notes/files
 }
 
-up > $seen/looked
+looked
 guard &
 while :; do
 	stored
@@ -369,7 +373,7 @@ while :; do
 	thrown_out
 	page
 	files
-	up > $seen/looked
+	looked
 	tell watch ""
 	# With one disk of a mirror gone, every second counts
 	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
