@@ -140,7 +140,7 @@ fingerprint() { (cd / && find $(present) -type f | sort | xargs sha256sum; cat $
 one() { tar -xOf $tmp/tar "./$1" "$1" 2> /dev/null | head -c 65536; } # content only: no links, no rights, no other files
 borrow() { # place slot: what is harmless in the settings of another NAS. No login, no key, no network, no data area
 	read_slot "$1" "$2" > $tmp/block
-	check $tmp/block > /dev/null || return
+	(check $tmp/block) > /dev/null || return # in brackets: "number" stays 0. Then "save" sees it when a disk with our own settings comes later
 	gunzip -c < $tmp/tgz 2> /dev/null | head -c 1048576 > $tmp/tar
 	(
 		umask 022

@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox
 # Is it still true that everything is fine? Looks again and again, as long as the NAS runs. Each problem is one file in
 # alerts/: red light, one long beep, and a sentence on the page until it is over.
 #
@@ -12,6 +13,18 @@ run=/run/feather alerts=/run/feather/alerts
 every=${WATCH_EVERY:-20} # seconds
 seen=$run/watch # what we saw when we looked the last time
 mkdir -p $seen
+
+# What the loop keeps from one look to the next. Everything else is local in its function: two of them once used the same name,
+# and a number stood on the page as a note
+stuck=''      # not empty: nothing can be stored any more
+pause=0       # how long it has slept before this look
+share_down=0  # for how many seconds the file server has not answered
+share_tries=0 # how often it was started again without success
+share_grace=0 # when it may be asked again after that, in seconds since the start
+share_note='' # what the page will say when it works again
+page_down=0
+files_down=0
+was_out=''    # disks that were thrown out at the last look
 
 tell() { # name text. No text: it is over
 	if [ -z "$2" ]; then
@@ -31,6 +44,7 @@ mounted() { grep -q " - ext4 /dev/$1 " /proc/self/mountinfo; }
 # has told the PC. So at the first refusal the file system is stopped: from then on every copy fails at once, Windows
 # says "write protected", and everything that is on the disks can still be read
 refuses() { # md: did something just not get onto the disks? An old file that cannot be read any more is no reason to stop
+	local m left n filling errors error d p old
 	m=/sys/block/$1/md
 	[ "$(value "$m/array_state")" != broken ] || return 0 # the kernel itself refuses every write then
 	left='' n=0 filling='' errors=''
@@ -76,11 +90,12 @@ more() { # file-with-the-spots file-with-the-old-spots: is there a new one? Some
 # and again. Or the journal has given up: then the file system stops by itself, but not before somebody saves something again. Only a
 # new line counts, and only since the last mount: after both disks were gone for a moment, the old ones are still in the log
 unwritten() { # md errors-of-its-disks. The log is only read when a number has changed, and at the two looks after that
+	local now looks line
 	now="$(value "/sys/fs/ext4/$1/warning_count") $2"
-	again=$(value "$seen/$1.again")
-	if [ "$now" != "$(cat "$seen/$1.warnings" 2> /dev/null)" ]; then again=3; fi
-	[ "${again:-0}" -gt 0 ] || return 1
-	echo $((again - 1)) > "$seen/$1.again"
+	looks=$(value "$seen/$1.looks")
+	if [ "$now" != "$(cat "$seen/$1.warnings" 2> /dev/null)" ]; then looks=3; fi
+	[ "${looks:-0}" -gt 0 ] || return 1
+	echo $((looks - 1)) > "$seen/$1.looks"
 	echo "$now" > "$seen/$1.warnings"
 	line=$(dmesg | awk -v fs="$1" '
 		index($0, "EXT4-fs (" fs "): mounted") { found = "" }
@@ -94,6 +109,7 @@ unwritten() { # md errors-of-its-disks. The log is only read when a number has c
 # While a new disk is filled: was writing the reason for a new spot? The kernel writes at most 10 such lines in 5 seconds, so the one
 # for exactly this spot may be missing. But the request that failed first began at most 1280 KB before it
 lost() { # sda2 file-with-the-spots file-with-the-old-spots
+	local disk
 	disk=${1%%[0-9]*}
 	{
 		sed 's/^/old /' "$3"
@@ -115,6 +131,7 @@ lost() { # sda2 file-with-the-spots file-with-the-old-spots
 		END { exit !found }'
 }
 stored() {
+	local md
 	stuck=''
 	for md in md0 md1; do
 		mounted $md || continue
@@ -137,6 +154,7 @@ stored() {
 # On the last disk a place that cannot be read is not even in that list. There is only a line in the log of the kernel. What was
 # in the log before the other disk was gone does not count, the other one has repaired it
 unread() { # md disks-in-use partition: does it have such a place?
+	local disk now
 	if [ "$2" -gt 1 ] && [ "$(value "/sys/block/$1/md/level")" = raid1 ]; then
 		cut -d' ' -f1 /proc/uptime > "$seen/$1.since"
 		rm -f "/run/feather/watch/$1.$3.unread"
@@ -157,6 +175,7 @@ unread() { # md disks-in-use partition: does it have such a place?
 		END { exit !found }' && : > "$seen/$1.$3.unread"
 }
 spots() {
+	local damaged alone single many m md n disks d
 	damaged='' alone='' single='' many=''
 	for m in /sys/block/md*/md; do
 		md=${m%/md} md=${md##*/}
@@ -206,6 +225,7 @@ stage_is() { # STAGE PLACES
 	/usr/lib/feather/settings save
 }
 compared() {
+	local m stage places rest found last
 	m=/sys/block/md0/md stage='' places=0
 	[ ! -e $checked ] || read -r stage places rest < $checked
 	# Only a complete mirror, and nothing else going on
@@ -240,37 +260,36 @@ compared() {
 
 # --- 4. The file server must answer a real question, see the script "sharing" ---
 # Something that is only starting does not answer either. So do nothing before it has been silent for 15 seconds
-pause=0 # how long the loop has slept before this look
 clock() { # for people
 	[ ! -s /etc/feather/timezone ] || { read -r TZ < /etc/feather/timezone; export TZ; }
 	date '+%e %B at %H:%M' | sed 's/^ *//'
 }
 longer() { [ "$1" -gt 0 ] && echo $(($1 + pause)) || echo 1; } # seconds so far -> seconds now
-down=0 again='' tries=0 grace=0
 sharing() {
 	if ! mounted md0 || /usr/lib/feather/sharing; then
-		down=0 tries=0
+		share_down=0 share_tries=0
+		# First the note, then the alert goes: nobody shall see neither of them
+		[ -z "$share_note" ] || { mkdir -p $run/notes; echo "$share_note" > $run/notes/sharing; share_note=''; }
 		tell sharing ""
-		[ -z "$again" ] || { mkdir -p $run/notes; echo "$again" > $run/notes/sharing; again=''; }
 		return
 	fi
-	[ "$(cut -d. -f1 /proc/uptime)" -ge $grace ] || return 0 # it has just been started again: give it time
-	down=$(longer $down)
-	[ "$down" -ge 15 ] || return 0
-	down=0
+	[ "$(cut -d. -f1 /proc/uptime)" -ge $share_grace ] || return 0 # it has just been started again: give it time
+	share_down=$(longer $share_down)
+	[ "$share_down" -ge 15 ] || return 0
+	share_down=0
 	tell sharing "File sharing does not answer and is started again. If this message stays, restart the NAS."
-	tries=$((tries + 1))
-	[ $tries -le 3 ] || return 0 # if it did not help three times, it only cuts copies that may still work
-	echo "watch: starting the file server again, $tries of 3"
-	again="File sharing had stopped answering on $(clock). It was started again."
+	share_tries=$((share_tries + 1))
+	[ $share_tries -le 3 ] || return 0 # if it did not help three times, it only cuts copies that may still work
+	echo "watch: starting the file server again, $share_tries of 3"
+	share_note="File sharing had stopped answering on $(clock). It was started again."
 	sv -w 5 force-restart ksmbd > /dev/null
-	grace=$(($(cut -d. -f1 /proc/uptime) + 45))
+	share_grace=$(($(cut -d. -f1 /proc/uptime) + 45))
 }
 
 # --- 5. A disk that the kernel has thrown out although it is still there ---
 # At two looks: while a disk is pulled out, it can be both for a moment. "disks" then remembers it
-was_out=''
 thrown_out() {
+	local out d
 	out=''
 	for d in /sys/block/md0/md/dev-*; do
 		case ",$(value "$d/state")," in *,faulty,*) ;; *) continue ;; esac
@@ -283,30 +302,28 @@ thrown_out() {
 }
 
 # --- 6. The page itself. If it does not answer, only the light can say so ---
-silent=0
 page() {
 	[ -x /usr/bin/featherd ] || return 0
 	if printf 'GET / HTTP/1.0\r\nHost: %s\r\n\r\n' "$(hostname)" | timeout 10 nc 127.0.0.1 80 2> /dev/null | head -n 1 | grep -q '^HTTP/1'; then
-		silent=0
+		page_down=0
 		tell page ""
 		return
 	fi
-	silent=$(longer $silent)
-	[ "$silent" -ge 15 ] || return 0
-	silent=0
+	page_down=$(longer $page_down)
+	[ "$page_down" -ge 15 ] || return 0
+	page_down=0
 	tell page "The web page did not answer and is started again."
 	sv -w 5 force-restart web > /dev/null
 }
 
 # --- 7. The helper behind the list of files on the page ---
 # Its question touches no disk. Nothing is lost when it is started again, so only a calm note
-mute=0
 files() {
 	[ -e /etc/sv/files ] || return 0
-	if /usr/lib/feather/feather-ctl files ping > /dev/null 2>&1; then mute=0; return; fi # answers within 10 s
-	mute=$(longer $mute)
-	[ "$mute" -ge 15 ] || return 0
-	mute=0
+	if /usr/lib/feather/feather-ctl files ping > /dev/null 2>&1; then files_down=0; return; fi # answers within 10 s
+	files_down=$(longer $files_down)
+	[ "$files_down" -ge 15 ] || return 0
+	files_down=0
 	echo "watch: the list of files does not answer, starting it again"
 	sv -w 5 force-restart files > /dev/null
 	mkdir -p $run/notes

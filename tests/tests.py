@@ -1530,13 +1530,16 @@ def update_server(s):
     n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
     again = json.loads(n.sh("cat /run/feather/update.json"))
     check(again["online"] is False and again["failing"] > 0, f"after a restart: {again}")
+    # Only this file: others may store something meanwhile, for example when the NAS stops looking for disks after 45 s
     number = lambda: s.a.settings()[-1][0]
-    before = number()
+    kept = lambda: n.sh("cat /etc/feather/update-state; stat -c %Y /etc/feather/update-state")
+    before = kept()
     for _ in range(3):
         n.ssh("/usr/lib/feather/update check")
     server("f.img")
     n.sh("/usr/lib/feather/update check")
-    check(number() == before, "stored more than once a day")
+    check(kept() == before, f"stored more than once a day: {before} -> {kept()} {n.sh('dmesg | grep settings:')}")
+    before = number()
     n.sh("touch -d @$(($(date +%s) - 90000)) /etc/feather/update-state; /usr/lib/feather/update check; cat /etc/feather/update-state")
     check(number() > before and n.sh("cut -d' ' -f2 /etc/feather/update-state") == "0", "it works again, and that is not stored")
     # An answer without an end. Whatever talks to the server has no rights
@@ -1725,18 +1728,21 @@ def no_address(s):
 @test("Our disk comes only after the start: its settings are not overwritten")
 def late_settings(s):
     n = s.fresh("latesettings")
-    ours = s.disk("ours.img")
+    ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
     ours.make_area(s.image, "a", settings_block(pack(s, "ours"), 5, mark()))
-    n.start(image=s.image, late=ours)
-    check(n.reachable(), "SSH")
-    check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 60, 200, 3), "time")
-    check(n.sh("cat /run/feather/settings") == "nowhere", "settings without a disk")
-    before = area(ours)
-    n.plug()
-    check(n.wait(lambda: "Restart the NAS" in n.ssh("cat /run/feather/alerts/settings-late"), 60, 2), f"no message: {n.ssh('dmesg | tail -20')}")
-    n.ssh("echo x > /etc/feather/x; " + KEEP)
-    check(n.code == 1 and before == area(ours), f"empty settings were stored over the real ones: {n.code}")
-    n.reboot()
+    theirs.make_area(s.image, "a", settings_block(pack(s, "stranger"), 901, mark(emu.OTHER_MAC)))
+    # Without any disk, and with one of another NAS: then its settings are in use, and their number is higher than ours
+    for first, name in ([], "feathernas"), ([theirs], "stranger"):
+        n.start(image=s.image, disks=first, late=ours)
+        check(n.reachable(), "SSH")
+        check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 60, 200, 3), "time")
+        check(n.sh("cat /etc/hostname /run/feather/settings") == f"{name}\nnowhere", f"settings without a disk of ours: {n.sh(NAME)}")
+        before = area(ours)
+        n.plug()
+        check(n.wait(lambda: "Restart the NAS" in n.ssh("cat /run/feather/alerts/settings-late"), 60, 2), f"{name}: no message: {n.ssh('dmesg | tail -20')}")
+        n.ssh("echo x > /etc/feather/x; " + KEEP)
+        check(n.code == 1 and before == area(ours), f"{name}: other settings were stored over the real ones: {n.code}")
+        n.reboot()
     n.start(disks=[ours])
     s.up()
     n.ssh("/usr/lib/feather/boot-ctl good first")
@@ -1990,8 +1996,10 @@ def alerts(n):
 
 
 def notes(n):
-    """What is over but good to know"""
-    return n.sh("cat /etc/feather/notes/* /run/feather/notes/* 2> /dev/null || true")
+    """What is over but good to know. Each line is a sentence for the page"""
+    out = n.sh("cat /etc/feather/notes/* /run/feather/notes/* 2> /dev/null || true")
+    check(all(re.fullmatch(r"[A-Z].* .*\.", x) for x in out.splitlines()), f"that is no sentence for people: {out!r}")
+    return out
 
 
 def owner(n):
@@ -2657,7 +2665,32 @@ echo 100 > $seen/md0.since
 line 99.5 I/O $((S + 77)) $R > $seen/log; is "that was before the other disk was gone" no try 1
 line 120.5 I/O $((S - 100)) $R > $seen/log; is "outside of the data" no try 1
 line 120.5 I/O $((S + 77)) $W > $seen/log; is "writing" no try 1
-rm -rf /tmp/wl /tmp/wl.sh; echo end
+# All looks one after the other, as the loop does it, in a shell of its own. The file server stops answering for a while: what the page
+# says then must not be mixed up with what the other looks keep in mind
+mkdir -p /tmp/wl/run/alerts; : > $seen/log
+sed 's|/run/feather|/tmp/wl/run|g; /^exec >/d; s|/usr/lib/feather/sharing;|[ ! -e /tmp/wl/hangs ];|; s/^while :; do$/look() {/; s/^done$/}/; /^\tsleep /d' /usr/lib/feather/watch > /tmp/wl-all.sh
+cat >> /tmp/wl-all.sh <<-'END'
+	sv() { echo "sv $*" >> /tmp/wl/sv; }
+	dmesg() { cat /tmp/wl/log; }
+	uptime=$(cut -d. -f1 /proc/uptime)
+	look; look; look; look
+	said() { (cd $run && grep -r . notes alerts 2> /dev/null); }
+	[ -z "$(said)" ] || echo "WRONG: a quiet NAS says: $(said)"
+	: > /tmp/wl/hangs
+	look; [ ! -e /tmp/wl/sv ] || echo "WRONG: started again at the first look"
+	look; grep -q ksmbd /tmp/wl/sv || echo "WRONG: not started again"
+	grep -q "does not answer and is started again" $alerts/sharing || echo "WRONG: no alert"
+	look; look; look
+	[ "$(grep -c ksmbd /tmp/wl/sv)" -eq 1 ] || echo "WRONG: again, before it had time to start"
+	rm /tmp/wl/hangs; echo "[ 1.0] another line" >> /tmp/wl/log
+	look; look; look; look
+	grep -qx "File sharing had stopped answering on .* at [0-9:]*\. It was started again\." $run/notes/sharing || echo "WRONG: the note is: $(cat $run/notes/sharing)"
+	[ "$(said | wc -l)" -eq 1 ] || echo "WRONG: also there: $(said)"
+	echo looked
+END
+sh -u /tmp/wl-all.sh 2>&1 | grep -v '^watch: ' > /tmp/wl/out
+[ "$(cat /tmp/wl/out)" = looked ] || cat /tmp/wl/out
+rm -rf /tmp/wl /tmp/wl.sh /tmp/wl-all.sh; echo end
 """
     n.sh("cat > /tmp/test-wl", data=script.encode())
     out = n.sh("sh /tmp/test-wl 2>&1; rm /tmp/test-wl")
@@ -3028,6 +3061,7 @@ def idle(s):
             check(before == now, f"{what}: {c or 'opening the page'!r} read from a sleeping disk: {before} -> {now}")
         d = json.loads(n.sh("/usr/lib/feather/disks list"))
         check(len(d["disks"]) == disks and all(x["model"] for x in d["disks"]), f"answers while asleep: {d}")
+        check(alerts(n) == "" and "answering" not in notes(n), f"{what}: {alerts(n)} {notes(n)}")
         note(f"Idle, {what}", f"{minutes} minutes and a look at the page: no read, no write on any disk")
     n = s.fresh("idle")
     n.seed_flash(s.seed())
