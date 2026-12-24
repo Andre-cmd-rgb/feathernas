@@ -116,8 +116,13 @@ fn apply(at: &Place, path: &str, access: Option<&Access>) -> Res<String> {
         }
         return Ok(String::new());
     };
-    rules::set(&dir, &rules::encode(access, &at.people)?).map_err(why)?;
-    if let Err(e) = close_in_bin(at, path, access) {
+    let list = rules::encode(access, &at.people)?;
+    // The bin first. After a power cut in between, the folder has its old rules, and that is what the page shows. The other
+    // way round, it would look closed while its deleted files are still open
+    let before = close_in_bin(at, path, access);
+    rules::set(&dir, &list).map_err(why)?;
+    // Once more, for what was deleted in the meantime
+    if let Err(e) = before.and(close_in_bin(at, path, access)) {
         feather_common::log!("feather-ctl: rules in the recycle bin: {e}");
         return Err("The folder has its new rules, but its deleted files in the recycle bin still have the old ones. Empty the recycle bin.".into());
     }

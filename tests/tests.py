@@ -1055,6 +1055,113 @@ def folder_rules(s):
     n.sh(ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
 
 
+@test("Power cuts while the rules of folders change: the old or the new ones, and the recycle bin is never more open")
+def rules_cut(s):
+    n = s.mirror()
+    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
+        note("Power cuts while rules change", "this kernel does not know them")
+        return
+    ctl, top = "/usr/lib/feather/feather-ctl ", "/srv/data/Rules"
+    people, rounds, places = ("anna", "marc", "tv"), 15, [""] + [f" ({i})" for i in range(2, 13)]
+    for p in people:
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Rules " + " ".join(p + "=write" for p in people))
+    n.sh(f"mkdir {top}/Both {top}/Turn; echo x | tee {top}/Both/f.txt > {top}/Turn/f.txt; chown -R feather-files:feather-files {top}/*")
+    # "Both" changes between two lists, tv is in neither. "Turn" has rules or none. In each round, one more folder is closed
+    # to marc and tv. It has deleted files in many places in the bin, so that a cut often comes while they are closed
+    steps = ["Both anna=write marc=read", "$c-$r anna=write", "Both anna=read", "Turn anna=write", "Turn"]
+    lines = " ".join(f"{ctl} folder {'access' if '=' in x else 'same'} Rules {x} || exit; echo {i};" for i, x in enumerate(steps))
+    levels = {"Both": [{"anna": "rw", "marc": "r", "tv": ""}, {"anna": "r", "marc": "", "tv": ""}],
+              "Turn": [{"anna": "rw", "marc": "", "tv": ""}, dict.fromkeys(people, "rw")]}
+    with open(os.path.join(n.work, "w.txt"), "w") as f:
+        f.write("w")
+
+    def can(p, commands):
+        out = n.smb(commands, user=f"{p}%{PW}-{p}", share="Rules")
+        check(not set(re.findall(r"NT_STATUS_\w+", out)) - {"NT_STATUS_ACCESS_DENIED"}, f"{p}: {out}")
+        return out
+
+    def opened(out, path):
+        return f"getting file \\{path} of size" in out
+
+    def expected(k):
+        """What everybody may do after k steps of a run"""
+        last = {i: (k - 1 - i) // len(steps) for i in range(len(steps))}  # the round in which step i was done last
+        return {"Both": levels["Both"][0 if last[0] > last[2] else 1], "Turn": levels["Turn"][0 if last[3] > last[4] else 1]}
+
+    def begin(command):
+        return subprocess.Popen(["ssh", "-i", n.key, "-p", str(n.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                                 "-o", "BatchMode=yes", "root@127.0.0.1", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    r, wrong, cuts, half = random.Random(int(os.environ.get("RULES_CUTS_SEED", "1"))), [], int(os.environ.get("RULES_CUTS", "3")), 0
+    for c in range(cuts):
+        bins = " ".join(f"'Recycle bin/{c}-'$r'{x}'" for x in places)
+        n.sh(f"cd {top}; for r in $(seq 0 {rounds - 1}); do for d in {c}-$r {bins}; do mkdir \"$d\"; echo x > \"$d/f.txt\"; done; done; "
+             f"chown -R feather-files:feather-files {c}-* 'Recycle bin'/{c}-*; sync", seconds=200)
+        # Something else writes all the time, so that the disk has more to do
+        p = begin(f"cd {top}; (while :; do dd if=/dev/urandom of=load bs=64k count=32 conv=fsync 2> /dev/null; done) & "
+                  f"c={c}; for r in $(seq 0 {rounds - 1}); do {lines} done")
+        said = [p.stdout.readline().strip() for _ in steps]
+        time.sleep(r.uniform(0.5, 12))
+        n.kill()
+        said += [x for x in p.stdout.read().split("\n") if x.isdigit()]
+        p.wait()
+        done = len(said)
+        check(said == [str(i % len(steps)) for i in range(done)] and done < rounds * len(steps), f"cut {c}: {said[:10]} {said[-10:]} {p.returncode}")
+        s.again([s.a, s.b])
+        check(s.status()["state"] == "ok", f"cut {c}: {s.status()}")
+        check("EXT4-fs error" not in n.ssh("dmesg"), f"cut {c}: file system")
+        got = {}
+        for d in levels:
+            for q in people:
+                out = can(q, f"get {d}/f.txt got; put w.txt {d}/{q}{c}")
+                got.setdefault(d, {})[q] = "r" * opened(out, f"{d}\\f.txt") + "w" * (f"putting file w.txt as \\{d}\\{q}{c}" in out)
+        # What was said to be done is there. The last word may have been lost, and one step was under way
+        if got not in [expected(k) for k in range(done, done + 3)]:
+            wrong.append(f"cut {c} after {done} steps: {got}")
+        rows = range((done + 3) // len(steps) + 1)
+        for q in people:
+            out = can(q, "; ".join(f"get {c}-{i}/f.txt a; " + "; ".join(f'get "Recycle bin/{c}-{i}{x}/f.txt" b' for x in places) for i in rows))
+            for i in rows:
+                own, deleted = opened(out, f"{c}-{i}\\f.txt"), sum(opened(out, f"Recycle bin\\{c}-{i}{x}\\f.txt") for x in places)
+                closed = i * len(steps) + 1 < done
+                if q == "anna" and not (own and deleted == len(places)):
+                    wrong.append(f"cut {c} after {done} steps: anna cannot open {c}-{i}: {own}, deleted files {deleted}")
+                if q != "anna" and (deleted and not own or closed and own):
+                    wrong.append(f"cut {c} after {done} steps: {q} opens {c}-{i}: {own}, deleted files {deleted}")
+                half += q == "marc" and (own and deleted < len(places) or deleted and not own)
+        print(f"      cut {c}: {done} steps, {got}, wrong so far: {len(wrong)}", flush=True)
+        n.sh(f"rm -rf {top}/{c}-* {top}/'Recycle bin'/{c}-* {top}/load", seconds=200)
+    note("Power cuts while rules change", f"{cuts}, {half} of them between the recycle bin and the folder, emulator")
+    # A person who is removed is there with everything, or gone with everything. Who gets the name later gets nothing of it
+    gone = 0
+    n.sh(f"mkdir {top}/Own; echo x > {top}/Own/f.txt; chown -R feather-files:feather-files {top}/Own")
+    for c in range((cuts + 1) // 2):
+        n.sh(f"echo {PW}-kim | {ctl} user add kim Rules=write; {ctl} folder access Rules Own kim=write", seconds=200)
+        check(opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "kim cannot open the folder")
+        p = begin(f"echo go; {ctl} user remove kim && echo done")
+        p.stdout.readline()
+        time.sleep(r.uniform(0, 6))
+        n.kill()
+        said = p.stdout.read()
+        p.wait()
+        s.again([s.a, s.b])
+        there = [int(n.ssh(f"grep -c {x}")) for x in ("'^kim:' /etc/ksmbd/ksmbdpwd.db", "'^kim ' /etc/feather/people", "'users.*kim' /etc/ksmbd/ksmbd.conf", "'^p-kim:' /etc/group")]
+        check(there in ([1, 1, 1, 1], [0, 0, 0, 0]), f"removed halfway: {there}")
+        check(there[0] == 0 or "done" not in said, "kim is back")
+        gone += not there[0]
+        if there[0]:
+            check(opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "kim is there and cannot open the folder")
+            n.sh(ctl + "user remove kim", seconds=200)
+        n.sh(f"echo {PW}-kim | {ctl} user add kim Rules=write", seconds=200)
+        check(not opened(can("kim", "get Own/f.txt got"), "Own\\f.txt"), "the new kim opens the folder of the old one")
+        n.sh(ctl + "user remove kim", seconds=200)
+    n.is_mirror = True
+    note("Power cuts while a person is removed", f"{(cuts + 1) // 2}, gone after {gone} of them, emulator")
+    check(not wrong, "; ".join(wrong))
+    n.sh(f"{ctl} share remove Rules; rm -rf {top}; " + "; ".join(f"{ctl} user remove {p}" for p in people), seconds=200)
+
+
 @test("Changed accounts and folders count at once, also when two changes come close together")
 def accounts(s):
     n = s.mirror()
