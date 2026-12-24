@@ -2,7 +2,7 @@
 # Signs and publishes a release. For the owner's PC, in Git Bash. The key never leaves this computer.
 #
 #   scripts/release-sign.sh RELEASE KEYFILE [IMAGE]
-#       RELEASE   the tag of the draft that the workflow "Release" made, for example v0.7
+#       RELEASE   the tag of the draft that the workflow "Release" made, for example v0.9.0
 #       KEYFILE   the private key, for example on a USB stick
 #       IMAGE     the same release built on this PC (scripts/release-build.sh). Without it, it is built now
 #                 in WSL "nas-build", which takes about an hour

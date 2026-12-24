@@ -4,7 +4,7 @@
 |---|---|---|
 | **CI** | every push to `main` or `ci`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
-| **Release** | a tag such as `v0.7`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
+| **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
 The page of every run has a short summary: ✅ passed, ❌ failed, ⚠️ **not tested**, with the reason.
@@ -19,7 +19,7 @@ and a kernel for the emulated machine. Which patch series are in the kernel is `
 `.github/build.env`; `build-info.txt` lists every patch.
 
 ## Names and versions
-- **The name** is what people see: `v0.7`, `v0.8`, `v0.8.1`. It is the tag, and it only goes up.
+- **The name** is what people see: `v0.9.0`, `v0.9.1`, `v0.10.0`. It is the tag, and it only goes up.
 - **The version** is what a NAS compares: `2026.12.24.1432`, the moment the tag was made (UTC). So every release is
   newer than the one before, and newer than the images `2026.12.24.x` that were made by hand.
 
@@ -30,22 +30,22 @@ turns a tag into both, on GitHub and on the PC.
 1. `main` must be green in **CI** and **Image**.
 2. Tag it on the owner's PC. The first line of the text is what the NAS shows as news:
 
-       git tag -a v0.7 -m "Faster copying to the NAS"
-       git push origin v0.7
+       git tag -a v0.9.0 -m "Faster copying to the NAS"
+       git push origin v0.9.0
 
 3. Wait for the run **Release**. It ends with a draft: image, sources, checksums, test report. Nothing is
    signed or visible yet.
 4. In Git Bash, with the key at hand:
 
-       scripts/release-sign.sh v0.7 /e/feathernas-signing.key
+       scripts/release-sign.sh v0.9.0 /e/feathernas-signing.key
 
    This builds the same release again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
    are equal byte for byte. Then it signs, shows what it is about to publish, and asks.
 
 If **Release** fails, there is no draft. Fix it on `main`, delete the tag and set it again:
 
-    git push --delete origin v0.7
-    git tag -d v0.7
+    git push --delete origin v0.9.0
+    git tag -d v0.9.0
 
 To try everything without a draft: Actions, **Release**, "Run workflow".
 
