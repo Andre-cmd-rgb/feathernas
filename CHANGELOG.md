@@ -17,6 +17,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **If the last disk does not take anything new any more,** everything on it can still be read and copied off, also after a restart.
+  If the disk works again after the restart, so does everything else.
 - **No repair over places that cannot be read.** If only one disk was in use and could not be read at an important place, the check at the start
   could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or

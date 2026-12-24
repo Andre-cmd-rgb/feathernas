@@ -130,6 +130,7 @@ TESTS = {
     "partner_notes": (964, "boot disks watch settings"),
     "dying_disk": (700, "boot disks watch settings shares"),
     "unreadable_alone": (1050, "boot disks watch settings shares"),
+    "refused_once": (500, "boot disks watch settings shares"),
     "vanished": (98, "disks watch shares"),
     "failed_disk": (664, "disks watch web"),
     "bay_names": (420, "disks watch web settings"),
