@@ -2294,6 +2294,58 @@ def refusing_disk(s):
     check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
 
 
+@test("One of two disks: a bad spot is no reason to throw it out, also a slow one. A dying one is out soon, and nothing is missing later")
+def dying_disk(s):
+    """kernel/patches/fixes/0011. Without it, a mirror stood still for 400 s while md tried each sector of a dying disk"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    one = find(s.b, b"MARK00000500")
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 48 << 20, 1)
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    spots = lambda: n.sh("cat /sys/block/md0/md/dev-sdb2/bad_blocks")
+    # Each request takes 4 s, and a refused one is tried six times. So this spot alone needs longer than the 15 s of the patch
+    n.fault(1, bad_write=[[one, 8]], delay=4)
+    t = time.time()
+    n.sh(f"{OVER} seek=500; sync -f /srv/data", seconds=600)
+    check(n.wait(lambda: spots() != "", 300, 3), f"the disk has refused nothing: {s.status()}")
+    took = time.time() - t
+    n.fault(1)
+    time.sleep(10)
+    check(s.status()["missing"] == 0 and "failed-" not in alerts(n), f"thrown out for one bad spot: {s.status()} {alerts(n)} {n.sh('dmesg | grep -i raid1 | tail -5')}")
+    check(spots().split()[1:] == ["8"], f"more than one spot: {spots()!r}")
+    check(took > 15, f"only {took:.0f} s, this proves nothing")
+    note("One bad spot that takes long", f"{took:.0f} s, and the disk stays in the mirror")
+    # Now it refuses everything behind some place
+    n.fault(1, bad_write=[[AREA_END + 700_000, 6_000_000]])
+    t = time.time()
+    out = n.smb("; ".join(f"put src.bin new{i}.bin" for i in range(3)), seconds=900)
+    n.sh("sync -f /srv/data", seconds=900)
+    took = time.time() - t
+    check(n.code == 0 and "NT_STATUS" not in out, f"the other disk is fine: {out}")
+    check(n.wait(lambda: s.status()["missing"] == 1 and "failed-sdb: Disk 2 stopped working" in alerts(n), 90, 3), f"nobody says that it is out: {s.status()} {alerts(n)}")
+    check("readonly" not in alerts(n), f"saving must go on: {alerts(n)}")
+    check(took < 150 * emu.SLOW, f"144 MB took {took:.0f} s")
+    note("144 MB while one disk dies", f"on the other disk after {took:.0f} s, emulator")
+    # It works again: what it has missed must be filled in, by the marks in the bitmap
+    n.fault(1)
+    n.sh("/usr/lib/feather/disks retry", seconds=200)
+    check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 600, 3), f"not taken back: {s.status()} {alerts(n)}")
+    n.sh("echo check > /sys/block/md0/md/sync_action")
+    time.sleep(3)
+    s.synced()
+    check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and spots() == "", f"the disks differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {spots()!r}")
+    # And from the disk that was out, alone
+    n.reboot()
+    s.boot([None, s.b], odd=True)
+    s.up()
+    for i in range(3):
+        check(n.sh(f"sha256sum /srv/data/Files/new{i}.bin", seconds=200).startswith(want), f"new{i}.bin is damaged on the disk that was out")
+
+
 @test("One disk is dead, and the other one refuses a long stretch: everybody is told while it still hangs, also after a power cut")
 def refusing_stretch(s):
     """md tries a refused request again, each sector alone. Meanwhile nobody else gets an answer, also not whoever wants to stop the
