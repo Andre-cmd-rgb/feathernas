@@ -14,7 +14,6 @@ use feather_common::json::Json;
 use feather_common::shares::Level;
 use feather_common::torrents::{self, good_id, After, Entry, Stage};
 use feather_common::{obj, Res};
-use std::collections::HashMap;
 
 pub const GET: &str = "/api/downloads";
 /// The largest real ones have about 2 MB. In the memory of the NAS it needs several times its size for a moment
@@ -204,17 +203,22 @@ pub struct Moment {
     /// What Transmission says. `None`: it does not answer
     pub torrents: Option<Vec<Json>>,
     /// Why something could not be put into its folder
-    pub trouble: HashMap<String, String>,
+    pub trouble: Vec<(String, String)>,
     pub free: Option<u64>,
     /// There is a way out of the home
     pub route: bool,
 }
 
-/// A number between 0 and 1 in thousandths
+/// A number between 0 and 1 in thousandths. Read as text: the processor has no floating point unit, and the program would grow by
+/// everything that belongs to it
 fn thousandths(j: &Json) -> u64 {
-    match j {
-        Json::Num(n) => (n.parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0) * 1000.0) as u64,
-        _ => 0,
+    let Json::Num(n) = j else { return 0 };
+    match n.split_once('.') {
+        // 5e-05 and the like are as good as nothing
+        _ if n.contains(['e', 'E', '-']) => 0,
+        Some(("0", part)) => (0..3).fold(0, |all, i| all * 10 + part.as_bytes().get(i).map_or(0, |d| (d - b'0') as u64)),
+        _ if n == "0" => 0,
+        _ => 1000,
     }
 }
 
@@ -272,7 +276,7 @@ impl Moment {
         let (size, down, partners) = (number(v, "size_when_done"), number(v, "rate_download"), number(v, "peers_connected"));
         let have = size.saturating_sub(number(v, "left_until_done"));
         let ready = e.stage == Stage::Ready;
-        let mut error = self.trouble.get(&e.id).cloned().unwrap_or_default();
+        let mut error = self.trouble.iter().find(|t| t.0 == e.id).map_or(String::new(), |t| t.1.clone());
         // 3: something on this NAS. The others are about trackers, and there are other ways to find partners
         if error.is_empty() && number(v, "error") == 3 && !ready {
             let why = v.get("error_string").as_str().unwrap_or("");
@@ -457,6 +461,14 @@ mod tests {
         assert!(s[0].1.contains("add it again"));
         let l = m.json().unwrap().get("list").items()[1].clone();
         assert_eq!((l.get("percent"), l.get("size").as_u64(), l.get("name").as_str()), (&Json::Num("100.0".into()), Some(9), Some("Name")));
+    }
+
+    #[test]
+    fn parts_of_one() {
+        for (n, want) in [("0", 0), ("1", 1000), ("1.0", 1000), ("0.4532", 453), ("0.5", 500), ("0.07", 70), ("0.0009", 0), ("5e-05", 0), ("-1", 0), ("2.5", 1000)] {
+            assert_eq!(thousandths(&Json::parse(n).unwrap()), want, "{n}");
+        }
+        assert_eq!(thousandths(&Json::Null), 0);
     }
 
     #[test]
