@@ -676,6 +676,53 @@ def web_blank(s):
     after_setup(s, n, b)
 
 
+@test("Undo for 120,000 files, with the real limits of the file helper")
+def many_files(s):
+    """The helper may use 64 MB of addresses. The emulator for single programs ignores that, so this needs a whole system."""
+    n = s.fresh("many")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    check(n.reachable(), "SSH")
+    b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    q, count, base = urllib.parse.quote, 120_000, "/srv/data/Our photos"
+
+    def ask(body):
+        r = urllib.request.Request(b.base + "/api/files", data=body.encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        with urllib.request.urlopen(r, timeout=1800) as a:
+            return json.loads(a.read().decode().strip().split("\n")[-1])
+
+    def helper():
+        out = n.sh("for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl files' && { echo $p; grep -E 'VmPeak|VmHWM' /proc/$p/status; grep 'Max address space' /proc/$p/limits; }; done")
+        m = re.fullmatch(r"(\d+)\nVmPeak:\s+(\d+) kB\nVmHWM:\s+(\d+) kB\nMax address space\s+(\d+)\s+(\d+)\s+bytes\s*", out + "\n")
+        check(m, f"the file helper: {out}")
+        return [int(x) for x in m.groups()]
+    here = lambda: int(n.sh(f"ls '{base}/Many' 2> /dev/null | wc -l"))
+    pid, _, _, soft, hard = helper()
+    check(soft == hard == 64 << 20, f"limit of the file helper: {soft} {hard}")
+    # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
+    n.sh(f"cd '{base}' && mkdir -p 'Recycle bin/Many' Many && chown feather-files:feather-files 'Recycle bin/Many' Many && chmod 775 'Recycle bin/Many' Many && "
+         f": > 'Recycle bin/Many/first' && cd Many && awk 'BEGIN {{ for (i = 1; i <= {count}; i++) printf \"IMG_%06d.jpg\\n\", i }}' | xargs touch && chown -R feather-files:feather-files . && sync", seconds=1800)
+    check(here() == count, "the files for the test")
+    ids, times = ["ab" * 16, "cd" * 16], []
+    for i in ids:
+        for what in (f"do=del&path={q('Our photos')}&name=Many&how=bin&id={i}", f"do=undo&id={i}"):
+            began = time.time()
+            r = ask(what)
+            times.append(f"{time.time() - began:.0f}")
+            check(r.get("ok") is True, f"{what}: {r}, {helper()}, {n.ssh('dmesg | tail -5')}")
+            check(here() == (count if "undo" in what else 0), f"{what}: {here()} files are there")
+    now = helper()
+    check(now[0] == pid, "the file helper ended and was started again")
+    note("Files put into the bin and taken back one by one", f"{count}, twice: {', '.join(times)} s, emulator")
+    note("The file helper needed at most", f"{now[2] / 1024:.1f} MB of memory, {now[1] / 1024:.0f} of {soft >> 20} MB of addresses")
+    # What does not fit into its memory is refused with a sentence
+    n.sh(f"mkdir '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | xargs mkdir && chown -R feather-files:feather-files .", seconds=1800)
+    r = ask(f"do=count&path={q('Our photos')}/wide")
+    check(r.get("ok") is False and "too many folders" in r["text"], f"more folders than the helper can keep in mind: {r}")
+    check(helper()[0] == pid and n.ssh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", "the file helper does not live on")
+    check(ask(f"do=list&path={q('Our photos')}").get("ok") is True, "a list afterwards")
+
+
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
 def web_qnap(s):
     n = s.fresh("webqnap")

@@ -26,6 +26,7 @@ GROUPS = {
     "sharing": {"setup", "smb", "small_files", "ports", "names", "restart", "power_cut", "full", "hostile"},
     "mirror": {"degraded", "split"},
     "disks": {"replace", "late_disk", "extra_disk"},
+    "many": {"many_files"},
     "web": {"web_blank", "web_qnap", "late_settings"},
     "usb": {"usb", "fixed", "folder_rules"},
     "foreign": {"foreign_settings"},

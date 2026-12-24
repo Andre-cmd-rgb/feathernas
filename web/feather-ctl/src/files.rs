@@ -19,6 +19,7 @@ use std::fs::{File, FileTimes, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -38,7 +39,15 @@ const NEWS: Duration = Duration::from_millis(200);
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
+/// With more names than this, a folder counts as large, also if it has become so just now
+const MANY: usize = 6000;
+/// What all questions together may keep in mind about trees of folders. Everything else that they need is small and has a
+/// limit of its own, so with this the program stays well below `MEMORY` and never has to end because of it
+const TREES: usize = 16 << 20;
+const MEMORY: u32 = 64 << 20;
 
+const NO_SHARE: &str = "That folder does not exist any more.";
+const TOO_MANY: &str = "There are too many folders in this for one step. Do it in smaller parts.";
 const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
 const BIN_GONE: &str = "This folder has no recycle bin any more, so the old file would be gone for good. Nothing was changed.";
@@ -58,7 +67,9 @@ pub fn run(env: &Env) -> Res<String> {
     std::fs::set_permissions(&path, Permissions::from_mode(if web.is_some() { 0o660 } else { 0o600 })).map_err(failed)?;
     let web = env.id("/etc/passwd", WEB);
 
-    let limits = Limits { files: Some(256), memory: Some(64 << 20) };
+    // On a PC, the memory of each thread alone reserves more addresses than this
+    let memory = cfg!(target_arch = "arm").then_some(MEMORY);
+    let limits = Limits { files: Some(256), memory };
     kernel::become_user(&env.root, FILE_OWNER, HELPER_GROUP, &limits).map_err(|e| format!("feather-ctl files: {e}"))?;
     kernel::no_umask();
     // One barrier of several, so a system without it still works
@@ -101,6 +112,22 @@ pub fn run(env: &Env) -> Res<String> {
         }
     }
     Ok(String::new())
+}
+
+/// Whether the helper still answers. Asks for a shared folder without a name, so no disk has to wake up
+pub fn ping(env: &Env) -> Res<String> {
+    let talk = || -> io::Result<Say> {
+        let mut t = Talk::new(UnixStream::connect(env.root.join(SOCKET))?, Duration::from_secs(10))?;
+        t.ask(&Ask::default(), None)?;
+        t.said()
+    };
+    match talk() {
+        Ok(Say::No(m)) if m == NO_SHARE => Ok(String::new()),
+        r => {
+            log!("feather-ctl files: no good answer: {:?}", r.map_err(|e| e.to_string()));
+            Err("The files on the web page do not answer.".into())
+        }
+    }
 }
 
 pub fn answer(env: &Env, s: UnixStream) {
@@ -185,7 +212,7 @@ fn is(e: &io::Error, code: i32) -> bool {
 fn share(env: &Env, name: &[u8]) -> Do<Dir> {
     let c = Conf::parse(&env.read(CONF).unwrap_or_default());
     let known = c.sections().into_iter().find(|s| s.as_bytes() == name && !s.eq_ignore_ascii_case("global"));
-    let path = known.and_then(|s| c.get(s, "path")).ok_or("That folder does not exist any more.")?.trim_end_matches('/');
+    let path = known.and_then(|s| c.get(s, "path")).ok_or(NO_SHARE)?.trim_end_matches('/');
     for d in DATA {
         if let Some(rest) = path.strip_prefix(d).and_then(|p| p.strip_prefix('/')) {
             if good_path(rest.as_bytes()) {
@@ -328,6 +355,10 @@ impl Used {
                 let small = fold(&try_);
                 let Err(i) = all.binary_search(&small) else { continue };
                 all.insert(i, small);
+                // Else moving 100,000 files into it would shift this list 100,000 times
+                if all.len() > MANY {
+                    self.names = None;
+                }
             }
             match take(&try_) {
                 Err(e) if is(&e, libc::EEXIST) => {}
@@ -580,19 +611,46 @@ trait Visitor {
     }
 }
 
+/// Counts what is kept in mind, over all threads. Gives it back when it is dropped
+#[derive(Default)]
+struct Mind(usize);
+
+static IN_MIND: AtomicUsize = AtomicUsize::new(0);
+
+impl Mind {
+    fn more(&mut self, bytes: usize) -> Do<()> {
+        self.0 += bytes;
+        if IN_MIND.fetch_add(bytes, Relaxed) + bytes > TREES { Err(TOO_MANY.into()) } else { Ok(()) }
+    }
+
+    fn less(&mut self, bytes: usize) {
+        self.0 -= bytes;
+        IN_MIND.fetch_sub(bytes, Relaxed);
+    }
+}
+
+impl Drop for Mind {
+    fn drop(&mut self) {
+        IN_MIND.fetch_sub(self.0, Relaxed);
+    }
+}
+
 /// Names of folders in one piece of memory, because there can be very many
 #[derive(Default)]
-struct Below(Vec<u8>);
+struct Below(Vec<u8>, Mind);
 
 impl Below {
-    fn push(&mut self, n: &[u8]) {
+    fn push(&mut self, n: &[u8]) -> Do<()> {
+        self.1.more(n.len() + 1)?;
         self.0.extend(n);
         self.0.push(0);
+        Ok(())
     }
 
     fn pop(&mut self) -> Option<Name> {
         self.0.pop()?;
         let at = self.0.iter().rposition(|b| *b == 0).map_or(0, |i| i + 1);
+        self.1.less(self.0.len() - at + 1);
         Some(self.0.split_off(at))
     }
 }
@@ -652,7 +710,7 @@ impl Visitor for Counter<'_> {
             for (_, kind, n) in v {
                 if hidden(self.top, path, n) {
                 } else if is_folder(d, kind, n) {
-                    below.push(n);
+                    below.push(n)?;
                 } else if let Ok(s) = d.stat(n) {
                     self.sum.files += s.is_file() as u64;
                     self.sum.bytes += if s.is_file() { s.size } else { 0 };
@@ -694,7 +752,7 @@ impl Visitor for Cleaner<'_> {
         while let Some(v) = d.next(&mut buf)? {
             for (_, kind, n) in v {
                 if is_folder(d, kind, n) {
-                    below.push(n);
+                    below.push(n)?;
                     continue;
                 }
                 match d.remove(n, false) {
@@ -730,7 +788,9 @@ impl Visitor for Finder<'_> {
         }
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
-            v.iter().filter(|(_, kind, n)| is_folder(d, *kind, n)).for_each(|(_, _, n)| below.push(n));
+            for (_, _, n) in v.iter().filter(|(_, kind, n)| is_folder(d, *kind, n)) {
+                below.push(n)?;
+            }
             tell(self.t, &mut self.news, Sum::default())?;
         }
         Ok(())
@@ -769,7 +829,7 @@ impl Visitor for Packer<'_> {
             for (_, kind, n) in v {
                 if hidden(self.top, path, n) {
                 } else if is_folder(d, kind, n) {
-                    below.push(n);
+                    below.push(n)?;
                 } else if matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {
                     self.file(d, n, &join(path, n))?;
                 }
@@ -927,7 +987,7 @@ impl Mover<'_> {
         }
         let (old, there) = (from.0.dir(name)?, to.0.dir(&now)?);
         let (old_path, there_path) = (join(from.1, name), join(to.1, &now));
-        let (mut todo, mut done) = (vec![(vec![], vec![])], vec![]);
+        let (mut todo, mut done, mut mind) = (vec![(vec![], vec![])], vec![], Mind::default());
         while let Some((a, b)) = todo.pop() {
             let (d, into) = (old.dir(&a)?, there.dir(&b)?);
             let (dp, ip) = (join(&old_path, &a), join(&there_path, &b));
@@ -937,7 +997,10 @@ impl Mover<'_> {
             while let Some(v) = d.next(&mut buf)? {
                 for (_, _, n) in v {
                     if let (m, true) = self.one((&d, dp), n, (&into, ip), n, &mut used)? {
-                        todo.push((join(&a, n), join(&b, &m)));
+                        let both = (join(&a, n), join(&b, &m));
+                        // Both paths, and what a program needs to find them again
+                        mind.more(both.0.len() + both.1.len() + 100)?;
+                        todo.push(both);
                     }
                 }
             }

@@ -13,9 +13,19 @@ use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-struct Nas(Env);
+struct Nas(Env, #[allow(dead_code)] Turn);
+
+/// The helper counts what it keeps in mind for the whole program. A test that fills it up must be alone
+static TURNS: RwLock<()> = RwLock::new(());
+
+#[allow(dead_code)]
+enum Turn {
+    Shared(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
 
 impl Drop for Nas {
     fn drop(&mut self) {
@@ -27,6 +37,14 @@ type Answer = (Vec<Say>, Result<Vec<u8>, String>);
 
 impl Nas {
     fn new(name: &str) -> Nas {
+        Nas::with(name, Turn::Shared(TURNS.read().unwrap_or_else(|e| e.into_inner())))
+    }
+
+    fn alone(name: &str) -> Nas {
+        Nas::with(name, Turn::Alone(TURNS.write().unwrap_or_else(|e| e.into_inner())))
+    }
+
+    fn with(name: &str, turn: Turn) -> Nas {
         no_umask();
         let root = std::env::temp_dir().join(format!("feather-files-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -37,7 +55,7 @@ impl Nas {
                     [Second]\n\tpath = /srv/data2/Gone\n[Hand]\n\tpath = /etc\n[Up]\n\tpath = /srv/data/../../etc\n[All]\n\tpath = /srv/data\n";
         fs::write(root.join("etc/ksmbd/ksmbd.conf"), conf).unwrap();
         fs::write(root.join("secret"), "secret").unwrap();
-        Nas(Env { root })
+        Nas(Env { root }, turn)
     }
 
     fn at(&self, p: &str) -> PathBuf {
@@ -61,7 +79,8 @@ impl Nas {
         let (mine, theirs) = UnixStream::pair().unwrap();
         let env = self.0.clone();
         std::thread::spawn(move || answer(&env, theirs));
-        let mut t = Talk::new(mine, Duration::from_secs(60)).unwrap();
+        // Also on a computer that is very busy with something else
+        let mut t = Talk::new(mine, Duration::from_secs(600)).unwrap();
         t.ask(a, file).unwrap();
         t
     }
@@ -559,8 +578,62 @@ fn deletes_deep_and_wide_folders() {
     assert_eq!(n.tree("Photos"), ["Recycle bin/"]);
 }
 
+/// More names of folders than the helper may keep in mind: a sentence, not the end of the program
+#[test]
+fn too_many_folders_for_the_memory() {
+    let n = Nas::alone("mind");
+    let long = "x".repeat(240);
+    fs::create_dir(n.at("Photos/wide")).unwrap();
+    for i in 0..70_000 {
+        fs::create_dir(n.at(&format!("Photos/wide/{i:05}{long}"))).unwrap();
+    }
+    for w in [Word::Count, Word::Walk] {
+        assert!(n.ask(&ask(w, "Photos", "wide")).1.unwrap_err().contains("too many folders"), "{w:?}");
+    }
+    assert!(left(&n.delete("Photos", "", &["wide"], false))[0].1.contains("too many folders"));
+    // It lives on, and what was counted is given back
+    assert_eq!(n.list("Photos", "").unwrap().len(), 2);
+    n.put("Photos/few/a/b", "b");
+    n.ask(&ask(Word::Count, "Photos", "few")).1.unwrap();
+    // In one piece it still goes into the bin
+    n.delete("Photos", "", &["wide"], true).1.unwrap();
+    assert!(n.has("Photos/Recycle bin/wide"));
+}
+
+/// The folder gets large while things are moved into it
+#[test]
+fn many_files_into_one_folder() {
+    let n = Nas::new("merge");
+    n.put("Photos/many/first", "x");
+    n.delete("Photos", "", &["many"], true).1.unwrap();
+    let count = 60_000;
+    fs::create_dir(n.at("Photos/many")).unwrap();
+    for i in 0..count {
+        fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
+    }
+    let start = Instant::now();
+    let r = n.delete("Photos", "", &["many"], true);
+    println!("{count} files moved one by one in {:?}", start.elapsed());
+    assert_eq!((moved(&r).len(), left(&r).len(), n.has("Photos/many")), (count, 0, false));
+    assert_eq!(n.tree("Photos/Recycle bin/many").len(), count + 1);
+}
+
+#[test]
+fn ping_needs_no_disk() {
+    use feather_common::files::SOCKET;
+    let n = Nas::new("ping");
+    fs::remove_dir_all(n.at("")).unwrap();
+    fs::create_dir_all(n.0.root.join("run/feather")).unwrap();
+    assert!(crate::files::ping(&n.0).is_err(), "nobody there");
+    let l = std::os::unix::net::UnixListener::bind(n.0.root.join(SOCKET)).unwrap();
+    let env = n.0.clone();
+    std::thread::spawn(move || answer(&env, l.accept().unwrap().0));
+    assert_eq!(crate::files::ping(&n.0), Ok(String::new()));
+}
+
 #[test]
 fn stops_when_nobody_waits() {
+
     let n = Nas::new("stop");
     for i in 0..200 {
         n.put(&format!("Photos/many/{i}/x"), "x");
