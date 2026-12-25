@@ -8,8 +8,9 @@ about: A bug, or a surprise
 **What did you do, what happened, and what did you expect?**
 
 
-**What the NAS says about it**, if there is something: the message on the page, or the end of `dmesg`.
-Please look through it first and take out names and serial numbers.
+**What the NAS says about it**, if there is something: the message on the page, or the end of its log if you can log in by SSH
+([how](https://github.com/Andre-cmd-rgb/feathernas/blob/main/docs/guide.md#report-a-fault)).
+Please look through it first and take out names, addresses and serial numbers.
 
 
 <!-- Never post copies of the flash memory (mtd*.bin), your settings, passwords, or the address of your network port.

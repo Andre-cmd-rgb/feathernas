@@ -26,6 +26,7 @@ At its end it names what it could not test. GitHub runs the same on every pull r
 | `boot/` | the tests in [boot/README.md](boot/README.md#tests). They need files from your own NAS |
 | `rootfs/`, `kernel/`, `tests/` | `make test` |
 | `kernel/patches/` | the tests named in the README of that series |
+| only documents | `python3 scripts/check-links.py`, a second: links, names of files and commands. What people do every day is in [docs/guide.md](docs/guide.md) |
 | only `web/` | nothing else. `cargo test` in `web/` also works on Windows and macOS |
 
 **If the page looks different now**, `make pictures` makes the pictures of the README again, about a minute with Chrome or Chromium. They show
