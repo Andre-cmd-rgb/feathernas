@@ -1093,7 +1093,8 @@ static bool chain(int fd, const char *sys, unsigned long long all, unsigned long
 		for (int i = 0; i < n; i++) if (seen[i] == at) return false;
 		seen[n] = at;
 		if (!read_all(fd, b, sizeof b, at * 512) || le16(b + 510) != 0xaa55) return false;
-		// With one wrong bit, the way to a link can lead to a partition itself. Its first sector ends in the same way, and has no table
+		// One wrong bit in a link leads to a partition itself, and one in the main table makes "with others inside" out of FAT or NTFS. The first
+		// sector of a file system ends in the same way, and has no table
 		if (!memcmp(b + 3, "NTFS    ", 8) || !memcmp(b + 3, "EXFAT   ", 8) || !memcmp(b + 82, "FAT32", 5) || !memcmp(b + 54, "FAT1", 4)) return false;
 		const uint8_t *link = NULL;
 		bool any = false;
@@ -1110,7 +1111,7 @@ static bool chain(int fd, const char *sys, unsigned long long all, unsigned long
 			if (!is_there(sys, all, (*next)++, at + from, much)) return false;
 			any = true;
 		}
-		if (n && !any) return false; // only the first one may be empty
+		if (!any && (n || (!link && !all_zero(b, 446)))) return false; // only the first one may be empty, and then it is that completely
 		if (!link) return true;
 		at = first + le32(link + 8) * (unsigned long long)sector;
 		room = le32(link + 12) * (unsigned long long)sector;

@@ -46,11 +46,12 @@ for d in $($lib/usb-sticks ${only:+new}); do
 	p=$(for x in "/sys/block/$d/$d"[0-9]*; do [ ! -e "$x" ] || echo "${x##*/}"; done)
 	sticks="$sticks ${p:-$d}"
 done
+# Whoever has pressed the button hears it each time
+[ "$only" != refused ] || { printf %s "$names" >> $seen; pic usb-8hz; sleep 1; pic usb-off beep-long; exit 0; }
 [ -n "$sticks" ] || { [ -z "$only" ] || exit 0; stop "There is no USB stick."; }
 # Also when it does not work: nobody wants to hear the same every ten seconds
 done_with() { printf %s "$names" >> $seen; }
 
-[ "$only" != refused ] || { done_with; pic usb-off beep-long; exit 0; }
 mountpoint -q /srv/data || stop "The disks are not set up yet, so nothing was copied. Do not empty the stick yet."
 [ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
