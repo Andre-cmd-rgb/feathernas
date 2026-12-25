@@ -323,6 +323,10 @@ stage_is() { # STAGE PLACES
 }
 go_on() { # repair|check. Stored first, so that a restart in between does not forget the stage
 	/usr/lib/feather/settings save
+	# All of it, also if the last time was interrupted: md would go on in the middle and begin to count again. "sync_max" gets a number far behind
+	# the end: md makes "max" of it only if it has come to the end. So the number stays after an interruption
+	echo 0 > /sys/block/md0/md/sync_min
+	echo $((1 << 52)) > /sys/block/md0/md/sync_max
 	echo "$1" > /sys/block/md0/md/sync_action
 }
 compare_now() { go_on check && : > $seen/comparing; }
@@ -344,6 +348,7 @@ compared() {
 		found=$(value $m/mismatch_cnt)
 		found=$(((found + 127) / 128)) # it counts sectors, in steps of 64 KB
 		last=$(value $m/last_sync_action)
+		[ "$(value $m/sync_max)" = max ] || last=interrupted # see "go_on"
 		wished "$last" "$stage"
 		case $last:$stage in
 		check:again) if [ $found -gt 0 ]; then stage_is bad $found; else stage_is 'done' "$places"; fi ;;
@@ -359,7 +364,7 @@ compared() {
 		recover:evening | recover:again | recover:bad) # a new disk, filled from the other one
 			rm -f /etc/feather/mirror-check
 			/usr/lib/feather/settings save & ;;
-		*:evening | *:again) # there was a restart. Not in its first minutes, there is enough to do
+		*:evening | *:again) # there was a restart, or it was interrupted. Not in its first minutes, there is enough to do
 			if [ "$(up)" -gt 300 ]; then
 				if [ "$stage" = evening ]; then later compare go_on repair; else later compare go_on check; fi
 			fi ;;

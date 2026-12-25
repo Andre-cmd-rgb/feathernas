@@ -4560,6 +4560,11 @@ def torn_on_both(s):
             check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
             time.sleep(25)
             check(s.status()["action"] == "check" and wish(), f"{what}: taken back before the end: {s.status()}")
+            # Interrupted while the NAS runs: that is not the end either. It begins again, from the front
+            n.sh("echo idle > /sys/block/md0/md/sync_action")
+            check(n.wait(lambda: s.status()["action"] == "idle", 20, 0.5), f"{what}: not interrupted: {s.status()}")
+            check(n.wait(lambda: s.status()["action"] == "check", 90, 1) and wish(), f"{what}: interrupted, and that counts as the end: {s.status()} wish: {wish()}")
+            check(int(n.sh("cut -d' ' -f1 /sys/block/md0/md/sync_completed")) < 400_000 and n.sh("cat /sys/block/md0/md/sync_min") == "0", f"{what}: it goes on in the middle: {n.sh('cat /sys/block/md0/md/sync_completed')}")
             n.reboot()
             s.boot([s.a, s.b])
             s.up()
