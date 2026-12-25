@@ -158,6 +158,8 @@ async function test() {
 		upload([file('a.jpg')]); await wait(100); by('Replace').click(); await wait(1800); arrives = 60; const how = () => puts.map(p => p.match(/([^/]+)&how=(\w+)/).slice(1).join(' ')).join();
 		ok(how() === 'b.jpg gone,a.jpg gone,a.jpg both', '24: a second a.jpg does not replace the one that is still on its way', puts);
 		puts.length = 0; upload([file('a.jpg')]); await wait(100); by('Replace').click(); await wait(400); ok(how() === 'a.jpg gone', '24: later it does, if one wants that', puts);
+		puts.length = 0; arrives = 300; upload([file('a.jpg'), file('z.jpg'), file('A.jpg')]); await wait(100); by('Replace').click(); await wait(100); upload([file('a.jpg')]); await wait(350); up.stopped = true; up.xhr.abort(); await wait(100);
+		all('dialog button').find(b => b.textContent === 'Replace')?.click(); await wait(500); arrives = 60; ok(how() === 'a.jpg gone,z.jpg new,a.jpg both', '24: also if the upload with the first one was cancelled later', puts);
 	});
 	await one('23 keys', async () => {
 		press('a.jpg'); press('b.jpg', { ctrlKey: true }); press('b.jpg', { ctrlKey: true }); ok(picked() === 'a.jpg', 'taken in and out again', picked()); key('F2'); await wait(50); ok($('dialog input')?.value === 'a.jpg', '23: F2 renames the one that is selected', $('dialog input')?.value); key('Escape');
