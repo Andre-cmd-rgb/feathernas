@@ -47,5 +47,7 @@ NAS looked at it.
 `crypto`, `dataplane` and `vpn` are independent of each other and can be left out one by one. So can `shares`, but its last two patches need
 `dataplane` before them.
 
+**Short names for new folders:** they all stand in the version of the kernel (`uname -r`), and that has room for 64 characters.
+
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured
 numbers are in [docs/measurements.md](../../docs/measurements.md).
