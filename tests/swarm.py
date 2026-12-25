@@ -136,7 +136,7 @@ class Swarm:
                     say(1)
                 if m[0] == 6:
                     i, at, size = struct.unpack(">III", m[1:13])
-                    d = t.data[i * t.piece + at:][:size]
+                    d = t.data[i * t.piece + at:i * t.piece + at + size]
                     say(7, struct.pack(">II", i, at) + d)
                     self.sent += len(d)
                     if self.speed:
