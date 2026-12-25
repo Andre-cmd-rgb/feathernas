@@ -1087,6 +1087,24 @@ static bool is_there(const char *sys, unsigned long long all, unsigned n, unsign
 	return has(sys, n, "start", start) && has(sys, n, "size", size < all - start ? size : all - start);
 }
 
+// One wrong bit in the start of a partition can put it where another one is. Then that one is there twice, and nobody would miss the first.
+// `outer`: it has others inside, and those do not count
+static bool has_its_own_place(unsigned long long from, unsigned long long much, bool outer, bool inner)
+{
+	static struct { unsigned long long from, to; bool outer, inner; } known[300]; // more than the kernel makes
+	static unsigned count;
+	for (unsigned i = 0; i < count; i++) {
+		if ((outer && known[i].inner) || (inner && known[i].outer)) continue;
+		if (from < known[i].to && known[i].from < from + much) return false;
+	}
+	if (count == sizeof known / sizeof *known) return false;
+	known[count].from = from;
+	known[count].to = from + much;
+	known[count].outer = outer;
+	known[count++].inner = inner;
+	return true;
+}
+
 static bool with_others_inside(const uint8_t *entry) { return entry[4] == 0x05 || entry[4] == 0x0f || entry[4] == 0x85; }
 
 static bool a_file_system(const uint8_t *b) // FAT, exFAT or NTFS, by their first sector
@@ -1123,7 +1141,7 @@ static bool chain(int fd, const char *sys, unsigned long long all, unsigned long
 			}
 			// The last two should be empty, and are garbage on some disks
 			if (i >= 2 && (from + much > room || at + from + much > first + size)) continue;
-			if (!is_there(sys, all, (*next)++, at + from, much)) return false;
+			if (!is_there(sys, all, (*next)++, at + from, much) || !has_its_own_place(at + from, much, false, true)) return false;
 			any = true;
 		}
 		if (!any && (n || (!link && !all_zero(b, 446)))) return false; // only the first one may be empty, and then it is that completely
@@ -1181,6 +1199,7 @@ int usb_parts(const char *disk, const char *sys)
 		unsigned long long from = le32(e + 8) * (unsigned long long)(sector / 512), much = le32(e + 12) * (unsigned long long)(sector / 512);
 		if (lost_its_size(e) && !a_file_system(b)) return 1; // what is there without a table is only a part of its program
 		if (!much) continue;
+		if (!has_its_own_place(from, much, with_others_inside(e), false)) return 1;
 		// Of one with others inside, the kernel only shows the beginning
 		if (!(with_others_inside(e) ? has(sys, i + 1, "start", from) && chain(fd, sys, all, from, much, sector / 512, &next) : is_there(sys, all, i + 1, from, much))) return 1;
 	}
