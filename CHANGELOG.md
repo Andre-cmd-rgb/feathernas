@@ -64,6 +64,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   If the disk works again after the restart, so does everything else. The message says which disk it is, also with two separate ones.
 - **After a power cut** the two disks of a mirror could hold different content at the place that was just being written, if one of them was missing
   at the next start or was just being filled. Now it is copied again.
+- **A file that only the other disk has stays readable.** If a disk could not store a place, was then used alone, and the other one came back, the
+  good content was lost on both. Now the other one is left as it is, and the page says what to do.
 - **No repair over places that cannot be read.** If only one disk was in use and could not be read at an important place, the check at the start
   could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or

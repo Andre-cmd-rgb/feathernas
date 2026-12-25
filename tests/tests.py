@@ -4965,6 +4965,16 @@ def single_to_mirror(s):
     stored = lambda: n.sh("for i in 0 4; do dd if=/dev/mtdblock0 bs=64k skip=$i count=1 2> /dev/null | tail -c +513 | gunzip 2> /dev/null | tar -xOf - ./etc/feather/data.conf 2> /dev/null; done; true")
     check("mode=single" in stored() and "mode=mirror" not in stored(), f"the settings were stored, or cannot be read, this test proves nothing: {stored()}")
     n.kill()
+    # The same if the new disk, in the first bay, was not reached any more when the number changed
+    for d in disks:
+        subprocess.run(["cp", "--sparse=always", d.path, d.path + ".before"], check=True)
+    disks[1].md_halves(1)
+    n.start(image=s.image, settings="flash", disks=disks[::-1])
+    s.up()
+    check(s.status()["mode"] == "mirror" and n.sh("cat /srv/data/first") == "first", f"the new one says 1: {s.status()} {alerts(n)} {n.sh('mdadm --examine /dev/sd[ab]2 | grep Raid.Devices')}")
+    n.kill()
+    for d in disks:
+        os.replace(d.path + ".before", d.path)
     n.start(image=s.image, settings="flash", disks=disks)
     s.up()
     check(s.status()["mode"] == "mirror" and n.sh("cat /srv/data/first") == "first", f"{s.status()} {alerts(n)}")
@@ -4981,6 +4991,104 @@ def single_to_mirror(s):
     n.start(image=s.image, settings="flash", disks=disks)
     s.up()
     check(n.wait(lambda: "was used alone for a while and has files that" in alerts(n) or "was used longer than" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"{s.status()} {alerts(n)}")
+
+
+def kept_by_partner(s, ways):
+    """md noted the place as bad on the disk that came back as well. Its content was still there, but nobody could read it any more, on neither of the two"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    place, near = find(s.a, b"MARK00000500"), "seek=501"
+    old = s.a.read(place, 8)
+    n.reboot()
+    n.is_mirror = False
+    for d in (s.a, s.b):
+        subprocess.run(["cp", "--sparse=always", d.path, d.path + ".before"], check=True)
+    # Written with dd: block 500 is the one that disk 1 refuses, block 501 is next to it, so it has the same mark in md's bitmap
+    block = "dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 conv=notrunc,fsync 2> /dev/null; "
+
+    # A disk that is plugged in again while the NAS runs can have another name
+    other = lambda: n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
+
+    def said():
+        one, two = [n.sh(f"/usr/lib/feather/disk-name known {d}") for d in ("sda", other())]
+        return re.search(rf"mirror: {re.escape(two)} still has files that {re.escape(one)}, the disk in use, could not store\. .* saved after \d+ \w+ at \d\d:\d\d .* Do not erase {short(two)}\.", alerts(n))
+
+    def held_back(what):
+        """The page says it, and neither "Try again" nor "Replace" does it. Then the good content is still there"""
+        check(n.wait(said, 90, 3), f"{what}: nobody says it: {s.status()} {alerts(n)}")
+        check(len(said()[0]) < 1000 and not re.search("to the new disk|old disk", alerts(n)), f"{what}: {alerts(n)}")
+        n.ssh("/usr/lib/feather/disks retry", seconds=200)
+        out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+        check("still has files that the disk in use could not store" in out and s.status()["missing"] == 1 and said(), f"{what}: {out} {s.status()} {alerts(n)}")
+
+    for what in ways:
+        for d in (s.a, s.b):
+            subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        n.fault(0, bad_write=[[place, 8]])
+        n.sh(block.replace("count=1", "count=1 seek=500"))
+        good = s.b.read(place, 8)
+        check(good != old and s.a.read(place, 8) == old, f"{what}: not refused, this test proves nothing")
+        check(n.wait(lambda: n.ssh("cat /sys/block/md0/md/dev-sda2/bad_blocks") != "", 20, 0.5), f"{what}: not noted, this test proves nothing")
+        n.fault(0)
+        if what.startswith("loose"):
+            time.sleep(30)
+            n.sh("echo 1 > /sys/block/sdb/device/delete; " + block.replace("count=1", "count=1 " + near) + RESCAN)
+            held_back(what)
+            n.reboot()
+        else:
+            if "after some rest" in what:
+                time.sleep(40)
+            if "power cut" in what:
+                if "next to it" in what:
+                    n.ssh(f"(while :; do {block.replace('count=1', 'count=1 ' + near)} done) > /dev/null 2>&1 &")
+                time.sleep(1)
+                n.kill()
+            else:
+                n.reboot()
+            s.boot([s.a, None], odd=True)
+            s.up()
+            if what.startswith("a normal restart with one disk, something"):
+                n.sh(block.replace("count=1", "count=1 " + near))
+            if "three files" in what:
+                n.sh("for i in 1 2 3; do echo x > /srv/data/Files/meanwhile$i; sync; done")
+            n.reboot()
+        check(s.b.read(place, 8) == good, f"{what}: the only good content is gone")
+        for start in ("the next start", "one more start") if "three files" in what else ("the next start",):
+            s.boot([s.a, s.b], odd=True)
+            s.up()
+            held_back(f"{what}, {start}")
+            n.reboot()
+            check(s.b.read(place, 8) == good, f"{what}, {start}: the only good content is gone")
+        # As the message says: the other one alone. The file is there
+        s.boot([None, s.b], odd=True)
+        s.up()
+        got = n.sh("dd if=/srv/data/Files/marked.bin bs=4k skip=500 count=1 2> /dev/null | sha256sum | cut -c1-64")
+        check(got == hashlib.sha256(good).hexdigest() and "spots:" not in alerts(n), f"{what}: not readable on the disk that has it: {alerts(n)} {n.sh('dmesg | tail')}")
+        n.reboot()
+    return place, good
+
+
+@test("One disk could not store a file, and is used alone for a while: the other one still has it, is not taken back by itself, and nobody can erase it by mistake")
+def only_on_partner(s):
+    place, good = kept_by_partner(s, ("a normal restart with one disk, something is written next to it", "a normal restart with one disk, three files are saved", "loose for some seconds, no restart"))
+    # And a new disk makes it a mirror again
+    n = s.nas
+    new = s.disk("new.img")
+    s.boot([new, s.b])
+    s.up()
+    n.sh("/usr/lib/feather/disks replace sda", seconds=300)
+    check(n.wait(lambda: s.status()["missing"] == 0, 900, 5) and "mirror:" not in alerts(n) and "spots:" not in alerts(n), f"no mirror afterwards: {s.status()} {alerts(n)}")
+    s.synced()
+    n.reboot()
+    check(new.read(place, 8) == good, "not on the new disk")
+
+
+@test("The same after a power cut, and if nothing is written while the disk is away")
+def only_on_partner_cut(s):
+    kept_by_partner(s, ("a power cut while something is written next to it, then one disk", "a power cut right after it, then one disk, nothing is saved", "a normal restart after some rest, nothing is written"))
 
 
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
@@ -5074,14 +5182,23 @@ def bad_spots(s):
         check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"stopped while the new disk is filled: {out} {alerts(n)}")
         time.sleep(3)
     check(done(), f"{s.status()}")
-    check(n.wait(lambda: "spots: Some spots could not be copied to the new disk" in alerts(n), 90, 3), f"no message about the spot: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks')}")
+    check(n.wait(lambda: "spots: Some spots cannot be read on either of the two disks" in alerts(n), 90, 3), f"no message about the spot: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/bad_blocks')}")
     note("An unreadable spot while a new disk is filled", alerts(n))
     n.fault(0)
     n.reboot()
     s.boot([s.a, new], odd=True)
     s.up()
-    check(n.wait(lambda: "spots: Some spots could not be copied" in alerts(n), 60, 3), f"forgotten after a restart: {alerts(n)}")
+    check(n.wait(lambda: "spots: Some spots cannot be read on either" in alerts(n), 60, 3), f"forgotten after a restart: {alerts(n)}")
     check(n.wait(lambda: n.pic.last("status") == "status-red", 30), "light")
+    # Both have the same entry. So the new one has nothing there that the old one does not have, and comes back by itself as always
+    n.reboot()
+    s.boot([s.a, None], odd=True)
+    s.up()
+    n.sh("echo x > /srv/data/Files/alone; sync")
+    n.reboot()
+    s.boot([s.a, new], odd=True)
+    s.up()
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 3) and "mirror:" not in alerts(n), f"not taken back: {s.status()} {alerts(n)}")
 
 
 @test("The program behind the file server hangs: started again, and the page says so")
