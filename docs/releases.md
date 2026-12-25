@@ -183,6 +183,9 @@ The script only signs tags that were made on this PC, so a tag from a stolen acc
 | `SHA256SUMS`, `SHA256SUMS.sig`, `update.pub.pem` | checking by hand |
 | `build-info.txt`, `packages.json`, `sizes.txt` | versions of everything inside and of the build tools |
 
+**Only a release may be handed on to others.** It has the source of everything beside it, as the GPL asks. The images under **Artifacts** of ordinary runs do not: they
+are for tests, and GitHub deletes them after 14 days at most.
+
 The NAS asks one fixed address once a day:
 `https://github.com/Andre-cmd-rgb/feathernas/releases/latest/download/feathernas.img`. This only works while the
 repository is public. The web page has no button to upload an update; without GitHub, only

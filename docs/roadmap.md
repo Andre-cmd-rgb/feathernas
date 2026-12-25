@@ -19,6 +19,12 @@ What of it has run on the real NAS and what only in the emulator is in the [READ
 3. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
 4. Weeks of normal use without a surprise.
 
+## After 1.0
+Small things that are known and were left for later. The [guide](guide.md) says how it is today.
+- **The time zone.** Times in the messages of the NAS and in the names of USB copies are world time (UTC). Nothing on the page sets another one.
+- **The log as a download**, without names. Today only somebody with SSH gets it, and a published version has no SSH.
+- **A link to the guide** on the page of the NAS.
+
 ## Later, if it stays small
 - Warnings by e-mail or on the phone
 - Copies to a backup disk, at fixed times
