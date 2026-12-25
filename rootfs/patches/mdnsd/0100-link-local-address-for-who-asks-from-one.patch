@@ -9,31 +9,44 @@ only announces itself.
 Until somebody with another address asks, it is also in what mdnsd repeats by itself: right after the start, and shortly before the
 120 s of an answer are over. Such a repetition makes a PC forget every address that is not in it.
 
+A PC may also have asked before that address was there, and what mdnsd repeats keeps it from asking again. So until the first
+question both are repeated as well, with the main address first: this also happens at each start with a fixed address.
+
 Everybody else gets the same answers as before. The answers still leave from the main address, or mdnsd would take them for
 those of another device with its name.
 
 --- a/libmdnsd/mdnsd.c
 +++ b/libmdnsd/mdnsd.c
-@@ -99,6 +99,8 @@
+@@ -88,6 +88,8 @@
+ 	struct mdns_record *next, *list;
+ };
+ 
++enum { LL_NOT, LL_NOBODY, LL_YES };
++
+ struct mdns_daemon {
+ 	char shutdown, disco;
+ 	unsigned long int expireall, checkqlist;
+@@ -99,6 +101,8 @@
  	struct query *queries[SPRIME], *qlist;
  
  	struct in_addr addr;
 +	struct in_addr addr_ll;	/* a second address, 169.254.x.x, or 0 */
-+	char ask_ll;		/* who asked last has an address like that */
++	char ask_ll;		/* who asked last: LL_NOT, LL_YES or nobody yet */
  	struct in6_addr addr_v6;
  
  	mdnsd_record_received_callback received_callback;
-@@ -629,6 +631,39 @@
+@@ -629,6 +633,40 @@
  		message_rdata_name(m, a->rdname);
  }
  
 +/*
 + * Who asks from 169.254.x.x may not have a way to our other address. So
-+ * the one that it can reach goes first, in the same packet.
++ * the one that it can reach goes first, in the same packet. As long as
++ * nobody has asked, the other one goes first
 + */
-+static void _ll_out(mdns_daemon_t *d, struct message *m, mdns_record_t *r, int class)
++static void _ll_out(mdns_daemon_t *d, struct message *m, mdns_record_t *r, int class, int when)
 +{
-+	if (!d->ask_ll || !d->addr_ll.s_addr || r->rr.type != QTYPE_A || r->rr.ttl == 0)
++	if (d->ask_ll != when || !d->addr_ll.s_addr || r->rr.type != QTYPE_A || r->rr.ttl == 0)
 +		return;
 +
 +	message_an(m, r->rr.name, r->rr.type, class, r->rr.ttl);
@@ -63,27 +76,41 @@ those of another device with its name.
  /* Copy a published record into an outgoing message */
  static int _r_out(mdns_daemon_t *d, struct message *m, mdns_record_t **list)
  {
-@@ -653,6 +688,7 @@
+@@ -653,6 +691,7 @@
  		INFO("Appending name: %s, type %d to outbound message ...", r->rr.name, r->rr.type);
  		ret++;
  
-+		_ll_out(d, m, r, r->unique ? d->class + 32768 : d->class);
++		_ll_out(d, m, r, r->unique ? d->class + 32768 : d->class, LL_YES);
  		if (r->unique)
  			message_an(m, r->rr.name, r->rr.type, d->class + 32768, r->rr.ttl);
  		else
-@@ -724,6 +760,11 @@
+@@ -660,6 +699,7 @@
+ 		r->last_sent = d->now;
+ 
+ 		_a_copy(m, &r->rr);
++		_ll_out(d, m, r, r->unique ? d->class + 32768 : d->class, LL_NOBODY);
+ 
+ 		r->modified = 0; /* If updated we've now sent the update. */
+ 		if (r->rr.ttl == 0) {
+@@ -724,6 +764,17 @@
  	d->addr = addr;
  }
  
 +void mdnsd_set_linklocal(mdns_daemon_t *d, struct in_addr addr)
 +{
++	/*
++	 * It is new, and somebody may have asked before it was there. That one
++	 * would never ask again, as we repeat the other address in time
++	 */
++	if (!addr.s_addr || !d->addr_ll.s_addr)
++		d->ask_ll = addr.s_addr ? LL_NOBODY : LL_NOT;
 +	d->addr_ll = addr;
 +}
 +
  struct in_addr mdnsd_get_address(mdns_daemon_t *d)
  {
  	return d->addr;
-@@ -933,7 +974,7 @@
+@@ -933,7 +984,7 @@
  				}
  
  				INFO("Should we send answer? j: %d, m->ancount: %d", j, m->ancount);
@@ -92,23 +119,29 @@ those of another device with its name.
  					INFO("Yes we should, enquing %s for outbound", r->rr.name);
  					_r_send(d, r);
  				}
-@@ -1004,6 +1045,7 @@
+@@ -1004,6 +1055,7 @@
  		*ip = u->to;
  		m->id = u->id;
  		message_qd(m, u->r->rr.name, u->r->rr.type, d->class);
-+		_ll_out(d, m, u->r, d->class);
++		_ll_out(d, m, u->r, d->class, LL_YES);
  		message_an(m, u->r->rr.name, u->r->rr.type, d->class, u->r->rr.ttl);
  		u->r->last_sent = d->now;
  		_a_copy(m, &u->r->rr);
-@@ -1035,6 +1077,7 @@
+@@ -1035,11 +1087,13 @@
  			ret++;
  			cur->tries++;
  
-+			_ll_out(d, m, cur, cur->unique ? d->class + 32768 : d->class);
++			_ll_out(d, m, cur, cur->unique ? d->class + 32768 : d->class, LL_YES);
  			if (cur->unique)
  				message_an(m, cur->rr.name, cur->rr.type, d->class + 32768, cur->rr.ttl);
  			else
-@@ -1480,6 +1523,13 @@
+ 				message_an(m, cur->rr.name, cur->rr.type, d->class, cur->rr.ttl);
+ 			_a_copy(m, &cur->rr);
++			_ll_out(d, m, cur, cur->unique ? d->class + 32768 : d->class, LL_NOBODY);
+ 			cur->last_sent = d->now;
+ 
+ 			if (cur->rr.ttl != 0 && cur->tries < 4) {
+@@ -1480,6 +1534,13 @@
  		rc = message_parse(&m, buf);
  		if (rc)
  			continue;
@@ -118,7 +151,7 @@ those of another device with its name.
 +		 * questions come back to us and do not count
 +		 */
 +		if (m.header.qr == 0 && from.sin_addr.s_addr != d->addr.s_addr && from.sin_addr.s_addr != d->addr_ll.s_addr)
-+			d->ask_ll = (ntohl(from.sin_addr.s_addr) >> 16) == 0xa9fe;
++			d->ask_ll = (ntohl(from.sin_addr.s_addr) >> 16) == 0xa9fe ? LL_YES : LL_NOT;
  		rc = mdnsd_in(d, &m, from.sin_addr, ntohs(from.sin_port));
  		if (rc)
  			continue;
