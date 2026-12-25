@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `POST /api/files` | one of the words below in the field `do` |
 //! | `POST /api/put` | an upload. Where it goes is in the header `X-Feather-File` |
-//! | `GET /get/ID` | a download that `do=get` has prepared |
+//! | `GET /get/ID` | a download that `do=get` has prepared, or a file to look at from `do=see` |
 //!
 //! | `do=` | With | Does |
 //! |---|---|---|
@@ -19,6 +19,7 @@
 //! | `back` | `thing`... | from the recycle bin to where it was |
 //! | `gone` | `thing`... | out of the recycle bin, for good |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
+//! | `see` | `path` `name` | the same for one picture, video or text that the page shows. Only names that end like in `SHOWN` |
 //!
 //! A `thing` is the shared folder and the path in its recycle bin, as `bin` gives it. No other word leads into one.
 //!
@@ -46,8 +47,25 @@ use std::time::{Duration, Instant};
 
 pub type Name = Vec<u8>;
 const MAX_NAMES: usize = 4096;
-/// Downloads that were prepared
+/// Downloads that were prepared, and as many pictures, videos and texts
 const MAX_KEPT: usize = 16;
+/// What the page may show, and what we call it. The ending of the name decides, never what is in the file and never the browser.
+/// Nothing that a browser could run is in here: HTML and SVG can only be downloaded. The page has the same list, `SEEN`
+const SHOWN: &[(&str, &str)] = &[
+    ("jpg jpeg jfif", "image/jpeg"),
+    ("png", "image/png"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("avif", "image/avif"),
+    ("bmp", "image/bmp"),
+    ("heic", "image/heic"),
+    ("heif", "image/heif"),
+    ("mp4 m4v", "video/mp4"),
+    ("mov", "video/quicktime"),
+    ("webm", "video/webm"),
+    ("mkv", "video/x-matroska"),
+    ("txt text md markdown log csv tsv json xml yaml yml toml ini cfg conf nfo srt vtt cue m3u", "text/plain; charset=utf-8"),
+];
 /// So many deleted things are shown. There can be 100,000 of them, and nobody looks through more than this
 const MAX_DELETED: usize = 1000;
 /// So many names of things that were not done are told
@@ -56,6 +74,8 @@ const MAX_LEFT: usize = 20;
 const STILL_HERE: Duration = Duration::from_secs(300);
 /// Counting stops here. More than this many seconds nobody waits for a number
 const COUNT_FOR: Duration = Duration::from_secs(60);
+/// So long a place for looking at something is waited for
+const WAIT_FOR: Duration = Duration::from_secs(3);
 /// How often there is news about work that takes longer
 const NEWS: Duration = Duration::from_millis(250);
 
@@ -299,6 +319,19 @@ impl Turns {
         t.push(ip);
         Some(Turn(self.taken.clone(), ip))
     }
+
+    /// A video player that jumps cuts its connection and asks for another part at once. We see the cut a moment later
+    /// than the question, so "busy" would be wrong
+    fn wait(&self, ip: IpAddr) -> Option<Turn> {
+        let start = Instant::now();
+        loop {
+            let turn = self.take(ip);
+            if turn.is_some() || start.elapsed() > WAIT_FOR {
+                return turn;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Drop for Turn {
@@ -315,6 +348,15 @@ struct Ticket {
     id: String,
     at: Spot,
     names: Vec<Name>,
+    /// One of `SHOWN` for a file that the page shows, `None` for a download
+    kind: Option<&'static str>,
+}
+
+impl Ticket {
+    /// `image`, `video` or `text`, and nothing for a download
+    fn sort(&self) -> &str {
+        self.kind.and_then(|k| k.split('/').next()).unwrap_or("")
+    }
 }
 
 pub struct Kept {
@@ -322,13 +364,22 @@ pub struct Kept {
     undo: Undo,
     /// Files on their way, in both directions. A browser has six connections, so two are left for the page
     sending: Turns,
+    /// Pictures, videos and texts that somebody looks at. They have places of their own, so a film ends no download and no
+    /// download ends a film. A film that is paused keeps its place until its connection is closed, after a minute
+    looking: Turns,
     /// Lists, counting and deleting. The file helper can do a few more things than all of these together
     working: Turns,
 }
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { tickets: Mutex::default(), undo: Undo::default(), sending: Turns::new(6, 4), working: Turns::new(8, 5) }
+        Kept {
+            tickets: Mutex::default(),
+            undo: Undo::default(),
+            sending: Turns::new(6, 4),
+            looking: Turns::new(10, 4),
+            working: Turns::new(8, 5),
+        }
     }
 }
 
@@ -347,12 +398,24 @@ fn new_id() -> Res<String> {
     Ok(hex(&b))
 }
 
-fn keep<T>(m: &Mutex<VecDeque<T>>, t: T) {
+/// If there are too many, the oldest one of the same sort goes. So whoever looks through a hundred pictures ends neither the film
+/// nor the download of another tab, which come back to their ticket for each part of the file
+fn keep(m: &Mutex<VecDeque<Ticket>>, t: Ticket) {
     let mut q = lock(m);
-    if q.len() >= MAX_KEPT {
-        q.pop_front();
+    let same = |o: &Ticket| o.sort() == t.sort();
+    if q.iter().filter(|o| same(o)).count() >= MAX_KEPT {
+        if let Some(i) = q.iter().position(same) {
+            q.remove(i);
+        }
     }
     q.push_back(t);
+}
+
+/// The type from `SHOWN` for the ending of this name. `.txt` alone is a name without an ending
+pub fn shown_as(name: &[u8]) -> Option<&'static str> {
+    let dot = name.iter().rposition(|b| *b == b'.').filter(|i| *i > 0)?;
+    let ending = std::str::from_utf8(&name[dot + 1..]).ok()?.to_ascii_lowercase();
+    SHOWN.iter().find(|(all, _)| all.split(' ').any(|e| e == ending)).map(|(_, kind)| *kind)
 }
 
 /// `["d","Name",time,size,rights]`, or in the recycle bin `["d","Share/Name",time,size,"who"]`
@@ -390,6 +453,7 @@ pub const NO_CHANGE: &str = "You can only open this folder. Change who can use i
 /// Folders in the recycle bin have the rules of the place that things came from, and nobody can change them there
 pub const ONLY_ALL: &str = "It comes from a folder that you can only open. Put it back, or empty the recycle bin.";
 const NO_LOOK: &str = "You have no access to this folder.";
+const NOT_SHOWN: &str = "The page cannot show this. Download it instead.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
 /// The last line for a deletion or its opposite
@@ -595,7 +659,18 @@ impl App {
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
                 let id = new_id()?;
-                keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names });
+                keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind: None });
+                Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
+            }
+            "see" => {
+                let name = one()?;
+                let kind = Some(shown_as(name).ok_or(NOT_SHOWN)?);
+                // A folder can have the name of a picture
+                if self.can(me, &a.at, Level::Read)?.look(&a.at.with(name))?.dir {
+                    return Err(NOT_SHOWN.into());
+                }
+                let id = new_id()?;
+                keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
             }
             _ => Err(OLD_PAGE.into()),
@@ -608,7 +683,8 @@ impl App {
         let Some(t) = lock(&self.kept.tickets).iter().find(|t| t.id == id).cloned() else {
             return Response::text(404, gone);
         };
-        let Some(turn) = self.kept.sending.take(ip) else {
+        let turn = if t.kind.is_some() { self.kept.looking.wait(ip) } else { self.kept.sending.take(ip) };
+        let Some(turn) = turn else {
             return Response { headers: "Retry-After: 30\r\n".into(), ..Response::text(503, format!("{BUSY}\n")) };
         };
         // The file is opened here and not again, so its size is the size of what will be sent
@@ -616,24 +692,29 @@ impl App {
             let store = self.can(me, &t.at, Level::Read)?;
             let [n] = &t.names[..] else { return Ok(None) };
             let at = t.at.with(n);
-            Ok(if store.look(&at)?.dir { None } else { Some(store.open(&at)?) })
+            if !store.look(&at)?.dir {
+                return Ok(Some(store.open(&at)?));
+            }
+            // It was a file when the ticket was made, and nobody could look at a zip
+            if t.kind.is_some() { Err(NOT_SHOWN.into()) } else { Ok(None) }
         };
         let one = match look() {
             Ok(e) => e,
             Err(e) => return Response::text(404, format!("{e}\n")),
         };
-        // Nothing in a file may ever run as a part of this page, so a browser gets it as something to store
+        // Nothing in a file may ever run as a part of this page, so a browser gets it as something to store. What the page
+        // shows has a type that runs nothing, and the same policy, which counts when somebody opens its address alone
         let safe = "Content-Security-Policy: sandbox; default-src 'none'\r\nCache-Control: no-store\r\n";
-        let kind = "application/octet-stream";
+        let (kind, how) = t.kind.map_or(("application/octet-stream", "attachment"), |k| (k, "inline"));
         let Some(Opened { entry: e, tag, content }) = one else {
             let first = t.names.first().filter(|_| t.names.len() == 1).or(t.at.path.last());
             let mut name = first.cloned().unwrap_or_else(|| t.at.share.clone().into_bytes());
             name.extend(b".zip");
-            let headers = format!("{safe}{}", disposition(&name));
+            let headers = format!("{safe}{}", disposition(how, &name));
             return Response { status: 200, kind, headers, job: Some(Box::new(Job(Work::Zip { at: t.at, names: t.names }, turn))), ..Default::default() };
         };
         let tag = format!("\"{tag}\"");
-        let mut headers = format!("{safe}{}Accept-Ranges: bytes\r\nETag: {tag}\r\n", disposition(&e.name));
+        let mut headers = format!("{safe}{}Accept-Ranges: bytes\r\nETag: {tag}\r\n", disposition(how, &e.name));
         // Going on with a file that has changed would glue two different ones together
         let same = r.if_range.as_ref().is_none_or(|t| *t == tag);
         let (status, from, len) = match r.range.as_deref().filter(|_| same).map(|t| range(t, e.size)) {
@@ -955,12 +1036,13 @@ fn tricky(c: char) -> bool {
     c.is_control() || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2069}' | '\u{61c}' | '\u{feff}')
 }
 
-/// Always stored, never shown. The name in both spellings of the standard, without anything that could end the header.
-fn disposition(name: &[u8]) -> String {
+/// `how`: a download is an `attachment`, which is always stored and never shown. What the page shows is `inline`.
+/// The name in both spellings of the standard, without anything that could end the header.
+fn disposition(how: &str, name: &[u8]) -> String {
     let name: String = String::from_utf8_lossy(name).chars().map(|c| if tricky(c) || c == '/' || c == '\\' { '_' } else { c }).collect();
     // Only signs that mean nothing in a header. Every newer browser takes the other spelling
     let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " .-_()+,'!".contains(c) { c } else { '_' }).collect();
-    let mut o = format!("Content-Disposition: attachment; filename=\"{plain}\"; filename*=UTF-8''");
+    let mut o = format!("Content-Disposition: {how}; filename=\"{plain}\"; filename*=UTF-8''");
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
             o.push(b as char);
@@ -1057,10 +1139,163 @@ mod tests {
 
     #[test]
     fn a_name_cannot_leave_its_header() {
-        let d = disposition("a\"; x=\r\nSet-Cookie: b;ü%\u{202e}gpj.exe".as_bytes());
+        let d = disposition("attachment", "a\"; x=\r\nSet-Cookie: b;ü%\u{202e}gpj.exe".as_bytes());
         assert_eq!(d.matches("\r\n").count(), 1);
         assert!(d.starts_with("Content-Disposition: attachment; filename=\"a__ x___Set-Cookie_ b____gpj.exe\"; filename*=UTF-8''a%22%3B%20"), "{d}");
         assert!(!d.contains("%E2%80%AE"));
-        assert!(disposition(b"\xff").contains("%EF%BF%BD"));
+        assert!(disposition("attachment", b"\xff").contains("%EF%BF%BD"));
+    }
+
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 7));
+
+    fn demo() -> App {
+        App::new(crate::api::Source::Demo(crate::demo::Demo::new("").into()), feather_common::settings::Settings::default())
+    }
+
+    /// Asks for a ticket. Its ID, or the sentence that says why there is none
+    fn ticket(app: &App, me: &str, body: &str) -> Result<String, String> {
+        let a = app.files(me, HERE, body.replace(' ', "+").as_bytes());
+        let j = Json::parse(std::str::from_utf8(&a.body).unwrap()).unwrap();
+        let text = |k: &str| j.get(k).as_str().unwrap_or_default().to_string();
+        if a.status == 200 { Ok(text("id")) } else { Err(text("text")) }
+    }
+
+    fn part(range: Option<&str>) -> Request {
+        Request { range: range.map(str::to_string), ..Default::default() }
+    }
+
+    #[test]
+    fn only_harmless_files_are_shown() {
+        for (name, want) in [
+            ("a.jpg", Some("image/jpeg")),
+            ("Photo of us.JPEG", Some("image/jpeg")),
+            ("a.html.png", Some("image/png")),
+            ("a.MKV", Some("video/x-matroska")),
+            ("read me.md", Some("text/plain; charset=utf-8")),
+            ("a.svg", None),
+            ("a.html", None),
+            ("a.txt.htm", None),
+            ("a.xhtml", None),
+            ("a.pdf", None),
+            ("a.js", None),
+            ("a.mp3", None),
+            ("a.txt ", None),
+            ("a.txt text", None),
+            ("a.", None),
+            (".txt", None),
+            ("txt", None),
+        ] {
+            assert_eq!(shown_as(name.as_bytes()), want, "{name}");
+        }
+        assert_eq!(shown_as(b"caf\xe9.txt"), Some("text/plain; charset=utf-8"));
+        assert_eq!(shown_as(b"a.\xff"), None);
+        for (_, kind) in SHOWN {
+            assert!(["image/", "video/", "text/plain;"].iter().any(|k| kind.starts_with(k)) && !kind.contains("svg"), "{kind}");
+        }
+        let all = SHOWN.iter().map(|s| s.0).collect::<Vec<_>>().join(" ");
+        assert!(include_str!("../ui/app.js").contains(&format!("const SEEN = '{all}'.split(' ');")), "app.js needs the same list: {all}");
+    }
+
+    #[test]
+    fn a_picture_to_look_at() {
+        let app = demo();
+        let id = ticket(&app, "robin", "do=see&path=Photos/2024/Norway&name=IMG_0001.jpg").unwrap();
+        let a = app.download("robin", HERE, &id, &part(None));
+        assert_eq!((a.status, a.kind), (200, "image/jpeg"));
+        for h in [
+            "Content-Security-Policy: sandbox; default-src 'none'\r\n",
+            "Cache-Control: no-store\r\n",
+            "Content-Disposition: inline; filename=\"IMG_0001.jpg\"",
+            "Accept-Ranges: bytes\r\n",
+            "ETag: \"",
+        ] {
+            assert!(a.headers.contains(h), "{h}: {}", a.headers);
+        }
+        let all = a.length.unwrap();
+        let a = app.download("robin", HERE, &id, &part(Some("bytes=10-19")));
+        assert_eq!((a.status, a.kind, a.length), (206, "image/jpeg", Some(10)));
+        assert!(a.headers.contains(&format!("Content-Range: bytes 10-19/{all}\r\n")));
+        assert_eq!(app.download("robin", HERE, &id, &part(Some(&format!("bytes={all}-")))).status, 416);
+        // A file that has changed starts again from its beginning
+        let other = Request { if_range: Some("\"0-0\"".into()), ..part(Some("bytes=10-19")) };
+        assert_eq!(app.download("robin", HERE, &id, &other).status, 200);
+        // The same file as a download is what it always was
+        let id = ticket(&app, "robin", "do=get&path=Photos/2024/Norway&name=IMG_0001.jpg").unwrap();
+        let a = app.download("robin", HERE, &id, &part(None));
+        assert_eq!((a.status, a.kind), (200, "application/octet-stream"));
+        assert!(a.headers.contains("Content-Disposition: attachment; ") && a.headers.contains("sandbox"));
+    }
+
+    #[test]
+    fn what_cannot_be_looked_at() {
+        let app = demo();
+        let see = |rest: &str| ticket(&app, "robin", &format!("do=see&path={rest}"));
+        assert_eq!(app.files("robin", HERE, b"do=new&path=Photos&name=Summer.jpg").status, 200);
+        for (rest, why) in [
+            ("Photos&name=2024", NOT_SHOWN),
+            ("Photos&name=Summer.jpg", NOT_SHOWN),
+            ("Documents&name=Recipes.pdf", NOT_SHOWN),
+            ("Documents&name=x.svg", NOT_SHOWN),
+            ("Documents&name=x.html", NOT_SHOWN),
+            ("Photos", OLD_PAGE),
+            ("Films&name=beach.mp4&name=birthday.mp4", OLD_PAGE),
+            ("Photos/Recycle bin&name=IMG_0903 (blurred).jpg", NO_LOOK),
+        ] {
+            assert_eq!(see(rest).unwrap_err(), why, "{rest}");
+        }
+        assert!(see("Films&name=no such film.mp4").is_err());
+        assert!(see("Documents&name=Shopping list.txt").is_ok());
+        // A file whose name belongs to a folder since then
+        let id = see("Photos&name=Wallpaper.png").unwrap();
+        assert_eq!(app.files("robin", HERE, b"do=name&path=Photos&name=Wallpaper.png&to=old.png").status, 200);
+        assert_eq!(app.files("robin", HERE, b"do=new&path=Photos&name=Wallpaper.png").status, 200);
+        let a = app.download("robin", HERE, &id, &part(None));
+        assert_eq!((a.status, a.kind), (404, "text/plain; charset=utf-8"));
+    }
+
+    /// The right to read counts when the ticket is made, and again whenever it is used
+    #[test]
+    fn nobody_looks_into_closed_folders() {
+        let app = demo();
+        let ask = "do=see&path=Films/Private&name=IMG_7000.jpg";
+        for who in ["dad", "sam"] {
+            assert!(ticket(&app, who, ask).is_err(), "{who}");
+        }
+        let id = ticket(&app, "robin", ask).unwrap();
+        assert_eq!(app.download("robin", HERE, &id, &part(None)).status, 200);
+        for who in ["dad", "sam"] {
+            assert_eq!(app.download(who, HERE, &id, &part(None)).status, 404, "{who}");
+        }
+    }
+
+    #[test]
+    fn many_pictures_end_no_film_and_no_download() {
+        let app = demo();
+        let film = ticket(&app, "robin", "do=see&path=Films&name=beach.mp4").unwrap();
+        let load = ticket(&app, "robin", "do=get&path=Films&name=birthday.mp4").unwrap();
+        let one = |i: usize| ticket(&app, "robin", &format!("do=see&path=Photos/2024/Norway&name=IMG_{i:04}.jpg")).unwrap();
+        let photos: Vec<String> = (1..=40).map(one).collect();
+        let status = |id: &str| app.download("robin", HERE, id, &part(None)).status;
+        assert_eq!((status(&film), status(&load)), (200, 200));
+        assert_eq!((status(&photos[0]), status(&photos[40 - MAX_KEPT]), status(&photos[39])), (404, 200, 200));
+        assert_eq!(lock(&app.kept.tickets).len(), MAX_KEPT + 2);
+    }
+
+    /// Looking has places of its own, and waits for the one that a player is about to give back
+    #[test]
+    fn a_place_to_look() {
+        let app = demo();
+        let id = ticket(&app, "robin", "do=see&path=Films&name=beach.mp4").unwrap();
+        let _sending: Vec<Turn> = (0..4).map(|_| app.kept.sending.take(HERE).unwrap()).collect();
+        let mut taken: Vec<Turn> = (0..4).map(|_| app.kept.looking.take(HERE).unwrap()).collect();
+        let last = taken.pop();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(120));
+                drop(last);
+            });
+            assert_eq!(app.download("robin", HERE, &id, &part(None)).status, 200);
+        });
+        assert_eq!(app.download("robin", IpAddr::from([192, 168, 1, 8]), &id, &part(None)).status, 200);
     }
 }

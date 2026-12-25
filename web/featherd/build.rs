@@ -1,7 +1,7 @@
 //! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
-//! security policy with the hashes of script and style. No other tools are needed. The page Downloads is a second script, which
-//! the first one loads when somebody opens it. Its hash is in the same policy, so nothing else could run in its place,
-//! and in its name, so that a page never gets the one of another version.
+//! security policy with the hashes of script and style. No other tools are needed. The page Downloads and the viewer for pictures,
+//! videos and texts are scripts of their own, which the first one loads when somebody needs them. Their hashes are in the same
+//! policy, so nothing else could run in their place, and in their names, so that a page never gets the one of another version.
 
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path};
@@ -65,14 +65,21 @@ fn pack(text: &str, to: &Path) -> String {
     format!("\"{}\"", Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-/// The script of the page Downloads, with its styles as a text in it. What belongs to the VPN has files of its own
-fn second() -> String {
-    println!("cargo:rerun-if-changed=ui");
-    let css = tight(&slim(&read("downloads.css"), "/*"));
-    let mut js = format!("const SECOND = {css:?};\n");
-    for name in ["seal.js", "vpnfile.js", "downloads.js"] {
-        if Path::new("ui").join(name).exists() {
-            js += &slim(&read(name), "//");
+/// The scripts that are loaded later: the name, what the styles are called in it, and its files. The styles are `NAME.css`.
+/// What belongs to the VPN has files of its own
+const MORE: [(&str, &str, &[&str]); 2] = [
+    ("downloads", "SECOND", &["seal.js", "vpnfile.js", "downloads.js"]),
+    ("viewer", "VIEWER", &["viewer.js"]),
+];
+
+/// One of them, with its styles as a text in it
+fn script(name: &str, styles: &str, files: &[&str]) -> String {
+    let css = tight(&slim(&read(&format!("{name}.css")), "/*"));
+    assert!(!css.contains("*/"), "each line of a comment in {name}.css begins with /*, or the rule after it is lost");
+    let mut js = format!("const {styles} = {css:?};\n");
+    for file in files {
+        if Path::new("ui").join(file).exists() {
+            js += &slim(&read(file), "//");
             js.push('\n');
         }
     }
@@ -80,29 +87,36 @@ fn second() -> String {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=ui");
     let css = tight(&slim(&read("app.css"), "/*"));
     assert!(!css.contains("*/"), "each line of a comment in app.css begins with /*, or the rule after it is lost");
-    let more = second();
-    let name: String = Sha256::digest(more.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let js = slim(&read("app.js"), "//");
-    assert_eq!(js.matches("@MORE@").count(), 1);
-    let js = js.replace("@MORE@", &name);
-    assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
+    let mut js = slim(&read("app.js"), "//");
     let html = slim(&read("index.html"), "<!--");
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
-
     let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
+
+    let (mut hashes, mut list) = (String::new(), String::from("&["));
+    for (name, styles, files) in MORE {
+        let text = script(name, styles, files);
+        let content: String = Sha256::digest(text.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let (before, after) = (format!("/{name}-@MORE@.js"), format!("/{name}-{content}.js"));
+        assert_eq!(js.matches(&before).count(), 1, "app.js has to name {before} once");
+        js = js.replace(&before, &after);
+        hashes += &format!(" 'sha256-{}'", hash(&text));
+        let tag = pack(&text, &out.join(format!("{name}.gz")));
+        list += &format!("(include_bytes!(\"{name}.gz\"), {tag:?}, {after:?}), ");
+    }
+    fs::write(out.join("more.rs"), list + "]").unwrap();
+    assert!(!js.contains("@MORE@") && !css.contains("</") && !js.contains("</"), "this would end the tag early");
+
+    // Pictures and videos may only come from the NAS. The page shows nothing from anywhere else
     let policy = format!(
-        "default-src 'none'; script-src 'sha256-{}' 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; img-src data:; \
+        "default-src 'none'; script-src 'sha256-{}'{hashes}; style-src 'sha256-{}'; connect-src 'self'; img-src 'self' data:; media-src 'self'; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types second",
         hash(&js),
-        hash(&more),
         hash(&css)
     );
-    let tag = pack(&more, &out.join("downloads.gz"));
-    fs::write(out.join("downloads.rs"), format!("(include_bytes!(\"downloads.gz\"), {tag:?}, \"/downloads-{name}.js\")")).unwrap();
-
     fs::write(out.join("policy.txt"), policy).unwrap();
 
     // One ready page for each look, so that the first thing anybody sees has the right colours

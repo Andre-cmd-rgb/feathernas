@@ -1,6 +1,6 @@
 //! Made-up files for `--demo` and for tests. They live in memory. Not part of the program for the NAS.
 
-use crate::files::{good_name, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
+use crate::files::{good_name, shown_as, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
 use crate::undo::{Moves, Portion};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
@@ -86,6 +86,50 @@ impl Node {
     }
 }
 
+/// Something to open that has a bit of everything the page can show
+const PLAN: &str = "\
+# Garden plan 2027
+
+What we want to do in the garden **next year**. Add your ideas, *nothing* here is fixed.
+
+## Before spring
+
+- [x] Clean the tools
+- [x] Order seeds
+- [ ] Repair the fence
+  - Three new posts
+  - Paint, about 2 litres
+- [ ] Ask the neighbours about the old pear tree
+
+## What goes where
+
+| Bed | Plants | Sow in | Sun |
+|:---|:---|:---:|---:|
+| 1 | Tomatoes, basil | March | 8 h |
+| 2 | Carrots, onions | April | 6 h |
+| 3 | Beans | May | 6 h |
+| 4 | Strawberries | August | 4 h |
+
+> A garden is never finished. That is the best part of it.
+
+## Watering
+
+1. Early in the morning, not at noon
+2. Slowly, at the roots
+3. Less often, but more at once
+
+The timer in the shed takes one line for each bed:
+
+```
+bed 1   06:00   12 min
+bed 2   06:15    8 min
+```
+
+---
+
+More about sowing: [a calendar for vegetables](https://example.org/calendar). The timer is set with `mode 2`.
+";
+
 /// `IMG_0412.jpg` and so on
 fn photos(first: u64, count: u64, days: i64) -> Vec<Node> {
     let size = |i: u64| 1_900_000 + (i * 2_654_435_761 % 4_100_000);
@@ -132,6 +176,7 @@ fn first_files() -> Vec<(String, Node)> {
         dir("Strange names", 3, odd),
         file("Budget 2026.xlsx", 1, 48_200),
         file("Letter to the bank.docx", 9, 31_400),
+        text("Garden plan.md", 5, PLAN),
         text("Shopping list.txt", 0, "Bread\nCheese\nTangerines\n"),
         file("Recipes.pdf", 260, 5_600_000),
     ];
@@ -538,11 +583,64 @@ impl Store for DemoFiles {
     }
 }
 
+/// Hills under a wide sky, drawn whenever somebody opens a made-up picture. The size of the file decides how it looks, so it stays
+/// the same picture under another name. It is a BMP with 256 colours, which needs no library, whatever the name says: browsers
+/// look into a picture to see how it is made
+fn landscape(size: u64) -> Vec<u8> {
+    const W: usize = 1200;
+    const H: usize = 800;
+    // Top and bottom of the sky, the sun, the hills far away and near
+    const DAY_TIMES: [[[u8; 3]; 5]; 5] = [
+        [[92, 146, 196], [214, 230, 240], [255, 251, 235], [134, 160, 182], [44, 78, 64]],
+        [[58, 62, 108], [242, 172, 126], [255, 228, 178], [140, 98, 122], [36, 30, 50]],
+        [[150, 180, 194], [244, 234, 218], [255, 255, 246], [166, 184, 186], [62, 90, 84]],
+        [[118, 146, 176], [234, 238, 242], [255, 255, 255], [168, 186, 204], [74, 92, 114]],
+        [[112, 150, 174], [240, 224, 196], [255, 246, 220], [170, 142, 114], [88, 54, 36]],
+    ];
+    let seed = size.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 8;
+    // Up to eight numbers from 0 to 1
+    let part = |i: usize| ((seed >> (6 * i)) % 1000) as f32 / 1000.0;
+    let [top, bottom, sun, far, near] = DAY_TIMES[(seed % 5) as usize];
+    let mix = |a: [u8; 3], b: [u8; 3], t: f32| [0, 1, 2].map(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8);
+    // Colours: 0 to 127 the sky from top to bottom, then four hills, then the sun
+    let colour = |i: usize| match i {
+        0..=127 => mix(top, bottom, i as f32 / 127.0),
+        128..=131 => mix(far, near, (i - 128) as f32 / 3.0),
+        _ => sun,
+    };
+    let hill = |k: usize| -> Vec<usize> {
+        let (k, turn) = (k as f32, part(k) * 6.3);
+        let wave = |x: f32| (x * (5.0 + k) + turn).sin() * 0.05 + (x * (13.0 + 3.0 * k) + turn * 2.0).sin() * 0.02 + (x * 41.0 + turn * 3.0).sin() * 0.006;
+        (0..W).map(|x| ((0.5 + 0.13 * k + wave(x as f32 / W as f32)) * H as f32) as usize).collect()
+    };
+    let hills = [0, 1, 2, 3].map(hill);
+    let (sun_x, sun_y) = ((W as f32 * (0.15 + 0.7 * part(4))) as usize, (H as f32 * (0.14 + 0.2 * part(5))) as usize);
+    let mut v = b"BM".to_vec();
+    let numbers = [1078 + W * H, 0, 1078, 40, W, H, 1 | (8 << 16), 0, W * H, 2835, 2835, 256, 0];
+    numbers.iter().for_each(|n| v.extend((*n as u32).to_le_bytes()));
+    for i in 0..256 {
+        let [r, g, b] = colour(i);
+        v.extend([b, g, r, 0]);
+    }
+    // A BMP begins with its lowest line
+    for y in (0..H).rev() {
+        v.extend((0..W).map(|x| match hills.iter().rposition(|h| y >= h[x]) {
+            Some(k) => 128 + k as u8,
+            None if x.abs_diff(sun_x).pow(2) + y.abs_diff(sun_y).pow(2) < 44 * 44 => 132,
+            None => (y * 127 / (H * 5 / 8)).min(127) as u8,
+        }));
+    }
+    v
+}
+
 /// What the demo sends: the text that belongs to the file, or a made-up one
 fn content(n: &Node) -> Vec<u8> {
     let line = b"This is a made-up file of the featherNAS demo.\n";
     if n.data.len() as u64 == n.e.size {
         return n.data.clone();
+    }
+    if shown_as(&n.e.name).is_some_and(|k| k.starts_with("image/")) {
+        return landscape(n.e.size);
     }
     let len = n.e.size.min(SENT_AT_MOST) as usize;
     let mut v = line.repeat(len / line.len() + 1);
@@ -698,6 +796,24 @@ mod tests {
         assert_eq!(names(&d, "Films/Recycle bin"), ["Private"]);
         assert_eq!(d.empty_bin("Films", true).unwrap(), (18, vec![]));
         assert!(names(&d, "Films/Recycle bin").is_empty());
+    }
+
+    /// The page can only show them if they really are pictures
+    #[test]
+    fn pictures_are_pictures() {
+        let d = demo();
+        let read = |p: &str| {
+            let Opened { entry, content: Content::Memory(c), .. } = d.open(&at(p)).unwrap() else { panic!("not in memory: {p}") };
+            assert_eq!(entry.size, c.get_ref().len() as u64);
+            c.into_inner()
+        };
+        let one = read("Photos/2024/Norway/IMG_0001.jpg");
+        let number = |i: usize| u32::from_le_bytes(one[i..i + 4].try_into().unwrap()) as usize;
+        assert_eq!((&one[..2], number(2), number(10) + number(18) * number(22)), (&b"BM"[..], one.len(), one.len()));
+        assert!(one.len() as u64 <= SENT_AT_MOST);
+        assert!(one != read("Photos/2024/Norway/IMG_0002.jpg") && one != read("Photos/Wallpaper.png"));
+        assert!(read("Documents/Garden plan.md").starts_with(b"# Garden plan"));
+        assert!(read("Films/beach.mp4").starts_with(b"This is a made-up file"));
     }
 
     #[test]

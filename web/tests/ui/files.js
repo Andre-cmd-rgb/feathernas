@@ -102,7 +102,10 @@ async function test() {
 	F.path = null; folders(); await wait(200);
 	let link = '';
 	HTMLAnchorElement.prototype.click = function () { link = this.getAttribute('href'); };
-	did.length = 0; press('b.jpg'); press('b.jpg', { detail: 2 }); await wait(200); ok(did[0] === 'get Photos name=b.jpg' && link === '/get/abc', 'a double click downloads a file', [did, link]);
+	// Pictures, videos and texts are shown in the page: tests/ui/viewer.js
+	tree.Photos.push(['f', 'c.zip', T0, 9]); await loadFiles(); await wait(100);
+	did.length = 0; press('c.zip'); press('c.zip', { detail: 2 }); await wait(200); ok(did[0] === 'get Photos name=c.zip' && link === '/get/abc', 'a double click downloads what the page cannot show', [did, link]);
+	tree.Photos.pop(); await loadFiles(); await wait(100); press('b.jpg');
 	did.length = 0; $('#files').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await menu('b.jpg', 'Download'); await wait(100); ok(did.at(-1) === 'get Photos', 'everything is the folder itself', did);
 
 	// One recycle bin for all shared folders
@@ -203,7 +206,7 @@ async function test() {
 	F.pick = new Set(F.rows.map(r => r[1])); const t1 = Date.now(); await loadFiles(); ok(F.pick.size === 100000 && Date.now() - t1 < 3000, 'read again with everything selected', Date.now() - t1);
 	const t2 = Date.now(); key('Delete'); ok(!F.rows.length && Date.now() - t2 < 3000, 'and everything deleted, without a long wait', Date.now() - t2); await wait(500);
 	key('Backspace'); await wait(100); ok(location.hash === '#folders' && picked() === 'Large', 'Backspace goes up, and the folder one comes from is selected', [location.hash, picked()]);
-	if (phone) { press('Photos', { touch: true }); await wait(300); ok($('h1').textContent === 'Photos', 'one tap opens a folder on a phone'); press('b.jpg', { touch: true }); await wait(100); ok($('dialog') && /Picture/.test($('dialog').textContent), 'and shows the properties of a file'); key('Escape'); }
+	if (phone) { press('Photos', { touch: true }); await wait(300); ok($('h1').textContent === 'Photos', 'one tap opens a folder on a phone'); await menu('b.jpg', 'Properties'); ok($('dialog') && /Picture/.test($('dialog').textContent), 'and its menu has the properties of a file'); key('Escape'); }
 	const W = document.documentElement, printed = $('#log').hidden; $('#log').hidden = true; ok(W.scrollWidth <= W.clientWidth && W.scrollHeight <= innerHeight + 1, 'the list scrolls, the page does not', [W.scrollWidth, W.scrollHeight, innerHeight]); $('#log').hidden = printed;
 	await go('folders/Gone'); await wait(200); ok(/not there any more/.test($('main').innerText), 'a folder that is gone says so');
 }

@@ -5,9 +5,10 @@ use feather_common::settings;
 
 /// Look, page and ETag. They only differ in the first lines, but this way nothing has to be put together here
 const PAGES: &[(&str, &[u8], &str)] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
-/// The script of the page Downloads, its ETag and its name. The page asks for it when somebody opens Downloads for the first time
-const SECOND: (&[u8], &str, &str) = include!(concat!(env!("OUT_DIR"), "/downloads.rs"));
-/// Content-Security-Policy with the hashes of our two scripts and one style sheet
+/// The scripts of the page Downloads and of the viewer, each with its ETag and its name. The page asks for one of them when
+/// somebody needs it for the first time
+const MORE: &[(&[u8], &str, &str)] = include!(concat!(env!("OUT_DIR"), "/more.rs"));
+/// Content-Security-Policy with the hashes of our three scripts and one style sheet
 const POLICY: &str = include_str!(concat!(env!("OUT_DIR"), "/policy.txt"));
 
 /// `look` is what the NAS has stored.
@@ -25,12 +26,10 @@ pub fn answer(r: &Request, look: Option<&str>) -> Response {
     Response { status: 200, kind: "text/html; charset=utf-8", headers, body: (*page).into(), ..Default::default() }
 }
 
-/// `/downloads-CONTENT.js`, `None` for the name of another version. There is nothing secret in it, so like the page it needs no session
+/// `/downloads-CONTENT.js` and `/viewer-CONTENT.js`, `None` for the name of another version. There is nothing secret in them, so like
+/// the page they need no session
 pub fn second(r: &Request) -> Option<Response> {
-    let (body, etag, name) = SECOND;
-    if r.path != name {
-        return None;
-    }
+    let (body, etag, _) = *MORE.iter().find(|m| r.path == m.2)?;
     let headers = format!("ETag: {etag}\r\nCache-Control: max-age=31536000, immutable\r\n");
     if r.known.as_deref() == Some(etag) {
         return Some(Response { status: 304, headers, ..Default::default() });
@@ -126,17 +125,25 @@ mod tests {
     }
 
     #[test]
-    fn second_script() {
-        assert_eq!(POLICY.matches("'sha256-").count(), 3);
-        assert!(POLICY.ends_with("trusted-types second"));
+    fn scripts_for_later() {
+        // The page, Downloads, the viewer and the styles
+        assert_eq!(POLICY.matches("'sha256-").count(), 4);
+        assert!(POLICY.contains("; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; "), "{POLICY}");
+        assert!(POLICY.starts_with("default-src 'none'; ") && POLICY.ends_with("trusted-types second"));
         let ask = |path: &str, known: Option<&str>| second(&Request { path: path.into(), known: known.map(Into::into), ..Default::default() });
-        let a = ask(SECOND.2, None).unwrap();
-        assert_eq!((a.status, a.kind, &a.body[..2]), (200, "text/javascript; charset=utf-8", &[0x1f, 0x8b][..]));
-        assert!(a.body.len() < 20_000, "it has {}", a.body.len());
-        let a = ask(SECOND.2, Some(SECOND.1)).unwrap();
-        assert_eq!((a.status, a.body.len()), (304, 0));
-        // The name of another version gets nothing, never this one
-        assert!(ask("/downloads.js", None).is_none() && ask("/downloads-0000000000000000.js", None).is_none());
+        assert_eq!(MORE.len(), 2);
+        for (n, start) in ["/downloads-", "/viewer-"].iter().enumerate() {
+            let (body, etag, name) = MORE[n];
+            assert!(name.starts_with(start) && include_str!("../ui/app.js").contains(&format!("'{start}@MORE@.js'")), "{name}");
+            let a = ask(name, None).unwrap();
+            assert_eq!((a.status, a.kind, &a.body[..2]), (200, "text/javascript; charset=utf-8", &[0x1f, 0x8b][..]));
+            assert_eq!(&a.body[..], body);
+            assert!(a.body.len() < 20_000, "{name} has {}", a.body.len());
+            let a = ask(name, Some(etag)).unwrap();
+            assert_eq!((a.status, a.body.len()), (304, 0));
+            // The name of another version gets nothing, never this one
+            assert!(ask(&format!("{start}0000000000000000.js"), None).is_none() && ask(&start.replace('-', ".js"), None).is_none());
+        }
     }
 
     /// A look that is missing here would be shown as another one

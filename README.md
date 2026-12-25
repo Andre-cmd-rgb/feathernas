@@ -17,7 +17,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/files-dark.png">
-  <img src="docs/images/files-light.png" width="640" alt="The files of a shared folder as a list, like in the Windows Explorer: names, who can use them, date and size, and on the right the properties of the folder that is selected">
+  <img src="docs/images/files-light.png" width="640" alt="The photos in a folder as a list, like in the Windows Explorer: names, date and size, and on the right the properties of the one that is selected, with a small picture of it">
 </picture>
 
 *The files in the browser: look at pictures, videos and texts, upload, download, rename, delete and take it back.*

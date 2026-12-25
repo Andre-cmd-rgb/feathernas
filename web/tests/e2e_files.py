@@ -255,6 +255,71 @@ r = Answer(s)
 ok(not r.whole and len(r.body) < 5_000_000_000, "a file that gets shorter is not a complete download", len(r.body))
 os.remove(on_disk("huge"))
 
+# --- Looking at files: pictures, videos and texts that the page shows itself ---
+shown = {"Garden.JPG": "image/jpeg", "clip.mp4": "video/mp4", "read me.md": "text/plain; charset=utf-8"}
+for n in [*shown, "x.svg", "x.html", "plain"]:
+    put(b"<script>1</script>" + big[:50_000], "look", n)
+os.makedirs(on_disk("look", "folder.png"))
+with open(on_disk("look", "film.mkv"), "wb") as f:
+    f.truncate(300_000_000)
+ours()
+
+
+def see(name):
+    return "/get/" + last(ask("see", "look", names=[name]))["id"]
+
+
+for n, kind in shown.items():
+    t = see(n)
+    r = send("GET", t)
+    h = r.headers
+    ok(r.status == 200 and r.whole and r.body == open(on_disk("look", n), "rb").read() and h["content-type"] == kind and h["content-disposition"].startswith("inline;"), f"{n} is shown", (r.status, h))
+    ok(h["content-security-policy"] == "sandbox; default-src 'none'" and h["x-content-type-options"] == "nosniff" and h["cache-control"] == "no-store", "and can run nothing, also alone in a tab", h)
+r = send("HEAD", t)
+ok(r.status == 200 and r.headers["content-length"] == "50018" and r.headers["content-type"] == kind and r.headers["etag"] == h["etag"], "HEAD for it", r.headers)
+r = send("GET", t, Range="bytes=18-27", If_Range=h["etag"])
+ok(r.status == 206 and r.body == big[:10] and r.headers["content-range"] == "bytes 18-27/50018" and r.headers["content-type"] == kind, "a part of it", (r.status, r.headers))
+ok(send("GET", t, Range="bytes=50018-").status == 416, "nothing behind its end")
+put(b"another text", "look", "read me.md")
+r = send("GET", t, Range="bytes=5-", If_Range=h["etag"])
+ok(r.status == 200 and r.body == b"another text", "the whole file if it has changed", (r.status, r.body[:50]))
+ok(send("GET", t, who=None).status == 404 and send("GET", t, Sec_Fetch_Site="cross-site").status == 403, "nothing without a login, and nothing for another page")
+for names in (["x.svg"], ["x.html"], ["plain"], ["folder.png"], ["not there.png"], ["clip.mp4", "Garden.JPG"], []):
+    r = ask("see", "look", names=names)
+    ok(r.status == 400 and last(r)["ok"] is False and "id" not in last(r), f"{names} is not shown", r.body)
+r = send("GET", ticket("look", names=["x.html"]))
+ok(r.headers["content-type"] == "application/octet-stream" and r.headers["content-disposition"].startswith("attachment;"), "but can be downloaded", r.headers)
+film, load = see("film.mkv"), ticket("look", names=["clip.mp4"])
+for _ in range(40):
+    see("Garden.JPG")
+ok([send("HEAD", x).status for x in (film, load)] == [200, 200], "forty pictures later the film and the download go on")
+# A player that jumps through a film hangs up in the middle each time
+got = []
+for i in range(30):
+    s = connect(small=True)
+    s.sendall(head("GET", film, Range=f"bytes={i * 5_000_000}-"))
+    got.append(s.recv(12))
+    s.close()
+ok(got == [b"HTTP/1.1 206"] * 30, "jumping through a film never ends in busy", got)
+# One device takes all its places. The next one waits a moment and is told, others and downloads do not notice
+crowd = [connect(small=True) for _ in range(4)]
+for s in crowd:
+    s.sendall(head("GET", film, Range="bytes=0-"))
+got = [s.recv(12) for s in crowd]
+ok(got == [b"HTTP/1.1 206"] * 4, "four at once", got)
+s, start = connect(source="127.0.0.9"), time.time()
+s.sendall(head("GET", film, Range="bytes=0-9"))
+other = Answer(s)
+r = send("GET", load)
+ok(other.status == 206 and r.status == 200 and r.whole and time.time() - start < 2, "another device and a download do not wait", (other.status, r.status, time.time() - start))
+r = send("GET", film, Range="bytes=0-9")
+ok(r.status == 503 and "retry-after" in r.headers, "a fifth is told to come later", (r.status, r.headers))
+for s in crowd:
+    s.close()
+ok(send("GET", film, Range="bytes=0-9").status == 206, "and there is room again")
+shutil.rmtree(on_disk("look"))
+ok(send("GET", film).status == 404, "a file that is gone")
+
 # --- Zip ---
 r = send("GET", ticket())
 z = zipfile.ZipFile(io.BytesIO(r.body))
@@ -408,7 +473,7 @@ if marks:
 else:
     print("NOT TESTED: who has deleted something, there is no seccomp here")
     ok(len(there[SHARE + "/Old"]) == 4, "without the note nobody is named", there)
-for r in (ask("list", "Recycle bin"), ask("get", "Recycle bin", names=["Old"]), ask("del", "Recycle bin", names=["Old"], how="gone"), ask("count", "Recycle bin", "Old"), binned("gone"), binned("back", []), binned("gone", ["..", "Old"])):
+for r in (ask("list", "Recycle bin"), ask("get", "Recycle bin", names=["Old"]), ask("see", "Recycle bin", names=["y.txt"]), ask("del", "Recycle bin", names=["Old"], how="gone"), ask("count", "Recycle bin", "Old"), binned("gone"), binned("back", []), binned("gone", ["..", "Old"])):
     ok(r.status == 400 and os.path.exists(on_disk("Recycle bin", "Old", "in", "x")), "no other way into the bin", r.body)
 # The name is taken again, and the folder is there again or not
 put(b"new", "2026", "kept.txt")

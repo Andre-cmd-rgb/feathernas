@@ -3,7 +3,7 @@
 ui_real.py BROWSER URL NAME PASSWORD FOLDER      FOLDER is the shared folder "Pictures" on the disk
 
 What is tested here is that page and NAS mean the same thing. The details of each side have tests of their own."""
-import io, json, os, shutil, subprocess, sys, tempfile, time, zipfile
+import io, json, os, shutil, struct, subprocess, sys, tempfile, time, zipfile
 
 browser, url, name, password, folder = sys.argv[1:6]
 bad = 0
@@ -179,11 +179,37 @@ try:
             ok(False, f"download of {n!r}", (got, data))
     ok(True, "and each of them can be downloaded")
 
-    # A double click, and everything as a zip
-    go("Pictures/2026")
-    p.js("T.pick('film.mp4'); T.pick('film.mp4', { detail: 2 }); return 1")
-    got, data = downloaded(lambda f: f == "film.mp4")
-    ok(got == "film.mp4" and data == big, "a double click downloads a file", got)
+    # What the page shows itself: pictures and texts. Here the real policy of the page counts, and the real answers of the NAS
+    for n, colour in (("1.bmp", b"\x30\x60\xc0"), ("2.bmp", b"\xc0\x60\x30")):
+        # Eight by eight points in one colour
+        put(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + 192, 0, 0, 54, 40, 8, 8, 1, 24, 0, 192, 2835, 2835, 0, 0) + colour * 64, "Look", n)
+    put("# A title\n\nWith **bold** text, <b>no HTML</b> and ä.\n".encode(), "Look", "3.md")
+    put("Größe\r\n".encode("cp1252"), "Look", "4.txt")
+    put(b"no picture", "Look", "5.png")
+    put(big, "Look", "6.bin")
+    ours()
+    go("Pictures/Look", 6)
+    seen = "document.querySelector('.stage img.here')?.naturalWidth === 8 && document.querySelector('dialog.viewer h2').textContent"
+    p.js("T.pick('1.bmp'); document.querySelector('#files').focus(); T.key('Enter'); return 1")
+    ok(p.until(f"({seen}) === '1.bmp'"), "Enter shows a picture in the page", p.js("[T.toast(), document.querySelector('dialog')?.innerText]"))
+    p.js("T.key('ArrowRight'); return 1")
+    ok(p.until(f"({seen}) === '2.bmp'"), "and the next one", p.js("document.querySelector('dialog')?.innerText"))
+    p.js("T.key('ArrowRight'); return 1")
+    ok(p.until("document.querySelector('.read h1')?.textContent === 'A title'") and p.js("document.querySelector('.read p').textContent") == "With bold text, <b>no HTML</b> and ä.", "a Markdown file", p.js("document.querySelector('dialog')?.innerText"))
+    p.js("T.key('ArrowRight'); return 1")
+    ok(p.until("document.querySelector('.read > pre')?.textContent === 'Größe\\n'"), "a text from an old Windows", p.js("document.querySelector('dialog')?.innerText"))
+    p.js("T.key('ArrowRight'); return 1")
+    ok(p.until("/cannot show this picture/.test(document.querySelector('dialog.viewer .empty')?.innerText)"), "something that only has the name of a picture", p.js("document.querySelector('dialog')?.innerText"))
+    p.js("T.key('Escape'); return 1")
+    ok(p.until("!document.querySelector('dialog') && [...F.pick].join() === '5.png' && document.activeElement.id === 'files'"), "Esc goes back to the list", p.js("[[...F.pick], document.activeElement.id]"))
+    p.js("T.pick('2.bmp'); return 1")
+    ok(p.until("document.querySelector('.side .glance.here img')?.naturalWidth === 8"), "a small preview beside the list", p.js("document.querySelector('.side')?.innerText"))
+
+    # A double click on anything else, and everything as a zip
+    p.js("T.pick('6.bin'); T.pick('6.bin', { detail: 2 }); return 1")
+    got, data = downloaded(lambda f: f == "6.bin")
+    ok(got == "6.bin" and data == big, "a double click downloads a file", got)
+    shutil.rmtree(disk("Look"))
     go("Pictures")
     p.js("T.pick('2026'); return 1")
     ok(p.until("/3 files/.test(document.querySelector('.side')?.innerText || '')"), "how much is in a folder", p.js("document.querySelector('.side')?.innerText"))

@@ -76,11 +76,17 @@ or press somebody to see the account and what this person may do in each folder.
 **Folders** on the page works like the Explorer, with the same keys: F2 renames, Del deletes, Enter opens. Drop files or folders on the page to upload them. "Download"
 gives one file as it is, and folders as a zip.
 
+**Pictures, videos, texts and Markdown files open in the page**: double click, Enter, or a tap on the phone. The arrow keys, or a finger to the side, go on to the next
+one in the folder, Esc closes. Click on a large picture to see it in its full size. All other files are downloaded.
+
 - When the page says that an upload is done, the file is on the disks, also if the power fails right after that.
 - An upload that is cut off leaves no half file behind.
 - If a name is taken, the page asks: Skip, Replace or Keep both. "Replace" puts the old file into the recycle bin, if the folder has one.
 - After "Delete" there is an "Undo" for a moment. It only brings back exactly what was deleted. If somebody has emptied the recycle bin meanwhile, it says that it is gone.
-- Files are only listed, uploaded and downloaded. The page does not show pictures or play films.
+- The page only shows files, it does not change them. The NAS sends them as they are, so a large photo takes a moment.
+- Your browser decides what it can show. Many films from a camera, `.mkv` files and `.heic` photos from an iPhone work only in some browsers. Then the page says so and offers
+  "Download". If a film has no sound, your browser does not know its kind of sound: download it too.
+- Of a very long text the page shows the first 1 MB. HTML and PDF files can only be downloaded.
 
 ## The recycle bin
 What is deleted in a shared folder goes to **one recycle bin for all folders** and stays there for 30 days. It makes no difference whether that was on the page or from a PC.
