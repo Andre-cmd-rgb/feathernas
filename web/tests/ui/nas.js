@@ -17,12 +17,16 @@ const nas = {
 T.nas = nas;
 // Files: a test puts a function here that gets the request and returns the lines of the answer
 nas.files = () => [{ ok: false, text: 'There are no files in this test.' }];
-// The answer comes in pieces that end in the middle of a line, as from a real network
+// The answer comes in pieces that end in the middle of a line, as from a real network. A number among the lines: so many ms without anything
 nas.lines = lines => {
-	const b = new TextEncoder().encode(lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n').join(''));
-	const size = Math.max(7, Math.ceil(b.length / 9));
-	let i = 0;
-	return new Response(new ReadableStream({ pull(c) { if (i >= b.length) return c.close(); c.enqueue(b.slice(i, i += size)); } }));
+	const text = l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n', pause = lines.findIndex(l => typeof l === 'number');
+	const pieces = all => { const b = new TextEncoder().encode(all.map(text).join('')), size = Math.max(7, Math.ceil(b.length / 9)); return Array.from({ length: Math.ceil(b.length / size) }, (_, i) => b.slice(i * size, (i + 1) * size)); };
+	const all = pause < 0 ? pieces(lines) : [...pieces(lines.slice(0, pause)), lines[pause], ...pieces(lines.slice(pause + 1))];
+	return new Response(new ReadableStream({ async pull(c) {
+		if (typeof all[0] === 'number') await new Promise(done => setTimeout(done, all.shift()));
+		if (!all.length) return c.close();
+		c.enqueue(all.shift());
+	} }));
 };
 // What it has written down for the graphs: lists of [tx, rx, cpu, mem, chip, d1, d2] as in past.rs, the newest last. null: not known.
 // In `day`, every second one has the highest values

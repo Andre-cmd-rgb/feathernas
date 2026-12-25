@@ -690,7 +690,9 @@ def files_on_the_page(s, n, b):
         return {x[1].removeprefix("Our photos/"): x for x in ask("bin") if isinstance(x, list) and x[1].startswith("Our photos/")}
 
     def thing(word, *places):
-        code, text = raw("/api/files", (f"do={word}" + "".join(f"&thing={q('Our photos/' + p)}" for p in places)).encode())
+        time.sleep(0.1)  # what came at the same moment as the list stays
+        seen = "&seen=" + q(next(x["now"] for x in ask("bin") if isinstance(x, dict) and "now" in x)) if word == "gone" else ""
+        code, text = raw("/api/files", (f"do={word}{seen}" + "".join(f"&thing={q('Our photos/' + p)}" for p in places)).encode())
         check(json.loads(text.decode().strip().split("\n")[-1]).get("ok") is True, f"page: {word} {places}: {code} {text[-300:]}")
 
     def get(path, *what, **more):

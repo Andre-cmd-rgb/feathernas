@@ -10,7 +10,7 @@ use crate::env::Env;
 use crate::marks;
 use crate::ops::{ADMIN, CLOCK_IS_RIGHT, CONF};
 use feather_common::conf::Conf;
-use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN, TICK};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
@@ -526,7 +526,11 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return into_bin(&root, path, &a.names, a.number.try_into().unwrap_or(0), t);
             }
             let d = root.dir(path)?;
-            let seen = if in_bin(path) { a.number } else { 0 };
+            // For good goes only what somebody has seen in the list
+            let seen = if in_bin(path) { a.number.saturating_sub(TICK) } else { 0 };
+            if in_bin(path) && (seen == 0 || has_moved(&root, path, seen)?) {
+                return Err(NEWER.into());
+            }
             let mut c = Cleaner { t, sum: Sum::default(), news: News(Instant::now()), seen, newer: false };
             for n in &a.names {
                 let r = c.gone(&d, n);
@@ -894,6 +898,29 @@ impl Visitor for Forgetter {
     }
 }
 
+const NEWER: &str = "Something has been put there since this list was read, and that is still there. Look at the new list.";
+
+/// Whether something was changed or moved since then, in milliseconds since 1970
+fn is_after(s: &Stat, then: u64) -> bool {
+    let changed = s.changed.0.saturating_mul(1000).saturating_add(i64::from(s.changed.1 / 1_000_000));
+    u64::try_from(changed).is_ok_and(|c| c >= then)
+}
+
+/// Whether a folder on the way to this place in the bin has come here since then: put back and deleted again as a whole, it brings along
+/// what is in it, and nothing in there has a new time. If only something in it was deleted, which happens after each press on "Delete",
+/// both of its times are the same. Then its note tells when it came, also if something was deleted after that
+fn has_moved(root: &Dir, path: &[u8], then: u64) -> Do<bool> {
+    for end in ends(path).into_iter().skip(1) {
+        let d = root.dir(&path[..end])?;
+        let s = stat_open(&d)?;
+        let noted = || marks::of(&d, &[b""])[0].is_some_and(|m| u64::from(m.day.max(m.at)) * 1000 + 999 >= then);
+        if is_after(&s, then) && (s.changed != s.time || noted()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Deletes for good
 struct Cleaner<'a> {
     t: &'a mut Talk,
@@ -908,11 +935,10 @@ struct Cleaner<'a> {
 
 impl Cleaner<'_> {
     fn gone(&mut self, d: &Dir, name: &[u8]) -> Do<()> {
-        const NEWER: Msg = Msg::Borrowed("Something has been put there since this list was read, and that is still there. Look at the new list.");
         self.newer = false;
         let s = d.stat(name)?;
         if self.is_newer(&s) {
-            return Err(Fail::No(NEWER));
+            return Err(NEWER.into());
         }
         if !s.is_dir() {
             d.remove(name, false)?;
@@ -920,15 +946,14 @@ impl Cleaner<'_> {
         }
         tour(&d.dir(name)?, self)?;
         if self.newer {
-            return Err(Fail::No(NEWER));
+            return Err(NEWER.into());
         }
         d.remove(name, true)?;
         self.one()
     }
 
     fn is_newer(&self, s: &Stat) -> bool {
-        let changed = s.changed.0.saturating_mul(1000).saturating_add(i64::from(s.changed.1 / 1_000_000));
-        self.seen > 0 && u64::try_from(changed).is_ok_and(|c| c >= self.seen)
+        self.seen > 0 && is_after(s, self.seen)
     }
 
     fn one(&mut self) -> Do<()> {

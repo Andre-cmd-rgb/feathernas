@@ -99,6 +99,10 @@ pub struct Ask {
     pub names: Vec<Name>,
 }
 
+/// The disk writes down the time of the last tick of the clock, up to 10 ms ago. So a time that is compared with those on a disk
+/// goes back by this, in milliseconds
+pub const TICK: u64 = 20;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Found {
     pub dir: bool,
