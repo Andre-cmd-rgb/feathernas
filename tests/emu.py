@@ -684,16 +684,26 @@ class Nas:
         self.command("device_add", driver="usb-storage", bus="usb.0", drive=name, id="usb-" + name, serial=serial, removable=True)
         return name
 
-    def plug_reader(self, path=None):
-        """A card reader, with this card or empty. -> what card() needs"""
+    def plug_reader(self, path):
+        """A card reader with this card. -> what card() and pull_stick() need"""
         self.sticks += 1
         name = f"reader{self.sticks}"
         self.command("device_add", driver="usb-bot", bus="usb.0", id="usb-" + name, serial="READER")
-        if path:
-            self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": path}})
-            self.command("device_add", driver="scsi-hd", bus=f"usb-{name}.0", drive=name, id="card-" + name, vendor="Generic", product="Card Reader", removable=True)
+        self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": path}})
+        self.command("device_add", driver="scsi-hd", bus=f"usb-{name}.0", drive=name, id="card-" + name, vendor="Generic", product="Card Reader", removable=True)
         self.command("qom-set", path=f"/machine/peripheral/usb-{name}", property="attached", value=True)
         return name
+
+    def card(self, reader, path=None):
+        """Takes the card out of the reader and puts this one in, if there is one"""
+        if path:
+            self.sticks += 1
+            self.command("blockdev-add", **{"driver": "raw", "node-name": f"card{self.sticks}", "file": {"driver": "file", "filename": path}})
+        self.command("blockdev-open-tray", id="card-" + reader, force=True)
+        self.command("blockdev-remove-medium", id="card-" + reader)
+        if path:
+            self.command("blockdev-insert-medium", id="card-" + reader, **{"node-name": f"card{self.sticks}"})
+            self.command("blockdev-close-tray", id="card-" + reader)
 
     def pull_stick(self, name):
         before = self.events.count("DEVICE_DELETED")
