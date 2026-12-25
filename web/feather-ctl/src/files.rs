@@ -1125,6 +1125,10 @@ fn finish(root: &Dir, path: &[u8], a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     // Before it has a name: else a power cut or a disk that refuses could leave half a file that looks like a whole one.
     // `sync_all` and nothing less: it also empties the cache of the disk, which the journal does too late with a mirror
     f.sync_all()?;
+    // If a disk was silent for so long that the page has given up, the person will try again, and would have it twice
+    if t.is_stopped() {
+        return Err(Fail::Stopped);
+    }
     let name = arrive(root, &d, path, a, f)?;
     // With the journal of ext4, the first one writes the name as well
     f.sync_all().and_then(|()| d.sync())?;

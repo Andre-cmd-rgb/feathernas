@@ -567,6 +567,18 @@ fn nothing_is_moved_if_nobody_waits() {
     drop(t);
     answer(&n.0, theirs);
     assert_eq!(n.tree("Photos"), ["Recycle bin/", "a"]);
+
+    // Nor does an upload get its name
+    let mut t = n.start(&Ask { number: 3, ..ask(Word::New, "Photos", "") }, None);
+    all(&mut t).1.unwrap();
+    let mut f = t.file().unwrap();
+    f.write_all(b"new").unwrap();
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let mut t = Talk::new(mine, Duration::from_secs(5)).unwrap();
+    t.ask(&Ask { flag: how::REPLACE, ..ask(Word::Finish, "Photos", "a") }, Some(&f)).unwrap();
+    drop(t);
+    answer(&n.0, theirs);
+    assert_eq!((n.tree("Photos"), n.text("Photos/a")), (vec!["Recycle bin/".to_string(), "a".into()], "a".to_string()));
 }
 
 #[test]

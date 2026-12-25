@@ -50,7 +50,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
   was started again. They come without the red light. A few stay until you have read them.
 - **Safer files:** what the page calls done is still there after a power cut in the same second, and half an upload never has the name
-  of a whole file. Files whose names only differ in capitals no longer replace each other in one upload.
+  of a whole file. Files whose names only differ in capitals no longer replace each other in one upload. On a disk that is full to
+  the last byte, single files can be deleted on the page.
 - File sharing, the page and the list of files are started again when they hang.
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
   for it, when you pull out both disks, or when the start program cannot read a disk because it is dying. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
