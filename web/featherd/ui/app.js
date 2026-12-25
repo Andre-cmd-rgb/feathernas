@@ -430,7 +430,7 @@ const windowFoot = (shut, ok, ...more) => h('div', { class: 'foot' }, more, butt
 
 // Asks before something that cannot be undone or that interrupts others
 const sure = (title, text, yes, go, danger) => dialog(title, shut =>
-  form(h('div', { class: 'body' }, [text].flat().map(t => h('p', {}, t))), windowFoot(shut, submit(yes, danger ? 'danger' : 'main')), () => go(shut)), danger ? '.foot .btn' : '[type=submit]');
+  form(h('div', { class: 'body' }, [text].flat().filter(Boolean).map(t => t.nodeType ? t : h('p', {}, t))), windowFoot(shut, submit(yes, danger ? 'danger' : 'main')), () => go(shut)), danger ? '.foot .btn' : '[type=submit]');
 
 // Runs changes one after the other: [[words], ...passwords]. Then shows the new state and closes the window
 async function apply(shut, done, ...steps) {
@@ -1824,6 +1824,8 @@ function busy(text, stop) {
   return { set(p, words, rest) { name.textContent = words || text; much.textContent = p == null ? '' : Math.floor(p) + ' %'; bar.set(p); more.textContent = rest || ''; }, end() { clearTimeout(t); el.remove(); } };
 }
 const count = (n, one) => num(n, 0) + ' ' + (n === 1 ? one : one + 's');
+// Whoever deletes several things sees which ones, with their whole names
+const which = all => all.length > 1 && h('ul', { class: 'names', tabindex: 0 }, all.slice(0, 100).map(r => h('li', {}, safe(r[1]))), all.length > 100 && h('li', {}, 'and ' + num(all.length - 100, 0) + ' more'));
 const what = all => all.length === 1 ? safe(all[0][1]) : count(all.length, 'thing');
 
 // Deleting (`del`), putting back (`back`) and taking a deletion back (`undo`). Long lists go in several requests, but
@@ -1893,7 +1895,7 @@ function removeRows(all) {
     if (!r.ok || path.length === 1 || F.path !== path) at.again();
   };
   if (F.head.bin && !inBin()) return go('bin');
-  return void sure('Delete ' + what(all) + ' for good?', inBin() ? 'This cannot be undone.' : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go('gone'); }, true);
+  return void sure('Delete ' + what(all) + ' for good?', inBin() ? [which(all), 'This cannot be undone.'] : [which(all), 'This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go('gone'); }, true);
 }
 async function putBack(all) {
   const at = begin(), b = busy('Putting back');
