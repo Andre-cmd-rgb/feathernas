@@ -68,7 +68,7 @@ fn each_way_has_its_own_list() {
     t.run(&format!("torrents|add|{B}|Films|"), "").unwrap();
     assert_eq!(list(&t).len(), 1, "what began in one way is not in the other");
     // Whatever stands there, only this one word is the open way
-    t.put(torrents::NETWORK, "open?");
+    t.put(torrents::NETWORK, "open\n\n");
     crate::torrents::publish(&t.0).unwrap();
     assert_eq!(list(&t)[0].0, A);
 }
