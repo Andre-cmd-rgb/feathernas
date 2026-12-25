@@ -246,19 +246,22 @@ def ip4(a):
 
 class Router:
     """A DHCP server on the cable. gives: its address for the NAS. knows: others that it confirms if the NAS asks for them.
-    after: so many seconds pass before each answer. gateway, mask, seconds: what it says, right or not"""
+    after: so many seconds pass before each answer. gateway, mask, seconds: what it says, right or not.
+    refuses: it makes an offer, says no when the NAS takes it, and is silent from then on"""
 
-    def __init__(self, gives, server, knows=(), after=0, gateway=None, mask="255.255.255.0", seconds=3600):
+    def __init__(self, gives, server, knows=(), after=0, gateway=None, mask="255.255.255.0", seconds=3600, refuses=False):
         self.gives, self.server, self.knows, self.after = gives, server, set(knows), after
         self.gateway, self.mask, self.seconds = gateway or server, mask, seconds
+        self.refuses, self.silent = refuses, False
 
     def answer(self, kind, m, options):
         """The answer to a packet of the NAS, or None"""
-        if options.get(54, ip4(self.server)) != ip4(self.server):
+        if self.silent or options.get(54, ip4(self.server)) != ip4(self.server):
             return None  # it has chosen another server
         wants = socket.inet_ntoa(options.get(50) or m[12:16])
         ip = wants if wants in self.knows else self.gives
-        if kind == 3 and wants != ip:
+        self.silent = self.refuses and kind == 3
+        if self.silent or kind == 3 and wants != ip:
             say, ip = 6, "0.0.0.0"  # "that address is not yours"
         else:
             say = 2 if kind == 1 else 5
