@@ -8,8 +8,10 @@ Every number in the report is from an emulated 2002 ARM board and says nothing a
 """
 import argparse
 import copy
+import glob
 import gzip
 import hashlib
+import io
 import json
 import os
 import random
@@ -20,6 +22,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
@@ -534,6 +537,11 @@ def page_look(n):
 
 def browser_setup(s, n, disks, by_button):
     """The whole first setup, only over HTTP."""
+    return browser_disks(n, browser_claim(n, by_button), disks)
+
+
+def browser_claim(n, by_button):
+    """Its first part: the login, and the proof that somebody is at the NAS"""
     b = Browser(n)
     check(n.wait(lambda: port_open(n.ports[80]) and b.ask("/api/hello")[1].get("phase") == "claim", 240), "the setup page did not come up")
     note("Start of the emulator to the setup page", f"{time.time() - n.began:.0f} s, emulator")
@@ -554,10 +562,15 @@ def browser_setup(s, n, disks, by_button):
         check(m, "no setup code in the log")
         code, j = b.ask("/api/claim", login + [("code", m.group(1))])
     check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
+    return b
+
+
+def browser_disks(n, b, disks, way="safe"):
+    """And the rest: name, look, disks, the first folder"""
     b.do("name", "wohnzimmer")
-    if look:
+    if page_look(n):
         b.do("look", "midnight")
-    j = b.do("disks", "plan", "safe", *disks)
+    j = b.do("disks", "plan", way, *disks)
     plan = json.loads(j["msg"]) if j.get("msg", "").startswith("{") else j
     text = json.dumps(plan)
     token = re.search(r'token\W+([0-9a-f]{8,})', text)
@@ -1576,7 +1589,7 @@ def full(s):
 
 # --- Updates ---
 
-def make_update(s, image, version, broken=False):
+def make_update(s, image, version, broken=False, release=""):
     """A signed update made from the image under test, with another version in its header."""
     raw = bytearray(image)
     raw[32:64] = f"feathernas-{version}".encode().ljust(32, b"\0")
@@ -1592,7 +1605,7 @@ def make_update(s, image, version, broken=False):
         s.sign_pub = subprocess.run([f"{HERE}/../rootfs/sign.sh", "--new-key", key], capture_output=True, text=True, check=True).stdout.strip()
         open(key + ".pub", "w").write(s.sign_pub)
     env = dict(os.environ, FEATHER_SIGNING_KEY=open(key).read())
-    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", path, path + ".fth", f"Test {version}"], env=env, check=True, capture_output=True)
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", path, path + ".fth", f"Test {version}", release], env=env, check=True, capture_output=True)
     return open(path + ".fth", "rb").read()
 
 
@@ -1830,6 +1843,231 @@ def update_server(s):
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+# --- docs/install.md from step 10 on, the way a person goes: the page, the button, the plug ---
+
+def sign_in(n, phase="ready"):
+    b = Browser(n)
+    code, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
+    check(code == 200 and j.get("ok"), f"login: {code} {j}")
+    check(b.ask("/api/hello")[1]["phase"] == phase, f"{b.ask('/api/hello')}")
+    return b
+
+
+def first_steps(s, n, disks):
+    """Steps 10 and 11: the first start, the login and the button. Then switched off and on, and unplugged, before anything is erased"""
+    before = [d.read(2120580, 4096) for d in disks]
+    check(n.start(disks=disks, neighbour=False, host=True) == "a", "boot loader")
+    check(n.wait(lambda: n.pic.last("status") == "status-green-1hz", 300), f"light: {n.pic.last('status')}; {s.why()}")
+    b = browser_claim(n, by_button=True)
+    check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"no steady light after the button: {n.pic.last('status')}")
+    b.do("power", "off")
+    check(n.ended() == "off", "did not switch off")
+    for plug in (False, True):
+        s.again(disks, neighbour=False, host=True)
+        check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"no steady light by itself: {n.pic.last('status')}")
+        b = sign_in(n, "setup")
+        if not plug:
+            n.kill()
+    check(before == [d.read(2120580, 4096) for d in disks], "something behind the boot area was changed before the setup")
+    return b
+
+
+def first_file(n):
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 5 << 20, 7)
+    out = n.smb("put src.bin first.bin", user=f"robin%{PW}", share="Our photos")
+    check(n.code == 0, f"the first file: {out}")
+
+    def there():
+        out = n.smb("get first.bin back.bin", user=f"robin%{PW}", share="Our photos")
+        check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"the first file is not what it was: {out}")
+    there()
+    return there
+
+
+def whole_way(s, name, sizes, way, release):
+    """From the first start to the way back to the version before. Returns the disks and a check of the first file"""
+    import http.server
+    n = s.fresh(name)
+    disks = [s.disk(f"{x}.img", size=g << 30) for x, g in zip("ab", sizes)]
+    for d in disks:
+        d.make_area(s.image, "a", s.seed())
+    b = first_steps(s, n, disks)
+    b, _ = browser_disks(n, b, ["sda", "sdb"][:len(disks)], way)
+    there = first_file(n)
+    # An update, as the page offers it, and its name
+    data = make_update(s, s.image, "2099.03.01.905", release=release)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass  # "check" only wants the beginning
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # The image trusts only the owner's key, and asks GitHub
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} >> /etc/feather-update.pub; echo 'url = http://10.0.2.2:{srv.server_port}/f.img' > /etc/feather/update.conf; {KEEP}")
+    b.do("updates", "check")
+    news = lambda: b.ask("/api/state")[1]["update"] or {}  # nothing before the first look
+    check(n.wait(lambda: news().get("version") == "2099.03.01.905", 60, 2), f"the page offers no update: {news()} {n.ssh('dmesg | tail -5')}")
+    check(news()["release"] == release, f"name of the release: {news()}")
+    # The answer is there a moment before the look for updates has ended. A person sees that, and needs longer for the next click
+    check(n.wait(lambda: (b.ask("/api/live")[1].get("job") or {}).get("state") == "done", 30, 1), f"the look for updates does not end: {b.ask('/api/live')[1].get('job')}")
+    b.do("updates", "install")
+    check(n.ended(400) == "reset", f"no restart into the new version: {n.console()[-500:]}")
+    srv.shutdown()
+    status = lambda: json.loads(n.sh("/usr/lib/feather/update status"))
+    for again in (False, True):
+        s.again(disks, neighbour=False, host=True)
+        check(status()["slot"] == "b" and status()["state"] == "good", f"after the update: {status()}")
+        b = sign_in(n)
+        there()
+        if not again:
+            b.do("power", "restart")
+            check(n.ended() == "reset", "restart from the page")
+    b.do("updates", "undo")
+    check(n.ended() == "reset", "no restart into the version before")
+    s.again(disks, neighbour=False, host=True)
+    check(status()["slot"] == "a" and status()["state"] == "good", f"back to the version before: {status()}")
+    sign_in(n)
+    there()
+    return disks, there
+
+
+@test("The whole way of the guide with one disk: button, restarts, setup, first file, update, back. Then a QNAP disk next to it")
+def install_one(s):
+    disks, there = whole_way(s, "installone", [3], "single", "v1.0.0")
+    n = s.nas
+    check(s.status()["mode"] == "single", f"{s.status()}")
+    # Never do this on a real NAS: if QTS starts, it erases ours. Our own system must leave both alone
+    n.sh("poweroff")
+    check(n.ended() == "off", "did not switch off")
+    qnap = s.disk("qnap.img")
+    qnap.make_area()
+    qnap.write(emu.L["AREA_LBA"], bytes(512))  # a disk that featherNAS has never seen
+    before = qnap.digest()
+    s.again([disks[0], qnap])
+    b = sign_in(n)
+    there()
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check([x["state"] for x in d["disks"]] == ["member", "foreign"] and d["modes"] == [], f"{d}")
+    b.do("power", "off")
+    check(n.ended() == "off", "did not switch off")
+    check(before == qnap.digest(), "the QNAP disk was written without a question")
+
+
+@test("The whole way of the guide with two disks of different size")
+def install_unequal(s):
+    disks, _ = whole_way(s, "installunequal", [5, 3], "safe", "v1.0.0-beta.2")
+    n = s.nas
+    size = [int(x) for x in n.sh("cat /sys/block/sda/sda2/size /sys/block/sdb/sdb2/size").split()]
+    check(size[0] == size[1] < 2 << 21 and s.status()["mode"] == "mirror" and s.status()["missing"] == 0, f"a mirror as large as the smaller disk: {size} {s.status()}")
+    s.synced()
+
+
+def guide_scripts(s, n, write=True):
+    """"Installed before" in the guide, with the real scripts of boot/qts/. They run in our own system instead of QTS's, on the same disks.
+    The flash memory is a file with one of our settings in it: that is how the script sees that step 8 was done"""
+    boot = os.path.join(HERE, "..", "boot")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for f in glob.glob(f"{boot}/qts/*.sh") + [f"{boot}/common/area.sh", f"{boot}/layout.conf"]:
+            t.add(f, os.path.basename(f))
+        i = tarfile.TarInfo("image")
+        i.size = len(s.image)
+        t.addfile(i, io.BytesIO(s.image))
+    n.sh("mkdir /tmp/f && tar -C /tmp/f -xf - && [ ! -e /dev/mtdblock4 ] && printf 'crc fn_boot=x\\0' > /dev/mtdblock4", data=buf.getvalue())
+    check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 185, 300, 3), "the scripts want three minutes")
+    dry = n.sh("cd /tmp/f; sh write-boot-area.sh image mtd4.bin", seconds=200)
+    check("DRY RUN finished" in dry and "writing " not in dry, dry)
+    if not write:
+        n.sh("rm -r /tmp/f /dev/mtdblock4")
+        return dry
+    check(dry.count("image b is gone") == 2, dry)
+    out = n.sh("cd /tmp/f; sh write-boot-area.sh image mtd4.bin --write", seconds=200)
+    check("BOOT AREA VERIFIED on: sda sdb" in out, out)
+    out = n.sh("cd /tmp/f; sh arm.sh on --write; sync; rm -r /tmp/f /dev/mtdblock4", seconds=100)
+    check("done on 2 disk(s)" in out, out)
+
+
+@test("Installed again on disks of a featherNAS: files, folders and login stay. Or everything is new, if the owner wants that")
+def install_again(s):
+    n = s.fresh("installagain")
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    for d in disks:
+        d.make_area(s.image, "a", s.seed(), confirmed=True)
+    n.start(disks=disks)
+    browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    there = first_file(n)
+    s.up()
+    n.ssh("poweroff")
+    check(n.ended() == "off", "did not switch off")
+    for d in disks:
+        check(d.has_area() and d.settings(), "the boot area did not survive the setup")
+    # It has an older version as well, as after an update
+    make_update(s, s.image, "2026.12.20")
+    old = open(os.path.join(s.work, "update-2026.12.20.uimg"), "rb").read()
+    for d in disks:
+        d.write(emu.L["AREA_LBA"] + emu.L["SLOT_b"], old)
+        d.write(emu.L["AREA_LBA"] + emu.L["INFO_b"], b"confirmed=1\nfails=0\n".ljust(512, b"\0"))
+        d.flag("b", "FN2+")
+    s.again(disks)
+    before = lambda: json.loads(n.sh("/usr/lib/feather/update status"))["other"]
+    check(before() == "2026.12.20", f"the version before: {before()}")
+    guide_scripts(s, n)
+    n.kill()  # not a restart: that would be our own system, and here QTS restarts
+    check([(d.flag("a"), d.flag("b")[0]) for d in disks] == [("FN1+", "\0")] * 2, f"markers: {[(d.flag('a'), d.flag('b')) for d in disks]}")
+    check(n.start(disks=disks) == "a", "boot loader")
+    check(n.wait(lambda: n.pic.last("status") == "status-green-1hz", 300), f"light: {n.pic.last('status')}; {s.why()}")
+    b = sign_in(n)  # and this confirms it
+    check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"signing in did not confirm it: {n.pic.last('status')}")
+    there()
+    check(n.sh("hostname") == "wohnzimmer", "name")
+    check(before() == "", f"the page offers a version that was erased: {before()}")
+    # The second copy, so that a power cut during a start does not lead to QTS, where anybody can erase the disks
+    check(n.wait(lambda: [d.flag("b") for d in disks] == ["FN2+"] * 2, 300, 3), f"no second copy: {[d.flag('b') for d in disks]} {n.sh('/usr/lib/feather/boot-ctl spare; dmesg | tail -5')}")
+    n.kill()
+    n.start(disks=disks)
+    n.kill()
+    check(n.start(disks=disks) == "b", "a power cut during a start leads to QTS")
+    s.up()
+    sign_in(n)
+    there()
+    # Now b was the last one that worked, as second choice. Then the scripts must not touch it. Nor if it is the first choice, as after an update
+    out = guide_scripts(s, n, write=False)
+    check("image b stays" in out and "image b is gone" not in out, f"{[(d.flag('a'), d.flag('b')) for d in disks]} {out}")
+    for x, word in (("a", "FN2+"), ("b", "FN1+")):
+        for d in ("sda", "sdb"):
+            n.sh(f"awk 'BEGIN {{ for (i = 0; i < 128; i++) printf \"{word}\" }}' | dd of=/dev/{d} bs=512 seek={emu.L['AREA_LBA'] + emu.L['FLAG_' + x]} conv=notrunc,fsync 2> /dev/null")
+            n.sh(f"printf 'confirmed=1\\nfails=0\\n' | dd of=/dev/{d} bs=512 seek={emu.L['AREA_LBA'] + emu.L['INFO_' + x]} conv=notrunc,sync,fsync 2> /dev/null")
+    out = guide_scripts(s, n, write=False)
+    check("image b stays" in out and "image b is gone" not in out, f"after an update: {out}")
+
+    # Everything new, with the commands of the guide
+    text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
+    clean = re.search(r"```sh\n(rm -rf /etc/feather/.*?)```", text, re.S)
+    check(clean, "the guide has no commands for a new beginning")
+    n.ssh(clean.group(1).strip())
+    check(n.ended() == "reset", "no restart")
+    s.again(disks)
+    check(n.sh("cat /etc/hostname; ls /etc/ksmbd/ksmbdpwd.db 2> /dev/null || true") == "feathernas", "the old name or the old people are still there")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check(d["data"] == "none" and [x["state"] for x in d["disks"]] == ["feather", "feather"], f"the page would not ask about the old files: {d}")
+    b = browser_claim(n, by_button=True)
+    check("Our photos" not in json.dumps(b.ask("/api/state")[1]), "the old folder is still shared")
+    browser_disks(n, b, ["sda", "sdb"])
+    n.smb("get first.bin back.bin", user=f"robin%{PW}", share="Our photos")
+    check(n.code != 0, "the old file is still there")
+    first_file(n)
 
 
 # --- Disks and settings of another NAS, and of older versions ---

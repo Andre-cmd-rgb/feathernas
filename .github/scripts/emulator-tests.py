@@ -35,8 +35,10 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 
 # --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
 KINDS = [
+    # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
+    ("installer", r"boot/qts/|docs/install\.md$"),
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
@@ -79,6 +81,9 @@ TESTS = {
     "crash_report": (277, "boot web start"),
     "fifteen_minutes": (998, "boot start board"),
     "way_back": (2061, "boot watch settings start update network"),
+    "install_one": (600, "boot disks settings shares web start update board"),
+    "install_unequal": (600, "boot disks settings shares web start update board"),
+    "install_again": (900, "boot disks settings shares web start board installer"),
     "web_blank": (276, "disks settings shares web files"),
     "web_qnap": (210, "disks settings shares web files"),
     "many_files": (1253, "shares files"),
@@ -259,7 +264,7 @@ def same_image(commit, answers={}):
             if subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
                 git("fetch", "-q", "--depth=1", "origin", commit)  # its branch is gone, GitHub still has it for a while
             changed = git("diff", "--name-only", "--no-renames", commit, "HEAD").splitlines()
-            answers[commit] = all(kind(path) in ("none", "runner", "tests.py") for path in changed)
+            answers[commit] = all(kind(path) in ("none", "installer", "runner", "tests.py") for path in changed)
         except subprocess.CalledProcessError:
             answers[commit] = False
     return answers[commit]
