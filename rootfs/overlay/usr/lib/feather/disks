@@ -698,6 +698,23 @@ parted() {
 	done
 }
 
+# md does not see that a disk is gone before it writes to it. If it is back by then under another name, md still waits for the old one, and says that all
+# is well: the new one would never be used. Not the last complete one, "let_go" is for that. "mdadm --fail detached" says yes and does nothing
+drop_gone() {
+	i=0
+	while [ $i -lt 5 ]; do
+		gone='' here=''
+		for m in /sys/block/md0/md/dev-*; do
+			d=${m##*dev-}
+			if [ ! -e "/sys/block/${d%%[0-9]*}" ]; then gone="$gone $m"; elif grep -q in_sync "$m/state"; then here=1; fi
+		done
+		[ -n "$gone" ] && [ -n "$here" ] || return 0
+		[ $i = 0 ] || sleep 1 # something may still be on its way to it
+		for m in $gone; do echo faulty > "$m/state"; echo remove > "$m/state"; done 2> /dev/null
+		i=$((i + 1))
+	done
+}
+
 # A disk came back (cable, tray): put it into the mirror again
 readd() {
 	told='' # is there something to say about the other disk? If not, what was said before is over: it is not there any more, or nothing is in use
@@ -717,7 +734,7 @@ readd() {
 		return 0
 	fi
 	note_failed
-	mdadm --manage /dev/md0 --remove detached 2> /dev/null
+	drop_gone
 	# Complete: nothing of what was noted about the time before counts any more. "say_kept" does the same for "kept-disks"
 	degraded md0 || { rm -f /run/feather/alerts/mirror /run/feather/source-read /run/feather/source-bad; all_caught_up; return 0; }
 	there=''
