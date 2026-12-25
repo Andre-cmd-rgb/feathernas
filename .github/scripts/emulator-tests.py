@@ -135,6 +135,7 @@ TESTS = {
     "update": (583, "boot disks settings update start"),
     "update_server": (330, "update web settings"),
     "downloads": (810, "parts files web network shares"),
+    "downloads_cut": (600, "parts files web network shares disks"),
     "downloads_full": (450, "parts files web network shares disks"),
     "downloads_disk": (640, "parts files web network shares disks watch"),
     "downloads_many": (630, "parts files web network shares"),
