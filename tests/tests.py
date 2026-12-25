@@ -2392,8 +2392,9 @@ def downloads_lost(s):
     first, given = lies_at(w, t, s.b), {x for i, x in world.given if i == t.id}
     miss = next(x for x in range(5 << 20, len(t.data), 64 << 10) if not any(y in given for y in range(x, x + (64 << 10), 16 << 10)))
     n.fault(1, bad_write=[[first + miss // 512 + 16, 8]])
-    # The kernel tells about it only once, and somebody else is always quicker
-    n.sh(f"""(cd /srv/data/.feather/torrents/open/files/{t.id}; while :; do dd if=/dev/null of="$(ls)" conv=notrunc,fsync || echo "$?" >> /tmp/heard; sleep 0.1; done) > /dev/null 2>&1 < /dev/null &""")
+    # The kernel tells about it only once, and somebody else is always quicker. "watch" would stop the whole file system, and then
+    # nothing could go wrong here any more. But it looks only every few seconds
+    n.sh(f"""sv -w 5 force-stop watch; (cd /srv/data/.feather/torrents/open/files/{t.id}; while :; do dd if=/dev/null of="$(ls)" conv=notrunc,fsync || echo "$?" >> /tmp/heard; sleep 0.1; done) > /dev/null 2>&1 < /dev/null &""")
     world.speed, world.limit = 0, None
     seen, end = [], time.time() + 90
     while time.time() < end:
