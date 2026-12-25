@@ -143,12 +143,15 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `new` | `path` `name` | makes a folder. If the name is taken by a folder: `{"ok":false,"text":"...","folder":"House"}`, with the name as it is on the disk. The page goes on with that one when somebody uploads a folder `HOUSE`. Without `folder` something else has the name |
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
 | `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. Before an upload |
-| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400`. In the recycle bin everything is for good |
+| `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400` |
 | `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped |
-| `back` | `path` `name`... | only in the recycle bin: back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
+| `bin` | | what is in the recycle bins of all shared folders: `{"n":120}` while they are read, then the newest 1000 things, the newest first, `["f","Photos/2026/a.jpg",TIME,SIZE]`: the place where it was, when it was deleted, and for a folder the size of all that is in it. Then `{"all":2300}`, how many there are, and the last line. A folder that is not in the share any more is one thing. Of a folder that is still there, each deleted file is one |
+| `gone` | `thing`... | deletes these things from the recycle bin for good. `thing` is a place as in `bin`. May ask as below |
+| `back` | `thing`... | from the recycle bin back to where it was. Missing folders are made. A folder that is there already gets the content, only files get a number |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 
-The recycle bin itself (`Recycle bin` in the first level of a share) cannot be renamed, deleted or replaced.
+The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
+cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once.
 
 ### Deleting, and taking it back
 **One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits

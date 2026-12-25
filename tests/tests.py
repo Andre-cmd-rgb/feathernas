@@ -685,6 +685,14 @@ def files_on_the_page(s, n, b):
     def names(path=""):
         return {x[1]: x for x in ask("list", path) if isinstance(x, list)}
 
+    def deleted():
+        """The list of the recycle bin on the page"""
+        return {x[1].removeprefix("Our photos/"): x for x in ask("bin") if isinstance(x, list) and x[1].startswith("Our photos/")}
+
+    def thing(word, *places):
+        code, text = raw("/api/files", (f"do={word}" + "".join(f"&thing={q('Our photos/' + p)}" for p in places)).encode())
+        check(json.loads(text.decode().strip().split("\n")[-1]).get("ok") is True, f"page: {word} {places}: {code} {text[-300:]}")
+
     def get(path, *what, **more):
         return raw("/get/" + ask("get", path, *what)[-1]["id"], **more)
 
@@ -694,13 +702,12 @@ def files_on_the_page(s, n, b):
     check(of("Uid") == ["1000"] * 4 and of("CapEff") == ["0" * 16] and of("NoNewPrivs") == ["1"], f"rights of the file helper: {who}")
     check(of("Seccomp") == ["2"], f"the file helper can start programs: {who}")
 
-    if "Recycle bin" not in names():
+    if not ask("list")[0]["bin"]:
         # Made by a version that knew no recycle bin. The page must know that, and one can switch it on there
-        check(ask("list")[0]["bin"] is False, "the page offers a recycle bin that is not there")
         text = raw("/api/files", f"do=del&path={q('Our photos')}&name=bild.bin&how=bin".encode())[1].decode()
         check("no recycle bin" in text and "bild.bin" in names(), f"deleted although there is no recycle bin: {text}")
         b.do("share", "bin", "Our photos", "on")
-        check(ask("list")[0]["bin"] is True and "Recycle bin" in names(), "the recycle bin was not switched on")
+        check(ask("list")[0]["bin"] is True, "the recycle bin was not switched on")
 
     src = os.path.join(n.work, "src.bin")
     want = open(src, "rb").read()
@@ -736,13 +743,20 @@ def files_on_the_page(s, n, b):
     ask("undo", id=undo)
     check("one.bin" in names("Trip"), "undo")
     code, text = up("three.bin", "replace")
-    check(code == 200 and "three.bin" in names("Recycle bin/Trip"), f"replace: {code} {text}")
+    check(code == 200 and deleted()["Trip/three.bin"][0] == "f", f"replace: {code} {text}")
     ask("del", "", "Trip", how="bin")
-    check("Trip" not in names() and {"one.bin", "two.bin", "four.bin"} <= set(names("Recycle bin/Trip")), f"a whole folder: {names('Recycle bin/Trip')}")
-    out = n.smb("cd \"Recycle bin\\Trip\"; get one.bin back.bin", **share)
-    check(n.code == 0 and open(os.path.join(n.work, "back.bin"), "rb").read() == want, f"deleted files over SMB: {out}")
-    ask("back", "Recycle bin", "Trip")
-    check(set(names()) == {"Recycle bin", "bild.bin", "Second", "Trip"} and "two.bin" in names("Trip"), f"put back: {names()}")
+    there = deleted()
+    check("Trip" not in names() and there["Trip"][0] == "d" and there["Trip"][3] >= 5 * len(want) and {"Second/a.bin", "Second/b.bin"} <= set(there), f"a whole folder: {there}")
+    # Windows sees nothing of it, and nobody gets the name
+    out = n.smb("ls; recurse; ls", **share)
+    check(n.code == 0 and "bild.bin" in out and "recycle" not in out.lower(), f"the bin over SMB: {out}")
+    for c in ('ls "Recycle bin/*"', 'cd "recycle BIN"; ls', 'get "Recycle bin/Trip/one.bin" back.bin', 'del "Recycle bin/Trip/one.bin"', 'mkdir "recycle bin"', 'rename bild.bin "Recycle Bin"',
+              'put src.bin "Recycle bin"'):
+        out = n.smb(c, **share)
+        check(re.search("NT_STATUS_(OBJECT_(NAME|PATH)_NOT_FOUND|NO_SUCH_FILE|ACCESS_DENIED)", out), f"{c}: {out}")
+    check(deleted() == there and "bild.bin" in names(), f"changed over SMB: {deleted()}")
+    thing("back", "Trip")
+    check(set(names()) == {"bild.bin", "Second", "Trip"} and "two.bin" in names("Trip"), f"put back: {names()}")
 
     # More than 2 GB, which a program with 32 bits only can open if it says so
     n.sh(f"dd if=/dev/zero of='{base}/large' bs=1 count=0 seek=2500M 2> /dev/null; printf end >> '{base}/large'; chown feather-files:feather-files '{base}/large'")
@@ -758,10 +772,10 @@ def files_on_the_page(s, n, b):
     check("many" not in names(), "delete for good")
     # Everything as before, because this is done again after a restart
     ask("del", "", "Trip", "Second", how="gone")
-    old = names("Recycle bin")
+    old = deleted()
     if old:
-        ask("del", "Recycle bin", *old, how="gone")
-    check(set(names()) == {"Recycle bin", "bild.bin"} and not names("Recycle bin"), f"left over: {names()} {old}")
+        thing("gone", *old)
+    check(set(names()) == {"bild.bin"} and not deleted() and not n.sh(f"ls '{base}/Recycle bin'"), f"left over: {names()} {old}")
     mem = n.sh("for p in $(pidof feather-ctl featherd); do echo $(tr '\\0' ' ' < /proc/$p/cmdline) $(grep VmRSS /proc/$p/status); done")
     note("Memory of the page's programs", mem.replace("\n", ", "))
     bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if not x.startswith("run:")]
@@ -952,7 +966,7 @@ def page_cut(s):
     steps = [("a new folder", lambda: do("new", top, "folder"), {"folder"}, set()),
              ("another name", lambda: do("name", top, "name", to="other name"), {"other name"}, {"name"}),
              ("deleted", lambda: do("del", top, "bin", how="bin"), set(), {"bin"}),
-             ("put back", lambda: (do("del", top, "back", how="bin"), do("back", top + "/Recycle bin", "back")), {"back"}, set())]
+             ("put back", lambda: (do("del", top, "back", how="bin"), send("/api/files", f"do=back&thing={q(top)}/back".encode())), {"back"}, set())]
     for what, go, there, gone in steps:
         go()
         n.kill()
@@ -993,6 +1007,16 @@ def tidy_after(n, days, even=True):
     n.sh(f"date -u -s @{now}; {state if even else ''}/usr/lib/feather/feather-ctl tidy")
 
 
+def share_bin(n, share):
+    """Clients do not see the recycle bin. This shares it as a folder of its own, for the same people, so that the file server itself
+    can be asked who would get at what is in it. The rules of the folders in there count as ever. Returns its name"""
+    n.sh(f"""cd /etc/ksmbd && ! grep -q '^.{share} deleted.$' ksmbd.conf && awk -v want='[{share}]' -v new='[{share} deleted]' '
+        /^\\[/ {{ on = $0 == want; if (on) {{ out = new "\\n"; next }} }}
+        on {{ if ($1 == "path") $0 = $0 "/Recycle bin"; out = out $0 "\\n" }}
+        END {{ printf "\\n%s", out }}' ksmbd.conf > /tmp/more && cat /tmp/more >> ksmbd.conf && /usr/lib/feather/settings save && ksmbd.control --reload && sleep 1""")
+    return f"{share} deleted"
+
+
 @test("What was deleted waits 30 days in the recycle bin, also a whole folder, and then it goes")
 def bin_days(s):
     n = s.fresh("bindays")
@@ -1026,10 +1050,13 @@ def bin_days(s):
     smb("mkdir Trip; mkdir Trip/deep; put x Trip/a.jpg; put x Trip/deep/b.jpg")
     page("del", "Our photos", "Trip", how="bin")
     check(tidied(1) == all_, "one day later")
-    page("back", "Our photos/Recycle bin", "Trip")
+    back = urllib.request.Request(b.base + "/api/files", data=b"do=back&thing=Our%20photos/Trip", headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+    with urllib.request.urlopen(back, timeout=300) as a:
+        check(json.loads(a.read().decode().strip().split("\n")[-1]).get("ok") is True, "put back")
     check(tidied(40) == set(), "not everything was taken out")
-    # Dragged into the bin as a whole. Its files have not been touched for 40 days, but that is not when they were deleted
-    smb('rename Trip "Recycle bin/Trip"')
+    # In the bin as a whole, as somebody with an older version could drag it there. Its files have not been touched for 40 days, but
+    # that is not when they were deleted
+    n.sh(f"cd '{base}' && mv Trip 'Recycle bin/Trip'")
     for days in (0, 1, 27):
         there = tidied(days)
         check(there == all_, f"deleted less than 30 days ago, and only this is left: {there}")
@@ -1079,6 +1106,7 @@ def full_page(s):
         check(send("/api/files", f"do=new&path={q(up)}&name={name}".encode()).get("ok"), f"new folder {d}")
         for x in (1, 2):
             check(put(f"{d}/{x}.jpg", d.encode()).get("ok"), f"{d}/{x}.jpg")
+    bin_ = {"user": f"marc%{PW}", "share": share_bin(n, top)}
     # 40 days go by
     n.sh(f"date -u -s @{int(time.time()) + 40 * 86400}")
     n.ssh("dd if=/dev/zero of=/srv/data/fill bs=1M; dd if=/dev/zero of=/srv/data/fill2 bs=4k; dd if=/dev/zero of=/srv/data/fill3 bs=1; sync", seconds=900)
@@ -1086,9 +1114,8 @@ def full_page(s):
     for what, r in (("delete", delete("open/closed", "deleted")), ("replace", put("open/closed/replaced", b"", "replace"))):
         check(r.get("ok") is False and "space" in json.dumps(r), f"{what} in the closed folder: {r}")
     check(read("open/closed/deleted") == read("open/closed/replaced") == "open/closed", "not everything has stayed where it was")
-    marc = {"user": f"marc%{PW}", "share": top}
-    out = n.smb('cd "Recycle bin"; ls', **marc)
-    check("deleted" not in out and "replaced" not in out, f"in the bin: {out}")
+    out = n.smb("ls", **bin_)
+    check(n.code == 0 and "deleted" not in out and "replaced" not in out, f"in the bin: {out}")
     for what, r in (("delete", delete("open/more", "deleted")), ("replace", put("open/more/replaced", b"", "replace"))):
         check(r.get("ok") is True, f"{what} in the open folder: {r}")
     check(read("Recycle bin/deleted") == read("Recycle bin/replaced") == "open/more" and read("open/more/replaced") == "", "from the open folder: " + n.sh(f"find '/srv/data/{top}'"))
@@ -1107,7 +1134,7 @@ def full_page(s):
     check(set(tree()) >= {*raw, "2019/1.jpg", "Recycle bin/1 (2).jpg"}, f"a day later: {tree()}")
     n.sh("rm /srv/data/fill*")
     check(delete("open/closed", "deleted").get("ok") is True and read("Recycle bin/open/closed/deleted") == "open/closed", "with room again")
-    out = n.smb('get "Recycle bin/open/closed/deleted" back', **marc)
+    out = n.smb("get open/closed/deleted back", **bin_)
     check("NT_STATUS_ACCESS_DENIED" in out, f"the place in the bin has other rights than the folder: {out}")
     # The same for paths that would get longer than 3900 bytes in the bin
     deep = "/".join(["d" * 200] * 19)
@@ -1347,15 +1374,19 @@ def folder_rules(s):
     check("Private" in works("marc", "ls", "sees the name"), "the name is gone")
     works("anna", "cd Private; get a.bin back.bin; put src.bin n.bin; del n.bin; cd in; get b.bin back.bin", "goes on")
     check(sha(os.path.join(n.work, "back.bin")) == want, "content")
-    # Deleted files, also when the page changes the rules later
+    # Deleted files, also when the page changes the rules later. Nobody sees them in Windows, and also without that they would be closed
+    who["bin"] = {**who["marc"], "share": share_bin(n, "Family")}
     check(exists(n, "/srv/data/Family/Recycle bin/Private/n.bin"), "not in the bin: " + n.ssh("find /srv/data/Family"))
-    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "reads a deleted file")
+    fails("bin", "cd Private; get n.bin back.bin", "reads a deleted file")
+    out = n.smb('get "Recycle bin/Private/n.bin" back.bin', **who["anna"])
+    check("NOT_FOUND" in out, f"the bin over SMB: {out}")
     # Only open
     n.sh(ctl + "folder access Family Private anna=write marc=read")
     works("marc", "cd Private; get a.bin back.bin; cd in; get b.bin back.bin", "may open again")
     for c in ("put src.bin Private/n.bin", "put src.bin Private/in/b.bin", "del Private/in/b.bin", "mkdir Private/x", "rename Private/a.bin a.bin"):
         fails("marc", c, c)
-    fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "gets back what was closed")
+    fails("bin", "cd Private; get n.bin back.bin", "gets back what was closed")
+    del who["bin"]
     check(n.sh("sha256sum /srv/data/Family/Private/in/b.bin").startswith(want), "changed by somebody who may only open it")
     # The security tab and smbclient's chmod do nothing
     n.smb("cd Private; setmode a.bin +r; chmod 777 a.bin", **who["marc"])
@@ -1365,15 +1396,16 @@ def folder_rules(s):
     n.sh(ctl + "folder access Family Private anna=write")
     works("anna", "cd Private; cd stick; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
     fails("marc", "cd Private; cd stick; ls", "sees the copy")
-    # Whoever is shut out moves the folder around it into the bin. Nothing empties it without a question
+    # The folder around it goes into the bin as a whole. Nothing empties it without a question
     n.sh(ctl + "folder same Family Private")
     works("anna", "mkdir Around; rename Private Around/Private", "puts it into another folder")
     n.sh(ctl + "folder access Family Around/Private anna=write")
-    works("marc", 'rename Around "Recycle bin/Around"', "moves both into the bin")
+    n.sh("cd /srv/data/Family && mv Around 'Recycle bin/Around'")
     n.sh(ctl + "share empty-bin Family", seconds=120)
     kept = "/srv/data/Family/Recycle bin/Around/Private/in/b.bin"
     check(n.sh(f"sha256sum '{kept}'").startswith(want), "emptying the bin has deleted a closed folder")
-    works("anna", 'rename "Recycle bin/Around" Around; rename Around/Private Private; rmdir Around', "takes it back")
+    n.sh("cd /srv/data/Family && mv 'Recycle bin/Around' Around")
+    works("anna", "rename Around/Private Private; rmdir Around", "takes it back")
     n.smb("hardlink Private/a.bin b.bin", **who["anna"])
     check(not exists(n, "/srv/data/Family/b.bin"), "a hard link was made")
     # Somebody else with the same name
@@ -1433,7 +1465,7 @@ def folder_rules(s):
     works("anna", "cd Private; ls", "repaired")
     n.sh(ctl + "folder same Family Private")
     works("marc", "cd Private; get a.bin back.bin", "without rules again")
-    n.sh(ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
+    n.sh(ctl + "share remove 'Family deleted'; " + ctl + "share remove Family; rm -rf /srv/data/Family /tmp/stick; " + ctl + "user remove marc; " + ctl + "user remove anna", seconds=200)
 
 
 @test("Power cuts while the rules of folders change: the old or the new ones, and the recycle bin is never more open")
@@ -1448,6 +1480,7 @@ def rules_cut(s):
         n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
     n.sh(ctl + "share add Rules " + " ".join(p + "=write" for p in people))
     n.sh(f"mkdir {top}/Both {top}/Turn; echo x | tee {top}/Both/f.txt > {top}/Turn/f.txt; chown -R feather-files:feather-files {top}/*")
+    deleted_ = share_bin(n, "Rules")
     # "Both" changes between two lists, tv is in neither. "Turn" has rules or none. In each round, one more folder is closed
     # to marc and tv. It has deleted files in 12 places in the bin. Every second cut aims at the moment when some of them are closed
     # and the folder is not. That needs luck: if it was too late, it aims again up to 4 times, also at an earlier place
@@ -1458,8 +1491,8 @@ def rules_cut(s):
     with open(os.path.join(n.work, "w.txt"), "w") as f:
         f.write("w")
 
-    def can(p, commands):
-        out = n.smb(commands, user=f"{p}%{PW}-{p}", share="Rules")
+    def can(p, commands, share="Rules"):
+        out = n.smb(commands, user=f"{p}%{PW}-{p}", share=share)
         check(not set(re.findall(r"NT_STATUS_\w+", out)) - {"NT_STATUS_ACCESS_DENIED"}, f"{p}: {out}")
         return out
 
@@ -1510,9 +1543,10 @@ def rules_cut(s):
             wrong.append(f"cut {c} after {done} steps: {got}")
         rows = range((done + 3) // len(steps) + 1)
         for q in people:
-            out = can(q, "; ".join(f"get {c}-{i}/f.txt a; " + "; ".join(f'get "Recycle bin/{c}-{i}{x}/f.txt" b' for x in places) for i in rows))
+            out = can(q, "; ".join(f"get {c}-{i}/f.txt a" for i in rows))
+            out_bin = can(q, "; ".join(f'get "{c}-{i}{x}/f.txt" b' for x in places for i in rows), deleted_)
             for i in rows:
-                own, deleted = opened(out, f"{c}-{i}\\f.txt"), sum(opened(out, f"Recycle bin\\{c}-{i}{x}\\f.txt") for x in places)
+                own, deleted = opened(out, f"{c}-{i}\\f.txt"), sum(opened(out_bin, f"{c}-{i}{x}\\f.txt") for x in places)
                 closed = i * len(steps) + 1 < done
                 if q == "anna" and not (own and deleted == len(places)):
                     wrong.append(f"cut {c} after {done} steps: anna cannot open {c}-{i}: {own}, deleted files {deleted}")
@@ -1551,7 +1585,7 @@ def rules_cut(s):
     n.is_mirror = True
     note("Power cuts while a person is removed", f"{(cuts + 1) // 2}, gone after {gone} of them, emulator")
     check(not wrong, "; ".join(wrong))
-    n.sh(f"{ctl} share remove Rules; rm -rf {top}; " + "; ".join(f"{ctl} user remove {p}" for p in people), seconds=200)
+    n.sh(f"{ctl} share remove '{deleted_}'; {ctl} share remove Rules; rm -rf {top}; " + "; ".join(f"{ctl} user remove {p}" for p in people), seconds=200)
 
 
 @test("Changed accounts and folders count at once, also when two changes come close together")

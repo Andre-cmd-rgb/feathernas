@@ -393,7 +393,17 @@ impl Demo {
             Cmd::FolderSame { share, path } => self.files.set_rules(share, path, None)?,
             _ => {}
         }
-        let (gone, stay) = if let Cmd::ShareEmptyBin { name, sure } = cmd { self.files.empty_bin(name, *sure)? } else { (0, vec![]) };
+        let (mut gone, mut stay) = (0, vec![]);
+        let (bins, sure) = match cmd {
+            Cmd::ShareEmptyBin { name, sure } => (vec![name.clone()], *sure),
+            Cmd::BinEmpty { sure } => (self.lock().bins.clone(), *sure),
+            _ => (vec![], false),
+        };
+        for name in bins {
+            let (n, left) = self.files.empty_bin(&name, sure)?;
+            gone += n;
+            stay.extend(left);
+        }
         let gone = files(gone);
         let mut i = self.lock();
         i.rev += 1;
@@ -435,7 +445,7 @@ impl Demo {
                 }
                 ok
             }
-            Cmd::ShareEmptyBin { .. } => {
+            Cmd::ShareEmptyBin { .. } | Cmd::BinEmpty { .. } => {
                 let (said, result) = match &stay[..] {
                     [] => (format!("The recycle bin is empty. {gone} deleted."), Json::Null),
                     [one] => (

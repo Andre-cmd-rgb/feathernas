@@ -2,12 +2,13 @@
 async function test() {
 	const T0 = 1798106400; // today, by the clock of this test's NAS
 	const tree = {
-		Photos: [['d', '2026', T0, 0], ['d', 'Private', T0 - 9e6, 0, { own: true, from: 'Private', access: { dad: 'none', robin: 'write' }, shut: {}, rules: { dad: 'none', robin: 'write' }, unknown: 0 }], ['f', 'b.jpg', T0, 3e6], ['f', 'a10.jpg', T0 - 4e7, 2e9], ['f', 'a9.jpg', T0 - 9e7, 5], ['d', 'Recycle bin', T0, 0]],
+		Photos: [['d', '2026', T0, 0], ['d', 'Private', T0 - 9e6, 0, { own: true, from: 'Private', access: { dad: 'none', robin: 'write' }, shut: {}, rules: { dad: 'none', robin: 'write' }, unknown: 0 }], ['f', 'b.jpg', T0, 3e6], ['f', 'a10.jpg', T0 - 4e7, 2e9], ['f', 'a9.jpg', T0 - 9e7, 5]],
 		'Photos/2026': [['f', 'one.txt', T0, 1]],
 		'Photos/2026/odd': ['["f","<b>bold</b>",1,1]', '["f","two\\nlines",1,1]', '["f","x\\u202egpj.exe",1,1]', '["f","caf\\udce9",1,1]', '["d","\\udcff\\udcc3",1,0]', '["f","ä 😀 %41~#?&=+",1,1]'],
-		'Photos/Recycle bin': [['f', 'old.txt', T0, 1]],
 		Large: Array.from({ length: 100000 }, (_, i) => `["f","IMG_${i}.jpg",${T0 - i},${i * 7919 % 100003}]`),
 	};
+	// What was deleted: the place where it was, when that happened, and its size
+	let thrown = [['f', 'Photos/2026/old.txt', T0 - 60, 5], ['d', 'Large/Trip', T0 - 4000, 7e6], ['f', 'Large/old.txt', T0 - 9e6, 3e9]], many = 0;
 	const did = [], rights = {};
 	nas.state.conf.can_rules = true;
 	let gone = null, can = 'write', bin = true, taken = [], stopped = 0, slow = 0;
@@ -25,6 +26,8 @@ async function test() {
 			if (signal?.aborted) { stopped++; throw new DOMException('', 'AbortError'); }
 			return [{ files: 3, folders: 0, bytes: 10 }, { files: 312, folders: 2, bytes: 4e9, ok: true }];
 		}
+		if (word === 'bin') { await wait(slow); return [{ n: 1 }, ...thrown, { all: many || thrown.length }, { ok: true }]; }
+		if (word === 'gone' || word === 'back') { const all = new Set(q('thing')); if (all.has('Large/Trip') && word === 'gone' && !q('sure').length) return [{ ok: false, ask: 'Trip has rules of its own. Delete it for good as well?', left: ['Trip'] }]; thrown = thrown.filter(r => !all.has(r[1])); return [{ n: 1 }, { ok: true }]; }
 		if (word === 'check') return [{ ok: true, taken, free: 5e11 }];
 		if (word === 'get') return [{ ok: true, id: 'abc' }];
 		if (word === 'del') { const all = new Set(q('name')); gone = tree[path]; tree[path] = gone.filter(r => !all.has(r[1])); }
@@ -58,10 +61,10 @@ async function test() {
 
 	// The first level reads nothing from the disks
 	await go('folders'); await wait(100);
-	ok(names().join() === 'Large,Photos' && !did.length, 'the shared folders, without asking the disks', [names(), did]);
+	ok(names().join() === 'Large,Photos,Recycle bin' && !did.length, 'the shared folders and one recycle bin beside them, without asking the disks', [names(), did]);
 	key('ArrowDown'); key('ArrowDown'); ok(picked() === 'Photos', 'arrows'); key('Enter'); await wait(300);
 	ok(location.hash === '#folders/Photos' && $('h1').textContent === 'Photos' && document.activeElement === $('#files'), 'Enter opens, the keyboard stays in the list');
-	ok(names().join() === '2026,Private,a9.jpg,a10.jpg,b.jpg,Recycle bin', 'folders first, numbers in their order, the bin last', names());
+	ok(names().join() === '2026,Private,a9.jpg,a10.jpg,b.jpg', 'folders first, numbers in their order', names());
 	if (!small) ok(!/Same as/.test($('.list').textContent) && /Only robin/.test(at('Private').textContent), 'who can use a folder');
 	if (!phone) {
 		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
@@ -97,11 +100,30 @@ async function test() {
 	bin = false; did.length = 0; F.path = null; folders(); await wait(200); press('b.jpg'); key('Delete'); await wait(100);
 	ok($('dialog') && !did.some(d => d.startsWith('del')) && document.activeElement.textContent === 'Cancel', 'without a bin it asks first, with Cancel at hand'); key('Escape'); bin = true;
 	F.path = null; folders(); await wait(200);
-	press('Recycle bin'); key('Delete'); key('F2'); await wait(50); ok(!$('dialog') && at('Recycle bin'), 'the recycle bin itself cannot be deleted or renamed');
 	let link = '';
 	HTMLAnchorElement.prototype.click = function () { link = this.getAttribute('href'); };
 	did.length = 0; press('b.jpg'); press('b.jpg', { detail: 2 }); await wait(200); ok(did[0] === 'get Photos name=b.jpg' && link === '/get/abc', 'a double click downloads a file', [did, link]);
 	did.length = 0; $('#files').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })); await menu('b.jpg', 'Download'); await wait(100); ok(did.at(-1) === 'get Photos', 'everything is the folder itself', did);
+
+	// One recycle bin for all shared folders
+	await go('folders'); await wait(100); press('Recycle bin'); key('Delete'); key('F2'); await wait(50); ok(!$('dialog') && at('Recycle bin'), 'the recycle bin itself cannot be deleted or renamed');
+	await menu('Recycle bin'); ok(all('.menu button').map(b => b.textContent.trim()).filter(t => t !== 'Properties').join() === 'OpenEnter,Empty', 'what one can do with it', all('.menu button').map(b => b.textContent)); key('Escape'); await wait(50);
+	did.length = 0; key('Enter'); await wait(200);
+	ok($('h1').textContent === 'Recycle bin' && names().join() === 'old.txt,Trip,old.txt' && did.join() === 'bin', 'one list for all of them, the newest first', [names(), did]);
+	if (!small) ok(all('.file[role=option]').map(x => x.querySelector('.who').textContent).join() === 'Photos/2026,Large,Large' && /Deleted/.test($('.heads').textContent) && /From/.test($('.heads').textContent) && !$('.files .same'), 'from which folder, and when', $('.heads').textContent);
+	ok(!$('#upload') && !$('#new') && $('#empty') && at('Trip').querySelector('.size').textContent === bytes(7e6), 'also a folder has a size, and nothing can be put in');
+	if (!phone) { $('[aria-label^="Sort by name"]').click(); ok(names().join() === 'old.txt,old.txt,Trip', 'sorted by name'); $('[aria-label^="Sort by size"]').click(); ok(names().join() === 'old.txt,Trip,old.txt' && F.rows[0][1] === 'Large/old.txt', 'and by size'); $('[aria-label^="Sort by deleted"]').click(); ok(JSON.stringify(F.by) === '[1,1]', 'the other lists stay as they were sorted', F.by); }
+	press('old.txt'); await wait(50); ok(picked() === 'Photos/2026/old.txt' && all('[aria-selected=true]').length === 1, 'two with one name are two things', picked());
+	if (!small) ok(/FromPhotos\/2026/.test($('.side').textContent) && !/Download|Rename/.test($('.side').textContent), 'its properties', $('.side').textContent);
+	did.length = 0; press('old.txt', { detail: 2 }); key('F2'); await wait(100); ok(!did.length, 'nothing in there is opened or renamed', did); all('dialog').forEach(d => d.shut?.()); await wait(50);
+	press('old.txt'); await menu('old.txt', 'Put back'); await wait(200); ok(did[0] === 'back thing=Photos%2F2026%2Fold.txt' && names().join() === 'Trip,old.txt' && /old\.txt is back where it was/.test($('#toasts').textContent), 'put back by its whole place', [did, names()]);
+	did.length = 0; press('Trip'); press('old.txt', { ctrlKey: true }); key('Delete'); await wait(50); ok(/Delete 2 things for good/.test($('dialog').textContent) && /Trip/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !did.length, 'for good only after a question', $('dialog').textContent);
+	by('Delete').click(); await wait(200); ok(/Trip has rules of its own/.test($('dialog').textContent), 'and a second one for a folder with rules'); by('Yes').click(); await wait(300);
+	ok(did[1] === 'gone thing=Large%2FTrip thing=Large%2Fold.txt sure=1' && !names().length && /Empty/.test($('.nothing').textContent) && !$('#empty'), 'then it is empty, and there is nothing to empty', [did, $('.nothing').textContent]);
+	thrown = Array.from({ length: 1000 }, (_, i) => ['f', 'Photos/x/' + i + '.jpg', T0 - i, 5]); many = 100000; await loadFiles(); await wait(100);
+	if (!phone) ok(/The newest 1,000 of 100,000/.test($('.sum').textContent), 'of very many only the newest', $('.sum').textContent);
+	sent.length = 0; by('Empty').click(); await wait(50); ok(/All deleted files will be gone for good/.test($('dialog').textContent), 'emptying asks'); by('Empty it').click(); await wait(200); ok(sent.join() === 'bin empty' && !$('dialog'), 'all of them', sent); many = 0;
+	await go('folders/Photos'); await wait(200);
 
 	// Own rules
 	sent.length = 0; press('2026'); await menu('2026', 'Who can use it');

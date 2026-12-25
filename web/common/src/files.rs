@@ -66,11 +66,16 @@ pub enum Word {
     /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
     /// `Sum` now and then
     Rules,
+    /// What was deleted in this share: `Entry` for each thing in its recycle bin, with the path there, the time when it was deleted
+    /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
+    /// the others each file. Nothing if there is no recycle bin
+    Deleted,
 }
 
-const WORDS: [Word; 15] = [
+const WORDS: [Word; 16] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
+    Word::Deleted,
 ];
 
 /// What `Finish` does if the name is taken

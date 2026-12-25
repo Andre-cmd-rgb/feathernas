@@ -454,6 +454,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             nothing
         }
         Word::List => list(&root.dir(path)?, path.is_empty(), t).and(nothing),
+        Word::Deleted => deleted(&root, t).and(nothing),
         Word::Count => {
             let mut c = Counter { t, sum: Sum::default(), news: News(Instant::now()), top: path.is_empty() };
             tour(&root.dir(path)?, &mut c)?;
@@ -518,6 +519,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 let r = c.gone(&d, n);
                 left(c.t, &mut false, n, r)?;
             }
+            // Without this, a folder in the bin that has nothing in it any more would look like a deleted one
+            without_empty(&root, path);
             d.sync()?;
             nothing
         }
@@ -604,7 +607,8 @@ fn list(d: &Dir, top: bool, t: &mut Talk) -> Do<()> {
         for (_, _, name) in v {
             // Something that is gone meanwhile, or that the disk cannot read
             let Ok(s) = d.stat(name) else { continue };
-            let Some(mut e) = entry(name, &s).filter(|_| !(top && name == LOST)) else { continue };
+            // The recycle bin has a page of its own
+            let Some(mut e) = entry(name, &s).filter(|_| !hidden(top, b"", name)) else { continue };
             if e.dir && s.uid != FILES {
                 e.folder = Some(Box::new(d.dir(name).map_or(Folder { acl: vec![0], ..Folder::default() }, |d| rules_of(&d))));
             }
@@ -740,6 +744,74 @@ impl Visitor for Counter<'_> {
         }
         Ok(())
     }
+}
+
+/// Finds what was deleted, see `Word::Deleted`
+struct Thrown<'a> {
+    t: &'a mut Talk,
+    news: News,
+    sum: Sum,
+    root: &'a Dir,
+    /// The folder that is one thing, its path, and what is known about it until now
+    whole: Option<Found>,
+    /// Folders on the way that were moved here as a whole, by the length of their path, and when. What is in them
+    /// still has the times from before
+    moved: Vec<(usize, i64)>,
+}
+
+impl Visitor for Thrown<'_> {
+    fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
+        let s = stat_open(d)?;
+        // Only moving changes the one time and not the other, see `moved()` in `ops.rs`
+        if !path.is_empty() && s.changed > s.time {
+            let before = self.moved.last().map_or(i64::MIN, |m| m.1);
+            self.moved.push((path.len(), before.max(s.changed.0)));
+        }
+        if !path.is_empty() && self.whole.is_none() && !self.root.dir(path).is_ok_and(|d| stat_open(&d).is_ok()) {
+            self.whole = Some(Found { dir: true, name: path.to_vec(), ..Found::default() });
+        }
+        let moved = self.moved.last().map_or(i64::MIN, |m| m.1);
+        let mut buf = vec![0; PORTION];
+        while let Some(v) = d.next(&mut buf)? {
+            for (_, kind, n) in v {
+                if is_folder(d, kind, n) {
+                    below.push(n)?;
+                    continue;
+                }
+                let Some(mut e) = d.stat(n).ok().and_then(|s| Some(Found { time: s.changed.0.max(moved), ..entry(n, &s)? })) else { continue };
+                self.sum.files += 1;
+                if let Some(w) = &mut self.whole {
+                    w.size += e.size;
+                    w.time = w.time.max(e.time);
+                } else {
+                    e.name = join(path, n);
+                    self.t.say(&Say::Entry(e), None)?;
+                }
+                tell(self.t, &mut self.news, self.sum)?;
+            }
+        }
+        // Nothing in it says when that was
+        if let Some(w) = self.whole.as_mut().filter(|w| w.name == path && w.time == 0) {
+            w.time = moved.max(s.time.0);
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self, _: &Dir, path: &[u8]) -> Do<()> {
+        self.moved.retain(|m| m.0 < path.len());
+        if let Some(w) = self.whole.take_if(|w| w.name == path) {
+            self.t.say(&Say::Entry(w), None)?;
+        }
+        Ok(())
+    }
+}
+
+fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
+    let bin = match root.dir(BIN.as_bytes()) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => return Ok(()),
+        r => r?,
+    };
+    tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, moved: vec![] })
 }
 
 /// Deletes for good
@@ -1078,6 +1150,17 @@ fn rules_above(root: &Dir, path: &[u8]) -> Do<Vec<Access>> {
     Ok(v)
 }
 
+/// Empty folders in the bin are of no use to anybody. This one goes, and those above it
+fn without_empty(root: &Dir, mut path: &[u8]) {
+    while in_bin(path) && path != BIN.as_bytes() {
+        let (above, n) = split(path);
+        if !root.dir(above).is_ok_and(|d| d.remove(n, true).is_ok()) {
+            break;
+        }
+        path = above;
+    }
+}
+
 /// `all`: name in the bin, the one it had before, if that was another one, and its number, if that is known
 fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &mut Talk) -> Do<Vec<u8>> {
     let (from, mut asked) = (root.dir(path)?, false);
@@ -1105,15 +1188,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
         let r = if same { m.all((&from, path), &p[0], (&into, home), new, &mut used).map(drop) } else { Err(GONE.into()) };
         left(m.t, &mut asked, &p[0], r)?;
     }
-    // Empty folders in the bin are of no use to anybody
-    let mut p = path;
-    while p != BIN.as_bytes() {
-        let (above, n) = split(p);
-        if !root.dir(above).is_ok_and(|d| d.remove(n, true).is_ok()) {
-            break;
-        }
-        p = above;
-    }
+    without_empty(root, path);
     t.flush()?;
     from.sync()?;
     Ok(vec![])

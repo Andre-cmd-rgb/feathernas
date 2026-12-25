@@ -50,7 +50,12 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::FolderSame { share, path } => folders::set(env, share, path, None),
         Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
-        Cmd::ShareEmptyBin { name, sure } => bin_empty(env, name, *sure),
+        Cmd::ShareEmptyBin { name, sure } => bin_empty(env, vec![bin_path(env, name)?], *sure),
+        Cmd::BinEmpty { sure } => {
+            let all = shares::list(&load(env)?, &[]);
+            // One that was set up by hand has no recycle bin of ours
+            bin_empty(env, all.iter().filter_map(|s| bin_path(env, &s.name).ok()).collect(), *sure)
+        }
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
         Cmd::UserRemove { name } => user_remove(env, name),
         Cmd::UserPasswd { name } => user_passwd(env, name, secrets[0]),
@@ -395,16 +400,21 @@ fn bin_switch(env: &Env, name: &str, on: bool) -> Res<String> {
     }
 }
 
-fn bin_empty(env: &Env, name: &str, sure: bool) -> Res<String> {
-    let p = bin_path(env, name)?;
-    if !is_real_dir(&p) {
+fn bin_empty(env: &Env, mut bins: Vec<PathBuf>, sure: bool) -> Res<String> {
+    bins.retain(|p| is_real_dir(p));
+    if bins.is_empty() {
         return Ok(String::new());
     }
     let (account, _) = owner(env)?;
     job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
         let mut done = Emptied { account, rules_too: sure, ..Emptied::default() };
-        empty(&p, None, MAX_DEPTH, &mut done).map_err(|e| failed("recycle bin", &e))?;
-        let (n, left) = (done.files, fs::read_dir(&p).is_ok_and(|mut d| d.next().is_some()));
+        // One that cannot be read does not stop the others
+        let mut r = Ok(());
+        for p in &bins {
+            r = empty(p, None, MAX_DEPTH, &mut done).and(r);
+        }
+        r.map_err(|e| failed("recycle bin", &e))?;
+        let (n, left) = (done.files, bins.iter().any(|p| fs::read_dir(p).is_ok_and(|mut d| d.next().is_some())));
         if !done.with_rules.is_empty() {
             let (which, ask) = done.question();
             return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask) }));

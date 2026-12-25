@@ -25,6 +25,8 @@ struct Node {
     data: Vec<u8>,
     /// Rules of its own
     rules: Option<Access>,
+    /// When it was moved into the recycle bin
+    deleted: i64,
 }
 
 impl Node {
@@ -216,7 +218,7 @@ impl DemoFiles {
         })
     }
 
-    /// `share empty-bin`. Returns how many files are gone, and which folders with rules of their own are still there
+    /// `share empty-bin`, and `bin empty` for each share. Returns how many files are gone, and which folders with rules of their own are still there
     pub fn empty_bin(&self, share: &str, sure: bool) -> Res<(u64, Vec<String>)> {
         fn clean(n: &mut Node, sure: bool, done: &mut (u64, Vec<String>)) {
             n.kids.retain_mut(|k| {
@@ -330,8 +332,39 @@ impl Store for DemoFiles {
         self.with(at, |d| Ok(names.iter().filter_map(|n| Some((n.clone(), d.kids[d.like(n)?].e.dir))).collect()))
     }
 
+    fn shares(&self, me: &str) -> Vec<String> {
+        (self.shares)().into_iter().filter(|s| s.2.iter().any(|a| a.0 == me && a.1 != Level::None)).map(|s| s.0).collect()
+    }
+
+    fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()> {
+        fn go(me: &str, d: &Node, home: Option<&Node>, path: &Name, out: &mut Vec<Entry>) {
+            for k in d.kids.iter().filter(|k| k.open_to(me)) {
+                let name = if path.is_empty() { k.e.name.clone() } else { [path, &k.e.name].map(|n| &n[..]).join(&b'/') };
+                let there = home.and_then(|h| h.kid(&k.e.name).map(|i| &h.kids[i]));
+                if k.e.dir && there.is_some_and(|t| t.e.dir) {
+                    go(me, k, there, &name, out);
+                    continue;
+                }
+                let mut s = Sum { bytes: k.e.size, ..Default::default() };
+                k.sum(me, &mut s);
+                out.push(Entry { name, time: k.deleted.max(k.kids.iter().map(|k| k.deleted).max().unwrap_or(0)), size: s.bytes, dir: k.e.dir, rights: None });
+            }
+        }
+        let mut out = vec![];
+        self.with(&Spot::new(share, b""), |n| {
+            if let Some(bin) = n.kid(BIN.as_bytes()) {
+                go(me, &n.kids[bin], Some(n), &vec![], &mut out);
+            }
+            Ok(())
+        })?;
+        let _ = out.into_iter().all(|e| each(Some(e)));
+        Ok(())
+    }
+
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()> {
-        let mut all = self.with(at, |n| Ok(n.kids.iter().map(|k| (k.rules.is_some(), k.e.clone())).collect::<Vec<_>>()))?;
+        // The recycle bin has a page of its own
+        let bin = |k: &&Node| at.path.is_empty() && k.e.name == BIN.as_bytes();
+        let mut all = self.with(at, |n| Ok(n.kids.iter().filter(|k| !bin(k)).map(|k| (k.rules.is_some(), k.e.clone())).collect::<Vec<_>>()))?;
         for (_, e) in all.iter_mut().filter(|a| a.0) {
             e.rights = Some(Box::new(self.rights(&at.with(&e.name))?));
         }
@@ -399,7 +432,8 @@ impl Store for DemoFiles {
         if !how.bin && !how.sure && self.with(at, |d| Ok(d.kids.iter().any(|k| all.contains(&k.e.name) && rules(k))))? {
             return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), left: vec![] });
         }
-        let out = self.pull(at, &all)?;
+        let mut out = self.pull(at, &all)?;
+        out.iter_mut().for_each(|n| n.deleted = self.now());
         let found: Vec<Name> = out.iter().map(|n| n.e.name.clone()).collect();
         let there: HashSet<&Name> = found.iter().collect();
         let left = names.iter().filter(|n| !there.contains(n)).map(|n| (n.clone(), GONE.to_string())).collect();
