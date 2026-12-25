@@ -776,6 +776,21 @@ def refused():
     n.close()
 
 
+def erased():
+    """an erased block has no end of a line. "read" of the shell would take it byte by byte, and a start with six of them more than a minute longer"""
+    n = ready()
+    for p in ("flash", "sda", "sdb"):
+        for s in (0, 1):
+            n.put(p, s, bytes(KB64) if p == "sda" else b"\xff" * KB64)
+    n.set("two", save=False)
+    # The kernel counts for a process and for its children that have ended
+    r = subprocess.run(["sh", "-c", 'busybox sh "$0" save > /dev/null 2>&1; cat /proc/$$/io', n.t + "/usr/lib/feather/settings"], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
+    calls = int(re.search(r"syscr: (\d+)", r.stdout)[1])
+    check("erased blocks are not read byte by byte: %d reads" % calls, calls < 60000)
+    check("  and the settings are stored", n.blocks("sda")[-1][2]["etc/feather/value"], b"two")
+    n.close()
+
+
 def no_area():
     """a disk without a boot area is asked for it once, not at every "save": it may sleep"""
     n = ready(disks=1)
@@ -805,7 +820,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))
