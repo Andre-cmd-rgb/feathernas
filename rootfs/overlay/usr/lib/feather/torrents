@@ -2,7 +2,7 @@
 # The service of the downloads: everything around Transmission. The program itself comes with the part "torrents" and lives
 # in a small world of its own, see web/common/src/torrents.rs.
 #   torrents run             for the service: waits for what is missing, makes the world, becomes Transmission
-#   torrents ended CODE      the same: it has ended
+#   torrents ended CODE SIGNAL   the same: it has ended
 #   torrents names           the name server has changed
 #   torrents clean           takes the world apart, so that the disks can be stopped
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -101,7 +101,8 @@ run)
 	# Names of torrents never get into the log of the system. This one is in memory, short, and only for root
 	exec $lib/feather-ctl torrents enter > $log 2>&1 ;;
 ended)
-	[ "$(conf on)" = yes ] || exit 0
+	# 15: it was waiting for something, and somebody has pressed "Try again"
+	[ "$(conf on)" = yes ] && [ "${3:-}" != 15 ] || exit 0
 	if [ "${2:-}" = 0 ]; then echo no > "$home/running"; exit 0; fi
 	why=$(tail -n 1 $log 2> /dev/null | tr -d '"\\')
 	case $why in
