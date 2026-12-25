@@ -68,7 +68,7 @@ table what each one may do. Up to 32 people and 64 shared folders.
   somebody, everything in it is closed too.
 - **The owner can look into every folder on the page**, also into those with "No access".
 - A new password for somebody: People, choose the person, "New password". Removing a person deletes no files.
-- "Remove" at a shared folder deletes no files either. They stay on the disk. Add a folder with the same name, and they are back.
+- "Remove" at a shared folder deletes no files either. They stay on the disk. Add a folder with **the name that the page says when you remove it**, and they are back. It can be an older one, if the folder was renamed.
 
 ## Files in the browser
 **Folders** on the page works like the Explorer, with the same keys: F2 renames, Del deletes, Enter opens. Drop files or folders on the page to upload them. "Download"
@@ -105,8 +105,9 @@ The NAS can copy a USB stick or a memory card in a reader. It never writes to th
 | another short beep, the light at the port is off | the copy has ended |
 | a long beep | something went wrong, or a file could not be read. The page says what. The rest may be there all the same |
 
-Every copy makes a new folder with the date in "USB copies", with everything from the stick again. The time in its name is world time (UTC), not that of your home. FAT, exFAT, NTFS
-and ext4 can be read. **Look at the page and into the folder before you empty the stick.** At first only the owner can open "USB copies".
+Every copy makes a new folder with the date in "USB copies", with everything that the NAS can read on the stick. The time in its name is world time (UTC), not that of your home. FAT, exFAT, NTFS
+and ext4 can be read. **Compare the folder with the stick before you empty it.** If the stick has several parts (partitions), one that the NAS cannot read, for example with BitLocker, is left out
+**without a word and without a long beep**. At first only the owner can open "USB copies".
 
 *Tried in the emulator only, not with the real button.*
 
@@ -140,7 +141,7 @@ The light turns red, the NAS gives one long beep, and the page Disks says which 
 
 | Good to know | |
 |---|---|
-| a disk does not answer | copies can stand still for some minutes, until the NAS goes on without it. **Do not unplug the NAS.** Wait |
+| a disk does not answer | copies can stand still for several minutes. Then the NAS goes on with the other one. **Do not unplug it** |
 | a disk was pulled out by mistake | put it back. It gets what it has missed by itself |
 | both disks were used alone, one after the other | the NAS never mixes them. It uses one and leaves the other one as it is, and the page says so. **That one has files of its own, so look at them before you erase it** |
 | the disks refuse to be written | every copy fails at once with "write protected", and everything can still be read. Copy your files to another computer first, then restart |
