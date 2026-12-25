@@ -60,6 +60,14 @@ async function test() {
 		ok(was !== box() && row('Another one') && Math.abs(y(near) - before[0]) < 2 && box().scrollLeft === before[1], name + 'a folder that somebody adds elsewhere does not push another one under the finger', [y(near), box().scrollLeft, before]);
 		ok(W.getComputedStyle(box()).overscrollBehaviorY === 'auto', name + 'and where the table has nothing to scroll, the page does');
 	}));
+	await one('people, one more', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
+		const base = ['ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'robin'], D = W.document, box = () => D.querySelector('.table'), x = (u, f = 14) => { const b = D.getElementById('may ' + u + '/Rechnungen und Versicherungen ' + f)?.getBoundingClientRect(); return b && [Math.round(b.left), Math.round(b.top)]; };
+		family(nas, 25, base); await wait(2300); await open('people'); const near = (a, b) => a && b && Math.abs(a[0] - b[0]) < 3 && Math.abs(a[1] - b[1]) < 3;
+		const at = x('dad'); family(nas, 25, base); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); await wait(2600); ok(D.querySelector('tbody b').textContent === 'Another one' && near(x('dad'), at), name + 'also at the top of the table a new first folder pushes nothing under the finger', [at, x('dad')]);
+		if (W.innerWidth > 1000) return;
+		box().scrollLeft = 120; await wait(100); const who = x('emma'); nas.state.conf.users = ['anna', ...base]; nas.live.rev += 'p'; await wait(2600); ok(x('anna') && near(x('emma'), who), name + 'nor does a new person push another one there', [who, x('emma'), box().scrollLeft]);
+	}));
+	await one('people, few folders', () => windows([320, 390], async ({ W, nas, open }, name) => { family(nas, 2, many); await wait(2300); await open('people'); const e = W.document.querySelector('.table'), t = e.firstChild; ok(e.clientHeight - t.offsetHeight < 3, name + 'two folders need only their own room', [e.clientHeight, t.offsetHeight]); }));
 	// One after the other: only one frame has the keyboard
 	for (const size of [390, 744, 1280]) await one('people, the arrows', () => windows([size], async ({ W, nas, open }, name) => {
 		family(nas, 40, ['anna', 'ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'ida', 'robin']); await wait(2300); await open('people'); const D = W.document, bad = []; D.querySelector('tbody button').focus();
