@@ -281,7 +281,7 @@ class Lab:
             self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; ip route add 192.168.77.20 dev wg0")
 
     def add(self):
-        t = self.world.sh("base64 -w0 /share/leaktest.torrent")
+        t = self.world.sh("base64 -w0 /run/leaktest.torrent")
         self.n.sh(f"rm -rf {BOX}/state/torrents {BOX}/state/resume {BOX}/out/*; base64 -d > {BOX}/in/x.new; chown 902:902 {BOX}/in/x.new; mv {BOX}/in/x.new {BOX}/in/leaktest.torrent", data=t.encode())
 
     def have(self):
