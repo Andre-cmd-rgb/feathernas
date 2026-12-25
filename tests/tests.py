@@ -985,6 +985,14 @@ def page_cut(s):
     check("slow" in names(top), f"it is not in its place and there was no Undo: {r}, {names(top)}")
 
 
+def tidy_after(n, days, even=True):
+    """Sets the clock so many days ahead of ours and tidies the bins. `even`: as if these days had really passed, with a clock that has
+    run evenly for 31 days. Else it is a jump, and `clock.rs` of `feather-ctl` lets nothing go"""
+    now = int(time.time()) + int(days * 86400)
+    state = f"echo {now - 31 * 86400} {31 * 86400} {now} $(cut -d. -f1 /proc/uptime) 0 0 0 $(cat /proc/sys/kernel/random/boot_id) 0 > /run/feather/clock-steady; "
+    n.sh(f"date -u -s @{now}; {state if even else ''}/usr/lib/feather/feather-ctl tidy")
+
+
 @test("What was deleted waits 30 days in the recycle bin, also a whole folder, and then it goes")
 def bin_days(s):
     n = s.fresh("bindays")
@@ -1006,11 +1014,11 @@ def bin_days(s):
         out = n.smb(commands, user=f"robin%{PW}", share="Our photos")
         check(n.code == 0 and "NT_STATUS" not in out, f"{commands}: {out}")
 
-    def tidied(days):
+    def tidied(days, even=True):
         """That many days later. What is in the bin after the tidying"""
         nonlocal day
         day += days
-        n.sh(f"date -u -s @{int(time.time()) + day * 86400}; /usr/lib/feather/feather-ctl tidy")
+        tidy_after(n, day, even)
         return set(n.sh(f"cd '{base}/Recycle bin' && find . -type f | sort").splitlines())
     with open(os.path.join(n.work, "x"), "w") as f:
         f.write("x")
@@ -1025,7 +1033,8 @@ def bin_days(s):
     for days in (0, 1, 27):
         there = tidied(days)
         check(there == all_, f"deleted less than 30 days ago, and only this is left: {there}")
-    check(tidied(5) == set(), "after more than 30 days they are still there")
+    check(tidied(5, even=False) == all_, "a clock that has just jumped ahead has emptied the bin")
+    check(tidied(0) == set(), "after more than 30 days they are still there")
     # Something is deleted from the same folder and beside it all the time, and still it gets empty
     smb("mkdir Used")
     for i in range(8):
@@ -1094,7 +1103,7 @@ def full_page(s):
     check(sorted(tree()) == sorted([*raw, "2019/2.jpg", "2020/2.jpg", *(f"Recycle bin/{x}" for x in ("1 (2).jpg", "1.jpg", "deleted", "replaced"))]), f"{tree()}")
     r = send("/api/files", f"do=undo&id={ids[0]}".encode())
     check(r.get("ok") is True and read("2019/1.jpg") == "2019" and read("Recycle bin/1 (2).jpg") == "2020", f"Undo of the first: {r} {tree()}")
-    n.sh(f"date -u -s @{int(time.time()) + 41 * 86400}; /usr/lib/feather/feather-ctl tidy")
+    tidy_after(n, 41)
     check(set(tree()) >= {*raw, "2019/1.jpg", "Recycle bin/1 (2).jpg"}, f"a day later: {tree()}")
     n.sh("rm /srv/data/fill*")
     check(delete("open/closed", "deleted").get("ok") is True and read("Recycle bin/open/closed/deleted") == "open/closed", "with room again")
