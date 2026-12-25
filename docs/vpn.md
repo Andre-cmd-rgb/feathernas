@@ -26,6 +26,10 @@ A network namespace of Linux. Three things make it tight:
 3. **The room is older than the tunnel and outlives it.** It is there as soon as the NAS starts. The service `vpn` may crash, the
    server may change, the key may be wrong: the program stays where it is and reaches nobody.
 
+**When the tunnel comes back**, or leads to another server, the torrent program begins anew. Without a tunnel it takes all partners and trackers
+for unreachable and would ask some of them again only after an hour. And with its old number, partners could tell that the old address and the new
+one are the same person.
+
 Then two nets below that should never catch anything: every 16 seconds the service looks whether a process of the torrent user is outside
 of the room, and ends it. And private addresses are unreachable in the tunnel too, except for its name server.
 
