@@ -52,6 +52,7 @@ const LINES = {
   down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
+  link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.600a3 3 0 0 0-4.200-4.200L10 5.800M11.500 8.500a3 3 0 0 0-4.200 0l-2.600 2.600a3 3 0 0 0 4.200 4.200L10 14.200',
   find: 'M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.3 13.3L17 17',
   shield: 'M10 2.8l6 2.2v4.5c0 3.7-2.5 6.3-6 7.7-3.5-1.4-6-4-6-7.7V5zM7.3 10l2 2 3.5-3.8',
   trend: 'M3 13.5l4.2-4.2 3 3L17 5.5M12.8 5.5H17v4.2',
@@ -544,6 +545,12 @@ const windows = share => '\\\\' + host() + '\\' + share;
 const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
+// How one gets there from other devices: to one folder, or to all of them
+function ways(f, ip) {
+  const way = (t, text, to) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), addr(f ? to : to.replace(/[\\/]$/, '')));
+  const finder = 'In the Finder, choose Go, then Connect to Server.', apps = 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.';
+  return [way('Windows', 'Paste this into the address bar of the Explorer.', windows(f || '')), way('Mac', finder, mac(f || '')), way('iPhone and Android', apps, 'smb://' + (ip || host() + '.local'))];
+}
 const shares = () => [...conf?.conf?.shares || []].sort((a, b) => order(a.name, b.name));
 const people = () => conf?.conf?.users || [];
 const bayName = d => d.bay ? 'Disk ' + d.bay : d.usb ? 'USB disk' : 'External disk';
@@ -702,7 +709,7 @@ function frame() {
     const you = h('button', { type: 'button', class: 'you', 'aria-haspopup': 'menu', 'aria-label': me.user + ', menu', onclick: () => {
       you.setAttribute('aria-expanded', 'true');
       menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect()).addEventListener('close', () => you.removeAttribute('aria-expanded'));
-    } }, face(me.user), h('span', {}, h('b', {}, me.user), h('small', {}, 'Signed in')), pic('both'));
+    } }, face(me.user), h('b', {}, me.user), pic('both'));
     fill(bar, brand(host(), '#home'), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))), you);
   }
   bar.querySelectorAll('nav a').forEach(a => a.id === 'nav-' + page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
@@ -1396,10 +1403,10 @@ function kindOf(r) {
   const end = r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
   return Object.keys(KINDS).find(k => KINDS[k].split(' ').includes(end)) || (end ? end.toUpperCase() + ' file' : 'File');
 }
-const dayOf = (t, more) => new Date(t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', ...more });
+const dayOf = (t, more) => new Date(t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', ...more }).replace('Sept', 'Sep');
 function when(t) {
   const ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 864e5);
-  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : dayOf(t, new Date(t * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' });
+  return ago === 0 || ago === 1 ? (ago ? 'Yesterday, ' : 'Today, ') + new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : dayOf(t, new Date(t * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' });
 }
 
 // Asks for something about files. The answer comes in lines while the NAS works: lists go to `each`, the rest is joined
@@ -1450,12 +1457,12 @@ const visit = path => { location.hash = hashOf(path); };
 const here = () => F.path[F.path.length - 1];
 
 const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
-const lands = h('div', { class: 'lands' }), sum = h('div', { class: 'sum' }), how = h('section', { class: 'card how' });
+const lands = h('div', { class: 'lands' }), sum = h('div', { class: 'sum' });
 const heads = h('div', { class: 'file heads' }), rowsBox = h('div');
 const listBox = h('div', { id: 'files', class: 'list', tabindex: 0, role: 'listbox', 'aria-multiselectable': 'true' }, rowsBox);
 const noneBox = h('div', { class: 'nothing' });
-const side = h('aside', { class: 'card side', 'aria-label': 'Properties' });
-const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'two' }, h('div', { class: 'col' }, h('section', { class: 'card pane' }, heads, listBox, noneBox, lands, sum), how), side));
+const side = h('aside', { class: 'side', 'aria-label': 'Properties' });
+const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'card split' }, h('section', { class: 'pane' }, heads, listBox, noneBox, lands, sum), side));
 const small = () => wide('(max-width: 1199px)');
 
 // The page: only draws again what is different, so that the place in the list stays
@@ -1488,6 +1495,9 @@ const seek = h('input', { id: 'seek', 'aria-label': 'Find a folder', placeholder
   if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); listBox.focus(); }
 } });
 const seekBox = h('div', { class: 'input seek' }, pic('find'), seek), adding = button([pic('plus'), 'Add a folder'], () => { addFolder(); }, 'main', { id: 'add-folder' });
+const connect = button([pic('link'), 'How to connect'], () => {
+  dialog('How to connect', () => h('div', { class: 'body' }, h('p', { class: 'soft' }, 'Sign in as ' + me.user + ', with the same password as here.'), ways()));
+}, 'quiet', { id: 'connect' });
 function shareRows() {
   const at = framed(), text = seek.value.trim().toLowerCase();
   F.rows = shares().filter(f => f.name.toLowerCase().includes(text)).map(f => ['s', f.name, 0, 0, f]);
@@ -1567,6 +1577,8 @@ const freeHere = () => F.path.length ? F.head.free : (live?.volumes || []).reduc
 const ruled = r => r[0] === 'd' && !isBin(r) && !inBin() && conf?.conf?.can_rules;
 const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
 const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoCan(r[4].access) ? 'Only ' + whoCan(r[4].access) : 'Nobody') : 'Same as ' + placeOf(F.head.rights?.from);
+// In the list only what differs: a rule of its own, or who opens a shared folder if there is more than one person
+const whoSays = r => r[0] === 's' ? people().length > 1 && whoIn(r) : r[4] && whoIn(r);
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
@@ -1576,7 +1588,7 @@ function drawFiles() {
   // Whoever is typing stays there
   const several = shares().length > 12;
   seekBox.hidden = !several;
-  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, adding] : write && !bin && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
+  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, connect, adding] : write && !bin && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
   const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
   const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
@@ -1588,17 +1600,12 @@ function drawFiles() {
   } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
   heads.classList.toggle('first', top);
   listBox.classList.toggle('first', top);
-  fill(heads, h('span'), col(1, 'Name'), h('span', { class: 'who' }, 'Who can use it'), top ? h('span', { class: 'sign' }, 'Address') : [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('span', { class: 'dots' }));
+  fill(heads, h('span'), col(1, 'Name'), top ? h('small', { class: 'where' }, 'Address') : [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('small', { class: 'who' }, rows.some(whoSays) && 'Who can use it'), h('span', { class: 'dots' }));
   const dirs = rows.filter(r => r[0] !== 'f').length, files = rows.length - dirs, free = freeHere();
   // The empty list stays: it may have the focus while a folder is read
   heads.hidden = !rows.length;
   sum.hidden = !rows.length || F.part;
   fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
-
-  how.hidden = !top || !rows.length || several;
-  filesView.classList.toggle('few', !how.hidden);
-  if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address bar of the Explorer.')),
-    h('div', {}, h('h2', {}, 'On a Mac or an iPhone'), addr(mac('').slice(0, -1)), h('p', { class: 'soft' }, 'In the Finder or in the app Files: Connect to Server.')));
   listBox.setAttribute('aria-label', top ? 'Shared folders' : 'Files in ' + safe(here()));
   fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
     : top && seek.value ? [pic('find'), h('b', {}, 'No folder with this name')]
@@ -1616,7 +1623,8 @@ function drawRows() {
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(r[1])),
-    r[0] === 's' ? [h('small', { class: 'who' }, faces(r[4]), h('span', {}, whoIn(r))), h('code', {}, address(r[1])), copySign(address(r[1]))] : h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
+    r[0] === 's' ? h('small', { class: 'where' }, h('code', {}, address(r[1])), copySign(address(r[1]))) : [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
+    h('small', { class: 'who' }, whoSays(r)),
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
   const real = rowsBox.firstChild?.getBoundingClientRect().height;
@@ -1626,7 +1634,6 @@ function drawRows() {
   heads.style.marginRight = listBox.offsetWidth - listBox.clientWidth + 'px';
   if (F.rows[F.at]) listBox.setAttribute('aria-activedescendant', 'file-' + F.at); else listBox.removeAttribute('aria-activedescendant');
 }
-const faces = f => { const can = folks().filter(u => (f.access[u] || 'none') !== 'none'); return !f.guest && can.length > 0 && h('span', { class: 'faces' }, can.slice(0, 4).map(face)); };
 function toRow(i) {
   const y = i * F.H, t = listBox.scrollTop, v = listBox.clientHeight;
   if (y < t) listBox.scrollTop = y;
@@ -1919,39 +1926,33 @@ addEventListener('resize', () => { if (thin !== (thin = small()) && F.path) draw
 const properties = all => dialog(all.length === 1 ? safe(all[0][1]) : what(all), () => h('div', { class: 'body side' }, about(all, true)));
 function about(all, sheet) {
   stopCount?.abort();
-  const r = all[0], one = all.length === 1, top = !F.path.length;
-  const big = (row, name, kind) => h('div', { class: 'named' }, fileIcon(row), h('div', {}, !sheet && h('h2', {}, name), kind && h('p', { class: 'soft' }, kind)));
-  const list = l => h('dl', { class: 'facts' }, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
-  if (!all.length) {
-    const n = F.rows.filter(x => x[0] !== 'f').length, files = F.rows.length - n;
-    const free = freeHere();
-    if (F.wrong) return null;
-    return [big(['d', ''], top ? 'Shared folders' : safe(here()), top ? count(n, 'folder') : 'Folder'), list([!top && ['Folders', num(n, 0)], !top && ['Files', num(files, 0)], ['Free', free && space(free)]]),
-      !top && F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
-  }
+  const r = all[0], one = all.length === 1, path = one ? [...F.path, r[1]] : F.path;
+  const named = (row, name) => !sheet && h('div', { class: 'named' }, fileIcon(row), h('h2', {}, name));
+  const where = () => addr(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')).replace(/[\\/]$/, ''));
   // The panel is drawn again after every change. With a name, a button gets the focus back
-  const named = t => sheet ? {} : { id: 'side ' + t };
-  const buttons = deeds(all).filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
-    .map(([t, go], i) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, i ? (t === 'Delete' || t === 'Remove' ? 'quiet bad' : '') : 'main', named(t)));
+  const id = t => sheet ? {} : { id: 'side ' + t };
+  const list = l => h('dl', { class: 'props' }, l.filter(x => x && x[1]).map(([k, v, go]) => h('div', {}, h('dt', {}, k),
+    h('dd', {}, go ? h('button', { type: 'button', ...id(k), 'aria-label': k + ': ' + v, onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); } }, h('span', {}, v), pic('next')) : v))));
+  // Nothing is selected: where one is
+  if (!all.length) return !F.wrong && [F.path.length ? named(['d', here()], safe(here())) : h('div', { class: 'named' }, pic('nas'), h('h2', {}, host())), where(),
+    F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
+  const deed = h('div', { class: 'deeds' }, deeds(all).filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back'].includes(d[0]))
+    .map(([t, go]) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, t === 'Delete' || t === 'Remove' ? 'bad' : '', id(t))));
   if (!one) {
     const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
-    return [big(r, all.length + ' selected', ''), list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', !dirs && bytes(all.reduce((a, x) => a + x[3], 0))]]), h('div', { class: 'deeds' }, buttons)];
+    return [named(r, all.length + ' selected'), deed, list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', !dirs && bytes(all.reduce((a, x) => a + x[3], 0))]])];
   }
-
-  const share = r[0] === 's', dir = r[0] !== 'f', path = [...F.path, r[1]], inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
+  const share = r[0] === 's', dir = r[0] !== 'f', inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
   if (dir) measure(path, s => {
     if (!s) return void (inside.textContent = size.textContent = '–');
     inside.textContent = (s.more ? 'More than ' : '') + count(s.files, 'file');
     size.textContent = bytes(s.bytes);
   });
-  const link = (sign, text, words, go) => entry(sign, named(text).id, text, words, '', go);
-  const links = [(share ? r[4].editable : ruled(r)) && link('people', 'Who can use it', whoIn(r), () => whoWindow(r)),
-    share && r[4].editable && conf.conf.can_bin && link('bin', 'Recycle bin', r[4].bin ? 'Keeps deleted files for 30 days' : 'Off', () => binWindow(r[4]))].filter(Boolean);
-  return [big(r, safe(r[1]), kindOf(r)),
-    list([['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]]),
-    addr(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/'))),
-    links.length > 0 && h('div', { class: 'rows' }, links),
-    h('div', { class: 'deeds' }, buttons)];
+  // The address of a shared folder stands in the list, if that has the room
+  return [named(r, safe(r[1])), (!share || sheet) && where(), deed,
+    list([!dir && ['Kind', kindOf(r)], ['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })],
+      (share ? r[4].editable : ruled(r)) && ['Who can use it', whoIn(r), () => whoWindow(r)],
+      share && r[4].editable && conf.conf.can_bin && ['Recycle bin', r[4].bin ? 'Keeps files 30 days' : 'Off', () => binWindow(r[4])]])];
 }
 // What is inside is counted only for what is selected, and no longer than it is selected
 function measure(path, show) {
@@ -2701,11 +2702,7 @@ function stepDone() {
   const f = draft.done, ip = draft.fixed || (/^[\d.]+$/.test(me.address) ? me.address : '');
   const byNumber = /^[\d.]+$|^localhost$/.test(location.hostname) && !draft.fixed;
   const to = byNumber ? '/' : 'http://' + (draft.fixed || host() + '.local') + '/';
-  const way = (t, text, ...rest) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), rest);
-  wizard(4, '', h('h1', {}, 'Your NAS is ready'), h('p', {}, 'Sign in to the folder as ' + me.user + ', with the password you just chose.'),
-    way('Windows', 'Paste this into the address bar of the Explorer.', addr(windows(f))),
-    way('Mac', 'In the Finder, choose Go, then Connect to Server.', addr(mac(f))),
-    way('iPhone and Android', 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.', addr('smb://' + (ip || host() + '.local'))),
+  wizard(4, '', h('h1', {}, 'Your NAS is ready'), h('p', {}, 'Sign in to the folder as ' + me.user + ', with the password you just chose.'), ways(f, ip),
     warning(QNAP_PAGE),
     draft.fixed && warning('The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.'),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {

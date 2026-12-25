@@ -181,10 +181,10 @@ async function test() {
 	const photos = nas.state.conf.shares[0];
 	nas.state.conf.shares = [{ ...photos, name: 'Documents' }]; nas.live.rev = '5b'; await go('home'); await wait(1500);
 	// Also the longer one for a Mac, and with a wider font
-	const cutOff = () => all('.addr code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
+	const cutOff = () => all('.where code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
 	for (const who of ['Windows NT 10.0', 'Macintosh']) for (const more of ['0', '1px']) {
-		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('folders'); selectNone(); select(0); await wait(200); all('.addr code').forEach(c => { c.style.letterSpacing = more; });
-		ok(phone || (all('.addr code').length === 3 && /Documents/.test($('.side .addr').textContent) && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
+		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('folders'); selectNone(); select(0); await wait(200); all('.where code').forEach(c => { c.style.letterSpacing = more; });
+		ok(phone || (all('.where code').length === 1 && /Documents/.test($('.where code').textContent) && !$('.side .addr') && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
 	}
 	delete navigator.userAgent; await go('people'); await go('home'); await wait(200);
 	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
@@ -195,10 +195,10 @@ async function test() {
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
 	const rows = all('.folders .rows > *'); ok(rows.length === 4 && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth), 'many folders and long names keep Home short', rows.map(r => r.getBoundingClientRect().height));
-	await go('folders'); ok($('#seek').checkVisibility() === false && $('.how').checkVisibility(), 'eight folders need no search, and below them is how to get there'); if (phone) ok(W.scrollHeight > innerHeight && $('#files').scrollHeight <= $('#files').clientHeight + 1, 'on a phone that scrolls as one page', [W.scrollHeight, $('#files').scrollHeight, $('#files').clientHeight]);
+	await go('folders'); ok($('#seek').checkVisibility() === false && $('#connect').checkVisibility(), 'eight folders need no search, and a button says how to get there'); if (phone) ok(W.scrollHeight <= innerHeight && $('#files').scrollHeight <= $('#files').clientHeight + 1, 'on a phone they fit', [W.scrollHeight, $('#files').scrollHeight, $('#files').clientHeight]);
 	nas.state.conf.shares = Array.from({ length: 30 }, (_, i) => ({ ...photos, name: 'Folder ' + i, access: { robin: 'write' } })); nas.live.rev = '6b'; await wait(2500);
 	const field = $('.seek').getBoundingClientRect(); ok(field.left > 0 && field.width > 150 && field.right < $('#add-folder').getBoundingClientRect().left && inWindow($('#add-folder')), 'the search stands beside the button', [field.left, field.right]);
-	type($('#seek'), ' OLDER 2'); await wait(50); ok(F.rows.length === 11 && document.activeElement === $('#seek') && !$('.how').checkVisibility(), 'thirty do', F.rows.length); nas.live.rev = '6c'; nas.state.conf.shares[0].guest = true; await wait(2500); ok(document.activeElement === $('#seek') && F.rows.length === 11, 'it stays while the page is drawn again');
+	type($('#seek'), ' OLDER 2'); await wait(50); ok(F.rows.length === 11 && document.activeElement === $('#seek'), 'thirty do', F.rows.length); nas.live.rev = '6c'; nas.state.conf.shares[0].guest = true; await wait(2500); ok(document.activeElement === $('#seek') && F.rows.length === 11, 'it stays while the page is drawn again');
 	type($('#seek'), 'nothing'); ok(/No folder with this name/.test($('.nothing').textContent), 'and says when there is none'); key('Escape'); ok(!$('#seek').value && F.rows.length === 30, 'Escape shows all again'); key('ArrowDown'); ok(document.activeElement.id === 'files', 'and the arrow goes into the list', document.activeElement.id);
 
 	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
@@ -211,7 +211,7 @@ async function test() {
 	if (!phone) {
 		const menu = []; for (const p of Object.keys(PAGES)) { await go(p); menu.push($('.rail').getBoundingClientRect().left); } ok(new Set(menu).size === 1 && menu[0] < 2 * rem, 'the menu is at the left edge on every page', menu);
 		nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: {}, shut: {}, rules: null, unknown: 0 } }, ['d', 'Old', 1798106400, 0], ['f', 'a.jpg', 1798106400, 5], { ok: true }];
-		for (const p of ['folders', 'folders/Photos']) { await go(p); await wait(300); const card = (p === 'folders' ? $('.how') : $('.pane')).getBoundingClientRect(), end = $('.files').getBoundingClientRect().right, row = $('.file[role=option]'), size = row.querySelector('.size') || row.querySelector('.who'); ok(innerWidth - end < 45 && innerHeight - card.bottom < 45 && W.scrollHeight <= innerHeight, p + ' fills the window and does not scroll', [innerWidth - end, innerHeight - card.bottom, W.scrollHeight]); ok(size.getBoundingClientRect().left - row.querySelector('b').getBoundingClientRect().left < 80 * rem, p + ': what belongs together stands together', size.getBoundingClientRect().left); }
+		for (const p of ['folders', 'folders/Photos']) { await go(p); await wait(300); const card = $('.pane').getBoundingClientRect(), end = $('.files').getBoundingClientRect().right, row = $('.file[role=option]'), size = row.querySelector('.size') || row.querySelector('.who'); ok(innerWidth - end < 45 && innerHeight - card.bottom < 45 && W.scrollHeight <= innerHeight, p + ' fills the window and does not scroll', [innerWidth - end, innerHeight - card.bottom, W.scrollHeight]); ok(size.getBoundingClientRect().left - row.querySelector('b').getBoundingClientRect().left < 80 * rem, p + ': what belongs together stands together', size.getBoundingClientRect().left); }
 	}
 
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
