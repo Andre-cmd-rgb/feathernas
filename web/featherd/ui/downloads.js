@@ -24,6 +24,7 @@
   const open = () => loads.network === 'open';
   // "3.1 of 5.0 GB"
   const part = (a, b) => { const [n, unit] = bytes(a).split(' '), all = bytes(b); return (all.endsWith(' ' + unit) ? n : n + ' ' + unit) + ' of ' + all; };
+  const rate = b => b > 0 && b < 1e6 ? Math.max(1, Math.round(b / 1000)) + ' KB/s' : speed(b);
   const split = path => path ? path.split('/') : [];
   const last = (share, path) => split(path).pop() || share || '';
   const wrong = (el, text) => fill(el, text && [icon('bad'), h('span', {}, text)]);
@@ -34,10 +35,14 @@
   let making = false, way = 'vpn', drawn = '';
   const turn = on => { making = on; frame(); scrollTo(0, 0); main.focus({ preventScroll: true }); };
   const kind = () => !loads ? '' : loads.state !== 'off' ? 'on' : making ? 'setup' : 'off';
+  // Switched off, the page says which way it will be. So another way is another page
+  const sight = () => kind() + (kind() === 'off' ? loads.network : '');
   downloads = () => {
+    const seen = sight();
+    let once = false;
     drawn = kind();
     if (drawn === 'on') making = false;
-    tick.push(() => { if (page === 'downloads' && kind() !== drawn) { drawn = kind(); queueMicrotask(frame); } });
+    tick.push(() => { if (page === 'downloads' && !once && sight() !== seen) { once = true; queueMicrotask(frame); } });
     return { off, setup, on }[drawn]?.() || [];
   };
 
@@ -46,8 +51,8 @@
     const known = loads.network !== 'none', start = scene();
     start.append(pic('in', 'fall'));
     return [head('Downloads'), h('section', { class: 'card intro' }, start, h('h2', {}, known ? 'Downloads are switched off' : 'The NAS can load torrents by itself'),
-      h('p', { class: 'soft' }, known ? 'The list and the files are still there.' : 'Give it a magnet link or a .torrent file. Your PC can be off.'),
-      h('div', { class: 'acts' }, known && button('Switch on', () => just('on'), 'main', { id: 'switch-on' }),
+      h('p', { class: 'soft' }, known ? (open() ? 'Without VPN: others see the address of your home.' : 'They go only through the VPN.') + ' The list and the files are still there.' : 'Give it a magnet link or a .torrent file. Your PC can be off.'),
+      h('div', { class: 'acts' }, known && button(open() ? 'Switch on without VPN' : 'Switch on', () => just('on'), open() ? '' : 'main', { id: 'switch-on' }),
         button(known ? 'Another way' : 'Set it up', () => { way = open() ? 'open' : 'vpn'; turn(true); }, known ? '' : 'main', { id: 'set-up' })))];
   };
 
@@ -129,10 +134,17 @@
     switch (loads.state) {
       case 'getting': return ['off', 'spin', 'The program is being loaded', 'About 1.2 MB. That takes up to a minute.'];
       case 'failed': return ['bad', 'close', 'The program could not be loaded', t, button('Try again', () => just('on'), '', { id: 'line' })];
-      case 'nodisk': return ['bad', 'disks', 'The disks are not available', t || 'Nothing can be loaded without them.', to('disks', 'Disks')];
+      case 'nodisk': return ['bad', 'disks', 'The disks are not available', 'Nothing can be loaded without them.', to('disks', 'Disks')];
       case 'offline': return ['warn', 'cable', 'The NAS has no internet', t || 'Plug it into your router.'];
       case 'full': return ['warn', 'disks', 'Everything pauses: less than 5 GB are free', t || 'It goes on by itself when there is room.', to('folders', 'Folders')];
-      case 'waiting': return ['off', 'shield', !v || v.state === 'off' ? 'Paused: there is no file for the VPN. Nothing goes out.' : 'Paused: the VPN is not connected. Nothing goes out.', v?.text || t || (v && v.state !== 'off' ? 'It goes on by itself as soon as the VPN is back.' : ''), mine()];
+      case 'waiting': switch (v?.state) {
+        // On its way: nothing is wrong, and it takes some seconds
+        case 'up': return ['off', 'spin', 'Getting ready', t];
+        case 'connecting': return ['off', 'spin', 'Connecting to the VPN', 'Nothing goes out until then.', mine()];
+        case 'clock': return ['off', 'before', 'The NAS does not know the right time yet', 'The VPN needs it. Nothing goes out until then.', mine()];
+        case 'down': return ['off', 'shield', 'Paused: the VPN is not connected', v.text || t || 'Nothing goes out. It goes on by itself as soon as the VPN is back.', mine()];
+        default: return ['off', 'shield', 'There is no file for the VPN', 'Nothing goes out. Drop the file here, or press “VPN”.', mine()];
+      }
       default: return open() ? ['open', 'globe', 'Without VPN: others see the address of your home', t, button('Change', leave, 'quiet', { id: 'line' })]
         : ['good', 'shield', v?.address ? 'Private: others see an address ' + (v.country ? 'in ' + v.country : 'of the VPN') : 'Connected through the VPN', t || (v?.address ? '' : 'Which address others see is not known yet.'), mine()];
     }
@@ -167,6 +179,21 @@
     const pane = h('section', { class: 'loads' }, h('div', { class: 'reel' }, list, none), h('div', { class: 'total' }, sub, h('div', {}, clear, all)));
     const forall = h('section', { class: 'forall', 'aria-label': 'For all downloads' }, where, setting('Speed', 'speed', SPEEDS), setting('Speed to others', 'up', BACK), setting('Share afterwards', 'after', AFTER),
       button('Switch off', () => just('off'), 'quiet', { id: 'switch-off' }));
+    // One stop for the Tab key, and then the arrows: 200 downloads would be 510 stops. `here` is that one stop, `side` the button of a row
+    let here = null, side = 0;
+    const fit = b => b.isConnected && !b.hidden && !b.disabled, stop = b => { if (here !== b) { if (here) here.tabIndex = -1; here = b; if (b) b.tabIndex = 0; } };
+    const inRow = (el, at = side) => { const all = [...el.querySelectorAll('button')]; return all.slice(at).concat(all.slice(0, at).reverse()).find(fit); };
+    list.addEventListener('focusin', e => { stop(e.target); side = [...e.target.closest('.load').querySelectorAll('button')].indexOf(e.target); });
+    list.addEventListener('keydown', e => {
+      const all = [...list.children], y = all.indexOf(e.target.closest('.load')), by = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10, Home: -all.length, End: all.length }[e.key], x = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (y < 0 || !(by || x) || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (x) { const mine = [...all[y].querySelectorAll('button')].filter(fit); mine[mine.indexOf(e.target) + x]?.focus(); return; }
+      // Not every row has every button. The next one is again at the side where somebody began
+      const keep = side;
+      inRow(all[Math.min(all.length - 1, Math.max(0, y + by))])?.focus();
+      side = keep;
+    });
     let was = '';
     tick.push(() => {
       if (kind() !== 'on') return;
@@ -176,23 +203,31 @@
         const had = line.contains(document.activeElement);
         was = key;
         line.className = 'vpn is-' + now[0];
-        // As it should be, it is one more fact at the side. Anything else stands above the list
-        const calm = ['good', 'open'].includes(now[0]), to = calm ? forall : pane;
+        // As it should be, it is one more fact at the side. Anything else stands above the list, and so does the way without a VPN
+        const to = now[0] === 'good' ? forall : pane;
         if (line.parentNode !== to) to.prepend(line);
-        fill(line, now[1] === 'spin' ? h('i', { class: 'spin' }) : pic(now[1]), h('div', {}, h('b', {}, now[2]), now[3] && h('small', {}, now[3])), now[4]);
+        const [what, more] = now[0] === 'open' ? now[2].split(/(?=:)/) : [now[2]];
+        fill(line, now[1] === 'spin' ? h('i', { class: 'spin' }) : pic(now[1]), h('div', {}, h('b', {}, what, more && h('span', {}, more)), now[3] && h('small', {}, now[3])), now[4]);
         if (had) (document.getElementById('line') || main).focus();
       }
-      const words = !takes() ? '' : !runs ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + speed(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') : '');
+      const words = !takes() ? '' : !runs ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + rate(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') : '');
       if (sub.textContent !== words) sub.textContent = words;
       // Rows stay the same ones, so that nothing is lost while somebody uses them
-      for (const [id, r] of rows) if (!l.some(d => d.id === id)) { const had = r.contains(document.activeElement); rows.delete(id); r.remove(); if (had) main.focus(); }
+      const using = list.contains(document.activeElement), index = [...list.children].findIndex(r => r.contains(here));
+      for (const [id, r] of rows) if (!l.some(d => d.id === id)) { rows.delete(id); r.remove(); }
       l.forEach((d, i) => {
         if (!rows.has(d.id)) rows.set(d.id, row(d.id));
         const r = rows.get(d.id);
         if (list.children[i] !== r) list.insertBefore(r, list.children[i] || null);
         r.show(d, runs);
       });
-      none.hidden = l.length > 0;
+      // The one it was may be gone, or have nothing to do any more. Then it is the one that is there now
+      if (!here || !fit(here)) {
+        const at = here?.isConnected ? here.closest('.load') : list.children[Math.min(Math.max(0, index), l.length - 1)];
+        stop(at && inRow(at) || [...list.querySelectorAll('button')].find(fit) || null);
+        if (using) (here || main).focus();
+      }
+      none.hidden = l.length > 0 || !takes();
       none.lastChild.textContent = takes() ? 'Drop a magnet link or a .torrent file on this page, or press “Add”.' : '';
       clear.hidden = !some('ready');
       const going = some('looking', 'loading', 'waiting', 'checking') > 0;
@@ -224,6 +259,7 @@
     const stop = button('', () => just(['paused', 'problem'].includes(d.state) ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
     const place = button([pic('folders', 'fold'), folder], () => { finished() ? visit([d.share, ...split(d.path)]) : picker([d.share, d.path], async ([share, ...path]) => { const r = await order('folder', { id, share, path: path.join('/') }); return r.ok ? '' : r.text; }); }, '', { id: 'place-' + id });
     const el = h('div', { class: 'load' }, sign, h('div', { class: 'grow' }, name, text), bar, fast, place, h('div', { class: 'near' }, stop, gone));
+    for (const b of [stop, gone, place]) b.tabIndex = -1;
     el.show = (now, runs) => {
       d = now;
       // Complete, but it cannot go into its folder: only then another one helps
@@ -252,8 +288,8 @@
       if (text.textContent !== t) text.textContent = t;
       bar.hidden = finished() || bad;
       bar.set(d.percent || 0);
-      const v = d.state === 'loading' && runs ? speed(d.down) : '';
-      if (fast.textContent !== v) fill(fast, v && [v.split(' ')[0], h('small', {}, ' MB/s')]);
+      const v = d.state === 'loading' && runs ? rate(d.down) : '';
+      if (fast.textContent !== v) fill(fast, v && [v.split(' ')[0], h('small', {}, ' ' + v.split(' ')[1])]);
     };
     return el;
   }
@@ -266,6 +302,8 @@
       const r = await order('remove', { id: d.id, files: ready && !files.checked ? 'no' : 'yes' });
       if (!r.ok) return r.text;
       shut();
+      // Its row is gone, so go on at the next one
+      if (document.activeElement === main) document.querySelector('.reel [tabindex="0"]')?.focus();
     }), '.foot .btn');
   };
 
@@ -353,7 +391,7 @@
         button('Another file', () => { file.replaceWith(filePlace(() => { say('The NAS has the new file.'); shut(); })); }, 'small'));
       show = () => {
         const v = loads?.vpn || {};
-        says.textContent = v.text || (v.state === 'up' ? '' : 'The VPN is not connected. Nothing goes out.');
+        says.textContent = v.text || (v.state === 'up' ? '' : v.state === 'connecting' ? 'Connecting to the VPN. Nothing goes out until then.' : 'The VPN is not connected. Nothing goes out.');
         const rows = [['Others see', v.address], ['That is in', [v.city, v.country].filter(Boolean).join(', ')], ['Connected since', v.state === 'up' && v.since && clock(v.since)], ['Server', v.server], ['Key at Mullvad', v.provider !== 'other' && v.device]].filter(x => x[1]);
         if (facts.now !== (facts.now = rows.join('\n'))) fill(facts, rows.map(([k, t]) => [h('dt', {}, k), h('dd', {}, t)]));
         next.hidden = !(v.servers > 1);
@@ -387,6 +425,8 @@
     if (!fits()) return;
     const files = [...e.dataTransfer.files], conf = files.filter(f => /\.(conf|zip)$/i.test(f.name));
     if (conf.length && take?.(conf)) return;
+    // There is no file yet, and this is one
+    if (conf.length && drawn === 'on' && !open() && (loads.vpn?.state || 'off') === 'off') { vpnWindow(); take(conf); return; }
     if (drawn === 'on') give(files, magnet(e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')));
   });
   addEventListener('paste', e => {

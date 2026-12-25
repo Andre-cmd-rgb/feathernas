@@ -23,8 +23,8 @@ pub const RESERVE: u64 = 5_000_000_000;
 const OLD_PAGE: &str = "Load the page again.";
 /// A system without downloads, or one where nobody can choose a way for them yet
 const NOTHING: &str = "There is nothing here.";
-const OFFLINE: &str = "The NAS has no way to the internet. If its cable goes to a PC, plug it into your router instead.";
-const FULL: &str = "The disk is nearly full. Everything goes on when there are 5 GB free again.";
+const OFFLINE: &str = "If its cable goes to a PC, plug it into your router instead.";
+const FULL: &str = "It goes on by itself when there is room.";
 pub const NO_ROOM: &str = "There is no room for it on the disk. It goes on by itself when there is.";
 pub const OFF: &str = "Switch the downloads on first.";
 /// Only links wait in our list. A file can have 4 MB
@@ -386,6 +386,22 @@ impl Moment {
         }
     }
 
+    /// How many of them really load right now: what the page calls "loading". `None`: switched off, or nobody knows yet
+    pub fn loading(&self) -> Option<u64> {
+        let all = self.torrents.as_ref()?;
+        match self.state().0 {
+            "off" => return None,
+            "on" => {}
+            _ => return Some(0),
+        }
+        // Mostly nothing loads, and then the list does not matter
+        if !all.iter().any(|t| number(t, "status") == 4) {
+            return Some(0);
+        }
+        let after = After::default();
+        Some(torrents::list(&self.ours).iter().filter(|e| self.line(e, after).get("state").as_str() == Some("loading")).count() as u64)
+    }
+
     pub fn json(&self) -> Option<Json> {
         if self.ours == Json::Null {
             return None;
@@ -483,6 +499,33 @@ mod tests {
         assert_eq!(word(&m), "getting");
         m.ours = Json::parse(r#"{"on":false}"#).unwrap();
         assert_eq!(word(&m), "off");
+    }
+
+    #[test]
+    fn only_what_loads_is_counted() {
+        let list = |n: &str| format!(r#"{{"id":"{n}","share":"Films","path":"","added":5,"stage":"loading"}}"#);
+        let c = &A.replace('a', "c");
+        let t = |n: &str, more: &str| format!(r#"{{"hash_string":"{n}","size_when_done":10,"left_until_done":5,{more}}}"#);
+        // One loads, one looks for somebody who has it, one is next in line
+        let all = [t(A, r#""status":4,"peers_connected":2"#), t(B, r#""status":4,"peers_connected":0"#), t(c, r#""status":3"#)];
+        let mut m = moment("starting", &format!("[{},{},{}]", list(A), list(B), list(c)), &format!("[{}]", all.join(",")));
+        assert_eq!(m.loading(), Some(1));
+        // Transmission goes on saying the same without a tunnel, without the internet and with a full disk
+        m.free = Some(1);
+        assert_eq!(m.loading(), Some(0), "full");
+        m.free = Some(RESERVE * 2);
+        m.route = false;
+        assert_eq!(m.loading(), Some(0), "offline");
+        m.route = true;
+        if let Json::Obj(o) = &mut m.ours {
+            o.iter_mut().find(|(k, _)| k == "network").unwrap().1 = Json::str("vpn");
+        }
+        m.vpn = Json::parse(r#"{"state":"connecting"}"#).unwrap();
+        assert_eq!(m.loading(), Some(0), "no tunnel");
+        m.vpn = Json::parse(r#"{"state":"up"}"#).unwrap();
+        assert_eq!(m.loading(), Some(1));
+        m.torrents = None;
+        assert_eq!(m.loading(), None);
     }
 
     #[test]

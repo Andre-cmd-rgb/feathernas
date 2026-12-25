@@ -257,7 +257,9 @@ old and new never meet: after an update, an open page gets a 404 and says that i
 | `folder` | `id`, `share`, `path`: another folder for one that is not ready |
 | `set` | `share` and `path` for new ones, `speed`, `up` (KB per second), `after` (`none`, `fair`, `long`) |
 
-- **`state` of everything:** `off`, `getting`, `failed`, `nodisk`, `offline`, `waiting` (for the VPN), `full`, `on`. With a sentence in `text` where one is needed.
+- **`state` of everything:** `off`, `getting`, `failed`, `nodisk`, `offline`, `waiting` (for the VPN), `full`, `on`. With a sentence in `text` where one is needed. While it is
+  `waiting`, `vpn.state` says why: `connecting` is no fault, only `down` is.
+- **`loading` in `GET /api/live`,** the number in the menu, counts only what is `loading`, and nothing while the `state` of everything is not `on`.
 - **`state` of one:** `looking`, `loading`, `waiting`, `paused`, `checking`, `moving`, `shared`, `ready`, `problem`.
 - **A link goes on our own list first,** then to Transmission. So it can be added while the program is still being loaded or cannot be loaded, and starts
   by itself later. If Transmission has forgotten one, it gets it again from there. A .torrent file is not kept, and is refused without the program.
