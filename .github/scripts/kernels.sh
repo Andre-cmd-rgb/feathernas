@@ -1,15 +1,18 @@
 #!/bin/bash
-# kernels.sh key        cache key of the compiled files: everything that the two kernels are made from
+# kernels.sh key        cache key: everything that the two kernels are made from and with
 # kernels.sh start      builds the kernel of the NAS and the one of the emulator in the background, while the system is built
 # kernels.sh wait       waits for them, and shows what they said
+# kernels.sh pack FILE  both as they are, so that rootfs/image.sh can put a system into them without compiling anything
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 here=$repo/.github/scripts log=/tmp/kernels
 case $1 in
 key)
-	echo "kernels=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s kernel scripts/build-kernel.sh scripts/build-kernel-qemu.sh rootfs/versions.sh rootfs/kernel-tree.sh tests/qemu-extra.config .github/scripts/deps.sh | grep -vE '\.md$|/tests/'
-		echo "${BUILD_CONTAINER:-} ${KERNEL_SERIES:-}"; } | sha256sum | cut -c 1-20)"
+	echo "kernels=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s kernel scripts/build-kernel.sh scripts/build-kernel-qemu.sh boot/pc/mkimage.py tests/qemu-extra.config \
+		rootfs/versions.sh rootfs/kernel-tree.sh .github/build.env .github/scripts/{deps,image,kernel,kernel-source,kernels}.sh | grep -vE '\.md$|/tests/'
+		echo "${BUILD_CONTAINER:-} ${KERNEL_SERIES:-}"
+		debian; } | sha256sum | cut -c 1-20)"
 	;;
 start)
 	rm -f $log.*
@@ -31,5 +34,23 @@ wait)
 	echo KERNELS_READY=1 >> "${GITHUB_ENV:-/dev/null}"
 	ccache -s
 	;;
-*) sed -n '2,4s/^# *//p' "$0"; exit 2 ;;
+pack)
+	# Of the source only what make, Kconfig and the scripts read themselves, and what the build has used: the .cmd files have the
+	# names. That is a tenth. tar keeps the times, so make finds everything finished. If a file were missing here, make
+	# would stop or compile again, never leave something out. Some names in them lead through a link to a folder. tar cannot
+	# unpack those, so realpath makes them the real ones, and all links go along
+	list=$(mktemp)
+	(
+		cd "$KERNEL_SRC"
+		find . -type l
+		find . -type f ! -name '*.[chS]' ! -name '*.dts*' ! -name '*.rst' ! -name '*.txt' ! -name '*.yaml' ! -name '*.json' ! -name '*.rs' ! -name '*.svg'
+		find include scripts usr init certs arch/arm -type f ! -name '*.dts*'
+		find "$KERNEL_BUILD" "$KERNEL_QEMU" -name '.*.cmd' -exec cat {} + | grep -oE "$KERNEL_SRC/[^ )\\:;\"']+" | sort -u | xargs realpath -mq --relative-to=. | while IFS= read -r f; do [ ! -f "$f" ] || echo "$f"; done
+	) | sed 's|^\./||' | sort -u | sed "s|^|${KERNEL_SRC##*/}/|" > "$list"
+	[ "$KERNEL_SRC" = "$WORK/${KERNEL_SRC##*/}" ] && [ "$KERNEL_BUILD" = "$WORK/${KERNEL_BUILD##*/}" ] && [ "$KERNEL_QEMU" = "$WORK/${KERNEL_QEMU##*/}" ]
+	tar -C "$WORK" -I 'zstd -3 -T0' -cf "$2" --files-from="$list" "${KERNEL_BUILD##*/}" "${KERNEL_QEMU##*/}"
+	echo "$(wc -l < "$list") files of the source, $(($(stat -c %s "$2") / 1000000)) MB" >&2
+	rm "$list"
+	;;
+*) sed -n '2,5s/^# *//p' "$0"; exit 2 ;;
 esac
