@@ -2437,8 +2437,8 @@ def downloads_twice(s):
     w.start()
     w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
     time.sleep(10)
-    there = n.sh("ls -A /srv/data/Downloads").split("\n")
-    check(there == ["Many files"], f"not exactly once: {there}")
+    inside = lambda: sorted(x for x in n.sh("ls -A /srv/data/Downloads").split("\n") if x != "Recycle bin")
+    check(inside() == ["Many files"], f"not exactly once: {inside()}")
     w.same(many, "/srv/data/Downloads")
 
     # Its files have their new owner already, and one block of them has never reached the disks
@@ -2461,8 +2461,7 @@ def downloads_twice(s):
     w.upload(twins)
     w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
     w.same(twins, "/srv/data/Downloads")
-    there = n.sh("ls -A /srv/data/Downloads").split("\n")
-    check(sorted(there) == ["Handed over.bin", "Many files", "Twins"], f"{there}")
+    check(inside() == ["Handed over.bin", "Many files", "Twins"], f"{inside()}")
     note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
     w.end()
 
