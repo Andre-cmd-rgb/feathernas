@@ -101,13 +101,16 @@ run)
 	# The power may fail, or the program may crash. Then what it believes to have is checked at the next start
 	[ "$(cat "$home/running" 2> /dev/null)" != yes ] || (umask 022; cut -d" " -f1 /proc/uptime > $run/torrents.check)
 	echo yes > "$home/running"
+	: > $run/torrents.went
 	$lib/feather-ctl torrents publish
 	# Names of torrents never get into the log of the system. This one is in memory, short, and only for root
 	exec $lib/feather-ctl torrents enter > $log 2>&1 ;;
 ended)
-	# 15: it was waiting for something, and somebody has pressed "Try again"
-	[ "$(conf on)" = yes ] && [ "${3:-}" != 15 ] || exit 0
+	# It was only waiting for the disks or the program. That says nothing about how Transmission has ended the last time
+	[ -e $run/torrents.went ] || exit 0
+	rm $run/torrents.went
 	if [ "${2:-}" = 0 ]; then echo no > "$home/running"; exit 0; fi
+	[ "$(conf on)" = yes ] || exit 0
 	why=$(tail -n 1 $log 2> /dev/null | tr -d '"\\')
 	case $why in
 	*.) # a sentence of our own program: it did not start at all, because something that it needs is not there
