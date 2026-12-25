@@ -5,7 +5,7 @@
 | **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Long tests** | from **Image**, on `try/` and for pull requests | the tests that wait in real time or do one thing very often, with the image of that run |
-| **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
+| **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
 **To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
@@ -87,33 +87,51 @@ and a kernel for the emulated machine. Which patch series are in the kernel is `
 `.github/build.env`; `build-info.txt` lists every patch.
 
 ## Names and versions
-- **The name** is what people see: `v0.9.0`, `v0.9.1`, `v0.10.0`. It is the tag, and it only goes up.
+- **The name** is what people see: `v1.0.0`, `v1.0.1`, `v1.1.0-beta.1`, `v1.1.0`. It is the tag, and it only goes up. A beta
+  comes before the version whose name it has. Other endings, such as `-rc.1`, are refused.
 - **The version** is what a NAS compares: `2026.12.24.1432`, the moment the tag was made (UTC). So every release is
-  newer than the one before, and newer than the images `2026.12.24.x` that were made by hand.
+  newer than the one before, and newer than the images `2026.12.24.x` that were made by hand. The name plays no part in it.
+  A tag made between 0:00 and 1:00 UTC is refused, because its number could be lower than one that was made by hand on the same day.
+- **A beta is an ordinary release for GitHub**, never a "pre-release". The NAS asks for `releases/latest`, and GitHub leaves
+  pre-releases out there. So a beta goes to every NAS, also to those that people
+  rely on. And once `v1.1.0-beta.1` is published, no `v1.0.2` can follow: an urgent correction would have to be `v1.1.0-beta.2`. Think
+  twice before you publish one.
 
 Both are in the signed header of the update, so nobody can give an old image a new name. `scripts/release-version.sh`
 turns a tag into both, on GitHub and on the PC.
 
+## Open before the next release
+**Release** stops at once as long as a box here is empty. Tick it on `main`, with a word about where it was seen.
+
+- [ ] The new settings for the start program (marker `keep`) go to no NAS before the correction in `rootfs/overlay/usr/lib/feather/disks` is
+  in: many starts that nobody confirms must not make the older half of a mirror the one that is used. It also has to say so if a half that
+  was already used alone starts alone again.
+- [ ] `test_uboot.py`, `test_image.py` and `test_qts.py` have run with the real files, see [boot/README.md](../boot/README.md#tests), on the
+  commit that gets the tag or with the same `boot/`. The imitation cannot say whether the real U-Boot understands the settings.
+
 ## Make a release
-1. `main` must be green in **CI** and **Image**.
-2. Tag it on the owner's PC. The first line of the text is what the NAS shows as news:
+1. In [CHANGELOG.md](../CHANGELOG.md), the part at the top must have the name of the release: `## v1.0.0`, not "Next". Without it, **Release** stops
+   at once. A new "Next" begins with the next change.
+2. Every box under [Open before the next release](#open-before-the-next-release) must be ticked, and `main` must be green in **CI** and
+   **Image**, with that commit.
+3. Tag it on the owner's PC. The first line of the text is what the NAS shows as news, at most 130 plain letters:
 
-       git tag -a v0.9.0 -m "Faster copying to the NAS"
-       git push origin v0.9.0
+       git tag -a v1.0.0 -m "The first version for everybody"
+       git push origin v1.0.0
 
-3. Wait for the run **Release**. It ends with a draft: image, sources, checksums, test report. Nothing is
+4. Wait for the run **Release**. It ends with a draft: image, sources, checksums, test report. Nothing is
    signed or visible yet.
-4. In Git Bash, with the key at hand:
+5. In Git Bash, with the key at hand:
 
-       scripts/release-sign.sh v0.9.0 /e/feathernas-signing.key
+       scripts/release-sign.sh v1.0.0 /e/feathernas-signing.key
 
    This builds the same release again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
    are equal byte for byte. Then it signs, shows what it is about to publish, and asks.
 
 If **Release** fails, there is no draft. Fix it on `main`, delete the tag and set it again:
 
-    git push --delete origin v0.9.0
-    git tag -d v0.9.0
+    git push --delete origin v1.0.0
+    git tag -d v1.0.0
 
 To try everything without a draft: Actions, **Release**, "Run workflow".
 

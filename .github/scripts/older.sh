@@ -34,7 +34,7 @@ last_release() {
 }
 if [ "$name" = before ]; then
 	if [ "$1" = keys ]; then release=$(last_release) || failed "Version before" "GitHub does not say which release is the last one"; else release=${LAST_RELEASE:-}; fi
-	[[ $release =~ ^(v[0-9]+(\.[0-9]+){1,2})?$ ]] || failed "Version before" "a release with a strange name: $release"
+	[[ $release =~ ^(v[0-9]+(\.[0-9]+){1,2}(-beta\.[0-9]+)?)?$ ]] || failed "Version before" "a release with a strange name: $release"
 fi
 
 # Its files, checked with the keys that every NAS knows

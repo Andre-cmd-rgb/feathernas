@@ -8,7 +8,7 @@
 #   WORK       build directory, kept between runs (default ~/.cache/feathernas)
 #   OUT        results (default $WORK/out)
 #   VERSION    of the image (default: today, 2026.12.24)
-#   RELEASE    name that people see, for example v0.7 (default: none)
+#   RELEASE    name that people see, for example v1.0.0-beta.1 (default: none)
 #   JOBS       parallel jobs (default: all processors)
 #   SIZES=no   without sizes.txt, which takes 10 s
 #   KERNEL_OUT kernel build directory, only if the kernel has modules that must be on board

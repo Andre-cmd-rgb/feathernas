@@ -413,12 +413,14 @@ static const char *open_update(struct update *u, const char *path, bool only_hea
 	if (*rest++ != 10) return damaged; // line end
 	while (rest < u->head + SECTOR)
 		if (*rest++) return damaged; // nothing unsigned may hide behind the signature
-	// Between checksum and signature there may be the name of the release, and nothing else
+	// Between checksum and signature there may be the name of the release, v1.0.0 or v1.0.0-beta.1, and nothing else
 	u->release = sum + 8 + 128;
 	if (u->release != sig) {
 		if (strncmp(u->release, "\nrelease=v", 10)) return damaged;
 		u->release += 9;
-		if (u->release + 1 + strspn(u->release + 1, "0123456789.") != sig || sig - u->release > 15) return damaged;
+		end = u->release + 1 + strspn(u->release + 1, "0123456789.");
+		if (!strncmp(end, "-beta.", 6)) end += 6 + strspn(end + 6, "0123456789");
+		if (end != sig || sig - u->release > 20) return damaged;
 	}
 	if (u->version + strspn(u->version, "0123456789abcdefghijklmnopqrstuvwxyz.-") != bytes) return damaged;
 	if (u->bytes < 1 || st.st_size != (only_head ? SECTOR : SECTOR + u->bytes)) return "the update file is incomplete";

@@ -12,11 +12,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 cd "$repo" || exit
 # and the releases before this one, the last three
-for tag in $(git -c safe.directory="$repo" tag --list 'v[0-9]*' --sort=-version:refname --no-contains HEAD | head -n 3); do older="$older $tag:$tag"; done
+for tag in $(git -c safe.directory="$repo" -c versionsort.suffix=-beta tag --list 'v[0-9]*' --sort=-version:refname --no-contains HEAD | head -n 3); do older="$older $tag:$tag"; done
 mkdir "$tmp/r"
 find "$1" -maxdepth 1 -type f -exec cp {} "$tmp/r/" \;
 image=feathernas-$version.uimg signed=$tmp/r/feathernas.img
-release=v0.0
+release=v0.0.0-beta.1 # with all parts that a name can have
 if ! grep -q 'release=' rootfs/sign.sh; then
 	not_tested "Name of the release in the signed header" "rootfs/sign.sh does not write it yet"
 	release=

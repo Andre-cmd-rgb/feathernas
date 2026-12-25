@@ -20,7 +20,7 @@ text=$(mktemp)
 	git for-each-ref --format='%(contents)' "refs/tags/$release" | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d'
 	cat <<-T
 
-		Built $(LC_ALL=C date -u -d "$day" '+%-d %B %Y'), version $version.
+		Built $(LC_ALL=C date -u -d "$day" '+%-d %B %Y'), version $version. [All changes](https://github.com/${GITHUB_REPOSITORY:?}/blob/$release/CHANGELOG.md).
 
 		| File | For |
 		|---|---|
