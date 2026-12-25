@@ -26,6 +26,8 @@ const SILENT: Duration = Duration::from_secs(60);
 const CHECK: &str = "am.i.mullvad.net";
 /// Not more often than this without somebody asking for it
 const HOUR: u64 = 3600;
+/// Not more often than this the torrent program begins anew because the tunnel is back. Its service gives up after too many starts
+const ANEW: Duration = Duration::from_secs(300);
 /// Only to see whether the name server in the tunnel answers. It belongs to nobody
 const ANY: &str = "example.com";
 
@@ -144,6 +146,8 @@ struct At {
     fresh: Instant,
     received: u64,
     heard: Instant,
+    /// It worked already when this run of the service began
+    known: bool,
 }
 
 struct Watch<'a> {
@@ -154,6 +158,10 @@ struct Watch<'a> {
     /// Places in the list of servers: the last one that worked, and what was tried since then. So the next one is another one
     tried: Vec<usize>,
     fails: usize,
+    /// The torrent program has been without a tunnel, and shall begin anew
+    anew: bool,
+    /// When it did so the last time
+    began: Option<Instant>,
     /// When `CHECK` was asked by itself the last time
     asked: u64,
     state: &'static str,
@@ -222,7 +230,7 @@ impl Watch<'_> {
         let now = Instant::now();
         SERVER.fetch_add(1, Relaxed);
         *seen() = None;
-        self.at = Some(At { peer, name, since: now, up: None, handshake: 0, fresh: now, received: 0, heard: now });
+        self.at = Some(At { peer, name, since: now, up: None, handshake: 0, fresh: now, received: 0, heard: now, known: false });
         Ok(())
     }
 
@@ -275,7 +283,7 @@ impl Watch<'_> {
         }
         let t = Instant::now();
         let peer = Peer { public: p.public.clone(), shared: x.shared.clone(), at };
-        self.at = Some(At { peer, name: x.name.clone(), since: t, up: None, handshake: 0, fresh: t, received: 0, heard: t });
+        self.at = Some(At { peer, name: x.name.clone(), since: t, up: None, handshake: 0, fresh: t, received: 0, heard: t, known: true });
         self.tried = vec![i];
         true
     }
@@ -295,6 +303,7 @@ impl Watch<'_> {
         let alive = at.handshake != 0 && at.fresh.elapsed() < DEAD;
         if alive && at.up.is_none() {
             at.up = Some(now());
+            self.anew |= !at.known && !programs(self.env).is_empty();
             self.fails = 0;
             let this = self.tried.pop();
             self.tried.clear();
@@ -313,6 +322,15 @@ impl Watch<'_> {
             if at.up.is_some() || at.since.elapsed() > Duration::from_secs(most) {
                 self.fails += 1;
                 return self.next();
+            }
+        }
+        if self.state == "up" && self.anew && self.began.is_none_or(|t| t.elapsed() > ANEW) {
+            (self.anew, self.began) = (false, Some(Instant::now()));
+            // Without a tunnel it believes that all partners and trackers are gone, and waits up to two hours before it asks again.
+            // And with another server it shall have another number, or partners could connect the two addresses
+            if self.env.has("/etc/sv/torrents") && !programs(self.env).is_empty() {
+                log!("feather-ctl: the tunnel is back, so the torrents begin anew");
+                let _ = self.env.run("sv", &["restart", "torrents"], super::SHORT);
             }
         }
         // With another provider only the owner decides whether Mullvad is asked
@@ -441,7 +459,7 @@ fn vpn(env: &Env) -> Res<()> {
     };
     let began = Instant::now();
     let mut w = Watch {
-        env, room, t, at: None, tried: vec![], fails: 0, asked: 0, state: "", text: String::new(), said: String::new(),
+        env, room, t, at: None, tried: vec![], fails: 0, anew: false, began: None, asked: 0, state: "", text: String::new(), said: String::new(),
     };
     while !clock_is_right(env, w.t.made, began.elapsed()) {
         w.say("clock", "The NAS does not know the right time yet. Torrents wait for it.");
