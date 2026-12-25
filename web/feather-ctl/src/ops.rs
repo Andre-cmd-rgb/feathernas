@@ -927,6 +927,9 @@ fn update_check(env: &Env) -> Res<String> {
             return Err(r.why("The NAS could not look for updates."));
         }
         let j = Json::parse(r.out.trim()).ok_or("The NAS could not look for updates.")?;
+        if j.get("none").as_bool() == Some(true) {
+            return Err("No published version was found.".into());
+        }
         if j.get("online").as_bool() != Some(true) {
             return Err("The NAS could not reach the internet.".into());
         }

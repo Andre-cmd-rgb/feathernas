@@ -26,6 +26,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   can be changed in the Settings at any time, for all devices at once.
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
+- If the NAS gets an answer about updates but finds no published version, the page says that, and not that the NAS needs internet.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
 - **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
   folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays

@@ -2705,6 +2705,9 @@ def update_server(s):
                 except OSError:
                     pass
                 return
+            if self.path in ("/404", "/500"):
+                self.send_error(int(self.path[1:]))
+                return
             if self.path == "/page":
                 page = b"<html>Please log in to the hotel network" + b" " * 2000
                 self.send_response(200)
@@ -2746,6 +2749,25 @@ def update_server(s):
     check(n.code == 1 and not_ours in n.err and n.sh("ls /run/feather/alerts") == "", f"web page instead of an update: {n.code} {n.err}")
     got = json.loads(out)
     check(got["worked"] == worked and got["failing"] == got["checked"] > 0, f"a check that did not work: {got}")
+    # No version is published, or a router without internet says so: another sentence, but it still counts as not reached
+    stored = "touch -d @$(($(date +%s) - 90000)) /etc/feather/update-state"  # it may be stored again
+    n.sh(stored)
+    since = got["failing"]
+    server("404")
+    got = json.loads(n.sh("/usr/lib/feather/update check"))
+    check(got["online"] is False and got["none"] is True and got["worked"] == worked and got["failing"] == since, f"answer 404: {got}")
+    n.ssh("/usr/lib/feather/update install")
+    check(n.code == 1 and "No published version was found" in n.err, f"install, answer 404: {n.code} {n.err}")
+    n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
+    again = json.loads(n.sh("cat /run/feather/update.json"))
+    check(again["online"] is False and again["none"] is True and again["failing"] == since, f"answer 404, after a restart: {again}")
+    check(n.sh("read -r a b < /etc/feather/update-state; echo $b") == str(since), "an older version does not understand what is stored")
+    # A server that is broken is not that
+    server("500")
+    n.sh(stored)
+    got = json.loads(n.sh("/usr/lib/feather/update check"))
+    check(got["online"] is False and "none" not in got and got["failing"] == since, f"answer 500: {got}")
+    server("page")
     # A restart remembers it. It is stored when it turns, but not twice within a day
     n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
     again = json.loads(n.sh("cat /run/feather/update.json"))

@@ -16,24 +16,34 @@ fail() { echo "$*" >&2; exit 1; }
 slot() { sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline; }
 other() { case $(slot) in a) echo b ;; b) echo a ;; esac; }
 # Whoever sits between us and the server talks to this program, so it has no rights. Never more than $2 bytes
-get() { chpst -u feather-net timeout "$1" wget -q -T 60 -O - "$url" 2> /dev/null | head -c "$2"; }
+get() { chpst -u feather-net timeout "$1" wget -q -T 60 -O - "$url" 2> $run/update.said | head -c "$2"; }
+# Somebody has answered that there is no such file. That can be GitHub without a release, but also a router without internet: wget
+# does not check who answers. So it is good for a sentence, and for nothing else. For everything else the check has failed
+not_found() { grep -qE 'server returned error: HTTP/[0-9.]+ 404' $run/update.said; }
 newer() { [ "$1" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | tail -n 1)" = "$1" ]; }
 
 # When did a check reach the server for the last time, and since when does it fail (0 = it works)? The page warns after two
 # weeks. A restart must not forget it, but storing it wakes the disks: so only when it turns, or after a week, and at
 # most once a day. In RAM it is exact
 kept=/etc/feather/update-state
-known() { read -r worked failing < $run/update-state || read -r worked failing < $kept || worked=0 failing=0; } 2> /dev/null
-remember() { # true|false: did it work this time?
+# The second line says why it fails, if that is known: 404. Older versions only read the first one
+known() {
+	worked=0 failing=0 why=''
+	for f in $run/update-state $kept; do
+		if [ -s $f ]; then { read -r worked failing; read -r why; } < $f; break; fi
+	done
+}
+remember() { # true|false [404]: did it work this time?
 	known
 	now=$(date +%s)
 	[ "$now" -gt 1798000000 ] || return 0 # the clock is not set
 	if [ "$1" = true ]; then worked=$now failing=0; elif [ "$failing" = 0 ]; then failing=$now; fi
-	echo "$worked $failing" > $run/update-state
-	w=0 f=0
-	[ ! -e $kept ] || read -r w f < $kept
+	why=${2:-}
+	{ echo "$worked $failing"; [ -z "$why" ] || echo "$why"; } > $run/update-state
+	w=0 f=0 y=''
+	[ ! -e $kept ] || { read -r w f; read -r y; } < $kept
 	[ $((now - $(stat -c %Y $kept 2> /dev/null || echo 0))) -gt 72000 ] || return 0
-	if { [ "$f" = 0 ] && [ "$failing" != 0 ]; } || { [ "$f" != 0 ] && [ "$failing" = 0 ]; } || [ $((worked - w)) -gt 604800 ]; then
+	if { [ "$f" = 0 ] && [ "$failing" != 0 ]; } || { [ "$f" != 0 ] && [ "$failing" = 0 ]; } || [ $((worked - w)) -gt 604800 ] || [ "$why" != "$y" ]; then
 		cp $run/update-state $kept
 		/usr/lib/feather/settings save
 	fi
@@ -45,12 +55,13 @@ start)
 	[ -e $kept ] && [ ! -e $run/update.json ] || exit 0
 	known
 	[ "$failing" = 0 ] && online=true || online=false
-	printf '{"checked":%s,"online":%s,"version":"","release":"","bytes":0,"notes":"","worked":%s,"failing":%s}\n' "$worked" $online "$worked" "$failing" > $run/update.json
+	[ "$why" = 404 ] && none=',"none":true' || none=''
+	printf '{"checked":%s,"online":%s,"version":"","release":"","bytes":0,"notes":"","worked":%s,"failing":%s%s}\n' "$worked" $online "$worked" "$failing" "$none" > $run/update.json
 	;;
 check)
 	[ -n "$url" ] || fail "This version does not know where to look for updates."
 	# The first 512 bytes of a version say what it is, and they are signed. The download ends after them
-	version='' bytes=0 notes='' release='' online=false wrong=''
+	version='' bytes=0 notes='' release='' online=false wrong='' none='' cause=''
 	get 100 512 > $run/update.head
 	if [ -s $run/update.head ]; then
 		online=true
@@ -63,10 +74,12 @@ check)
 			# An error page of a router is no reason for a red light, but this looks like an update and is not ours
 			case $info in *"signature is wrong"*) echo "$wrong" > $run/alerts/update ;; esac
 		fi
+	elif not_found; then
+		none=',"none":true' cause=404
 	fi
-	if [ $online = true ] && [ -z "$wrong" ]; then remember true; else remember false; fi
-	printf '{"checked":%s,"online":%s,"version":"%s","release":"%s","bytes":%s,"notes":"%s","worked":%s,"failing":%s}\n' "$now" $online "$version" "$release" "$bytes" "$notes" \
-		"$worked" "$failing" | tee $run/update.json.new
+	if [ $online = true ] && [ -z "$wrong" ]; then remember true; else remember false $cause; fi
+	printf '{"checked":%s,"online":%s,"version":"%s","release":"%s","bytes":%s,"notes":"%s","worked":%s,"failing":%s%s}\n' "$now" $online "$version" "$release" "$bytes" "$notes" \
+		"$worked" "$failing" "$none" | tee $run/update.json.new
 	mv $run/update.json.new $run/update.json
 	[ -z "$wrong" ] || fail "$wrong"
 	;;
@@ -86,6 +99,7 @@ install)
 		file=$run/update.d/download
 		# One byte more than the largest version: a slot of 14 MB and the header
 		get 3000 14680577 > $file
+		[ -s $file ] || ! not_found || fail "No published version was found."
 		[ -s $file ] || fail "The download failed."
 	fi
 	# Checks the signature and the content while it writes the new file, so nobody can swap it in between
