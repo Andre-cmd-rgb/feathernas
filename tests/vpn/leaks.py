@@ -232,7 +232,7 @@ class Lab:
 
     def enter(self, door=True):
         """The words that start a program as the torrent user. door=False: past the door"""
-        return f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door and self.hole != "door" else f"chpst -u :{USER}:{USER} -/ {BOX}"
+        return f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door and self.hole != "door" else f"chpst -u {USER}:{USER} -/ {BOX}"
 
     def program(self, what="transmission-daemon -f -g /state", door=True):
         """As the service will start it: again and again, each time through the door. door=False: past it, for the counter-check"""
