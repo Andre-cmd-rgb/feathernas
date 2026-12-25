@@ -99,7 +99,7 @@ class World:
             if os.path.exists(old):
                 os.unlink(old)
         self.proc = subprocess.Popen(
-            ["qemu-system-x86_64", "-M", "pc", "-cpu", "max", "-m", "1500", "-display", "none", "-no-reboot", "-kernel", f"{folder}/vmlinuz", "-initrd", f"{folder}/world.cpio",
+            ["qemu-system-x86_64", "-M", "pc", "-cpu", "max", "-m", "1000", "-display", "none", "-no-reboot", "-kernel", f"{folder}/vmlinuz", "-initrd", f"{folder}/world.cpio",
              "-append", "console=ttyS0 quiet panic=1", "-serial", f"file:{self.log}", "-nic", "none",
              "-netdev", f"user,id=test,restrict=on,{fwd}", "-device", "virtio-net-pci,netdev=test,mac=52:54:00:00:00:01",
              "-netdev", f"stream,id=cable,server=on,addr.type=unix,addr.path={self.cable}", "-device", "virtio-net-pci,netdev=cable,mac=52:54:00:00:00:02"],
@@ -232,7 +232,7 @@ class Lab:
 
     def enter(self, door=True):
         """The words that start a program as the torrent user. door=False: past the door"""
-        return f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door and self.hole != "door" else f"chpst -u :{USER}:{USER} -/ {BOX}"
+        return f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door and self.hole != "door" else f"chpst -u {USER}:{USER} -/ {BOX}"
 
     def program(self, what="transmission-daemon -f -g /state", door=True):
         """As the service will start it: again and again, each time through the door. door=False: past it, for the counter-check"""
@@ -390,6 +390,7 @@ def the_file(l):
     T.check("do not belong together" in (e := l.ctl("vpn file", l.world.py(f"files({c}, 'r1') + files(customer(), 'r2')"), ok=False)), e)
     T.check("not a WireGuard" in l.ctl("vpn file", "rubbish", ok=False), "rubbish")
     T.check(l.n.ssh("ls /etc/feather/vpn.conf /etc/feather/torrents.network") == "", "a refused file left something behind")
+    l.load_part()  # the program that asks for our address
     l.customer = l.set_up("r1", "r2")
     T.check(l.said == "", l.said)
     conf = l.n.sh("cat /etc/feather/vpn.conf; stat -c %a%u /etc/feather/vpn.conf")
