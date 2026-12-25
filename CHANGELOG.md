@@ -103,6 +103,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
 - Updates have a name, such as v1.0.0. The page shows it with the day it was built.
 - The page warns if the NAS has not been able to look for updates for two weeks.
+- If the NAS gets an answer about updates but finds no published version, the page says that, and not that the NAS needs internet.
 - File sharing, the page and the list of files are started again when they hang.
 
 ### Network and clock

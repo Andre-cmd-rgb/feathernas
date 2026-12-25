@@ -1308,6 +1308,8 @@ mod with_programs {
         t.tool("/usr/lib/feather/update", "echo '{\"online\":false}'");
         assert!(t.run("updates|check", "").unwrap_err().contains("internet"));
         assert_eq!(t.json("job").get("state").as_str(), Some("failed"));
+        t.tool("/usr/lib/feather/update", "echo '{\"online\":false,\"none\":true}'");
+        assert_eq!(t.run("updates|check", "").unwrap_err(), "No published version was found.");
         t.tool("/usr/lib/feather/update", "case $1 in check) echo '{\"online\":true,\"version\":\"2027.01.03\",\"notes\":\"New kernel\"}';; *) exit 1;; esac");
         t.run("updates|check", "").unwrap();
         assert!(t.run("updates|install", "").unwrap_err().contains("keeps its current version"));
