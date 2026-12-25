@@ -1,0 +1,31 @@
+# Do the documents name only what exists: links, files, commands? Some seconds, see scripts/check-links.py.
+# CI does the same, but does not run if only documents have changed
+name: Documents
+on:
+  push:
+    branches: [main, 'try/**']
+    paths: &paths ['docs/**', '**.md', 'scripts/check-links.py', '.github/workflows/docs.yml']
+  pull_request:
+    paths: *paths
+
+permissions: {}
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  names:
+    name: Links, files, commands
+    # A pull request from a try/ branch of this repository was tested by the push already. That of a fork was not
+    if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check
+        run: python3 scripts/check-links.py

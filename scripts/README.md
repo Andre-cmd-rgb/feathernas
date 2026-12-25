@@ -3,7 +3,7 @@
 | Script | Does |
 |---|---|
 | `check.sh` | the quick checks, `make check` |
-| `check-links.py` | the links in the documents. `--web`: also those to the internet |
+| `check-links.py` | do the documents name only what exists: links, files, commands of `feather-ctl` and `feather-tool`? Takes a second. `--web`: also links to the internet |
 | `build-kernel.sh` | the kernel for the NAS, `make kernel` |
 | `build-kernel-qemu.sh` | the kernel for the emulator, part of `make test` |
 | `release-*.sh` | build, sign and publish a release, see [docs/releases.md](../docs/releases.md) |
