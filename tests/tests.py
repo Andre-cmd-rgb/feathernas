@@ -1653,10 +1653,14 @@ def quiet_log(s):
         check(n.wait(lambda: f"wrong {now}" in n.sh("dmesg"), 40, 2), f"the log does not have the new line: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
     # The same file: quiet again, until the ten minutes are over. That is sooner here
     time.sleep(5)
+    # A quiet try leaves nothing in the log. So "finish" is asked how many there were (it may be writing the file just now)
+    tried = lambda: int(n.sh("until read -r count _ < /run/feather/ksmbd.again && [ -n \"$count\" ]; do sleep 0.2; done; echo $count"))
+    before = tried()
     n.sh("dmesg -c > /dev/null")
     time.sleep(45)
-    log = n.sh("dmesg")
-    check("kill command received" in log and "wrong for" not in log, f"no try in 45 s, or not a quiet one: {log[-1500:]}")
+    log, more = n.sh("dmesg"), tried() - before
+    check(more > 0, f"{more} tries in 45 s: this proves nothing")
+    check("wrong for" not in log, f"the same line of the same file is told again: {log[-1500:]}")
     n.sh("read -r count last said quiet < /run/feather/ksmbd.again; echo \"$count $last -600 $quiet\" > /run/feather/ksmbd.again")
     check(n.wait(lambda: "wrong for the third time" in n.sh("dmesg"), 90, 3), f"the log does not have the reason again after ten minutes: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
     n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
