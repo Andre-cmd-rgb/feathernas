@@ -2577,8 +2577,9 @@ def whose_file(s):
         def __init__(self, user):
             super().__init__(n.ports[445], user, f"{PW}-{user}", "Family")
 
-        def begin(self, name, keeps="", access=0x12019f, seconds=100, key=None):
-            """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open. key: the same one = the same lease"""
+        def begin(self, name, keeps="", access=0x12019f, seconds=100, key=None, share=7, want=0):
+            """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open. key: the same one = the same lease.
+            share: what others may do meanwhile. want: the answer that is right"""
             name, more, at = name.encode("utf-16le"), b"", 0
             if keeps == "lease":
                 name += bytes(-len(name) % 8)
@@ -2586,11 +2587,13 @@ def whose_file(s):
                 at = 120 + len(name)
             level = {"": 0, "oplock": 9, "lease": 0xff}[keeps]
             long = len(name.decode("utf-16le").rstrip("\0").encode("utf-16le"))
-            self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, access, 0x80, 7, 3, 0, 120, long, at, len(more)) + name + more)
+            self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, access, 0x80, share, 3, 0, 120, long, at, len(more)) + name + more)
             status, a = self.answer(seconds)
             while status == smb_raw.PENDING or a["Command"] != s3.SMB2_CREATE:  # the other ones answer something from before
                 status, a = self.answer(seconds)
-            check(status == 0, f"open: {status:#x}")
+            check(status == want, f"open: {status:#x}, and not {want:#x}")
+            if want:
+                return
             self.file, self.rest, self.asked, self.has = a["Data"][64:80], b"", None, a["Data"][2]
             at = a["Data"].find(b"RqLs", 88)
             self.lease = struct.unpack("<I", a["Data"][at + 24:at + 28])[0] if at > 0 else 0  # 1 read, 2 keep it open, 4 write
@@ -2809,8 +2812,23 @@ def whose_file(s):
             x.c.close_session()
         note("One PC has looked at a file first", "the other one is asked")
 
+    def both_work():
+        """B works with a file and keeps nothing in memory. A opens it as well: nobody would tell B what A keeps back, so A may only read ahead"""
+        a, b = Writer("marc"), Writer("anna")
+        b.begin("both.bin")
+        check(b.write(0, b"B") == 0, "B cannot write")
+        a.begin("both.bin", "lease")
+        check(a.lease & 1 and not a.lease & 4, f"B has the file open, and A gets {a.lease}")
+        check(a.write(0, b"A") == 0 and b.write(1, b"B") == 0, "both have it open, and cannot write")
+        b.begin("mine.bin", share=1)  # others may read
+        a.begin("mine.bin", "lease", want=0xc0000043)
+        a.begin("mine.bin", "lease", access=0x120089, share=7)
+        for x in (a, b):
+            x.c.close_session()
+        note("Two PCs work with one file", "none of them keeps writes back, and a file that others may only read stays so")
+
     with ThreadPoolExecutor(2) as pool:
-        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))] + [pool.submit(f) for f in (open_twice, looked_first)]:
+        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))] + [pool.submit(f) for f in (open_twice, looked_first, both_work)]:
             x.result()
 
     n.sh("dd if=/dev/zero of=/srv/data/Family/large.bin bs=1M count=28 2> /dev/null; chown feather-files:feather-files /srv/data/Family/large.bin")

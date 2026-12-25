@@ -172,7 +172,8 @@ A PC that is at work is never cut off for that, for example if it has much to wr
 hears that the file is in use. If several wait for the same file, they get it one after the other.
 
 Everybody who has the file open counts (patch 25), also if somebody has only looked at it since. Before, that one hid the others: two PCs could keep
-their changes to themselves at the same time, and the file had parts of both. A PC that has a file open several times is asked once for all of that.
+their changes to themselves at the same time, and the file had parts of both. It also counts if a PC keeps nothing of the file in its memory: then the
+others may read ahead, but not keep changes back. A PC that has a file open several times is asked once for all of that.
 
 | Emulator, seconds | before | with 21 to 23 |
 |---|---|---|
