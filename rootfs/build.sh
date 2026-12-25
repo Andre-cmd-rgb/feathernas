@@ -63,7 +63,8 @@ if { [ -e "$others" ] || [ -d "$WORK/br/installed" ]; } && ! cmp -s <(other_patc
 fi
 export BR2_DL_DIR=${BR2_DL_DIR:-$WORK/dl}
 [ "$(id -u)" -ne 0 ] || export FORCE_UNSAFE_CONFIGURE=1
-mk() { env -u CC -u CFLAGS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make -C "$br" O="$WORK/br" BR2_EXTERNAL="$tree" BR2_JLEVEL="${JOBS:-$(nproc)}" "$@"; }
+# SIZES: the build of gcc has a variable with this name too
+mk() { env -u CC -u CFLAGS -u SIZES PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make -C "$br" O="$WORK/br" BR2_EXTERNAL="$tree" BR2_JLEVEL="${JOBS:-$(nproc)}" "$@"; }
 mk -s feathernas_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
