@@ -218,8 +218,8 @@ this. With one disk there is only its line:
 done on 2 disk(s)
 sdb is "ide device 0" in U-Boot
 sda is "ide device 1" in U-Boot
-sdb: image a FN2-, image b off
-sda: image a FN1-, image b off
+sdb: image a FN2-, image b off, keep off
+sda: image a FN1-, image b off, keep off
 ```
 
 ## 8. The one write to the flash memory
@@ -288,6 +288,7 @@ nobody can reach.
 | no second beep, the light still blinks slowly | nobody had the page open, or two devices had. Close it on the other one, wait five minutes, and press again |
 | red light | there is a message on the page |
 | no page, but the light blinks slowly | the NAS runs and has another address. Look at the list of devices in your router |
+| the NAS starts again and again, and QTS does not come back | is a disk from another featherNAS in the other bay? Take it out |
 | QTS is back | the 15 minutes were over. Restart QTS: the next start tries featherNAS once more |
 
 ### With SSH
@@ -376,7 +377,10 @@ NAS straight to the PC, see [the warnings](#two-ways-to-lose-everything).
 1. Switch the NAS off (hold the power button, or unplug it), pull out both disks, switch it on. QTS starts from the flash memory,
    at 169.254.100.100 or an address from your router, with QNAP's default login. This may take five minutes.
 2. Put the disks back while it runs. **Set nothing up on QNAP's page**, that would erase them.
-3. Copy the bundle as in step 4, with the image of a version that has worked. Then, on the NAS:
+3. Copy a bundle as in step 4. **Its scripts must be from this version or newer, only the image in it may be older.** So do not take
+   the bundle of the installation. Make a new one from the newest source, with the image of a version that has worked. Older
+   scripts leave a marker on the disks, and a system that nobody confirms would then start again and again, without QTS in
+   between. Then, on the NAS:
 
    ```sh
    cd /tmp/f
@@ -386,6 +390,9 @@ NAS straight to the PC, see [the warnings](#two-ways-to-lose-everything).
    ```
 
    This replaces only the systems. Your files and settings stay. The new one has to be confirmed as in step 10.
+
+   **`BOOT AREA VERIFIED on:` must name both disks.** (If you have only one, that one.) If one is missing there, stop before `arm.sh` and find out why, or
+   pull that one out and leave it out. With its broken versions beside it, the good one may never start.
 
 Nobody has done this on a real NAS yet. The scripts have been tested, putting the disks back into a running QTS has not.
 
@@ -417,7 +424,19 @@ there. You need the folder `~/nas-backup` of step 2 and a cable straight from th
    them`, and the write must end with `FLASH VERIFIED`. For everything else see the table in step 8.
 5. **QTS comes once more.** That shows that the way to QTS works with the new settings. `reboot` there: featherNAS.
 
-**Back to the settings before:** the same five steps with the `new.bin` of the first bundle. Or `uninstall.sh`, as below.
+**With the newer settings, a version from before them does not know how to ask for QTS.** Right after step 1 this is the version
+before, which the page offers to go back to. If it runs, the button "QNAP system" only restarts featherNAS. Then pull out both disks,
+or update first.
+
+**Back to the settings before:** take the *second* bundle and put the `new.bin` of the first one beside its own, under another name.
+The scripts of the first bundle cannot do this, and the second one refuses files that have been exchanged. On the PC:
+
+```sh
+cp ~/nas-bundle/new.bin ~/nas-bundle-2/first.bin
+```
+
+Then steps 3 to 5 with that bundle, and with `first.bin` instead of `new.bin` in step 4. Or `uninstall.sh`, as below, which goes all
+the way back to QNAP.
 
 If the power fails during the write, QTS starts, perhaps under another address (see step 8). Then `sh uninstall.sh mtd4.bin
 new.bin --write`, and step 4 again. Your versions on the disks stay as they are.
@@ -427,8 +446,9 @@ This was tested with an imitation of the start program and of QTS. Nobody has do
 ## Back to QNAP
 The original settings go back into the flash memory. QTS itself was never touched.
 
-1. On the page of featherNAS: Settings, QNAP system, Start it. Or by SSH: `/usr/lib/feather/rescue-once; reboot`. QTS starts. If featherNAS does not start any more, switch
-   the NAS off, pull out both disks and switch it on.
+1. On the page of featherNAS: Settings, QNAP system, Start it. Or by SSH: `/usr/lib/feather/rescue-once; reboot`. QTS
+   starts. If featherNAS does not start any more, switch the NAS off, pull out both disks and switch it on. The same if an older
+   version runs and the button only restarts it, or update it first.
 2. If the disks were erased in step 12, QTS runs without its volumes: its address comes from your router, or is
    169.254.100.100, and the login is QNAP's default one. Use `ssh-keygen -R $NAS` once more.
 3. Copy the bundle to the NAS as in step 4, then, on the NAS:

@@ -393,6 +393,8 @@ def review_cases(b):
             got.append((r[0], r[-1], b.ctl("good")))
         check("disk in bay %d refuses writes: starts from the other one, every time" % (1 - bay), got == [("OURS", bay, 0)] * 4, (got, b.out))
         check("  rescue says that it may not work", b.ctl("rescue") == 1 and "may be featherNAS again" in b.out, b.out)
+        got = [b.power_on()[0] for _ in range(3)]
+        check("    QNAP's system comes nevertheless, and then ours", got == ["QTS", "OURS", "OURS"], got)
         fresh(True)
         b.power_on()
         b.readonly(name)                                                # both markers are used up by now
@@ -429,10 +431,32 @@ def foreign_cases(b):
     check("  without waiting", time.time() - t0 < 20)
     check("  update", b.ctl("write b /tmp/img", img=v3) == 0 and b.ctl("try b") == 0 and b.state().startswith("default=a next=b trial=0") and content("two") == before, b.out)
     check("  rescue", b.ctl("rescue") == 0 and content("two") == before, b.out)
+    fresh("one", "two")
+    b.bay(0, "one"), b.bay(1, "two")
+    b.power_on(), b.ctl("good")
+    before = content("two")
     check("  it gets no copy of our system", b.ctl("disk sda") == 1 and "another NAS" in b.out and content("two") == before, b.out)
     b.foreign = set()
     b.judge()
     check("  after somebody has chosen it, it does", b.ctl("disk sda") == 0 and content("two")[2048 * 512:][:len(v1)] == v1, b.out)
+
+    # Somebody asks for QNAP's system. The foreign disk still says "FNK+", and nobody may write there
+    for left, right in (("one", "two"), ("two", "one")):
+        fresh("one", "two")
+        b.bay(0, left), b.bay(1, right)
+        while b.power_on()[1] != 1:                                 # on the left, the foreign one comes first
+            assert b.ctl("good") == 0, b.out
+        assert b.ctl("good") == 0, b.out
+        before = content("two")
+        assert before[int(L["FLAG_keep"]) * 512:][:4] == b"FNK+"
+        check("foreign disk on the %s: rescue leaves it alone" % ("right" if left == "one" else "left"), b.ctl("rescue-once") == 0 and content("two") == before, b.out)
+        got = b.power_on()
+        check("  and QNAP's system comes", got == ("QTS",), got)
+        got = b.power_on()
+        if got[1] == 2:                                             # the foreign one again, as at every first start
+            b.ctl("good")
+            got = b.power_on()
+        check("  then ours again", got[:2] == ("OURS", 1), got)
 
     # The foreign disk is on the left, so U-Boot takes the system on it
     fresh("one", "two")
@@ -862,10 +886,16 @@ def life(b, seed, steps):
     works, version, qts, starts, silent, blocked, copies = {1: True}, 1, 0, 0, 0, 0, 0
     trail = []
     kept = asked = False    # a version was confirmed on both disks; somebody has asked for QTS
+    ever = False            # has anybody asked at all?
 
     def cut():
         return (rnd.randint(1, 8), rnd.choice(("none", "half", "all", "late"))) if rnd.random() < 0.15 else None
+
+    def says_qts():
+        """A disk that was out, or took no writes, since somebody asked for QTS still says so. It counts once"""
+        return ever and any(n and FileDisk(b.loops[n]).read(A + int(L["FLAG_keep"]), 1)[:4] == b"FNK-" for n in b.bays)
     for step in range(steps):
+        late = says_qts()
         r = b.power_on(cut=(rnd.choice(("before", "after")), rnd.randint(1, 3)) if rnd.random() < 0.08 else None)
         starts += 1
         trail.append(r)
@@ -882,7 +912,7 @@ def life(b, seed, steps):
         if r[0] == "POWERCUT":
             continue
         if r[0] == "QTS":
-            if kept and not asked:
+            if kept and not asked and not late:
                 return check("life %d" % seed, False, ("QTS, although ours was confirmed and nobody has asked for it", b.bays, b.ro, trail[-16:]))
             asked = False
             qts += 1
@@ -935,7 +965,7 @@ def life(b, seed, steps):
                 elif x < 0.40:
                     b.ctl("rescue", cut=cut())
                     trail.append("rescue")
-                    asked = True
+                    asked = ever = True
                 elif x < 0.47 and all(b.bays):
                     n = rnd.randint(0, 1)
                     away = b.bays[n]

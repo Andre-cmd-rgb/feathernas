@@ -100,7 +100,8 @@ def model(disks):
     first = choose()
     if first:
         return first, f
-    ours = any(d and d["keep"] == KEEP[0] for d in f)
+    keep = [d["keep"] for d in f if d]
+    ours = KEEP[0] in keep and KEEP[1] not in keep       # "QTS this time" on one disk is enough
     for d in f:
         for s in d or ():
             if d[s] in WORDS + KEEP:
