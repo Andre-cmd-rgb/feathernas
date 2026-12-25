@@ -110,7 +110,9 @@ file helper for everything, and `demo_files.rs` for the demo.
 As for every other change: signed in, our own origin, the token in `X-Feather-Token`. `401` without a login (the page
 shows the login), `403` for another origin or a wrong token. A download needs the login and the random number that
 `do=get` has given out. What the person who is signed in may do in a folder is decided by the rules of that folder:
-"no access" refuses everything, "can open" refuses every change. The page hides what is not allowed, the server refuses it.
+"can open" refuses every change. The page hides what is not allowed, the server refuses it. **The owner of the NAS can look into every
+folder on the page**, also into those that say "No access" for them: they could give themselves that right at any time. Over the network
+"No access" holds for them as well.
 
 ### Names and paths
 - A name is **bytes**, 1 to 255 of them, without `/` and NUL, and not `.` or `..`. Anything else is a good name.
@@ -323,6 +325,8 @@ any more. The order: the change is written, ksmbd.mountd has read it (`sharing` 
 finished before stays there.
 
 ## What ksmbd does differently from what one expects
+- It tells `Anna` and `anna` apart, and phones begin a name with a capital letter. Our patch in `rootfs/patches-ksmbd-tools` looks for the
+  name in small letters as well.
 - An empty list of users means everybody. So a folder that nobody may open gets `valid users = .no-one`, a name
   no person can have. Removing the last person must never open a folder to all.
 - `write list` beats `valid users`. So a removed person is taken out of every list, else a new person with the
