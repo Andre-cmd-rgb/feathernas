@@ -4852,6 +4852,22 @@ def only_on_partner_cut(s):
     kept_by_partner(s, ("a power cut while something is written next to it, then one disk", "a power cut right after it, then one disk, nothing is saved", "a normal restart after some rest, nothing is written"))
 
 
+def held(s, when):
+    """It was half copied when md had to end it. It must not be offered for erasing"""
+    n = s.nas
+    other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
+    words = r"mirror: Disk \d .* was being brought up to date, and that has ended because some places on Disk \d .* do not work\. .* 3\. Do not erase Disk \d if"
+    check(n.wait(lambda: re.search(words, alerts(n)), 120, 3) and s.status()["missing"] == 1, f"{when}: {s.status()} {alerts(n)} {n.sh('cat /etc/feather/kept-disks /etc/feather/catching-up; dmesg | grep md | tail')}")
+    check("new disk, which erases it" not in alerts(n), f"{when}: {alerts(n)}")
+    got = {d["name"]: (d["state"] != "member", d["keep"]) for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]}
+    check(got == {"sda": (False, False), other: (True, True)}, f"{when}: the list for the page: {got}")
+    out = n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err
+    check("may have the only copy" in out, f"{when}: replace: {out}")
+    out = n.ssh("/usr/lib/feather/feather-ctl disks retry", seconds=200) + n.err
+    check("Do not erase Disk" in out and "eplace it" not in out, f"{when}: the answer to \"Try again\": {out}")
+    check(re.search(words, alerts(n)) and s.status()["missing"] == 1, f"{when}: after \"Try again\": {s.status()} {alerts(n)}")
+
+
 def weak_source(s, ways):
     """Disk 2 was away. Before it catches up, disk 1 cannot read a place any more that nobody has changed. It has the same mark in md's bitmap as what is new. md
     noted it as bad on both, and wrote a page without content over the good one"""
@@ -4877,7 +4893,9 @@ def weak_source(s, ways):
             n.sh("echo 1 > /sys/block/sdb/device/delete; " + block)
             n.fault(0, **weak)
             if "in between" in what:  # the NAS has read everything, and then the spot goes bad
-                n.sh("seq 0 99 > /run/feather/source-read")
+                # What it had read is forgotten when the disk is seen missing, so that has to be over
+                n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
+                n.sh("flock /run/feather/disks.lock sh -c 'seq 0 99 > /run/feather/source-read'")
             n.sh(RESCAN)
         else:
             if "without a pause" in what:
@@ -4899,8 +4917,27 @@ def weak_source(s, ways):
         if "in between" in what:
             check(n.wait(lambda: "catching: The second disk could not be brought up to date" in alerts(n), 200, 3), f"{what}: nobody says it: {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
             check(s.status()["missing"] == 1 and s.status()["state"] == "degraded", f"{what}: {s.status()}")
+            held(s, f"{what}, then")
             n.reboot()
             check(s.b.read(place, 8) == good, f"{what}: the only good content was overwritten")
+            # It stays like this: after a normal restart, and when it was loose once more
+            s.boot([s.a, s.b], odd={0: weak, 1: {}})
+            s.up()
+            held(s, "after a restart")
+            n.sh(f"echo 1 > /sys/block/{other()}/device/delete")
+            check(n.wait(lambda: re.search(r"kept: The disk with the serial number ending in HER1 may still have files that are nowhere else\. .* 2\. Put a new disk in the free place\.", alerts(n)), 60, 3), f"while it is out: {alerts(n)}")
+            n.sh(RESCAN)
+            held(s, "loose once more")
+            n.reboot()
+            check(s.b.read(place, 8) == good, "the only good content was overwritten later")
+            # Only somebody who says so in clear words can have it erased
+            s.boot([s.a, s.b], odd={0: weak, 1: {}})
+            s.up()
+            held(s, "at the end")
+            out = n.ssh(f"/usr/lib/feather/disks replace {other()} erase-the-only-copy", seconds=300) + n.err
+            check(n.code == 0 and n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"in clear words: {out} {s.status()}")
+            check("mirror:" not in alerts(n) and "kept:" not in alerts(n) and n.sh("cat /etc/feather/kept-disks") == "", f"in clear words: {alerts(n)}")
+            n.reboot()
             continue
 
         def said():
@@ -4909,12 +4946,21 @@ def weak_source(s, ways):
         check(n.wait(said, 120, 3) and s.status()["missing"] == 1, f"{what}: nobody says it: {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
         out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
         check("still has files" in out, f"{what}: replace: {out}")
-        n.ssh("/usr/lib/feather/disks retry", seconds=200)
+        out = n.ssh("/usr/lib/feather/feather-ctl disks retry", seconds=200) + n.err
+        check("Do not erase Disk" in out and "eplace it" not in out, f"{what}: the answer to \"Try again\": {out}")
         check(said() and s.status()["missing"] == 1, f"{what}: taken back by \"Try again\": {s.status()} {alerts(n)}")
         if "loose" in what:  # it was a bad moment, and the disk can read the place again
             n.fault(0)
             n.ssh("/usr/lib/feather/disks retry", seconds=200)
             check(n.wait(lambda: s.status()["missing"] == 0, 120, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
+            s.synced()
+            # Both have everything now. If the disk goes away once more, nobody may say that it has files of its own
+            n.sh(f"echo 1 > /sys/block/{other()}/device/delete; " + block)
+            check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{what}: {s.status()}")
+            time.sleep(25)
+            check("kept:" not in alerts(n) and "nowhere else" not in notes(n), f"{what}: whole again, and still a disk to keep: {alerts(n)} {notes(n)}")
+            n.sh(RESCAN)
+            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
             s.synced()
             n.reboot()
             check(s.a.read(place, 8) == s.b.read(place, 8) == good, f"{what}: not the same")
@@ -4932,6 +4978,100 @@ def weak_source(s, ways):
 @test("Disk 2 was loose, and disk 1 has got a weak spot: nothing is copied over the last good content")
 def weak_source_loose(s):
     weak_source(s, ("loose for some seconds, one write", "loose, and the spot goes bad in between"))
+
+
+@test("Disk 2 is loose for the second time, and disk 1 has got a weak spot since the first time: everything is read again")
+def weak_source_twice(s):
+    """The list of what had been read stayed from the first time. Somebody writes all the time, so md throws the disk out before the event of the cable comes"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    place = find(s.a, b"MARK00000500")
+    good = s.b.read(place, 8)
+    n.reboot()
+    n.is_mirror = False
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    time.sleep(30)
+    n.ssh("(while :; do dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync; sleep 0.2; done) > /dev/null 2>&1 &")
+    other = lambda: n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
+    n.sh(f"echo 1 > /sys/block/{other()}/device/delete")
+    time.sleep(8)
+    n.sh(RESCAN)
+    check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"the first time: {s.status()} {alerts(n)}")
+    s.synced()
+    time.sleep(30)
+    n.sh(f"echo 1 > /sys/block/{other()}/device/delete")
+    n.fault(0, bad_read=[[place, 8]])
+    time.sleep(8)
+    n.sh(RESCAN)
+    check(n.wait(lambda: re.search(r"mirror: Disk \d .* still has files that cannot be read any more on Disk \d", alerts(n)), 120, 3), f"the second time: {s.status()} {alerts(n)} {n.sh('cat /run/feather/source-read; dmesg | grep md | tail')}")
+    check("catching up ends here" not in n.sh("dmesg") and s.status()["missing"] == 1, f"md had to end it: {n.sh('dmesg | grep md | tail')}")
+    out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+    check("still has files" in out, f"replace: {out}")
+    n.reboot()
+    check(s.b.read(place, 8) == good, "the only good content was overwritten")
+    # Nothing was copied, so it is whole and can be used alone
+    s.boot([None, s.b], odd=True)
+    s.up()
+    got = n.sh("dd if=/srv/data/Files/marked.bin bs=4k skip=500 count=1 2> /dev/null | sha256sum | cut -c1-64")
+    check(got == hashlib.sha256(good).hexdigest(), f"not readable on disk 2 alone: {alerts(n)}")
+
+
+@test("The power fails just when md has ended the copying to disk 2: after the start nobody can erase it with Replace")
+def weak_source_ended(s):
+    """On md's papers it is a new disk that was not filled to its end. Only what was noted before the copying says that it is not"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    place = find(s.a, b"MARK00000500")
+    good = s.b.read(place, 8)
+    n.reboot()
+    n.is_mirror = False
+    weak = {"bad_read": [[place, 8]]}
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    time.sleep(30)
+    n.sh("echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
+    n.fault(0, **weak)
+    n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
+    n.sh("flock /run/feather/disks.lock sh -c 'seq 0 99 > /run/feather/source-read'")
+    n.sh(RESCAN)
+    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)}")
+    n.kill()
+    s.boot([s.a, s.b], odd={0: weak, 1: {}})
+    check(n.wait(lambda: "md0 : active" in n.ssh("cat /proc/mdstat"), 300, 1), "not started")
+    other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
+    out = n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err
+    check("may have the only copy" in out or "is in use" in out, f"Replace right after the start: {out}")
+    s.up()
+    held(s, "after the power cut")
+    n.reboot()
+    check(s.b.read(place, 8) == good, "the only good content was overwritten")
+
+
+@test("Disk 2 had failed and has missed much: \"Try again\" says what happens, and it comes back also if nobody waits for it")
+def much_missed(s):
+    """More than 16 places take longer to read, and go on in the background. That wrote to whoever had asked, and mdadm was killed by it in the middle"""
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    time.sleep(30)
+    n.fault(1, fail=True)
+    # The same content once more, in places 64 MB apart. That is new for md, and nothing for the files
+    n.sh("i=0; while [ $i -lt 26 ]; do at=$((i * 16384 + 9000)); dd if=/dev/md0 of=/tmp/same bs=4k count=1 skip=$at iflag=direct && dd if=/tmp/same of=/dev/md0 bs=4k count=1 seek=$at oflag=direct conv=notrunc; i=$((i + 1)); done 2> /dev/null", seconds=200)
+    check(n.wait(lambda: "failed-sdb:" in alerts(n) and s.status()["missing"] == 1, 150, 3), f"not thrown out: {s.status()} {alerts(n)}")
+    n.fault(1)
+    marks = n.sh("mdadm --examine-bitmap /dev/sda2 | sed -n 's/.* \\([0-9]*\\) dirty.*/\\1/p'")
+    check(int(marks or 0) > 16, f"only {marks} places, this test proves nothing")
+    out = n.ssh("/usr/lib/feather/feather-ctl disks retry", seconds=200) + n.err
+    check("Before anything is copied to it, the NAS looks" in out and "Leave both disks in the NAS." in out and "eplace it" not in out, f"the answer: {out}")
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"not taken back: {s.status()} {alerts(n)} {n.sh('cat /sys/block/md0/md/sync_action; dmesg | grep md | tail')}")
+    s.synced()
+    check(n.wait(lambda: "mirror:" not in alerts(n) and "failed-" not in alerts(n), 60, 3), f"over, and still said: {alerts(n)}")
 
 
 @test("Disk 2 was missing at a start, and disk 1 has got a weak spot: nothing is copied over the last good content")

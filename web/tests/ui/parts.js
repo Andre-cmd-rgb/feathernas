@@ -86,11 +86,16 @@ async function test() {
 	// Somebody has taken it out, or the NAS still looks whether it may be taken back: also then nothing says the opposite
 	const both = [nas.state.disks, nas.state.scan.disks];
 	for (const [text, title, steps] of [['The disk with the serial number ending in 1A2B still has files that are nowhere else. It was last used on 24 December at 11:40. Do not erase it and do not throw it away. 1. Copy the files that were saved after that time to another computer. 2. Shut the NAS down and start it once with only that disk in it. 3. Copy the files from there.', /^Keep the disk with the serial number ending in 1a2b$/i, 3],
+		// md has ended the copying: first the short message of "watch", then the one with the steps, also after restarts and while it is out
+		['The second disk could not be brought up to date, because some places on the disk in use cannot be read. Keep both disks, and do not erase either of them. Copy all files to another computer now. What cannot be copied may still be on the other disk: a program for data recovery can find it there.', /^Keep the disk$/, -1],
+		['Disk 2 (serial number ending in 1A2B) was being brought up to date, and that has ended because some places on Disk 1 (serial number ending in 3C4D), the disk in use, do not work. What belongs there may only be on Disk 2, as it was on 24 December at 11:40. So it is not used and not erased. 1. Copy all files to another computer now, and write down which ones cannot be copied. 2. Put a new disk in the place of Disk 2. 3. Do not erase Disk 2 if a file could not be copied: a program for data recovery may still find it there.', /^Keep disk 2$/, -3],
+		['The disk with the serial number ending in 1A2B may still have files that are nowhere else. It was being brought up to date, and that has ended because some places on the other disk do not work. Do not erase it and do not throw it away. 1. Copy all files to another computer now, and write down which ones cannot be copied. 2. Put a new disk in the free place.', /^Keep the disk with the serial number ending in 1a2b$/i, 2],
 		['Disk 2 (serial number ending in 1A2B) is back. Before anything is copied to it, the NAS looks whether everything on Disk 1 (serial number ending in 3C4D) can be read. That can take some hours. Leave both disks in the NAS.', /^Disk 2 is back$/, 0]]) {
-		if (steps) { nas.state.disks = both[0].slice(0, 1); nas.state.scan.disks = both[1].slice(0, 1); } else [nas.state.disks, nas.state.scan.disks] = both;
+		if (steps > 0) { nas.state.disks = both[0].slice(0, 1); nas.state.scan.disks = both[1].slice(0, 1); } else [nas.state.disks, nas.state.scan.disks] = both;
 		nas.live.rev += 'o'; await say([text], []); await wait(1500);
 		const there = $('main').innerText;
-		ok(title.test($('h1').textContent) && all('.steps li').length === steps && !/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
+		ok(title.test($('h1').textContent) && all('.steps li').length === (steps === -1 ? 0 : Math.abs(steps)) && !/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
+		await go('home'); await wait(300); ok(!/files are fine|add it again/.test($('main').innerText), 'and Home: ' + text.slice(0, 60), $('main').innerText.slice(0, 400)); await go('disks'); await wait(300);
 	}
 	Object.assign(nas.state.scan.disks[1], { keep: false, state: 'member' }); await say([], []);
 	nas.live.arrays[0].working = 2; nas.live.arrays[0].disks = ['sda', 'sdb']; nas.state.scan.disks[1].failed = null; nas.live.rev = '3e'; await wait(2500);

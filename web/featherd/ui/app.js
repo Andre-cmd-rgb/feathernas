@@ -599,7 +599,7 @@ const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed
 // It has files that the disk in use could not store: the only good copy of them. Nobody shall pull it out, erase it or copy over it
 const keeper = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.keep;
 // The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back
-const KEEP = / still has files that | is back\. Before anything /;
+const KEEP = / still has files that | is back\. Before anything |brought up to date/;
 const kept = () => (live?.alerts || []).find(t => KEEP.test(t) && !live.notes?.includes(t));
 function health(d) {
   const i = d.health;
@@ -842,8 +842,8 @@ async function poll() {
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
       if (!conf || over || (old && old.rev !== live.rev)) await refresh();
-      // What the mirror does changes what the pages say about how safe the files are
-      const doing = l => l?.arrays.map(a => a.work?.kind).join();
+      // What the mirror does changes what the pages say about how safe the files are, and so does a disk that must be kept
+      const doing = l => l?.arrays.map(a => a.work?.kind) + l?.alerts.filter(t => KEEP.test(t));
       if (old && doing(old) !== doing(live)) frame();
       if (over && live.job?.name === 'bin' && page === 'folders' && inBin()) loadFiles();
       if (over && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
@@ -1233,7 +1233,7 @@ function disks() {
   const wanted = (broken || alone) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
   const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
-  const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files are only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
+  const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
     : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
     : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];

@@ -181,7 +181,7 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
 pub fn retry(env: &Env) -> Res<String> {
     let r = env.run("disks", &["retry"], Duration::from_secs(120)).ok_or(NOT_READY)?;
     after(env);
-    if r.ok() { Ok(String::new()) } else { Err(r.why("The disk could not be taken back. Replace it.")) }
+    if r.ok() { Ok(String::new()) } else { Err(r.why("The disk was not taken back yet. The page Disks says what to do.")) }
 }
 
 fn after(env: &Env) {

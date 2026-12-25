@@ -1486,6 +1486,12 @@ mod with_programs {
         assert!(t.calls().contains(&"retry".to_string()));
         t.put("/bad", "");
         assert_eq!(t.run("disks|retry", "").unwrap_err(), "Disk 2 could not be taken back. Replace it.");
+        // A long message arrives as it is, and without one nobody is told to replace a disk: it may have the only copy of something
+        let long = format!("Disk 2 still has files that Disk 1 could not store. {}Do not erase Disk 2.", "1. Copy them. ".repeat(50));
+        t.tool("/usr/lib/feather/disks", &format!("case $1 in retry) echo '{long}' >&2; exit 1 ;; esac"));
+        assert_eq!(t.run("disks|retry", "").unwrap_err(), long);
+        t.tool("/usr/lib/feather/disks", "case $1 in retry) echo 'mdadm: something else' >&2; exit 1 ;; esac");
+        assert!(!t.run("disks|retry", "").unwrap_err().contains("eplace"));
     }
 
     #[test]
