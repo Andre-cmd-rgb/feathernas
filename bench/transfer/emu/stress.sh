@@ -21,8 +21,8 @@ bad() { echo "  FAILED: $*"; fail=1; }
 cutport=$((port + 1000)) stallport=$((port + 2000)) chopport=$((port + 3000))
 proxy() { python3 -I "$here/stallproxy.py" "$1" "$port" "$2" "$3" & proxypid=$!; sleep 0.5; kill -0 $proxypid 2> /dev/null || bad "no proxy on port $1, so this says nothing"; }
 clean() {
-  # QEMU's network without a tap device (libslirp, also 4.9.8) aborts if a client hangs up while the machine is too slow to
-  # take its data. Every test after that fails, and none of it says anything about the server
+  # QEMU's network without a tap device (libslirp, also 4.9.8) aborts if its buffer towards the machine is full, the client hangs up,
+  # and only then the server answers. Every test after that fails, and none of it says anything about the server
   if ! g 'dmesg -c' > "$tmp/dmesg" && grep -q "guest is gone" "$tmp/dmesg"; then
     bad "the machine is gone: $(grep -aE "Assertion|Kernel panic" "$tmp/dmesg" | tail -1)"; [ ! -s "$tmp/dmesg" ] || tail -20 "$tmp/dmesg"; echo FAIL; exit 1
   fi
@@ -77,7 +77,8 @@ t_parallel() {
   [ -z "${KEEP:-}" ] || { mkdir -p "$keep"; cat "$tmp/all" >> "$keep/smbclient.log"; }
   echo "  $(cat "$tmp/ok" 2> /dev/null | wc -l) copies right, $(cat "$tmp/errors" 2> /dev/null | wc -l) ended with an error"
   [ -s "$tmp/ok" ] || bad "not one copy came through"
-  # A normal machine has no reason for errors. One with SLOW can be too late for a login, see ksmbd.mountd
+  # A normal machine has no reason for errors. One with SLOW can be too late: smbclient waits 20 seconds for a sign-in, whatever
+  # -t says, and then reports a timeout in "session setup", "tree connect" or "Protocol negotiation"
   [ "${SLOW:-1}" != 1 ] || [ ! -s "$tmp/errors" ] || bad "errors on a machine that is not slow"
   [ ! -s "$tmp/perr" ] || bad "$(cat "$tmp/perr")"; g 'rm -f /srv/data/par?'; clean
 }
