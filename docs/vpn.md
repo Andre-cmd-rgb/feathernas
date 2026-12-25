@@ -29,7 +29,7 @@ A network namespace of Linux. Three things make it tight:
 **When the tunnel comes back**, the torrent program begins anew, because without a tunnel it takes all partners and trackers for unreachable
 and would ask some of them again only after an hour.
 
-**Before the tunnel leads to another server**, the torrent program ends. The next one has new numbers: the one it tells its partners, and the
+**Before the tunnel leads to another server**, to another address of the same one, or gets another key, the torrent program ends. The next one has new numbers: the one it tells its partners, and the
 one it has in the DHT. So these numbers do not say that two addresses are the same NAS. What can still say it: the same rare torrents
 behind both addresses at nearly the same time, the same version of the same program, and a private tracker that knows its members.
 
@@ -119,7 +119,7 @@ the leak in the recording:
 | the tunnel is not in the room but in the normal network | the file server |
 | a kernel without IPv6 | IPv6 |
 | the way can be changed only while Downloads is off, and is read once for each start | the way while the program is unpacked, the way in the last step |
-| before another server the program ends, and the next one has new numbers | other numbers |
+| before another server, address or key the program ends, and the next one has new numbers | other numbers, another address or key, another server during a start |
 
 `tests/vpn/escape.c` is a torrent program that was taken over: it tries every way out that we could think of.
 `parts/torrents/ask/test_ask.py`: good and bad certificates. `tests/test_tool.py`: the seal of the page. `tests/vpn/test_page.py`: files and zips in

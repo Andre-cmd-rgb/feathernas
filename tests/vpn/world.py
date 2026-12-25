@@ -30,6 +30,7 @@ import urllib.parse
 HOME = "203.0.113.5"
 CHECK, TRACKER, PARTNER, TIME = "198.51.100.70", "198.51.100.50", "198.51.100.60", "198.51.100.123"
 RELAYS = {"r1": ("198.51.100.11", "198.51.100.21"), "r2": ("198.51.100.12", "198.51.100.22"), "r3": ("198.51.100.13", "198.51.100.23")}
+SECOND = "198.51.100.14"  # another address of r3
 GATE = "10.64.0.1"
 ROUTER, PC = "192.168.77.1", "192.168.77.20"
 NAMES = {"am.i.mullvad.net": CHECK, "tracker.leaktest.example": TRACKER, "udp.leaktest.example": TRACKER, "vpn.other.example": RELAYS["r3"][0],
@@ -114,7 +115,7 @@ def boxes():
         # Who has ever sent something there, whatever it was
         sh(f"ip netns exec {name} nft 'table ip guests {{ set from {{ type ipv4_addr; flags dynamic; }}; chain in {{ type filter hook input priority 0; iifname wan add @from {{ ip saddr }}; }}; }}'")
     for name, (addr, others_see) in RELAYS.items():
-        box(name, addr, others_see)
+        box(name, addr, others_see, *([SECOND] if name == "r3" else []))
         key = private(name)
         # The device is made in the box itself: here the encrypted packets come from the outside of the same box
         sh(f"ip -n {name} link add wg0 type wireguard && ip netns exec {name} wg set wg0 private-key {key} listen-port 51820 && ip -n {name} addr add {GATE}/10 dev wg0 && "
@@ -154,6 +155,7 @@ def private_seen():
 
 def forget():
     """What was seen until now was meant to be"""
+    KNOWN.clear()
     sh("rm -f /log/tracker /log/names /log/caught /log/check /log/dht")
     for r in RELAYS:
         sh(f"ip netns exec {r} nft flush set ip inner home")
@@ -354,19 +356,22 @@ def named():
     return b"".join(socket.inet_aton(a) + struct.pack(">H", p) for a, p in (home if ONLY_HOME else ((PARTNER, 51413), *home)))
 
 
+KNOWN = set()  # (server, number), written down once
+
+
 def numbers(name):
     """Which number a customer of this server has in the DHT, as everybody behind the server sees it"""
     def ear():
         s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
         s.bind(("wg0", 0x0800))
         return s
-    s, known = inside(name, ear), set()
+    s = inside(name, ear)
 
     def serve():
         m = s.recv(2000)
         at = m.find(b"d2:id20:")
-        if m[9] == 17 and m[12:14] == b"\x0a\x42" and at > 0 and (i := m[at + 8:at + 28].hex()) not in known:
-            known.add(i)
+        if m[9] == 17 and m[12:14] == b"\x0a\x42" and at > 0 and (name, i := m[at + 8:at + 28].hex()) not in KNOWN:
+            KNOWN.add((name, i))
             note("dht", by=RELAYS[name][1], id=i)
     forever(serve)
 
