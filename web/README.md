@@ -326,7 +326,7 @@ finished before stays there.
 
 ## What ksmbd does differently from what one expects
 - It tells `Anna` and `anna` apart, and phones begin a name with a capital letter. Our patch in `rootfs/patches-ksmbd-tools` looks for the
-  name in small letters as well.
+  name in small letters as well, but only when somebody logs in. A list in `ksmbd.conf` names an account exactly, here and on the page.
 - An empty list of users means everybody. So a folder that nobody may open gets `valid users = .no-one`, a name
   no person can have. Removing the last person must never open a folder to all.
 - `write list` beats `valid users`. So a removed person is taken out of every list, else a new person with the
