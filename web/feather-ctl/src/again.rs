@@ -141,6 +141,8 @@ pub fn start_over(env: &Env, at: u64, drop_waiting: &dyn Fn()) -> Res<String> {
     let mark = |what: &str| env.write(OVER, &format!("{what} {}\n", env.uptime()), 0o600, None);
     // First of all: from here on no press counts
     mark("busy")?;
+    // Each of the five was one for the copy as well
+    ops::forget_press(env);
     feather_common::log!("feather-ctl: the button was pressed five times, the login is deleted");
     let r = give_back(env, drop_waiting);
     let _ = fs::remove_file(env.path(ops::CLAIM));
