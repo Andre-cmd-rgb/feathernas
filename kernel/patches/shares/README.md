@@ -71,7 +71,7 @@ older version has deleted it again, or if two notes contradict each other becaus
 - **A file is open while the page deletes it**: the client can go on with it. If it asks for the name, it gets the one from before.
 - **Private folders**: a folder in the bin gets owner, mode, POSIX and Windows ACLs of the original. A folder with
   the same name but other rights is not used, `name (2)` is made instead. So nobody sees more than before, even
-  if they put a folder there on purpose. Such a folder has the attribute `trusted.feather-number` (patch 21), and only then it is used
+  if they put a folder there on purpose. Such a folder has the attribute `trusted.feather-number` (patch 24), and only then it is used
   for files from `name`. One without it is for files from a folder that really is called `name (2)`. The page needs that for "Put back".
 - **Symlinks** are never followed. If `Recycle bin` is one, the share has no bin.
 - **Names** are cut to 255 bytes, never inside a character. A path that would get too long with the name of the bin
@@ -121,7 +121,7 @@ older version has deleted it again, or if two notes contradict each other becaus
 | 18 | the connections of one person can be ended, and nobody else notices | new |
 | 19 | the server can hide the recycle bin from clients | new |
 | 20 | a deleted file says who has deleted it, and when | new |
-| 21 | a folder in the bin whose name got a number says so | new |
+| 24 | a folder in the bin whose name got a number says so | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new
