@@ -530,8 +530,11 @@ class Nas:
     def flash_loader(self):
         """What U-Boot does with the settings that are in the flash memory: "copy 1", "copy 2", "disk", "qts" or "nothing" """
         chip = self.chip()
-        armed = any(d and d.has_area() and d.flag(s) in ("FN1+", "FN2+") for d in self.disks for s in "ab")
-        what, self.mark = flash_model.starts(chip, self.mark, "armed" if armed else "", flash_model.kind(chip))
+        ours = [d for d in self.disks if d and d.has_area()]
+        any_of = lambda *words: any(d.flag(s) in words for d in ours for s in "ab")
+        keep = {d.flag("keep") for d in ours}
+        again = "FNK+" in keep and "FNK-" not in keep and any_of("FN1-", "FN2-")
+        what, self.mark = flash_model.starts(chip, self.mark, "armed" if any_of("FN1+", "FN2+") else "again" if again else "", flash_model.kind(chip))
         return what
 
     def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None):

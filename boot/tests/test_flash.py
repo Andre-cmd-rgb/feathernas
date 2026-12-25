@@ -189,10 +189,11 @@ def states(stock, count):
             flash = damage(flash, n, how[n - 1], rnd)
         choice = rnd.choice([b"\xff" * 16, F.CHOICE_2, F.CHOICE_2, bytes(16), F.CHOICE_2[:8] + b"\xff" * 8, rnd.randbytes(16)])
         flash = with_env(flash[:F.CHOICE] + choice + flash[F.CHOICE + 16:], envs[env])
-        mark, disks = rnd.choice(list(marks)), rnd.choice(["", "", "armed", "used up", "again"])
-        d = {"": [], "armed": [None, armed_disk()] if rnd.random() < .5 else [armed_disk(), None], "used up": [armed_disk("FN1-")], "again": [armed_disk("FN1-", "FNK+")]}[disks]
+        mark, disks = rnd.choice(list(marks)), rnd.choice(["", "", "armed", "used up", "again", "QTS this time"])
+        d = {"": [], "armed": [None, armed_disk()] if rnd.random() < .5 else [armed_disk(), None], "used up": [armed_disk("FN1-")], "again": [armed_disk("FN1-", "FNK+")],
+             "QTS this time": [armed_disk("FN1-", "FNK+"), armed_disk("FN1-", "FNK-")]}[disks]
         got = start(flash, marks[mark], d)
-        want = M.starts(flash, marks[mark], disks.replace("used up", ""), env)
+        want = M.starts(flash, marks[mark], disks if disks in ("armed", "again") else "", env)
         seen[got[0]] = seen.get(got[0], 0) + 1
         same = got[0] == want[0] and (got[1] == want[1] or want[1] not in (F.FIRST, F.SECOND, F.TRIAL, bytes(16)))
         watchdog = got[2].watchdog == (env != "none" and got[0].startswith(("copy", "disk")) and not (env == "one" and got[0] == "copy 1"))

@@ -57,7 +57,8 @@ cp {self.t}/etc/feather/boot-flash {self.t}/stored 2> /dev/null
             self.put("memory", os.urandom(16))
         armed = [(d, s) for lev in "12" for s in "ab" for d in self.disks if self.disk(d, "FLAG_" + s) == b"FN%s+" % lev.encode() * 128]
         tried = [(d, s, w) for w in DISK_WORDS.values() for s in "ab" for d in self.disks if self.disk(d, "FLAG_" + s) == w.encode() * 128]
-        again = not armed and tried and any(self.disk(d, "FLAG_keep") == b"FNK+" * 128 for d in self.disks)
+        keep = {self.disk(d, "FLAG_keep")[:4] for d in self.disks}
+        again = not armed and tried and b"FNK+" in keep and b"FNK-" not in keep
         what, mark = M.starts(self.flash(), self.mark(), "armed" if armed else "again" if again else "", M.kind(self.flash()))
         if not armed and what in ("disk", "qts"):  # U-Boot has armed them again
             for d, s, w in tried:

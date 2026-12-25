@@ -23,7 +23,8 @@ fn_rb=run fn_0 fn_ct fn_ar;run fn_1 fn_ct fn_ar
 fn_ra=run fn_a fn_rb;run fn_b fn_rb
 fn_lk=setenv fn_k fn_no;setenv fn_f 1e0028;setenv fn_y 1000a00;setenv fn_z 1000c00
 fn_yes=setenv fn_k fn_l1
-fn_kp=run fn_lk;run fn_0 fn_ck fn_yes;run fn_1 fn_ck fn_yes;run fn_rb
+fn_nay=setenv fn_k fn_no
+fn_kp=run fn_lk;run fn_0 fn_ck fn_yes;run fn_1 fn_ck fn_yes;run fn_0 fn_ct fn_nay;run fn_1 fn_ct fn_nay;run fn_rb
 fn_stock=setenv bootargs console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816;uart1 0x68;cp.l 0xf8200000 0x800000 0x80000;cp.l 0xf8400000 0xa00000 0x240000;bootm 0x800000
 fg_p=mw.l 1001000 31744e46 4;mw.l 1001010 32744e46 4;mw.l 1001020 72744e46 4;mw.l 1001030 32634e46 4;mw.l 1001040 2 2
 fg_1=setenv fg_c 1;setenv fg_q f8200000
