@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests feather-tool on the PC, compiled with the PC's own compiler: partition tables, update
-signatures and the USB copy. Usage: test_tool.py MONOCYPHER_TAR [WORK]"""
+signatures and the copy of USB sticks. Usage: test_tool.py MONOCYPHER_TAR [TEST]..."""
 import json
 import os
 import random
@@ -10,12 +10,37 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "rootfs", "package", "feather-tools", "src")
 work = tempfile.mkdtemp(prefix="feather-tool-")
 tool = os.path.join(work, "tool")
 os.environ["PATH"] += ":/usr/sbin:/sbin"
+
+
+MARK = "user.feather-usb"
+# Reading goes wrong as the variables say. FLIP=N: the Nth time that something is read back from the NAS, one bit is different.
+# SLOW=1: files called "bad..." answer after a second, with an error
+BAD_DISK = r"""
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+ssize_t __real_pread(int fd, void *p, size_t n, off_t at);
+ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
+{
+	static int count;
+	char link[40], path[4096] = "";
+	snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+	if (readlink(link, path, sizeof path - 1) > 0 && getenv("SLOW") && strstr(path, "/bad")) return sleep(1), errno = EIO, -1;
+	ssize_t r = __real_pread(fd, p, n, at);
+	if (r > 0 && getenv("FLIP") && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDWR && ++count == atoi(getenv("FLIP"))) ((char *)p)[r / 2] ^= 4;
+	return r;
+}
+"""
 
 
 def run(*a, **k):
@@ -26,8 +51,14 @@ def build(tar):
     subprocess.run(["tar", "-C", work, "--strip-components=1", "-xf", tar], check=True)
     m = os.path.join(work, "src")
     uid = f"-DFILES_UID={os.getuid()}"
-    subprocess.run(["gcc", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Wno-format-truncation", "-Werror", "-std=gnu11", uid, f"-I{m}", f"-I{m}/optional", "-o", tool,
-                    f"{SRC}/tool.c", f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
+    # Only root may use the attribute of the NAS, and nobody waits half an hour for a bad stick here
+    more = [f"-DIDENTITY=\"{MARK}\"", "-DPATIENCE=2"]
+    bad = os.path.join(work, "bad.c")
+    with open(bad, "w") as f:
+        f.write(BAD_DISK)
+    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread"])):
+        subprocess.run(["gcc", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Wno-format-truncation", "-Werror", "-std=gnu11", uid, *more, f"-I{m}", f"-I{m}/optional", "-o", out,
+                        f"{SRC}/tool.c", f"{SRC}/usb.c", *wrap, f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
 
 
 def partitions():
@@ -135,56 +166,263 @@ def signatures():
     assert "has no key" in run(tool, "verify", f"{work}/no-such-file", f"{work}/key.up").stderr
 
 
+class Sticks:
+    """A folder of the NAS, and folders that are USB sticks"""
+
+    def __init__(self, name):
+        self.nas, self.status = f"{work}/{name}/nas/USB copies", f"{work}/{name}/status"
+        self.dir = f"{work}/{name}"
+        os.makedirs(f"{self.dir}/nas")
+
+    def stick(self, name):
+        os.makedirs(f"{self.dir}/{name}", exist_ok=True)
+        return f"{self.dir}/{name}"
+
+    def copy(self, *sticks, program=None, **env):
+        """sticks: (folder, identity, name). -> what the page gets"""
+        args = [x for s in sticks for x in s]
+        x = run(program or tool, "copy", self.status, self.nas, *args, env=dict(os.environ, TZ="UTC0", **env))
+        assert "Sanitizer" not in x.stderr and "runtime error" not in x.stderr, x.stderr
+        j = json.load(open(self.status, encoding="utf-8"))
+        assert (x.returncode == 0) == (j["state"] == "done" and not j["failed"]), (x, j)
+        return j
+
+    def older(self, stick):
+        """path -> content of everything in Older versions, without the date"""
+        top = f"{self.nas}/{stick}/Older versions"
+        return sorted((os.path.relpath(os.path.join(d, f), top).split("/", 1)[1], open(os.path.join(d, f), "rb").read()) for d, _, fs in os.walk(top) for f in fs)
+
+
+def put(path, content, time=1_700_000_000):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(content)
+    os.utime(path, (time, time))
+
+
+def counts(j):
+    return tuple(j[k] for k in ("files", "changed", "same", "skipped", "failed"))
+
+
 def copy():
-    a, b, st = f"{work}/stick", f"{work}/nas", f"{work}/status"
-    os.makedirs(f"{a}/deep/er")
-    os.makedirs(b)
-    open(f"{a}/deep/er/file", "wb").write(os.urandom(700000))
-    open(f"{a}/empty", "wb").close()
+    s = Sticks("copy")
+    a, big = s.stick("a"), os.urandom((21 << 20) + 5)
+    one = (a, "vfat 1234", "KINGSTON")
+    put(f"{a}/deep/er/file", os.urandom(700000))
+    put(f"{a}/deep/big", big)
+    put(f"{a}/deep/chunk", os.urandom(1 << 20))
+    put(f"{a}/empty", b"")
+    put(f"{a}/zeros", bytes(3 << 20))
+    os.makedirs(f"{a}/nothing in it")
+    put(f"{a}/deep/System Volume Information/mine", b"only at the top it is not mine")
+    put(f"{a}/System Volume Information/x", b"x")
+    put(f"{a}/.Spotlight-V100/x", b"x")
     os.symlink("/etc/passwd", f"{a}/link")
     os.symlink("/etc", f"{a}/dirlink")
     os.mkfifo(f"{a}/pipe")
-    x = run(tool, "copy", a, f"{b}/new/one", st)
-    j = json.load(open(st))
-    assert x.returncode == 0 and j["state"] == "done" and (j["files"], j["skipped"]) == (2, 3), (x, j)
-    assert run("diff", "-r", f"{a}/deep", f"{b}/new/one/deep").returncode == 0
-    assert sorted(os.listdir(f"{b}/new/one")) == ["deep", "empty"]
-    assert os.stat(st).st_mode & 0o777 == 0o644, "status file can be written by others"
-    assert os.stat(f"{b}/new/one/deep/er/file").st_mode & 0o777 == 0o660
-    for d in ("new", "new/one", "new/one/deep"):  # not for other accounts of the NAS
-        assert os.stat(f"{b}/{d}").st_mode & 0o7777 == 0o2770, d
-    x = run(tool, "copy", a, f"{b}/new/one", st)  # an existing folder is never touched
-    assert x.returncode == 1 and json.load(open(st))["state"] == "failed", x
-    os.symlink("/etc", f"{b}/trap")
-    x = run(tool, "copy", a, f"{b}/trap", st)
-    assert x.returncode == 1, "followed a link"
-    # Sparse files stay sparse, unreadable files are named and do not end the copy
+    j = s.copy(one)
+    assert j["state"] == "done" and counts(j) == (6, 0, 0, 3, 0) and j["stick"] == "KINGSTON" and not j["message"], j
+    assert j["bytes"] <= j["total"] + (1 << 20), j
+    home = f"{s.nas}/KINGSTON"
+    assert os.listdir(home) == ["Files"], os.listdir(home)
+    assert run("diff", "-r", f"{a}/deep", f"{home}/Files/deep").returncode == 0
+    assert sorted(os.listdir(f"{home}/Files")) == ["deep", "empty", "nothing in it", "zeros"]
+    assert os.stat(f"{home}/Files/zeros").st_blocks == 0 and open(f"{home}/Files/zeros", "rb").read() == bytes(3 << 20)
+    assert os.stat(s.status).st_mode & 0o777 == 0o644, "status file can be written by others"
+    f = os.stat(f"{home}/Files/deep/er/file")
+    assert f.st_mode & 0o777 == 0o660 and f.st_mtime == 1_700_000_000
+    for d in ("", "KINGSTON", "KINGSTON/Files", "KINGSTON/Files/deep"):  # not for other accounts of the NAS
+        assert os.stat(f"{s.nas}/{d}").st_mode & 0o7777 == 0o2770, d
+
+    # Again: nothing is copied. Then one is new, one other, one gone, one a folder now and one a file
+    before = {p: os.stat(p).st_ino for p in (f"{home}/Files/deep/big", f"{home}/Files/empty")}
+    j = s.copy(one)
+    assert counts(j) == (0, 0, 6, 3, 0) and j["total"] == 0 and before == {p: os.stat(p).st_ino for p in before}, j
+    assert os.listdir(home) == ["Files"]
+    old = open(f"{a}/deep/er/file", "rb").read()
+    put(f"{a}/deep/er/file", b"changed", 1_700_000_100)
+    put(f"{a}/deep/new", b"new")
+    os.unlink(f"{a}/deep/chunk")
+    os.unlink(f"{a}/empty")
+    put(f"{a}/empty/in it", b"now a folder")
+    os.rmdir(f"{a}/nothing in it")
+    put(f"{a}/nothing in it", b"now a file")
+    j = s.copy(one)
+    assert counts(j)[:3] == (2, 2, 3) and j["state"] == "done", j  # new: "new" and "in it"
+    assert s.older("KINGSTON") == [("deep/er/file", old), ("empty", b"")], s.older("KINGSTON")[0][0]
+    assert open(f"{home}/Files/deep/er/file", "rb").read() == b"changed" and os.path.getsize(f"{home}/Files/deep/chunk") == 1 << 20
+    assert open(f"{home}/Files/empty/in it").read() == "now a folder" and open(f"{home}/Files/nothing in it").read() == "now a file"
+
+    # Same size: the time says that it may be different, the content says whether it is
+    was = len(s.older("KINGSTON"))
+    os.utime(f"{a}/deep/big", (1_700_000_500, 1_700_000_500))
+    put(f"{a}/deep/new", b"NEW", 1_700_000_500)
+    j = s.copy(one)
+    assert counts(j)[:2] == (0, 1) and os.stat(f"{home}/Files/deep/big").st_mtime == 1_700_000_500, j
+    assert before[f"{home}/Files/deep/big"] == os.stat(f"{home}/Files/deep/big").st_ino, "copied again without a reason"
+    assert len(s.older("KINGSTON")) == was + 1 and ("deep/new", b"new") in s.older("KINGSTON")
+    # A large one with a change at its end. And somebody has worked with the copy on the NAS: that is kept as well
+    put(f"{a}/deep/big", big[:-1] + b"!", 1_700_000_900)
+    put(f"{home}/Files/deep/new", b"written on the NAS", 1_700_000_901)
+    j = s.copy(one)
+    assert counts(j)[:2] == (0, 2) and {("deep/big", big), ("deep/new", b"written on the NAS")} <= set(s.older("KINGSTON")), j
+    assert open(f"{home}/Files/deep/big", "rb").read() == big[:-1] + b"!"
+    # Deleted on the NAS: it comes again
+    os.unlink(f"{home}/Files/deep/new")
+    assert counts(s.copy(one))[:2] == (1, 0)
+
+
+def whose_stick():
+    s = Sticks("whose")
+    a, b = s.stick("a"), s.stick("b")
+    put(f"{a}/x", b"of a")
+    put(f"{b}/x", b"of b")
+    s.copy((a, "id a", "STICK"))
+    s.copy((b, "id b", "STICK"))
+    assert sorted(os.listdir(s.nas)) == ["STICK", "STICK 2"]
+    # The folder may get another name, and the stick as well
+    os.rename(f"{s.nas}/STICK", f"{s.nas}/From Anna")
+    assert counts(s.copy((a, "id a", "OTHER")))[:3] == (0, 0, 1) and counts(s.copy((b, "id b", "stick")))[:3] == (0, 0, 1)
+    assert sorted(os.listdir(s.nas)) == ["From Anna", "STICK 2"]
+    # An identity that only begins the same
+    s.copy((a, "id", "STICK"))
+    assert sorted(os.listdir(s.nas)) == ["From Anna", "STICK", "STICK 2"]
+    # Two that look the same, together
+    j = s.copy((a, "twin", "TWIN"), (b, "twin", "TWIN"))
+    assert j["files"] == 2 and j["stick"] == "TWIN, TWIN" and open(f"{s.nas}/TWIN/Files/x").read() == "of a" and open(f"{s.nas}/TWIN 2/Files/x").read() == "of b", j
+    assert counts(s.copy((a, "twin", "TWIN"), (b, "twin", "TWIN")))[1:3] in ((0, 2), (2, 0)), "a file got lost"
+    # Names that a folder for Windows cannot have
+    for i, (name, want) in enumerate((("", "USB stick"), ("a/b:c*", "a_b_c_"), ("../..", "USB stick 2"), ("x. .", "x"), ('q"\\', "q__"), ("ä" * 60, "ä" * 24), (" ", "USB stick 3"), ("Recycle bin", "Recycle bin 2"))):
+        os.makedirs(f"{s.nas}/Recycle bin", exist_ok=True)
+        s.copy((a, f"name {i}", name))
+        assert open(f"{s.nas}/{want}/Files/x").read() == "of a", (name, sorted(os.listdir(s.nas)))
+    # Nothing on it: no folder. A part that cannot be read is named
+    os.makedirs(f"{s.stick('c')}/System Volume Information")
+    before = os.listdir(s.nas)
+    assert counts(s.copy((s.stick("c"), "c", "EMPTY"))) == (0,) * 5 and before == os.listdir(s.nas)
+    j = s.copy((a, "id a", "A"), ("-", "", "partition 2"))
+    assert j["state"] == "done" and j["failed"] == 1 and j["message"] == "Could not be copied: partition 2.", j
+
+
+def hostile():
+    s = Sticks("hostile")
+    a = s.stick("a")
+    one = (a, "h", "H")
+    # Links on the NAS are never followed
+    os.makedirs(f"{s.dir}/outside")
+    put(f"{a}/d/x", b"x")
+    put(f"{a}/f", b"f")
+    s.copy(one)
+    shutil.rmtree(f"{s.nas}/H/Files/d")
+    os.symlink(f"{s.dir}/outside", f"{s.nas}/H/Files/d")
+    os.unlink(f"{s.nas}/H/Files/f")
+    os.symlink(f"{s.dir}/outside/f", f"{s.nas}/H/Files/f")
+    j = s.copy(one)
+    assert os.listdir(f"{s.dir}/outside") == [] and open(f"{s.nas}/H/Files/d/x").read() == "x" and open(f"{s.nas}/H/Files/f").read() == "f", j
+    os.rename(s.nas, s.nas + " real")
+    os.symlink(f"{s.dir}/outside", s.nas)
+    assert s.copy(one)["state"] == "failed" and os.listdir(f"{s.dir}/outside") == []
+    os.unlink(s.nas)
+    os.rename(s.nas + " real", s.nas)
+    # Deeper than anybody needs: named, not left out without a word
+    deep = f"{a}/" + "/".join(["n"] * 70)
+    put(f"{deep}/x", b"x")
+    j = s.copy(one)
+    assert j["failed"] == 1 and j["state"] == "done" and "Could not be copied: n." in j["message"], j
+    shutil.rmtree(f"{a}/n")
+    # Sparse files stay sparse, and their holes are neither read nor counted
     with open(f"{a}/huge", "wb") as f:
-        f.truncate(50 << 30)
-        f.seek(20 << 30)
+        f.truncate(3 << 40)
+        f.seek((2 << 40) + 5)
         f.write(b"in the middle")
-    bad = 'a"b\\c\n\xe4' if os.getuid() else None
-    if bad:
-        for i in range(7):
-            p = os.path.join(a, f"locked {i} ä {bad if i == 0 else ''}")
-            open(p, "wb").close()
-            os.chmod(p, 0)
-    x = run(tool, "copy", a, f"{b}/two", st)
-    j = json.load(open(st, encoding="utf-8"))
-    assert j["state"] == "done" and j["files"] == 3, (x, j)
-    if bad:
-        assert j["failed"] == 7 and "locked" in j["message"] and "ä" in j["message"] and j["message"].endswith("and 2 more.") and x.returncode == 1, j
-    got = os.stat(f"{b}/two/huge")
-    assert got.st_size == 50 << 30 and got.st_blocks * 512 < 1 << 20, "a sparse file was blown up"
-    with open(f"{b}/two/huge", "rb") as f:
-        f.seek(20 << 30)
+    j = s.copy(one)
+    got = os.stat(f"{s.nas}/H/Files/huge")
+    assert j["state"] == "done" and got.st_size == 3 << 40 and got.st_blocks * 512 < 2 << 20 and j["total"] < 1 << 20, (j, got)
+    with open(f"{s.nas}/H/Files/huge", "rb") as f:
+        f.seek((2 << 40) + 5)
         assert f.read(13) == b"in the middle"
+    os.unlink(f"{a}/huge")
+    # Names: strange ones, long ones, and those that would upset the page
+    names = ["trailing. ", "CON", "a:b", "ü" * 127, "x" * 255, "new\nline", 'quo"te\\', "\U0001f600", "-rf"]
+    for n in names:
+        put(f"{a}/names/{n}", n.encode())
+    os.close(os.open(f"{a}/names/".encode() + b"\xff\xfe", os.O_CREAT | os.O_WRONLY))
+    j = s.copy(one)
+    assert j["files"] == len(names) + 1 and not j["failed"], j
+    assert run("diff", "-r", f"{a}/names", f"{s.nas}/H/Files/names").returncode == 0
+    # Unreadable files are named and do not end the copy. What is on the NAS already stays
+    if os.getuid():
+        for i in range(7):
+            p = os.path.join(a, f"locked {i} ä " + ('a"b\\c\n\udce4' if i == 0 else ""))
+            put(p, b"x")
+            os.chmod(p, 0)
+        os.chmod(f"{a}/f", 0)
+        os.utime(f"{a}/f", (5, 5))
+        put(f"{a}/zz", b"after them")
+        j = s.copy(one)
+        assert j["state"] == "done" and j["failed"] == 8 and "ä" in j["message"] and j["message"].endswith(" and 3 more."), j
+        assert open(f"{s.nas}/H/Files/f").read() == "f" and open(f"{s.nas}/H/Files/zz").read() == "after them"
+
+
+def many():
+    s = Sticks("many")
+    a = s.stick("a")
+    for i in range(3000):
+        put(f"{a}/{i % 7}/{i % 50}/{i}.txt", b"%d" % i * (i % 400))
+    one = (a, "m", "MANY")
+    assert counts(s.copy(one)) == (3000, 0, 0, 0, 0)
+    assert run("diff", "-r", a, f"{s.nas}/MANY/Files").returncode == 0
+    for i in range(0, 3000, 10):
+        put(f"{a}/{i % 7}/{i % 50}/{i}.txt", b"other %d" % i, 1_700_001_000)
+    assert counts(s.copy(one)) == (0, 300, 2700, 0, 0) and len(s.older("MANY")) == 300
+    assert run("diff", "-r", a, f"{s.nas}/MANY/Files").returncode == 0
+
+
+def goes_wrong():
+    s = Sticks("wrong")
+    a = s.stick("a")
+    one = (a, "w", "W")
+    # What is read back is different: such a file never gets its name, and nothing after it is copied
+    put(f"{a}/large", os.urandom(12 << 20))
+    for n in (1, 5, 12):
+        j = s.copy(one, program=tool + "-bad", FLIP=str(n))
+        assert j["state"] == "failed" and "not the same" in j["message"] and os.listdir(f"{s.nas}/W/Files") == [], (n, j)
+    for i in range(9):
+        put(f"{a}/small{i}", b"small %d" % i)
+    os.unlink(f"{a}/large")
+    j = s.copy(one, program=tool + "-bad", FLIP="4")
+    assert j["state"] == "failed" and os.listdir(f"{s.nas}/W/Files") == [], j
+    assert counts(s.copy(one)) == (9, 0, 0, 0, 0)
+    # A stick that is dying does not keep the NAS busy for ever. What was good before is complete
+    for i in range(9):
+        put(f"{a}/bad{i}", b"x")
+    j = s.copy(one, program=tool + "-bad", SLOW="1")
+    assert j["state"] == "failed" and "hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    # Killed at any moment: every file on the NAS is whole, and the next copy brings the rest
+    put(f"{a}/large", os.urandom(40 << 20))
+    for i in range(400):
+        put(f"{a}/k/{i}", b"%d" % i * 1000)
+    r = random.Random(3)
+    for n in range(12):
+        s.nas = f"{s.dir}/nas/killed{n}"
+        p = subprocess.Popen([tool, "copy", s.status, s.nas, *one], stderr=subprocess.DEVNULL)
+        time.sleep(r.random() * 0.6)
+        p.kill()
+        p.wait()
+        for d, _, files in os.walk(f"{s.nas}/W/Files"):
+            for f in files:
+                p = os.path.join(d, f)
+                assert open(p, "rb").read() == open(os.path.join(a, os.path.relpath(p, f"{s.nas}/W/Files")), "rb").read(), f"{p} is not whole"
+        assert s.copy(one)["state"] == "done" and run("diff", "-r", a, f"{s.nas}/W/Files").returncode == 0
+        shutil.rmtree(s.nas)
 
 
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy):
+        for f in (partitions, signatures, copy, whose_stick, hostile, many, goes_wrong):
+            if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
+                continue
             f()
             print("ok   ", f.__name__)
     finally:
