@@ -123,6 +123,7 @@ if [ -e $run/usb-press ]; then
 	}
 	if [ "$only" = new ] && inside "$names" "$now"; then
 		mv $run/usb-press $run/usb-press-done
+		rm -f $run/usb.json # it says "done", which would stay if the next one dies at once
 		exec "$0" pressed
 	fi
 	if [ -z "$now" ] || { [ -z "$only" ] && inside "$now" "$names"; }; then rm -f $run/usb-press; fi

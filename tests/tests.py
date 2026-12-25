@@ -5989,6 +5989,13 @@ def usb_press(s):
     check(n.wait(lambda: usb_told(n), 300), "the press is lost, because something else was running")
     check(usb_told(n)["ok"] and "Nothing new on VERA" in usb_told(n)["text"], f"{usb_told(n)}")
     n.pull_stick(at)
+    # The second pass dies before it has said a word. What the first one has said is no answer to the press
+    n.sh(f"rm -rf '{COPIES}/VERA'; mv {PACK}feather-tool {PACK}feather-tool.real; cat > {PACK}feather-tool; chmod 755 {PACK}feather-tool",
+         data=f'#!/bin/sh\n[ "$1" != copy ] || [ ! -e /run/feather/usb-press-done ] || exit 137\nexec {PACK}feather-tool.real "$@"\n'.encode())
+    at, j, told = usb_after(n, in_the_middle, 900)
+    check(n.sh("ls /run/feather | grep usb-press-done || true"), "there was no second pass, so this shows nothing")
+    check(not told["ok"] and "Do not empty" in told["text"], f"the second pass has died: {j} {told}")
+    n.pull_stick(at)
 
 
 @test("USB sticks: the folder of a stick is deleted on the page while it is copied")
