@@ -90,12 +90,22 @@ fn clock_is_right(env: &Env, made: u64, waited: Duration) -> bool {
 /// The kernel encrypts in workers of its own. They get what is left when nobody else wants the processor, so file copies go
 /// first. The first line needs `kernel/patches/vpn`. A new server has a new thread, so this comes after each change.
 fn step_back(env: &Env) {
-    let _ = fs::write(env.path("/sys/devices/virtual/workqueue/wg-crypt-wg0/nice"), "19");
+    pace(env, 19);
+}
+
+/// Before the tunnel leads to another server or goes. The kernel waits then for all that is still in the queue of the encryption, and nobody
+/// else can ask or change anything of the network meanwhile. Behind file copies, with the lowest priority, that could take a minute
+fn hurry(env: &Env) {
+    pace(env, 0);
+}
+
+fn pace(env: &Env, nice: i32) {
+    let _ = fs::write(env.path("/sys/devices/virtual/workqueue/wg-crypt-wg0/nice"), nice.to_string());
     for e in fs::read_dir(env.path("/proc")).into_iter().flatten().flatten() {
         let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
         if env.read(&format!("/proc/{p}/comm")).is_some_and(|c| c.starts_with("napi/wg0-")) {
             // SAFETY: no pointers.
-            unsafe { libc::setpriority(libc::PRIO_PROCESS as _, p, 19) };
+            unsafe { libc::setpriority(libc::PRIO_PROCESS as _, p, nice) };
         }
     }
 }
@@ -292,6 +302,7 @@ impl Watch<'_> {
             let same = env.read(super::SERVER).is_some_and(|s| s.split_whitespace().next() == Some(&to));
             env.write(super::SERVER, &if met && same { to + MET } else { to }, 0o600, None)?;
             wall::answers(env, Some((peer.at, s.port)))?;
+            hurry(env);
             self.room.set_peer(Some(&peer)).map_err(odd)?;
             Ok(())
         })();
@@ -492,6 +503,7 @@ fn sleep_for_ever() -> ! {
 /// Nothing chosen: there is no room, and nothing to do
 fn idle(env: &Env) -> Res<()> {
     if let Ok(r) = Room::look(&env.root) {
+        hurry(env);
         r.close(&env.root);
     }
     let _ = wall::answers(env, None);
@@ -502,6 +514,7 @@ fn idle(env: &Env) -> Res<()> {
 /// Without VPN: only the name servers of the router have to be followed
 fn open(env: &Env) -> Res<()> {
     if let Ok(r) = Room::look(&env.root) {
+        hurry(env);
         r.close(&env.root);
     }
     let _ = wall::answers(env, None);
@@ -539,6 +552,7 @@ fn vpn(env: &Env) -> Res<()> {
     let room = Room::open(&env.root).map_err(odd)?;
     guard(env, &room);
     let Some(t) = conf else {
+        hurry(env);
         let _ = (room.no_tunnel(), wall::answers(env, None));
         publish(env, &plain_state("off", "No VPN is set up, so torrents wait."), &mut String::new());
         loop {
@@ -551,6 +565,7 @@ fn vpn(env: &Env) -> Res<()> {
     let _ = env.run("sv", &["up", "torrents"], super::SHORT);
     let whose = super::who(Some(&t));
     if env.read(super::TUNNEL_OF).as_deref() != Some(&whose) {
+        hurry(env);
         room.no_tunnel().map_err(odd)?;
     }
     let began = Instant::now();
