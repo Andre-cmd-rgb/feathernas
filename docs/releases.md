@@ -42,8 +42,17 @@ file that fits no line of `KINDS` counts for every test.
 aside while it runs. The tests that only need such a NAS go on from there, which takes a second instead of two minutes. A few always
 make their own, see `FROM_SCRATCH`. The slowest one waits 25 minutes in real time until the NAS gives up on a bad update.
 
-**What branches share:** finished packages and compiled kernels, by a key of everything that they are made from (`shared.sh`). Never
-used for a release.
+**What is not built twice:** finished packages, both kernels, the web programs, and the images of the older versions, if an earlier run
+on any branch has made them (`shared.sh`). Never for a release. Each has a key of everything that it is made from and with: files,
+settings, the container and the exact version of every compiler in it. A new input belongs into that key.
+
+| What | Key | Built again after a change of |
+|---|---|---|
+| packages and their compiler | `buildroot.sh keys` | `rootfs/`, but not of what is only added to them: `overlay`, `users.txt`, `post-build.sh` |
+| `feather-tools/src` | a list of checksums in `rootfs/build.sh` | itself, 2 s |
+| the kernels | `kernels.sh key` | `kernel/`, the kernel's version. `ccache` then has the files that are still the same |
+| web programs | `web.sh key` | `web/`, but not of `web/tests` |
+| older versions | `older.sh keys` | patches of the emulator's kernel, the last release |
 
 **The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
 - **2026.12.24.4**, the oldest one that is still on a NAS, built from its commit.
