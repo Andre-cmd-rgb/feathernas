@@ -929,6 +929,56 @@ def page_cut(s):
         n.sh("echo frozen > /sys/block/md0/md/sync_action")
 
 
+@test("What was deleted waits 30 days in the recycle bin, also a whole folder, and then it goes")
+def bin_days(s):
+    n = s.fresh("bindays")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    check(n.reachable(), "SSH")
+    b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=False)
+    base, day = "/srv/data/Our photos", 0
+
+    def page(word, path, name, **more):
+        body = urllib.parse.urlencode([("do", word), ("path", path), ("name", name), *more.items()], quote_via=urllib.parse.quote).encode()
+        r = urllib.request.Request(b.base + "/api/files", data=body, headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        with urllib.request.urlopen(r, timeout=300) as a:
+            # Work that takes longer first says how far it is, one line each time
+            j = json.loads(a.read().decode().strip().split("\n")[-1])
+        check(j.get("ok") is True, f"{word} {path} {name}: {j}")
+
+    def smb(commands):
+        out = n.smb(commands, user=f"robin%{PW}", share="Our photos")
+        check(n.code == 0 and "NT_STATUS" not in out, f"{commands}: {out}")
+
+    def tidied(days):
+        """That many days later. What is in the bin after the tidying"""
+        nonlocal day
+        day += days
+        n.sh(f"date -u -s @{int(time.time()) + day * 86400}; /usr/lib/feather/feather-ctl tidy")
+        return set(n.sh(f"cd '{base}/Recycle bin' && find . -type f | sort").splitlines())
+    with open(os.path.join(n.work, "x"), "w") as f:
+        f.write("x")
+    all_ = {"./Trip/a.jpg", "./Trip/deep/b.jpg"}
+    smb("mkdir Trip; mkdir Trip/deep; put x Trip/a.jpg; put x Trip/deep/b.jpg")
+    page("del", "Our photos", "Trip", how="bin")
+    check(tidied(1) == all_, "one day later")
+    page("back", "Our photos/Recycle bin", "Trip")
+    check(tidied(40) == set(), "not everything was taken out")
+    # Dragged into the bin as a whole. Its files have not been touched for 40 days, but that is not when they were deleted
+    smb('rename Trip "Recycle bin/Trip"')
+    for days in (0, 1, 27):
+        there = tidied(days)
+        check(there == all_, f"deleted less than 30 days ago, and only this is left: {there}")
+    check(tidied(5) == set(), "after more than 30 days they are still there")
+    # Something is deleted from the same folder and beside it all the time, and still it gets empty
+    smb("mkdir Used")
+    for i in range(8):
+        smb(f"put x Used/{i}; del Used/{i}; mkdir Beside{i}; put x Beside{i}/x; del Beside{i}/x")
+        tidied(1)  # a new folder counts from here on
+        there = tidied(6)
+    check(there == {f"./{x}" for i in range(4, 8) for x in (f"Used/{i}", f"Beside{i}/x")}, f"a week between two files, 56 days: {there}")
+
+
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
 def web_qnap(s):
     n = s.fresh("webqnap")
