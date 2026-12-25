@@ -66,8 +66,16 @@ ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
 """
 
 
+PACKAGES = {"mkfs.vfat": "dosfstools", "mkfs.exfat": "exfatprogs", "mkntfs": "ntfs-3g", "mke2fs": "e2fsprogs", "sfdisk": "fdisk"}
+
+
 def run(*a, **k):
-    return subprocess.run(a, capture_output=True, text=True, **k)
+    try:
+        return subprocess.run(a, capture_output=True, text=True, **k)
+    except FileNotFoundError:
+        if a[0] not in PACKAGES:
+            raise
+        raise SystemExit(f"FAILED: {a[0]} is not on this computer. On Debian and Ubuntu it is in the package {PACKAGES[a[0]]}") from None
 
 
 def build(tar):
@@ -505,45 +513,42 @@ def unclean():
         patch(p, at, old)
         assert says(p) == 0, p
     word = lambda p, at, n=2: int.from_bytes(open(p, "rb").read()[at:at + n], "little")
-    if shutil.which("mkfs.vfat"):
-        p = image("fat32", "mkfs.vfat", "-F", "32")
-        table = word(p, 14) * word(p, 11)
-        flag(p, 65, b"\1", 1)
-        flag(p, table + 4, (word(p, table + 4, 4) & ~(1 << 27)).to_bytes(4, "little"), 1)
-        p = image("fat16", "mkfs.vfat", "-F", "16")
-        flag(p, 37, b"\1", 1)
-        flag(p, word(p, 14) * word(p, 11) + 2, b"\xff\x7f", 1)
-        assert says(image("fat12", "mkfs.vfat", "-F", "12", mb=2)) == 0
-    if shutil.which("mkfs.exfat"):
-        flag(image("exfat", "mkfs.exfat"), 106, b"\2", 1)
+    p = image("fat32", "mkfs.vfat", "-F", "32")
+    table = word(p, 14) * word(p, 11)
+    flag(p, 65, b"\1", 1)
+    flag(p, table + 4, (word(p, table + 4, 4) & ~(1 << 27)).to_bytes(4, "little"), 1)
+    p = image("fat16", "mkfs.vfat", "-F", "16")
+    flag(p, 37, b"\1", 1)
+    flag(p, word(p, 14) * word(p, 11) + 2, b"\xff\x7f", 1)
+    assert says(image("fat12", "mkfs.vfat", "-F", "12", mb=2)) == 0
+    flag(image("exfat", "mkfs.exfat"), 106, b"\2", 1)
     p = image("ext4", "mke2fs", "-q", "-F", "-t", "ext4")
     flag(p, 1024 + 96, (word(p, 1024 + 96, 4) | 4).to_bytes(4, "little"), 2)
     flag(p, 1024 + 58, b"\3\0", 1)
-    if shutil.which("mkntfs"):
-        p = image("ntfs", "mkntfs", "-q", "-F")
-        raw = open(p, "rb").read()
-        cluster = word(p, 11) * raw[13]
-        mft = word(p, 48, 8) * cluster
-        attribute = lambda n, kind: next(i for i in range(mft + n * 1024 + word(p, mft + n * 1024 + 20), mft + n * 1024 + 1000, 8) if raw[i:i + 4] == kind.to_bytes(4, "little"))
-        v = attribute(3, 0x70)
-        flag(p, v + word(p, v + 20) + 10, b"\1\0", 1)
-        a = attribute(2, 0x80)
-        run_at = a + word(p, a + 32)
-        few, much = raw[run_at] & 15, raw[run_at] >> 4
-        log = int.from_bytes(raw[run_at + 1 + few:run_at + 1 + few + much], "little") * cluster
-        page = lambda lsn, used, flags: b"RSTR" + bytes(20) + (48).to_bytes(2, "little") + bytes(22) + lsn.to_bytes(8, "little") + bytes(4) + used.to_bytes(2, "little") + flags.to_bytes(2, "little")
-        for first, second, want in (((5, 0, 0), None, 1), ((5, 0, 2), None, 0), ((5, 0xffff, 0), None, 0), ((5, 0, 0), (9, 0xffff, 0), 0), ((9, 0, 0), (5, 0, 2), 1), ((5, 0, 2), (9, 0, 0), 1)):
-            old = patch(p, log, page(*first)), patch(p, log + 4096, page(*second) if second else b"\xff" * 64)
-            assert says(p) == want, (first, second, says(p))
-            patch(p, log, old[0]), patch(p, log + 4096, old[1])
-        # Damaged in any place: no crash, and never "refused"
-        r = random.Random(4)
-        for _ in range(150):
-            at = mft + 2048 + r.randrange(2048) if r.random() < .8 else r.randrange(90)
-            old = patch(p, at, bytes([r.randrange(256)]))
-            x = run(tool, "unclean", p)
-            assert x.returncode in (0, 1) and not x.stderr, (at, x)
-            patch(p, at, old)
+    p = image("ntfs", "mkntfs", "-q", "-F")
+    raw = open(p, "rb").read()
+    cluster = word(p, 11) * raw[13]
+    mft = word(p, 48, 8) * cluster
+    attribute = lambda n, kind: next(i for i in range(mft + n * 1024 + word(p, mft + n * 1024 + 20), mft + n * 1024 + 1000, 8) if raw[i:i + 4] == kind.to_bytes(4, "little"))
+    v = attribute(3, 0x70)
+    flag(p, v + word(p, v + 20) + 10, b"\1\0", 1)
+    a = attribute(2, 0x80)
+    run_at = a + word(p, a + 32)
+    few, much = raw[run_at] & 15, raw[run_at] >> 4
+    log = int.from_bytes(raw[run_at + 1 + few:run_at + 1 + few + much], "little") * cluster
+    page = lambda lsn, used, flags: b"RSTR" + bytes(20) + (48).to_bytes(2, "little") + bytes(22) + lsn.to_bytes(8, "little") + bytes(4) + used.to_bytes(2, "little") + flags.to_bytes(2, "little")
+    for first, second, want in (((5, 0, 0), None, 1), ((5, 0, 2), None, 0), ((5, 0xffff, 0), None, 0), ((5, 0, 0), (9, 0xffff, 0), 0), ((9, 0, 0), (5, 0, 2), 1), ((5, 0, 2), (9, 0, 0), 1)):
+        old = patch(p, log, page(*first)), patch(p, log + 4096, page(*second) if second else b"\xff" * 64)
+        assert says(p) == want, (first, second, says(p))
+        patch(p, log, old[0]), patch(p, log + 4096, old[1])
+    # Damaged in any place: no crash, and never "refused"
+    r = random.Random(4)
+    for _ in range(150):
+        at = mft + 2048 + r.randrange(2048) if r.random() < .8 else r.randrange(90)
+        old = patch(p, at, bytes([r.randrange(256)]))
+        x = run(tool, "unclean", p)
+        assert x.returncode in (0, 1) and not x.stderr, (at, x)
+        patch(p, at, old)
 
 
 def idle():
