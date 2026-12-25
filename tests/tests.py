@@ -58,6 +58,18 @@ def note(name, value):
     print(f"      {name}: {value}", flush=True)
 
 
+def not_running(n):
+    """The services that are down or end again and again. One may just begin anew: until the time is known, the time service does so
+    every minute, on purpose. So each one has to be up for 5 s at once, in one of the looks of 10 s"""
+    bad = []
+    for _ in range(11):
+        bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if int((re.match(r"run: \S+ \(pid \d+\) (\d+)s", x) or [0, -1])[1]) < 5]
+        if not bad:
+            break
+        time.sleep(1)
+    return bad
+
+
 def test(title):
     def wrap(f):
         TESTS.append((title, f))
@@ -827,8 +839,8 @@ def files_on_the_page(s, n, b):
     check(set(names()) == {"bild.bin"} and not deleted() and not n.sh(f"ls '{base}/Recycle bin'"), f"left over: {names()} {old}")
     mem = n.sh("for p in $(pidof feather-ctl featherd); do echo $(tr '\\0' ' ' < /proc/$p/cmdline) $(grep VmRSS /proc/$p/status); done")
     note("Memory of the page's programs", mem.replace("\n", ", "))
-    bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if not x.startswith("run:")]
-    check(not bad, f"services not running: {bad}")
+    bad = not_running(n)
+    check(not bad, f"services not running, or not for long: {bad}")
 
 
 @test("Setup in the browser with two blank disks")
@@ -1361,8 +1373,8 @@ def setup(s):
     st = s.status()
     check(st["state"] == "ok" and st["mode"] == "mirror", f"status {st}")
     check(n.sh("mountpoint /srv/data; stat -c %U /srv/data/Files").endswith("feather-files"), "share folder is missing")
-    bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if not x.startswith("run:")]
-    check(not bad, f"services not running: {bad}")
+    bad = not_running(n)
+    check(not bad, f"services not running, or not for long: {bad}")
     restarts = n.sh("for s in /etc/sv/*; do cat $s/supervise/stat; done | sort | uniq -c")
     note("Services", restarts)
     check(n.reachable(), "unreachable")
