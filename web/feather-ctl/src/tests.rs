@@ -1097,6 +1097,28 @@ mod with_programs {
         assert_eq!(everything(&t), before);
     }
 
+    /// The downloads belong to a program that speaks with strangers. It must not keep the accounts of a wrong login alive
+    #[test]
+    fn downloads_that_do_not_end_keep_no_account() {
+        let t = prepared("stubborn-loads");
+        let before = everything(&t);
+        claim(&t, 1000);
+        t.run("user|add|eva|A=write", "12345678\n").unwrap();
+        t.put("/etc/sv/torrents/run", "");
+        t.put(feather_common::torrents::CONF, "on = yes\n");
+        t.put("/stubborn", "torrents\n");
+        press(&t, 1100, 1, 4);
+        t.put("/proc/uptime", "1104.0 1.0\n");
+        assert!(ops::button(&t.0, t.0.uptime(), &|| ()).is_err(), "nobody says that it worked");
+        assert!(!t.read(USERS).contains("eva") && !t.read(CONF).contains("eva"));
+        assert!(t.0.has("/etc/feather/claimed") && t.0.has("/run/feather/alerts/start-over"));
+        restart(&t, 2);
+        fs::remove_file(t.0.path("/stubborn")).unwrap();
+        claim(&t, 1200);
+        assert!(!press(&t, 1300, 1, 5));
+        assert_eq!(everything(&t), before);
+    }
+
     #[test]
     fn without_an_owner_the_page_gets_almost_nothing() {
         let c = |args: &str| crate::serve::without_owner(&Cmd::parse(&args.split('|').collect::<Vec<_>>()).unwrap());

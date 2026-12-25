@@ -10,9 +10,10 @@ Thank you for looking. The most useful things right now:
 your network port. And no QNAP software: it is not ours to share.
 
 ## Rules
-- **Never write to the flash memory** outside the one place that does it now, `flash_put` in `boot/qts/lib.sh`.
+- **Never write to the flash memory** outside the places that do it now: `flash_put` in `boot/qts/lib.sh` and in `boot/common/flash.sh`, and
+  `settings`, which has blocks of its own there once our system is installed in it.
 - **No speed without a measurement on the real NAS.** Say if a number comes from the emulator or is an estimate.
-- **Keep it small.** The image may have 14 MB at most and has less than 6 today. Every new program and crate needs a reason,
+- **Keep it small.** The image may have 6.5 MB at most (`FLASH_COPY_BYTES` in `boot/layout.conf`) and has less than 6 today. Every new program and crate needs a reason,
   in the README next to it.
 - Plain, short English, in the code and on the page.
 - Nothing is downloaded without a fixed version and a checksum.

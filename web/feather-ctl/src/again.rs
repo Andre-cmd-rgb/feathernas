@@ -236,8 +236,10 @@ fn stop(env: &Env, service: &str) -> Res<()> {
     if env.tool("sv").is_none() {
         return Ok(());
     }
+    // Transmission says goodbye to its trackers first, and gets as long for it as at a shutdown
+    let wait = if service == "torrents" { "20" } else { "7" };
+    env.run("sv", &["-w", wait, "force-stop", service], SHORT + Duration::from_secs(10));
     let end = Instant::now() + Duration::from_secs(5);
-    env.run("sv", &["-w", "7", "force-stop", service], SHORT);
     loop {
         if env.run("sv", &["status", service], SHORT).is_some_and(|r| r.out.starts_with("down:")) {
             return Ok(());
@@ -293,13 +295,16 @@ pub fn finish(env: &Env) -> Res<()> {
 
 fn put_back(env: &Env, before: &Json) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
+    const LOADS: [&str; 3] = [SWITCH, WAY, vpn::CONF];
     let mut changed = vec![];
     let same = |f: &str| before.get(f).as_str() == env.read(f).as_deref();
-    let downloads = env.has("/etc/sv/torrents") && ![SWITCH, WAY, vpn::CONF].into_iter().all(same);
-    if downloads {
-        stop(env, "torrents")?;
-    }
+    let downloads = env.has("/etc/sv/torrents") && !LOADS.into_iter().all(same);
+    // If that does not work, the accounts and their access go back all the same
+    let ended = if downloads { stop(env, "torrents") } else { Ok(()) };
     for f in KEPT {
+        if ended.is_err() && LOADS.contains(&f) {
+            continue;
+        }
         let (old, now) = (before.get(f).as_str(), env.read(f));
         if old == now.as_deref() {
             continue;
@@ -315,7 +320,7 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
             None => fs::remove_file(env.path(f)).map_err(|e| failed(f, &e))?,
         }
     }
-    if downloads {
+    if downloads && ended.is_ok() {
         // The tunnel of that login goes with it. It is over before anything of the torrents can start again
         env.run("sv", &["-w", "7", "force-restart", "vpn"], SHORT);
         let _ = torrents::publish(env);
@@ -339,5 +344,5 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
             return Err(format!("{f} is not as it was.").into());
         }
     }
-    Ok(())
+    ended
 }
