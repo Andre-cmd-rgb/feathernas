@@ -6,8 +6,9 @@ broken request would push that out, and anybody in the network could cause it. S
 - Whatever belongs to one request, login or connection is for debugging only (-v).
 - A mistake in one of the files comes once for each time that they are read, however many lines have it. As long as a file cannot
   be opened, each request makes the program try again. All these tries count as one.
-- A worker that ends again and again is started every 20 seconds, not every second.
-- With KSMBD_QUIET_SECONDS nothing is written for so long after the start. "run" sets it if the start before has just failed.
+- What ends the program still says why.
+- A worker that ends again and again is started every 20 seconds, not every second. That wait ends at once if the program is told to end.
+- With KSMBD_QUIET_SECONDS nothing is written for so long after the start. "run" sets it for most starts of a loop, see "finish".
 
 --- a/include/tools.h
 +++ b/include/tools.h
@@ -69,15 +70,6 @@ broken request would push that out, and anybody in the network could cause it. S
  	return NL_SKIP;
  }
  
-@@ -234,7 +234,7 @@ int ipc_process_event(const sigset_t *sigmask)
- 
- 	ret = nl_recvmsgs_default(sk);
- 	if (ret < 0)
--		pr_err("nl_recv() failed, check dmesg, error: %s\n",
-+		pr_debug("nl_recv() failed, check dmesg, error: %s\n",
- 		       nl_geterror(ret));
- 	return ret;
- }
 @@ -446,14 +446,14 @@ int ipc_msg_send(struct ksmbd_ipc_msg *msg)
  	hdr = genlmsg_put(nlmsg, getpid(), 0, ksmbd_family_ops.o_id,
  			  0, 0, msg->type, KSMBD_GENL_VERSION);
@@ -106,18 +98,26 @@ broken request would push that out, and anybody in the network could cause it. S
  	if (nlmsg)
 --- a/mountd/mountd.c
 +++ b/mountd/mountd.c
-@@ -335,7 +335,7 @@ static int manager_init(int nodetach)
+@@ -335,7 +335,9 @@ static int manager_init(int nodetach)
  {
  	int signo;
  	sigset_t sigset;
 -	int ret;
 +	int ret, quick = 0;
++	sigset_t endset;
++	struct timespec pause = { 0 };
  
  	for (signo = 1; signo < _NSIG; signo++) {
  		struct sigaction act = {
-@@ -401,10 +401,15 @@ static int manager_init(int nodetach)
+@@ -400,12 +402,29 @@ static int manager_init(int nodetach)
+ 		}
  	}
  
++	sigemptyset(&endset);
++	sigaddset(&endset, SIGINT);
++	sigaddset(&endset, SIGQUIT);
++	sigaddset(&endset, SIGTERM);
++
  	for (;;) {
 +		gint64 start = g_get_monotonic_time();
 +
@@ -127,12 +127,21 @@ broken request would push that out, and anybody in the network could cause it. S
  		switch (ret) {
  		case -ECHILD:
 -			sleep(1);
-+			/* One that never gets far must not fill the log */
-+			sleep(quick++ < 5 ? 1 : 20);
- 			continue;
+-			continue;
++			/*
++			 * One that never gets far must not fill the log.  The
++			 * signals are blocked here, so ask for those that end us
++			 */
++			pause.tv_sec = quick++ < 5 ? 1 : 20;
++			signo = sigtimedwait(&endset, NULL, &pause);
++			if (signo < 0)
++				continue;
++			pr_info("Terminated\n");
++			return 0;
  		default:
  			pr_info("Terminated\n");
-@@ -424,6 +429,8 @@ int mountd_main(int argc, char **argv)
+ 			return ret;
+@@ -424,6 +443,8 @@ int mountd_main(int argc, char **argv)
  	 * full buffer is more than that, and all lines in it would be lost
  	 */
  	setvbuf(stdout, NULL, _IOLBF, 0);
