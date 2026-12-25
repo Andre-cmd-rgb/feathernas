@@ -3,7 +3,23 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
-## Next
+## v1.0.0
+The first version that is published. The number says that everything which a simple file server needs is there. It does not say that it
+is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy of your files somewhere else.
+
+**Not proven yet**
+- Nobody has installed a published version by the guide, and nobody has tried it on a second NAS.
+- Weeks of normal use, copies from many computers at once, and real disks that die or are replaced. All of that has only been seen in the
+  emulator.
+- The copy button with USB sticks, the control of the fan, and the sleep of real disks: the same.
+
+**Not in it**
+- Encryption for the web page, a way in from outside your home, messages by e-mail or on the phone, copies to a backup disk, IPv6, apps.
+- An installer to click. It takes a Linux window and an hour and a half, and it erases the disks.
+- A new password for somebody who has forgotten the login of the page, and a way to begin from nothing, without SSH.
+
+**What is new.** It has everything that stands under v0.7 below, and since then:
+
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
@@ -16,6 +32,9 @@ What people who use or build featherNAS notice. The newest release is at the top
   stay where they are, so that a right does not go to the wrong person.
 - A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
   after signing in again in another tab, and says which file an upload has stopped at.
+- **New pages People, Disks and Settings.** People is one table: who may open or change which folder. A choice counts at once and can be
+  taken back for some seconds. Disks shows the front of the NAS, says what to do with a disk that is missing, new or broken, and how
+  warm each disk was.
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
   opens its curve.
@@ -32,8 +51,14 @@ What people who use or build featherNAS notice. The newest release is at the top
   was started again. They come without the red light. A few stay until you have read them.
 - File sharing, the page and the list of files are started again when they hang.
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
-  for it, or when you pull out both disks. A NAS that is already installed keeps the old order until you change it, see
-  [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas).
+  for it, or when you pull out both disks. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
+  [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas). A minute after the first confirmation the NAS
+  also stores a second copy of its system.
+- Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
+- Copies to the NAS lose far fewer network packets at their beginning.
+- Somebody who is removed on the page People is out at once, also with folders that are still open on their PC.
+- The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
+- Updates have a name, such as v1.0.0. The page shows it with the day it was built.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
@@ -45,13 +70,15 @@ What people who use or build featherNAS notice. The newest release is at the top
 - The clock is right within about a minute after the internet is there, also if that takes long.
 - The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
 - The page warns if the NAS has not been able to look for updates for two weeks.
+- If the NAS is busy and cannot do something right now, it says with what.
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
   longer needed for it.
 - **Every file transfer is signed now.** Windows 11 did that already, older clients that did not are slower than before.
 - **The file server** has twelve corrections from newer Linux. It is steadier when many connect at once: a connection without a login
   ends after 20 seconds, or earlier if somebody else needs the place. A PC that takes back many lock requests, as Office does, keeps
   its connection. There are no guest logins at all any more, also not by the name `nobody`.
-- An [installation guide](docs/install.md) from the backup of the flash memory to the setup in the browser.
+- An [installation guide](docs/install.md) from the backup of the flash memory to the first file in a shared folder, also for a Windows PC,
+  and for a NAS that has had featherNAS before.
 - One command each to check, build and test: `make check`, `make image`, `make test`.
 - The kernel scripts build in `~/.cache/feathernas`, like everything else.
 
