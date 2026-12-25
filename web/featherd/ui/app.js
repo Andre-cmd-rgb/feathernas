@@ -128,10 +128,9 @@ const SILENT = 'The NAS does not answer. Try again.';
 
 // Somebody has signed in again in another tab: the cookie of the browser is a new one, and the token of this page counts no more
 async function renew(used) {
-  try {
-    const now = await (await fetch('/api/hello', { cache: 'no-store', credentials: 'same-origin' })).json();
-    if (me.user && now.user === me.user) me.token = now.token;
-  } catch { /* then it stays as it is */ }
+  let now;
+  try { now = await (await fetch('/api/hello', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(12000) })).json(); } catch { throw new Gone(); }
+  if (me.user && now.user === me.user) me.token = now.token;
   return me.token !== used;
 }
 
@@ -2179,8 +2178,10 @@ const sendFile = (x, tell, again) => new Promise(done => {
   q.upload.onprogress = e => tell(e.loaded);
   q.onload = async () => {
     if (q.status === 401) signedOut();
-    if (q.status === 403 && !again && await renew(used) && !up.stopped) return done(sendFile(x, tell, true));
-    try { done(JSON.parse(q.responseText)); } catch { done({ ok: false, text: SILENT }); }
+    try {
+      if (q.status === 403 && !again && await renew(used) && !up.stopped) return done(sendFile(x, tell, true));
+      done(JSON.parse(q.responseText));
+    } catch { done({ ok: false, text: SILENT }); }
   };
   q.onerror = q.onabort = () => done({ ok: false, text: 'The upload of ' + safe(x.name) + ' was cut off.' });
   q.send(x.file);

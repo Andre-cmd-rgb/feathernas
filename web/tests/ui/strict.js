@@ -110,6 +110,11 @@ async function test() {
 		nas.newer = true; nas.hello.token = 'other'; sent.length = 0; clear(); await go('folders/Photos'); nas.files = () => [head(), ...similar(2), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(400); ok(all('.file[role=option]').length === 2, 'after signing in again in another tab, this one still shows folders', $('main').innerText);
 		nas.hello.token = 'third'; const r = await change(['look', 'sunset']); ok(r.ok && sent.join() === 'look sunset', 'and can change things', [r, sent]); nas.newer = false;
 	});
+	await one('no answer about the token', async () => {
+		await go('home'); clear(); nas.newer = true; nas.hello.token = 'fifth'; const real = window.fetch; window.fetch = (u, o) => u === '/api/hello' ? new Promise((_, no) => o.signal?.addEventListener('abort', () => no(o.signal.reason))) : real(u, o);
+		let r, sentBy; change(['look', 'sunset']).then(x => { r = x; }); upload([{ dir: ['Photos'], name: 'a.jpg', file: new File(['x'], 'a.jpg') }], { path: ['Photos'], bin: true }).then(() => { sentBy = said(); }); await until(() => r && sentBy != null, 16); window.fetch = real;
+		ok(r?.ok === false && /does not answer/.test(r.text) && /does not answer/.test(sentBy), 'if the NAS goes silent just then, a change and an upload say so', [r, sentBy]); await change(['look', 'sunset']); nas.newer = false; clear();
+	});
 	await one('asleep while it restarts', () => windows([1000], async ({ W, nas, run }, name) => {
 		const was = W.document, app = was.querySelector('#app'); run("leaving('The NAS restarts', '', true)"); await wait(4000); ok(W.document.contains(app) && /restarts/.test(app.textContent), name + 'as long as it is still there, the page waits');
 		let again = false; W.addEventListener('pagehide', () => { again = true; }); nas.out = true; await until(() => again, 8); ok(again, name + 'a phone that has slept while the NAS restarted comes back by itself');
