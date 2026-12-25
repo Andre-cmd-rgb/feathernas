@@ -466,12 +466,13 @@ class Neighbour(threading.Thread):
 _next_port = itertools.count(os.getpid() * 101)
 
 
-def give_buttons():
+def give_buttons(event):
     """A program for the emulated NAS. The keyboard of the emulator has no keys for the two buttons on the case, and only the program that asks
-    the kernel for it can change that: F12 is the copy button afterwards, F11 the reset button. No compiler is needed for so little"""
+    the kernel for it can change that: F12 is the copy button afterwards, F11 the reset button. No compiler is needed for so little.
+    The keyboard is /dev/input/event0 or event1. The mouse is the other one: there nothing is changed, and it ends with an error"""
     words = [0xe28f0000, 0xe3a01002, 0xe3a07005, 0xef000000, 0xe1a04000]  # r4 = open(path, O_RDWR)
     pairs = [(0x07, 133), (0x78, 408)]  # scan code, KEY_COPY and KEY_RESTART
-    path = b"/dev/input/event0\0".ljust(20, b"\0")
+    path = f"/dev/input/event{event}".encode().ljust(20, b"\0")
     size = 4 * (5 + 6 * len(pairs) + 3)
     at = lambda: 4 * len(words) + 8  # what "pc" is there
     for i in range(len(pairs)):  # r5 |= ioctl(r4, EVIOCSKEYCODE, pair)
