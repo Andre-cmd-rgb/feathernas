@@ -1312,10 +1312,13 @@ def extra_disk(s):
     s.up()
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     names_ = [x["name"] for x in d["disks"]]
-    check(names_[:2] == ["sda", "sdb"] and "sdd" not in names_, f"{d}")
+    # The kernel looks at all ports at the same time: the disk at the third one may be sdb. So by their serial numbers
+    called = {x["serial"]: x["name"] for x in d["disks"]}
+    check({"FEATHER0", "FEATHER1"} <= set(called) and "sdd" not in names_, f"{d}")
+    note("Names of the disks at the first, second and third port", " ".join(called.get(f"FEATHER{i}", "?") for i in range(3)))
     n.ssh("/usr/lib/feather/disks setup single sdd")
     check(refused(n), f"the USB disk was accepted: {n.code} {n.err}")
-    n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+    n.sh(f"/usr/lib/feather/disks setup mirror {called['FEATHER0']} {called['FEATHER1']}", seconds=400)
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "mirror")
     n.ssh("poweroff")
     check(n.ended() == "off", "did not switch off")
