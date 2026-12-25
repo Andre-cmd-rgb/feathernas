@@ -57,6 +57,7 @@ class Nas:
         for d in ("run/feather", "tmp", "dev", "etc/feather", "lib", "sys/block"):
             os.makedirs(f"{self.t}/{d}")
         self.put("chip", flash)
+        self.put("proc/cpuinfo", "")
         self.put("memory", random.Random(5).randbytes(16))
         self.put("proc/mtd", "dev:    size   erasesize  name\n" + "".join('mtd%d: %08x 00040000 "%s"\n' % (i, s, n) for i, (n, o, s) in enumerate(TABLE)))
         self.put("parts", "".join("%d %d %d\n" % (i, o, s) for i, (n, o, s) in enumerate(TABLE)))
@@ -304,7 +305,7 @@ def steps():
     n.put("img", version(4, works=False))
     check("a version that does not work", (n.ctl("write", 1, n.t + "/img"), n.ctl("try", 1), n.boot()), (0, 0, ("copy 1", 4)))
     check("  the old one is back, and it says so", (n.boot(), n.said("state")["failed"], n.ctl("good"), n.said("state")["failed"]), (("copy 2", 3), "1", 0, "1"))
-    check("  it stays like that", (n.boot(), n.boot(power=True)), (("copy 2", 3), ("copy 2", 3)) if n.mark() == bytes(16) else None)
+    check("  it stays like that", (n.mark(), n.boot(), n.boot(power=True)), (bytes(16), ("copy 2", 3), ("copy 2", 3)))
     n.ctl("good")
     n.put("img", version(5))
     check("  the next update is no failure any more", (n.ctl("write", 1, n.t + "/img"), n.ctl("try", 1), n.boot(), n.ctl("good"), n.said("state")["failed"]), (0, 0, ("copy 1", 5), 0, "0"))
@@ -329,8 +330,8 @@ def steps():
     check("  again: not a second time, but a note", (n.ctl("spare"), n.writes(), "could not be repaired" in n.read("run/feather/notes/flash-copy").decode()), (0, [], True))
     f[F.COPY[1] + 300000] ^= 1
     n.put("chip", bytes(f))
-    check("both copies are damaged: the disks", n.boot()[0], "disk")
-    check("  and that system does not say that it comes from the flash", (n.ctl("running"), n.out), (0, "b a"))
+    check("both copies are damaged: the disks, with the version that was well last", n.boot(), ("disk", 5))
+    check("  and that system does not say that it comes from the flash", (n.ctl("running"), n.out), (0, "a b"))
     n.close()
     # What must be refused
     n = Life(fresh(version(1), version(2)))

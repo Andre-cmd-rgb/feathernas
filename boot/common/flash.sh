@@ -16,7 +16,7 @@ flash_get() { # PART FIRST-BLOCK COUNT: from the chip itself, not from memory (m
 
 flash_ours() { # is our system installed there? Before that, QNAP's files are in all these places
 	[ -n "$(mtd head)" ] || return 1
-	case $(flash_get head 0 1 | $BB dd bs=64 count=1 2> /dev/null | $BB sed -n 1p) in "$FLASH_MAGIC"*) ;; *) return 1 ;; esac
+	case $($BB dd if="/dev/mtd$(mtd head)" bs=64 count=1 2> /dev/null | $BB sed -n 1p) in "$FLASH_MAGIC"*) ;; *) return 1 ;; esac
 }
 
 flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one block, the rest stays erased) and compares it with the chip
@@ -41,7 +41,7 @@ flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one
 
 # --- which copy first ---
 choice() { # 1 or 2
-	[ "$(flash_get choice 0 1 | $BB dd bs=16 count=1 2> /dev/null)" = "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" ] && echo 2 || echo 1
+	[ "$($BB dd if="/dev/mtd$(mtd choice)" bs=16 count=1 2> /dev/null | $BB tr -d '\000')" = "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" ] && echo 2 || echo 1
 }
 choose() { # 1|2. A power cut in the middle leaves "copy 1 first": so both must be good before this
 	[ "$(choice)" != "$1" ] || return 0
@@ -51,7 +51,7 @@ choose() { # 1|2. A power cut in the middle leaves "copy 1 first": so both must 
 }
 
 # --- the copies ---
-copy_head() { flash_get "copy$1" 0 1 | $BB dd bs=64 count=1 2> /dev/null; }
+copy_head() { $BB dd if="/dev/mtd$(mtd "copy$1")" bs=64 count=1 2> /dev/null; }
 copy_name() { copy_head "$1" | $BB dd bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-'; }
 copy_state() { # good, empty (no system there) or damaged. Reads all of it, which takes some seconds. A good one is in $T/copyN then
 	local size
