@@ -102,7 +102,7 @@ class Nas:
             os.makedirs(f"{self.t}/{d}")
         lib = self.t + "/usr/lib/feather/"
         shutil.copy(os.path.join(REPO, "boot/layout.conf"), lib)
-        s, n = re.subn(r"(?<![\w.$/}])/(run|usr/lib|etc|sys|proc|dev(?!/null))/", self.t + r"/\1/", SCRIPT)
+        s, n = re.subn(r"(?<![\w.$/}])/(run|usr/lib|etc|sys|proc|srv|dev(?!/null))/", self.t + r"/\1/", SCRIPT)
         assert n > 30
         for a, b in (('"/$f"', f'"{self.t}/$f"'), ('"/$f/"', f'"{self.t}/$f/"'), ('"/$(dirname', f'"{self.t}/$(dirname'), ("(cd / &&", f"(cd {self.t} &&"), ("tar -C / -cf", f"tar -C {self.t} -cf")):
             assert a in s, a
@@ -119,11 +119,12 @@ dd() {
 	command dd $dd_
 }
 mdadm() { cat %s/mdadm/"${2##*/}" 2> /dev/null; }
+mountpoint() { [ -d "$2" ]; }
 """ % (self.t, self.t, self.t), 1)
         self.write("usr/lib/feather/settings", s)
         self.write("usr/lib/feather/bays", f"#!/bin/sh\ncat {self.t}/bays\n")
         self.write("usr/lib/feather/looking", f"#!/bin/sh\n[ -s {self.t}/looking ] || exit 1\nhead -n 1 {self.t}/looking | sh\nsed -i 1d {self.t}/looking\n")
-        self.write("usr/lib/feather/disk-name", "#!/bin/sh\necho Disk\n")
+        self.write("usr/lib/feather/disk-name", f"#!/bin/sh\n[ $1 != serial ] || {{ cat {self.t}/sys/block/$2/serial; exit; }}\necho Disk\n")
         self.write("bin/dd", DD % (sys.executable, self.t, BLOCK, BLOCK, BLOCK))
         os.mkdir(self.t + "/mdadm")
         self.write("sys/class/net/eth0/address", MAC + "\n")
@@ -166,6 +167,7 @@ mdadm() { cat %s/mdadm/"${2##*/}" 2> /dev/null; }
                 f.write((L["AREA_MAGIC"] + "\n").encode())
         self.seq += 1
         self.write(f"sys/block/{d}/diskseq", f"{self.seq}\n")
+        self.write(f"sys/block/{d}/serial", f"SN-{self.seq}")
 
     def data_area(self, d):
         self.write(f"sys/block/{d}/{d}2/start", "1\n")
@@ -341,7 +343,7 @@ values = lambda n, *places: [n.blocks(p)[-1][2].get("etc/feather/value") for p i
 
 def two_disks():
     """Nobody's settings are overwritten by older ones, and never without a word"""
-    old, new = (block(k, dict(ADMIN, **{"etc/feather/value": v})) for k, v in ((1798100000, b"older"), (1798200001, b"newer")))
+    old, new = (block(k, dict(ADMIN, **{"etc/feather/value": v, "etc/feather/stored-before": b"this %d\n" % k})) for k, v in ((1798100000, b"older"), (1798200001, b"newer")))
     notes = lambda n: "".join(n.text(f"etc/feather/notes/{f}") for f in (os.listdir(n.t + "/etc/feather/notes") if os.path.isdir(n.t + "/etc/feather/notes") else []))
     for late in False, True:
         n = Nas("qts", 2)
@@ -389,7 +391,7 @@ def two_disks():
     check("  for twelve starts", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n), n.read("etc/feather/stored-before")), ("loaded", 0, [b"more 11"] * 2, "", None))
     n.close()
     n = Nas("qts", 2)                                   # a NAS whose list is full
-    first = block(1798000100, dict(ADMIN, **{"etc/feather/value": b"full", "etc/feather/stored-before": "".join("%d %021x\n" % (1798000000 + i, i) for i in range(100)).encode()}))
+    first = block(1798000100, dict(ADMIN, **{"etc/feather/value": b"full", "etc/feather/stored-before": ("this 1798000100\n" + "".join("%d %021x\n" % (1798000000 + i, i) for i in range(100))).encode()}))
     n.put("sda", 0, first)
     n.put("sdb", 0, first)
     n.bays("sda")
@@ -398,7 +400,7 @@ def two_disks():
         n.set("more %d" % i)
     n.bays("sda", "sdb")
     check("  with a full list", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n)), ("loaded", 0, [b"more 2"] * 2, ""))
-    lines = n.blocks("sda")[-1][2]["etc/feather/stored-before"].splitlines()
+    lines = [x for x in n.blocks("sda")[-1][2]["etc/feather/stored-before"].splitlines() if x[:1].isdigit()]
     check("  which stays short, the newest last", (len(lines), lines == sorted(set(lines))), (100, True))
     n.close()
     n = ready("qts", 2)                                 # cannot be read back, although it is there
@@ -409,39 +411,44 @@ def two_disks():
     n.close()
 
 
+REFUSED, DEAD, READ_ME = "1798150000\n", "SERIAL9 1798140000\n", "Files may be missing.\n"
+
+def apart(late):
+    """Both have the same. Then sdb is used alone and fails, and sda is used alone after that"""
+    n = ready("qts", 2)
+    n.set("two")
+    n.bays("sdb")
+    n.restart()
+    n.write("etc/feather/disks-refused", REFUSED)
+    n.write("etc/feather/failed-disks", DEAD)
+    n.write("etc/feather/notes/repaired", READ_ME)
+    n.write("etc/feather/compare", "")
+    n.set("on sdb")
+    n.bays("sda")
+    n.restart()
+    assert n.text("etc/feather/failed-disks") == ""
+    n.write("etc/feather/failed-disks", "SERIAL1 1798160000\n")
+    time.sleep(1.1)                                 # its number is the time
+    n.set("on sda")
+    n.set("last")
+    n.bays("sda", "sdb")
+    if not late:
+        assert n.restart() == "loaded"
+    return n
+
+
+got = lambda n: (n.text("etc/feather/value"), n.text("etc/feather/disks-refused"), sorted(n.text("etc/feather/failed-disks").split(chr(10))), n.text("etc/feather/notes/repaired"))
+
+
 def facts():
     """What a disk knows about failures is not lost when the settings of the other one win. What was settled does not come back"""
-    refused, dead, note = "1798150000\n", "SERIAL9 1798140000\n", "Files may be missing.\n"
-
-    def apart(late):
-        """Both have the same. Then sdb is used alone and fails, and sda is used alone after that"""
-        n = ready("qts", 2)
-        n.set("two")
-        n.bays("sdb")
-        n.restart()
-        n.write("etc/feather/disks-refused", refused)
-        n.write("etc/feather/failed-disks", dead)
-        n.write("etc/feather/notes/repaired", note)
-        n.set("on sdb")
-        n.bays("sda")
-        n.restart()
-        assert n.text("etc/feather/failed-disks") == ""
-        n.write("etc/feather/failed-disks", "SERIAL1 1798160000\n")
-        time.sleep(1.1)                                 # its number is the time
-        n.set("on sda")
-        n.set("last")
-        n.bays("sda", "sdb")
-        if not late:
-            assert n.restart() == "loaded"
-        return n
-
-    got = lambda n: (n.text("etc/feather/value"), n.text("etc/feather/disks-refused"), sorted(n.text("etc/feather/failed-disks").split(chr(10))), n.text("etc/feather/notes/repaired"))
-    want = "last", refused.strip(), ["SERIAL1 1798160000", "SERIAL9 1798140000"], note.strip()
+    want = "last", REFUSED.strip(), ["SERIAL1 1798160000", "SERIAL9 1798140000"], READ_ME.strip()
     for late in False, True:
         n = apart(late)
         check("facts about failures are taken over" + (", from a disk that comes later" if late else ""), (n.run("save"), got(n)), (0, want))
         check("  the page can read them", {os.stat(f"{n.t}/etc/feather/{f}").st_mode & 0o55 for f in ("notes", "notes/repaired", "notes/settings-sdb")}, {0o55, 0o44})
         n.run("save")
+        check("  the wish to compare both halves as well", n.read("etc/feather/compare"), b"")
         check("  and are there after a restart", (n.restart(), got(n)), ("loaded", want))
         n.close()
     base = apart(False)
@@ -455,10 +462,31 @@ def facts():
             check("  nothing is lost", got(n), want)
             n.close()
     base.close()
+
+
+def long_away():
+    """What is settled stays settled, however long a disk is away"""
+    # The same if it was away for more changes than the list has, over some restarts. Its serial number is enough for that
+    n = ready("qts", 2)
+    n.write("etc/feather/failed-disks", DEAD)
+    n.set("two")
+    n.bays("sda")
+    os.remove(f"{n.t}/etc/feather/failed-disks")
+    for i in range(105):
+        n.set("change %d" % i)
+        if i % 40 == 39:
+            n.restart()
+    n.bays("sda", "sdb")
+    check("  also after 105 changes", (n.restart(), n.run("save"), values(n, "sda", "sdb"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, [b"change 104"] * 2, "", None))
+    n.close()
+
+
+def settled():
+    """What was settled or belongs to an earlier life stays away"""
     # An older state of the same settings brings back nothing that a person has settled since
     n = ready("qts", 2)
-    n.write("etc/feather/disks-refused", refused)
-    n.write("etc/feather/failed-disks", dead)
+    n.write("etc/feather/disks-refused", REFUSED)
+    n.write("etc/feather/failed-disks", DEAD)
     n.set("two")
     n.bays("sda")
     for f in "disks-refused", "failed-disks":
@@ -467,6 +495,91 @@ def facts():
     n.bays("sda", "sdb")
     check("what is settled stays settled", (n.restart(), n.run("save"), n.text("etc/feather/disks-refused"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, "", "", None))
     n.close()
+    # Blocks of an older version have no list. Then the lower number is only older
+    n = Nas("qts", 2)
+    n.put("sda", 0, block(44, dict(ADMIN, **{"etc/feather/value": b"44"})))
+    n.put("sdb", 1, block(41, dict(ADMIN, **{"etc/feather/value": b"41", "etc/feather/failed-disks": DEAD.encode()})))
+    check("  first start after an older version", (n.restart(), n.run("save"), values(n, "sda", "sdb"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, [b"44"] * 2, "", None))
+    n.close()
+    # A new owner after "forget", and a disk from before comes back days later
+    n = ready("qts", 2)
+    n.write("etc/feather/failed-disks", DEAD)
+    n.write("etc/feather/notes/repaired", READ_ME)
+    n.set("two")
+    n.bays("sda")
+    n.run("forget")
+    n.restart()
+    n.write("etc/feather/admin", "tom:NEW\n")
+    n.set("fresh")
+    n.restart()
+    n.set("fresh 2")
+    n.restart()
+    n.bays("sda", "sdb")
+    check("  nothing of an earlier owner", (n.restart(), n.run("save"), n.text("etc/feather/admin"), values(n, "sda", "sdb"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/repaired"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, "tom:NEW", [b"fresh 2"] * 2, "", None, None))
+    n.close()
+    # Second line of "disks-refused", as "disks" and "watch" write it. The worse one wins: "filling", then none, then "itself" and "gone"
+    for ours, theirs, want in ((None, "1798150000\nitself\n", "1798150000\nitself"), (None, "1798150000\ngone\n", "1798150000\ngone"), (None, "1798150000\nfilling\n", "1798150000\nfilling"),
+                               ("1798160000\nitself\n", "1798150000\n", "1798150000"), ("1798160000\n", "1798150000\ngone\n", "1798160000"), ("1798160000\n", "1798150000\nfilling\n", "1798150000\nfilling"),
+                               (None, "1798150000\n../nonsense\n", "1798150000")):
+        n = ready("qts", 2)
+        n.set("two")
+        n.bays("sdb")
+        n.restart()
+        n.write("etc/feather/disks-refused", theirs)
+        n.set("on sdb")
+        n.bays("sda")
+        n.restart()
+        if ours:
+            n.write("etc/feather/disks-refused", ours)
+        time.sleep(1.1)
+        n.set("on sda")
+        n.set("last")
+        n.bays("sda", "sdb")
+        check(f"disks-refused: {ours!r} and {theirs!r}", (n.restart(), n.run("save"), n.text("etc/feather/disks-refused")), ("loaded", 0, want))
+        n.close()
+    # A person has filled a new disk from it since: the old mark does not come back, one from later does
+    for settled, want in ("1798140000", ""), ("1798139999", DEAD.strip()):
+        n = apart(False)
+        n.write("etc/feather/failures-settled", f"SERIAL9 {settled}\n")
+        n.run("save")
+        check(f"settled at {settled}", DEAD.strip() in n.text("etc/feather/failed-disks"), bool(want))
+        n.close()
+    # Folders and people that only the other disk has are named
+    n = ready("qts", 2)
+    conf = "[global]\n\tx = y\n[Files]\n\tpath = %s/srv/data/Files\n[Deep]\n\tpath = %s/srv/data/Work/deep/\n" % (n.t, n.t)
+    n.write("etc/ksmbd/ksmbd.conf", conf)
+    n.write("etc/ksmbd/ksmbdpwd.db", "robin:eA==\n")
+    n.set("two")
+    n.bays("sdb")
+    n.write("etc/ksmbd/ksmbd.conf", conf + "[Photos]\n\tpath = /srv/data/Photos\n[My things]\n\tpath = /srv/data/My things\n")
+    n.write("etc/ksmbd/ksmbdpwd.db", "robin:eA==\nkim:eA==\n")
+    n.set("on sdb")
+    n.bays("sda")
+    n.restart()
+    time.sleep(1.1)
+    n.set("on sda")
+    n.set("last")
+    n.bays("sda", "sdb")
+    n.restart()
+    n.run("save")
+    check("people that are missing now", "people: kim. They have no login now." in n.text("etc/feather/notes/settings-sdb"))
+    check("  the data area is not open yet", (n.run("folders"), "Folders" in n.text("etc/feather/notes/settings-sdb")), (0, False))
+    for f in ("Files", "Work/deep", "Photos", "My things", "lost+found"):
+        os.makedirs(f"{n.t}/srv/data/{f}")
+    n.run("folders")
+    n.run("folders")
+    said = n.text("etc/feather/notes/settings-sdb")
+    check("  folders that nobody shares", (said.endswith("nobody shares now: My things, Photos. They are still there: add them again with the same names."), said.count("Folders"), len(said) < 1000), (True, 1, True))
+    n.close()
+    # One place cannot be written, and the power fails in the next one, which has the facts
+    for how in "erased", "half", "torn":
+        n = apart(False)
+        n.power(2, how, bad=["sda"])
+        check(f"facts: the first place refuses, cut in the second ({how})", n.run("save"), "off")
+        n.restart()
+        n.run("save")
+        check("  nothing is lost", got(n)[1:], ("1798150000", ["SERIAL1 1798160000", "SERIAL9 1798140000"], READ_ME.strip()))
+        n.close()
     # This start has the older settings, the newer ones come late, and then a disk fails
     n = ready("qts", 2)
     n.set("two")
@@ -474,8 +587,8 @@ def facts():
     n.restart()
     n.put("sdb", 0, block(int(time.time()) // 2 * 2 + 1000, dict(ADMIN, **{"etc/feather/value": b"newer"})))
     n.bays("sda", "sdb")
-    n.write("etc/feather/failed-disks", dead)
-    check("a failure while newer settings wait for the restart", (n.run("save"), n.restart(), n.text("etc/feather/value"), n.run("save"), n.text("etc/feather/failed-disks")), (1, "loaded", "newer", 0, dead.strip()))
+    n.write("etc/feather/failed-disks", DEAD)
+    check("a failure while newer settings wait for the restart", (n.run("save"), n.restart(), n.text("etc/feather/value"), n.run("save"), n.text("etc/feather/failed-disks")), (1, "loaded", "newer", 0, DEAD.strip()))
     n.close()
 
 
@@ -487,8 +600,24 @@ def newer_version():
     b = n.read("dev/sda")
     check("only settings of a newer version: lost, not new", (n.restart(), "newer version" in n.text("run/feather/alerts/settings-newer")), ("lost", True))
     n.owner()
-    check("  they stay, also with a new login", (n.set("x"), n.read("dev/sda") == b), (0, True))
+    check("  they stay, and with a new login it says that nothing is stored", (n.set("x"), n.read("dev/sda") == b, "not stored" in n.text("run/feather/alerts/settings")), (1, True, True))
     check("  until somebody chooses this disk", (n.run("take", "sda"), n.set("y"), n.restart(), n.text("etc/feather/value"), n.read("run/feather/alerts/settings-newer")), (0, 0, "loaded", "y", None))
+    n.close()
+    # A newer version was on trial, has stored something on every disk, and this one is back
+    n = ready("qts", 2)
+    for d in ("sda", "sdb"):
+        n.put(d, 0, future)
+    b = n.read("dev/sda"), n.read("dev/sdb")
+    check("a newer version was tried: ours are still in use", (n.restart(), n.text("etc/feather/admin"), n.text("etc/feather/value"), n.run("save"), n.read("run/feather/alerts/settings")), ("loaded", "robin:SECRETHASH", "one", 0, None))
+    check("  a change is not stored, and it says so", (n.set("x"), "not stored" in n.text("run/feather/alerts/settings"), b == (n.read("dev/sda"), n.read("dev/sdb"))), (1, True, True))
+    check("  taken back: no message", (n.set("one"), n.read("run/feather/alerts/settings")), (0, None))
+    n.close()
+    n = ready("qts", 2)
+    n.bays()
+    check("all disks are gone, nothing has changed: no message", (n.run("save"), n.read("run/feather/alerts/settings")), (0, None))
+    check("  something is changed", (n.set("two"), "not stored" in n.text("run/feather/alerts/settings")), (1, True))
+    n.bays("sda", "sdb")
+    check("  they come back", (n.run("save"), n.read("run/feather/alerts/settings"), values(n, "sda", "sdb")), (0, None, [b"two"] * 2))
     n.close()
     n = ready("ours", 2)
     n.put("sdb", 0, future)
@@ -541,6 +670,21 @@ def cuts():
     for b in bases:
         b.close()
     print("      %d power cuts while saving: always the settings of before or the new ones" % len(todo))
+
+
+def cut_slot():
+    """Each disk loses its older block, never its newest, also if it was behind the others"""
+    for how in HOW:
+        n = Nas("qts", 2)
+        blocks = {k: block(1798000000 + k, dict(ADMIN, **{"etc/feather/value": b"%d" % k})) for k in (9, 10, 11)}
+        for d, k in (("sda", 10), ("sda", 11), ("sdb", 9), ("sdb", 10)):
+            n.put(d, k % 2, blocks[k])
+        assert n.restart() == "loaded"
+        n.bays("sdb")
+        n.power(1, how)
+        n.write("etc/feather/value", "12")
+        check(f"a disk that is behind, cut while saving ({how})", (n.run("save"), n.restart(), n.text("etc/feather/value")), ("off", "loaded", "12" if how == "done" else "10"))
+        n.close()
 
 
 def cut_forget(base, flash, disks, k, how):
@@ -638,7 +782,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (cuts, forget, two_disks, facts, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))
