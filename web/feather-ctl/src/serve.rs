@@ -13,6 +13,8 @@ use std::time::Duration;
 const SOCKET: &str = "/run/feather/ctl.sock";
 /// Only for root. A press must not wait behind everything that the page wants
 const BUTTON: &str = "/run/feather/button.sock";
+/// The same: whoever switches the downloads off keeps the first one busy until Transmission has ended, and the end of it asks here
+const DOWNLOADS: &str = "/run/feather/ctl-downloads.sock";
 /// Before Transmission starts, and after it has ended
 pub const BEGIN: &str = "torrents-begin";
 pub const END: &str = "torrents-end";
@@ -36,6 +38,11 @@ pub fn run(env: &Env) -> Res<String> {
     let button = UnixListener::bind(&path).map_err(|e| failed(BUTTON, &e))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| failed(BUTTON, &e))?;
 
+    let path = env.path(DOWNLOADS);
+    let _ = std::fs::remove_file(&path);
+    let own = UnixListener::bind(&path).map_err(|e| failed(DOWNLOADS, &e))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| failed(DOWNLOADS, &e))?;
+
     if !env.has("/etc/feather/admin") {
         // For the console. Also readable later with `feather-ctl admin code`
         println!("{}", ops::admin_code(env)?);
@@ -51,7 +58,11 @@ pub fn run(env: &Env) -> Res<String> {
     let env2 = env.clone();
     std::thread::spawn(move || chores(&env2));
 
-    listen(env, &listener, &button, env.id("/etc/passwd", "feather"))
+    let web = env.id("/etc/passwd", "feather");
+    let env2 = env.clone();
+    std::thread::spawn(move || own.incoming().flatten().for_each(|s| answer(&env2, web, s)));
+
+    listen(env, &listener, &button, web)
 }
 
 /// One request after the other: changes are rare and must not overlap. The button comes first
@@ -173,9 +184,9 @@ fn run_one(env: &Env, c: &Cmd, web: bool, stdin: &str) -> Res<String> {
     ops::run(env, c, stdin)
 }
 
-/// One of the words above, for the running service. `None` if there is none
-pub fn ask(env: &Env, word: &str) -> Option<Res<String>> {
-    let mut s = UnixStream::connect(env.path(SOCKET)).ok()?;
+/// `BEGIN` or `END`, for the running service. `None` if there is none
+pub fn ask_downloads(env: &Env, word: &str) -> Option<Res<String>> {
+    let mut s = UnixStream::connect(env.path(DOWNLOADS)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
     wire::send_request(&mut s, &[word.to_string()], "").ok()?;
     let (ok, text) = wire::read_answer(&mut s).ok()?;
