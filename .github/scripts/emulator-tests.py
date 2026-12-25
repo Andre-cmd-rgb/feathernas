@@ -479,6 +479,9 @@ def run(p, job, image, work, out):
     print(f"{len(names)} tests, {width} at a time", flush=True)
     os.makedirs(out, exist_ok=True)
     keyfolder = work
+    if not os.path.exists(os.path.join(work, "id")):  # without the one of the image, every test brings its own in with the settings
+        os.makedirs(work, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(work, "id")], check=True)
     prepared = os.path.join(work, "prepared")
     uses = functions()[0]
     from_mirror = [n for n in names if n not in FROM_SCRATCH and n not in APART and "mirror" in ast_attributes(uses[n][0])]
@@ -526,7 +529,6 @@ def run(p, job, image, work, out):
             shutil.rmtree(prepared, ignore_errors=True)
         else:
             say(f"      the prepared NAS took {time.time() - t:.0f} s")
-        ready.set()
 
     def one(name):
         more = []
@@ -558,6 +560,7 @@ def run(p, job, image, work, out):
     # The prepared NAS and what needs none begin at once. Then what may be red, the long ones, the short ones last
     with concurrent.futures.ThreadPoolExecutor(width) as pool:
         making = pool.submit(prepare)
+        making.add_done_callback(lambda _: ready.set())  # also if it ended with an error: nobody waits for it for ever
         early = [pool.submit(one, n) for n in first[:width - 1]]
         late = [pool.submit(one, n) for n in names if n not in first[:width - 1]]
         making.result()
