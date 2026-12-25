@@ -3193,8 +3193,8 @@ def no_dhcp(s):
     check(22 in near.scan("192.168.77.20", "192.168.77.1", [22]), "SSH does not answer at the DHCP address")
 
 
-# With its length in front: "feathernas-2" is another name
-OUR_NAME = b"\x0afeathernas\x05local"
+# With its length in front: "feathernas-2" is another name. Without ".local", which may only be a hint to another place in the packet
+OUR_NAME = b"\x0afeathernas"
 
 
 def knows_its_name(near, mine):
@@ -3364,7 +3364,7 @@ def moving(s):
     check(near.who_has(*home) and not_found(near, *home) == [], "not even found before the move")
     # Nobody can log in there, so the NAS writes down its way out. Not in the first second, while the script is still at it
     n.sh("(while sleep 1; do has=$now; now=$(ip -4 -o addr show dev eth0 | grep -c 192.168.77.20); [ \"$has$now\" != 11 ] || "
-         "echo $(ip route show default), $(cat /etc/resolv.conf); done > /tmp/way) > /dev/null 2>&1 < /dev/null &")
+         "echo $(ip route | grep ^default), $(cat /etc/resolv.conf); done > /tmp/way) > /dev/null 2>&1 < /dev/null &")
     router = emu.Router(other[0], "192.168.77.1")
     note("Into another network while the old lease still runs", arrives(n, *other, replug(n, [router])))
     check(not near.who_has(*home), "the address of the old network is still there")
@@ -3381,7 +3381,7 @@ def moving(s):
     check(n.reachable(60), "no login after all the moves")
     # In the other network the way out led through its router. QEMU's own router names none, so nothing of the old one may be left
     check(n.sh("sort -u /tmp/way") == "default via 192.168.77.1 dev eth0, nameserver 192.168.77.1", "in the other network: " + n.sh("sort -u /tmp/way"))
-    left = n.sh("ip route show default; cat /etc/resolv.conf")
+    left = n.sh("ip route; cat /etc/resolv.conf")
     check("192.168.77" not in left, f"left from the other network: {left}")
 
 
