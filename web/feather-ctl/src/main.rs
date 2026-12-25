@@ -36,7 +36,7 @@ Shared folders
   share remove NAME                      keeps the files
   share access NAME [USER=none|read|write ...]
   share bin NAME on|off                  recycle bin
-  share empty-bin NAME [sure]             sure: also folders with rules of their own
+  share empty-bin NAME [sure]             sure: also folders with rules of their own, without a question
   bin empty                               the same in all shared folders
   bin empty sure QUESTION NAME...         in these, only the folders with rules that this question was about
 Folders in them, PATH such as Holidays/2026

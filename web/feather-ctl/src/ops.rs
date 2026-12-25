@@ -466,12 +466,14 @@ fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<S
         done.ask.write(env)?;
         if !done.with_rules.is_empty() {
             let (mut which, mut ask) = done.question();
+            // Whoever says yes can read all of them. So many that they would not fit are more than anybody reads
+            let names = done.with_rules.iter().take(1000).map(|n| Json::str(n)).collect();
             // Whoever said yes and is asked again should know why
             if matches!(ruled, Ruled::Only(_)) {
                 const NEW: &str = "Something has come or changed since the question.";
                 (which, ask) = (format!("{NEW} {which}"), format!("{NEW} {ask}"));
             }
-            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "bins": Json::Arr(about), "question": Json::str(&done.ask.at.to_string()) }));
+            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "names": Json::Arr(names), "bins": Json::Arr(about), "question": Json::str(&done.ask.at.to_string()) }));
         }
         let text = if matches!(ruled, Ruled::Only(_)) {
             format!("{} deleted from the recycle bin.", files(n))
