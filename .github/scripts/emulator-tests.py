@@ -55,7 +55,7 @@ KINDS = [
     ("network", r"rootfs/overlay/(usr/lib/feather/(network|dhcp|name|event)$|etc/sv/(net|mdns|discover|time)/)|rootfs/package/(wsdd2|mdnsd)/"),
     ("update", r"rootfs/overlay/usr/lib/feather/(update$|daily\.d/)|rootfs/(update\.pub|sign\.sh)$|rootfs/package/feather-tools/src/tool\.c$"),
     ("start", r"rootfs/overlay/(usr/lib/feather/(healthy|rearm|last-end)$|sbin/)"),
-    ("usb", r"rootfs/overlay/usr/lib/feather/(usb-copy|button-copy)$"),
+    ("usb", r"rootfs/overlay/usr/lib/feather/(usb-(copy|sticks|plugged)|button-copy)$|rootfs/package/feather-tools/src/usb\.c$"),
     ("board", r"rootfs/package/feather-tools/src/board\.c$|rootfs/overlay/etc/sv/board/"),
 ]
 
@@ -128,7 +128,7 @@ TESTS = {
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
     "board": (258, "board web"),
-    "buttons": (5, "board usb web"),
+    "buttons": (150, "board usb web"),
     "watchdog": (78, "board boot"),
     "no_programs": (329, "board boot"),
     "crash": (73, "boot"),
@@ -167,7 +167,10 @@ TESTS = {
     "quiet_network": (850, "network"),
     "late_internet": (330, "network"),
     "fixed_taken": (250, "network watch web"),
-    "usb": (509, "usb disks board web shares"),
+    "usb": (400, "usb disks board web shares settings"),
+    "usb_when": (500, "usb disks board web start settings"),
+    "usb_trouble": (900, "usb disks board web watch"),
+    "usb_many": (1500, "usb disks board web shares"),
     "idle": (800, "disks watch board settings start network"),
     "idle_new": (800, "disks watch board settings start network"),
 }
