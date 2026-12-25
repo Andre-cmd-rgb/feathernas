@@ -1038,7 +1038,14 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if !shares::list(&load(env)?, &[]).iter().any(|s| s.path == copies) {
         let all = users(env);
         let owner = admin(env).map(|a| a.0).filter(|n| all.contains(n));
-        share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect())?;
+        let made = share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect());
+        if let Err(e) = made {
+            // Whoever has plugged it in waits for the light and the beep, and reads the page later. Another try would end in the same way
+            let line = format!("The folder \"{COPIES}\" cannot be made, so the USB stick was not copied: {} Do not empty the stick yet.", e.trim_end());
+            said_last(env, false, &line);
+            env.run("usb-copy", &["refused"], Duration::from_secs(60));
+            return Err(line.into());
+        }
     }
     job::start(env, "usb", "Looking at the USB stick", move |env, job| {
         let state = |env: &Env| env.read("/run/feather/usb.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
@@ -1056,6 +1063,10 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
             if let (Some("copying"), Some(n), Some(all @ 1..)) = (j.get("state").as_str(), j.get("bytes").as_u64(), j.get("total").as_u64()) {
                 job.step(&format!("Copying {}", stick(&j)), Some((n / 1024 * 100 / (all / 1024).max(1)).min(99) as u32));
             }
+            // How long it takes to look at everything once more is not known
+            if j.get("state").as_str() == Some("checking") {
+                job.step(&format!("Checking that everything on {} was copied", stick(&j)), None);
+            }
         }
         let r = worker.join().ok().flatten();
         let j = state(env);
@@ -1069,8 +1080,7 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
             _ => usb_result(&j),
         };
         let line = said.as_ref().map_or_else(|e| e.to_string(), |s| s.clone());
-        let last = obj! { "at": Json::num(now()), "ok": Json::Bool(said.is_ok()), "text": Json::str(&line) };
-        let _ = env.publish("/run/feather/usb-last.json", &last.text());
+        said_last(env, said.is_ok(), &line);
         let nothing = j.get("files").as_u64() == Some(0) && j.get("changed").as_u64() == Some(0);
         match said {
             // Whoever has pressed the button wants to hear it. For the others it stands on the page Disks
@@ -1079,6 +1089,12 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
             Err(e) => Err(e),
         }
     })
+}
+
+/// The line on the page Disks
+fn said_last(env: &Env, ok: bool, line: &str) {
+    let last = obj! { "at": Json::num(now()), "ok": Json::Bool(ok), "text": Json::str(line) };
+    let _ = env.publish("/run/feather/usb-last.json", &last.text());
 }
 
 /// The name of a stick as in `usb.json`
