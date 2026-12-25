@@ -182,22 +182,40 @@ fn give_back(env: &Env, drop_waiting: &dyn Fn()) -> Res<()> {
     }
     drop_waiting();
     r = r.and(end_job(env));
+    let l = Login::read(env);
     if r.is_err() {
         // As much as possible now. It stays open, so the next login does it once more
-        if let Some(l) = Login::read(env) {
-            let _ = put_back(env, &l.before);
-            ops::keep(env);
-        }
+        let _ = l.map_or_else(|| end_trial(env), |l| put_back(env, &l.before));
+        ops::keep(env);
         return r;
     }
-    if Login::read(env).is_some() {
+    if l.is_some() {
         return finish(env);
     }
     // A login from an older version
+    end_trial(env)?;
     let dir = env.path(NOTE);
     fs::create_dir_all(dir.parent().unwrap_or(&dir)).map_err(|e| failed(NOTE, &e))?;
     env.write(NOTE, &format!("{UNKNOWN}\n"), 0o644, None)?;
     if ops::keep(env) { Ok(()) } else { Err("The NAS could not store its settings.".into()) }
+}
+
+/// A new address that nobody has confirmed: back to the last good one. As long as it is on trial, nothing is stored
+fn end_trial(env: &Env) -> Res<()> {
+    let Some(good) = env.read(ops::TRIAL) else { return Ok(()) };
+    if !good.trim().is_empty() {
+        env.write(ops::NET, &good, 0o644, None)?;
+    }
+    use_network(env)
+}
+
+/// Takes the address that is in the settings, for good
+fn use_network(env: &Env) -> Res<()> {
+    env.run("network", &["apply"], SHORT);
+    if !env.run("network", &["confirm"], SHORT).is_some_and(|r| r.ok()) || env.has(ops::TRIAL) {
+        return Err("The network settings could not be put back.".into());
+    }
+    Ok(())
 }
 
 /// Ends a service, with force if needed, and looks whether it is really gone
@@ -281,13 +299,10 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
     }
     // An address on trial would keep the settings from being stored
     if (changed.contains(&ops::NET) || env.has(ops::TRIAL)) && env.tool("network").is_some() {
-        env.run("network", &["apply"], SHORT);
-        if !env.run("network", &["confirm"], SHORT).is_some_and(|r| r.ok()) || env.has(ops::TRIAL) {
-            return Err("The network settings could not be put back.".into());
-        }
+        use_network(env)?;
     }
-    // Whoever is signed in there would stay so
-    if env.has("/run/ksmbd.lock") && !env.run("sv", &["restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) && !env.run("sv", &["-w", "7", "force-restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) {
+    // Whoever is signed in there would stay so. The kernel waits for the last request of everybody, see `ops::disconnect`
+    if env.has("/run/ksmbd.lock") && !env.run("sv", &["-w", "45", "restart", "ksmbd"], Duration::from_secs(50)).is_some_and(|r| r.ok()) && !env.run("sv", &["-w", "7", "force-restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) {
         return Err("The file server could not be started again.".into());
     }
     // Is it really so now?
