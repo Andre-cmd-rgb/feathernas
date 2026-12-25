@@ -672,6 +672,14 @@ def browser_claim(n, by_button):
         m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("dmesg"))
         check(m, "no setup code in the log")
         code, j = b.ask("/api/claim", login + [("code", m.group(1))])
+    if look is None:
+        # Version .4, which nobody can change any more. On a slow computer it is still busy with its disks. For all others that is a fault
+        busy = {"ok": False, "text": "The NAS is busy with another change. Try again in a minute."}
+        end = time.time() + 60
+        while by_button and (code, j) == (400, busy) and time.time() < end:
+            note("First login in version .4", "busy, asked again")
+            time.sleep(2)
+            code, j = b.ask("/api/claim", login + [("id", my)])
     check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
     return b
 
