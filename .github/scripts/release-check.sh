@@ -5,10 +5,13 @@
 . "$(dirname "$0")/lib.sh"
 cd "$repo" || exit
 output=${GITHUB_OUTPUT:-/dev/stdout}
+# The boxes in docs/releases.md that nobody has ticked yet
+open=$(sed -n '/^## Open before the next release/,/^## Make a release/p' docs/releases.md | grep -c '^- \[ \]' || true)
 if [ "${GITHUB_REF_TYPE:-tag}" != tag ]; then
 	version=$(date -u +%Y.%m.%d)
 	printf 'release=\nversion=%s\n' "$version" >> "$output"
 	note "Rehearsal" "not started by a tag: version $version is built and tested, and no draft is made"
+	[ "$open" = 0 ] || note "Not yet a release" "$open open under \"Open before the next release\" in docs/releases.md"
 	exit 0
 fi
 tag=${GITHUB_REF_NAME:?}
@@ -18,10 +21,14 @@ git merge-base --is-ancestor HEAD origin/main || failed "Tag" "$tag is not on th
 latest=$(gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
 if [ -n "$latest" ]; then
 	last=$(gh release download "$latest" -p build-info.txt -O - | awk '$1 == "version" {print $2; exit}')
-	[ "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -n 1)" = "$tag" ] || failed "Tag" "$tag is not higher than the published $latest"
+	# A beta comes before the version that it leads to. "sort -V" knows that only with "~" in place of "-"
+	[ "$latest" != "$tag" ] && [ "$(printf '%s\n' "$latest" "$tag" | tr - '~' | sort -V | tail -n 1 | tr '~' -)" = "$tag" ] || failed "Tag" "$tag is not higher than the published $latest"
 	[ -n "$last" ] && [ "$last" != "$version" ] && [ "$(printf '%s\n' "$last" "$version" | sort -V | tail -n 1)" = "$version" ] ||
 		failed "Tag" "version $version inside is not newer than $last of $latest. Is the clock of the PC right?"
 fi
+grep -q "^## Open before the next release" docs/releases.md || failed "Open points" "docs/releases.md has no part \"Open before the next release\" any more"
+[ "$open" = 0 ] || failed "Open points" "$open open under \"Open before the next release\" in docs/releases.md. They have to be done and ticked on main first"
+grep -qE "^## ${tag//./[.]}([ ,]|\$)" CHANGELOG.md || failed "Changelog" "CHANGELOG.md has no part \"## $tag\". Give the part \"Next\" this name on main, then tag that commit"
 grep -qxE '[0-9a-f]{64}' rootfs/update.pub || failed "Public key" "rootfs/update.pub is missing or not a key, so the image could never be updated. See docs/releases.md"
 grep -q RELEASE rootfs/post-build.sh && grep -q 'release=' rootfs/sign.sh || failed "Release names" "rootfs/post-build.sh and rootfs/sign.sh do not know them yet"
 echo "$got" >> "$output"

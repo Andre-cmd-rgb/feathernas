@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # sign.sh IMAGE OUTPUT [NOTES] [RELEASE]     makes the update file: 512 byte signed header, then the image
-#   RELEASE: the name that people see, for example v0.7. Versions are still compared by the date in the image
+#   RELEASE: the name that people see, for example v1.0.0-beta.1. Versions are still compared by the date in the image
 # sign.sh --new-key FILE           makes a key pair; prints the public key for rootfs/update.pub
 # The private key (PEM, Ed25519) comes from the environment: FEATHER_SIGNING_KEY. It is never stored.
 set -euo pipefail
@@ -12,7 +12,7 @@ if [ "$1" = --new-key ]; then
 	exit
 fi
 image=$1 out=$2 notes=${3:-} release=${4:-}
-[[ -z $release || $release =~ ^v[0-9]{1,3}([.][0-9]{1,3}){1,2}$ ]] || { echo "$release is not a name like v0.7" >&2; exit 1; }
+[[ -z $release || $release =~ ^v[0-9]{1,3}[.][0-9]{1,3}([.][0-9]{1,3}(-beta[.][0-9]{1,2})?)?$ ]] || { echo "$release is not a name like v0.7 or v1.0.0-beta.1" >&2; exit 1; }
 : "${FEATHER_SIGNING_KEY:?is not set}"
 version=$(head -c 64 "$image" | tail -c 32 | tr -d '\0')
 case $version in feathernas-*) ;; *) echo "$image is not made by image.sh" >&2; exit 1 ;; esac

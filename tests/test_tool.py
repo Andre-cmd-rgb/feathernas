@@ -107,14 +107,14 @@ def signatures():
         assert run(tool, "verify", f"{work}/pub", up).returncode == 1
     assert "SIGNING_KEY" in run("bash", sign, image, up).stderr
     # The name of a release, for people
-    for name in ("v0.7", "v1.12.3"):
+    for name in ("v0.7", "v1.0.0", "v1.12.3", "v1.0.0-beta.1", "v100.100.100-beta.99"):
         run("bash", sign, image, f"{work}/r", "Something new", name, env=env, check=True)
         open(f"{work}/head", "wb").write(open(f"{work}/r", "rb").read(512))
         x = run(tool, "header", f"{work}/pub", f"{work}/head")
         assert x.returncode == 0 and x.stdout == f"2027.01.03\n{os.path.getsize(image)}\nSomething new\n{name}\n", x
         assert run(tool, "verify", f"{work}/pub", f"{work}/r").stdout == "2027.01.03\n"
         assert b"release=" + name.encode() in open(f"{work}/r", "rb").read(512)
-    for name in ("0.7", "v0", "v0.7\nsignature=", 'v"7', "v1234.5", "v0.7-beta", " v0.7"):
+    for name in ("0.7", "v0", "v0.7\nsignature=", 'v"7', "v1234.5", "v0.7-beta", "v0.7-beta.1", "v1.0.0-beta", "v1.0.0-beta.", "v1.0.0-beta.1.2", "v1.0.0-rc.1", "v1.0.0-beta.100", " v0.7"):
         x = run("bash", sign, image, f"{work}/r2", "x", name, env=env)
         assert x.returncode and not os.path.exists(f"{work}/r2"), (name, x)
     run("bash", sign, image, up, env=env, check=True)
