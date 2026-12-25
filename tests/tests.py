@@ -979,6 +979,53 @@ def bin_days(s):
     check(there == {f"./{x}" for i in range(4, 8) for x in (f"Used/{i}", f"Beside{i}/x")}, f"a week between two files, 56 days: {there}")
 
 
+@test("Page on a full disk: Delete and Replace, and the bin looks at the rights of every folder on the way")
+def full_page(s):
+    n = s.fresh("fullpage")
+    n.seed_flash(s.seed())
+    n.start(image=s.image, settings="flash", disks=[s.disk("a.img"), s.disk("b.img")])
+    check(n.reachable(), "SSH")
+    b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=False)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")
+    top, q = "Our photos", urllib.parse.quote
+    b.do("user", "add", "marc", secret=PW)
+    b.do("share", "access", top, "robin=write", "marc=write")
+
+    def send(path, body, **more):
+        r = urllib.request.Request(b.base + path, data=body, headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token, **{k.replace("_", "-"): v for k, v in more.items()}})
+        try:
+            with urllib.request.urlopen(r, timeout=300) as a:
+                return json.loads(a.read().decode().strip().split("\n")[-1])
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read().decode().strip().split("\n")[-1])
+
+    put = lambda path, data, how="new": send("/api/put", data, X_Feather_File=f"path={q(top + '/' + path)}&how={how}&time=1700000000")
+    delete = lambda path, name: send("/api/files", f"do=del&path={q(top + '/' + path)}&name={q(name)}&how=bin".encode())
+    read = lambda path: n.sh(f"cat '/srv/data/{top}/{path}'")
+    for d in ("open", "open/more", "open/closed"):
+        up, name = (top + "/" + d).rsplit("/", 1)
+        check(send("/api/files", f"do=new&path={q(up)}&name={q(name)}".encode()).get("ok"), f"new folder {d}")
+    b.do("folder", "access", top, "open/closed", "robin=write", "marc=none")
+    for d in ("open/more", "open/closed"):
+        for x in ("deleted", "replaced"):
+            check(put(f"{d}/{x}", d.encode()).get("ok"), f"{d}/{x}")
+    n.ssh("dd if=/dev/zero of=/srv/data/fill bs=1M; dd if=/dev/zero of=/srv/data/fill2 bs=4k; dd if=/dev/zero of=/srv/data/fill3 bs=1; sync", seconds=900)
+    check(n.ssh("df -k /srv/data | awk 'NR == 2{print $4}'") == "0", "the disk is not full")
+    for what, r in (("delete", delete("open/closed", "deleted")), ("replace", put("open/closed/replaced", b"", "replace"))):
+        check(r.get("ok") is False and "space" in json.dumps(r), f"{what} in the closed folder: {r}")
+    check(read("open/closed/deleted") == read("open/closed/replaced") == "open/closed", "not everything has stayed where it was")
+    marc = {"user": f"marc%{PW}", "share": top}
+    out = n.smb('cd "Recycle bin"; ls', **marc)
+    check("deleted" not in out and "replaced" not in out, f"in the bin: {out}")
+    for what, r in (("delete", delete("open/more", "deleted")), ("replace", put("open/more/replaced", b"", "replace"))):
+        check(r.get("ok") is True, f"{what} in the open folder: {r}")
+    check(read("Recycle bin/deleted") == read("Recycle bin/replaced") == "open/more" and read("open/more/replaced") == "", "from the open folder: " + n.sh(f"find '/srv/data/{top}'"))
+    n.sh("rm /srv/data/fill*")
+    check(delete("open/closed", "deleted").get("ok") is True and read("Recycle bin/open/closed/deleted") == "open/closed", "with room again")
+    out = n.smb('get "Recycle bin/open/closed/deleted" back', **marc)
+    check("NT_STATUS_ACCESS_DENIED" in out, f"the place in the bin has other rights than the folder: {out}")
+
+
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
 def web_qnap(s):
     n = s.fresh("webqnap")
