@@ -431,8 +431,8 @@ def normal(l):
     peers = l.world.py("sorted(addresses('partner', 'guests', 'from'))")
     T.note("who the partner knows", peers)
     T.check(any(p in ("198.51.100.21", "198.51.100.22") for p in peers), f"the partner knows nobody from the VPN: {peers}")
-    asked = {x["name"] for x in l.world.notes("names", since) if x["who"] != "home"}
-    T.check({"tracker.leaktest.example"} <= asked, f"names asked in the tunnel: {asked}")
+    want, asked = {"tracker.leaktest.example", "udp.leaktest.example"}, lambda: {x["name"] for x in l.world.notes("names", since) if x["who"] != "home"}
+    T.check(l.n.wait(lambda: want <= asked(), 120, 3), f"names asked in the tunnel: {asked()}")
     l.silent("a torrent is being loaded")
 
 
@@ -801,6 +801,7 @@ def past_the_door(l):
 def without_vpn(l):
     """The other way, chosen on purpose: the internet yes, the home and the NAS itself no"""
     at = l.world.py("NAS")["at"]
+    l.end()
     l.ctl("vpn way open sure")
     T.check(l.n.wait(lambda: l.n.ssh("ls /run/feather/vpn/net") == "", 30), "the room is still there")
     l.n.sh(f"mkdir -p {BOX}/proc {BOX}/run")
