@@ -2178,7 +2178,15 @@ def install_again(s):
     for mode in ("separate", "stripe"):
         n.sh(f"cp /etc/feather/data.conf /run/data.conf; sed -i 's/^mode=.*/mode={mode}/' /etc/feather/data.conf")
         out = n.ssh(clean)
-        check(out == "" and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l; mv /run/data.conf /etc/feather/data.conf") == "2", f"{mode}: something was done: {out}")
+        check("Nothing was done" in out and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l; mv /run/data.conf /etc/feather/data.conf") == "2", f"{mode}: something was done: {out}")
+    # Nor with another disk that has files of a featherNAS and is not in use: the page could take that one. Nor if nobody knows the disks
+    tool = "/usr/lib/feather/disks"
+    for answer in (n.sh(tool + " list").replace('"state":"member"', '"state":"feather"', 1), ""):
+        check("member" in answer or not answer, answer)
+        n.sh(f"mv {tool} {tool}.real; cat > {tool}; chmod 755 {tool}", data=f"#!/bin/sh\necho '{answer}'\n".encode())
+        out = n.ssh(clean)
+        n.sh(f"mv {tool}.real {tool}")
+        check("Nothing was done" in out and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l") == "2", f"{answer}: something was done: {out}")
     n.ssh(clean)
     check(n.ended() == "reset", "no restart")
     s.again(disks)
