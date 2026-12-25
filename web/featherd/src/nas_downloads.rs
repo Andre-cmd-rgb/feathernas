@@ -754,7 +754,7 @@ impl NasLoads {
                 remark = "It is off the list. In its folder there is something else with this name now, so nothing was deleted there.".into();
             } else if now.is_some() {
                 let mut moves = Moves::default();
-                let r = store.delete(me, &at, &[e.place.clone().into_bytes()], Delete { bin: true, sure: true }, &mut moves, &mut |_| true)?;
+                let r = store.delete(me, &at, &[e.place.clone().into_bytes()], Delete { bin: true, sure: true, seen: 0 }, &mut moves, &mut |_| true)?;
                 if let Some((_, why)) = r.left.first() {
                     return Err(format!("Its files could not be deleted. {why}").into());
                 }

@@ -616,7 +616,7 @@ pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
 }
 
 /// Nothing has no mark
-/// Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
+/// Nothing has no mark. Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
     static ANOTHER: AtomicUsize = AtomicUsize::new(0);
     d.stat(name).map_or(vec![], |s| if s.id() != 0 { s.mark() } else { [s.mark(), ANOTHER.fetch_add(1, Relaxed).to_be_bytes().to_vec()].concat() })
@@ -1553,7 +1553,7 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     }
     let clean = |into: &Dir, t: &mut Talk| -> Do<()> {
         if into.stat(&part).is_ok() {
-            Cleaner { t, sum: Sum::default(), news: News(Instant::now()) }.gone(into, &part)?;
+            Cleaner { t, sum: Sum::default(), news: News(Instant::now()), seen: 0, newer: false }.gone(into, &part)?;
             into.sync()?;
         }
         Ok(())
@@ -1604,9 +1604,9 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     if a.flag == step::NAME {
         let done = match (found.zip(into), moved) {
             (Some((n, d)), _) if n == part => {
-                // A download that is called like the recycle bin gets a number, as if there was one
+                // A download that is called like the recycle bin, in whatever letters, gets a number, as if there was one
                 let n = Used::new(&d, true)?.free(&name, |n| {
-                    if path.is_empty() && changeable(n).is_err() {
+                    if path.is_empty() && fold(n) == fold(BIN.as_bytes()) {
                         return Err(io::Error::from_raw_os_error(libc::EEXIST));
                     }
                     d.rename(&part, &d, n)
