@@ -63,7 +63,7 @@ those whose path is not inside `/srv/data/` or `/srv/data2/`: they are removed a
 `smb3 encryption` is `disabled` unless the kernel has the `dataplane` patches (`uname -r` contains `+dataplane`): without
 them, encrypted transfers are not safe on this processor.
 `/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
-names of USB copies and for the times in messages. None = UTC, and nothing on the page sets it: it has to be written by hand.
+names of USB copies. None = UTC.
 
 ## Network and name
 | Command | Does |
