@@ -3349,7 +3349,7 @@ def downloads_full(s):
     n.sh(f"fallocate -l {free() - 4_500_000_000} /srv/data/Files/a.fill; sync", seconds=300)
     w.until(lambda: w.view()["state"] == "full", 60, "nobody sees that less than 5 GB are free")
     v = w.view()
-    check("5 GB free" in v["text"], f"{v}")
+    check(v["text"] == "It goes on by itself when there is room.", f"{v}")  # the page says itself that less than 5 GB are free
     w.until(lambda: w.view()["down"] == 0, 90, "it goes on loading")
     before = world.sent
     time.sleep(20)
