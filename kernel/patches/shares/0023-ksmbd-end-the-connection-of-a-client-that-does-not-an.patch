@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 12:30:00 +0100
+Subject: [PATCH] ksmbd: end the connection of a client that does not answer
+ an oplock break
+
+If a client did not answer an oplock or lease break within 35 seconds, the
+others went on, and so did this client as soon as it was back. It still
+believed that the file was its own, and its writes went over what the others
+had done in the meantime.
+
+End its connection. That closes its files after the last request that has
+arrived is done, and only then the others go on. The client gets an error and
+knows that it has to look again. A durable handle is not kept for it, because
+the break is still open when the files are closed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
+---
+ fs/smb/server/oplock.c |   34 ++++++++++++++++++++++++++++++----
+ fs/smb/server/oplock.h |    2 ++
+ 2 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -609,7 +609,19 @@
+ 	return m_opinfo;
+ }
+ 
+-static void wait_for_break_ack(struct oplock_info *opinfo)
++/**
++ * wait_for_break_ack() - wait until the client has given back what it had
++ * @opinfo:	oplock or lease that is being broken
++ * @conn:	its connection, the caller has a reference
++ *
++ * A client that does not answer may still believe that the file is its own, and
++ * would write over what others do from now on. So its connection ends. That
++ * closes its files, after the last request that has arrived is done, and only
++ * then the others go on. As long as the state is OPLOCK_ACK_WAIT, no durable
++ * handle is kept for it either.
++ */
++static void wait_for_break_ack(struct oplock_info *opinfo,
++			       struct ksmbd_conn *conn)
+ {
+ 	int rc = 0;
+ 
+@@ -617,8 +629,16 @@
+ 					      opinfo->op_state == OPLOCK_STATE_NONE ||
+ 					      opinfo->op_state == OPLOCK_CLOSING,
+ 					      OPLOCK_WAIT_TIME);
++	if (!rc) {
++		pr_info_ratelimited("No answer to an oplock break, the connection ends\n");
++		ksmbd_conn_reset(conn);
++		rc = wait_event_interruptible_timeout(opinfo->oplock_q,
++						      opinfo->op_state == OPLOCK_STATE_NONE ||
++						      opinfo->op_state == OPLOCK_CLOSING,
++						      OPLOCK_END_TIME);
++	}
+ 
+-	/* is this a timeout ? */
++	/* A request of this client hangs. It is the last one */
+ 	if (!rc) {
+ 		spin_lock(&opinfo->state_lock);
+ 		if (opinfo->op_state == OPLOCK_CLOSING) {
+@@ -856,10 +876,13 @@
+ 	ksmbd_conn_r_count_inc(conn);
+ 	ksmbd_conn_hurry(conn);
+ 	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
++		/* The work gives back the reference that it has */
++		ksmbd_conn_get(conn);
+ 		INIT_WORK(&work->work, __smb2_oplock_break_noti);
+ 		ksmbd_queue_work(work);
+ 
+-		wait_for_break_ack(opinfo);
++		wait_for_break_ack(opinfo, conn);
++		ksmbd_conn_put(conn);
+ 	} else {
+ 		__smb2_oplock_break_noti(&work->work);
+ 		if (opinfo->level == SMB2_OPLOCK_LEVEL_II)
+@@ -971,9 +994,12 @@
+ 	ksmbd_conn_r_count_inc(conn);
+ 	ksmbd_conn_hurry(conn);
+ 	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
++		/* The work gives back the reference that it has */
++		ksmbd_conn_get(conn);
+ 		INIT_WORK(&work->work, __smb2_lease_break_noti);
+ 		ksmbd_queue_work(work);
+-		wait_for_break_ack(opinfo);
++		wait_for_break_ack(opinfo, conn);
++		ksmbd_conn_put(conn);
+ 	} else {
+ 		__smb2_lease_break_noti(&work->work);
+ 		if (opinfo->o_lease->new_state == SMB2_LEASE_NONE_LE) {
+diff --git a/fs/smb/server/oplock.h b/fs/smb/server/oplock.h
+--- a/fs/smb/server/oplock.h
++++ b/fs/smb/server/oplock.h
+@@ -10,6 +10,8 @@
+ #include "smb_common.h"
+ 
+ #define OPLOCK_WAIT_TIME	(35 * HZ)
++/* Then until the files of a client that has not answered are closed */
++#define OPLOCK_END_TIME		(10 * HZ)
+ 
+ /* Oplock states */
+ #define OPLOCK_STATE_NONE	0x00
