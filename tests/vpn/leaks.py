@@ -1148,10 +1148,13 @@ def silent_then_another_address(l):
     T.check(l.n.wait(lambda: l.state().get("state") != "up", 60, 1), l.state())
     time.sleep(70 * SLOW)
     l.world.py("NAMES.update({'vpn.other.example': SECOND})")
-    l.world.relay("r3", True)
+    # The old address stays silent for good
+    l.world.sh("ip -n r3 addr del 198.51.100.13/32 dev wan; ip -n r3 link set wan up; ip -n r3 route replace default dev wan src 198.51.100.14")
     T.check(l.n.wait(lambda: "198.51.100.14" in l.n.ssh("nft list set ip feather tunnel") and l.state().get("state") == "up", 600, 1), l.state())
     second = seen_now(l, "at the other address", both=False)
     l.world.py("NAMES.update({'vpn.other.example': RELAYS['r3'][0]})")
+    l.world.sh("ip -n r3 addr add 198.51.100.13/32 dev wan")
+    l.world.relay("r3", True)
     if again := first & second:
         raise Leak(f"known again behind another address: {again}")
     l.silent("silence, and then another address")
@@ -1264,11 +1267,11 @@ def work_on(l, take, done):
                 done.setdefault(f.__name__, True)
             except Exception as e:
                 done[f.__name__] = False
-                lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
+                lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {l.ended()}{type(e).__name__}: {str(e)[:3000]}")
                 if not isinstance(e, T.Failed):
                     lines.append(traceback.format_exc()[-1500:])
                 try:
-                    lines += [l.ended(), l.keep(f.__name__)]
+                    lines.append(l.keep(f.__name__))
                     lines.append(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json", seconds=60) + l.why())
                     # The next case shall not suffer from it
                     l.recover()
