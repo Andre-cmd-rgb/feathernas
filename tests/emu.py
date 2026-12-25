@@ -491,6 +491,7 @@ class Nas:
         self.flash = os.path.join(work, "flash.img")
         with open(self.flash, "wb") as f:  # the first 16 MB are like the chip of the NAS, on which QNAP's files are
             f.truncate(64 << 20)
+            f.write(flash_model.uboot())  # nothing runs it, but flash-ctl looks at its checksum
             f.seek(mkflash.ENV)
             f.write(uboot_emu.env_block(uboot_emu.STOCK_ENV))
         self.pulled = True

@@ -10,6 +10,7 @@ The chip begins as in stage 1: a made-up U-Boot, its settings by pc/mkenv.py, a 
 restarts, and flash_model.py says what U-Boot starts.
 """
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -190,12 +191,8 @@ def walk():
     before["back"] = snapshot(n)
     n.power()
     check("the way back, without --write", (n.tool("back"), n.writes()), (0, []))
-    n.boot()
-    f = bytearray(n.flash())
-    f[5000] ^= 1
-    n.put("chip", bytes(f))
-    check("a wrong bit in U-Boot: a red light, but nothing is written there", (n.ctl("spare"), "Do not switch the NAS off" in n.read("run/feather/alerts/uboot").decode(), n.writes()), (0, True, []))
     n.close()
+    uboots(before["back"])
     n = restored(before["back"])
     for d in n.disks:
         n.on_disk(d, "FLAG_a", bytes(512))
@@ -210,6 +207,30 @@ def walk():
     check("  and the installation can begin again", n.step() in ("save", "test"))
     n.close()
     return before
+
+
+def uboots(snap):
+    """what a person is told about U-Boot: only what is certain"""
+    n = restored(snap)
+    n.put("etc/feather/boot-flash", re.sub(rb"uboot=.*\n", b"", n.read("etc/feather/boot-flash")))
+    whole = n.flash()
+
+    def told(chip, mark="here"):
+        n.put("chip", chip)
+        n.put("run/feather/settings.mark", mark + "\n")
+        n.power()
+        assert n.ctl("spare") == 0, n.out
+        return b"Do not switch the NAS off" in n.read("run/feather/alerts/uboot"), n.writes()
+    other = random.Random(12).randbytes(F.ENV) + whole[F.ENV:]     # made in another way: nobody can say whether it is right
+    wrong = bytearray(whole)
+    wrong[5000] ^= 1
+    check("U-Boot unknown: nobody says that it is damaged", (told(other), b"uboot=" in n.read("etc/feather/boot-flash")), ((False, []), False))
+    check("  also not if a wrong bit was there from the start, it was never seen whole", told(bytes(wrong)), (False, []))
+    check("U-Boot known and whole: nothing to say, and it is remembered", (told(whole), b"uboot=here:" in n.read("stored")), ((False, []), True))
+    check("  the settings came from another NAS, with another U-Boot: nothing to say", told(other, "there"), (False, []))
+    check("U-Boot really damaged, a wrong bit since then: a red light, but nothing is written there", told(bytes(wrong)), (True, []))
+    check("  and the light goes when it is right again", told(whole), (False, []))
+    n.close()
 
 
 def snapshot(n):

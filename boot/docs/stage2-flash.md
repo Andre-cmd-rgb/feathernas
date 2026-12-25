@@ -157,7 +157,8 @@ The first five steps of the table [above](#options-and-risk) are not in the tool
 - **A copy that was well before and crashes** gets a second chance. After the second time the other copy is the first choice.
 - **After crashes our own versions are tried again:** the other copy, then the disks, then from the beginning.
 - **Ten minutes after each start**, and once a week without the disks: a damaged copy is written again from the running one, once for
-  each version. The disks get the version that has proved itself. U-Boot and its settings are checked.
+  each version. The disks get the version that has proved itself. U-Boot and its settings are checked. The page
+  only says that U-Boot is damaged if it was seen whole on this NAS before; one that is made in another way is unknown, not damaged.
 - `/run/feather/copies` has one line for each copy, `1 good`, `2 damaged`, `sda good`, for the page.
 - If neither copy starts and a disk does, there is a red light, and no update is taken: the next start asks the flash memory first. Then
   `flash-ctl check` says what to do.

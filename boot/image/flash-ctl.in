@@ -188,12 +188,29 @@ spare() {
 }
 
 ALERTS=/run/feather/alerts
+uboot_sum() { # with the mark of this NAS: the settings may have come from another one
+	echo "$($BB cat /run/feather/settings.mark 2> /dev/null):$($BB dd if="/dev/mtd$(mtd U-Boot)" bs="$FLASH_BLOCK" 2> /dev/null | $BB sha256sum | $BB cut -c1-64)"
+}
+# whole, unknown or damaged. A checksum that does not fit is no proof: it may be a U-Boot that is made in another way. Damaged is only
+# what was whole on this NAS, and now is something else, twice the same
+uboot_state() {
+	local was one two
+	one=$(uboot_sum)
+	if uboot_ok; then
+		keep uboot "$one" > /dev/null
+		echo whole
+		return
+	fi
+	was=$(kept uboot) two=$(uboot_sum)
+	if [ -n "$was" ] && [ "${was%%:*}" = "${one%%:*}" ] && [ "$one" = "$two" ] && [ "$one" != "$was" ] && ! uboot_ok; then echo damaged; else echo unknown; fi
+}
 look_at_uboot() { # a wrong bit there does nothing until the next power-on. Then nothing starts any more
-	if uboot_ok || uboot_ok; then $BB rm -f $ALERTS/uboot; else
+	uboot_state > "$T/uboot.is" # not in $(...), or "store" would not know that something is new
+	if ! has_line damaged < "$T/uboot.is"; then $BB rm -f $ALERTS/uboot; else
 		echo "Do not switch the NAS off and do not restart it. The program that starts it is damaged, and nothing would start any more. Copy your files, then ask for help on the project page." > $ALERTS/uboot
 	fi
 	flash_get "$ENV" 0 1 > "$T/env"
-	if env_text "$T/env" > /dev/null; then $BB rm -f "${NOTE%/*}/uboot-settings"; else
+	if env_text "$T/env" > /dev/null || ! flash_get "$ENV" 0 1 | $BB cmp -s - "$T/env"; then $BB rm -f "${NOTE%/*}/uboot-settings"; else
 		$BB mkdir -p "${NOTE%/*}"
 		echo "The settings of the start program are damaged. The NAS still starts, but only from the first copy of the system." > "${NOTE%/*}/uboot-settings"
 	fi
@@ -203,7 +220,8 @@ look_at_uboot() { # a wrong bit there does nothing until the next power-on. Then
 # was known about them stays
 TOLD=/run/feather/copies
 tell() { # [flash]
-	local i good=0
+	local i good=0 asked=1
+	[ "$1" != flash ] || [ -e $TOLD ] || asked= # nobody knows about the disks
 	{
 		for i in 1 2; do echo "$i $(copy_state $i)"; done
 		if [ "$1" = flash ]; then $BB grep '^[a-z]' $TOLD 2> /dev/null; else $BB sh "$HERE/boot-ctl" armed 2> /dev/null | $BB sed 's/^\([a-z]*\) .*/\1 good/'; fi
@@ -211,7 +229,7 @@ tell() { # [flash]
 	good=$($BB grep -c ' good$' "$T/told")
 	$BB cp "$T/told" $TOLD.new && $BB chmod 644 $TOLD.new && $BB mv $TOLD.new $TOLD
 	if [ "$good" -gt 1 ]; then $BB rm -f $ALERTS/one-copy
-	else echo "Only one good copy of the system is left, and no disk has one. If that one breaks too, the NAS does not start. Install an update, or put a disk in." > $ALERTS/one-copy; fi
+	elif [ -n "$asked" ]; then echo "Only one good copy of the system is left, and no disk has one. If that one breaks too, the NAS does not start. Install an update, or put a disk in." > $ALERTS/one-copy; fi
 }
 
 copies() {
