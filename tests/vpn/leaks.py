@@ -178,6 +178,8 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
+        # Its own daily question for updates would be a packet that nobody here has sent
+        self.n.sh(": > /etc/feather-update.url")
         self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
                   # Without /dev/random it asks no tracker with http
                   + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
