@@ -596,6 +596,11 @@ function whoCan(access) {
 
 // A disk that did not do its work: the mirror goes on without it until somebody decides. The time it happened, or nothing
 const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed;
+// It has files that the disk in use could not store: the only good copy of them. Nobody shall pull it out, erase it or copy over it
+const keeper = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.keep;
+// The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back
+const KEEP = / still has files that | is back\. Before anything /;
+const kept = () => (live?.alerts || []).find(t => KEEP.test(t) && !live.notes?.includes(t));
 function health(d) {
   const i = d.health;
   const inArray = (live?.arrays || []).some(a => a.failed.includes(d.dev));
@@ -617,7 +622,7 @@ function worries() {
     if (!isMirror(a) || a.working >= a.places) continue;
     if (a.work?.kind === 'recovery') warn.push(['The second disk is being filled. Until then there is only one copy of your files.', 'disks']);
     // The NAS itself says it if a disk has stopped working
-    else if (!live.alerts.some(t => STOPPED.test(t))) bad.push(['One disk is missing from the mirror. ' + ONE_COPY, 'disks']);
+    else if (!live.alerts.some(t => STOPPED.test(t)) && !kept() && !inside().some(keeper)) bad.push(['One disk is missing from the mirror. ' + ONE_COPY, 'disks']);
   }
   for (const d of inside()) {
     const [k] = health(d);
@@ -637,7 +642,7 @@ function worries() {
   // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
   for (const t of live.alerts) {
     if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
-    bad.push(STOPPED.test(t) ? [t + ' ' + ONE_COPY, 'disks'] : [t]);
+    bad.push(!STOPPED.test(t) ? [t] : kept() || inside().some(keeper) ? [t, 'disks'] : [t + ' ' + ONE_COPY, 'disks']);
   }
   return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
@@ -1227,8 +1232,8 @@ function disks() {
   const alone = scan.mode === 'single' && scan.data === 'ok';
   const wanted = (broken || alone) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
-  const gone = all.find(gaveUp), fresh = all.find(d => free(d) && !gaveUp(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
-  const [kind, title, text] = gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
+  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
+  const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files are only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
     : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
     : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
@@ -1238,7 +1243,7 @@ function disks() {
       const d = all.find(d => d.bay === bay);
       return d ? tray(d) : h('section', { class: 'tray vacant' }, lever(bay), h('div', { class: 'void' }, pic('disks'), vacant(bay)));
     }), others),
-    h('div', { class: 'col' }, help(gone, fresh, missing, alone), mirror(), storage(), sticks()))];
+    h('div', { class: 'col' }, help(gone, fresh, missing, alone, keep), mirror(), storage(), sticks()))];
 }
 const lever = (bay, kind = 'off') => h('div', { class: 'lever' }, h('span', {}, { left: 'Left', right: 'Right' }[sideOf(bay)] || 'Bay ' + bay), h('i', { class: 'lamp is-' + kind }));
 // The lights of the NAS and the place for a USB stick
@@ -1248,9 +1253,14 @@ function panel() {
     h('div', { class: 'low', 'aria-hidden': 'true' }, h('i', { class: 'port' }), h('span', {}, 'USB and copy button')));
 }
 // One step after the other, for somebody who has never done it
-function help(gone, fresh, missing, alone) {
+function help(gone, fresh, missing, alone, keep) {
   const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
   const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
+  // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
+  if (keep) {
+    const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.')); // "Disk 1. 2. Shut": the number of a step comes after a full stop
+    return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))));
+  }
   if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
     button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' }));
   const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';

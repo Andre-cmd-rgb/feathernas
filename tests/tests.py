@@ -4716,14 +4716,24 @@ def single_to_mirror(s):
     stored = lambda: n.sh("for i in 0 4; do dd if=/dev/mtdblock0 bs=64k skip=$i count=1 2> /dev/null | tail -c +513 | gunzip 2> /dev/null | tar -xOf - ./etc/feather/data.conf 2> /dev/null; done; true")
     check("mode=single" in stored() and "mode=mirror" not in stored(), f"the settings were stored, or cannot be read, this test proves nothing: {stored()}")
     n.kill()
-    # The same if the new disk, in the first bay, was not reached any more when the number changed
+    # The number of one of them was not stored any more. The complete one, here disks[0], decides. Never "ok" with only one disk in use, and "Replace" is a way out
     for d in disks:
         subprocess.run(["cp", "--sparse=always", d.path, d.path + ".before"], check=True)
-    disks[1].md_halves(1)
-    n.start(image=s.image, settings="flash", disks=disks[::-1])
-    s.up()
-    check(s.status()["mode"] == "mirror" and n.sh("cat /srv/data/first") == "first", f"the new one says 1: {s.status()} {alerts(n)} {n.sh('mdadm --examine /dev/sd[ab]2 | grep Raid.Devices')}")
-    n.kill()
+    for old_says_one in True, False:
+        for order in 1, -1:
+            for d in disks:
+                subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
+            disks[0 if old_says_one else 1].md_halves(1)
+            n.start(image=s.image, settings="flash", disks=disks[::order])
+            s.up()
+            what = f"the {'complete' if old_says_one else 'new'} one says 1, {'first' if order == 1 else 'second'} bay is the complete one"
+            st = s.status()
+            check(n.sh("cat /srv/data/first") == "first" and st["mode"] == ("single" if old_says_one else "mirror"), f"{what}: {st} {alerts(n)}")
+            check(st["mode"] == "single" or st["state"] == "degraded", f"{what}: ok with one disk: {st}")
+            if st["mode"] == "single" or st["action"] != "recover":
+                n.sh("/usr/lib/feather/disks replace " + ("sdb" if order == 1 else "sda"), seconds=300)
+            check(n.wait(lambda: s.status()["action"] == "recover" and s.status()["mode"] == "mirror", 60, 2), f"{what}: no way out: {s.status()} {alerts(n)}")
+            n.kill()
     for d in disks:
         os.replace(d.path + ".before", d.path)
     n.start(image=s.image, settings="flash", disks=disks)
@@ -4840,6 +4850,127 @@ def only_on_partner(s):
 @test("The same after a power cut, and if nothing is written while the disk is away")
 def only_on_partner_cut(s):
     kept_by_partner(s, ("a power cut while something is written next to it, then one disk", "a power cut right after it, then one disk, nothing is saved", "a normal restart after some rest, nothing is written"))
+
+
+def weak_source(s, ways):
+    """Disk 2 was away. Before it catches up, disk 1 cannot read a place any more that nobody has changed. It has the same mark in md's bitmap as what is new. md
+    noted it as bad on both, and wrote a page without content over the good one"""
+    n = s.mirror()
+    s.synced()
+    want = marked_file(s)
+    place = find(s.a, b"MARK00000500")
+    good = s.b.read(place, 8)
+    n.reboot()
+    n.is_mirror = False
+    for d in (s.a, s.b):
+        subprocess.run(["cp", "--sparse=always", d.path, d.path + ".before"], check=True)
+    weak = {"bad_read": [[place, 8]]}
+    block = "dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null; "
+    other = lambda: n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
+    for what in ways:
+        for d in (s.a, s.b):
+            subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        if "loose" in what or "in between" in what:
+            time.sleep(30)
+            n.sh("echo 1 > /sys/block/sdb/device/delete; " + block)
+            n.fault(0, **weak)
+            if "in between" in what:  # the NAS has read everything, and then the spot goes bad
+                n.sh("seq 0 99 > /run/feather/source-read")
+            n.sh(RESCAN)
+        else:
+            if "without a pause" in what:
+                n.ssh(f"(while :; do {block} done) > /dev/null 2>&1 &")
+            elif "power cut" in what:
+                n.sh(block)
+            time.sleep(1)
+            if "power cut" in what:
+                n.kill()
+            else:
+                n.reboot()
+            s.boot([s.a, None], odd=True)
+            s.up()
+            if "something is saved" in what:
+                n.sh(block)
+            n.reboot()
+            s.boot([s.a, s.b], odd={0: weak, 1: {}})
+            s.up()
+        if "in between" in what:
+            check(n.wait(lambda: "catching: The second disk could not be brought up to date" in alerts(n), 200, 3), f"{what}: nobody says it: {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
+            check(s.status()["missing"] == 1 and s.status()["state"] == "degraded", f"{what}: {s.status()}")
+            n.reboot()
+            check(s.b.read(place, 8) == good, f"{what}: the only good content was overwritten")
+            continue
+
+        def said():
+            one, two = [n.sh(f"/usr/lib/feather/disk-name known {d}") for d in ("sda", other())]
+            return re.search(rf"mirror: {re.escape(two)} still has files that cannot be read any more on {re.escape(one)}, the disk in use\. .* Do not erase {short(two)}\.", alerts(n))
+        check(n.wait(said, 120, 3) and s.status()["missing"] == 1, f"{what}: nobody says it: {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
+        out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+        check("still has files" in out, f"{what}: replace: {out}")
+        n.ssh("/usr/lib/feather/disks retry", seconds=200)
+        check(said() and s.status()["missing"] == 1, f"{what}: taken back by \"Try again\": {s.status()} {alerts(n)}")
+        if "loose" in what:  # it was a bad moment, and the disk can read the place again
+            n.fault(0)
+            n.ssh("/usr/lib/feather/disks retry", seconds=200)
+            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
+            s.synced()
+            n.reboot()
+            check(s.a.read(place, 8) == s.b.read(place, 8) == good, f"{what}: not the same")
+            continue
+        n.reboot()
+        check(s.b.read(place, 8) == good, f"{what}: the only good content was overwritten")
+        s.boot([None, s.b], odd=True)
+        s.up()
+        got = n.sh("dd if=/srv/data/Files/marked.bin bs=4k skip=500 count=1 2> /dev/null | sha256sum | cut -c1-64")
+        check(got == hashlib.sha256(good).hexdigest() and "spots:" not in alerts(n), f"{what}: not readable on disk 2 alone: {alerts(n)}")
+        n.reboot()
+    return want
+
+
+@test("Disk 2 was loose, and disk 1 has got a weak spot: nothing is copied over the last good content")
+def weak_source_loose(s):
+    weak_source(s, ("loose for some seconds, one write", "loose, and the spot goes bad in between"))
+
+
+@test("Disk 2 was missing at a start, and disk 1 has got a weak spot: nothing is copied over the last good content")
+def weak_source_cut(s):
+    weak_source(s, ("one write, a power cut, disk 1 alone, nothing is saved", "writing without a pause, a power cut, disk 1 alone", "a normal restart with disk 1, something is saved"))
+
+
+@test("Each disk has a place that only the other one has: both are kept, also while one of them is out")
+def both_keep(s):
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    places = [find(s.a, b"MARK00000500"), find(s.a, b"MARK00000900")]
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.is_mirror = False
+    for i, seek in (0, 500), (1, 900):
+        n.fault(i, bad_write=[[places[i], 8]])
+        n.sh(f"dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek={seek} conv=notrunc,fsync 2> /dev/null")
+        n.fault(i)
+    check(n.wait(lambda: n.sh("cat /sys/block/md0/md/dev-*/bad_blocks | wc -l") == "2", 30, 1), "not both noted, this test proves nothing")
+    n.reboot()
+    s.boot([s.a, None], odd=True)
+    s.up()
+    n.sh("echo x > /srv/data/Files/alone; sync")
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    check(n.wait(lambda: re.search(r"mirror: Disk \d .* could not store, too\. Keep both disks\. 1\. Copy all files .* do not erase either of them\.", alerts(n)), 90, 3) and "new disk" not in alerts(n), f"{alerts(n)}")
+    check([d["keep"] for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]] == [False, True], n.sh("/usr/lib/feather/disks list"))
+    n.reboot()
+    # Whichever is out: the message about it stays, and says which one it is
+    for i, one in enumerate(([s.a, None], [None, s.b])):
+        s.boot(one, odd=True)
+        s.up()
+        end = f"HER{1 - i}"
+        check(n.wait(lambda: f"kept: The disk with the serial number ending in {end} still has files that are nowhere else." in alerts(n), 90, 3), f"without {end}: {alerts(n)} {n.sh('cat /etc/feather/kept-disks')}")
+        n.reboot()
 
 
 @test("RAID 0: one disk refuses to be written, everybody is told as well")

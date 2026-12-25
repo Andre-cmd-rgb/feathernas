@@ -39,6 +39,8 @@ pub fn scan(env: &Env) -> Res<Json> {
             "detail": text("detail"),
             // When it stopped working (unix time). Then the mirror does without it until somebody decides
             "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
+            // It has files that the disk in use could not store, so nobody shall pull it out or erase it
+            "keep": Json::Bool(s.get("keep").as_bool() == Some(true)),
         })
     });
     // Places that the monthly comparison has evened out by itself, and when

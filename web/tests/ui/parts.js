@@ -71,6 +71,28 @@ async function test() {
 	ok(bay2(), 'a disk that md has just thrown out is red', $('main').innerText.slice(0, 300));
 	nas.live.arrays[0].failed = []; nas.live.arrays[0].disks = ['sda']; nas.live.rev = '3d'; nas.state.scan.disks[1].failed = 1798100000; await wait(2500);
 	ok(bay2() && /What to do now/.test($('main').innerText) && /Pull out disk 2/.test($('main').innerText), 'and then the open page says what to do', $('main').innerText.slice(0, 300));
+	// It has files that the other one could not store. Then nobody shall pull it out, and there is only one list of steps: the one of the message
+	const kept = 'Disk 2 (serial number ending in 1A2B) still has files that Disk 1 (serial number ending in 3C4D), the disk in use, could not store. So it is not taken back by itself. 1. Copy the files that were saved after 24 December at 11:40 to another computer: they are only on Disk 1. 2. Shut the NAS down, take Disk 1 out and start it again. Then it uses Disk 2. 3. Put a new disk in the place of Disk 1. Do not erase Disk 2.';
+	for (const failed of [1798100000, null]) {
+		Object.assign(nas.state.scan.disks[1], { failed, keep: true, state: 'feather' }); nas.live.rev += 'k';
+		await say([kept, ...(failed ? ['Disk 2 (serial number ending in 1A2B) stopped working on 24 December. Do not erase it and do not throw it away: some files are only on it.'] : [])], []); await wait(1500);
+		const there = $('main').innerText, what = failed ? 'a disk to keep that has failed' : 'a disk to keep that was only loose';
+		ok(/^Keep disk 2$/.test($('h1').textContent) && all('.steps li').length === 3 && /^Shut the NAS down, take Disk 1 out .* uses Disk 2\.$/.test(all('.steps li')[1].innerText.trim()), what + ' has the steps of the message', there.slice(0, 500));
+		ok(!/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk') && !by('Try the old disk again'), what + ': nothing says the opposite', there.slice(0, 500));
+		await go('home'); await wait(300);
+		ok(!/files are fine/.test($('main').innerText), what + ': Home does not say that the files are fine', $('main').innerText.slice(0, 400));
+		await go('disks'); await wait(300);
+	}
+	// Somebody has taken it out, or the NAS still looks whether it may be taken back: also then nothing says the opposite
+	const both = [nas.state.disks, nas.state.scan.disks];
+	for (const [text, title, steps] of [['The disk with the serial number ending in 1A2B still has files that are nowhere else. It was last used on 24 December at 11:40. Do not erase it and do not throw it away. 1. Copy the files that were saved after that time to another computer. 2. Shut the NAS down and start it once with only that disk in it. 3. Copy the files from there.', /^Keep the disk with the serial number ending in 1a2b$/i, 3],
+		['Disk 2 (serial number ending in 1A2B) is back. Before anything is copied to it, the NAS looks whether everything on Disk 1 (serial number ending in 3C4D) can be read. That can take some hours. Leave both disks in the NAS.', /^Disk 2 is back$/, 0]]) {
+		if (steps) { nas.state.disks = both[0].slice(0, 1); nas.state.scan.disks = both[1].slice(0, 1); } else [nas.state.disks, nas.state.scan.disks] = both;
+		nas.live.rev += 'o'; await say([text], []); await wait(1500);
+		const there = $('main').innerText;
+		ok(title.test($('h1').textContent) && all('.steps li').length === steps && !/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
+	}
+	Object.assign(nas.state.scan.disks[1], { keep: false, state: 'member' }); await say([], []);
 	nas.live.arrays[0].working = 2; nas.live.arrays[0].disks = ['sda', 'sdb']; nas.state.scan.disks[1].failed = null; nas.live.rev = '3e'; await wait(2500);
 	ok(!bay2(), 'and it is over when the disk is back');
 
