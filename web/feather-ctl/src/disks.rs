@@ -39,6 +39,8 @@ pub fn scan(env: &Env) -> Res<Json> {
             "bay": match d.place { disk::Place::Bay(n) => Json::num(n), _ => Json::Null },
             "state": text("state"),
             "detail": text("detail"),
+            // A data area of ours that is not in use: nobody can see these files now
+            "files": Json::Bool(s.get("files").as_bool() == Some(true)),
             // When it stopped working (unix time). Then the mirror does without it until somebody decides
             "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
             // It has files that the disk in use could not store, so nobody shall pull it out or erase it
@@ -148,11 +150,18 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     if env.has(LOST) && !files && now_there.iter().any(|d| d.get("state").as_str() == Some("feather")) {
         return Err("Only the settings of this NAS are lost. Your files are still on these disks, and nothing was erased. Use \"Keep my files\", or type ERASE MY FILES.".into());
     }
+    // The same at any other time. The script asks once more
+    if !files && now_there.iter().any(|d| d.get("files").as_bool() == Some(true)) {
+        return Err("There are files of a featherNAS on these disks that are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES.".into());
+    }
     let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
     job::start(env, "disks", what, move |env, _| {
         let w = word(mode);
         let mut args: Vec<&str> = if mode == Mode::Repair { vec![w] } else { vec!["setup", w] };
         args.extend(exact.iter().map(String::as_str));
+        if files {
+            args.push("--erase-files");
+        }
         let r = env.run("disks", &args, Duration::from_secs(1800)).ok_or(NOT_READY)?;
         after(env);
         if !r.ok() {
@@ -170,7 +179,9 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
     let found = all.get("disks").items().iter().any(|d| {
         d.get("state").as_str() == Some("feather") && d.get("detail").as_str() == Some(id)
     });
-    if !found || !matches!(all.get("data").as_str(), Some("none" | "failed")) {
+    // A single disk can get the second one of two separate disks back
+    let second = all.get("data").as_str() == Some("ok") && all.get("mode").as_str() == Some("single");
+    if !found || !(second || matches!(all.get("data").as_str(), Some("none" | "failed"))) {
         return Err("Those disks are not there any more.".into());
     }
     let id = id.to_string();

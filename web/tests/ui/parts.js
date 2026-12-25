@@ -269,7 +269,7 @@ async function test() {
 		ok(W.scrollWidth <= W.clientWidth && (phone || $('.step').offsetHeight === high) && $('.nas .copy').checkVisibility(), 'it fits, stays as high as before, and shows which button', [high, $('.step').offsetHeight]);
 	}
 	// The settings are lost, the files are not. This must not look like a new NAS
-	const id = '0123abcd:4567cdef:89ab0123:cdef4567', old = n => ({ ...disk(n), state: 'feather', detail: id });
+	const id = '0123abcd:4567cdef:89ab0123:cdef4567', old = n => ({ ...disk(n), state: 'feather', detail: id, files: true });
 	Object.assign(nas.hello, { phase: 'claim', first_start: false, lost: true, user: null, token: null });
 	await start(); await wait(100);
 	ok($('h1').textContent === 'Create a new login' && /settings of this NAS cannot be read\. Your files are still on the disks, and nothing is erased\./.test($('main').innerText), 'lost settings: the page says that the files are still there', $('main').innerText);
@@ -282,6 +282,15 @@ async function test() {
 	ok($('h1').textContent === 'These disks already have your files' && by('Keep my files') && !/Erase/.test($('main').innerText), 'and offers to keep them. Erasing is not in sight', $('main').innerText);
 	$('main summary').click(); await wait(100); erase.click(); await wait(200); by('Next').click(); await wait(300);
 	ok(/Type ERASE MY FILES/.test($('dialog[open]')?.innerText), 'who wants it all the same has to type more than one word', $('dialog[open]')?.innerText);
+	$('dialog[open]').close();
+	// A disk with files of its own beside the one in use: never "not in use yet", and no second copy is offered
+	Object.assign(nas.hello, { phase: 'ready', lost: false }); Object.assign(nas.state.conf, { ready: true });
+	nas.live.arrays = []; nas.state.scan = { data: 'ok', mode: 'single', looking: false, modes: [], disks: [{ ...disk(1), state: 'member', detail: '' }, old(2)] };
+	const sent2 = []; nas.says = a => { sent2.push(a); return { ok: true, text: '' }; };
+	await start(); await go('disks'); await wait(300);
+	ok(/has files of a featherNAS that are not in use now/.test($('main').innerText) && !/not in use yet|second copy/.test($('main').innerText) && !by('Use this disk'), 'a disk with files of its own is not called free', $('main').innerText);
+	by('Open its files').click(); await wait(200);
+	ok(sent2.some(a => a.startsWith('disks adopt ' + id)), 'its files can be opened', sent2);
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }

@@ -316,7 +316,7 @@ impl Demo {
             obj! {
                 "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
                 "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
-                "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
+                "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1), "files": Json::Bool(s.0 == "feather"),
                 "failed": if i.failed && bay == 2 { Json::num(1_798_099_200) } else { Json::Null },
             }
         };

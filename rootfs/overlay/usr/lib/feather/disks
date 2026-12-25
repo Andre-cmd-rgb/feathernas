@@ -3,8 +3,9 @@
 #   disks list                     what is plugged in, as JSON
 #   disks status                   state of the data area, as JSON
 #   disks setup MODE sda [sdb]     ERASES the disks. MODE: mirror, single, stripe, separate. The same as with "replace" holds here
+#                                  With "--erase-files" at the end also disks that have files of a featherNAS which are not in use. The same for "replace"
 #                                  sda:12 instead of sda: only if it is still the disk with this number (diskseq)
-#   disks adopt UUID               use an existing data area again, erases nothing
+#   disks adopt UUID               use an existing data area again, erases nothing. Also the second one of two separate disks
 #   disks replace sdb              ERASES sdb and makes it the second half of the mirror. Not if it may have the only copy of something: that
 #                                  needs a second word, erase-the-only-copy
 #   disks check                    compares both halves of the mirror completely
@@ -849,6 +850,7 @@ known() { # disk command... -> what the command says, from memory if the disk sl
 }
 identity() { $lib/feather-tool id "$1"; }
 
+in_service() { { [ "$1" = "$uuid" ] && running md0; } || { [ "$1" = "$uuid2" ] && running md1; }; } # uuid of a data area
 list() {
 	free=0 sep='' out=''
 	for d in $bays; do
@@ -859,7 +861,9 @@ list() {
 		[ "$state" = member ] || [ "$keep" = true ] || free=$((free + 1)) # "setup" refuses such a disk
 		t='' # a disk in use is not "failed", whatever it did before. One that md has thrown out just now is, also while it is still a member
 		{ [ "$state" = member ] && ! thrown "$d"; } || t=$(gave_up "$d")
-		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"failed\":${t:-0},\"keep\":$keep}"
+		files=false # of ours, and nobody can see them now
+		[ "$state" != feather ] || in_service "$*" || files=true
+		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep}"
 		sep=,
 	done
 	modes=''
@@ -905,6 +909,15 @@ serve() {
 same_disk() { # NAME[:NUMBER]: whoever asks has judged the disk with this number of the kernel. Each one that is put in gets a new number
 	case $1 in *:*) [ "$(cat "/sys/block/${1%%:*}/diskseq" 2> /dev/null)" = "${1#*:}" ] || fail "The disks have changed. Nothing was erased. Look at the list again." ;; esac
 }
+area_name() { examine "/dev/$1" Name | sed 's/.*://'; } # half -> feather-data, or feather-data2 for the second one of two separate disks
+alone_area() { case $(area_name "$1"):$(examine "/dev/$1" 'Raid Level'):$(examine "/dev/$1" 'Raid Devices') in feather-data*:raid1:1) echo yes ;; esac; } # half
+has_files() { # disk: is there a data area of ours that is not in use? Not the old half of the mirror that is running, that is a matter of "replace"
+	for p in $(parts "$1"); do
+		case $(area_name "$p") in feather-data*) in_service "$(examine "/dev/$p" 'Array UUID')" || return 0 ;; esac
+	done
+	return 1
+}
+
 check_disk() {
 	echo "$bays" | grep -qx "$1" || fail "$1 is not a disk in one of the two bays."
 	! in_use "$1" || fail "$1 is in use."
@@ -998,18 +1011,49 @@ setup() {
 
 remember() { printf 'mode=%s\nuuid=%s\nuuid2=%s\n' "$mode" "$uuid" "$uuid2" > $conf; }
 
+# Two separate disks are two data areas, and only their settings say that they belong together. After "forget", or with lost settings, both are opened
+# again: nobody shall believe that the second one is empty
 adopt() {
-	! running md0 || fail "The data area is already in use."
-	first=$(halves "$1" | head -n 1)
-	[ -n "$first" ] || fail "No disk has this data area."
-	uuid=$1 uuid2=''
-	case $(examine "/dev/$first" 'Raid Level'):$(examine "/dev/$first" 'Raid Devices') in
-	raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
-	esac
-	remember
-	start
-	mountpoint -q /srv/data || fail "The data area cannot be started."
-	list=$(halves "$1" | sed 's/[0-9]*$//' | sort -u)
+	if running md0; then # the second one of two separate disks, which was not there or could not be opened before
+		[ "$mode" = single ] && [ "$1" != "$uuid" ] || fail "The data area is already in use."
+		first=$(halves "$1" | head -n 1)
+		[ -n "$first" ] || fail "No disk has this data area."
+		[ "$(alone_area "$first")" = yes ] || fail "These files need both disks of their own. Shut the NAS down, take out the disk in use, put in the other one of these, and start it again."
+		mode=separate uuid2=$1
+		remember
+		start
+		if ! mountpoint -q /srv/data2; then
+			stop md1
+			rm -f /run/feather/alerts/data2
+			mode=single uuid2=''
+			remember
+			fail "The files on this disk cannot be opened. Nothing was erased."
+		fi
+	else
+		first=$(halves "$1" | head -n 1)
+		[ -n "$first" ] || fail "No disk has this data area."
+		uuid=$1 uuid2='' text=''
+		case $(examine "/dev/$first" 'Raid Level'):$(examine "/dev/$first" 'Raid Devices') in
+		raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
+		esac
+		if [ "$mode" = single ]; then
+			mine=$(area_name "$first")
+			for d in $bays; do
+				for p in $(parts "$d"); do
+					[ "$(alone_area "$p")" = yes ] && [ "$(area_name "$p")" != "$mine" ] || continue
+					mode=separate uuid2=$(examine "/dev/$p" 'Array UUID')
+				done
+			done
+			if [ "$mode" = separate ]; then [ "$mine" = feather-data ] || { p=$uuid uuid=$uuid2 uuid2=$p; }
+			elif [ "$mine" = feather-data2 ]; then text="This is the second one of two separate disks. The first one is not there, and it has files, too. Put it in: the page Disks then offers to open them."
+			else text="Files were found on one disk only. If this NAS had two separate disks, the other one has files, too. Put it in: the page Disks then offers to open them."; fi
+		fi
+		remember
+		start
+		mountpoint -q /srv/data || fail "The data area cannot be started."
+		[ -z "$text" ] || { mkdir -p /etc/feather/notes; echo "$text" > /etc/feather/notes/second-disk; }
+	fi
+	list=$({ halves "$uuid"; [ -z "$uuid2" ] || halves "$uuid2"; } | sed 's/[0-9]*$//' | sort -u)
 	$lib/settings take $list
 	for d in $list; do forget_failed "$d"; done
 	say_failed
@@ -1099,6 +1143,17 @@ setup | adopt | replace)
 	}
 	# After the restart the newer settings are in use, and they know nothing of what is made now
 	[ ! -e $alerts/settings-late ] || fail "A disk with newer settings of this NAS was put in. Restart the NAS first. Nothing was changed."
+	erase=''
+	for a_; do
+		shift
+		if [ "$a_" = --erase-files ]; then erase=1; else set -- "$@" "$a_"; fi
+	done
+	if [ $c != adopt ] && [ -z "$erase" ]; then
+		for a_; do
+			! echo "$bays" | grep -qx "$a_" || in_use "$a_" || ! has_files "$a_" ||
+				fail "$($lib/disk-name "$a_") has files of a featherNAS that are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES."
+		done
+	fi
 	$c "$@" ;;
 retry) flock 8; (retry); code=$?; say_kept; exit $code ;;
 faulty) flock -n 8 || exit 0; note_failed; exec 8>&-; tell_page ;;
