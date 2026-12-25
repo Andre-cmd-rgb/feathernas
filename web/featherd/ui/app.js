@@ -217,9 +217,12 @@ const addr = text => h('div', { class: 'addr' }, h('code', {}, text), copySign(t
 
 const toasts = h('div', { id: 'toasts', popover: 'manual' }), voice = h('div', { class: 'sr', role: 'status' });
 document.body.append(toasts, voice);
+let voiced = 0;
 function speak(text) {
   voice.textContent = '';
-  setTimeout(() => { voice.textContent = text; }, 50);
+  clearTimeout(voiced);
+  // Whoever reads the page later must not find old news at its end
+  voiced = setTimeout(() => { voice.textContent = text; voiced = setTimeout(() => { voice.textContent = ''; }, 10000); }, 50);
 }
 // A short message at the bottom. Good news goes away by itself, the rest stays until it is closed
 // `act` is [text, what it does, for how many seconds], for example to undo what was just done. `more` is a small line below
