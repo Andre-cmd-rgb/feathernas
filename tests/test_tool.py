@@ -593,6 +593,17 @@ def table():
             put(f"{sys_}/sdx{n}/size", b"%d\n" % (2 if x["type"] in ("5", "f", "85") else x["size"]))
         return parts
 
+    def shorter(sectors):
+        """The disk ends earlier than the table says. The kernel cuts what goes over the end, and leaves out what begins behind it"""
+        with open(p, "r+b") as f:
+            f.truncate(sectors * 512)
+        for d in os.listdir(sys_):
+            start, size = (int(open(f"{sys_}/{d}/{f}").read()) for f in ("start", "size"))
+            if start >= sectors:
+                shutil.rmtree(f"{sys_}/{d}")
+            elif start + size > sectors:
+                put(f"{sys_}/{d}/size", b"%d\n" % (sectors - start))
+
     def good():
         x = run(tool, "parts", p, sys_)
         assert x.returncode in (0, 1) and not x.stderr, x
@@ -643,6 +654,44 @@ def table():
                 assert not good(), "a ring"
                 change(*back)
             assert good()
+    # A table that says more than there is
+    for text, last in (("label: dos\n1 : start=2048, size=300000, type=c\n", 1), (inside("5", 3), 7)):
+        x = make(text)[-1]
+        shorter(x["start"] + x["size"] - 2048)
+        assert good(), f"cut at the end: {x}"
+        put(f"{sys_}/sdx{last}/size", b"%d\n" % (x["size"] - 2049))
+        assert not good(), "cut, but not there"
+        x = make(text)[-1]
+        shorter(x["start"] - 1)
+        assert not good(), f"begins behind the end: {x}"
+    # The way to a link leads to a partition itself. The kernel takes its first sector for the end of the chain
+    for kind in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
+        parts = make("label: dos\n1 : start=2048, size=20480, type=c\n2 : start=24576, size=350000, type=5\n" + "".join(f"{5 + i} : start={26624 + 100000 * i}, size=90000, type=c\n" for i in range(3)))
+        with open(f"{p}.fs", "wb") as f:
+            f.truncate(90000 * 512)
+        run(kind, *(["-F", "-q"] if kind == "mkntfs" else []), f"{p}.fs", check=True)
+        begin = open(f"{p}.fs", "rb").read(512)
+        for x in parts[2:]:
+            change(x["start"] * 512, begin)
+        assert good(), kind
+        # In the second link: where the third one is
+        link = next(s for s in range(26624 + 90000, 26624 + 100000) if sector(p, s)[510:] == b"\x55\xaa")
+        third = int.from_bytes(sector(p, link)[470:474], "little")
+        for at, start, gone in ((link * 512 + 470, 26624 + 200000 - 24576, ["7"]), (24576 * 512 + 470, 26624 + 100000 - 24576, ["6", "7"])):
+            assert third
+            back = change(at, start.to_bytes(4, "little"))
+            for g in gone:
+                os.rename(f"{sys_}/sdx{g}", f"{sys_}/away{g}")
+            assert not good(), (kind, gone)
+            for g in gone:
+                os.rename(f"{sys_}/away{g}", f"{sys_}/sdx{g}")
+            change(*back)
+        # A link that is empty and the last one
+        back = change(link * 512 + 446, bytes(64))
+        os.rename(f"{sys_}/sdx6", f"{sys_}/away6")
+        os.rename(f"{sys_}/sdx7", f"{sys_}/away7")
+        assert not good(), "an empty link"
+        change(*back)
     # GPT, and a table of four
     parts = make("label: gpt\n" + "size=8192\n" * 5)
     assert good()
@@ -681,6 +730,28 @@ def sector(path, n):
     with open(path, "rb") as f:
         f.seek(n * 512)
         return f.read(512)
+
+
+def moved():
+    """The folder of the stick is deleted on the page while it is copied: that means moved to the recycle bin"""
+    s = Sticks("moved")
+    a = s.stick("a")
+    for i in range(3000):
+        put(f"{a}/{i % 10}/{i}", b"%d" % i * 500)
+    one = (a, "vfat 1", "W")
+    os.makedirs(f"{s.dir}/bin")
+    for to, want in ((f"{s.dir}/bin/W", "doubt"), (f"{s.nas}/Another name", "done")):
+        p = subprocess.Popen([tool, "copy", s.status, s.nas, a, "vfat 1", "new", "W"], stderr=subprocess.DEVNULL)
+        while not os.path.isdir(f"{s.nas}/W/Files/3"):
+            assert p.poll() is None, "it was done too early"
+        os.rename(f"{s.nas}/W", to)
+        assert p.poll() is None, "it was done before, so this shows nothing"
+        p.wait()
+        j = json.load(open(s.status))
+        assert j["state"] == want and ("recycle bin" in j["message"]) is (want == "doubt"), j
+    # With everything there it is the same
+    j = s.copy(one)
+    assert j["state"] == "done" and counts(j)[0] == 0, j
 
 
 def many():
@@ -768,7 +839,7 @@ def goes_wrong():
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()

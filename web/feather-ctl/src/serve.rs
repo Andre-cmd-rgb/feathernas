@@ -192,6 +192,7 @@ fn chores(env: &Env) {
     loop {
         clock::tick(env, now());
         again::tick(env);
+        let _ = ops::asked_by_button(env);
         if env.uptime() >= due {
             let idle = disks::awake(env) && !job::busy(env);
             if idle {

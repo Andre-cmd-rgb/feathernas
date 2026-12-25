@@ -196,7 +196,7 @@ static size_t clean(char *to, size_t n, size_t size, const char *name, size_t mo
 static void hear(struct stick *s);
 static time_t seconds(void);
 
-// The kernel's log is small, 16 KB on the NAS, and others write into it too: each login over SSH takes 400 bytes. So it is read once a second,
+// The kernel's log has room for 512 KB, and others write into it too: each login over SSH takes 400 bytes. So it is read once a second,
 // for every stick, whatever is being done: also while thousands of files are only counted. What nobody has read in time is a doubt
 static void keep_up(void)
 {
@@ -299,13 +299,15 @@ static bool there(const struct stick *s)
 // maybe it can the next time. "usb-copy" writes a line before each try to open the file system: what is older belongs to something else
 static void hear(struct stick *s)
 {
-	char line[2048], file_system[40], disk[40], opened[48];
+	char line[8192], file_system[40], disk[40], opened[48];
 	snprintf(file_system, sizeof file_system, "%s)", s->part); // "FAT-fs (sdc1): error, ", "EXT4-fs error (device sdc1): "
 	snprintf(disk, sizeof disk, "dev %s,", s->disk);           // "I/O error, dev sdc, sector "
 	snprintf(opened, sizeof opened, "usb: opening %s\n", s->part);
+	int lost = 0;
 	while (s->log >= 0) {
 		ssize_t n = read(s->log, line, sizeof line - 1);
-		if (n < 0 && errno == EPIPE) { // some of it was lost before we could read it
+		// Some of it was lost before we could read it, or (EINVAL, not with this buffer) a line is too long. The next one can be read
+		if (n < 0 && (errno == EPIPE || errno == EINVAL) && lost++ < 1000) {
 			s->hidden = true;
 			continue;
 		}
@@ -397,7 +399,7 @@ static void failed(const char *name) { failed_as(name, ""); }
 // NULL: the content is on the stick. Otherwise what stands behind its name in the message
 static const char *elsewhere(int in, const struct stat *st)
 {
-	enum { REPARSE = 0x400, OFFLINE = 0x1000, ENCRYPTED = 0x4000, ON_OPEN = 0x40000, ON_READ = 0x400000 };
+	enum { SPARSE = 0x200, REPARSE = 0x400, OFFLINE = 0x1000, ENCRYPTED = 0x4000, ON_OPEN = 0x40000, ON_READ = 0x400000 };
 	static const char cloud[] = " (is only in the cloud, not on the stick)";
 	uint32_t is;
 	uint8_t x;
@@ -405,9 +407,10 @@ static const char *elsewhere(int in, const struct stat *st)
 	if (S_ISDIR(st->st_mode)) return is & REPARSE && is & (OFFLINE | ON_OPEN | ON_READ) ? cloud : NULL; // it may have more files than it shows
 	// Compressed by the system, deduplicated, or encrypted for one account
 	if (st->st_size && pread(in, &x, 1, 0) < 0 && errno == EOPNOTSUPP) return " (only Windows can read it)";
-	// One that was fetched keeps its mark, but then it has all of its blocks
-	bool all = (unsigned long long)st->st_blocks * 512 >= (unsigned long long)st->st_size && lseek(in, 0, SEEK_HOLE) >= st->st_size;
-	return is & REPARSE && (!all || is & (OFFLINE | ON_OPEN | ON_READ)) ? cloud : NULL;
+	// One that was fetched keeps its mark, but then it has all of its blocks. A small one lies in the record of the file itself, where the kernel
+	// counts whole blocks only, so less than one block may be missing. One with holes is never there
+	unsigned long long have = (unsigned long long)st->st_blocks * 512, size = st->st_size;
+	return is & REPARSE && have < size && (is & SPARSE || size - have >= 512) ? cloud : NULL;
 }
 
 // --- Space on the NAS ---
@@ -1071,15 +1074,17 @@ static bool has(const char *sys, unsigned n, const char *file, unsigned long lon
 	return ok;
 }
 
-static bool is_there(const char *sys, unsigned n, unsigned long long start, unsigned long long size) // in pieces of 512 bytes
+// In pieces of 512 bytes. The kernel cuts what goes over the end of the disk (`all`), as some cameras write such tables
+static bool is_there(const char *sys, unsigned long long all, unsigned n, unsigned long long start, unsigned long long size)
 {
-	return has(sys, n, "start", start) && has(sys, n, "size", size);
+	if (start >= all) return false;
+	return has(sys, n, "start", start) && has(sys, n, "size", size < all - start ? size : all - start);
 }
 
 static bool with_others_inside(const uint8_t *entry) { return entry[4] == 0x05 || entry[4] == 0x0f || entry[4] == 0x85; }
 
 // The number of the next one is in *next
-static bool chain(int fd, const char *sys, unsigned long long first, unsigned long long size, unsigned sector, unsigned *next)
+static bool chain(int fd, const char *sys, unsigned long long all, unsigned long long first, unsigned long long size, unsigned sector, unsigned *next)
 {
 	enum { LINKS = 256 }; // as many partitions as the kernel makes
 	unsigned long long seen[LINKS], at = first, room = size;
@@ -1088,7 +1093,10 @@ static bool chain(int fd, const char *sys, unsigned long long first, unsigned lo
 		for (int i = 0; i < n; i++) if (seen[i] == at) return false;
 		seen[n] = at;
 		if (!read_all(fd, b, sizeof b, at * 512) || le16(b + 510) != 0xaa55) return false;
+		// With one wrong bit, the way to a link can lead to a partition itself. Its first sector ends in the same way, and has no table
+		if (!memcmp(b + 3, "NTFS    ", 8) || !memcmp(b + 3, "EXFAT   ", 8) || !memcmp(b + 82, "FAT32", 5) || !memcmp(b + 54, "FAT1", 4)) return false;
 		const uint8_t *link = NULL;
+		bool any = false;
 		for (int i = 0; i < 4; i++) {
 			const uint8_t *e = b + 446 + i * 16;
 			unsigned long long from = le32(e + 8) * (unsigned long long)sector, much = le32(e + 12) * (unsigned long long)sector;
@@ -1099,8 +1107,10 @@ static bool chain(int fd, const char *sys, unsigned long long first, unsigned lo
 			}
 			// The last two should be empty, and are garbage on some disks
 			if (i >= 2 && (from + much > room || at + from + much > first + size)) continue;
-			if (!is_there(sys, (*next)++, at + from, much)) return false;
+			if (!is_there(sys, all, (*next)++, at + from, much)) return false;
+			any = true;
 		}
+		if (n && !any) return false; // only the first one may be empty
 		if (!link) return true;
 		at = first + le32(link + 8) * (unsigned long long)sector;
 		room = le32(link + 12) * (unsigned long long)sector;
@@ -1119,7 +1129,7 @@ static uint32_t crc32(const uint8_t *p, size_t n)
 }
 
 // The first copy has to be good. The kernel does not look at the second one without it, so nothing would be there anyway
-static bool gpt(int fd, const char *sys, unsigned sector)
+static bool gpt(int fd, const char *sys, unsigned long long all, unsigned sector)
 {
 	uint8_t h[512];
 	if (!read_all(fd, h, sizeof h, sector) || memcmp(h, "EFI PART", 8)) return false;
@@ -1132,7 +1142,7 @@ static bool gpt(int fd, const char *sys, unsigned sector)
 		const uint8_t *e = buf + i * (size_t)size;
 		if (all_zero(e, 16)) continue;
 		unsigned long long from = le64(e + 32), to = le64(e + 40);
-		if (to < from || !is_there(sys, i + 1, from * (sector / 512), (to - from + 1) * (sector / 512))) return false;
+		if (to < from || !is_there(sys, all, i + 1, from * (sector / 512), (to - from + 1) * (sector / 512))) return false;
 	}
 	return true;
 }
@@ -1144,16 +1154,18 @@ int usb_parts(const char *disk, const char *sys)
 	unsigned next = 5;
 	if (fd < 0 || !read_all(fd, b, sizeof b, 0)) return 1;
 	ioctl(fd, BLKSSZGET, &sector);
+	off_t end = lseek(fd, 0, SEEK_END);
+	unsigned long long all = end < 0 ? 0 : end / 512;
 	// No table: the disk as a whole is a file system, or it cannot be read and is named for that
 	if (le16(b + 510) != 0xaa55) return 0;
 	for (int i = 0; i < 4; i++) if (b[446 + i * 16] & 0x7f) return 0; // the first sector of FAT or NTFS
-	for (int i = 0; i < 4; i++) if (b[446 + i * 16 + 4] == 0xee) return !gpt(fd, sys, sector);
+	for (int i = 0; i < 4; i++) if (b[446 + i * 16 + 4] == 0xee) return !gpt(fd, sys, all, sector);
 	for (int i = 0; i < 4; i++) {
 		const uint8_t *e = b + 446 + i * 16;
 		unsigned long long from = le32(e + 8) * (unsigned long long)(sector / 512), much = le32(e + 12) * (unsigned long long)(sector / 512);
 		if (!much) continue;
 		// Of one with others inside, the kernel only shows the beginning
-		if (!(with_others_inside(e) ? has(sys, i + 1, "start", from) && chain(fd, sys, from, much, sector / 512, &next) : is_there(sys, i + 1, from, much))) return 1;
+		if (!(with_others_inside(e) ? has(sys, i + 1, "start", from) && chain(fd, sys, all, from, much, sector / 512, &next) : is_there(sys, all, i + 1, from, much))) return 1;
 	}
 	return 0;
 }
@@ -1266,6 +1278,24 @@ static void open_stick(struct stick *s)
 	if (s->home >= 0) s->files = open_dir(s->home, FILES);
 }
 
+// Is what was copied still in the folder for the copies? Somebody may have deleted it on the page, and this program goes on in the recycle bin,
+// where all of it is gone some day. It may have another name
+static bool still_at_home(const struct stick *s, const char *to)
+{
+	struct stat home, files, st;
+	if (s->home < 0 || s->files < 0) return true; // nothing on the stick
+	if (fstat(s->home, &home) < 0 || fstat(s->files, &files) < 0) return false;
+	int now = open(to, O_RDONLY | O_DIRECTORY | O_CLOEXEC), fd = now < 0 ? -1 : dup(now);
+	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+	bool found = false;
+	for (struct dirent *e; dir && !found && (e = readdir(dir));)
+		found = strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && fstatat(now, e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_ino == home.st_ino && st.st_dev == home.st_dev;
+	if (dir) closedir(dir);
+	else if (fd >= 0) close(fd);
+	if (now >= 0) close(now);
+	return found && fstatat(s->home, FILES, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_ino == files.st_ino;
+}
+
 int usb_copy(int argc, char **argv)
 {
 	char a[32], b[32], name[60];
@@ -1311,6 +1341,7 @@ int usb_copy(int argc, char **argv)
 	for (int i = 0; i < count; i++) {
 		struct stick *s = &sticks[i];
 		if (!s->ended && !there(s)) pulled_out(s); // also those that were ready long ago
+		if (!s->ended && !usb.stop && !still_at_home(s, argv[1])) s->proven = false, end(s, "The folder of %s was moved to the recycle bin while it was copied, or to another place. Plug the stick in again, and it is copied once more.");
 		if (s->proven) continue;
 		done = false;
 		clean(name, 0, sizeof name, s->name[0] ? s->name : "The USB stick", 50);

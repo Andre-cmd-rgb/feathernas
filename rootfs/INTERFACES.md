@@ -222,7 +222,7 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`, and "I/O error" in the log)
   and is still the same (`diskseq`, and it really reads something). What the kernel says about the **file system** counts from the moment it was opened,
   for all rounds: ext4 tells of damage once, and then leaves things out without a word. `usb-copy` writes "usb: opening sdc1" into the log for that.
-  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Its log holds 16 KB and belongs to all, so the copy reads it once a
+  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Its log holds 512 KB and belongs to all, so the copy reads it once a
   second. Lines that are gone before that are also doubt. The log says `is not proven:` and which condition was not met. Otherwise it copies once more, three times at
   most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". What goes wrong while copying counts as well as what
   goes wrong in the count after it. Files whose size and time prove nothing must all have been compared, or it is doubt. The reason: FAT skips a block of a folder that
@@ -255,11 +255,14 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   themselves (`feather-tool idle`: Microsoft reserved, EFI, Apple boot, swap and the like).
 - **Partitions that are missing:** the kernel leaves out what it does not find in the table, and only a line in its log could tell, if there is one. Partitions
   inside another one are a chain, so everything behind a damaged link is gone. `feather-tool parts` reads the table, the chain or the GPT itself, and each
-  entry has to be in `/sys` with its start and its size. If not, the rest is copied, and the state is `doubt`: "A part of KINGSTON cannot be found".
+  entry has to be in `/sys` with its start and its size, cut at the end of the disk as the kernel does it. If not, the rest is copied, and the state is `doubt`: "A part of KINGSTON cannot be found".
 - **NTFS, files without their content:** Windows can keep a file in the cloud only (OneDrive). It has its name, size and time, and Linux reads zeros. Such a
   file is not copied, and the message names it: "is only in the cloud, not on the stick". What the NAS has under this name stays. The sign is a mark of Windows
-  (reparse point) on a file that has not all of its blocks. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
+  (reparse point) on a file that has not all of its blocks. Small ones lie in the record of the file and need none. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
   "only Windows can read it".
+- **A press of the button is never lost.** If the NAS copies by itself just then, it compares everything after that, for all sticks, and only then says that all is
+  well. If the page does something else, the press waits in `/run/feather/usb-press` until that has ended. More presses are the same one.
+- **The folder of a stick is moved while it is copied,** to the recycle bin for example: not `done`, and the message says so. Another name is no reason.
 - **No folder for the copies:** if "USB copies" cannot be made (64 folders, or one with this name), the page says why, with the long beep, and nobody
   tries again until the stick is plugged in again or the button is pressed (`usb-copy refused`).
 - **Time zone:** FAT stores the local time of the camera without saying which. It counts as UTC, so that nothing looks changed when the clocks change.

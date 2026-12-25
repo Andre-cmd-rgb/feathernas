@@ -6467,6 +6467,69 @@ def usb_around(s):
         n.pull_stick(at)
 
 
+@test("USB sticks: a press of the copy button is never lost, whatever the NAS is doing just then")
+def usb_press(s):
+    n = usb_nas(s, s.mirror())
+    d = os.path.join(n.work, "vera")
+    os.makedirs(d)
+    rnd_file(f"{d}/vault.hc", 3 << 20, 1)
+    old = sha(f"{d}/vault.hc")
+    at, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "vera", d, "vfat", mb=200, uuid="12345678")))
+    check(told["ok"] and usb_honest(n, "VERA", d, told, "new") == 0, f"{j} {told}")
+    n.pull_stick(at)
+    # An encrypted container: other content, the same size and time. And something new, so that the copy takes a while
+    when = os.stat(f"{d}/vault.hc").st_mtime_ns
+    rnd_file(f"{d}/vault.hc", 3 << 20, 2)
+    os.utime(f"{d}/vault.hc", ns=(when, when))
+    rnd_file(f"{d}/film.bin", 100 << 20, 3)
+    p = stick_image(n, "vera", d, "vfat", mb=200, uuid="12345678")
+
+    def in_the_middle():
+        at = n.plug_stick(p)
+        hold_at(n, 0.05)
+        n.sh(PACK + "button-copy; " + PACK + "button-copy")
+        check(usb_told(n) is None, "it was done before the button was pressed, so this shows nothing")
+        return at
+    began = time.time()
+    at, j, told = usb_after(n, in_the_middle, 900)
+    check(told["ok"] and j["changed"] + j["same"] >= 1 and usb_honest(n, "VERA", d, told, "pressed in the middle") == 0, f"pressed in the middle: {j} {told}")
+    check(n.sh(f"cat '{COPIES}/VERA/Older versions/'*/vault.hc | sha256sum").split()[0] == old, "the old version is gone")
+    time.sleep(35)  # one press is one copy, also for the service that looks every half minute
+    beeps = [b for b in n.pic.since(began) if b.startswith("beep")]
+    check(beeps == ["beep-short"], f"one press, one beep: {beeps}")
+    check(n.sh("ls /run/feather | grep usb-press$ || true") == "", "the press is still waiting")
+    # While the page does something else
+    n.sh("rm -f /run/feather/usb-last.json; (flock 9; sleep 15) 9> /run/feather/job.lock > /dev/null 2>&1 &")
+    check(n.wait(lambda: n.ssh("flock -n /run/feather/job.lock true || echo busy") == "busy", 10), "nothing else is running, so this shows nothing")
+    n.sh(PACK + "button-copy")
+    check(usb_told(n) is None, "it did not wait")
+    check(n.wait(lambda: usb_told(n), 300), "the press is lost, because something else was running")
+    check(usb_told(n)["ok"] and "Nothing new on VERA" in usb_told(n)["text"], f"{usb_told(n)}")
+    n.pull_stick(at)
+
+
+@test("USB sticks: the folder of a stick is deleted on the page while it is copied")
+def usb_moved(s):
+    n = usb_nas(s, s.mirror())
+    d = os.path.join(n.work, "kings")
+    os.makedirs(d)
+    for i in range(30):
+        rnd_file(f"{d}/{i}.bin", 3 << 20, i)
+    p = stick_image(n, "kings", d, "vfat", mb=150)
+    n.sh("mkdir -p '/srv/data/Our bin'")
+    for to, ok in (("/srv/data/Our bin/KINGS", False), (f"{COPIES}/Another name", True)):
+        def move():
+            at = n.plug_stick(p)
+            hold_at(n, 0.15)
+            n.sh(f"mv '{COPIES}/KINGS' '{to}'")
+            check(usb_told(n) is None, "it was done before, so this shows nothing")
+            return at
+        at, j, told = usb_after(n, move, 600)
+        check(told["ok"] is ok and ("moved to the recycle bin" in told["text"]) is not ok, f"{to}: {j} {told}")
+        n.pull_stick(at)
+    check(usb_honest(n, "Another name", d, {"ok": True}, "with another name") == 0, "renamed while it was copied")
+
+
 @test("USB sticks: if the folder for the copies cannot be made, that is said once, with the long beep")
 def usb_refused(s):
     n = usb_nas(s, s.mirror())
@@ -6517,6 +6580,7 @@ def usb_parts(s):
     # One, and an extended one with two in it. Their links are at 60 MB and at 110 MB
     dos = f"label: dos\n1 : start={M}, size={48 * M}, type=c\n2 : start={60 * M}, size={130 * M}, type=5\n5 : start={61 * M}, size={48 * M}, type=c\n6 : start={111 * M}, size={48 * M}, type=c\n"
     gpt = "label: gpt\n" + "".join(f"start={a * M}, size={48 * M}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n" for a in (1, 61, 111))
+    over = f"label: dos\n1 : start={M}, size={100 * M}, type=c\n"
     where = {"ONE": M, "TWO": 61 * M, "THREE": 111 * M}
     make(dos, where)
     raw = open(image, "rb").read()
@@ -6531,8 +6595,11 @@ def usb_parts(s):
             ("second link zeros", dos, links[1], None, ("ONE", "TWO")),
             ("second link unreadable", dos, None, links[1], ("ONE", "TWO")),
             ("good, GPT", gpt, None, None, every),
-            ("GPT, first copy damaged", gpt, 1, None, ())):
+            ("GPT, first copy damaged", gpt, 1, None, ()),
+            ("the table goes over the end", over, None, None, ("ONE",))):
         make(table, where)
+        if table is over:  # as some cameras do. The file system in it is smaller, and all there
+            os.truncate(image, 60 << 20)
         if zero is not None:
             with open(image, "r+b") as f:
                 f.seek(zero * 512)
@@ -6541,8 +6608,8 @@ def usb_parts(s):
         for name in every:
             missing = usb_honest(n, name, d[name], {"ok": True} if name in there else told, f"{what}, {name}")
             check((missing == 0) is (name in there), f"{what}, {name}: {missing} files are missing. {j} {told}")
-        check(told["ok"] is (there == every), f"{what}: {j} {told}")
-        if there and there != every:
+        check(told["ok"] is (there == every or table is over), f"{what}: {j} {told}")
+        if there and there != every and table is not over:
             check("A part of QEMU HARDDISK cannot be found" in told["text"], f"{what}: {told}")
         note(what, told["text"][:200])
         n.pull_stick(at)
@@ -6572,8 +6639,12 @@ def ntfs_mark(image, name, tag, data=b"", empty=False, flags=0):
                 v = struct.unpack_from("<H", a, 20)[0] + 32
                 struct.pack_into("<I", a, v, struct.unpack_from("<I", a, v)[0] | 0x400 | flags)
             if kind == 0x80 and empty:
-                last, = struct.unpack_from("<Q", a, 24)
-                real, valid = struct.unpack_from("<QQ", a, 48)
+                if a[8]:
+                    last, = struct.unpack_from("<Q", a, 24)
+                    real, valid = struct.unpack_from("<QQ", a, 48)
+                else:  # a small one, inside the record
+                    last, real = 0, struct.unpack_from("<I", a, 16)[0]
+                    valid = real
                 clusters = (last + 16) // 16 * 16
                 run = bytes([4]) + struct.pack("<I", clusters) + bytes(3)
                 a = bytearray(struct.pack("<IIBBHHHQQHHIQQQQ", 0x80, 72 + len(run), 1, 0, 72, 0x8000, struct.unpack_from("<H", a, 14)[0], 0, clusters - 1, 72, 4, 0, clusters * 4096, real, valid, 0) + run)
@@ -6604,28 +6675,36 @@ def usb_cloud(s):
     names = ["thesis.docx", "fetched.docx", "packed.exe", "twice.bin", "plain.txt"]
     for i, name in enumerate(names):
         rnd_file(f"{d}/{name}", 1500000 + i, i)
+    # Small ones lie in the record of the file itself, and have no blocks at all
+    small = {"empty.md": 0, "little.md": 100, "note.md": 300, "page.md": 600, "leaf.md": 5000}
+    for name, size in small.items():
+        rnd_file(f"{d}/{name}", size, size)
+    rnd_file(f"{d}/away.md", 400, 9)
     good = stick_image(n, "cloud", d, "ntfs")
     p = os.path.join(n.work, "away.usb")
     shutil.copy(good, p)
     cloud = 0x9000601A
     ntfs_mark(p, "thesis.docx", cloud, bytes(16), empty=True)
     ntfs_mark(p, "fetched.docx", cloud, bytes(16))  # was opened: its mark stays, but all of it is here
+    for name in small:
+        ntfs_mark(p, name, cloud, bytes(16))
+    ntfs_mark(p, "away.md", cloud, bytes(16), empty=True)
     ntfs_mark(p, "packed.exe", 0x80000017, struct.pack("<IIII", 1, 2, 1, 0), empty=True)
     ntfs_mark(p, "twice.bin", 0x80000013, bytes(16), empty=True)
     here = os.path.join(n.work, "here")
     os.makedirs(here)
-    for name in ("fetched.docx", "plain.txt"):
+    for name in ("fetched.docx", "plain.txt", *small):
         os.link(f"{d}/{name}", f"{here}/{name}")
 
     def named(told, what):
         check(not told["ok"], f"{what}: {told}")
-        for text in ("thesis.docx (is only in the cloud, not on the stick)", "packed.exe (only Windows can read it)", "twice.bin (only Windows can read it)"):
+        for text in ("thesis.docx (is only in the cloud, not on the stick)", "away.md (is only in the cloud, not on the stick)", "packed.exe (only Windows can read it)", "twice.bin (only Windows can read it)"):
             check(text in told["text"], f"{what}, {text}: {told}")
-        check("fetched" not in told["text"] and "plain" not in told["text"], f"{what}: {told}")
+        check(not any(name in told["text"] for name in ("fetched", "plain", *small)), f"{what}: {told}")
     # The NAS never had them
     at, j, told = usb_after(n, lambda: n.plug_stick(p, serial="CLOUD"), 600)
     named(told, "new")
-    check(usb_honest(n, "CLOUD", d, told, "new") == 3 and usb_honest(n, "CLOUD", here, {"ok": True}, "what is on the stick") == 0, f"{j} {told}")
+    check(usb_honest(n, "CLOUD", d, told, "new") == 4 and usb_honest(n, "CLOUD", here, {"ok": True}, "what is on the stick") == 0, f"{j} {told}")
     n.pull_stick(at)
     note("Files that are only in the cloud", told["text"])
     # It has them from before, and the button compares everything
@@ -6664,9 +6743,10 @@ def usb_many(s):
     want = rnd_file(src, 40 << 20, 3)
     n.sh("rm -f /run/feather/usb-last.json")
     began = time.time()
-    # Others write into the kernel's log as well, which holds 16 KB. This fills it every ten seconds, also while the stick is only counted.
-    # The shell does it by itself: programs that it starts would take the time that the copy needs
-    n.sh("(x=$(head -c 300 /dev/zero | tr '\\0' x); while [ ! -e /run/quiet ]; do for i in 1 2 3 4 5; do echo \"somebody else: $x\"; done > /dev/kmsg; sleep 1; done > /dev/null 2>&1 &)")
+    # Others write into the kernel's log as well, which holds 512 KB. This fills it in half a minute, also while the stick is only counted, and has
+    # lines that are longer than usual. The shell does it by itself: programs that it starts would take the time that the copy needs
+    n.sh("(x=$(head -c 900 /dev/zero | tr '\\0' x); y=$(head -c 900 /dev/zero | tr '\\0' '\\377'); while [ ! -e /run/quiet ]; do for i in 1 2 3 4 5 6 7 8 9 "
+         "10 11 12 13 14 15 16 17 18 19 20; do echo \"somebody else: $x\"; done > /dev/kmsg; echo \"$y\" > /dev/kmsg; sleep 1; done > /dev/null 2>&1 &)")
     at = n.plug_stick(p)
     hold_at(n, 0.05)
     copied = 0
