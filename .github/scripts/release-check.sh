@@ -17,6 +17,10 @@ fi
 tag=${GITHUB_REF_NAME:?}
 got=$(bash scripts/release-version.sh "$tag" 2>&1) || failed "Tag" "$got"
 version=${got##*version=}
+# The NAS shows the first line of the text. sign.sh cuts it and replaces what does not fit into its header: better to know that now
+news=$(git for-each-ref --format='%(contents:subject)' "refs/tags/$tag")
+[ "$(printf %s "$news" | LC_ALL=C tr -dc ' !#-[]-~')" = "$news" ] && [ ${#news} -le 130 ] ||
+	failed "News" "the first line of the text of $tag is what the NAS shows. It has ${#news} letters, 130 fit, and only plain ones, without quotes and backslashes: $news"
 git merge-base --is-ancestor HEAD origin/main || failed "Tag" "$tag is not on the branch main. Only what was merged there may be released"
 latest=$(gh release list --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
 if [ -n "$latest" ]; then

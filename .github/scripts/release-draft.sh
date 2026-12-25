@@ -25,10 +25,10 @@ text=$(mktemp)
 		| File | For |
 		|---|---|
 		| \`feathernas.img\` | the update, signed. The NAS finds it by itself |
-		| \`feathernas-$release.uimg\` | the same system without signature, for a first installation: docs/install.md |
+		| \`feathernas-$release.uimg\` | the same system without signature, for a first [installation](https://github.com/$GITHUB_REPOSITORY/blob/$release/docs/install.md) |
 		| \`feathernas-$release-sources.tar\` | source and licences of everything in it |
 		| \`report.md\` | results of the emulator tests. No numbers in it are from a real NAS |
-		| \`SHA256SUMS\`, \`SHA256SUMS.sig\`, \`update.pub.pem\` | to check the files by hand, see docs/releases.md |
+		| \`SHA256SUMS\`, \`SHA256SUMS.sig\`, \`update.pub.pem\` | to [check the files](https://github.com/$GITHUB_REPOSITORY/blob/$release/docs/releases.md#what-a-release-contains) by hand |
 		| \`build-info.txt\`, \`packages.json\`, \`sizes.txt\` | what is inside and what it was built with |
 	T
 } > "$text"
