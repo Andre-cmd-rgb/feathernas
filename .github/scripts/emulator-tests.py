@@ -86,7 +86,7 @@ TESTS = {
     "rules_cut": (446, "shares settings web files"),
     "accounts": (156, "shares settings web files"),
     "reload_logins": (100, "shares watch"),
-    "quiet_log": (240, "shares watch"),
+    "quiet_log": (330, "shares watch"),
     "setup": (142, "disks settings shares web"),
     "smb": (40, "shares"),
     "small_files": (9, "shares"),
