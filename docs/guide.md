@@ -77,7 +77,7 @@ gives one file as it is, and folders as a zip.
 - When the page says that an upload is done, the file is on the disks, also if the power fails right after that.
 - An upload that is cut off leaves no half file behind.
 - If a name is taken, the page asks: Skip, Replace or Keep both. "Replace" puts the old file into the recycle bin, if the folder has one.
-- After "Delete" there is an "Undo" for a moment.
+- After "Delete" there is an "Undo" for a moment. It only brings back exactly what was deleted. If somebody has emptied the recycle bin meanwhile, it says that it is gone.
 - Files are only listed, uploaded and downloaded. The page does not show pictures or play films.
 
 ## The recycle bin
