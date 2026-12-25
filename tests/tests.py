@@ -3127,8 +3127,11 @@ def downloads(s):
     same(slow, "/srv/data/Files")
 
     # Ready ones: with their files into the recycle bin, and off the list
-    ok(do="remove", id=again.id, files="yes")
-    check("(2)" not in n.sh("ls /srv/data/Files/Private") and "(2)" in n.sh("find '/srv/data/Files/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    ok(do="remove", id=just.id, files="yes")
+    check("Just added" not in n.sh("ls /srv/data/Downloads") and "Just added" in n.sh("find '/srv/data/Downloads/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    # The folder "Files" of these tests was made by hand and has none. Then nothing is deleted for good, and the page says why
+    r = ask(do="remove", id=again.id, files="yes")
+    check(not r[0] and "no recycle bin" in r[1] and "(2)" in n.sh("ls /srv/data/Files/Private"), f"a folder without a recycle bin: {r}")
     ok(do="clear")
     check({x["id"] for x in view()["list"]} <= {many.id, film.id, early.id}, f"after clearing: {view()['list']}")
 
