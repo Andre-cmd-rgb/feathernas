@@ -201,6 +201,12 @@ A part of the system that not everybody needs, so it is not in the image. It is 
 - **When one is complete:** `feather-ctl torrents take` gives its files to `feather-files` and waits until they are on the disk. The file helper gives them a second
   name in the shared folder (a copy, if that is on another disk). So Transmission can go on sharing what it can only read now, and nothing needs
   space twice. When it is no longer shared, the first name goes. Folders with rules of their own work as targets: rules are only on folders.
+- **What the disk did not take is never ready.** `take` first writes `taking` into `list`, and only a good end takes that word away. Anything else
+  means `check`, and the page says so (`fault`). The kernel tells about a lost write only once, so the service `ctl` keeps one file on the disk open
+  from `torrents prepare` until `torrents end`, and hears of all of them. If it has not looked all the time, everything unfinished is checked.
+  Before a check the files go back to `feather-torrents`, and out of the memory: what is read is what is on the disk.
+- **A finished one gets into its folder only once.** First it lies there under a hidden name (`.feather-...`), then its number is noted in `list`,
+  then it gets its name. Whatever breaks off in between, the next try finds it by its number.
 - **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
   marks each of them in `list` before Transmission starts (`check`), and the mark goes when that check has come to its end. A restart or a pause
   in the middle of it changes nothing about that. `running` says whether the last end was a clean one, `/run/feather/torrents.went` that it runs now.

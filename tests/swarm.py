@@ -62,6 +62,7 @@ class Swarm:
     def __init__(self, address):
         self.address, self.torrents, self.speed, self.sent, self.asked = address, {}, 0, 0, []
         self.limit = None  # so many bytes in all, and then no more answers
+        self.given = []  # number of the torrent, and where in it each answer began
         swarm = self
 
         class Tracker(http.server.BaseHTTPRequestHandler):
@@ -140,6 +141,7 @@ class Swarm:
                     d = t.data[i * t.piece + at:i * t.piece + at + size]
                     say(7, struct.pack(">II", i, at) + d)
                     self.sent += len(d)
+                    self.given.append((t.id, i * t.piece + at))
                     if self.speed:
                         time.sleep(len(d) / self.speed)
                 elif m[0] == 20 and m[1] == 0:

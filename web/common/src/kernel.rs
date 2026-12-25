@@ -346,6 +346,19 @@ pub fn is_written(f: &File) -> io::Result<bool> {
     }
 }
 
+/// Everything on this disk is written. An error if anything, whoever wrote it, was lost since `f` was opened: the kernel remembers that
+/// for each open file by itself, so nobody else can have heard of it in our place
+pub fn sync_disk(f: &File) -> io::Result<()> {
+    // SAFETY: no pointers.
+    ret(unsafe { libc::syncfs(f.as_raw_fd()) }.into()).map(drop)
+}
+
+/// Whoever reads this file next gets what is on the disk, and not what is still in memory. Only for what is written already
+pub fn forget(f: &File) {
+    // SAFETY: no pointers.
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+}
+
 /// Says that this thread will read a file from here to its end, so the disk can read further ahead.
 pub fn reads_on(f: &File) {
     // SAFETY: no pointers.

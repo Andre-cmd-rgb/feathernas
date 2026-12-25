@@ -71,8 +71,8 @@ pub enum Word {
     /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
     /// the others each file. Nothing if there is no recycle bin
     Deleted,
-    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number there, the answer 8 bytes
-    /// with its number on the disk, and its name
+    /// Puts a finished download into this folder, see `torrents.rs` and `step`. The first name is its number there, the answer 8 bytes
+    /// with its number on the disk, and its name if it has one
     Place,
 }
 
@@ -90,6 +90,16 @@ pub mod how {
     pub const BOTH: u8 = 2;
     /// The old one is gone for good, unless there is a recycle bin after all
     pub const GONE: u8 = 3;
+}
+
+/// The steps of `Word::Place`. Between the first two, somebody notes the number. Then it never gets there twice, whatever breaks off
+pub mod step {
+    /// All of it is in the folder, under a hidden name
+    pub const MAKE: u8 = 0;
+    /// What has the number of the question gets its real name, if it has not got it already. 0: it is not there
+    pub const NAME: u8 = 1;
+    /// What still has the hidden name is deleted. 0, or the number if it has its real name already
+    pub const UNDO: u8 = 2;
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
