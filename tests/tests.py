@@ -6725,6 +6725,16 @@ def usb_cloud(s):
     named(told, "with the button")
     check(usb_honest(n, "CLOUD", d, {"ok": True}, "with the button") == 0 and j["changed"] == 0, f"a real file was replaced: {j} {told}")
     n.pull_stick(at)
+    # Windows says itself that they are not here, although they have all of their blocks
+    shutil.copy(good, p)
+    says = {"thesis.docx": 0x1000, "fetched.docx": 0x40000, "plain.txt": 0x400000}
+    for name, flags in says.items():
+        ntfs_mark(p, name, cloud, bytes(16), flags=flags)
+    n.sh(f"rm -rf '{COPIES}/CLOUD'")
+    at, j, told = usb_after(n, lambda: n.plug_stick(p, serial="CLOUD"), 600)
+    check(not told["ok"] and all(f"{name} (is only in the cloud, not on the stick)" in told["text"] for name in says), f"offline and recall: {told}")
+    check(usb_honest(n, "CLOUD", d, told, "offline and recall") == len(says), f"offline and recall: {j} {told}")
+    n.pull_stick(at)
 
 
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")
