@@ -9,7 +9,7 @@
 . "$repo/rootfs/versions.sh"
 dir=$1
 shift
-optional="crypto dataplane shares" # in the order of kernel/patches/README.md
+optional="crypto dataplane shares vpn" # in the order of kernel/patches/README.md
 for set in "$repo"/kernel/patches/*/; do
 	set=$(basename "$set")
 	case " fixes $optional " in *" $set "*) ;; *) failed "Kernel patches" "the folder $set is new: add it to .github/scripts/kernel-source.sh" ;; esac
