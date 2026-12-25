@@ -108,6 +108,12 @@ def ask(word, *where, names=(), **more):
     return send("POST", "/api/files", (body + "".join(f"&{k}={code(v)}" for k, v in more.items())).encode())
 
 
+def binned(word, *things, **more):
+    """`back` and `gone`: things in the recycle bin, by the place where they were"""
+    body = f"do={word}" + "".join(f"&thing={path(*t)}" for t in things) + "".join(f"&{k}={code(v)}" for k, v in more.items())
+    return send("POST", "/api/files", body.encode())
+
+
 def last(a):
     return a.lines()[-1]
 
@@ -182,7 +188,7 @@ a = ask("list")
 first, *rows, end = a.lines()
 ok(a.whole and a.headers["content-type"] == "application/json" and end == {"ok": True}, "a list ends with ok", a.body)
 ok(first["can"] == "write" and first["bin"] is True and first["free"] > 0 and first["rights"]["access"]["robin"] == "write", "the first line says what one can do", first)
-ok({r[1]: r[0] for r in rows} == {"2026": "d", "odd": "d", "big.bin": "f", "Recycle bin": "d"} and [r for r in rows if r[1] == "big.bin"][0][3] == 6_000_000, "folders and files", rows)
+ok({r[1]: r[0] for r in rows} == {"2026": "d", "odd": "d", "big.bin": "f"} and [r for r in rows if r[1] == "big.bin"][0][3] == 6_000_000, "folders and files", rows)
 got = {n.encode("utf-8", "surrogateescape") for n in ls("odd")}
 ok(got == set(odd), "strange names come back byte by byte", got ^ set(odd))
 for n in odd:
@@ -362,7 +368,24 @@ n = len(os.listdir(on_disk("lots")))
 ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
 ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
-ok(last(ask("back", "Recycle bin", "2026", names=["a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
+ok(last(binned("back", ["2026", "a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
+# The list of the recycle bin: a whole folder is one thing, and no path leads into the bin
+os.makedirs(on_disk("Old", "in")), put(b"12345", "Old", "in", "x"), put(b"123", "Old", "y"), put(b"1", "2026", "kept.txt")
+ours()
+ask("del", names=["Old"], how="bin")
+ask("del", "2026", names=["kept.txt"], how="bin")
+def deleted():
+    lines = ask("bin").lines()
+    ok(lines[-1] == {"ok": True}, "the list of the recycle bin", lines[-3:])
+    rows = [l for l in lines if isinstance(l, list)]
+    ok(lines[-2]["all"] == len(rows) and rows == sorted(rows, key=lambda r: -r[2]), "how many there are, the newest first", lines)
+    return {r[1]: r for r in rows}
+there = deleted()
+ok(there[SHARE + "/Old"][0] == "d" and there[SHARE + "/Old"][3] == 8 and there[SHARE + "/2026/kept.txt"][3] == 1 and abs(there[SHARE + "/Old"][2] - time.time()) < 60, "from where, how large and when", there)
+for r in (ask("list", "Recycle bin"), ask("get", "Recycle bin", names=["Old"]), ask("del", "Recycle bin", names=["Old"], how="gone"), ask("count", "Recycle bin", "Old"), binned("gone"), binned("back", []), binned("gone", ["..", "Old"])):
+    ok(r.status == 400 and os.path.exists(on_disk("Recycle bin", "Old", "in", "x")), "no other way into the bin", r.body)
+r = last(binned("gone", ["2026", "kept.txt"], ["Old"], ["2026", "nothing"]))
+ok(r["ok"] is False and r["left"] == ["nothing"] and not os.path.exists(on_disk("Recycle bin", "Old")) and not {SHARE + "/Old", SHARE + "/2026/kept.txt"} & set(deleted()), "gone for good, and what was not there is named", r)
 ask("del", "2026", names=["deep"], how="gone")
 ok(not any(b"deep" in p for p in tree()), "for good")
 ok(last(ask("del", names=["Recycle bin"], how="gone"))["ok"] is False and os.path.isdir(on_disk("Recycle bin")), "the bin itself stays")
@@ -413,10 +436,10 @@ ok(r["ok"] and open(on_disk("Recycle bin", "Private", "b"), "rb").read() == b"b"
 ok(last(ask("undo", id=r["undo"]))["ok"] and os.path.exists(on_disk("Private", "b")), "Undo in a private folder")
 ask("del", "Private", names=["b", "sub"], how="bin")
 ok(do("folder", "same", SHARE, "Private")["ok"] and os.stat(on_disk("Private")).st_uid == 1000, "without rules again")
-r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"]))
+r = last(binned("back", ["Private", "b"], ["Private", "sub"]))
 if os.stat(on_disk("Recycle bin", "Private")).st_uid == 0:
     ok(r["ok"] is False and r["ask"].endswith("?") and r["left"] == ["b", "sub"] and not os.path.exists(on_disk("Private", "b")), "back to a place that is open to others: a question", r)
-    r = last(ask("back", "Recycle bin", "Private", names=["b", "sub"], sure="1"))
+    r = last(binned("back", ["Private", "b"], ["Private", "sub"], sure="1"))
 ok(r["ok"] and open(on_disk("Private", "sub", "deep"), "rb").read() == b"deep", "and after a yes it is done", r)
 # "Can open" counts for the owner as well, wherever it is in a folder
 do("folder", "access", SHARE, "Private/sub", "robin=read")
@@ -430,7 +453,7 @@ undo = last(ask("del", "Private", "sub", names=["deep"], how="bin"))["undo"]
 do("folder", "access", SHARE, "Private/sub", "robin=read")
 r = last(ask("undo", id=undo))
 ok(r["ok"] is False and "You can only open this folder" in r["text"] and r["left"] == ["deep"] and r["undo"] == undo and not os.path.exists(on_disk("Private", "sub", "deep")), "nothing goes back into it", r)
-r = last(ask("back", "Recycle bin", names=["Private"]))
+r = last(binned("back", ["Private"]))
 ok(r["ok"] is False and not os.path.exists(on_disk("Private", "sub", "deep")), "also not as a part of a folder", r)
 do("folder", "access", SHARE, "Private/sub", "robin=none")
 ok(ask("list", "Private", "sub").lines()[0]["can"] == "read", "the owner sees everything")

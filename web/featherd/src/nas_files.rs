@@ -1,7 +1,7 @@
 //! The files of a real NAS. This program cannot open any of them. It asks the file helper, `feather-ctl files`, for each
 //! single thing and gets an open file, a list or a result. See `common/src/files.rs`.
 
-use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE};
+use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE, ONLY_ALL};
 use crate::undo::{Moves, Portion};
 use feather_common::files::{how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN};
 use feather_common::json::Json;
@@ -114,8 +114,12 @@ impl NasFiles {
         self.ask(a, None, &mut |_, _| true)
     }
 
+    fn state(&self) -> Json {
+        read_small(&self.root.join("run/feather/state.json"), 256 * 1024).ok().and_then(|t| Json::parse(&t)).unwrap_or(Json::Null)
+    }
+
     fn known(&self, share: &str) -> Known {
-        let state = read_small(&self.root.join("run/feather/state.json"), 256 * 1024).ok().and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
+        let state = self.state();
         let of = |s: &Json| -> Access {
             let Json::Obj(o) = s.get("access") else { return vec![] };
             o.iter().map(|(u, l)| (u.clone(), l.as_str().and_then(Level::parse).unwrap_or(Level::None))).collect()
@@ -231,6 +235,26 @@ impl Store for NasFiles {
         Ok(v)
     }
 
+    fn shares(&self, me: &str) -> Vec<String> {
+        let state = self.state();
+        // Only the owner can sign in on the page. For anybody else, it would first have to know what they may see in there
+        if me.is_empty() || state.get("owner").as_str() != Some(me) {
+            return vec![];
+        }
+        state.get("shares").items().iter().filter_map(|s| s.get("name").as_str().map(String::from)).collect()
+    }
+
+    fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()> {
+        if me.is_empty() || self.known(share).owner != me {
+            return Ok(());
+        }
+        self.ask(&question(Word::Deleted, &Spot::new(share, b"")), None, &mut |_, s| match s {
+            Say::Entry(f) => each(Some(entry(f))),
+            _ => each(None),
+        })?;
+        Ok(())
+    }
+
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()> {
         let k = self.known(&at.share);
         let mut here: Option<Rights> = None;
@@ -277,6 +301,9 @@ impl Store for NasFiles {
         // Before the first thing is touched
         let own = self.rules_inside(me, at, names, &self.known(&at.share), tell)?;
         if let Some((name, _)) = own.iter().find(|o| o.1 != Level::Write) {
+            if at.in_bin() {
+                return Err(ONLY_ALL.into());
+            }
             return Err(format!("Nothing was deleted. You can only open {}. Change who can use it first.", String::from_utf8_lossy(name)).into());
         }
         if !how.bin && !how.sure && !own.is_empty() {

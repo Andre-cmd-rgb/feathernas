@@ -189,7 +189,7 @@ fn only_what_is_shared() {
     let n = Nas::new("shared");
     n.put("Photos/a.jpg", "abc");
     n.put("Documents/b.txt", "b");
-    assert_eq!(n.list("Photos", "").unwrap(), ["Recycle bin", "a.jpg"].map(String::from).into());
+    assert_eq!(n.list("Photos", "").unwrap(), ["a.jpg"].map(String::from).into(), "the recycle bin has a word of its own");
     assert_eq!(n.list("Papers", "").unwrap(), ["b.txt"].map(String::from).into(), "by the name of the share, not of the folder");
     for s in ["Documents", "photos", "global", "", "..", "/srv/data", "Hand", "Up", "All", "Second", "Photos\0"] {
         assert!(n.list(s, "").is_err(), "{s:?}");
@@ -230,7 +230,7 @@ fn links_do_not_exist_and_are_never_followed() {
         symlink(to, n.at("Photos").join(at)).unwrap();
     }
     symlink("../../Documents", n.at("Photos/dir/out")).unwrap();
-    assert_eq!(n.list("Photos", "").unwrap(), ["Recycle bin", "dir"].map(String::from).into());
+    assert_eq!(n.list("Photos", "").unwrap(), ["dir"].map(String::from).into());
     for p in ["up", "etc", "file", "inside", "inside/file", "dir/out", "dir/out/private", "up/secret", "dead"] {
         for w in [Word::Look, Word::Open, Word::List, Word::Count] {
             assert!(n.ask(&ask(w, "Photos", p)).1.is_err(), "{w:?} {p}");
@@ -391,13 +391,73 @@ fn into_the_bin_and_back() {
     // In the bin everything is for good
     n.delete("Photos", "", &["2024"], true).1.unwrap();
     n.delete("Photos", "Recycle bin/2024", &["Norway"], true).1.unwrap();
-    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/2024/"]);
+    assert_eq!(n.tree("Photos"), ["Recycle bin/"], "and leaves no empty folder");
     assert!(n.back("2024", "x", true).is_err() && n.back("Recycle bin/2024", "Recycle bin/x", true).is_err());
 
     // Without a bin, nothing is deleted by mistake
     n.put("Documents/a", "a");
     assert_eq!(n.delete("Papers", "", &["a"], true).1.unwrap_err(), "This folder has no recycle bin.");
     assert!(n.has("Documents/a"));
+}
+
+/// What the page shows of the bin: a folder that is not in the share any more is one thing, otherwise each file is
+#[test]
+fn what_was_deleted() {
+    let n = Nas::new("deleted");
+    let seen = |share: &str| -> Vec<(bool, String, u64, i64)> {
+        let (v, r) = n.ask(&ask(Word::Deleted, share, ""));
+        r.unwrap();
+        let mut v: Vec<_> = v.into_iter().filter_map(|s| if let Say::Entry(e) = s { Some((e.dir, String::from_utf8(e.name).unwrap(), e.size, e.time)) } else { None }).collect();
+        v.sort();
+        v
+    };
+    let short = |v: Vec<(bool, String, u64, i64)>| v.into_iter().map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let old = |p: &str| {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::open(n.at(p)).unwrap().set_modified(t).unwrap();
+    };
+    assert!(seen("Photos").is_empty());
+    let start = now();
+    for f in ["a.jpg", "2024/Norway/b.jpg", "2024/Norway/c.jpg", "Trip/x/1", "Trip/2", "Gone/3", "Gone/sub/4"] {
+        n.put(&format!("Photos/{f}"), "12345");
+        old(&format!("Photos/{f}"));
+    }
+    n.delete("Photos", "", &["a.jpg"], true).1.unwrap();
+    n.delete("Photos", "2024/Norway", &["b.jpg"], true).1.unwrap();
+    // As one piece
+    n.delete("Photos", "", &["Trip"], true).1.unwrap();
+    // As Explorer does it: each file, and then the empty folders for good
+    n.delete("Photos", "Gone", &["3"], true).1.unwrap();
+    n.delete("Photos", "Gone/sub", &["4"], true).1.unwrap();
+    n.delete("Photos", "", &["Gone"], false).1.unwrap();
+    let all = seen("Photos");
+    assert!(all.iter().all(|x| x.3 >= start && x.3 <= now()), "when it was deleted, not when it was made: {all:?}");
+    let file = |p: &str| (false, p.to_string(), 5);
+    let folder = |p: &str| (true, p.to_string(), 10);
+    assert_eq!(short(all), [file("2024/Norway/b.jpg"), file("a.jpg"), folder("Gone"), folder("Trip")]);
+
+    // Somebody makes a folder with this name again. Now there are two different things in the bin
+    fs::create_dir(n.at("Photos/Trip")).unwrap();
+    let all = seen("Photos");
+    assert!(all.iter().all(|x| x.3 >= start), "{all:?}");
+    assert_eq!(short(all), [file("2024/Norway/b.jpg"), file("Trip/2"), file("a.jpg"), folder("Gone"), (true, "Trip/x".into(), 5)]);
+    // An empty one, a file where the folder was, a link, and names that are no text
+    fs::create_dir(n.at("Photos/Recycle bin/Empty")).unwrap();
+    fs::remove_dir(n.at("Photos/Trip")).unwrap();
+    n.put("Photos/Trip", "a file");
+    symlink("/etc", n.at("Photos/Recycle bin/link")).unwrap();
+    fs::write(n.at("Photos/Recycle bin").join(OsStr::from_bytes(b"caf\xe9")), "").unwrap();
+    let (v, r) = n.ask(&ask(Word::Deleted, "Photos", ""));
+    assert!(r.is_ok());
+    let names: BTreeSet<Name> = v.iter().filter_map(|s| if let Say::Entry(e) = s { Some(e.name.clone()) } else { None }).collect();
+    assert_eq!(names, ["2024/Norway/b.jpg", "a.jpg", "Empty", "Gone", "Trip"].iter().map(|s| s.as_bytes().to_vec()).chain([b"caf\xe9".to_vec()]).collect());
+
+    // No bin, or something else with this name
+    assert!(seen("Papers").is_empty());
+    symlink("/etc", n.at("Documents/Recycle bin")).unwrap();
+    assert!(seen("Papers").is_empty());
+    assert!(n.ask(&ask(Word::Deleted, "Nothing", "")).1.is_err());
 }
 
 /// A file must not become visible to more people because it was deleted
@@ -619,7 +679,7 @@ fn too_many_folders_for_the_memory() {
     }
     assert!(left(&n.delete("Photos", "", &["wide"], false))[0].1.contains("too many folders"));
     // It lives on, and what was counted is given back
-    assert_eq!(n.list("Photos", "").unwrap().len(), 2);
+    assert_eq!(n.list("Photos", "").unwrap().len(), 1);
     n.put("Photos/few/a/b", "b");
     n.ask(&ask(Word::Count, "Photos", "few")).1.unwrap();
     // In one piece it still goes into the bin

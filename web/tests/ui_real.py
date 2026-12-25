@@ -166,7 +166,7 @@ try:
         time.sleep(0.1)
         return p.until(f"!F.wait && F.path.join('/') === {json.dumps(where)}" + (f" && F.rows.length === {count}" if count is not None else ""), 60)
 
-    ok(go("Pictures", 4) and sorted(p.js("T.rows()")) == ["2026", "Many", "Recycle bin", "Strange"], "what is on the disk", p.js("[F.wrong, T.rows()]"))
+    ok(go("Pictures", 3) and sorted(p.js("T.rows()")) == ["2026", "Many", "Strange"], "what is on the disk", p.js("[F.wrong, T.rows()]"))
     ok(go("Pictures/2026", 3) and p.js("F.head.can") == "write" and p.js("F.head.bin") is True, "a folder", p.js("[F.wrong, F.head, T.rows()]"))
 
     # Strange names, there and back
@@ -256,11 +256,11 @@ try:
     go("Pictures/2026")
     p.js("T.pick('film.mp4'); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     p.until("/moved to the recycle bin/.test(T.toast())")
-    go("Pictures/Recycle bin/2026")
-    p.js("T.clear(); putBack(F.rows.filter(r => r[1] === 'film.mp4')); return 1")
+    ok(go(":bin") and p.js("T.rows()")[0] == "Pictures/2026/film.mp4" and "film.mp4" in p.js("document.querySelector('#files').innerText"), "the recycle bin, what was deleted last comes first", p.js("[F.wrong, T.rows().slice(0, 5)]"))
+    p.js("T.clear(); T.pick('film.mp4'); T.by('Put back').click(); return 1")
     ok(p.until("/is back where it was/.test(T.toast())") and open(disk("2026", "film.mp4"), "rb").read() == big, "Put back", p.js("T.toast()"))
-    go("Pictures/Recycle bin")
-    p.js("T.pick('2026'); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
+    p.until("!F.wait && !T.rows().includes('Pictures/2026/film.mp4')")
+    p.js("F.pick = new Set(T.rows().filter(n => n.startsWith('Pictures/2026/'))); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     ok(p.until("!!T.by('Delete')") and os.path.exists(disk("Recycle bin", "2026")), "for good only after a question")
     p.js("T.clear(); T.by('Delete').click(); return 1")
     ok(p.until("/Deleted/.test(T.toast())") and not os.path.exists(disk("Recycle bin", "2026")), "gone for good", (p.js("T.toast()"), ls("Recycle bin")))

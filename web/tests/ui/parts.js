@@ -200,7 +200,7 @@ async function test() {
 	nas.state.conf.shares = Array.from({ length: 30 }, (_, i) => ({ ...photos, name: 'Folder ' + i, access: { robin: 'write' } })); nas.live.rev = '6b'; await wait(2500);
 	const field = $('.seek').getBoundingClientRect(); ok(field.left > 0 && field.width > 150 && field.right < $('#add-folder').getBoundingClientRect().left && inWindow($('#add-folder')), 'the search stands beside the button', [field.left, field.right]);
 	type($('#seek'), ' OLDER 2'); await wait(50); ok(F.rows.length === 11 && document.activeElement === $('#seek'), 'thirty do', F.rows.length); nas.live.rev = '6c'; nas.state.conf.shares[0].bin = false; await wait(2500); ok(document.activeElement === $('#seek') && F.rows.length === 11, 'it stays while the page is drawn again');
-	type($('#seek'), 'nothing'); ok(/No folder with this name/.test($('.nothing').textContent), 'and says when there is none'); key('Escape'); ok(!$('#seek').value && F.rows.length === 30, 'Escape shows all again'); key('ArrowDown'); ok(document.activeElement.id === 'files', 'and the arrow goes into the list', document.activeElement.id);
+	type($('#seek'), 'nothing'); ok(/No folder with this name/.test($('.nothing').textContent), 'and says when there is none'); key('Escape'); ok(!$('#seek').value && F.rows.length === 31, 'Escape shows all again'); key('ArrowDown'); ok(document.activeElement.id === 'files', 'and the arrow goes into the list', document.activeElement.id);
 
 	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
 	ok(phone || W.scrollHeight <= innerHeight, 'a short page does not scroll', [W.scrollHeight, innerHeight]);

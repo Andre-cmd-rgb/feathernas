@@ -14,8 +14,8 @@ async function test() {
 	nas.live.rev = 'rules';
 	nas.files = async (body, signal) => {
 		const raw = body.split('&').map(p => p.split('=')), q = k => raw.filter(p => p[0] === k).map(p => decode(p[1]));
-		const word = q('do')[0], path = q('path')[0], names = q('name'), id = q('id')[0];
-		if (word !== 'list' && word !== 'count') did.push({ word, path, names, id, how: q('how')[0], sure: q('sure')[0], size: body.length });
+		const word = q('do')[0], path = q('path')[0], names = q('name'), things = q('thing'), id = q('id')[0];
+		if (word !== 'list' && word !== 'count') did.push({ word, path, names, things, id, how: q('how')[0], sure: q('sure')[0], size: body.length });
 		if (slow) await wait(slow);
 		if (signal?.aborted) throw new DOMException('', 'AbortError');
 		const say = answer[word]?.shift();
@@ -141,8 +141,8 @@ async function test() {
 		cut = 3; await go('folders'); await go('folders/Photos'); await wait(200); ok(/This list is not complete/.test(said()) && all('.file[role=option]').length === 3, '17: a list that was cut off says so', said());
 	});
 	await one('18 long lists', async () => {
-		const long = n => Array.from({ length: n }, (_, i) => f('VID_20261224_130511_HDR_' + i + '.jpg')); tree['Photos/Recycle bin'] = long(5000); await go('folders/Photos/Recycle bin'); await wait(200); key2('a', { ctrlKey: true }); await wait(50); did.length = 0;
-		deeds(picked2())[1][1](); await wait(400); const b = did.filter(d => d.word === 'back'); ok(b.length > 1 && b.every(d => d.size < 131072 && d.names.length <= 4096) && b.reduce((a, d) => a + d.names.length, 0) === 5000, '18: long lists go in several requests', b.map(d => [d.size, d.names.length]));
+		const long = n => Array.from({ length: n }, (_, i) => f('VID_20261224_130511_HDR_' + i + '.jpg')); answer.bin = [long(5000).map(r => JSON.stringify(['f', 'Photos/' + r[1], T0, 1])).join('\n') + '\n{"all":5000,"ok":true}']; await go('folders/:bin'); await wait(200); key2('a', { ctrlKey: true }); await wait(50); did.length = 0;
+		deeds(picked2())[0][1](); await wait(400); const b = did.filter(d => d.word === 'back'); ok(b.length > 1 && b.every(d => d.size < 131072 && d.things.length <= 4096) && b.reduce((a, d) => a + d.things.length, 0) === 5000, '18: long lists go in several requests', b.map(d => [d.size, d.things.length]));
 		tree.Photos = long(4000).concat([f('one more')]); await go('folders/Photos'); await wait(200); did.length = 0; download(F.rows.slice(0, 4000)); await wait(100); ok(!did.length && /too much/.test(said()), '18: and a download that is too long is not sent', [did[0]?.size, said()]);
 	});
 	await one('19 names', async () => {
@@ -218,7 +218,7 @@ async function test() {
 	await one('Emptying the recycle bin', async () => {
 		await go('folders'); press('Photos'); await wait(50); menu('Photos'); await wait(50); by('Recycle bin').click(); await wait(50); ok(/Files from folders with rules of their own stay until you empty the bin\./.test($('dialog').textContent), 'the window says what waits longer');
 		by('Empty it now').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos' && !$('dialog'), 'the first time only what has no rules', sent);
-		nas.live.job = { name: 'bin', state: 'run', at: 77, text: 'Emptying the recycle bin' }; await go('folders/Photos/Recycle bin'); await wait(2500); tree['Photos/Recycle bin'] = [['d', 'Secret', T0, 0]];
+		nas.live.job = { name: 'bin', state: 'run', at: 77, text: 'Emptying the recycle bin' }; await go('folders/:bin'); await wait(2500); answer.bin = ['["d","Photos/Secret",' + T0 + ',0]\n{"all":1,"ok":true}'];
 		nas.live.job = { name: 'bin', state: 'done', at: 77, text: '1 file deleted from the recycle bin. Secret has rules of its own and is still there.', result: { ask: 'Secret has rules of its own for who can use it. Delete it for good as well?' } }; await wait(2500);
 		ok(/Secret has rules of its own and is still there/.test(said()) && !$('dialog') && all('.file b').map(b => b.textContent).join() === 'Secret', 'what is left is named, and the list is new', [said(), all('.file b').map(b => b.textContent)]);
 		sent.length = 0; by('Delete as well').click(); await wait(50); ok(/Delete it for good as well\?/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !sent.length, 'only a yes deletes it too'); by('Delete').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos sure', 'and that is what is sent', sent); nas.live.job = null; await wait(2500);

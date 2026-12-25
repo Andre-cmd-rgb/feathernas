@@ -15,8 +15,12 @@
 //! | `check` | `path` `name`... | which of these names are taken, and how much space is free |
 //! | `del` | `path` `name`... `how` `id` | `bin`: to the recycle bin, `gone`: for good. The same `id`: one Undo |
 //! | `undo` | `id` | takes back what `del` did |
-//! | `back` | `path` `name`... | from the recycle bin to where it was |
+//! | `bin` | | what is in the recycle bins of all shared folders, the newest first |
+//! | `back` | `thing`... | from the recycle bin to where it was |
+//! | `gone` | `thing`... | out of the recycle bin, for good |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
+//!
+//! A `thing` is the shared folder and the path in its recycle bin, as `bin` gives it. No other word leads into one.
 //!
 //! Who can use a folder is changed with `POST /api/do`: `folder access` and `folder same`.
 //!
@@ -44,6 +48,8 @@ pub type Name = Vec<u8>;
 const MAX_NAMES: usize = 4096;
 /// Downloads that were prepared
 const MAX_KEPT: usize = 16;
+/// So many deleted things are shown. There can be 100,000 of them, and nobody looks through more than this
+const MAX_DELETED: usize = 1000;
 /// So many names of things that were not done are told
 const MAX_LEFT: usize = 20;
 /// How often a file on its way renews the session
@@ -75,6 +81,11 @@ impl Spot {
         let mut s = self.clone();
         s.path.push(name.to_vec());
         s
+    }
+
+    /// Where this is after it was deleted
+    fn deleted(&self) -> Spot {
+        Spot { share: self.share.clone(), path: std::iter::once(BIN.into()).chain(self.path.iter().cloned()).collect() }
     }
 
     /// The recycle bin itself or something in it
@@ -207,6 +218,11 @@ pub trait Store {
     fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
         Ok(names.iter().filter_map(|n| Some((n.clone(), self.look(&at.with(n)).ok()?.dir))).collect())
     }
+    /// All shared folders that this person may open, by name
+    fn shares(&self, me: &str) -> Vec<String>;
+    /// What this person may see in the recycle bin of a shared folder, in any order. The name is the path in there, the time is when
+    /// it was deleted. `None` now and then. Until `each` returns false
+    fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()>;
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
     fn count(&self, me: &str, at: &Spot, tell: &mut dyn FnMut(Sum) -> bool) -> Res<Sum>;
@@ -217,6 +233,13 @@ pub trait Store {
     /// Deletes these things in a folder. `moves` gets what is in the recycle bin now, also if it ends with an error.
     /// `tell` gets how many are done, and stops the work if it returns false
     fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report>;
+    /// Deletes these things in a folder of the recycle bin for good. `tell` as above
+    fn empty(&self, me: &str, at: &Spot, names: &[Name], sure: bool, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
+        if self.level(me, at)? != Level::Write {
+            return Err(ONLY_ALL.into());
+        }
+        self.delete(me, at, names, Delete { bin: false, sure }, &mut Moves::default(), tell)
+    }
     /// Back to where they were, or beside it if a name is taken again
     fn restore(&self, me: &str, what: &Portion, sure: bool) -> Res<Report>;
     fn open(&self, at: &Spot) -> Res<Opened>;
@@ -233,6 +256,8 @@ pub enum Work {
     Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
     Undo { id: String, sure: bool },
     Back { moves: Moves, sure: bool },
+    Bin,
+    Gone { moves: Moves, sure: bool },
     File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
 }
@@ -344,6 +369,8 @@ pub const TAKEN: &str = "There is already something with that name.";
 const OLD_PAGE: &str = "Load the page again.";
 /// Also for the owner, who can change the rules at any time: it protects from mistakes
 pub const NO_CHANGE: &str = "You can only open this folder. Change who can use it first.";
+/// Folders in the recycle bin have the rules of the place that things came from, and nobody can change them there
+pub const ONLY_ALL: &str = "It comes from a folder that you can only open. Put it back, or empty the recycle bin.";
 const NO_LOOK: &str = "You have no access to this folder.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
@@ -385,6 +412,8 @@ struct Asked {
     word: String,
     at: Spot,
     names: Vec<Name>,
+    /// Where they are in the recycle bins, and where they were
+    things: Moves,
     to: Name,
     how: String,
     id: String,
@@ -393,7 +422,7 @@ struct Asked {
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
-        word: String::new(), at: Spot::default(), names: vec![], to: vec![], how: String::new(), id: String::new(), sure: false,
+        word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), sure: false,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -401,6 +430,10 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "do" => a.word = text(v)?,
             "path" => a.at = spot(&v)?,
             "name" => a.names.push(Some(v).filter(|v| good_name(v))?),
+            "thing" => {
+                let was = spot(&v).filter(|s| !s.path.is_empty())?;
+                a.things.push(&was.share, &was.deleted().inside(), &was.inside(), b"");
+            }
             "to" => a.to = Some(v).filter(|v| good_name(v))?,
             "how" => a.how = text(v)?,
             "id" => a.id = text(v).filter(|i| good_id(i))?,
@@ -414,6 +447,10 @@ fn asked(body: &[u8]) -> Option<Asked> {
 impl App {
     fn can(&self, me: &str, at: &Spot, need: Level) -> Res<&dyn Store> {
         let store = self.store().ok_or("The files are not available.")?;
+        // It has words of its own
+        if at.in_bin() {
+            return Err(NO_LOOK.into());
+        }
         match (need, store.level(me, at)?) {
             (_, Level::None) => Err(NO_LOOK.into()),
             (Level::Write, Level::Read) => Err(NO_CHANGE.into()),
@@ -486,7 +523,7 @@ impl App {
                     return Err("The recycle bin can be switched off in the properties of the folder.".into());
                 }
                 let bin = match a.how.as_str() {
-                    "bin" => !a.at.in_bin(),
+                    "bin" => true,
                     "gone" => false,
                     _ => return Err(OLD_PAGE.into()),
                 };
@@ -494,15 +531,18 @@ impl App {
                 job(Work::Delete { at: a.at, names: a.names, how: Delete { bin, sure: a.sure }, id })
             }
             "back" => {
-                self.can(me, &a.at, Level::Write)?;
-                if !a.at.in_bin() {
+                if a.things.is_empty() {
                     return Err(OLD_PAGE.into());
                 }
-                let home = Spot { share: a.at.share.clone(), path: a.at.path[1..].to_vec() };
-                let mut moves = Moves::default();
-                a.names.iter().for_each(|n| moves.push(&a.at.share, &a.at.with(n).inside(), &home.with(n).inside(), b""));
-                job(Work::Back { moves, sure: a.sure })
+                job(Work::Back { moves: a.things, sure: a.sure })
             }
+            "gone" => {
+                if a.things.is_empty() {
+                    return Err(OLD_PAGE.into());
+                }
+                job(Work::Gone { moves: a.things, sure: a.sure })
+            }
+            "bin" => job(Work::Bin),
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
                 let id = new_id()?;
@@ -698,6 +738,52 @@ impl App {
                 let r = put_back(store, me, &moves, sure, o, &mut due).0;
                 o.write_all(end(Ok(r), None, "put back").as_bytes())
             }
+            Work::Bin => {
+                let (mut newest, mut n, mut wrong, mut stopped) = (vec![], 0u64, None, false);
+                for share in store.shares(me) {
+                    let r = store.deleted(me, &share, &mut |e| {
+                        if let Some(e) = e {
+                            n += 1;
+                            newest.push((e.time, share.clone(), e));
+                            if newest.len() >= 2 * MAX_DELETED {
+                                keep_newest(&mut newest);
+                            }
+                        }
+                        stopped = due() && (o.is_gone() || writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_err());
+                        !stopped
+                    });
+                    if stopped {
+                        return Err(io::ErrorKind::BrokenPipe.into());
+                    }
+                    // One disk that is away does not hide what is on the other one
+                    wrong = wrong.or(r.err());
+                }
+                keep_newest(&mut newest);
+                let mut s = String::new();
+                for (_, share, mut e) in newest {
+                    s.clear();
+                    e.name = [share.as_bytes(), &e.name].join(&b'/');
+                    line(&e, &mut s);
+                    o.write_all(s.as_bytes())?;
+                }
+                writeln!(o, "{{\"all\":{n}}}")?;
+                o.write_all(said(wrong.map_or(Ok(()), Err)).as_bytes())
+            }
+            Work::Gone { moves, sure } => {
+                let (mut all, mut n, mut stopped) = (Report::default(), 0, false);
+                for p in moves.portions() {
+                    let names: Vec<Name> = p.names.into_iter().map(|[now, ..]| now).collect();
+                    let r = if stopped { Err("Stopped.".into()) } else { store.empty(me, &Spot::new(&p.share, &p.now), &names, sure, &mut |k| {
+                        stopped = due() && (o.is_gone() || writeln!(o, "{{\"n\":{}}}", n + k).and_then(|()| o.flush()).is_err());
+                        !stopped
+                    }) };
+                    let r = r.unwrap_or_else(|t| Report { left: names.iter().map(|x| (x.clone(), t.to_string())).collect(), ask: None });
+                    n += names.len() as u64;
+                    all.left.extend(r.left);
+                    all.ask = all.ask.or(r.ask);
+                }
+                o.write_all(end(Ok(all), None, "deleted").as_bytes())
+            }
             Work::File { mut content, from, len } => {
                 let _slow = StepBack::new();
                 o.content(&mut content, from, len)
@@ -733,6 +819,12 @@ impl App {
             }
         }
     }
+}
+
+/// Sorted, the newest first, and with the rest left out
+fn keep_newest(v: &mut Vec<(i64, String, Entry)>) {
+    v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (&a.1, &a.2.name).cmp(&(&b.1, &b.2.name))));
+    v.truncate(MAX_DELETED);
 }
 
 /// Also returns what is still in the recycle bin

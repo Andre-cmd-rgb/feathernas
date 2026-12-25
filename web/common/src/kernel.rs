@@ -38,6 +38,8 @@ pub struct Stat {
     pub dev: (u32, u32),
     /// Time of the last change of the content, seconds and nanoseconds
     pub time: (i64, u32),
+    /// The same for the last change of anything, also of the name or the place
+    pub changed: (i64, u32),
 }
 
 impl Stat {
@@ -73,6 +75,7 @@ fn stat(dir: RawFd, name: &CStr, flags: i32) -> io::Result<Stat> {
         ino: s.stx_ino,
         dev: (s.stx_dev_major, s.stx_dev_minor),
         time: (s.stx_mtime.tv_sec, s.stx_mtime.tv_nsec),
+        changed: (s.stx_ctime.tv_sec, s.stx_ctime.tv_nsec),
     })
 }
 
