@@ -73,8 +73,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   also stores a second copy of its system.
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
 - Copies to the NAS lose far fewer network packets at their beginning.
-- **A copy goes on after a short break**, for example when the wireless was gone for some seconds or the PC was busy. The NAS waits up to a
-  minute now. Until now it could give up after 5 seconds.
+- **A copy goes on after a short break**, for example when the wireless was gone for some seconds or the PC was busy. The NAS waits up to
+  half a minute now. Until now it could give up after 5 seconds.
+- **Two people and one file:** if a PC had a file open, was away for more than half a minute and somebody else changed the file meanwhile,
+  that PC can no longer write over it. It gets an error.
 - Somebody who is removed on the page People is out at once, also with folders that are still open on their PC.
 - The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
 - Updates have a name, such as v1.0.0. The page shows it with the day it was built.

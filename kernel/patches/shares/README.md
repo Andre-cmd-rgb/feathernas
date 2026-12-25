@@ -1,11 +1,11 @@
 # Recycle bin and rules for folders
 
 What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
-21 and 22 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
+21 to 23 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-22 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+23 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
-Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 22 are newer
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 23 are newer
 and have not seen a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
@@ -147,26 +147,33 @@ Tested by `others_keep_copying` and `hanging_request` in [tests/tests.py](../../
 ## A PC that stands still
 
 Wireless that is gone for some seconds, or a PC whose disk is busy, must not cost a copy. Before, the NAS gave up a connection after
-5 s in which the PC took nothing, and after 21 s in the middle of something that the PC sends. Now both are 60 s. How long the
-PC waits is up to the PC: 60 s is what Microsoft documents for Windows, smbclient waits 20 s unless told otherwise.
+5 s in which the PC took nothing, and after 21 s in the middle of something that the PC sends. Now both are 30 s from the last byte that
+has moved. How long the PC waits is up to the PC: 60 s is what Microsoft documents for Windows, smbclient waits 20 s unless told otherwise.
 
-Others wait no longer for such a PC than before. The limit is still 5 s, and the time that has passed counts, as soon as
+Others must not pay for that. The limit is 5 s, in both directions, and the time that has passed counts, as soon as
 
-- somebody opens or changes a file that the PC keeps open and has to give back first,
+- somebody opens or changes a file that the PC keeps open and has to give back first (an oplock or a lease),
+- somebody waits for a range of a file that the PC has locked,
 - the PC comes back with a new connection, which takes the place of the old one,
-- all places for connections are taken.
+- more than 256 answers or 64 MB wait to be sent, on all connections together. Each one keeps a worker of the file server.
 
-A change of rights, a restart of the file server and an update end the connection at once.
+If all places for connections are taken, a new one gets the place of the one that has stood still for the longest time, if that is more
+than 5 s. A change of rights, a restart of the file server and an update end a connection at once.
 
-| Emulator, seconds | before | with 21 and 22 |
+**Two people and one file (patch 23).** Whoever has a file for themselves is asked to give it back when somebody else opens it. Between two
+messages, a PC that is away looks like one that just has nothing to say, so the NAS waits 35 s for the answer. Then it ends the connection
+of that PC, closes its files, and only then lets the other one in. The PC gets an error if it goes on. Before, it could go on writing, and
+the file had parts of both. Durable handles are switched off on the NAS. If somebody switches them on: none is kept for such a PC.
+
+| Emulator, seconds | before | with 21 to 23 |
 |---|---|---|
-| nothing gets through the network for 8 s | the copy from the NAS is over | goes on, also after 20 s |
-| the PC stands still for 30 s | the copy to the NAS is over | goes on, also after 50 s |
-| how long somebody else waits to change a file that this PC has open | 8 to 14 | 5 |
-| how long signing in takes at most, while this PC comes back | | 5 |
-| the PC never comes back | given up after 5 | after 60 |
+| nothing gets through the network for 8 s | the copy from the NAS is over | goes on |
+| the PC stands still for 25 s | a copy is over | goes on |
+| somebody else wants to write a file that this PC has open, and is just writing | waits 22 | waits 5 |
+| the same, and the PC is between two requests | waits 35, and the PC may write again later | waits 35, and the PC may not |
+| the PC never comes back | given up after 5 | after 30 |
 
-Tested by `standing_still`, in the emulator only.
+Tested by `standing_still` and `whose_file`, in the emulator only.
 
 ## Tests
 

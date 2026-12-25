@@ -10,24 +10,37 @@ longer and longer between its tries, so after a network that was gone for
 eight seconds it can take as long again until the next one. In the other
 direction, in the middle of a message from the client, it was 21 seconds.
 
-Wait for 60 seconds in both directions. That is when clients give up by
-themselves. While sending, they begin anew with each byte that gets away.
+Wait for 30 seconds in both directions, from the last byte that has moved. That
+is less than the time for the answer to an oplock break: nobody shall come back
+in the middle of a WRITE when somebody else has the file already.
 
 But others may wait for such a connection: for the answer to an oplock break,
-for the requests of a session that a new one takes the place of, or for a
-free place if there are as many connections as allowed. Then it stays at five
-seconds, and the time that has passed already counts. For that, the sender
-looks once a second how long nothing has moved and whether somebody waits.
-Whoever ends a connection does not have to wait at all, as before.
+for a byte range that it has locked, or for the requests of a session that a
+new one takes the place of. Then it is five seconds, in both directions, and
+the time that has passed already counts. For that, whoever waits in the middle
+of a message looks once a second how long nothing has moved and whether
+somebody waits.
+
+If there are as many connections as allowed and everybody is signed in, a new
+one takes the place of the one that stands still for the longest time, if that
+is more than five seconds.
+
+Each answer that waits keeps a worker and its data in memory. If many clients
+stand still at once, that must not be at the cost of all others. So with more
+than 256 answers or 64 MB waiting, on all connections together, it is five
+seconds as well.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
 ---
- fs/smb/server/connection.c    |   32 +++++++++++++++++++++++++++++---
- fs/smb/server/connection.h    |   16 +++++++++++++++-
- fs/smb/server/oplock.c        |    2 ++
- fs/smb/server/transport_tcp.c |   29 ++++++++++++++++++++++++-----
- 4 files changed, 70 insertions(+), 9 deletions(-)
+ fs/smb/server/connection.c    |   72 ++++++++++++++++++++++++++++++++++++++---
+ fs/smb/server/connection.h    |   31 +++++++++++++++++-
+ fs/smb/server/oplock.c        |    2 +
+ fs/smb/server/smb2pdu.c       |   30 +++++++++++++++++
+ fs/smb/server/transport_tcp.c |   67 +++++++++++++++++++++++++++++++-------
+ fs/smb/server/vfs.c           |    6 ++-
+ fs/smb/server/vfs.h           |    2 +
+ 7 files changed, 187 insertions(+), 23 deletions(-)
 
 diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
 --- a/fs/smb/server/connection.c
@@ -48,9 +61,9 @@ diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
 + * ksmbd_conn_hurry() - somebody else waits for something from this connection
 + * @conn:	connection
 + *
-+ * If the client does not take what is sent to it, the connection ends after
-+ * KSMBD_TCP_HURRY and not only after KSMBD_TCP_PATIENCE.  The time before this
-+ * call counts.  It is over after a while: as long as somebody waits for the
++ * If the client stands still in the middle of a message, the connection ends
++ * after KSMBD_TCP_HURRY and not only after KSMBD_TCP_PATIENCE.  The time before
++ * this call counts.  It is over after a while: as long as somebody waits for the
 + * answer to an oplock break.
 + */
 +void ksmbd_conn_hurry(struct ksmbd_conn *conn)
@@ -71,86 +84,181 @@ diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
  				rc = wait_event_timeout(conn->req_running_q,
  					atomic_read(&conn->req_running) < rcount,
  					HZ);
-@@ -502,6 +520,11 @@
- 	 * its socket stay until ksmbd_conn_abort() is done.
- 	 */
- 	ksmbd_conn_get(found);
-+	/* The next one shall not wait for those that stand still */
-+	if (!found)
-+		hash_for_each(conn_list, bkt, conn, hlist)
-+			if (!inet_hash || conn->inet_hash == *inet_hash)
-+				ksmbd_conn_hurry(conn);
- 	up_read(&conn_list_lock);
- 	if (!found)
- 		return false;
-@@ -605,7 +628,8 @@
+@@ -375,6 +393,17 @@
+ 	return 0;
+ }
+ 
++/* Answers of all connections that are being sent or wait for it */
++static atomic_t answers = ATOMIC_INIT(0);
++static atomic_long_t answer_bytes = ATOMIC_LONG_INIT(0);
++
++/* Is it too much to be patient with those that stand still? */
++bool ksmbd_conn_many_waiting(void)
++{
++	return atomic_read(&answers) > KSMBD_TCP_PATIENT_ANSWERS ||
++	       atomic_long_read(&answer_bytes) > KSMBD_TCP_PATIENT_BYTES;
++}
++
+ int ksmbd_conn_write(struct ksmbd_work *work)
+ {
+ 	struct ksmbd_conn *conn = work->conn;
+@@ -396,6 +425,8 @@
+ 	if (work->splice_buf)
+ 		ksmbd_work_splice_buf(work);
+ 
++	atomic_inc(&answers);
++	atomic_long_add(pdu_len, &answer_bytes);
+ 	ksmbd_conn_lock(conn);
+ 	if (work->read_payload)
+ 		sent = conn->transport->ops->write_read_payload(conn->transport,
+@@ -408,6 +439,8 @@
+ 				work->need_invalidate_rkey,
+ 				work->remote_key);
+ 	ksmbd_conn_unlock(conn);
++	atomic_long_sub(pdu_len, &answer_bytes);
++	atomic_dec(&answers);
+ 
+ 	if (sent < 0) {
+ 		pr_err("Failed to send message: %d\n", sent);
+@@ -452,13 +485,25 @@
+ 	       !atomic_read(&conn->stats.open_files_count);
+ }
+ 
++/* For how long nothing has moved in the middle of a message */
++static unsigned long ksmbd_conn_stands(struct ksmbd_conn *conn)
++{
++	unsigned long sending = READ_ONCE(conn->sending_stands);
++	unsigned long receiving = READ_ONCE(conn->receiving_stands);
++	unsigned long now = jiffies;
++
++	return max(sending ? now - sending : 0,
++		   receiving ? now - receiving : 0);
++}
++
+ /**
+- * ksmbd_conn_make_room() - end a connection on which nobody is signed in
++ * ksmbd_conn_make_room() - end a connection that is needed the least
+  * @inet_hash:	only one of this address, or NULL for all
+  *
+  * For a new connection when there are as many as allowed.  The oldest one that
+  * has not said anything yet goes first: a client that signs in speaks at once.
+- * If there is none, it is the oldest one of the address that has the most.
++ * If there is none, it is the oldest one of the address that has the most.  If
++ * everybody is signed in, it is the one that stands still for the longest time.
+  *
+  * Return:	true if there was one
+  */
+@@ -467,6 +512,7 @@
+ 	struct ksmbd_conn *conn, *other, *found = NULL;
+ 	bool silent, found_silent = false;
+ 	unsigned int count, most = 0;
++	unsigned long stands, longest = KSMBD_TCP_HURRY;
+ 	int bkt, bkt2;
+ 
+ 	down_read(&conn_list_lock);
+@@ -496,6 +542,19 @@
+ 			found_silent = silent;
+ 		}
+ 	}
++	/* Then the one that stands still for the longest time, if that is long */
++	if (!found) {
++		hash_for_each(conn_list, bkt, conn, hlist) {
++			if (inet_hash && conn->inet_hash != *inet_hash)
++				continue;
++			stands = ksmbd_conn_stands(conn);
++			if (stands > longest && !ksmbd_conn_exiting(conn) &&
++			    !ksmbd_conn_releasing(conn)) {
++				longest = stands;
++				found = conn;
++			}
++		}
++	}
+ 	/*
+ 	 * Whoever is in the list still has its first reference: ksmbd_conn_free()
+ 	 * takes it out before it drops that one.  With ours, the connection and
+@@ -605,7 +664,8 @@
  	memcpy(conn->request_buf, rfc1002, 4);
  	memcpy(conn->request_buf + 4, req, sizeof(*req));
  
 -	ret = t->ops->read_payload(t, conn->write_payload, data_size, 2);
 +	ret = t->ops->read_payload(t, conn->write_payload, data_size,
-+				   KSMBD_TCP_RECV_RETRIES);
++				   KSMBD_TCP_PATIENTLY);
  	if (ret < 0) {
  		pr_err("sock_read failed: %d\n", ret);
  		return ret;
-@@ -690,7 +714,8 @@
+@@ -690,7 +750,8 @@
  		    ksmbd_conn_good(conn) && t->ops->read_payload &&
  		    READ_ONCE(direct_write)) {
  			head_len = sizeof(head);
 -			size = t->ops->read(t, (char *)&head, head_len, 2);
 +			size = t->ops->read(t, (char *)&head, head_len,
-+					    KSMBD_TCP_RECV_RETRIES);
++					    KSMBD_TCP_PATIENTLY);
  			if (size != head_len)
  				break;
  			if (ksmbd_is_plain_write(&head, pdu_size)) {
-@@ -717,7 +742,8 @@
+@@ -717,7 +778,8 @@
  		 * header, now read in PDU
  		 */
  		size = t->ops->read(t, conn->request_buf + 4 + head_len,
 -				    pdu_size - head_len, 2);
 +				    pdu_size - head_len,
-+				    KSMBD_TCP_RECV_RETRIES);
++				    KSMBD_TCP_PATIENTLY);
  		if (size < 0) {
  			pr_err("sock_read failed: %d\n", size);
  			break;
 diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
 --- a/fs/smb/server/connection.h
 +++ b/fs/smb/server/connection.h
-@@ -73,6 +73,8 @@
+@@ -73,6 +73,11 @@
  	unsigned long			born;
  	/* Since when nobody is signed in here */
  	unsigned long			no_login_since;
 +	/* Until then somebody else waits for this connection */
 +	unsigned long			hurry_until;
++	/* In the middle of a message: since when nothing moves, 0 if it does */
++	unsigned long			sending_stands;
++	unsigned long			receiving_stands;
  	/* How many request are running currently */
  	atomic_t			req_running;
  	/* References which are made for this Server object*/
-@@ -168,8 +170,19 @@
+@@ -168,8 +173,30 @@
  	const struct ksmbd_transport_ops	*ops;
  };
  
 +/*
 + * How long a client may stand still in the middle of a message, in either
 + * direction.  Wireless that is gone for a moment, or a busy disk of the client,
-+ * takes some seconds, and TCP needs up to as long again until it goes on.  After
-+ * 60 seconds clients give up by themselves.
++ * takes some seconds, and TCP needs up to as long again until it goes on.  Less
++ * than OPLOCK_WAIT_TIME, so that nobody comes back in the middle of a WRITE when
++ * somebody else has the file already.
 + */
-+#define KSMBD_TCP_PATIENCE	(60 * HZ)
-+/* The same for sending, if somebody else waits for this connection */
++#define KSMBD_TCP_PATIENCE	(30 * HZ)
++/* The same if somebody else waits for this connection */
 +#define KSMBD_TCP_HURRY		(5 * HZ)
++/*
++ * Every answer that waits to be sent keeps a worker, of which there are 1024 for
++ * all connections, and its data in memory.  With more than this, nobody is
++ * patient any more.
++ */
++#define KSMBD_TCP_PATIENT_ANSWERS	256
++#define KSMBD_TCP_PATIENT_BYTES		(64 << 20)
++/* Between two messages */
  #define KSMBD_TCP_RECV_TIMEOUT	(7 * HZ)
 -#define KSMBD_TCP_SEND_TIMEOUT	(5 * HZ)
-+#define KSMBD_TCP_RECV_RETRIES	(KSMBD_TCP_PATIENCE / KSMBD_TCP_RECV_TIMEOUT)
-+/* So often a waiting sender looks at all this */
-+#define KSMBD_TCP_SEND_TIMEOUT	HZ
++/* In the middle of one: so often it looks at all this */
++#define KSMBD_TCP_LOOK		HZ
++#define KSMBD_TCP_SEND_TIMEOUT	KSMBD_TCP_LOOK
++/* For read() of a transport, instead of a number of retries */
++#define KSMBD_TCP_PATIENTLY	1
  #define KSMBD_TCP_PEER_SOCKADDR(c)	((struct sockaddr *)&((c)->peer_addr))
  
  #define CONN_HASH_BITS	12
-@@ -187,6 +200,7 @@
+@@ -187,6 +214,8 @@
  void ksmbd_conn_put(struct ksmbd_conn *conn);
  void ksmbd_conn_abort(struct ksmbd_conn *conn);
  void ksmbd_conn_reset(struct ksmbd_conn *conn);
 +void ksmbd_conn_hurry(struct ksmbd_conn *conn);
++bool ksmbd_conn_many_waiting(void);
  int ksmbd_conn_wq_init(void);
  void ksmbd_conn_wq_destroy(void);
  bool ksmbd_conn_lookup_dialect(struct ksmbd_conn *c);
@@ -173,16 +281,62 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
  		INIT_WORK(&work->work, __smb2_lease_break_noti);
  		ksmbd_queue_work(work);
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -8182,6 +8182,30 @@
+ 	return waitqueue_active(&fl->c.flc_wait);
+ }
+ 
++/* Somebody waits for this range, so those who have it must not stand still */
++static void smb2_hurry_lock_holders(struct ksmbd_conn *self,
++				    struct ksmbd_lock *wanted)
++{
++	struct ksmbd_lock *lock;
++	struct ksmbd_conn *conn;
++	int bkt;
++
++	down_read(&conn_list_lock);
++	hash_for_each(conn_list, bkt, conn, hlist) {
++		if (conn == self)
++			continue;
++		spin_lock(&conn->llist_lock);
++		list_for_each_entry(lock, &conn->lock_list, clist)
++			if (file_inode(lock->fl->c.flc_file) ==
++			    file_inode(wanted->fl->c.flc_file) &&
++			    lock->start <= wanted->end &&
++			    wanted->start <= lock->end)
++				ksmbd_conn_hurry(conn);
++		spin_unlock(&conn->llist_lock);
++	}
++	up_read(&conn_list_lock);
++}
++
+ /**
+  * smb2_lock() - handler for smb2 file lock command
+  * @work:	smb work containing lock command buffer
+@@ -8442,7 +8466,11 @@
+ 
+ 				smb2_send_interim_resp(work, STATUS_PENDING);
+ 
+-				ksmbd_vfs_posix_lock_wait(flock);
++				do {
++					smb2_hurry_lock_holders(work->conn,
++								smb_lock);
++				} while (!ksmbd_vfs_posix_lock_wait(flock,
++								    10 * HZ));
+ 
+ 				spin_lock(&fp->f_lock);
+ 				list_del(&work->fp_entry);
 diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
 --- a/fs/smb/server/transport_tcp.c
 +++ b/fs/smb/server/transport_tcp.c
-@@ -784,19 +784,38 @@
- 	return ret;
+@@ -413,13 +413,27 @@
+ 	return true;
  }
  
--static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
 +/*
-+ * Has the client stood still for too long?  @since: nothing was sent since then.
++ * Has the client stood still for too long?  @since: nothing has moved since then.
 + * A connection that is ending has nothing more to wait for.
 + */
 +static bool ksmbd_tcp_gives_up(struct ksmbd_conn *conn, unsigned long since)
@@ -195,10 +349,120 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
 +						    KSMBD_TCP_PATIENCE));
 +}
 +
+ /**
+  * ksmbd_tcp_readv() - read data from socket in given iovec
+  * @t:			TCP transport instance
+  * @iov_orig:		base IO vector
+  * @nr_segs:		number of segments in base iov
+  * @to_read:		number of bytes to read from socket
+- * @max_retries:	maximum retry count
++ * @max_retries:	maximum retry count, or KSMBD_TCP_PATIENTLY
+  *
+  * Return:	on success return number of bytes read from socket,
+  *		otherwise return error number
+@@ -435,6 +449,8 @@
+ 	struct kvec *iov;
+ 	struct ksmbd_conn *conn = KSMBD_TRANS(t)->conn;
+ 	bool large = to_read >= KSMBD_TCP_LARGE_PDU;
++	bool patiently = max_retries == KSMBD_TCP_PATIENTLY;
++	unsigned long since = jiffies;
+ 
+ 	iov = get_conn_iovec(t, nr_segs);
+ 	if (!iov)
+@@ -442,6 +458,9 @@
+ 
+ 	ksmbd_msg.msg_control = NULL;
+ 	ksmbd_msg.msg_controllen = 0;
++	/* Nobody else receives from this socket */
++	WRITE_ONCE(t->sock->sk->sk_rcvtimeo, patiently ? KSMBD_TCP_LOOK :
++							 KSMBD_TCP_RECV_TIMEOUT);
+ 
+ 	for (total_read = 0; to_read; total_read += length, to_read -= length) {
+ 		try_to_freeze();
+@@ -472,7 +491,13 @@
+ 			 * If max_retries is negative, Allow unlimited
+ 			 * retries to keep connection with inactive sessions.
+ 			 */
+-			if (max_retries == 0) {
++			if (patiently) {
++				WRITE_ONCE(conn->receiving_stands, since ?: 1);
++				if (ksmbd_tcp_gives_up(conn, since)) {
++					total_read = length;
++					break;
++				}
++			} else if (max_retries == 0) {
+ 				total_read = length;
+ 				break;
+ 			} else if (max_retries > 0) {
+@@ -486,6 +511,8 @@
+ 			total_read = length;
+ 			break;
+ 		}
++		since = jiffies;
++		WRITE_ONCE(conn->receiving_stands, 0);
+ 	}
+ 
+ 	return total_read;
+@@ -691,7 +718,7 @@
+  * @kt:		TCP transport instance
+  * @payload:	filled with references to the socket buffers
+  * @size:	number of bytes to receive
+- * @max_retries: how often the receive timeout may expire without progress
++ * @max_retries: not used, it always waits patiently
+  *
+  * Take the socket buffers out of the receive queue as they are, and describe
+  * the data in them as a bio_vec array. The caller can then copy it to where it
+@@ -711,12 +738,12 @@
+ 		.arg.data	= payload,
+ 		.count		= size,
+ 	};
++	unsigned long since = jiffies;
+ 	bool collected = false;
+-	long timeo;
++	long timeo = KSMBD_TCP_LOOK;
+ 	int ret;
+ 
+ 	lock_sock(sk);
+-	timeo = sock_rcvtimeo(sk, false);
+ 	for (;;) {
+ 		if (!ksmbd_conn_alive(conn)) {
+ 			ret = -ESHUTDOWN;
+@@ -733,7 +760,9 @@
+ 			break;
+ 		}
+ 		if (ret > 0) {
+-			timeo = sock_rcvtimeo(sk, false);
++			timeo = KSMBD_TCP_LOOK;
++			since = jiffies;
++			WRITE_ONCE(conn->receiving_stands, 0);
+ 			collected = false;
+ 			continue;
+ 		}
+@@ -759,11 +788,12 @@
+ 			break;
+ 		}
+ 		if (!timeo) {
+-			if (max_retries-- <= 0) {
++			WRITE_ONCE(conn->receiving_stands, since ?: 1);
++			if (ksmbd_tcp_gives_up(conn, since)) {
+ 				ret = -EAGAIN;
+ 				break;
+ 			}
+-			timeo = sock_rcvtimeo(sk, false);
++			timeo = KSMBD_TCP_LOOK;
+ 		}
+ 
+ 		/* Once, then wait for any data, with the normal timeout */
+@@ -784,19 +814,30 @@
+ 	return ret;
+ }
+ 
+-static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
 +static int ksmbd_tcp_send_iter(struct tcp_transport *t, struct iov_iter *iter,
  			       unsigned int flags)
  {
  	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL | flags };
++	struct ksmbd_conn *conn = KSMBD_TRANS(t)->conn;
 +	unsigned long since = jiffies;
  	int sent = 0;
  
@@ -208,16 +472,21 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
  		msg.msg_iter = *iter;
 -		ret = sock_sendmsg(sock, &msg);
 +		ret = sock_sendmsg(t->sock, &msg);
-+		if (ret == -EAGAIN &&
-+		    !ksmbd_tcp_gives_up(KSMBD_TRANS(t)->conn, since))
-+			continue;
++		if (ret == -EAGAIN) {
++			WRITE_ONCE(conn->sending_stands, since ?: 1);
++			if (!ksmbd_tcp_gives_up(conn, since) &&
++			    !(ksmbd_conn_many_waiting() &&
++			      time_after(jiffies, since + KSMBD_TCP_HURRY)))
++				continue;
++		}
  		if (ret <= 0)
  			return ret ?: -EPIPE;
 +		since = jiffies;
++		WRITE_ONCE(conn->sending_stands, 0);
  		iov_iter_advance(iter, ret);
  		sent += ret;
  	}
-@@ -812,7 +831,7 @@
+@@ -812,7 +853,7 @@
  	int ret;
  
  	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, size);
@@ -226,7 +495,7 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
  	/* See ksmbd_tcp_write_read_payload() */
  	if (ret < 0)
  		ksmbd_conn_abort(t->conn);
-@@ -843,13 +862,13 @@
+@@ -843,13 +884,13 @@
  	int ret;
  
  	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, head_len);
@@ -242,3 +511,32 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
  	if (ret < 0)
  		goto err;
  	return head_len + ret;
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -2273,9 +2273,11 @@
+ 	return 0;
+ }
+ 
+-void ksmbd_vfs_posix_lock_wait(struct file_lock *flock)
++/* Return:	false if nobody has given the lock back within @timeout */
++bool ksmbd_vfs_posix_lock_wait(struct file_lock *flock, long timeout)
+ {
+-	wait_event(flock->c.flc_wait, !flock->c.flc_blocker);
++	return wait_event_timeout(flock->c.flc_wait, !flock->c.flc_blocker,
++				  timeout);
+ }
+ 
+ void ksmbd_vfs_posix_lock_unblock(struct file_lock *flock)
+diff --git a/fs/smb/server/vfs.h b/fs/smb/server/vfs.h
+--- a/fs/smb/server/vfs.h
++++ b/fs/smb/server/vfs.h
+@@ -152,7 +152,7 @@
+ 				struct mnt_idmap *idmap,
+ 				struct dentry *dentry,
+ 				struct ksmbd_kstat *ksmbd_kstat);
+-void ksmbd_vfs_posix_lock_wait(struct file_lock *flock);
++bool ksmbd_vfs_posix_lock_wait(struct file_lock *flock, long timeout);
+ void ksmbd_vfs_posix_lock_unblock(struct file_lock *flock);
+ int ksmbd_vfs_remove_acl_xattrs(struct mnt_idmap *idmap,
+ 				const struct path *path);

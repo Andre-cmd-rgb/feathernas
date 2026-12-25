@@ -44,7 +44,7 @@ TESTS = []
 NOTES = []
 PW = "geheim-12345"
 # Seconds, for standing_still. For a closer look: STILL="6 10 30" CUT="4 8"
-STILL, CUT = ([int(x) for x in os.environ.get(k, v).split()] for k, v in (("STILL", "12 40"), ("CUT", "8")))
+STILL, CUT = ([int(x) for x in os.environ.get(k, v).split()] for k, v in (("STILL", "12 25"), ("CUT", "8")))
 
 
 class Failed(Exception):
@@ -1953,14 +1953,15 @@ def quiet_log(s):
 
 class Copy:
     """A copy with smbclient that we feed through a pipe, 1 MB per second, until finish(). So it is certainly under way when something
-    happens, and it never stands still: smbclient gives up after 20 s without progress, and the file server after 60 s, whatever else happens"""
+    happens, and it never stands still for as long as the file server waits. smbclient asks for many megabytes ahead, and alone it gives up
+    if an answer takes more than 20 s. At this speed that happens on a busy computer, so it gets more time"""
     PIECE = 512 << 10
 
     def __init__(self, n, user, password, share, data, put=None, get=None):
         self.put, self.data, self.done, self.broken, self.fast = put, data, 0, False, threading.Event()
         self.name = f"{user}'s copy {'to' if put else 'from'} the NAS"
         self.log = os.path.join(n.work, f"{user}-{'put' if put else 'get'}-{time.monotonic_ns()}.txt")
-        self.p = subprocess.Popen(["smbclient", f"//127.0.0.1/{share}", "-p", str(n.ports[445]), "-U", f"{user}%{password}", "-m", "SMB3", "-c",
+        self.p = subprocess.Popen(["smbclient", f"//127.0.0.1/{share}", "-p", str(n.ports[445]), "-U", f"{user}%{password}", "-m", "SMB3", "-t", "300", "-c",
                                    f"put - {put}" if put else f"get {get} -"], cwd=n.work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.log, "wb"))
         self.thread = threading.Thread(target=self.flow, daemon=True)
         self.thread.start()
@@ -1989,7 +1990,7 @@ class Copy:
         start, end = self.done, time.monotonic() + seconds
         while time.monotonic() < end and not self.broken and self.done < min(start + (4 << 20), len(self.data)):
             time.sleep(0.1)
-        return self.done > start and not self.broken
+        return (self.done > start or self.done == len(self.data)) and not self.broken  # one that is complete was not stopped
 
     def finish(self, seconds=120):
         """The rest as fast as it goes. True if all of it has gone through"""
@@ -2037,7 +2038,8 @@ def others_keep_copying(s):
         for c in anna + marc:
             check(c.moves(), f"{what}: {c.name} does not even begin, {c.said()}")
         check(n.wait(lambda: size(folder + "marc.bin") > 0 and size("anna.bin") > 0, 30, 0.3), f"{what}: nothing of the copies is on the NAS")
-        check(n.wait(lambda: connected() == 4, 20, 0.3), f"{what}: {connected()} connections instead of one for each of the four copies")
+        check(n.wait(lambda: connected() == 4, 20, 0.3), f"{what}: {connected()} connections instead of one for each of the four copies. Over: "
+              f"{[(c.name, c.p.poll(), c.said()) for c in anna + marc if c.p.poll() is not None or c.broken]}")
         t = time.monotonic()
         n.sh(command, seconds=120)
         took.append(time.monotonic() - t)
@@ -2405,18 +2407,21 @@ def standing_still(s):
     note("A PC or a network that stands still", f"{STILL} and {CUT} s, copies in both directions go on")
 
     class Stuck(smb_raw.Client):
-        """Asks for 14 MB and takes nothing of it"""
-        def __init__(self, oplock):
+        """Asks for so many times 64 KB and takes nothing of it. locks: has a range of the file for itself"""
+        def __init__(self, oplock=0, asks=220, locks=False):
             super().__init__(n.ports[445], "marc", pw["marc"], "Family")
             name = "big.bin".encode("utf-16le")
             self.c._NetBIOSSession._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 << 10)
-            for _ in range(30):  # for the credits
+            for _ in range(asks // 9 + 5):  # for the credits
                 self.send(smb_raw.s3.SMB2_ECHO, struct.pack("<HH", 4, 0))
                 self.answer()
             self.send(smb_raw.s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, oplock, 2, 0, 0, 0x120089, 0, 7, 1, 0, 120, len(name), 0, 0) + name)
             status, answer = self.answer()
             check(status == 0 and answer["Data"][2] == oplock, f"open: {status:#x}, it has the oplock {answer['Data'][2]}")
-            for i in range(220):
+            if locks:
+                self.lock(answer["Data"][64:80], smb_raw.EXCLUSIVE | smb_raw.NOW)
+                check(self.answer()[0] == 0, "no lock")
+            for i in range(asks):
                 self.send(smb_raw.s3.SMB2_READ, struct.pack("<HBBIQ16sIIIIHHB", 49, 0, 0, 64 << 10, i << 16, answer["Data"][64:80], 0, 0, 0, 0, 0, 0, 0))
             queues, end = [[]], time.monotonic() + 30 * emu.SLOW
             while not (max(queues[-1], default=0) > 0 and queues[-2:-1] == queues[-1:]):  # what is still to be sent does not get less
@@ -2439,16 +2444,17 @@ def standing_still(s):
             smb3.SMB2SessionSetup = first
         return c
 
-    def waits(what, limit, act, oplock=0):
+    def waits(what, limit, act, more=(), **how):
         """How long this takes while somebody is stuck"""
-        stuck = Stuck(oplock)
+        stuck = Stuck(**how)
         t = time.monotonic()
         act(stuck)
         took = time.monotonic() - t
         print(f"{what}: {took:.1f} s", flush=True)
         slow.extend([f"{what}: {took:.1f} s"] if took > limit * emu.SLOW else [])
         note(f"While somebody stands still: {what}", f"{took:.1f} s, emulator")
-        stuck.c.close_session()
+        for x in (stuck, *more):
+            x.c.close_session()
         left = lambda: n.sh("netstat -tn | grep ':445 ' | grep ESTABLISHED || true")
         check(n.wait(lambda: not left(), 60, 1), f"{what}: connections that nobody needs any more are still there: {left()}")
     slow = []
@@ -2469,24 +2475,146 @@ def standing_still(s):
 
     def restart(_):
         n.sh("sv -w 45 restart ksmbd; i=0; until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 60 ] || exit 1; sleep 0.5; done", seconds=150)
-    waits("somebody else changes a file that they have open", 12, write, smb_raw.s3.SMB2_OPLOCK_LEVEL_BATCH)
+    waits("somebody else changes a file that they have open", 12, write, oplock=smb_raw.s3.SMB2_OPLOCK_LEVEL_BATCH)
     n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
-    waits("somebody else changes a file that they only keep in mind", 12, write, smb_raw.s3.SMB2_OPLOCK_LEVEL_II)
+    waits("somebody else changes a file that they only keep in mind", 12, write, oplock=smb_raw.s3.SMB2_OPLOCK_LEVEL_II)
     n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
     for _ in range(3):  # it depends on what the old connection is just doing
         waits("they come back with a new connection, and somebody else signs in", 12, again)
+    def lock(_):
+        c = smb_raw.Client(n.ports[445], "anna", pw["anna"], "Family")
+        c.lock(c.open("big.bin", 0x120089, 1), smb_raw.EXCLUSIVE)
+        status = smb_raw.PENDING
+        while status == smb_raw.PENDING:
+            status = c.answer(100)[0]
+        check(status == 0, f"lock: {status:#x}")
+        c.c.close_session()
+    waits("somebody else wants the range that they have locked", 12, lock, locks=True)
     waits("the file server starts again", 40, restart)
+    # Several at once: together they must not take all workers of the file server
+    many = [Stuck(asks=440) for _ in range(5)]
+    waits("somebody else signs in, and five more stand still", 12, lambda _: login("anna").close_session(), more=many)
     waits("they get a new password", 10, lambda _: n.sh(f"echo {PW}-new | {ctl} user passwd marc", seconds=120))
     # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
     pw["marc"] = PW + "-new"
-    stuck, t = Stuck(0), time.monotonic()
+    stuck, t = Stuck(), time.monotonic()
     there = lambda: n.ssh("netstat -tn | grep ':445 ' | grep -c ESTABLISHED") != "0"
-    time.sleep(40)
-    check(there(), "given up after 40 s")
+    time.sleep(18)
+    check(there(), "given up after 18 s")
     check(n.wait(lambda: not there(), 60, 1), "somebody who takes nothing for 100 s is still connected")
     note("Somebody who takes nothing is given up", f"after {time.monotonic() - t:.0f} s, emulator")
     stuck.c.close_session()
     check(not slow, f"{slow}")
+    n.sh(f"{ctl} share remove Family; rm -rf /srv/data/Family; {ctl} user remove anna; {ctl} user remove marc", seconds=120)
+
+
+@test("Somebody who stands still while they write never writes over what others do with the file afterwards")
+def whose_file(s):
+    import smb_raw
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    for p in ("anna", "marc"):
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write; sync", seconds=120)
+    s3, block = smb_raw.s3, 64 << 10
+
+    class Writer(smb_raw.Client):
+        def __init__(self, user):
+            super().__init__(n.ports[445], user, f"{PW}-{user}", "Family")
+
+        def begin(self, name, keeps=""):
+            """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open"""
+            name, more, at = name.encode("utf-16le"), b"", 0
+            if keeps == "lease":
+                name += bytes(-len(name) % 8)
+                more = struct.pack("<IHHHHI4s4x16sIIQ", 0, 16, 4, 0, 24, 32, b"RqLs", os.urandom(16), 7, 0, 0)
+                at = 120 + len(name)
+            level = {"": 0, "oplock": 9, "lease": 0xff}[keeps]
+            long = len(name.decode("utf-16le").rstrip("\0").encode("utf-16le"))
+            self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, 0x12019f, 0x80, 7, 3, 0, 120, long, at, len(more)) + name + more)
+            status, a = self.answer(100)
+            while status == smb_raw.PENDING:
+                status, a = self.answer(100)
+            check(status == 0 and a["Data"][2] == level, f"open: {status:#x}, asked for {level}, has {a['Data'][2]}")
+            self.file, self.rest = a["Data"][64:80], b""
+
+        def write(self, i, letter, only=None):
+            """Block i. only: just so many bytes of the request, finish() sends the others"""
+            p = s3.SMB2Packet()
+            p["Command"], p["CreditCharge"], p["CreditRequestResponse"], p["Flags"] = s3.SMB2_WRITE, 1, 10, s3.SMB2_FLAGS_SIGNED
+            p["MessageID"], p["SessionID"], p["TreeID"] = self.c._Connection["SequenceWindow"], self.c._Session["SessionID"], self.tree
+            self.c._Connection["SequenceWindow"] += 1
+            p["Data"] = struct.pack("<HHIQ16sIIHHI", 49, 112, block, i * block, self.file, 0, 0, 0, 0, 0) + letter * block
+            self.c.signSMB(p)
+            data = p.getData()
+            data = struct.pack(">I", len(data)) + data
+            self.sock = self.c._NetBIOSSession._sock
+            self.sock.sendall(data[:only])
+            self.rest = data[only:] if only else b""
+            return None if only else self.done()
+
+        def done(self):
+            status, a = self.answer(30)
+            while a["MessageID"] == 0xffffffffffffffff or status == smb_raw.PENDING:  # it is asked to give the file back, and does not hear it
+                status, a = self.answer(30)
+            return status
+
+        def finish(self):
+            self.sock.sendall(self.rest)
+            return self.done()
+
+    def two(keeps, half):
+        """A has the file for itself and stands still. B wants it"""
+        name = f"{keeps}-{half}.bin"
+        a, b = Writer("marc"), Writer("anna")
+        a.begin(name, keeps)
+        for i in range(4):
+            check(a.write(i, b"A") == 0, "A cannot write")
+        if half:
+            a.write(4, b"A", 20000)
+        t = time.monotonic()
+        b.begin(name)
+        took = time.monotonic() - t
+        for i in range(8):
+            check(b.write(i, b"B") == 0, "B cannot write")
+        b.send(s3.SMB2_FLUSH, struct.pack("<HHI16s", 24, 0, 0, b.file))
+        check(b.answer()[0] == 0, "flush")
+        wrote = []
+        try:
+            wrote.append(a.finish() if half else a.write(4, b"A"))
+            wrote += [a.write(i, b"A") for i in (5, 6)]
+        except Exception as e:  # noqa: impacket has many, and each means that the connection is over
+            wrote.append(type(e).__name__)
+        b.c.close_session()
+        has = n.sh(f"for i in 0 1 2 3 4 5 6 7; do dd if='/srv/data/Family/{name}' bs=64k skip=$i count=1 2> /dev/null | head -c 1; done")
+        return f"{keeps}, {'in the middle of a request' if half else 'between two'}: B waits {took:.0f} s, the file has {has}, A hears {wrote}", took, has, wrote
+    cases = [(k, h) for k in ("oplock", "lease") for h in (True, False)]
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda c: two(*c), cases))
+    for (_, half), (said, took, has, wrote) in zip(cases, got):
+        note("Two write one file, and A stands still", said)
+        check(has == "B" * 8 and not isinstance(wrote[0], int), f"both were told that all is well, or the file is mixed: {[x[0] for x in got]}")
+        check(took < (12 if half else 50) * emu.SLOW, f"B waits too long: {said}")
+
+    # All eight places of one address are taken by such PCs. A new connection takes one of them, and the others go on
+    check(n.wait(lambda: n.ssh("netstat -tn | grep ':445 ' | grep -c ESTABLISHED") == "0", 60, 1), "connections are left")
+    still = []
+    for i in range(8):
+        still.append(Writer("marc"))
+        still[-1].begin(f"{i}.bin")
+        still[-1].write(0, b"A", 20000)
+    time.sleep(8)
+    c = Writer("anna")
+    c.c.close_session()
+    went_on = []
+    for w in still:
+        try:
+            went_on.append(w.finish() == 0)
+        except Exception:  # noqa: as above
+            went_on.append(False)
+    check(went_on == [False] + [True] * 7, f"only the one that stood still for the longest time has to go: {went_on}")
+    for w in still:
+        w.c.close_session()
     n.sh(f"{ctl} share remove Family; rm -rf /srv/data/Family; {ctl} user remove anna; {ctl} user remove marc", seconds=120)
 
 
