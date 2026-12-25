@@ -1,0 +1,32 @@
+mountd: the limit of sessions counts the sessions that there are
+
+The table of the sessions is counted, instead of a number that is kept beside it. Who may open a share is decided after this and stays
+as it is.
+
+ksmbd-tools counts in the same way after 3.5.7. This patch goes away with the next version.
+
+--- a/tools/management/session.c
++++ b/tools/management/session.c
+@@ -157,10 +157,11 @@
+ 		return ret;
+ 	}
+ 
+-	if (g_atomic_int_add(&global_conf.sessions_cap, -1) < 1) {
++	/* Counted, not remembered: only a session in the table takes a place */
++	g_rw_lock_reader_lock(&sessions_table_lock);
++	if (g_hash_table_size(sessions_table) >= (guint)global_conf.sessions_cap)
+ 		ret = -EINVAL;
+-		g_atomic_int_inc(&global_conf.sessions_cap);
+-	}
++	g_rw_lock_reader_unlock(&sessions_table_lock);
+ 	return ret;
+ }
+ 
+@@ -181,7 +182,6 @@
+ 	if (!sess)
+ 		return 0;
+ 
+-	g_atomic_int_inc(&global_conf.sessions_cap);
+ 	g_rw_lock_writer_lock(&sess->update_lock);
+ 	dummy.id = tree_conn_id;
+ 	tc_list = g_list_find_custom(sess->tree_conns,
