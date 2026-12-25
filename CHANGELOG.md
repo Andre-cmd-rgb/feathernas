@@ -88,7 +88,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
-  to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
+  to replace it. An open page shows it by itself. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
 - The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.

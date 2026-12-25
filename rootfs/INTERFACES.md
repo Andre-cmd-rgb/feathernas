@@ -109,7 +109,8 @@ cannot start). `modes` is empty while the data area works. `action`: `idle`, `re
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
 `foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
-`failed`: 0, or the unix time at which this disk had stopped working.
+`failed`: 0, or the unix time at which this disk had stopped working. Also for a `member` that md has just thrown out. `disks faulty`, which `watch` calls
+then, asks for a new list (`feather-ctl disks scan`) at its end, so that an open page shows it.
 
 Which disk of a mirror is used, when they are not the same any more:
 
