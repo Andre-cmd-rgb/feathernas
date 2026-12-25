@@ -483,7 +483,7 @@ dialog.menu::backdrop { background: none; }
 .scale { grid-column: 1 / -1; }
 .scale > div { position: relative; height: .4286rem; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--g2) 55%, var(--fill)), var(--g1)); }
 .scale > div i { position: absolute; top: 50%; width: .8572rem; height: .8572rem; margin: -.4286rem; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--card); }
-.scale > p { display: flex; justify-content: space-between; margin-top: .4rem; font-size: .857rem; color: var(--soft); }
+.scale > p { display: flex; justify-content: space-between; gap: 0 .5715rem; margin-top: .4rem; font-size: .857rem; color: var(--soft); }
 .tray .props { margin-top: .5715rem; }
 .tray .end { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: .4rem .8572rem; margin-top: .5715rem; min-height: 2rem; }
 .tray.bad .lever { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--text); }
@@ -839,6 +839,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .part .rows { max-width: 64rem; }
   /* As high in every step, so the NAS and "Next" stay where they are. What is left is for the name and the steps above */
   .step { min-height: max(29rem, min(36.2rem, 100dvh - 11.5rem)) !important; }
+}
+@media (min-width: 700px) {
+  /* Too narrow for all three side by side */
+  @container front (max-width: 52rem) { .scale > p > :nth-child(2) { order: 1; width: 100%; text-align: center; } .scale > p { flex-wrap: wrap; } }
 }
 @media (min-width: 1200px) {
   .alarms { grid-template-columns: 1fr 1fr; }
