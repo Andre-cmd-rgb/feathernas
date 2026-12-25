@@ -81,12 +81,13 @@ impl Steady {
             let anew = self.moving && !same;
             return Steady { since: if anew { 0 } else { self.since }, real, up, boot: boot.into(), moving: self.moving && same, unset: true, ..self.clone() };
         }
-        // What the clock said before this look: something that may stand on a file?
+        // What the clock said before this look: something that may stand on a file? That only matters if it was wrong. A restart soon
+        // after the clock was set finds the chip already right
         let set_before = if same { !self.unset } else { at_start.is_none_or(|(clock, _)| clock >= FIRST) };
         let even = wall.checked_sub(self.since).is_some_and(|w| w.abs_diff(real) <= TOLERANCE);
         let mut s = Steady { real, wall, up, boot: boot.into(), unset: false, ..self.clone() };
         if !even || (self.moving && !same) {
-            s = Steady { since: wall, real: 0, moving: true, back: self.back || set_before || wall.saturating_add(TOLERANCE) < self.wall, ..s };
+            s = Steady { since: wall, real: 0, moving: true, back: self.back || (!even && set_before) || wall.saturating_add(TOLERANCE) < self.wall, ..s };
         }
         s.moving &= s.real < MOVING;
         s.back = (s.back && s.real < IN_BIN) || wall < first;

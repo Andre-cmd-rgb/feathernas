@@ -334,6 +334,7 @@ fn the_hour_counts_running_time_over_restarts() {
 mod steady_clock {
     use super::*;
     use crate::clock::{begin, limit, tick, IN_BIN};
+    use crate::ops::CLOCK_IS_RIGHT;
     const DAY: u64 = 86400;
     const BEGIN: u64 = 1_800_000_000;
 
@@ -518,6 +519,97 @@ mod steady_clock {
             runs(&t, 3700, 31 * DAY, now);
             assert!(at(&t, 31 * DAY, now).is_some(), "30 even days are enough");
         }
+    }
+
+    /// Switched on, the update is there, and it is installed at once: the chip has the right time by then, and that is no step
+    #[test]
+    fn an_empty_battery_and_a_restart_soon_after() {
+        const Y2000: u64 = 946_684_800;
+        for minutes in [3, 5, 20] {
+            let t = Tree::new(&format!("steady11-{minutes}"));
+            let release = |built: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+            release(BEGIN - 5 * DAY);
+            for n in 0..=12 {
+                let now = BEGIN + u64::from(n) * 30 * DAY;
+                start(&t, 2 * n, Y2000);
+                begin(&t.0, Y2000).unwrap();
+                runs(&t, 10, 40, Y2000);
+                runs(&t, 80, minutes * 60, now);
+                // The chip was set meanwhile
+                let now = now + minutes * 60 + 30;
+                if n > 0 {
+                    release(now - 5 * DAY);
+                }
+                start(&t, 2 * n + 1, now);
+                begin(&t.0, now).unwrap();
+                runs(&t, 10, 7200, now);
+                let l = at(&t, 7300, now);
+                assert_eq!(l, (n > 0).then_some(now - 5 * DAY - IN_BIN), "restart after {minutes} minutes, month {n}");
+            }
+        }
+    }
+
+    /// Whatever happens to the chip, the network and the system: no file goes before it was 29 days in the bin (one day is tolerance)
+    #[test]
+    fn made_up_lives() {
+        const Y2000: u64 = 946_684_800;
+        let mut seed = 20_261_225_u64;
+        let mut random = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut gone = 0;
+        for life in 0..40 {
+            let t = Tree::new("lives");
+            let empty = random(3) == 0;
+            let mut now = BEGIN + random(200) * DAY;
+            // How far the chip is behind
+            let mut behind = if random(2) == 0 { 0 } else { random(150) * DAY };
+            let mut built = now - random(300) * DAY;
+            // What the clock said when a file was deleted, and when that really was
+            let mut bin: Vec<(u64, u64)> = vec![];
+            for n in 0..1 + random(12) {
+                if random(3) == 0 {
+                    built = built.max(now - random(20) * DAY);
+                }
+                t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+                let chip = if empty { Y2000 } else { now - behind };
+                start(&t, n as u32, chip);
+                begin(&t.0, chip).unwrap();
+                let long = [600, 4 * 3600, 3 * DAY, 40 * DAY][random(4) as usize];
+                let network = [20, 100, 5000, 2 * DAY, u64::MAX][random(5) as usize];
+                let mut up = 10;
+                while up < long {
+                    let clock = if up >= network { now } else { chip };
+                    // The look after a step of the clock comes at once, files are deleted at any time
+                    t.put("/proc/uptime", &format!("{up}.0 1.0\n"));
+                    tick(&t.0, clock + up);
+                    bin.push((clock + up, now + up));
+                    if up > 3600 {
+                        if let Some(l) = limit(&t.0, clock + up) {
+                            for (date, real) in &bin {
+                                assert!(*date < CLOCK_IS_RIGHT || *date >= l || now + up - real >= 29 * DAY, "life {life}, start {n}: gone after {} hours", (now + up - real) / 3600);
+                            }
+                            let before = bin.len();
+                            bin.retain(|(date, _)| *date >= l);
+                            gone += before - bin.len();
+                        }
+                    }
+                    let next = up + 1 + random((long / 12).max(30));
+                    up = if up < network && next > network { network } else { next };
+                }
+                if up >= network && long > 700 {
+                    behind = 0;
+                }
+                now += up + [30, 3600, 5 * DAY, 40 * DAY][random(4) as usize];
+                if random(6) == 0 {
+                    behind += random(100) * DAY;
+                }
+            }
+        }
+        assert!(gone > 100, "hardly any file has left a bin, this test proves nothing: {gone}");
     }
 
     /// The time is not on a disk with files, so it does not matter which of two separate ones is there
@@ -835,6 +927,30 @@ mod with_programs {
         assert!(!t.0.has("/run/feather/alerts/start-over"));
     }
 
+    /// While a new address is on trial nothing is stored
+    #[test]
+    fn five_presses_end_the_trial_of_an_address() {
+        for works in [true, false] {
+            let t = prepared(if works { "trial" } else { "trial2" });
+            t.tool("/usr/lib/feather/settings", "[ -e $R/run/feather/network.good ] || echo \"settings $1 $(ls $R/etc/feather/admin 2> /dev/null)\" >> $R/calls");
+            let confirm = if works { "rm -f $R/run/feather/network.good" } else { "exit 1" };
+            t.tool("/usr/lib/feather/network", &format!("echo network $1 >> $R/calls; [ $1 != confirm ] || {confirm}"));
+            claim(&t, 1000);
+            fs::remove_file(t.0.path("/etc/feather/claimed")).unwrap();
+            t.put("/run/feather/network.good", "mode = auto\n");
+            t.put(ops::NET, "mode = fixed\naddress = 192.168.1.20/24\n");
+            let _ = fs::remove_file(t.0.path("/calls"));
+            assert!(press(&t, 1100, 1, 4));
+            t.put("/proc/uptime", "1104.0 1.0\n");
+            let r = ops::button(&t.0, 1104, &|| ());
+            assert!(!t.0.has(ops::ADMIN));
+            assert_eq!(r.is_ok(), works);
+            assert_eq!(t.calls().iter().any(|c| c == "settings save "), works, "stored without the login: {:?}", t.calls());
+            assert_eq!(t.0.has("/run/feather/alerts/start-over"), !works, "if it is not stored, nobody says that it worked");
+            assert_eq!(t.read(ops::NET), "mode = auto\n", "the last good address");
+        }
+    }
+
     #[test]
     fn if_something_cannot_be_put_back_nobody_says_that_it_worked() {
         let t = prepared("stubborn");
@@ -988,12 +1104,12 @@ mod with_programs {
     fn a_new_password_of_the_owner_counts_at_once() {
         let t = Tree::new("ownerpw");
         serving(&t);
-        ops::button(&t.0).unwrap();
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
         assert_eq!(did(&t, "admin|setup|robin", "button\n1234567890\n").1, "robin");
         assert_eq!(did(&t, "admin|passwd", "1234567890\n0987654321\n").1, "robin");
         t.tool("/usr/lib/feather/settings", "exit 0");
         ops::admin_reset(&t.0).unwrap();
-        ops::button(&t.0).unwrap();
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
         let (calls, who) = did(&t, "admin|setup|robin", "button\n1111111111\n");
         assert_eq!(who, "robin");
         assert!(calls.contains("reload knows") && !calls.contains("restart"), "{calls}");
