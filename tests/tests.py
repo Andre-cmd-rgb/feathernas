@@ -2044,12 +2044,20 @@ def settings_everywhere(s):
     check(state().endswith("\nlost"), f"the second start: {state()}")
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
-    n.sh("printf 'robin:x' > /etc/feather/admin; /usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
+    # A new login, and then the power fails before anybody has decided about the files
+    n.sh("printf 'robin:x' > /etc/feather/admin; " + KEEP)
+    check(n.sh("cat /run/feather/settings; ls /run/feather/alerts") == "new", "the new login was not stored")
+    n.kill()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    hello = Browser(n).ask("/api/hello")[1]
+    check(state().endswith("\nloaded") and (hello["phase"], hello["lost"]) == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
+    n.sh("/usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
     check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
     n.reboot()
     n.start(image=s.image, settings="flash", disks=[s.a, s.b])
     s.up()
-    check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts") == "", f"after that: {state()} {s.status()}")
+    check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts; ls /run/feather/settings.lost 2> /dev/null || true") == "", f"after that: {state()} {s.status()}")
     # A clean start on purpose
     out = n.sh("/usr/lib/feather/settings forget")
     check("Restart the NAS now" in out, out)

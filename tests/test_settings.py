@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The script "settings" on files instead of disks and a flash chip, with power cuts at every write.
 
-  tests/test_settings.py          needs busybox, no root. Part of "make check"
+  tests/test_settings.py [PART...]     needs busybox, no root. Part of "make check". PART: a function at the end, like "cuts"
 
 Its absolute paths are moved into a folder, and "dd" is replaced where it writes: that one counts and can lose the power in the middle
 of a write. A flash chip erases 256 KB before it writes anything into them. Everything else is the real script in the real shell.
@@ -268,7 +268,8 @@ def where_it_looks():
     n = ready()
     n.set("two")
     check("all three places have the same", [n.blocks(p)[-1][2]["etc/feather/value"] for p in ("flash", "sda", "sdb")], [b"two"] * 3)
-    check("  with the same number, one above", {n.blocks(p)[-1][0] for p in ("flash", "sda", "sdb")}, {42})
+    got = {n.blocks(p)[-1][0] for p in ("flash", "sda", "sdb")}
+    check("  with the same number, which is the time", len(got) == 1 and abs(got.pop() - time.time()) < 100)
     w = n.writes()
     check("  no change: nothing is written", (n.run("save"), n.writes()), (0, w))
     n.close()
@@ -315,7 +316,11 @@ def lost():
         n.owner()
         check("  a person has made a new login: stored", (n.set("y"), n.text("run/feather/settings"), n.text("run/feather/alerts/settings-lost")), (0, "new", ""))
         check("  the page still knows until the next start", n.read("run/feather/settings.lost") is not None)
-        check("  then it is there", (n.restart(), n.text("etc/feather/value"), n.read("run/feather/settings.lost")), ("loaded", "y", None))
+        # Nobody has said yet what happens to the files: a power cut now must not make it look like a new NAS that may erase them
+        check("  then it is there, and it still knows", (n.restart(), n.text("etc/feather/value"), n.read("run/feather/settings.lost")), ("loaded", "y", b""))
+        n.write("etc/feather/data.conf", "mode=mirror\n")
+        n.run("save")
+        check("  until the disks are in use again", (n.restart(), n.read("run/feather/settings.lost"), n.read("etc/feather/lost")), ("loaded", None, None))
         n.close()
     n = Nas("qts", 1)
     check("a new NAS is new", n.restart(), "new")
@@ -326,6 +331,87 @@ def lost():
     check("the flash is erased, the disk has them", (n.restart(), n.text("etc/feather/value")), ("loaded", "one"))
     n.run("save")
     check("  and the flash gets them again", len(n.blocks("flash")), 1)
+    n.close()
+
+
+NOTE = "had other settings of this NAS, from an earlier time"
+ADMIN = {"etc/feather/admin": b"robin:SECRETHASH\n"}
+values = lambda n, *places: [n.blocks(p)[-1][2].get("etc/feather/value") for p in places]
+
+
+def two_disks():
+    """Nobody's settings are overwritten by older ones, and never without a word"""
+    old, new = (block(k, dict(ADMIN, **{"etc/feather/value": v})) for k, v in ((1798100000, b"older"), (1798200001, b"newer")))
+    notes = lambda n: "".join(n.text(f"etc/feather/notes/{f}") for f in (os.listdir(n.t + "/etc/feather/notes") if os.path.isdir(n.t + "/etc/feather/notes") else []))
+    for late in False, True:
+        n = Nas("qts", 2)
+        n.put("sda", 0, old)
+        n.put("sdb", 1, new)
+        if late:                                        # the newer one is plugged in while the NAS runs with the older one
+            n.bays("sda")
+            check("only the disk with the older ones", (n.restart(), n.text("etc/feather/value")), ("loaded", "older"))
+            n.bays("sda", "sdb")
+            check("  the newer one comes late: it stays, with a message", (n.set("changed"), "came late" in n.text("run/feather/alerts/settings-late"), values(n, "sda", "sdb")), (1, True, [b"older", b"newer"]))
+        check("each disk was used alone: the last change wins", (n.restart(), n.text("etc/feather/value"), n.text("run/feather/alerts/settings-late")), ("loaded", "newer", ""))
+        check("  both have it, and the page says so", (n.run("save"), values(n, "sda", "sdb"), NOTE in notes(n)), (0, [b"newer"] * 2, True))
+        check("  also after a restart", (n.restart(), NOTE in notes(n)), ("loaded", True))
+        n.close()
+    n = Nas("qts", 2)                                   # fewer changes, but later
+    n.put("sda", 1, block(41, dict(ADMIN, **{"etc/feather/value": b"start"})))
+    n.bays("sda")
+    n.restart()
+    n.set("last")
+    n.put("sdb", 0, block(58, dict(ADMIN, **{"etc/feather/value": b"many changes"})))
+    n.bays("sda", "sdb")
+    check("the time counts, not how often something was changed", (n.restart(), n.text("etc/feather/value")), ("loaded", "last"))
+    n.close()
+    n = Nas("qts", 2)                                   # the clock was not set
+    n.put("sda", 1, block(43, dict(ADMIN, **{"etc/feather/value": b"left"})))
+    n.put("sdb", 1, block(43, dict(ADMIN, **{"etc/feather/value": b"right"})))
+    n.restart()
+    check("the same number, but not the same: one wins, both get it, and it says so", (n.run("save"), len(set(values(n, "sda", "sdb"))), NOTE in notes(n)), (0, 1, True))
+    n.close()
+    n = ready("qts", 2)
+    n.bays("sda")
+    n.set("two")
+    n.bays("sda", "sdb")
+    check("a disk that was out for one change", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n)), ("loaded", 0, [b"two"] * 2, ""))
+    n.bays("sda")
+    n.set("three")
+    n.set("four")
+    n.bays("sda", "sdb")
+    check("  for two, while the NAS was running", (n.set("five"), values(n, "sda", "sdb"), notes(n)), (0, [b"five"] * 2, ""))
+    n.close()
+    n = ready("qts", 2)                                 # cannot be read back, although it is there
+    n.power(bad=["sda", "sdb"])
+    n.set("two")
+    n.power()
+    check("after a failed save the next one works", (n.set("three"), values(n, "sda", "sdb"), n.text("run/feather/alerts/settings")), (0, [b"three"] * 2, ""))
+    n.close()
+
+
+def newer_version():
+    """Settings in a format that this version does not know, and archives that it cannot unpack"""
+    future = b"FEATHER2 1798300000 something else\n".ljust(KB64, b"x")
+    n = Nas("qts", 1)
+    n.put("sda", 0, future)
+    b = n.read("dev/sda")
+    check("only settings of a newer version: lost, not new", (n.restart(), "newer version" in n.text("run/feather/alerts/settings-newer")), ("lost", True))
+    n.owner()
+    check("  they stay, also with a new login", (n.set("x"), n.read("dev/sda") == b), (0, True))
+    check("  until somebody chooses this disk", (n.run("take", "sda"), n.set("y"), n.restart(), n.text("etc/feather/value"), n.read("run/feather/alerts/settings-newer")), (0, 0, "loaded", "y", None))
+    n.close()
+    n = ready("ours", 2)
+    n.put("sdb", 0, future)
+    b = n.read("dev/sdb")
+    check("one disk has some of a newer version", (n.restart(), n.set("two"), n.read("dev/sdb") == b, values(n, "flash", "sda")), ("loaded", 0, True, [b"two"] * 2))
+    check("  forget: they go as well", (n.run("forget"), n.restart(), b"FEATHER2" in n.read("dev/sdb")), (0, "new", False))
+    n.close()
+    n = ready("qts", 1)
+    junk = b"this is no archive" * 20
+    n.put("sda", 0, ("FEATHER1 42 %d %s %s\n" % (len(junk), hashlib.sha256(junk).hexdigest(), mark())).encode().ljust(512, b"\0") + junk)
+    b = n.read("dev/sda")
+    check("complete, but no archive: lost, and nothing is stored", (n.restart(), n.set("x"), n.read("dev/sda") == b), ("lost", 0, True))
     n.close()
 
 
@@ -416,9 +502,9 @@ def forget():
     check("only the flash was there, and then an old disk", (n.restart(), n.read("etc/feather/admin")), ("new", None))
     n.close()
     # Stage 1: both disks were made new without "forget", so there is no number to go on from. An old disk comes back
-    n = ready("qts", 2)
-    for i in range(5):
-        n.set("old %d" % i)
+    n = Nas("qts", 2)
+    for d in ("sda", "sdb"):
+        n.put(d, 0, block(int(time.time()) // 2 * 2 - 1000, dict(ADMIN, **{"etc/feather/value": b"old"})))
     n.new_disk("sda")
     n.bays("sda")
     n.restart()
@@ -463,7 +549,9 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    for f in (where_it_looks, newest, lost, cuts, forget, refused):
-        f()
+    parts = [f for f in (cuts, forget, two_disks, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    assert parts, "no such part"
+    with ThreadPoolExecutor(3) as p:            # each works in folders of its own
+        list(p.map(lambda f: f(), parts))
     print("%s settings: %.0f s" % ("FAILED %d:" % len(failed) if failed else "ok   ", time.time() - began))
     sys.exit(bool(failed))

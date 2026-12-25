@@ -28,6 +28,10 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
   for it, or when you pull out both disks. A NAS that is already installed keeps the old order until you change it, see
   [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas).
+- **The NAS looks for its settings on both disks**, and the newest win. If they are lost, it says so, and that your files are still there. It
+  no longer looks like a new NAS that offers to erase the disks: that needs the words ERASE MY FILES then.
+- `settings forget` over SSH is a clean start: no login, people, folders or keys after the next restart. The files on the disks stay.
+- If the two disks have different settings because each was used alone, the last change wins, and the page says so.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
