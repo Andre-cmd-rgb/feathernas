@@ -6407,7 +6407,9 @@ def usb_beyond(s):
             note(what, f"{missing} files missing. {told['text'][:160]}")
             check(missing, f"{what}: nothing is missing, so this shows nothing")
             # exFAT does not open such a folder at all, so it has a name in the message. NTFS does
-            check("beyond end of device" in said or name == "EXFAT" and "DCIM" in told["text"], f"{what}: nothing behind the end was read, so this shows nothing: {said}")
+            # The first line comes if a file lies there, the second one if only the list of the folder does. Where they lie differs with each stick
+            behind = [x for x in re.findall(r"failed to read volume at offset (0x[0-9a-f]+)", said) if int(x, 16) >= end]
+            check("beyond end of device" in said or behind or name == "EXFAT" and "DCIM" in told["text"], f"{what}: nothing behind the end, {end:#x}, was read, so this shows nothing: {said}")
             check(not told["ok"], f"{what}: {j} {told}")
             n.pull_stick(at)
             n.sh(f"rm -rf '{COPIES}/{name}'")
