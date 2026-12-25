@@ -12,6 +12,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "pc")]
 import mkenv
+import mkflash
 import mkimage
 
 STOCK = [("baudrate", "115200"), ("bootargs", mkenv.STOCK_ARGS), ("bootcmd", mkenv.STOCK_CMD),
@@ -90,6 +91,17 @@ class Settings(unittest.TestCase):
             for command in value.split(";"):
                 if command.startswith("cp"):
                     self.assertTrue(command.split()[2].startswith(("0x8", "0xa")), command)
+
+    def test_variables_for_the_nas(self):
+        with open(os.path.join(HERE, "..", "uboot-flash.txt"), encoding="ascii") as f:
+            self.assertEqual(f.read(), mkflash.names(), "run boot/pc/join.sh")
+
+    def test_the_saved_flash_is_behind_the_images(self):
+        n = {k: int(v) for k, v in mkenv.L.items() if v.isdigit()}
+        self.assertLessEqual(n["SLOT_b"] + n["SLOT_SECTORS"], n["SAVED_HEAD"])
+        self.assertLess(n["SAVED_HEAD"], n["SAVED"])
+        self.assertEqual(n["SAVED_SECTORS"] * 512, mkflash.SIZE)
+        self.assertLessEqual(n["SAVED"] + n["SAVED_SECTORS"], n["AREA_SECTORS"])
 
     def test_area_numbers(self):
         n = {k: int(v) for k, v in mkenv.L.items() if v.isdigit()}

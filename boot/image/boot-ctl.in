@@ -11,7 +11,11 @@
 #   boot-ctl disk sdb      give a new disk (with our partitions) a copy of everything, so it can start too
 #   boot-ctl bays          one line "PORT DISK" for each disk in the two bays. Never eSATA or USB
 #   boot-ctl spare         puts a copy of this version into the second slot if that is empty. "good" does it later
+#   boot-ctl running       prints the slot that runs and the other one: a b. Nothing if it was not started from a disk
 # "boot-ctl -n ..." only prints what would be written.
+#   boot-ctl armed         one line "DISK SLOT ID" for each disk with a confirmed version that starts next, complete and read back
+# If the system was started from the flash memory (stage 2), flash-ctl does all of this except bays, disk and armed. It also uses:
+# follow FILE, image FILE (the running version, from its disk), saved put|get FILE (the flash memory as it was before)
 #
 # How a start works: U-Boot takes the first armed marker (FN1+ = first choice, FN2+ = second choice), turns
 # it into "tried" (FN1- / FN2-) on both disks and only then starts the image. "good" arms it again.
@@ -25,6 +29,19 @@
 HERE=${0%/*}
 # shellcheck source=../common/area.sh
 . "$HERE/area.sh" || exit 1
+word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+# Is our system installed in the flash memory? Its last block says so. Then a system that was started without a slot comes from there
+FLASH=
+n=$($BB sed -n 's/^mtd\([0-9]*\): .*"head"$/\1/p' /proc/mtd 2> /dev/null)
+case ${n:+$($BB dd if="/dev/mtd$n" bs=64 count=1 2> /dev/null | $BB tr -d '\000' | $BB sed -n 1p)} in "$FLASH_MAGIC"*) FLASH=1 ;; esac
+if [ -n "$FLASH" ] && [ -z "$(word feather.slot)" ]; then
+	n=$1
+	[ "$n" != -n ] || n=$2
+	case $n in good | state | write | try | spare | running | copies | rescue)
+		$BB rm -rf "$T"
+		exec $BB sh "$HERE/flash-ctl" "$@" ;;
+	esac
+fi
 # Brings to the platters what was written to these disks, also past their own cache, and the next read comes from there.
 # Only these: a plain "sync" waits for every disk of the NAS, also for one that is there but answers nothing
 fresh() { # DISK...
@@ -34,14 +51,18 @@ fresh() { # DISK...
 		$BB blockdev --flushbufs "/dev/$d"
 	done
 }
-INTERNAL=$(bay_disks)
 WRITE=1
 say() { [ "$WRITE" = 1 ] || echo "$*"; }
 [ "$1" = -n ] && { WRITE=0; shift; }
-[ "$1 $#" != "bays 1" ] || { bays; exit; } # without a look at the disks: they may not answer
-
 other() { [ "$1" = a ] && echo b || echo a; }
-word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+RUN=$(word feather.slot)
+case $RUN in a | b) ;; *) RUN= ;; esac
+case "$1 $#" in # without a look at the disks: they may sleep, or not answer
+"bays 1") bays; exit ;;
+"running 1") [ -z "$RUN" ] || echo "$RUN $(other "$RUN")"; exit ;;
+esac
+INTERNAL=$(bay_disks)
+
 at() { eval "echo \$$1_$2"; } # FLAG|INFO|SLOT a|b
 head_of() { disk_get "$1" "$(at SLOT "$2")" 1 | md5; } # identifies an image: size, date and checksum are in it
 
@@ -95,12 +116,12 @@ WAITED=0
 usable() { # DISK COMMAND
 	local v
 	if silent "$1"; then
-		case $2 in good | write | try | spare | rescue) echo "$1 is left alone: it does not answer" >&2 ;; esac
+		case $2 in good | write | try | spare | follow | saved | rescue) echo "$1 is left alone: it does not answer" >&2 ;; esac
 		return 1
 	fi
 	v=$(judged "$1")
 	case $2 in
-	good | write | try | spare)
+	good | write | try | spare | follow | saved | armed)
 		while [ -z "$v" ] && [ $WAITED -lt 60 ]; do
 			$BB sleep 1
 			WAITED=$((WAITED + 1))
@@ -109,7 +130,7 @@ usable() { # DISK COMMAND
 	esac
 	case $2:$v in
 	*:own | good:borrowed | try:borrowed) return 0 ;;
-	good:* | write:* | try:* | spare:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
+	good:* | write:* | try:* | spare:* | follow:* | saved:* | armed:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
 	*:foreign) return 1 ;;
 	esac
 }
@@ -137,8 +158,6 @@ for d in $INTERNAL; do
 	usable "$d" "$1" || continue
 	case $(area_place "$d") in swap | own) area_is_ours "$d" && DISKS="$DISKS $d" ;; esac
 done
-RUN=$(word feather.slot)
-case $RUN in a | b) ;; *) RUN= ;; esac
 FROM=$(bays | $BB sed -n "s/^$(word feather.disk) //p")
 # U-Boot knows nothing of foreign disks and may have started the system on one. That proves nothing about ours. So
 # go on with a disk of ours only if its image was confirmed before: U-Boot has just used up its marker as well
@@ -257,6 +276,7 @@ good() { # [first]
 	[ "$WRITE" = 1 ] || return 0
 	$BB mkdir -p /run/feather && $BB touch /run/feather/confirmed
 	for d in $done; do echo "$d $($BB cat "/sys/block/$d/diskseq" 2> /dev/null)"; done > $IN_LINE
+	[ -z "$FLASH" ] || [ ! -d /run/feather/alerts ] || echo "The system in the flash memory did not start, so the NAS was started from a disk. Leave the disks in the NAS." > /run/feather/alerts/flash
 	spare_later
 }
 
@@ -431,6 +451,92 @@ try() { # SLOT
 	for d in $DISKS; do mark "$d" "$RUN" FN2+; done
 }
 
+# The system runs from the flash memory, and this version is well there. The disks are the third way to start: it becomes the first
+# choice on each of them, and what was the first choice becomes the second one. In between one of the two is always armed
+follow() { # FILE
+	local d bad=
+	image_ok "$1" || die "$1: $WHY"
+	for d in $DISKS; do (follow_one "$d" "$1") || bad="$bad $d"; done
+	[ -z "$bad" ] || die "could not get this version:$bad"
+}
+follow_one() { # DISK FILE
+	local s x= o was want
+	want=$($BB dd if="$2" bs=512 count=1 2> /dev/null | md5)
+	for s in a b; do [ "$(head_of "$1" $s)" != "$want" ] || ! slot_ok "$1" $s || x=$s; done
+	if [ -z "$x" ]; then
+		image_ok "$2" || die "$2: $WHY" # sets IMG_SECTORS again
+		# Over the one that is armed as the second choice, or not at all
+		case "$(flag_get "$1" a) $(flag_get "$1" b)" in "FN1+ "* | "FN2+ FN1-" | "FN2+ FN2-" | "FN2+ off" | "FN2+ damaged") x=b ;; *) x=a ;; esac
+		mark "$1" $x off
+		info_put "$1" $x 0 0
+		disk_put "$1" "$(at SLOT $x)" "$IMG_SECTORS" "$2" "image $x, from the flash memory"
+		[ "$WRITE" != 1 ] || {
+			fresh "$1"
+			[ "$(disk_get "$1" "$(at SLOT $x)" "$IMG_SECTORS" | md5)" = "$(file_md5 "$2")" ] || die "$1: the image reads back differently"
+		}
+	fi
+	o=$(other $x) was=$(flag_get "$1" "$(other $x)")
+	info_put "$1" $x 1 0
+	mark "$1" $x FN1+
+	mark "$1" keep FNK+
+	case $was in FN1*) if [ "$(info "$1" "$o" confirmed)" = 1 ]; then mark "$1" "$o" FN2+; else mark "$1" "$o" off; fi ;; esac
+}
+
+armed() {
+	local d s
+	for d in $DISKS; do
+		for s in a b; do
+			[ "$(flag_get "$d" $s) $(info "$d" $s confirmed)" = "FN1+ 1" ] && slot_ok "$d" $s && echo "$d $s $($BB dd if="$T/first" bs=64 count=1 2> /dev/null | md5)"
+		done
+	done
+}
+
+image() { # FILE
+	need_run
+	slot_ok "$FROM" "$RUN" || die "the running version cannot be read back from $FROM: $WHY"
+	$BB mv "$T/slot" "$1"
+}
+
+# --- the flash memory as it was before our system went there ---
+saved_ok() { # DISK: is it complete? Leaves it in $T/saved
+	local sum
+	[ "$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$SAVED_MAGIC" ] || return 1
+	sum=$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 's/^sha256=//p')
+	disk_get "$1" "$SAVED" "$SAVED_SECTORS" > "$T/saved"
+	[ "$($BB sha256sum < "$T/saved" | $BB cut -c1-64)" = "${sum:-none}" ]
+}
+saved() { # get FILE: from the first disk that has it, prints which ones have. put FILE: onto every disk that has none, never over another one
+	local d have='' bad=''
+	case $1 in
+	get)
+		for d in $DISKS; do
+			saved_ok "$d" || continue
+			[ -n "$have" ] || $BB cp "$T/saved" "$2"
+			have="$have $d"
+		done
+		[ -n "$have" ] || return 1
+		echo "${have# }" ;;
+	put)
+		[ "$(bytes "$2")" = $((SAVED_SECTORS * 512)) ] || die "$2 is not the whole flash memory"
+		for d in $DISKS; do
+			saved_ok "$d" && continue
+			(
+				$BB dd if=/dev/zero of="$T/none" bs=512 count=1 2> /dev/null
+				disk_put "$d" "$SAVED_HEAD" 1 "$T/none" "nothing saved here"
+				[ "$WRITE" != 1 ] || fresh "$d"
+				disk_put "$d" "$SAVED" "$SAVED_SECTORS" "$2" "the flash memory as it is now"
+				[ "$WRITE" != 1 ] || fresh "$d"
+				{ $BB dd if=/dev/zero bs=512 count=1 2> /dev/null; } > "$T/name"
+				{ echo "$SAVED_MAGIC"; echo "sha256=$($BB sha256sum < "$2" | $BB cut -c1-64)"; } | $BB dd of="$T/name" conv=notrunc 2> /dev/null
+				disk_put "$d" "$SAVED_HEAD" 1 "$T/name" "it is complete"
+				[ "$WRITE" != 1 ] || { fresh "$d"; saved_ok "$d" || die "$d: the flash memory reads back differently"; }
+			) || bad="$bad $d"
+		done
+		[ -z "$bad" ] || die "it could not be saved on:$bad" ;;
+	*) return 2 ;;
+	esac
+}
+
 rescue() {
 	[ -n "$DISKS" ] || die "no disk with a boot area"
 	local d s w bad=
@@ -477,6 +583,11 @@ disk() { # DISK
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }
 
+# The next start asks the flash memory first. A new version on the disks would wait there for nothing
+[ -z "$FLASH" ] || case $1 in
+write | try) die "this system was started from a disk, but the next start takes the one in the flash memory. First: flash-ctl install" ;;
+rescue) die "QNAP's system is not in the flash memory any more" ;;
+esac
 # Without its copy a disk cannot start the system, and nobody would ask again. So this asks by itself, every 20 s for ten minutes, but
 # only for the same disk: by then its name may belong to another one
 disk_later() { # DISK
@@ -490,7 +601,7 @@ disk_later() { # DISK
 if [ "$WRITE" = 1 ]; then
 	case $1 in
 	good | rescue) lock 30 || echo "WARNING: another boot-ctl still writes" >&2 ;;
-	write | try) lock 30 || die "another boot-ctl still writes" ;;
+	write | try | follow | saved) lock 30 || die "another boot-ctl still writes" ;;
 	disk)
 		[ $# = 2 ] && case " $INTERNAL " in *" $2 "*) ;; *) false ;; esac || die "$2 is not a built-in disk"
 		[ -z "${DISK_SEQ:-}" ] || [ "$DISK_SEQ" = "$(number "$2")" ] || die "$2 is another disk now"
@@ -499,13 +610,14 @@ if [ "$WRITE" = 1 ]; then
 	esac
 fi
 case "$1 $#" in
-"good 1" | "state 1" | "rescue 1" | "spare 1") "$1" ;;
-"good 2" | "try 2" | "disk 2" | "write 3") "$@" ;;
-*) $BB sed -n '3,13s/^#   //p' "$0" >&2; exit 2 ;;
+"good 1" | "state 1" | "rescue 1" | "spare 1" | "armed 1") "$1" ;;
+"good 2" | "try 2" | "disk 2" | "follow 2" | "image 2" | "write 3") "$@" ;;
+"saved 3") saved "$2" "$3" || exit 1 ;;
+*) $BB sed -n '3,15s/^#   //p' "$0" >&2; exit 2 ;;
 esac
 # What was written after the last marker. "spare" ends with one
 [ "$WRITE" != 1 ] || case $1 in
-good | write | try | rescue) fresh $DISKS ;;
+good | write | try | follow | rescue) fresh $DISKS ;;
 disk) fresh $DISKS "$2" ;;
 esac
 exit 0

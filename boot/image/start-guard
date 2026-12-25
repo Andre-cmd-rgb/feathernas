@@ -3,12 +3,13 @@
 # The last safety net of a start, independent of everything else that watches it. Started once in the
 # background by the first start script, as early as possible:   /usr/lib/feather/start-guard &
 #
-# After 25 minutes a system that U-Boot started from a disk must be able to say "trial=0", which means that
+# After 25 minutes a system that U-Boot started from a disk or from the flash memory must be able to say "trial=0", which means that
 # this image is confirmed. Any other answer, also none at all, restarts the box: U-Boot has used up the
 # marker, so the other version comes next, or QTS if none was ever confirmed. A confirmed system is never restarted from here, even
 # without network. To keep a broken start running for a closer look: touch /run/feather/confirmed
 BB=/bin/busybox
-$BB grep -q 'feather\.slot=' /proc/cmdline || exit 0
+# U-Boot with lost settings names no copy, but boot-ctl knows if it was one in the flash memory
+$BB grep -q 'feather\.\(slot\|flash\)=' /proc/cmdline || [ -n "$("${0%/*}/boot-ctl" running 2> /dev/null)" ] || exit 0
 $BB sleep "${GUARD_WAIT:-1500}"
 [ ! -e /run/feather/confirmed ] || exit 0
 case $($BB timeout 60 "${0%/*}/boot-ctl" state 2> /dev/null) in *trial=0*) exit 0 ;; esac

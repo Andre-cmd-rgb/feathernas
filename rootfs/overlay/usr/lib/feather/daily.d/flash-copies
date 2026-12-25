@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Once a week, if the system lives in the flash memory: are both copies, U-Boot and its settings still right? Does not wake the disks
+[ "$(date +%u)" = 7 ] || exit 0
+case $(/usr/lib/feather/boot-ctl running) in [12]*) exec /usr/lib/feather/flash-ctl spare flash > /dev/kmsg 2>&1 ;; esac
