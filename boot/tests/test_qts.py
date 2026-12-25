@@ -499,7 +499,7 @@ def lint():
 if __name__ == "__main__":
     quick = "quick" in sys.argv[1:]
     lint()
-    joined = subprocess.run(["sh", HERE + "/../pc/join.sh", W + ".joined"], capture_output=True)
+    joined = subprocess.run(["sh", HERE + "/../pc/join.sh", "boot-ctl", W + ".joined"], capture_output=True)
     check("boot-ctl is up to date with its two sources", open(W + ".joined").read() == open(HERE + "/../boot-ctl").read(), joined.stderr)
     nas = Nas()
     try:
