@@ -585,6 +585,7 @@ class Nas:
         self.only_read = {}   # stick -> its image, and when that was written to for the last time
         self.odd = []
         self.console_path = None
+        self.one_connection = True  # see ssh()
 
     def chip(self, at=0, size=mkflash.SIZE):
         with open(self.flash, "rb") as f:
@@ -772,6 +773,9 @@ class Nas:
             pass
 
     def link(self, what, up):
+        # Now it matters whether somebody can still sign in, so each command does that anew
+        self.one_connection = False
+        self.hang_up()
         self.qmp.sendall((json.dumps({"execute": "set_link", "arguments": {"name": what, "up": up}}) + "\n").encode())
 
     def command(self, name, **args):
@@ -894,15 +898,34 @@ class Nas:
             time.sleep(step)
         return None
 
-    def ssh(self, command, seconds=60, data=None, check=False):
-        r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "root@127.0.0.1", command],
-                           input=data, capture_output=True, timeout=seconds * SLOW)
+    def ssh(self, command, seconds=60, data=None, check=False, new=False):
+        """One sign-in costs the emulated processor as much as many commands. So the first command after a start signs in, and the others go
+        over the same connection as long as it is there. If it is not, ssh makes a new one by itself. new: signs in again in any case, for
+        whoever wants to know if that works. Tests that need this for each command set one_connection to False"""
+        if new or not self.one_connection:
+            self.hang_up()
+        # In the folder of this start: the next one is another NAS for ssh. Two minutes without an answer, and the connection is no good any more
+        shared = ["-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", f"ControlPath={self.connection()}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"] if self.one_connection else []
+        try:
+            r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", *shared, "root@127.0.0.1", command],
+                               input=data, capture_output=True, timeout=seconds * SLOW)
+        except subprocess.TimeoutExpired:
+            self.hang_up()  # perhaps it is the connection that hangs, and not the NAS
+            raise
         out = r.stdout.decode("utf-8", "replace").strip()
         if check and r.returncode:
             raise RuntimeError(f"{command!r} ended with {r.returncode}: {out} {r.stderr.decode('utf-8', 'replace').strip()}")
         self.code, self.err = r.returncode, r.stderr.decode("utf-8", "replace").strip()
         return out
+
+    def connection(self):
+        return os.path.join(self.work, f"run{self.starts}", "ssh")
+
+    def hang_up(self):
+        """Ends the connection of ssh(), if there is one"""
+        if os.path.exists(self.connection()):
+            subprocess.run(["ssh", "-O", "exit", "-o", f"ControlPath={self.connection()}", "root@127.0.0.1"], capture_output=True, timeout=30)
 
     def sh(self, command, **k):
         return self.ssh(command, check=True, **k)
@@ -910,7 +933,7 @@ class Nas:
     def reachable(self, seconds=240):
         def ok():
             try:
-                self.ssh("true", seconds=20)
+                self.ssh("true", seconds=20, new=True)
                 return self.code == 0
             except subprocess.TimeoutExpired:
                 return False
@@ -953,6 +976,10 @@ class Nas:
         It ends here. Every thaw() goes on from this moment, with copies of all of it. Not with odd disks or USB sticks."""
         assert not self.odd and not self.usb and self.near and self.disks
         os.makedirs(to)
+        # The other end of an open connection would be in the memory of every NAS that goes on from here
+        self.one_connection = False
+        self.hang_up()
+        assert self.wait(lambda: self.ssh("netstat -tn | grep -c ':22 .*ESTABLISHED'") == "1", 20, 0.2), "there is an SSH connection left"
         self.command("migrate-set-parameters", **{"max-bandwidth": 16 << 30})
         self.command("migrate", uri=f"file:{to}/memory")
 
