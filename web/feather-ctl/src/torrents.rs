@@ -103,7 +103,7 @@ pub fn set(env: &Env) -> Set {
 }
 
 /// Whether the page shows downloads before the owner has chosen a way. Only as long as every case of `tests/vpn/leaks.py` passes
-pub const CHOICE: bool = false;
+pub const CHOICE: bool = true;
 
 /// Which way torrents go now, if the owner has chosen one. A file that is damaged never opens the way without a VPN
 pub fn way(env: &Env) -> Option<Way> {

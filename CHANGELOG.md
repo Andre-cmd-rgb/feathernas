@@ -9,6 +9,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 
 **Not proven yet**
 - Nobody has installed a published version by the guide, and nobody has tried it on a second NAS.
+- Downloads and the VPN have only run in the emulator, with a made-up provider, not on a real NAS and not with a real provider.
 - Weeks of normal use, copies from many computers at once, and real disks that die or are replaced. All of that has only been seen in the
   emulator.
 - The copy button with USB sticks, the control of the fan, and the sleep of real disks: the same.
@@ -21,8 +22,11 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 **What is new.** It has everything that stands under v0.7 below, and since then:
 
 - **Downloads (torrents):** the NAS loads by itself, also when the PC is off. A magnet link or a .torrent file on the page, a folder for each one, and
-  the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then. Not on the page yet: first the test has to pass
-  that nothing gets out beside the VPN.
+  the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then.
+- **Torrents only through a VPN, if you want:** drop the WireGuard file of your provider, for example Mullvad, on the page. The torrent program
+  then lives in a network in which there is nothing but the tunnel. If the VPN is down, it waits and reaches nobody. File sharing never goes
+  through the tunnel. Without a VPN it works as well, after a clear question: then everybody who loads the same thing sees the address of
+  your home. What a VPN does not hide: [docs/vpn.md](docs/vpn.md#what-it-does-not-hide).
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
