@@ -26,6 +26,7 @@ import random
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ FOLDERS = ["Photos", "Family videos", "Music", "Taxes 2026", "back-up_1", "Kids"
 LEVELS = ("none", "read", "write")
 BIN = "Recycle bin"
 THEIRS = "of the owner.dat"
+COPIES, STICK = "USB copies", "CAMERA"
 RULED = "Own"          # this folder in each share can have rules of its own
 LANES = 4              # the last one works on the page
 OPS = 40               # what each lane does in one stretch at least. It goes on until the piece of life is over
@@ -106,7 +108,7 @@ LOOSE = [r"I/O error(, dev | on dev | on )sd[a-z]", r"^md/raid1:md\d+: Disk fail
 
 
 def pull(life, bay):
-    n = life.nas
+    n, life.pulled = life.nas, bay
     n.sh(f"echo 1 > /sys/block/$(/usr/lib/feather/bays | sed -n 's/^{bay} //p')/device/delete")
     check(n.wait(lambda: life.suite.status()["missing"] == 1, 60, 2), f"disk {bay + 1} is out, and nobody notices: {life.suite.status()}")
     check(n.wait(lambda: n.pic.last("status") == "status-red-1hz", 60), f"a disk is missing, and the light is {n.pic.last('status')}")
@@ -118,6 +120,7 @@ def loose(life, r):
     pull(life, bay)
     time.sleep(r.uniform(5, 30))
     n.sh(T.RESCAN)
+    life.pulled = None
     check(n.wait(lambda: life.suite.status()["missing"] == 0, 150, 3), f"disk {bay + 1} is in again and was not taken: {life.suite.status()} {T.alerts(n)}")
     life.suite.synced()
     return Fine(red=True, beep=True, log=LOOSE)
@@ -126,6 +129,11 @@ def loose(life, r):
 @piece("a USB stick is copied")
 def stick(life, r):
     n = life.nas
+    if life.by_itself:
+        life.stick_copied()
+        n.sh("/usr/lib/feather/usb-copy", seconds=300)   # as with the button: everything is compared
+        check(json.loads(n.sh("cat /run/feather/usb.json"))["state"] == "done", f"the USB copy ended with {n.sh('cat /run/feather/usb.json')}")
+        return Fine()
     n.sh("/usr/lib/feather/usb-copy", seconds=300)
     j = json.loads(n.sh("cat /run/feather/usb.json"))
     check(j["state"] == "done", f"the USB copy ended with {j}")
@@ -183,16 +191,19 @@ def restart(life, r):
 @piece("a power cut", ends=True)
 def cut(life, r):
     time.sleep(r.uniform(3, 15))
+    after_cut = Fine(log=[r"not clean -- starting background", r"recovery"], notes=[r"lost its power"])
 
     def go():
         life.power_cut()
         if r.random() < 0.4:  # and one more while it starts
-            check(life.nas.start(disks=[life.suite.a, life.suite.b]) != "QTS", "the boot loader fell back to QTS")
+            check(life.nas.start(disks=[life.suite.a, life.suite.b], **life.how) != "QTS", "the boot loader fell back to QTS")
             time.sleep(r.uniform(2, 40) * emu.SLOW)
             life.nas.kill()
+            life.fine, life.log_from = after_cut, 0.0
+            life.last_words()
             life.say("cut again during the start")
     life.down("cut", go)
-    return Fine(log=[r"not clean -- starting background", r"recovery"], notes=[r"lost its power"])
+    return after_cut
 
 
 @piece("a power cut while a disk is out", ends=True)
@@ -202,6 +213,7 @@ def cut_alone(life, r):
     pull(life, r.randrange(2))
     time.sleep(r.uniform(5, 40))
     life.down("cut", life.power_cut)
+    life.pulled = None
     check(life.nas.wait(lambda: life.suite.status()["missing"] == 0, 150, 3), f"the disk that was out was not taken: {life.suite.status()} {T.alerts(life.nas)}")
     life.suite.synced()
     return Fine(red=True, beep=True, log=[*LOOSE, r"not clean -- starting background"], notes=[r"lost its power"])
@@ -310,6 +322,17 @@ class Files:
 
 class Page(T.Browser):
     """The page with a list of files"""
+    def do(self, *words, secret=None):
+        """Another change may take a while, for example storing the settings on a slow disk. Then the page asks to try again in a minute"""
+        end = time.time() + 60 * emu.SLOW
+        while True:
+            code, j = self.ask("/api/do", [("a", w) for w in words] + ([("s", secret)] if secret is not None else []))
+            if code == 200 and j.get("ok"):
+                return j
+            if "busy with another change" not in str(j) or time.time() > end:
+                raise Failed(f"page: {words}: {code} {j}")
+            time.sleep(5)
+
     def raw(self, path, body, **head):
         q = urllib.request.Request(self.base + path, data=body, headers={"Cookie": self.cookie, "Origin": self.base, "X-Feather-Token": self.token, **{k.replace("_", "-"): v for k, v in head.items()}})
         return self.answer(q)
@@ -348,6 +371,9 @@ class Life:
         self.story, self.findings, self.stretch, self.what = [], [], 0, "the beginning"
         self.files, self.others = Files(), {}
         self.people, self.gone, self.access, self.rules = {OWNER: PW}, {}, {}, {}
+        # Disks that lose what they have not flushed when the power is cut, if the emulator has them
+        self.pulled = None   # the bay of a disk that is out
+        self.how, self.cuts, self.by_itself = {"odd": "cache"} if hasattr(emu.Nas, "cut_power") else {}, 0, False
         self.made, self.ready = set(), set()   # folders that have places for the lanes, and those that they may use now
         self.dead = self.beside = False
         self.lock = threading.RLock()          # for people, access and rules
@@ -395,19 +421,25 @@ class Life:
         s.synced()
         self.sign_in()
         self.page.do("setup", "finish")
+        try:
+            self.one_bin = bool(self.page.files("bin"))
+        except Failed:
+            self.one_bin = False
         # The account and the folder of the other tests
         n.sh(f"{CTL} share remove Files; {CTL} user remove nas; rm -rf /srv/data/Files", seconds=200)
-        # A stick is plugged in all the time. Nobody copies it before somebody asks
+        # A stick is plugged in all the time. Newer versions copy it by themselves after each start, older ones when somebody asks
+        self.by_itself = T.exists(n, "/usr/lib/feather/usb-plugged")
         d = os.path.join(n.work, "stick")
         os.makedirs(d + "/Trip/2026")
         self.on_stick = {"Trip/2026/beach.jpg": T.rnd_file(d + "/Trip/2026/beach.jpg", 3 << 20, 7), "note.txt": T.rnd_file(d + "/note.txt", 1234, 8)}
         path = os.path.join(n.work, "stick.usb")
         with open(path, "wb") as f:
             f.truncate(24 << 20)
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", d, path], check=True)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", STICK, "-d", d, path], check=True)
         n.usb = [path]
         check(n.reboot() == "reset", "it did not restart")
-        s.again([s.a, s.b])
+        n.kill()
+        s.again([s.a, s.b], **self.how)
         self.sign_in()
         self.up.set()
         for p in NAMES[:3]:
@@ -427,23 +459,72 @@ class Life:
         self.up.clear()
         read_log(self)
         go()
-        self.suite.again([self.suite.a, self.suite.b])
+        self.nas.kill()
+        if self.by_itself:
+            self.one_more_picture()
+        self.suite.again([self.suite.a, self.suite.b], **self.how)
         self.sign_in()
         self.base, self.log_from, self.known, self.wrong_tries = None, 0.0, set(), 0
         spot[1] = time.time()
         self.up.set()
         self.say(f"up again after {why}")
 
+    def one_more_picture(self):
+        """Something new comes onto the stick while the NAS is off"""
+        name = f"new {len(self.on_stick)}.jpg"
+        src = os.path.join(self.nas.work, "picture")
+        self.on_stick[name] = T.rnd_file(src, 40_000 + len(self.on_stick), len(self.on_stick) + 100)
+        r = subprocess.run(["debugfs", "-w", "-R", f'write {src} "{name}"', self.nas.usb[0]], capture_output=True, text=True)
+        check("Allocated inode" in r.stdout, f"the stick could not be changed: {r.stdout} {r.stderr}")
+
+    def stick_copied(self):
+        """Since this start, the stick has been copied by itself"""
+        n = self.nas
+        told = lambda: json.loads(n.ssh("cat /run/feather/usb-last.json 2> /dev/null") or "{}")
+        check(n.wait(told, 400, 3), f"the stick was not copied after the start: {n.sh('cat /run/feather/usb.json; dmesg | grep usb: | tail -5')}")
+        check(told()["ok"], f"the copy of the stick says {told()}")
+        self.others = {f"{COPIES}/{STICK}/Files/{p}": h for p, h in self.on_stick.items()}
+
     def last_words(self):
         """What the kernel has said since the last look, from the console of the NAS that has just ended"""
         bad_lines(self, self.nas.console().splitlines())
 
     def power_cut(self):
+        lost = ""
+        if self.how:
+            self.cuts += 1
+            self.aim(random.Random(f"{self.seed}/cut/{self.cuts}"))
         at = time.time()
+        if self.how:
+            lost = "{} of {} pieces that the disks had not flushed are lost".format(*self.nas.cut_power(self.cuts))
         self.nas.kill()
+        for i in range(2 if self.how else 0):
+            if os.path.exists(f"{self.nas.work}/fault{i}.record"):
+                os.unlink(f"{self.nas.work}/fault{i}.record")
         self.last_words()
         self.files.power_cut(at)
-        self.say("power cut")
+        self.say(f"power cut. {lost}")
+
+    def aim(self, r):
+        """Most of the time there is nothing to lose on a disk: what is new is still in the memory of the NAS, or flushed. So this waits for the
+        moment when a disk has got something and no flush after it"""
+        disk = r.randrange(2) if self.pulled is None else 1 - self.pulled
+        record, enough = f"{self.nas.work}/fault{disk}.record", r.choice([1, 4, 16, 64, 256]) << 10
+        with open(record, "wb"):
+            pass
+        subprocess.Popen(["ssh", "-i", self.nas.key, "-p", str(self.nas.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+                          "-o", "BatchMode=yes", "root@127.0.0.1", "sync; sleep 2; sync"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        end, at, waiting = time.time() + 20, 0, 0
+        with open(record, "rb") as f:
+            while time.time() < end and waiting < enough:
+                f.seek(at)
+                head = f.read(13)
+                kind, _, size = struct.unpack(">BQI", head) if len(head) == 13 else (0, 0, 0)
+                if not kind or os.path.getsize(record) < at + 13 + size:
+                    time.sleep(0.002)
+                    continue
+                at += 13 + size
+                waiting = waiting + size if kind == 1 else 0
 
     def trouble(self, who, why):
         spot = [time.time(), None, who, why]
@@ -569,6 +650,7 @@ class Life:
         except subprocess.TimeoutExpired:
             return False, "no end after 150 s"
         out = (x.stdout + x.stderr).strip()
+        self.wrong_tries += "LOGON_FAILURE" in out
         return x.returncode == 0 and "NT_STATUS" not in out, out
 
     def pick(self, r, lane, need):
@@ -596,7 +678,7 @@ class Life:
             at = "/".join(filter(None, [f, place, f"lane {lane}"]))
             with self.files.lock:
                 mine = sorted(x for x in self.files.steps if x.startswith(at + "/") and self.files.certain(x))
-                all_ = [self.files.sizes[self.files.certain(x)] for x in self.files.steps if f"lane {lane}/" in x and self.files.certain(x)]
+                all_ = [self.files.sizes[self.files.certain(x)] for x in self.files.steps if f"lane {lane}/" in x and x.split("/")[1] in (RULED, f"lane {lane}") and self.files.certain(x)]
                 full = sum(all_) > LANE_BYTES or len(all_) > LANE_FILES
             ops = ["del", "del", "read"] if full and mine else ["new"] if not mine else ["new"] * 4 + ["over"] * 2 + ["read"] * 3 + ["name", "del"] + (["gone", "undo", "back"] if page else [])
             op, old = r.choice(ops), r.choice(mine) if mine else None
@@ -686,13 +768,19 @@ class Life:
                 else:
                     # With files in the bin from before a change of the rules, what comes later lies in "Own (2)"
                     first, *rest = at[len(f) + 1:].split("/")
-                    tops = [x[1] for x in b.files("list", f"{f}/{BIN}") if isinstance(x, list) and re.fullmatch(re.escape(first) + r"( \(\d+\))?", x[1])]
-                    places = ["/".join([f, BIN, x, *rest]) for x in tops]
-                    lies = next((x for x in places if last in self.inside(b, x)), None)
-                    check(lies, f"{old} was deleted and is in none of {places}")
-                    b.files("back", lies, last, sure="1")   # it asks if other people can use the place where it was
-                    if last not in self.inside(b, at):
+                    if self.one_bin:   # newer versions: one list for all folders, the newest first, and not all of it
+                        listed = [x[1] for x in b.files("bin") if isinstance(x, list)]
+                        thing = next((x for x in listed if re.fullmatch(re.escape(f"{f}/{first}") + r"( \(\d+\))?" + re.escape("/".join(["", *rest, last])), x)), old)
+                        landed = thing
+                        b.files("back", thing=thing, sure="1")   # it asks if other people can use the place where it was
+                    else:
+                        tops = [x[1] for x in b.files("list", f"{f}/{BIN}") if isinstance(x, list) and re.fullmatch(re.escape(first) + r"( \(\d+\))?", x[1])]
+                        places = ["/".join([f, BIN, x, *rest]) for x in tops]
+                        lies = next((x for x in places if last in self.inside(b, x)), None)
+                        check(lies, f"{old} was deleted and is in none of {places}")
                         landed = lies.replace(f"/{BIN}/", "/", 1) + "/" + last
+                        b.files("back", lies, last, sure="1")
+                    if last not in [x[1] for x in b.files("list", at) if isinstance(x, list)]:
                         self.ask(changes, [(old, None, False), (landed, have, False)], False)
                         if not self.beside:
                             self.beside = True   # once in a run: it is the same each time
@@ -745,9 +833,11 @@ class Life:
 def same_files(life):
     """Read from the disks, not from memory"""
     n = life.nas
+    if life.by_itself:
+        life.stick_copied()
     out = n.sh("sync; echo 3 > /proc/sys/vm/drop_caches; cd /srv/data; find . -type f ! -path './lost+found/*' -print0 | xargs -0 -r sha256sum", seconds=300)
     there = {x[66:].removeprefix("./"): x[:64] for x in out.splitlines()}
-    usb = {p: h for p, h in there.items() if p.startswith("USB copies/")}
+    usb = {p: h for p, h in there.items() if p.startswith(COPIES + "/")}
     if usb != life.others:
         life.finding(f"the copy of the USB stick has changed: {sorted(set(usb.items()) ^ set(life.others.items()))[:3]}")
         life.others = usb
@@ -756,7 +846,7 @@ def same_files(life):
     for f, size in [x.split("\t")[::-1] for x in n.sh(f"cd /srv/data; du -sk */'{BIN}' 2> /dev/null || true").splitlines()]:
         f = f.split("/")[0]
         if int(size) << 10 > BIN_BYTES / len(FOLDERS) and f in life.access:
-            life.page.do("share", "empty-bin", f, "sure")
+            n.sh(f"{CTL} share empty-bin '{f}' sure", seconds=120)
             life.files.bins.pop(f, None)
 
 
@@ -791,7 +881,6 @@ def right_people(life):
     old = [(p, pw) for p, pw in life.old_passwords if life.people.get(p, pw) != pw]
     # Not more than three: after 50 in an hour the NAS tells the owner, and that is right
     shut = [(OWNER, "wrong-password"), *gone[-1:], *old[-1:]]
-    life.wrong_tries += len(shut)
     away = [(p, f) for f in life.made if f not in life.access for p in list(life.people)[:2]]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         got = dict(zip(jobs, pool.map(lambda x: look(*x), jobs)))
@@ -809,6 +898,15 @@ def right_people(life):
             life.finding(f"{who} must not get in: {said[-200:]}")
     code, state = life.page.ask("/api/state")
     table = {x["name"]: {p: x["access"].get(p, "none") for p in life.people} for x in state["conf"]["shares"]} if code == 200 else code
+    # The folder for the copies of sticks is made by the NAS, and only the owner may open it
+    if life.by_itself and code == 200:
+        copies = table.pop(COPIES, None)
+        if copies != {p: "write" if p == OWNER else "none" for p in life.people}:
+            life.finding(f"{COPIES} is open like this: {copies}")
+        for p in life.people:
+            ok, said = life.smb(p, COPIES, "ls")
+            if ok != (p == OWNER) or not ok and "ACCESS_DENIED" not in said:
+                life.finding(f"{p} in {COPIES}: {said[-200:]}")
     if table != life.access:
         life.finding(f"the page says {table}, and it should be {life.access}")
 
@@ -959,7 +1057,7 @@ def main():
     if os.path.exists(os.path.join(a.work, "mirror")):   # of a run that has found something
         earlier = os.path.join(a.work, time.strftime("earlier-%Y%m%d-%H%M%S"))
         os.mkdir(earlier)
-        for x in ("mirror", "story.txt"):
+        for x in filter(lambda x: os.path.exists(os.path.join(a.work, x)), ("mirror", "story.txt")):
             os.rename(os.path.join(a.work, x), os.path.join(earlier, x))
     print(f"seed {a.seed}, {a.minutes:g} minutes, image {T.sha(a.image)[:16]}, everything that happens is in {a.work}/story.txt", flush=True)
     life, began, broken = Life(a.image, a.work, a.seed, a.prepared, a.stop, a.only), time.time(), False
