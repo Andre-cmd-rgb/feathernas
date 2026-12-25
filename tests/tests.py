@@ -3281,6 +3281,19 @@ def fixed(s):
 
 # --- From one network to another. All seconds are those of the emulator ---
 
+def ask_name(near, pc, knows=None):
+    """A PC at the address pc asks everybody for feathernas.local, and may say which address it knows already"""
+    m = struct.pack(">HHHHHH", 7, 0, 1, bool(knows), 0, 0) + OUR_NAME + b"\x05local\0\0\x01\0\x01"
+    if knows:
+        m += OUR_NAME + b"\x05local\0\0\x01\0\x01" + struct.pack(">IH", 120, 4) + emu.ip4(knows)
+    near.send_ip(bytes([1, 0, 0x5e, 0, 0, 251]), pc, "224.0.0.251", 17, struct.pack(">HHHH", 5353, 5353, 8 + len(m), 0) + m)
+
+
+def name_answers(near, start=0):
+    """What the NAS has answered under its name since then. Its own questions do not count"""
+    return [u[4] for u in near.udp[start:] if u[1] == 5353 and u[4][2] & 0x80 and OUR_NAME in u[4]]
+
+
 def not_found(near, me, pc):
     """What does not work for a PC with the address pc that looks for the NAS at the address me? By its name in three ways, page, file server, SSH"""
     q = lambda name: struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\x01\0\x01"
@@ -3370,6 +3383,11 @@ def moving(s):
     check(not near.who_has(*home), "the address of the old network is still there")
     # The lease still runs, so the address stays as well. A PC without a router only has 169.254...
     note("From the router straight to a PC", arrives(n, *pc, replug(n, [])))
+    # A PC that asks again says what it knows: the address of the router, from before or from the first seconds here. That is no
+    # reason to keep quiet about the one that it can reach. If it knows both, nobody has to say anything
+    start = len(near.udp)
+    ask_name(near, pc[1], knows=other[0])
+    check(n.wait(lambda: any(emu.ip4(pc[0]) in a for a in name_answers(near, start)), 5, 0.2), "a PC that knows only the address of the router does not hear of the other one")
     replug(n, [])
     gap = longest_gap(near, *pc, 30)
     note("Straight at a PC, cable out for 3 s: then away for", f"{gap:.0f} s")
@@ -3381,6 +3399,22 @@ def moving(s):
     check(n.reachable(60), "no login after all the moves")
     # In the other network the way out led through its router. QEMU's own router names none, so nothing of the old one may be left
     check(n.sh("sort -u /tmp/way") == "default via 192.168.77.1 dev eth0 nameserver 192.168.77.1", "in the other network: " + n.sh("sort -u /tmp/way"))
+    # Right after its start the name service announces itself. The NAS starts it anew just when it takes the address for a PC. The first
+    # announcement may come before the first question, the answer to that must have both
+    start = len(near.udp)
+    n.sh("ip addr add 169.254.100.100/16 broadcast + scope link dev eth0; sv restart mdns")
+    for _ in range(12):
+        ask_name(near, pc[1])
+        time.sleep(1)
+    got = [[x for x in (pc[0], home[0]) if emu.ip4(x) in a] for a in name_answers(near, start)]
+    got = [x for x in got if home[0] in x]
+    check(len(got) > 5 and any(pc[0] in x for x in got[:2]), f"the first answers after the start: {got}")
+    # Everybody else hears only the address of this network
+    start = len(near.udp)
+    ask_name(near, home[1])
+    check(n.wait(lambda: name_answers(near, start), 5, 0.2), "no answer for a PC in the normal network")
+    check(not any(emu.ip4(pc[0]) in a for a in name_answers(near, start)), "a PC in the normal network gets 169.254.100.100")
+    n.sh("ip addr del 169.254.100.100/16 dev eth0; sv restart mdns")
     left = n.sh("ip route; cat /etc/resolv.conf")
     check("192.168.77" not in left, f"left from the other network: {left}")
 
@@ -3465,6 +3499,12 @@ def odd_routers(s):
         if not n.wait(lambda: near.who_has(*me, 1), 60, 0):
             wrong.append(f"{what}: a good router does not help within 60 s")
     check(not wrong, "; ".join(wrong))
+    # Another router offers the address that the NAS has, then says no, and nothing more
+    t = replug(n, [emu.Router(me[0], "192.168.77.2", refuses=True)])
+    check(n.wait(lambda: near.routers[0].silent, 40, 0.2), "the NAS has not taken the offer, this test proves nothing")
+    check(n.wait(lambda: near.who_has(*pc, 1), 40, 0), "refused by the router: no address for a PC")
+    check(not near.who_has(*me), "refused by the router: the NAS still has that address")
+    note("A router that offers, refuses and is silent then: an address for a PC after", f"{time.time() - t:.0f} s")
     replug(n, [], qemu=True)
     check(n.reachable(90), "not reachable after all the nonsense")
 
