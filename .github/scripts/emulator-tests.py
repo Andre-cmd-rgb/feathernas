@@ -80,6 +80,7 @@ TESTS = {
     "fifteen_minutes": (998, "boot start board"),
     "way_back": (2061, "boot watch settings start update network"),
     "web_blank": (276, "disks settings shares web files"),
+    "page_cut": (540, "disks settings shares web files"),
     "web_qnap": (210, "disks settings shares web files"),
     "many_files": (1253, "shares files"),
     "folder_rules": (252, "shares settings web files usb"),

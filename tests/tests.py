@@ -796,6 +796,125 @@ def many_files(s):
     check(ask(f"do=list&path={q('Our photos')}").get("ok") is True, "a list afterwards")
 
 
+@test("Power cuts around the moment when the page says done: it is there, and half a file never has a name")
+def page_cut(s):
+    n = s.fresh("pagecut")
+    n.seed_flash(s.seed())
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    n.start(image=s.image, settings="flash", disks=disks, odd=True)
+    check(n.reachable(), "SSH")
+    b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=False)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")
+    top, q = "Our photos", urllib.parse.quote
+
+    def send(path, body, **more):
+        r = urllib.request.Request(b.base + path, data=body, headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token, **{k.replace("_", "-"): v for k, v in more.items()}})
+        with urllib.request.urlopen(r, timeout=300) as a:
+            return json.loads(a.read().decode().strip().split("\n")[-1])
+
+    def do(word, path, name, **more):
+        r = send("/api/files", (f"do={word}&path={q(path)}&name={q(name)}" + "".join(f"&{k}={q(v)}" for k, v in more.items())).encode())
+        check(r.get("ok") is True, f"{word} {path} {name}: {r}")
+
+    def names(path):
+        r = urllib.request.Request(b.base + "/api/files", data=f"do=list&path={q(path)}".encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        with urllib.request.urlopen(r, timeout=300) as a:
+            return {x[1] for x in map(json.loads, a.read().decode().splitlines()) if isinstance(x, list)}
+
+    def put(path, data, how="new"):
+        r = send("/api/put", data, X_Feather_File=f"path={q(path)}&how={how}&time=1700000000")
+        check(r.get("ok") is True, f"upload {path}: {r}")
+        return r["name"]
+
+    # A disk has a cache of its own, and a power cut takes away what was not flushed. So every write to one disk is recorded, and
+    # then the power is cut many times, always when the end of a journal entry has just arrived: that is the worst moment.
+    # Somebody else saves small files meanwhile, so that the journal is written all the time
+    put(f"{top}/film", b"the first")
+    n.sh("sync; sleep 2")
+    base, one, got, writes = (os.path.join(n.work, x) for x in ("base", "one", "got", "fault0.record"))
+    n.command("stop")
+    time.sleep(0.3)
+    emu.copy_file(disks[0].path, base)
+    open(writes, "w").close()
+    n.command("cont")
+    n.sh("(while [ ! -e /tmp/enough ]; do dd if=/dev/zero of=/srv/data/other bs=4k count=1 conv=fsync; usleep 30000; done) > /dev/null 2>&1 < /dev/null &")
+    r = random.Random(3)
+    want, told = {"film": [b"the first"]}, []
+    for i, how in enumerate(["new", "both", "replace"] * 5):
+        name, data = f"new {i}" if how == "new" else "film", r.randbytes(2 << 20)
+        want.setdefault(put(f"{top}/{name}", data, how), []).append(data)
+        told.append((os.path.getsize(writes), name))
+    n.kill()
+    with open(writes, "rb") as f:
+        raw = f.read()
+    ops, at = [], 0
+    while at + 13 <= len(raw):
+        kind, offset, size = struct.unpack(">BQI", raw[at:at + 13])
+        ops.append((kind, offset, raw[at + 13:at + 13 + size], at + 13 + size))
+        at += 13 + size
+    ends = [i for i, (kind, _, d, _) in enumerate(ops) if kind == 1 and any(d[x:x + 8] == b"\xc0\x3b\x39\x98\0\0\0\2" for x in range(0, len(d), 4096))]
+    check(len(ends) > 30, f"only {len(ends)} journal entries in {len(ops)} writes")
+    start = (emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]) * 512
+    with open(base, "rb") as f, open(one, "wb") as h:
+        f.seek(start)
+        h.write(f.read(1 << 20))
+        h.truncate(os.path.getsize(base) - start)
+    m = re.search(r"Data Offset : (\d+)", subprocess.run(["mdadm", "--examine", one], capture_output=True, text=True).stdout)
+    check(m, "where the files begin on the disk")
+    fs, safe, bad = f"{one}?offset={start + int(m.group(1)) * 512}", 0, []
+    cuts = sorted(r.choices(ends, k=150))
+    for cut in cuts:
+        flushed = max((i for i in range(cut) if ops[i][0] == 3), default=0)
+        with open(base, "r+b") as f:
+            for kind, offset, d, _ in ops[safe:flushed]:
+                if kind == 1:
+                    f.seek(offset)
+                    f.write(d)
+        safe = max(safe, flushed)
+        emu.copy_file(base, one)
+        with open(one, "r+b") as f:
+            for i in range(flushed, cut + 1):
+                if ops[i][0] == 1 and (i == cut or r.random() < 0.8):
+                    f.seek(ops[i][1])
+                    f.write(ops[i][2])
+        subprocess.run(["e2fsck", "-y", "-E", "journal_only", fs], capture_output=True)
+        shutil.rmtree(got, ignore_errors=True)
+        os.mkdir(got)
+        subprocess.run(["debugfs", "-R", f'rdump "/{top}" {got}', fs], capture_output=True)
+        there = {x: open(os.path.join(got, top, x), "rb").read() for x in os.listdir(os.path.join(got, top)) if x in want}
+        check("film" in there, f"after a power cut there is no film at all: {list(there)}")
+        bad += [f"{x} is damaged" for x, d in there.items() if d not in want[x]]
+        bad += [f"{x} is not there, but the page had said done" for size, x in told if size <= ops[flushed][3] and x not in there]
+    check(not bad, f"{len(cuts)} power cuts: {len(bad)} times something is wrong, first {bad[:3]}")
+    before = sum(ops[c][3] < told[-1][0] for c in cuts)
+    check(before > 50, f"only {before} of {len(cuts)} power cuts came before the page had said done")
+    note("Power cuts while files are uploaded, 20 % of what was not flushed is lost", len(cuts))
+    os.unlink(writes)
+    n.start(image=s.image, settings="flash", disks=disks)
+    s.up()
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")
+    b = Browser(n)
+    check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
+
+    # Not one of these may wait for the next time that the journal is written by itself
+    for x in ("name", "bin", "back"):
+        put(f"{top}/{x}", x.encode())
+    steps = [("a new folder", lambda: do("new", top, "folder"), {"folder"}, set()),
+             ("another name", lambda: do("name", top, "name", to="other name"), {"other name"}, {"name"}),
+             ("deleted", lambda: do("del", top, "bin", how="bin"), set(), {"bin"}),
+             ("put back", lambda: (do("del", top, "back", how="bin"), do("back", top + "/Recycle bin", "back")), {"back"}, set())]
+    for what, go, there, gone in steps:
+        go()
+        n.kill()
+        n.start(image=s.image, settings="flash", disks=disks)
+        s.up()
+        b = Browser(n)
+        check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
+        now = names(top)
+        check(there <= now and not gone & now, f"{what}: the page had said done, but after the power cut there is {now}")
+        n.sh("echo frozen > /sys/block/md0/md/sync_action")
+
+
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
 def web_qnap(s):
     n = s.fresh("webqnap")
@@ -3120,14 +3239,21 @@ def crash_report(s):
     s.up()
     n.sh("/usr/lib/feather/disks setup single sda", seconds=300)
     notes = lambda: n.sh("cat /run/feather/last-end /run/feather/notes/* 2> /dev/null || true")
-    boot = lambda: n.ssh("cat /proc/sys/kernel/random/boot_id")
+
+    # Only here the restart happens inside the same QEMU. So nobody closes a connection that was open in that moment
+    def ask(what):
+        try:
+            return n.ssh(what, seconds=20)
+        except subprocess.TimeoutExpired:
+            return ""
+    boot = lambda: ask("cat /proc/sys/kernel/random/boot_id")
     when = lambda: time.strftime("%-d %B at %H:", time.gmtime(time.time() + 3600))
 
     def again(what, seconds=300):
         """What happens, and then the next start in the same QEMU"""
         old = boot()
         check(old, "SSH does not work, so a new start could not be told from the old one")
-        n.ssh(what)
+        ask(what)
         time.sleep(5)
         check(n.wait(lambda: n.reachable(5) and boot() not in ("", old), seconds, 3), f"no new start: {n.console()[-600:]}")
         check(n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 60, 2), "data area")
