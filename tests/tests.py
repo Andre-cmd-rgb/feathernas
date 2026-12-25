@@ -3883,7 +3883,7 @@ def board(s):
 
 @test("Buttons on the case: reset does nothing, the copy button copies a USB stick")
 def buttons(s):
-    n = usb_nas(s, "button")
+    n = usb_nas(s, s.mirror(), "button")
     done = []
     for i in (0, 1):  # which one is the keyboard is not the same at every start
         n.ssh(f"cat > /tmp/buttons{i}; chmod 755 /tmp/buttons{i}; /tmp/buttons{i}", data=emu.give_buttons(i))
@@ -5598,9 +5598,8 @@ COPIES = "/srv/data/USB copies"
 PACK = "/usr/lib/feather/"
 
 
-def usb_nas(s, when="plugged", **k):
-    """A NAS with an owner, a finished setup, and USB ports"""
-    n = s.mirror()
+def usb_nas(s, n, when="plugged", **k):
+    """Gives this NAS, from s.mirror(), an owner, a finished setup and USB ports"""
     if not n.usb_ports:
         n.sh(PACK + "button-copy")
         n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin; {PACK}feather-ctl setup finish; {PACK}feather-ctl usb when {when}", seconds=120)
@@ -5739,7 +5738,7 @@ def usb_same(n, stick, files, what="Files"):
 
 @test("USB sticks by themselves: FAT, exFAT, NTFS and ext4, then only what is new, and nobody writes to them")
 def usb(s):
-    n = usb_nas(s)
+    n = usb_nas(s, s.mirror())
     d = os.path.join(n.work, "stick")
     os.makedirs(f"{d}/Fotos/2026")
     first = rnd_file(f"{d}/Fotos/2026/bild ä.jpg", 3 << 20, 7)
@@ -5871,7 +5870,7 @@ def hold_at(n, share):
 
 @test("USB sticks: pulled out, power cut, bad spots, too large, two that look the same, partitions, a file system full of traps")
 def usb_trouble(s):
-    n = usb_nas(s)
+    n = usb_nas(s, s.mirror())
     d = os.path.join(n.work, "stick")
     os.makedirs(f"{d}/deep")
     for i in range(12):
@@ -6043,7 +6042,7 @@ def sector_of(image, folder):
 
 @test("USB sticks: bad spots in folders and tables of FAT, exFAT and NTFS, which these do not report, and pulled out while it counts")
 def usb_silent(s):
-    n = usb_nas(s)
+    n = usb_nas(s, s.mirror())
     d = os.path.join(n.work, "stick")
     os.makedirs(f"{d}/DCIM")
     for i in range(300):
@@ -6104,7 +6103,7 @@ def usb_silent(s):
 
 @test("USB sticks: not removed safely from the computer, clocks that were never set, two cards that look the same")
 def usb_doubt(s):
-    n = usb_nas(s)
+    n = usb_nas(s, s.mirror())
     d = os.path.join(n.work, "stick")
     os.makedirs(d)
     rnd_file(f"{d}/thesis.txt", 5000, 1)
@@ -6173,9 +6172,47 @@ def usb_doubt(s):
     check(j["changed"] == 1 and n.sh(f"ls '{COPIES}/CARD/Older versions/'*") == "same.jpg", f"the file of the first card is gone: {j}")
 
 
+@test("USB card reader: cards that come and go while it is plugged in, and one that is changed in the middle of a copy")
+def usb_cards(s):
+    n = usb_nas(s, s.mirror())
+    folders, cards = [], []
+    for i in range(3):
+        d = os.path.join(n.work, f"cards{i}")
+        os.makedirs(d)
+        for k in range(1 + 7 * (i == 1)):
+            rnd_file(f"{d}/{i}-{k}.bin", (12 << 20) if i == 1 else 50000, 10 * i + k)
+        folders.append(d)
+        cards.append(stick_image(n, f"card{i}", d, "vfat", mb=48 + 80 * (i == 1), uuid=f"0000000{i + 1}"))
+    reader, j, told = usb_after(n, lambda: n.plug_reader(cards[0]))
+    check(told["ok"] and usb_honest(n, "CARD0", folders[0], told, "the first card") == 0, f"{j} {told}")
+    # Taken out: nothing to say, no beep
+    n.sh("rm -f /run/feather/usb-last.json")
+    began = time.time()
+    n.card(reader)
+    check(n.wait(lambda: n.sh(PACK + "usb-sticks") == "", 30), "the card is still there")
+    time.sleep(12)
+    check(usb_told(n) is None and "beep-long" not in n.pic.since(began), f"a card that was taken out: {usb_told(n)}")
+    # Another one, of another size
+    _, j, told = usb_after(n, lambda: n.card(reader, cards[2]))
+    check(told["ok"] and usb_honest(n, "CARD2", folders[2], told, "the card that came later") == 0, f"{j} {told}")
+
+    # Changed while it is copied, so quickly that the reader never looks empty
+    def change():
+        n.card(reader, cards[1])
+        hold_at(n, 0.2)
+        n.card(reader, cards[0])
+    _, j, told = usb_after(n, change)
+    missing = usb_honest(n, "CARD1", folders[1], told, "changed in the middle")
+    check(missing and not told["ok"], f"changed in the middle: {missing} {j} {told}")
+    _, j, told = usb_after(n, lambda: n.card(reader, cards[1]))
+    check(told["ok"] and usb_honest(n, "CARD1", folders[1], told, "once more") == 0, f"{j} {told}")
+    check(set(n.sh(f"find '{COPIES}/CARD1/Files' -type f | sed 's/.*[/]//'").split()) == set(os.listdir(folders[1])), "files of another card in this folder")
+    n.pull_stick(reader)
+
+
 @test("USB sticks: power cuts while files are replaced, and the disks lose a part of what they had in their caches")
 def usb_cuts(s):
-    n = usb_nas(s)
+    n = usb_nas(s, s.mirror())
     d = os.path.join(n.work, "stick")
     os.makedirs(d)
     names = [f"{i}.bin" for i in range(44)]

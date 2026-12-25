@@ -76,6 +76,8 @@ struct stick {
 	const char *from, *id, *name;
 	int number;
 	bool all;                  // compare everything
+	unsigned entries;          // when it was counted the last time
+	bool complained;           // the disk or the kernel, meanwhile
 	unsigned same, skipped;    // of the last time that it was counted
 	bool ready;                // all of it is on the NAS, or it is not there any more
 	int in, files, home;       // on the stick; its folder Files and the one around it. -1: not there (yet)
@@ -100,6 +102,7 @@ static struct {
 	bool first;                // while counting: before anything was compared
 	unsigned long long more;   // files and folders that will be new on the NAS
 	time_t bad_since;          // nothing could be read since then, by the clock that nobody sets. 0: the last file was good
+	time_t wasted;             // seconds in which the stick did not even give the names of its files
 	bool counting;             // the first round only counts
 	bool stop, gone;           // no point in going on: at all, with this stick
 	int out;                   // the folder TO
@@ -252,6 +255,19 @@ static bool complained(const struct stick *s)
 	return bad;
 }
 
+static time_t seconds(void) // by the clock that nobody sets
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec;
+}
+
+static void hopeless(void)
+{
+	usb.gone = true;
+	if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick can hardly be read any more, so the copy has ended early. What was copied so far is complete. Do not empty the stick yet. Save the rest with another computer.");
+}
+
 static void pulled_out(void)
 {
 	usb.gone = true;
@@ -264,13 +280,8 @@ static void failed(const char *name)
 	if (usb.stop || usb.gone) return;
 	if (usb.now && !there(usb.now)) return pulled_out();
 	if (usb.counting) return (void)usb.left++;
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC, &t);
-	if (!usb.bad_since) usb.bad_since = t.tv_sec;
-	if (t.tv_sec - usb.bad_since > PATIENCE) {
-		usb.gone = true;
-		if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick can hardly be read any more, so the copy has ended early. What was copied so far is complete. Do not empty the stick yet. Save the rest with another computer.");
-	}
+	if (!usb.bad_since) usb.bad_since = seconds();
+	if (seconds() - usb.bad_since > PATIENCE) hopeless();
 	if (usb.failed++ >= 5) return;
 	size_t len = strlen(usb.names);
 	len += snprintf(usb.names + len, sizeof usb.names - len, "%s", len ? ", " : "");
@@ -685,14 +696,17 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 		close(from);
 		return failed(name);
 	}
-	while (!over() && (errno = 0, e = readdir(dir))) {
+	for (time_t since; !over() && (since = seconds(), errno = 0, e = readdir(dir));) {
 		struct stat st, old;
 		const char *n = e->d_name;
+		bool known = fstatat(from, n, &st, AT_SYMLINK_NOFOLLOW) == 0;
+		// FAT goes through the whole folder for each name, and tries a bad place in it again each time. That can take seconds
+		if (seconds() - since > 1 && (usb.wasted += seconds() - since) > PATIENCE) hopeless();
 		if (!strcmp(n, ".") || !strcmp(n, "..") || (!depth && private(from, n))) continue;
 		if (++usb.entries > ENTRIES) {
 			usb.stop = true; // while counting, so nothing was copied yet
 			snprintf(usb.error, sizeof usb.error, "The stick has too many files, or its file system is damaged. Look at it with a PC.");
-		} else if (strchr(n, '/') || fstatat(from, n, &st, AT_SYMLINK_NOFOLLOW) < 0) failed(n);
+		} else if (strchr(n, '/') || !known) failed(n);
 		else if (S_ISREG(st.st_mode)) one_file(from, to, n, path, &st);
 		else if (!S_ISDIR(st.st_mode) || st.st_dev != usb.now->dev) usb.skipped += usb.counting;
 		else {
@@ -758,7 +772,9 @@ static bool proven(struct stick *s, unsigned named, bool first)
 	if (usb.stop) return false;
 	if (!there(s)) return pulled_out(), false;
 	if (usb.entries > *seen) *seen = usb.entries;
-	bool good = !complained(s) && usb.entries == *seen && usb.left + usb.unsure == named;
+	s->complained = complained(s);
+	s->entries = usb.entries;
+	bool good = !s->complained && usb.entries == *seen && usb.left + usb.unsure == named;
 	// Only the last round counts
 	unsigned same_now = usb.same - same, skipped_now = usb.skipped - skipped;
 	usb.same = same - s->same + same_now;
@@ -790,6 +806,8 @@ static void copy_stick(struct stick *s)
 	bool good = false;
 	if (!make_home(s)) return;
 	for (int i = 0; i < ROUNDS && !good && !over(); i++) {
+		unsigned entries = s->entries;
+		bool before = s->complained;
 		usb.failed = failed_before; // each round comes there again
 		usb.names[names] = 0;
 		all_of(s, false);
@@ -797,6 +815,7 @@ static void copy_stick(struct stick *s)
 		usb.total = total;
 		usb.maybe = maybe;
 		usb.more = more;
+		if (before && s->complained && s->entries == entries && usb.left + usb.unsure == usb.failed - failed_before) break; // always the same: no use
 	}
 	if (!good && !over()) doubt(s, "Not everything on ", " could be read, so files may be missing on the NAS.");
 }
