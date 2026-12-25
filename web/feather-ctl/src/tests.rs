@@ -734,6 +734,22 @@ fn recycle_bin() {
     for s in ["B", "C", "D"] {
         assert!(t.run(&format!("share|bin|{s}|on"), "").unwrap_err().contains("by hand"), "{s}");
     }
+    // One with a bin that the page cannot show: Windows goes on showing it, and the page does not speak of it. The others are hidden
+    t.put(CONF, "[global]\n[Hand]\npath = /mnt/usb\n[New]\npath = /srv/data/New\n");
+    t.put("/mnt/usb/Recycle bin/a", "x");
+    fs::create_dir(t.0.path("/srv/data/New/RECYCLE BIN")).unwrap();
+    ops::publish(&t.0).unwrap();
+    let bins: Vec<_> = t.json("state").get("shares").items().iter().map(|s| (s.get("name").as_str().unwrap().to_string(), s.get("bin").as_bool())).collect();
+    assert_eq!(bins, [("Hand".to_string(), Some(false)), ("New".to_string(), Some(true))]);
+    #[cfg(target_os = "linux")]
+    if ids().0 == 0 {
+        let hidden = |p: &str| {
+            let p = std::ffi::CString::new(t.0.path(p).to_str().unwrap()).unwrap();
+            // SAFETY: both texts end with a zero byte, and nothing is written.
+            unsafe { libc::lgetxattr(p.as_ptr(), c"trusted.feather-hidden".as_ptr(), std::ptr::null_mut(), 0) > 0 }
+        };
+        assert!(hidden("/srv/data/New/Recycle bin") && !hidden("/srv/data/New/RECYCLE BIN") && !hidden("/mnt/usb/Recycle bin"));
+    }
 }
 
 #[cfg(unix)]
@@ -1636,6 +1652,10 @@ mod with_programs {
 
     #[test]
     fn a_folder_that_was_moved_into_the_bin_waits_too() {
+        if ids().0 != 0 {
+            println!("SKIPPED: only root can note what it has seen, and without that nothing is ever deleted");
+            return;
+        }
         let t = Tree::new("moved");
         for f in ["/bin/old.txt", "/bin/kept/old.txt", "/bin/d/old.txt", "/share/holiday/deep/photo", "/outside/x"] {
             t.put(f, "x");
@@ -1652,16 +1672,21 @@ mod with_programs {
             done.files
         };
         let (bin, tidy) = (t.0.path("/bin"), |l| clean(Some(l)));
-        assert_eq!(tidy(limit), 4, "three old files and the link itself");
-        assert!(!bin.join("old.txt").exists() && !bin.join("kept").exists() && !bin.join("d/old.txt").exists());
-        assert!(bin.join("d/new.txt").exists() && bin.join("holiday/deep/photo").exists());
+        // Nobody has noted when these came here. An older version may have put them there a moment ago
+        assert_eq!(tidy(limit), 1, "only the link");
+        for f in ["old.txt", "kept/old.txt", "d/old.txt", "d/new.txt", "holiday/deep/photo"] {
+            assert!(bin.join(f).exists(), "{f}");
+        }
         use std::os::unix::fs::MetadataExt;
         let now = fs::metadata(t.0.path("/outside/x")).unwrap();
         assert_eq!((outside.ctime(), outside.ctime_nsec()), (now.ctime(), now.ctime_nsec()), "a link was followed");
-        // Only once: it does not wait for ever
+        // Only once: it does not wait for ever. What has come since then is new again, unless somebody has noted it
+        t.put("/bin/d/late.txt", "x");
+        t.put("/bin/d/noted.txt", "x");
+        crate::marks::set(&fs::File::open(bin.join("d")).unwrap(), b"noted.txt", Some(crate::marks::Mark::now(7))).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2100));
-        tidy(crate::env::now() - 1);
-        assert!(!bin.join("holiday").exists() && !bin.join("d").exists());
+        assert_eq!(tidy(crate::env::now() - 1), 6);
+        assert!(!bin.join("holiday").exists() && !bin.join("old.txt").exists() && !bin.join("d/noted.txt").exists() && bin.join("d/late.txt").exists());
     }
 
     /// Somebody swaps a folder for a link while the bin is being emptied

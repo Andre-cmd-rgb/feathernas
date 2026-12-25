@@ -17,6 +17,11 @@ pub const DATA: [&str; 2] = ["/srv/data", "/srv/data2"];
 /// The kernel moves deleted files here if this folder exists in a share.
 pub const BIN: &str = "Recycle bin";
 
+/// Only these shares are ours to show and to change. Others were set up by hand somewhere else
+pub fn inside_data(path: &str) -> bool {
+    DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/') && p.trim_end_matches('/') != "")) && !path.contains("/..")
+}
+
 /// Also keeps every message to the helper small.
 pub const MAX_USERS: usize = 32;
 pub const MAX_SHARES: usize = 64;
@@ -306,6 +311,12 @@ pub fn users(db: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ours_or_by_hand() {
+        assert!(["/srv/data/A", "/srv/data2/A/b", "/srv/data/A/"].iter().all(|p| inside_data(p)));
+        assert!(["", "/srv/data", "/srv/data/", "/srv/database/A", "/srv/data/../etc", "/mnt/usb", "srv/data/A"].iter().all(|p| !inside_data(p)));
+    }
 
     fn access(a: &[(&str, Level)]) -> Access {
         a.iter().map(|(u, l)| (u.to_string(), *l)).collect()

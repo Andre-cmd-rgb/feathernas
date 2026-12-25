@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 11:30:02 +0000
+Subject: [PATCH] ksmbd: let the server hide the recycle bin from clients
+
+A directory "Recycle bin" in every share is in the way, above all in the
+Explorer, and whoever gets into a share sees what others have deleted. A
+server that can show and restore deleted files by itself does not need
+that.
+
+Hide a recycle bin with the attribute trusted.feather-hidden. Leave it
+out of directory listings, and answer lookups of paths into it as if
+there was nothing. Look at the path as the client has sent it, so that
+the answer is the same whether something is there or not, and at what
+was found, because there are many ways to write a path. Do not let
+clients use the name for something else there. A directory with the same
+name in other letters is an ordinary one, and stays visible.
+
+A file can be moved to the bin on the server while a client has it open.
+Give the client its name from before.
+
+Nothing changes for a recycle bin without the attribute.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |   5 +
+ fs/smb/server/misc.c                    |  17 ++-
+ fs/smb/server/recycle.c                 | 167 ++++++++++++++++++++++++
+ fs/smb/server/recycle.h                 |  10 ++
+ fs/smb/server/smb2pdu.c                 |  10 +-
+ fs/smb/server/vfs.c                     |  39 +++++-
+ 6 files changed, 238 insertions(+), 10 deletions(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 4a4ae38d6..1ca3801b7 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -90,6 +90,11 @@ script can remove the files that were deleted a certain time ago.
+   and always works, also on a full disk.  If there is no space for a directory,
+   files are moved into the recycle bin itself.
+ * Clients cannot delete or rename the recycle bin itself.
++* If the directory has the attribute ``trusted.feather-hidden`` with any value,
++  clients do not see it.  It is left out of directory listings, there is nothing
++  at a path that leads into it, and whoever wants to use the name there, also in
++  other letters, gets STATUS_ACCESS_DENIED.  Whoever sets the attribute needs
++  another way to show, restore and really delete what is in there.
+ 
+ ``/sys/module/ksmbd/parameters/recycle_bin`` switches this off for all shares.
+ 
+diff --git a/fs/smb/server/misc.c b/fs/smb/server/misc.c
+index 529f5e9ae..fe57c4931 100644
+--- a/fs/smb/server/misc.c
++++ b/fs/smb/server/misc.c
+@@ -12,6 +12,7 @@
+ #include "misc.h"
+ #include "smb_common.h"
+ #include "connection.h"
++#include "recycle.h"
+ #include "vfs.h"
+ 
+ #include "mgmt/share_config.h"
+@@ -169,7 +170,7 @@ int parse_stream_name(char *filename, char **stream_name, int *s_type)
+ char *convert_to_nt_pathname(struct ksmbd_share_config *share,
+ 			     const struct path *path)
+ {
+-	char *pathname, *ab_pathname, *nt_pathname;
++	char *pathname, *ab_pathname, *nt_pathname, *name;
+ 	int share_path_len = share->path_sz;
+ 
+ 	pathname = kmalloc(PATH_MAX, KSMBD_DEFAULT_GFP);
+@@ -187,15 +188,23 @@ char *convert_to_nt_pathname(struct ksmbd_share_config *share,
+ 		goto free_pathname;
+ 	}
+ 
+-	nt_pathname = kzalloc(strlen(&ab_pathname[share_path_len]) + 2,
++	name = ab_pathname + share_path_len;
++	/*
++	 * It was deleted on the server while a client has it open.  The client
++	 * gets the name from before, as clients do not know the recycle bin.
++	 */
++	if (ksmbd_recycle_hides(share, path->dentry) && *name)
++		name = strchrnul(name + 1, '/');
++
++	nt_pathname = kzalloc(strlen(name) + 2,
+ 			      KSMBD_DEFAULT_GFP);
+ 	if (!nt_pathname) {
+ 		nt_pathname = ERR_PTR(-ENOMEM);
+ 		goto free_pathname;
+ 	}
+-	if (ab_pathname[share_path_len] == '\0')
++	if (!*name)
+ 		strcpy(nt_pathname, "/");
+-	strcat(nt_pathname, &ab_pathname[share_path_len]);
++	strcat(nt_pathname, name);
+ 
+ 	ksmbd_conv_path_to_windows(nt_pathname);
+ 
+diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
+index 9ef108a88..46f412f85 100644
+--- a/fs/smb/server/recycle.c
++++ b/fs/smb/server/recycle.c
+@@ -34,6 +34,9 @@
+ 
+ #define RECYCLE_BIN		"Recycle bin"
+ 
++/* A recycle bin with this attribute is hidden from clients */
++#define RECYCLE_HIDDEN		XATTR_TRUSTED_PREFIX "feather-hidden"
++
+ /* What follows the last dot is kept as the extension up to this length */
+ #define RECYCLE_EXT_MAX		16
+ 
+@@ -130,6 +133,170 @@ static struct dentry *recycle_get_bin(struct ksmbd_share_config *share)
+ 	return bin;
+ }
+ 
++/**
++ * ksmbd_recycle_is_bin_name() - check if this is the name of the recycle bin
++ * @name:	name
++ * @len:	its length
++ *
++ * Return:	true if it is exactly that name
++ */
++bool ksmbd_recycle_is_bin_name(const char *name, size_t len)
++{
++	return len == strlen(RECYCLE_BIN) && !memcmp(name, RECYCLE_BIN, len);
++}
++
++/* What a client could take for the recycle bin */
++static bool recycle_is_like(const char *name, size_t len)
++{
++	return len == strlen(RECYCLE_BIN) &&
++	       !strncasecmp(name, RECYCLE_BIN, len);
++}
++
++static bool recycle_is_hidden(struct dentry *bin)
++{
++	bool hidden;
++
++	if (!d_is_dir(bin))
++		return false;
++	scoped_with_kernel_creds()
++		hidden = vfs_getxattr(&nop_mnt_idmap, bin, RECYCLE_HIDDEN,
++				      NULL, 0) > 0;
++	return hidden;
++}
++
++/**
++ * ksmbd_recycle_hidden() - check if a share has a hidden recycle bin
++ * @share:	share
++ *
++ * Whoever sets the attribute has another way to show and to restore what is in
++ * there.  Without it, clients see the recycle bin as a directory.
++ *
++ * Return:	true if clients must not see it
++ */
++bool ksmbd_recycle_hidden(struct ksmbd_share_config *share)
++{
++	struct dentry *bin;
++	bool hidden;
++
++	if (!share->vfs_path.dentry)
++		return false;
++	bin = lookup_noperm_unlocked(&QSTR(RECYCLE_BIN),
++				     share->vfs_path.dentry);
++	if (IS_ERR(bin))
++		return false;
++	hidden = recycle_is_hidden(bin);
++	dput(bin);
++	return hidden;
++}
++
++/**
++ * ksmbd_recycle_hides_name() - check if clients must not use this name
++ * @share:	share
++ * @dir:	directory that would have the name in it
++ * @name:	new name in this directory
++ *
++ * In other letters it would be the same name for the client.
++ *
++ * Return:	true if the name is the one of a hidden recycle bin
++ */
++bool ksmbd_recycle_hides_name(struct ksmbd_share_config *share,
++			      const struct dentry *dir,
++			      const struct qstr *name)
++{
++	return dir == share->vfs_path.dentry &&
++	       recycle_is_like(name->name, name->len) &&
++	       ksmbd_recycle_hidden(share);
++}
++
++/**
++ * ksmbd_recycle_hides() - check if clients must not know a file
++ * @share:	share
++ * @dentry:	file or directory that was found by its name
++ *
++ * This looks at where the file is, not at the name that the client has sent:
++ * there are many ways to write a path.
++ *
++ * Return:	true if it is a hidden recycle bin, or something in it
++ */
++bool ksmbd_recycle_hides(struct ksmbd_share_config *share,
++			 struct dentry *dentry)
++{
++	struct dentry *root = share->vfs_path.dentry, *parent;
++	bool hides = false;
++
++	dget(dentry);
++	while (dentry != root && !IS_ROOT(dentry)) {
++		parent = dget_parent(dentry);
++		if (parent == root) {
++			struct name_snapshot name;
++
++			take_dentry_name_snapshot(&name, dentry);
++			hides = ksmbd_recycle_is_bin_name(name.name.name,
++							  name.name.len) &&
++				recycle_is_hidden(dentry);
++			release_dentry_name_snapshot(&name);
++		}
++		dput(dentry);
++		dentry = parent;
++	}
++	dput(dentry);
++	return hides;
++}
++
++/* A directory with the same name in other letters is not the recycle bin */
++static bool recycle_hides_component(struct ksmbd_share_config *share,
++				    const char *name, size_t len)
++{
++	struct dentry *other;
++	bool there;
++
++	if (!recycle_is_like(name, len) || !ksmbd_recycle_hidden(share))
++		return false;
++	if (ksmbd_recycle_is_bin_name(name, len))
++		return true;
++	other = lookup_noperm_unlocked(&QSTR_LEN(name, len),
++				       share->vfs_path.dentry);
++	if (IS_ERR(other))
++		return true;
++	there = d_is_positive(other);
++	dput(other);
++	return !there;
++}
++
++/**
++ * ksmbd_recycle_hides_path() - check if a path leads through the recycle bin
++ * @share:	share
++ * @name:	path relative to the share, as the client has sent it
++ *
++ * ksmbd_recycle_hides() finds the same, but only if there is such a file.  With
++ * this, the error does not tell either whether there is one, or a directory
++ * that is closed for the client.
++ *
++ * Return:	true if a component at the root is a hidden recycle bin
++ */
++bool ksmbd_recycle_hides_path(struct ksmbd_share_config *share,
++			      const char *name)
++{
++	unsigned int depth = 0;
++
++	while (*name) {
++		size_t len = strcspn(name, "/");
++
++		if (len == 2 && !strncmp(name, "..", 2)) {
++			if (depth)
++				depth--;
++		} else if (len && !(len == 1 && *name == '.')) {
++			if (!depth && recycle_hides_component(share, name, len))
++				return true;
++			depth++;
++		}
++		name += len;
++		if (*name)
++			name++;
++	}
++	return false;
++}
++
+ /**
+  * ksmbd_recycle_name_in_bin() - check if a name leads into the recycle bin
+  * @share:	share
+diff --git a/fs/smb/server/recycle.h b/fs/smb/server/recycle.h
+index 7ea4acbc1..db580b201 100644
+--- a/fs/smb/server/recycle.h
++++ b/fs/smb/server/recycle.h
+@@ -15,6 +15,7 @@ struct ksmbd_recycle;
+ struct ksmbd_share_config;
+ struct ksmbd_work;
+ struct path;
++struct qstr;
+ 
+ /**
+  * struct ksmbd_recycle_replace - a file that a rename is about to replace
+@@ -30,6 +31,15 @@ struct ksmbd_recycle_replace {
+ 	bool			replaces;
+ };
+ 
++bool ksmbd_recycle_is_bin_name(const char *name, size_t len);
++bool ksmbd_recycle_hidden(struct ksmbd_share_config *share);
++bool ksmbd_recycle_hides_name(struct ksmbd_share_config *share,
++			      const struct dentry *dir,
++			      const struct qstr *name);
++bool ksmbd_recycle_hides(struct ksmbd_share_config *share,
++			 struct dentry *dentry);
++bool ksmbd_recycle_hides_path(struct ksmbd_share_config *share,
++			      const char *name);
+ bool ksmbd_recycle_name_in_bin(struct ksmbd_share_config *share,
+ 			       const char *name);
+ int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp,
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index b128497be..7755e0c2b 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -4448,6 +4448,8 @@ struct smb2_query_dir_private {
+ 
+ 	struct ksmbd_dir_info	*d_info;
+ 	int			info_level;
++	/* the root of a share, and clients must not see its recycle bin */
++	bool			hide_bin;
+ };
+ 
+ static int process_query_dir_entries(struct smb2_query_dir_private *priv)
+@@ -4631,6 +4633,8 @@ static bool __query_dir(struct dir_context *ctx, const char *name, int namlen,
+ 	if (ksmbd_share_veto_filename_len(priv->work->tcon->share_conf, name,
+ 					  namlen))
+ 		return true;
++	if (priv->hide_bin && ksmbd_recycle_is_bin_name(name, namlen))
++		return true;
+ 	if (!match_pattern(name, namlen, priv->search_pattern))
+ 		return true;
+ 
+@@ -4790,6 +4794,10 @@ int smb2_query_dir(struct ksmbd_work *work)
+ 	query_dir_private.work			= work;
+ 	query_dir_private.search_pattern	= srch_ptr;
+ 	query_dir_private.dir_fp		= dir_fp;
++	query_dir_private.hide_bin		=
++		dir_fp->filp->f_path.dentry ==
++			work->tcon->share_conf->vfs_path.dentry &&
++		ksmbd_recycle_hidden(work->tcon->share_conf);
+ 	query_dir_private.d_info		= &d_info;
+ 	query_dir_private.info_level		= req->FileInformationClass;
+ 	dir_fp->readdir_data.private		= &query_dir_private;
+@@ -6656,7 +6664,7 @@ static int smb2_create_link(struct ksmbd_work *work,
+ 			goto out;
+ 	}
+ 	rc = ksmbd_vfs_link(work, target_name, link_name);
+-	if (rc)
++	if (rc && rc != -EACCES)
+ 		rc = -EINVAL;
+ out:
+ 
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index e4c09c854..ab6a18bf8 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -817,7 +817,12 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 		goto out2;
+ 	}
+ 
+-	err = ksmbd_rules_allow(work->tcon, old_path, FILE_DELETE_LE);
++	if (ksmbd_recycle_hides_name(share_conf, new_path.dentry, &new_last))
++		err = -EACCES;
++	else if (ksmbd_recycle_hides(share_conf, new_path.dentry))
++		err = -ENOENT;
++	else
++		err = ksmbd_rules_allow(work->tcon, old_path, FILE_DELETE_LE);
+ 	if (!err)
+ 		err = ksmbd_rules_allow(work->tcon, &new_path,
+ 					FILE_WRITE_DATA_LE);
+@@ -1410,8 +1415,18 @@ int __ksmbd_vfs_kern_path(struct ksmbd_work *work, char *filepath,
+ 	size_t path_len, remain_len;
+ 	int err;
+ 
++	if (ksmbd_recycle_hides_path(share_conf, filepath))
++		return -ENOENT;
++
+ retry:
+ 	err = ksmbd_vfs_path_lookup(share_conf, filepath, flags, path, do_lock);
++	if (!err && ksmbd_recycle_hides(share_conf, path->dentry)) {
++		if (do_lock)
++			ksmbd_vfs_kern_path_unlock(path);
++		else
++			path_put(path);
++		return -ENOENT;
++	}
+ 	if (!err || err != -ENOENT || !caseless)
+ 		return err;
+ 
+@@ -1430,9 +1445,18 @@ int __ksmbd_vfs_kern_path(struct ksmbd_work *work, char *filepath,
+ 		if (filename_len == 0)
+ 			break;
+ 
+-		err = ksmbd_vfs_lookup_in_dir(&parent_path, filename,
+-					      filename_len,
+-					      work->conn->um);
++		/*
++		 * Here this is a directory that only has the name of the hidden
++		 * recycle bin in other letters, see above.  Do not take the
++		 * recycle bin for it.
++		 */
++		if (ksmbd_recycle_hides_name(share_conf, parent_path.dentry,
++					     &QSTR_LEN(filename, filename_len)))
++			err = 0;
++		else
++			err = ksmbd_vfs_lookup_in_dir(&parent_path, filename,
++						      filename_len,
++						      work->conn->um);
+ 		path_put(&parent_path);
+ 		if (err)
+ 			goto out;
+@@ -1537,7 +1561,12 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
+-	err = ksmbd_rules_allow(work->tcon, path, FILE_WRITE_DATA_LE);
++	if (ksmbd_recycle_hides_name(share_conf, path->dentry, &last))
++		err = -EACCES;
++	else if (ksmbd_recycle_hides(share_conf, path->dentry))
++		err = -ENOENT;
++	else
++		err = ksmbd_rules_allow(work->tcon, path, FILE_WRITE_DATA_LE);
+ 	if (err) {
+ 		path_put(path);
+ 		return ERR_PTR(err);

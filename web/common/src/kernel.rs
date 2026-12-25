@@ -372,6 +372,13 @@ pub fn is_over(s: &UnixStream) -> bool {
     unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
 }
 
+/// Something has arrived, or the other side is gone
+pub fn has_news(s: &UnixStream) -> bool {
+    let mut b = [0u8];
+    // SAFETY: pointer and length describe `b`.
+    unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) >= 0 }
+}
+
 /// The user at the other end of a connection
 pub fn peer(s: &UnixStream) -> Option<u32> {
     let mut p = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };

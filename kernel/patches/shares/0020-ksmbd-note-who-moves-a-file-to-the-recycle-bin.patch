@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: featherNAS shares <shares@feathernas.invalid>
-Date: Fri, 25 Dec 2026 10:00:17 +0000
+Date: Fri, 25 Dec 2026 11:30:57 +0000
 Subject: [PATCH] ksmbd: note who moves a file to the recycle bin
 
 With many users in one bin, nobody can tell who has deleted a file. In a
@@ -22,11 +22,11 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  2 files changed, 76 insertions(+), 1 deletion(-)
 
 diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
-index 0a7f0e2b8..02c88e624 100644
+index 1ca3801b7..704b19c1f 100644
 --- a/Documentation/filesystems/smb/ksmbd.rst
 +++ b/Documentation/filesystems/smb/ksmbd.rst
-@@ -82,6 +82,11 @@ script can remove the files that were deleted a certain time ago.
-   STATUS_ACCESS_DENIED.
+@@ -77,6 +77,11 @@ script can remove the files that were deleted a certain time ago.
+ * A file that a client deletes in the recycle bin is really deleted.
  * Empty directories are really deleted.  Overwriting or truncating a file is not
    deleting it.  A named stream is deleted without a trace.
 +* The file gets the attribute ``trusted.feather``: three big endian numbers of
@@ -38,12 +38,12 @@ index 0a7f0e2b8..02c88e624 100644
    like the lock file of a word processor, and is really deleted, unless it has
    been renamed.
 diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
-index f3fa87d69..ecdb36b1b 100644
+index 46f412f85..aa3180f62 100644
 --- a/fs/smb/server/recycle.c
 +++ b/fs/smb/server/recycle.c
-@@ -34,6 +34,9 @@
- 
- #define RECYCLE_BIN		"Recycle bin"
+@@ -37,6 +37,9 @@
+ /* A recycle bin with this attribute is hidden from clients */
+ #define RECYCLE_HIDDEN		XATTR_TRUSTED_PREFIX "feather-hidden"
  
 +/* Who has deleted a file, see struct recycle_mark */
 +#define RECYCLE_MARK		XATTR_TRUSTED_PREFIX "feather"
@@ -51,7 +51,7 @@ index f3fa87d69..ecdb36b1b 100644
  /* What follows the last dot is kept as the extension up to this length */
  #define RECYCLE_EXT_MAX		16
  
-@@ -57,6 +60,20 @@ enum recycle_op {
+@@ -60,6 +63,20 @@ enum recycle_op {
  	RECYCLE_LINK,		/* add a hard link, the caller removes the file */
  };
  
@@ -72,7 +72,7 @@ index f3fa87d69..ecdb36b1b 100644
  /* A directory between the root of the share and the file */
  struct recycle_dir {
  	struct list_head	list;
-@@ -787,6 +804,54 @@ static struct dentry *recycle_target_dir(struct recycle_ctx *ctx, int flat)
+@@ -889,6 +906,54 @@ static struct dentry *recycle_target_dir(struct recycle_ctx *ctx, int flat)
  	return target;
  }
  
@@ -127,7 +127,7 @@ index f3fa87d69..ecdb36b1b 100644
  /* Move or link the file into @target.  Both parents are locked. */
  static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
  			 struct dentry *target, enum recycle_op op,
-@@ -803,6 +868,7 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
+@@ -905,6 +970,7 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
  	if (IS_ERR(new))
  		return PTR_ERR(new);
  
@@ -135,7 +135,7 @@ index f3fa87d69..ecdb36b1b 100644
  	if (op == RECYCLE_LINK) {
  		err = vfs_link(ctx->file, ctx->idmap, dir, new, NULL);
  		if (!err)
-@@ -822,6 +888,8 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
+@@ -924,6 +990,8 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
  
  		err = vfs_rename(&rd);
  	}
@@ -144,7 +144,7 @@ index f3fa87d69..ecdb36b1b 100644
  	dput(new);
  	return err;
  }
-@@ -1120,9 +1188,11 @@ static void recycle_undo_link(struct vfsmount *mnt,
+@@ -1265,9 +1333,11 @@ static void recycle_undo_link(struct vfsmount *mnt,
  		if (!ksmbd_vfs_lock_parent(parent, rep->copy)) {
  			if (!d_unhashed(rep->copy) &&
  			    is_subdir(rep->copy, rep->bin) &&

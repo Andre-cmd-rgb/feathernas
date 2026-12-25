@@ -151,7 +151,10 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 
 The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
-cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once.
+cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once. If
+folders with rules of their own are left, the result of the job is `{"ask":"...?","bins":["Films"]}`: the question, and the shared folders that it is
+about. After a yes the page sends `bin empty sure Films`. That deletes only folders with rules, and only there: the question may be answered hours later, or
+on another page. Without `bins` there is no button.
 
 ### Deleting, and taking it back
 **One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits
@@ -259,7 +262,9 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 | Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
 | Upload | Into a file without a name (`O_TMPFILE`) that gets one when all of it is on the disk. If the connection or the power is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
 | Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
-| Who deletes something | `feather-ctl marks`, started by the helper before it gives its rights away, writes it on the thing, see `feather-ctl/src/marks.rs`. It keeps one right of root for that (`CAP_SYS_ADMIN`) and seccomp leaves it 26 calls: talk to the helper, attributes, memory. If it does not answer, things are deleted without a name |
+| 30 days | The daily tidying (`tidy_bins` in `ops.rs`) deletes a file 30 days after its note says that it came into the bin. What is unsure stays: a file without a note, and everything in a folder that the tidying sees for the first time, waits 30 days from then on. For that it writes the same note, without a name if nobody knows it. If it cannot, nothing is deleted. The clock has to be right, too |
+| Hiding the bin | `feather-ctl` gives the bin of each share on a data disk the attribute `trusted.feather-hidden` when it writes `state.json`, see `kernel/patches/shares`. `bin` in `state.json` is only true for those |
+| Who deletes something | `feather-ctl marks`, started by the helper before it gives its rights away, writes it on the thing, see `feather-ctl/src/marks.rs`. It keeps one right of root for that (`CAP_SYS_ADMIN`) and seccomp leaves it 26 calls: talk to the helper, attributes, memory. If it does not answer, things are deleted without a name. If it is gone, the helper starts again as soon as nobody needs it |
 | Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
 | Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |

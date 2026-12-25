@@ -195,7 +195,7 @@ def main():
     logdir = f"/tmp/stress-{os.getpid()}"
     os.makedirs(logdir)
     srv(f"cd '{PATH}' && find . -mindepth 1 -maxdepth 1 ! -name '{BIN}' -exec rm -rf {{}} + ; "
-        f"find './{BIN}' -mindepth 1 -maxdepth 1 -exec rm -rf {{}} + ; dmesg -C")
+        f"find './{BIN}' -mindepth 1 -maxdepth 1 -exec rm -rf {{}} + ; setfattr -n trusted.feather-hidden -v 1 './{BIN}'; dmesg -C")
     if SHARE == "Small":  # Leave little room, so that the disk gets full all the time
         srv(f"head -c 12500000 /dev/zero > {PATH}/fill; sync")
     c = Client("anna")

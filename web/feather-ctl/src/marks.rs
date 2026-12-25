@@ -25,16 +25,16 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NAME: &CStr = c"trusted.feather";
 const SIZE: usize = 12;
 /// So long can a disk need between the note and the move. In that time nobody starts an older version
 const TOGETHER: i64 = 100;
-/// Longer than this nobody waits for a name. Then it goes on without, for a while
+/// Longer than this nobody waits for a name. Then it goes on without, until the disk has answered
 const PATIENCE: Duration = Duration::from_secs(10);
-const PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Mark {
@@ -108,6 +108,8 @@ impl Event {
 pub fn deleted(own: Option<Mark>, s: &Stat, up: Option<Event>) -> (u32, i64) {
     match (own.filter(|m| m.counts(s)), up) {
         (Some(m), up) if up.is_none_or(|u| i64::from(m.at) >= u.since) => (m.who, m.day.into()),
+        // Deleted before the whole folder was, or after it by a clock that was behind. Nothing tells which one it is
+        (Some(m), Some(u)) if m.who != u.who => (0, u.day),
         // It was in the folder already. Whatever came later says something about itself, or nobody knows it
         (_, Some(u)) if s.changed.0 <= u.since => (u.who, u.day),
         _ => (0, s.changed.0),
@@ -167,7 +169,17 @@ const MOST: usize = 64 * 1024;
 struct Link {
     s: UnixStream,
     count: u32,
-    pause: Option<Instant>,
+    /// It has not answered in time. Nobody waits again before that answer is there
+    owes: bool,
+    /// It has worked. One that never did, as in an emulator without seccomp, would not do so the next time either. If it is gone after that, the file helper starts again as soon as nobody needs it, see `is_gone`
+    worked: bool,
+}
+
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// The process has ended, although it works here. Only the start of the file helper can start another one
+pub fn is_gone() -> bool {
+    GONE.load(Relaxed) && LINK.get().is_some_and(|l| l.lock().unwrap_or_else(|e| e.into_inner()).worked)
 }
 
 static LINK: OnceLock<Mutex<Link>> = OnceLock::new();
@@ -182,8 +194,13 @@ pub fn start(env: &crate::env::Env) -> io::Result<()> {
     c.spawn()?;
     mine.set_read_timeout(Some(PATIENCE))?;
     mine.set_write_timeout(Some(PATIENCE))?;
-    let _ = LINK.set(Mutex::new(Link { s: mine, count: 0, pause: None }));
-    Ok(())
+    let mut link = Link { s: mine, count: 0, owes: false, worked: false };
+    // Whether it works here at all
+    let r = link.ask(&Dir::top(Path::new("/"))?, GET, Mark::default(), &[b"."]).map(drop);
+    link.worked = r.is_ok();
+    GONE.store(r.is_err(), Relaxed);
+    let _ = LINK.set(Mutex::new(link));
+    r
 }
 
 /// `feather-ctl marks`. Its only input is the socket from `start`
@@ -266,14 +283,20 @@ fn ask(d: &Dir, word: u8, m: Mark, names: &[&[u8]]) -> Vec<Option<Mark>> {
     let mut link = link.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = vec![];
     for some in names.chunks(MANY) {
-        if link.pause.is_some_and(|p| p.elapsed() < PAUSE) {
+        if GONE.load(Relaxed) || (link.owes && !kernel::has_news(&link.s)) {
             break;
         }
-        match link.ask(d, word, m, some) {
-            Ok(a) => all.extend(a.chunks(SIZE).map(|b| Mark::from(b).filter(|m| *m != Mark::default()))),
+        let r = link.ask(d, word, m, some);
+        link.owes = r.as_ref().is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        match r {
+            Ok(a) => {
+                link.worked = true;
+                all.extend(a.chunks(SIZE).map(|b| Mark::from(b).filter(|m| *m != Mark::default())));
+            }
             Err(e) => {
                 log!("feather-ctl files: goes on without the names of who has deleted something: {e}");
-                link.pause = Some(Instant::now());
+                GONE.store(!link.owes, Relaxed);
+                break;
             }
         }
     }
@@ -324,7 +347,8 @@ mod tests {
         // A folder in one piece, and what is in it
         let e = event(mark(7, T, T), &dir(T, T - DAY), None);
         assert_eq!(deleted(None, &file(T - 40 * DAY), e), (7, T));
-        assert_eq!(deleted(mark(8, T - DAY, T - DAY), &file(T - DAY), e), (7, T), "an older mark from another deletion");
+        assert_eq!(deleted(mark(8, T - DAY, T - DAY), &file(T - DAY), e), (0, T), "deleted once before by 8, or later with a clock that is behind");
+        assert_eq!(deleted(mark(7, T - DAY, T - DAY), &file(T - DAY), e), (7, T), "in both cases it was 7");
         // Deleted later into the same place
         assert_eq!(deleted(mark(9, T + DAY, T + DAY), &file(T + DAY), e), (9, T + DAY));
         assert_eq!(deleted(None, &file(T + DAY), e), (0, T + DAY), "that was not 7");
@@ -364,7 +388,7 @@ mod tests {
         let d = Dir::top(&top).unwrap();
         let (mine, mut theirs) = UnixStream::pair().unwrap();
         let t = std::thread::spawn(move || while let Ok(true) = one(&mut theirs) {});
-        let mut link = Link { s: mine, count: u32::MAX, pause: None };
+        let mut link = Link { s: mine, count: u32::MAX, owes: false, worked: false };
         let m = Mark { who: 1, day: 2, at: 3 };
         let names: [&[u8]; 5] = ["a\u{e9}".as_bytes(), b"sub", b"../x", b"nothing", b"."];
         let set = link.ask(&d, SET, m, &names[..4]).unwrap();

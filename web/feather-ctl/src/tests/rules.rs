@@ -428,3 +428,58 @@ fn the_bin_is_only_closed_never_opened() {
     assert_eq!(get("Recycle bin/Twin (3)"), (None, None, Write));
     assert!(rules::walk(&top, "Recycle bin/Twin").unwrap().pop().unwrap().1.level(Some(rules::HELPER)) == Write);
 }
+/// A yes to the question about folders with rules is about nothing else, however late it comes
+#[test]
+fn a_yes_is_only_for_what_was_asked() {
+    use feather_common::rules::FILES;
+    use std::os::unix::fs::chown;
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("yes");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    for s in ["Films", "Photos", "Docs"] {
+        t.run(&format!("share|add|{s}|anna=write"), "").unwrap();
+    }
+    let at = |p: &str| t.0.path("/srv/data").join(p.replacen('/', "/Recycle bin/", 1));
+    let put = |p: &str, rules: bool| {
+        fs::create_dir_all(at(p).parent().unwrap()).unwrap();
+        fs::write(at(p), "x").unwrap();
+        for d in at(p).ancestors().take_while(|d| !d.ends_with("data")) {
+            chown(d, Some(FILES), Some(FILES)).unwrap();
+        }
+        chown(at(p).parent().unwrap(), Some(if rules { 0 } else { FILES }), None).unwrap();
+    };
+    put("Films/Private/a", true);
+    put("Films/Around/Closed/b", true);
+    put("Photos/Screenshots/c", false);
+    put("Docs/Secret/d", true);
+    let bins = || t.json("job").get("result").get("bins").items().iter().map(|b| b.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // Only one of them, by its own window
+    t.run("share|empty-bin|Films", "").unwrap();
+    assert_eq!(bins(), ["Films"]);
+    // Somebody else deletes things before the yes comes
+    put("Films/new.txt", false);
+    put("Films/Trip/new.txt", false);
+    fs::create_dir(at("Films/Empty")).unwrap();
+    chown(at("Films/Empty"), Some(FILES), Some(FILES)).unwrap();
+    assert_eq!(t.run("bin|empty|sure|Films", "").unwrap(), "2 files deleted from the recycle bin.");
+    assert!(!at("Films/Private").exists() && !at("Films/Around").exists());
+    assert!(at("Films/new.txt").exists() && at("Films/Trip/new.txt").exists() && at("Films/Empty").exists(), "nobody was asked about these");
+    assert!(at("Photos/Screenshots/c").exists() && at("Docs/Secret/d").exists(), "nor about the other folders");
+    // All of them: only those that have such a folder are named
+    put("Films/Private/a", true);
+    t.run("bin|empty", "").unwrap();
+    let mut b = bins();
+    b.sort();
+    assert_eq!(b, ["Docs", "Films"]);
+    assert!(!at("Photos/Screenshots").exists() && !at("Films/new.txt").exists());
+    // One that is not there: nothing is touched
+    assert!(t.run("bin|empty|sure|Films|Gone", "").is_err() && at("Films/Private/a").exists());
+    assert_eq!(t.run("bin|empty|sure|Films|Docs", "").unwrap(), "2 files deleted from the recycle bin.");
+    assert!(!at("Films/Private").exists() && !at("Docs/Secret").exists());
+}

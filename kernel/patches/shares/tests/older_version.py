@@ -23,7 +23,7 @@ def content():
 
 
 def new():
-    srv(f"cd {BASE} && find . -mindepth 1 -maxdepth 1 ! -name '{BIN}' -exec rm -rf {{}} + ; rm -rf '{BIN}'/*")
+    srv(f"cd {BASE} && find . -mindepth 1 -maxdepth 1 ! -name '{BIN}' -exec rm -rf {{}} + ; rm -rf '{BIN}'/*; setfattr -n trusted.feather-hidden -v 1 '{BIN}'")
     for who in PEOPLE:
         c = Client(who)
         c.mkdir("Files", who)

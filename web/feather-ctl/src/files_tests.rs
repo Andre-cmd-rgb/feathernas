@@ -460,6 +460,27 @@ fn what_was_deleted() {
     assert!(n.ask(&ask(Word::Deleted, "Nothing", "")).1.is_err());
 }
 
+/// The same name in other letters is a folder like any other. Beside a recycle bin, nothing new can get it
+#[test]
+fn a_folder_that_only_looks_like_the_bin() {
+    let n = Nas::new("looks");
+    n.put("Photos/recycle bin/a", "a");
+    n.put("Photos/x", "x");
+    assert!(n.list("Photos", "").unwrap().contains("recycle bin") && n.list("Photos", "recycle bin").unwrap().contains("a"));
+    for (from, to) in [("x", "recycle BIN"), ("Recycle bin", "y"), ("recycle bin", "Recycle bin")] {
+        assert!(n.with_name(Word::Rename, "Photos", from, to).is_err(), "{from} to {to}");
+    }
+    assert!(n.ask(&ask(Word::Folder, "Photos", "RECYCLE bin")).1.is_err());
+    n.upload("Photos", "recycle bin/b", b"b", how::NEW).unwrap();
+    n.with_name(Word::Rename, "Photos", "recycle bin", "Old things").unwrap();
+    assert_eq!((n.text("Photos/Old things/a"), n.text("Photos/Old things/b")), ("a".into(), "b".into()));
+    fs::rename(n.at("Photos/Old things"), n.at("Photos/RECYCLE BIN")).unwrap();
+    n.delete("Photos", "", &["RECYCLE BIN"], true).1.unwrap();
+    assert_eq!(n.tree("Photos/Recycle bin"), ["RECYCLE BIN/", "RECYCLE BIN/a", "RECYCLE BIN/b"]);
+    n.back("Recycle bin/RECYCLE BIN", "RECYCLE BIN", false).unwrap();
+    assert!(n.has("Photos/RECYCLE BIN/a") && n.has("Photos/Recycle bin"));
+}
+
 /// Who it was: noted at the moment of the deletion, gone when it is back, and never a guess
 #[test]
 fn who_has_deleted_it() {
@@ -506,6 +527,13 @@ fn who_has_deleted_it() {
     n.back("Recycle bin/a", "a", false).unwrap();
     n.back("Recycle bin/Trip/in", "Trip/in", false).unwrap();
     assert_eq!((mark("Photos/a"), mark("Photos/Trip/in")), (None, None));
+    // What was deleted one by one before, and comes back with its folder
+    n.put("Photos/Again/deep/1", "x");
+    del("Again/deep", &["1"], 7);
+    fs::remove_dir_all(n.at("Photos/Again")).unwrap();
+    assert!(mark("Photos/Recycle bin/Again/deep/1").is_some());
+    n.back("Recycle bin/Again", "Again", false).unwrap();
+    assert_eq!(mark("Photos/Again/deep/1"), None);
     // A file that is replaced by an upload
     let mut t = n.start(&ask(Word::New, "Photos", ""), None);
     all(&mut t).1.unwrap();
