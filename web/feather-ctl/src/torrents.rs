@@ -288,7 +288,7 @@ pub fn enter(env: &Env) -> Res<String> {
     let _ = fs::write("/proc/self/oom_score_adj", "800");
     // The network that belongs to the choice of the owner, or nothing starts
     crate::world::enter(env)?;
-    let world = World { root: env.path("/run/feather/part/torrents/world"), uid, gid, files: 512, memory: 160 << 20 };
+    let world = World { root: env.path(torrents::WORLD), uid, gid, files: 512, memory: 160 << 20 };
     let args = [c"transmission-daemon", c"-f", c"-g", c"/state"];
     let e = world.become_program(c"/bin/transmission-daemon", &args, &[c"TR_SAVE_VERSION_FORMAT=5", c"HOME=/state", c"CURL_CA_BUNDLE=/etc/ssl/cert.pem"]);
     Err(format!("Transmission could not be started: {e}").into())

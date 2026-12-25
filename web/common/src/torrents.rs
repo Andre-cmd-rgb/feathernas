@@ -13,8 +13,10 @@ pub const USER: &str = "feather-torrents";
 /// On the disks, in no shared folder. The file helper gets in with the group of all shared files. Each way that torrents can go
 /// (`Way`) has a folder of its own in it, with `state`, `files` and `list`
 pub const HOME: &str = "/srv/data/.feather/torrents";
-/// Where Transmission listens for `featherd`, and only for it
-pub const SOCKET: &str = "run/feather/torrents/run/rpc.sock";
+/// All that Transmission ever sees, in the RAM disk of its part
+pub const WORLD: &str = "/run/feather/part/torrents/world";
+/// In there: where it listens for `featherd`, and only for it
+pub const SOCKET: &str = "run/rpc.sock";
 pub const CONF: &str = "/etc/feather/torrents.conf";
 /// One word: which way torrents go. Written by `feather-ctl vpn` only. Without it nothing starts
 pub const NETWORK: &str = "/etc/feather/torrents.network";
