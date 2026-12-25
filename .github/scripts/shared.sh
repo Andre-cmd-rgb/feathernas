@@ -2,9 +2,10 @@
 # shared.sh get NAME...      unpacks what an earlier run on any branch has built from exactly the same input. NAME = kind and key:
 #                            packages-KEY   the finished packages of the system and its compiler
 #                            kernels-KEY    the two kernels, finished
+#                            web-KEY        the web programs
 #                            Prints an output for each kind, true or false. Then nothing of that is built again
 # shared.sh put DIR KIND...  packs what this run had to build itself, for the others
-# Env: WORK. The keys: buildroot.sh keys and kernels.sh key. Never used for a release
+# Env: WORK, WEB_DIST. The keys: buildroot.sh keys, kernels.sh key, web.sh key. Never used for a release
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -34,7 +35,9 @@ get)
 	mkdir -p "$WORK"
 	said=$(mktemp -d) all=()
 	for name; do
-		take "${name%%-*}" "$name" "$WORK" > "$said/${name%%-*}" &
+		to=$WORK
+		case ${name%%-*} in web) to=$WEB_DIST ;; esac
+		take "${name%%-*}" "$name" "$to" > "$said/${name%%-*}" &
 		all+=($!)
 	done
 	for p in "${all[@]}"; do wait "$p"; done
@@ -52,9 +55,10 @@ put)
 			(cd "$WORK" && tar -I 'zstd -3 -T0' -cf "$to/$kind.tar.zst" br tree dl/feather-tools buildroot-*.tar.xz)
 			;;
 		kernels) bash "$repo/.github/scripts/kernels.sh" pack "$to/$kind.tar.zst" ;;
+		web) tar -C "$WEB_DIST" -I 'zstd -3' -cf "$to/$kind.tar.zst" . ;;
 		esac
 	done
 	ls -lh "$to"
 	;;
-*) sed -n '2,8s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,9s/^# *//p' "$0"; exit 2 ;;
 esac

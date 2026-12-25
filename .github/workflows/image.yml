@@ -149,6 +149,7 @@ jobs:
         run: |
           bash .github/scripts/buildroot.sh keys | tee -a "$GITHUB_OUTPUT"
           bash .github/scripts/kernels.sh key | tee -a "$GITHUB_OUTPUT"
+          bash .github/scripts/web.sh key | tee -a "$GITHUB_OUTPUT"
       - name: Finished packages from last time
         id: packages
         if: ${{ !inputs.clean }}
@@ -166,9 +167,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KERNELS: kernels-${{ steps.keys.outputs.kernels }}
+          WEB: web-${{ steps.keys.outputs.web }}
           PACKAGES: ${{ steps.packages.outputs.cache-hit != 'true' && format('packages-{0}', steps.keys.outputs.packages) || '' }}
         run: |
-          bash .github/scripts/shared.sh get "$KERNELS" ${PACKAGES:+"$PACKAGES"} | tee -a "$GITHUB_OUTPUT"
+          bash .github/scripts/shared.sh get "$KERNELS" "$WEB" ${PACKAGES:+"$PACKAGES"} | tee -a "$GITHUB_OUTPUT"
           [ -n "$PACKAGES" ] || echo packages=true >> "$GITHUB_OUTPUT"
       - name: Compiler for the NAS from last time
         id: toolchain
@@ -200,8 +202,10 @@ jobs:
         if: ${{ steps.shared.outputs.kernels != 'true' }}
         run: bash .github/scripts/kernels.sh start
       - name: Rust
+        if: ${{ steps.shared.outputs.web != 'true' }}
         run: bash .github/scripts/rust.sh
       - name: Web programs
+        if: ${{ steps.shared.outputs.web != 'true' }}
         run: bash .github/scripts/web.sh arm "$WEB_DIST"
       - name: Compiler for the NAS
         if: ${{ steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
@@ -229,9 +233,9 @@ jobs:
 
       # --- For later runs, on this and on other branches ---
       - name: Put aside what was new
-        if: ${{ !inputs.clean && !(steps.shared.outputs.packages == 'true' && steps.shared.outputs.kernels == 'true') }}
+        if: ${{ !inputs.clean && !(steps.shared.outputs.packages == 'true' && steps.shared.outputs.kernels == 'true' && steps.shared.outputs.web == 'true') }}
         env:
-          NEW: ${{ steps.shared.outputs.packages != 'true' && 'packages' || '' }} ${{ steps.shared.outputs.kernels != 'true' && 'kernels' || '' }}
+          NEW: ${{ steps.shared.outputs.packages != 'true' && 'packages' || '' }} ${{ steps.shared.outputs.kernels != 'true' && 'kernels' || '' }} ${{ steps.shared.outputs.web != 'true' && 'web' || '' }}
         run: xargs bash .github/scripts/shared.sh put aside <<< "$NEW"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
@@ -246,6 +250,14 @@ jobs:
         with:
           name: kernels-${{ steps.keys.outputs.kernels }}
           path: aside/kernels.tar.zst
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.clean && steps.shared.outputs.web != 'true' }}
+        with:
+          name: web-${{ steps.keys.outputs.web }}
+          path: aside/web.tar.zst
           overwrite: true
           compression-level: 0
           retention-days: 14
