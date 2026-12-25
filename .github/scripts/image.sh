@@ -1,5 +1,6 @@
 #!/bin/bash
-# image.sh system                the root file system (rootfs/build.sh), with the web programs from $WEB_DIST
+# image.sh system                the root file system (rootfs/build.sh), with the web programs from $WEB_DIST.
+#                               SIZES=no: without sizes.txt, "both" makes it then
 # image.sh board                 the image for the NAS, with its size limit
 # image.sh emulator              the same system with the emulator's kernel
 # image.sh emulator-kernel       only that kernel
@@ -19,7 +20,7 @@ system)
 	done
 	bash rootfs/build.sh || failed "Root file system" "does not build"
 	[ ! -e "$WORK/br/target/usr/share/feather/authorized_keys" ] || failed "Root file system" "somebody's SSH key is in the image"
-	passed "Root file system" "$(stat -c %s "$OUT/rootfs.cpio.xz") bytes compressed"
+	passed "Root file system" "$(stat -c %s "$OUT/rootfs.cpio") bytes"
 	;;
 board)
 	image=$OUT/feathernas-$VERSION.uimg
@@ -46,20 +47,21 @@ emulator)
 	x=$(mktemp -d) key=usr/share/feather/authorized_keys
 	install -D -m 644 "$WORK/tests/id.pub" "$x/$key"
 	{ cat "$OUT/rootfs.cpio"; (cd "$x" && echo "$key" | cpio -o -H newc -R 0:0 --quiet); } > "$OUT/test/rootfs.cpio"
-	cp "$OUT/sizes.txt" "$OUT/test/"
 	rm -rf "$x"
-	# One of the tests looks at the unpacked system
-	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/$key"
 	export OUT=$OUT/test
 	[ "${KERNELS_READY:-}" ] || bash "$0" emulator-kernel
 	bash rootfs/image.sh "$KERNEL_SRC" "$KERNEL_QEMU" arm/versatile-pb.dtb "$OUT/emulator.uimg" || failed "Emulator image" "does not build"
 	passed "Image for the emulator" "$(stat -c %s "$OUT/emulator.uimg") bytes"
 	;;
 both)
-	bash "$0" emulator > /tmp/emulator-image.log 2>&1 &
 	r=0
+	bash "$0" emulator > /tmp/emulator-image.log 2>&1 &
+	emulator=$!
+	[ -s "$OUT/sizes.txt" ] || bash rootfs/build.sh sizes > /dev/null &
+	sizes=$!
 	bash "$0" board || r=1
-	wait $! || r=1
+	wait $emulator || r=1
+	wait $sizes || r=1
 	cat /tmp/emulator-image.log
 	exit $r
 	;;
@@ -67,7 +69,9 @@ pack)
 	# What the test jobs need: the image, its throwaway key, and the parts of the unpacked system that a test reads
 	to=$2
 	mkdir -p "$to"
-	cp "$OUT/test/emulator.uimg" "$OUT/test/sizes.txt" "$to/"
+	cp "$OUT/test/emulator.uimg" "$to/"
+	# One of the tests looks at the unpacked system
+	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/usr/share/feather/authorized_keys"
 	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
 	;;
 test)
@@ -86,5 +90,5 @@ report)
 	[ $r = 0 ] || failed "Emulator tests" "$result"
 	passed "Emulator tests" "$result"
 	;;
-*) sed -n '2,10s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,11s/^# *//p' "$0"; exit 2 ;;
 esac

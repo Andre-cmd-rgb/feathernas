@@ -57,7 +57,8 @@ aside while it runs. The tests that only need such a NAS go on from there, which
 make their own, see `FROM_SCRATCH`. The slowest one waits 25 minutes in real time until the NAS gives up on a bad update.
 
 **What branches share:** finished packages and compiled kernels, by a key of everything that they are made from (`shared.sh`). Never
-used for a release.
+used for a release. Of the packages only those are built again whose files in `rootfs/` have changed (a list of checksums in
+`rootfs/build.sh`); what is only added to them (`overlay`, `users.txt`, `post-build.sh`) builds nothing again.
 
 **The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
 - **2026.12.24.4**, the oldest one that is still on a NAS, built from its commit.
