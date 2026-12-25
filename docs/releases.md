@@ -131,7 +131,10 @@ turns a tag into both, on GitHub and on the PC.
        scripts/release-sign.sh v1.0.0 /e/feathernas-signing.key
 
    This builds the same release again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
-   are equal byte for byte. Then it signs, shows what it is about to publish, and asks.
+   are equal byte for byte. Then it signs, shows what it is about to publish, and asks. If it stops in between, for example because the
+   internet is gone, give the same command again: nothing is visible before the last step.
+6. Look at it like a NAS: Settings, Updates, Look for updates must offer it. Then do step 3 of the [installation](install.md#a-published-release)
+   on a PC, down to the three checks.
 
 If **Release** fails, there is no draft. Fix it on `main`, delete the tag and set it again:
 
@@ -139,6 +142,18 @@ If **Release** fails, there is no draft. Fix it on `main`, delete the tag and se
     git tag -d v1.0.0
 
 To try everything without a draft: Actions, **Release**, "Run workflow".
+
+## Take a release back
+There is a bad fault in a version that is published already:
+
+1. In Git Bash: `gh release edit v1.0.1 -R Andre-cmd-rgb/feathernas --draft`. Then the release before should be the latest one again. Look
+   whether it is: `gh release view -R Andre-cmd-rgb/feathernas --json tagName`. Nobody has done this yet.
+2. **No NAS goes back by itself.** One that has not installed it is no longer offered it after the next look, at most a day later. If somebody
+   presses Install before that, the NAS gets the release before, or none: it says why it takes nothing, and keeps its version. One that has
+   installed the bad one keeps it. Its owner can go back in the Settings.
+3. The correction is a new release with a higher name. Leave the tag where it is, and never use a name twice.
+
+If it was the only release, every NAS says that it could not look for updates, and after two weeks it warns. It means nothing else.
 
 ## The signing key
 The NAS only accepts updates signed with a key it knows. The public halves are in `rootfs/update.pub`, one per line,
@@ -171,7 +186,7 @@ repository is public. The web page has no button to upload an update; without Gi
 By hand, in the folder with the files (compare `update.pub.pem` with `rootfs/update.pub` first):
 
     openssl pkeyutl -verify -pubin -inkey update.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
-    sha256sum -c SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS
 
 ## New versions from others
 **Upstream** checks signatures with the public keys in `.github/keys/` (Linux: Greg Kroah-Hartman or Sasha Levin,

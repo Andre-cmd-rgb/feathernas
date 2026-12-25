@@ -11,8 +11,9 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 *The page with made-up demo data. The speeds in the picture are not measurements.*
 
 > **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
-> Do not give it the only copy of your files. **There is no published version yet**, the first one will
-> be v1.0.0. That number means that a simple file server is complete, not that it is proven.
+> Do not give it the only copy of your files. Published versions are on the
+> [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases), the first one is **v1.0.0**. That number means that a
+> simple file server is complete, not that it is proven.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/files-dark.png">
