@@ -154,10 +154,22 @@ pub fn run(env: &Env, cmd: &Vpn, secret: &str) -> Res<String> {
     }
 }
 
+/// The lock of the service of the torrents. A program that another thread is just starting has it open for a moment as well, even if it was
+/// given back already. So one second passes before it counts as taken
+fn lock_of_torrents(env: &Env) -> Option<std::fs::File> {
+    for _ in 0..20 {
+        if let Ok(Some(f)) = env.try_lock("torrents") {
+            return Some(f);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
 /// The way can be changed only while Downloads is off: switched off, no program of it there, and its service not at work. The answer
 /// is the lock of that service, so that none begins before the change is over.
 fn off(env: &Env) -> Res<Option<std::fs::File>> {
-    let lock = env.try_lock("torrents")?;
+    let lock = lock_of_torrents(env);
     if lock.is_none() || crate::torrents::set(env).on || !watch::programs(env).is_empty() {
         return Err("Switch Downloads off first.".into());
     }
