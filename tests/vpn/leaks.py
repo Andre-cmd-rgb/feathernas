@@ -140,6 +140,8 @@ class World:
 
 
 class Lab:
+    service = "torrents"
+
     def __init__(self, image, world, part, work):
         self.image, self.part, self.work = open(image, "rb").read(), part, work
         os.makedirs(work, exist_ok=True)
@@ -180,6 +182,10 @@ class Lab:
                   + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
         for f in ("transmission-daemon", "escape"):
             self.put(os.path.join(self.part, f), f"{BOX}/bin/{f}", 755)
+        # A service like that of the torrents, so that the service "vpn" can start it anew
+        self.n.sh(f"mkdir -p /etc/t.new; cat > /etc/t.new/run; chmod 755 /etc/t.new/run; mv /etc/t.new /etc/sv/{self.service}",
+                  data=b"#!/bin/sh\n[ -e /run/t-run ] || exec sleep 99999\nexec /run/t-run > /run/t.log 2>&1\n")
+        T.check(self.n.wait(lambda: self.n.ssh(f"sv status {self.service}").startswith("run"), 30, 1), "the service of the program does not start")
         if self.hole:
             self.break_it()
 
@@ -241,18 +247,18 @@ class Lab:
         """As the service will start it: again and again, each time through the door. door=False: past it, for the counter-check"""
         door = door and self.hole != "door"
         names = f"/run/feather/{'vpn/' if door else ''}resolv.conf"
-        more = "echo nameserver 192.168.77.1 >> $r;" if self.hole == "names" else ""
+        more = "echo nameserver 192.168.77.1 >> $r" if self.hole == "names" else ""
         # After a start the disks may come later than this
         disk = f"for d in state in out; do until mountpoint -q {BOX}/$d; do mount -o bind {DISK}/$d {BOX}/$d 2> /dev/null || sleep 1; done; done"
-        again = f"enter='{self.enter(False)}';" if self.hole == "second" else ""
-        self.n.sh("cat > /run/t-run; chmod 755 /run/t-run; setsid /run/t-run > /run/t.log 2>&1 < /dev/null &",
-                  data=f"#!/bin/sh\necho $$ > /run/t.pid\nr={BOX}/etc/resolv.conf enter='{self.enter(door)}'\n{disk}\nwhile :; do cp {names} $r; {more} $enter /bin/{what}; {again} sleep 2; done\n".encode())
+        enter = f"if [ -e /run/t-second ]; then enter='{self.enter(False)}'; fi; touch /run/t-second" if self.hole == "second" else ":"
+        self.n.sh(f"rm -f /run/t-second; cat > /run/t-new; chmod 755 /run/t-new; mv /run/t-new /run/t-run; sv -w 20 restart {self.service}",
+                  data=f"#!/bin/sh\nr={BOX}/etc/resolv.conf enter='{self.enter(door)}'\n{disk}\ncp {names} $r\n{more}\n{enter}\nexec $enter /bin/{what}\n".encode())
 
     def end(self):
-        self.n.ssh("kill $(cat /run/t.pid) 2> /dev/null; rm -f /run/t.pid; killall -q -9 transmission-daemon escape")
+        self.n.ssh(f"rm -f /run/t-run; sv -w 20 restart {self.service}; killall -q -9 transmission-daemon escape")
 
     def running(self):
-        return self.n.ssh("kill -0 $(cat /run/t.pid) 2> /dev/null && pidof transmission-daemon") != ""
+        return self.n.ssh("[ -e /run/t-run ] && pidof transmission-daemon") != ""
 
     def ready(self):
         """A tunnel to r1 or r2, and a torrent that is being loaded: how nearly every case begins"""
