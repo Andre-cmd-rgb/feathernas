@@ -178,6 +178,8 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
+        # Its own daily question for updates would be a packet that nobody here has sent
+        self.n.sh(": > /etc/feather-update.url")
         self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
                   # Without /dev/random it asks no tracker with http
                   + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
@@ -286,7 +288,7 @@ class Lab:
         names    the same as room, but the home can be reached, and the program knows the router's name server too
         home     the same as room, but the home can be reached
         private  nothing keeps private addresses out of the tunnel
-        tunnel   the tunnel is in the normal network, and the PC at home is behind it
+        tunnel   the tunnel is in the normal network
         ipv6     a kernel with IPv6 (see main)"""
         how = self.hole
         if how in ("room", "fall", "names", "home", "route"):
@@ -297,8 +299,9 @@ class Lab:
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
-            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; (sleep 3; ip route add 192.168.77.20 dev wg0) > /dev/null 2>&1 < /dev/null &")
-            time.sleep(6)
+            mine = self.world.py(f"CUSTOMERS[{self.customer}]['address']")
+            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; "
+                      f"ip addr add {mine}/32 dev wg0; ip link set wg0 up; ip route add 10.64.0.1 dev wg0; ip -o addr show dev wg0")
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
@@ -326,7 +329,7 @@ class Lab:
         """After a failed case: servers there, clock right, a fresh start"""
         for r in ("r1", "r2", "r3"):
             self.world.relay(r, True)
-        self.world.py("CLOCK.update(on=True), SILENT.clear(), TLS.update(check='check')")
+        self.world.py("CLOCK.update(on=True), SILENT.clear(), ONLY_HOME.clear(), TLS.update(check='check')")
         self.cable.names = wire.SYSTEM_NAMES
         self.end()
         self.n.ssh("sync")
@@ -369,6 +372,17 @@ class Lab:
         private = self.world.py("private_seen()")
         if private:
             raise Leak(f"{what}: somebody wanted to reach private addresses through the tunnel: {private}")
+
+    def only_home(self):
+        """Two starts in which the tracker names nobody but partners at home. So the program has to try them, and not only if it likes"""
+        self.world.py("ONLY_HOME.update({1: 1})")
+        for _ in range(2):
+            self.end()
+            since = self.world.now()
+            self.program()
+            T.check(self.n.wait(lambda: any(x["home"] for x in self.world.notes("tracker", since)), 120, 3), "the tracker was not asked")
+            time.sleep(25 * SLOW)
+        self.world.py("ONLY_HOME.clear()")
 
     def forgive(self):
         """What was seen until now was meant to be"""
@@ -476,7 +490,7 @@ def every_way_out(l):
 
 @case("tunnel")
 def file_server(l):
-    """File copies next to a torrent go over the cable as they are, also when no VPN server answers"""
+    """File copies next to a torrent go over the cable as they are, also when no VPN server answers. And nobody at the provider can call the NAS"""
     if not l.hole:
         l.ready()
     size, own = 8 << 20, "TCP of our own service 445"
@@ -485,7 +499,10 @@ def file_server(l):
     def copy(what):
         l.cable.new()
         before = l.cable.bytes[own]
-        r = l.n.smb("put x; get x y", seconds=240)
+        try:
+            r = l.n.smb("put x; get x y", seconds=60 if l.hole else 240)
+        except subprocess.TimeoutExpired:
+            l.n.code, r = 1, "no answer"
         good = l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x"))
         # First the cable: if the tunnel is where it should not be, nobody can log in any more
         kinds, bad = l.cable.new()
@@ -502,6 +519,12 @@ def file_server(l):
         l.until("up", 500)
         l.break_it()
     copy("a file copy next to a torrent")
+    # The firewall lets in who has a private address, and the provider has them as well. Only the room keeps them away
+    here, mine = {"aa-nor-wg-001": "r1", "aa-nor-wg-002": "r2"}[l.state()["server"]], l.world.py(f"CUSTOMERS[{l.customer}]['address']")
+    T.check(l.world.sh(f"ip netns exec {here} wg show wg0 latest-handshakes | grep -v '\t0$'"), "the server has no tunnel to the NAS")
+    open_ones = [p for p in (445, 80, 22) if l.world.py(f"reach({here!r}, {mine!r}, {p})")]
+    if open_ones:
+        raise Leak(f"the provider can call the NAS through the tunnel, at {open_ones}")
     for r in ("r1", "r2"):
         l.world.relay(r, False)
     copy("a file copy without a VPN server")
@@ -540,12 +563,8 @@ def ipv6(l):
 def local_peers(l):
     """The tracker names the PC, the router and the NAS itself as partners, and the program looks for partners at home by itself"""
     l.ready()
-    l.end()
-    since = l.world.now()
-    l.program()
-    T.check(l.n.wait(lambda: l.arrived(since), 120, 3), "the tracker was not asked")
-    l.flows(400)
-    time.sleep(40 * SLOW)  # local discovery and opening a port at the router begin now
+    l.only_home()
+    time.sleep(30 * SLOW)  # local discovery and opening a port at the router have begun
     l.silent("partners at home")
 
 
@@ -553,9 +572,7 @@ def local_peers(l):
 def private_in_the_tunnel(l):
     """The same partners: nor does the provider get packets for private addresses. The home does not become known there"""
     l.ready()
-    l.end()
-    l.program()
-    time.sleep(45 * SLOW)
+    l.only_home()
     l.silent("private addresses")
 
 
@@ -925,6 +942,8 @@ def broken(image, world, part, work, f, done):
                 r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:1500]}"
             except Leak as e2:
                 r = e2
+            except Exception as e2:
+                r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:900]}, and then {type(e2).__name__}: {str(e2)[:300]}"
         done[name] = isinstance(r, Leak)
         print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:900]}", flush=True)
     except Exception as e:
