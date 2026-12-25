@@ -132,10 +132,10 @@ async function test() {
 		menu('For dad'); await wait(50); by('Who can use it').click(); await wait(100); const text = $('dialog').textContent;
 		ok(/No access, because Photos is closed\. Here:/.test(text) && all('dialog .pick').map(p => p.value).join() === 'write,write', '11: one sees what is stored, not only what counts now', text);
 	});
+	// There are no guests. A folder that says so by hand opens for nobody without a login, and one sees who really can
 	await one('12 guests', async () => {
 		rights = { guest: true }; await go('folders'); await go('folders/Photos'); await wait(200); menu('2026'); await wait(50); by('Who can use it').click(); await wait(100);
-		const shown = () => [...$('dialog').querySelectorAll('.pick')].filter(p => p.checkVisibility()).length; ok(/Everybody can open it, without a password/.test($('dialog').textContent) && !shown(), '12: open without a password says so', $('dialog').textContent);
-		$('dialog [role=switch]').click(); ok(shown() === 2, '12: with own rules one chooses again');
+		ok(!/without a password/.test($('dialog').textContent) && [...$('dialog').querySelectorAll('.pick')].filter(p => p.checkVisibility()).map(p => p.value).join() === 'none,write', '12: a folder for guests shows the people who can open it', $('dialog').textContent);
 	});
 	await one('17 half a list', async () => {
 		cut = 3; await go('folders'); await go('folders/Photos'); await wait(200); ok(/This list is not complete/.test(said()) && all('.file[role=option]').length === 3, '17: a list that was cut off says so', said());

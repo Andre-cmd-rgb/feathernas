@@ -642,9 +642,9 @@ details[open] > summary .pic { transform: rotate(180deg); }
 /* No folder with rules of its own here: the names get that room */
 .same .file, .same.file { --cols: 1.2858rem minmax(0, 48rem) 8rem 5rem; }
 .same .who { display: none; }
-.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(14.5rem, 1fr); }
-/* Who can open it is never cut: 14.5 rem are "Everybody, without a password". The address gives way first */
-@media (max-width: 1535px) { .first .file, .first.file { --cols: 1.2858rem minmax(14rem, 2fr) minmax(0, 3fr) 14.5rem; } }
+.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(11rem, 1fr); }
+/* Who can open it is never cut off for a few people: the address gives way first */
+@media (max-width: 1535px) { .first .file, .first.file { --cols: 1.2858rem minmax(14rem, 2fr) minmax(0, 3fr) 11rem; } }
 @media (min-width: 1700px) { .file { --cols: 1.2858rem minmax(0, 48rem) 9rem 6rem minmax(0, 1fr); } }
 .file > .pic { color: var(--soft); }
 .fold { color: var(--down); fill: color-mix(in srgb, currentColor 30%, transparent); }
@@ -886,7 +886,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .split > .side { display: none; }
   .file { --cols: 1.2858rem minmax(0, 1fr) 8rem 5rem minmax(0, 9rem) var(--tall); padding-right: .2858rem; }
   .same .file, .same.file { --cols: 1.2858rem minmax(0, 1fr) 8rem 5rem var(--tall); }
-  .first .file, .first.file { --cols: 1.2858rem minmax(0, 1fr) minmax(14.5rem, 1fr) var(--tall); }
+  .first .file, .first.file { --cols: 1.2858rem minmax(0, 1fr) minmax(11rem, 1fr) var(--tall); }
   .file .dots { display: inline-flex; }
   .file .where { display: none; }
 }
@@ -900,7 +900,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .device { display: grid; grid-template: auto auto / 1fr 1fr; }
   .device .props { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
   .file .where { display: none; }
-  .folders .first .file { --cols: 1.2858rem minmax(0, 2fr) minmax(0, 3fr) 14.5rem; }
+  .folders .first .file { --cols: 1.2858rem minmax(0, 2fr) minmax(0, 3fr) 11rem; }
   .folders .file .where { display: flex; }
 }
 /* No room for the address: only its sign is left. The same for who can use a folder inside, so that one can read the names */
@@ -914,7 +914,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .acts:has(.seek:not([hidden])) { flex-wrap: nowrap; }
   .acts:has(.seek:not([hidden])) #connect { width: var(--tall); padding: 0; font-size: 0; gap: 0; }
   #connect .pic { margin: 0 !important; width: 1.143rem; height: 1.143rem; }
-  .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 14.5rem; }
+  .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 11rem; }
   .folders .where code { display: none; }
 }
 @media (max-width: 699px) {
@@ -1028,9 +1028,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   thead th + th, td { padding-inline: .05rem; }
   .signs thead button { width: 4rem; }
   .people .sum { display: block; height: auto; border: 0; margin-top: 1rem; padding: 0; }
-  /* "Everybody, without a password" fits, also at 360 px */
-  .folders .file { gap: 0 .4rem; padding: 0 0 0 .6rem; }
-  .folders .sign { margin-right: -.4rem; }
   .folders .list { margin-inline: -.6rem; padding: 0; }
   .folders .go { grid-column: 2; }
   .folders .file .where { display: flex; grid-area: 1 / 3 / 3 / 4; }

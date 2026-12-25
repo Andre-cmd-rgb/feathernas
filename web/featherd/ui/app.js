@@ -579,7 +579,7 @@ const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Un
 
 function whoOpens(f) {
   const can = whoCan(f.access);
-  return f.guest ? 'Everybody, without a password' : can === me.user ? 'Only you' : can || 'Nobody yet';
+  return can === me.user ? 'Only you' : can || 'Nobody yet';
 }
 function whoCan(access) {
   const can = Object.keys(access).filter(u => access[u] !== 'none');
@@ -2019,7 +2019,6 @@ function folderWho(r) {
     const start = u => (now.own ? now.rules : now.access)[u] || 'none', picks = {}, notes = {}, before = own && people().map(u => u + '=' + start(u)).join();
     const rows = h('div', {}, people().map(u => h('div', { class: 'row' }, h('span', {}, u, notes[u] = u in closed && h('small')), picks[u] = pick('Access for ' + u, LEVELS, start(u)))));
     const mine = toggle('Own rules', 'Else the same as ' + above, own), more = h('small');
-    const guests = (now.own ? F.head.rights : now)?.guest && h('p', {}, 'Everybody can open it, without a password.');
     const set = () => {
       for (const u of people()) {
         picks[u].disabled = !own;
@@ -2027,13 +2026,12 @@ function folderWho(r) {
         // What is stored here can be seen, also if it does not count now
         if (notes[u]) notes[u].textContent = 'No access, because ' + placeOf(closed[u]) + ' is closed.' + (own ? ' Here:' : '');
       }
-      if (guests) { rows.hidden = !own; guests.hidden = own; }
       more.textContent = own ? 'Rules count at once, for everything inside. A copy of this folder gets the rules of its new place.' : '';
     };
     mine.input.addEventListener('change', () => { own = mine.input.checked; set(); });
     set();
     return form(h('div', { class: 'body' }, h('div', { class: 'own' }, mine),
-      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), guests, rows, more), windowFoot(shut, submit('Save')), async () => {
+      now.own && now.unknown > 0 && !people().some(u => start(u) !== 'none') && h('p', { class: 'near' }, icon('warn'), h('span', {}, 'Nobody. Choose again who may use it.')), rows, more), windowFoot(shut, submit('Save')), async () => {
       const list = words(picks);
       if (own ? now.own && list.join() === before : !now.own) return shut();
       return after(await change(['folder', own ? 'access' : 'same', at.path[0], path, ...(own ? list : [])]), shut, at, undefined, 'Saved.');

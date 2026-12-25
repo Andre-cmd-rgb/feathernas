@@ -29,8 +29,6 @@ pub struct NasFiles {
 struct Known {
     owner: String,
     share: Option<Access>,
-    /// The shared folder is open to everybody without a password
-    guest: bool,
     people: People,
     can_rules: bool,
 }
@@ -116,7 +114,6 @@ impl NasFiles {
         let share = state.get("shares").items().iter().find(|s| s.get("name").as_str() == Some(share));
         Known {
             owner: state.get("owner").as_str().unwrap_or("").to_string(),
-            guest: share.is_some_and(|s| s.get("guest").as_bool() == Some(true)),
             share: share.map(of),
             people: rules::people_from(&state),
             can_rules: state.get("can_rules").as_bool() == Some(true),
@@ -126,7 +123,7 @@ impl NasFiles {
     fn rights_with(&self, at: &Spot, k: &Known) -> Res<Rights> {
         let access = k.share.as_ref().ok_or("That folder does not exist any more.")?;
         if !k.can_rules {
-            return Ok(Rights { access: access.clone(), guest: k.guest, ..Default::default() });
+            return Ok(Rights { access: access.clone(), ..Default::default() });
         }
         let mut steps: Vec<Folder> = vec![];
         self.ask(&question(Word::Steps, at), None, &mut |_, s| {
@@ -136,7 +133,7 @@ impl NasFiles {
             true
         })?;
         let mut steps = steps.iter();
-        let mut r = Rights { guest: k.guest, ..Rights::share(steps.next().ok_or(AWAY)?, access, &k.people) };
+        let mut r = Rights::share(steps.next().ok_or(AWAY)?, access, &k.people);
         for (name, f) in at.path.iter().zip(steps) {
             r = r.enter(name, f, &k.people);
         }

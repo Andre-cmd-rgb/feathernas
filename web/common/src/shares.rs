@@ -55,8 +55,6 @@ pub struct Share {
     pub name: String,
     pub path: String,
     pub access: Access,
-    /// Open to anyone, without a password
-    pub guest: bool,
     /// Has rules this page cannot show, such as groups
     pub custom: bool,
     /// The name follows our rules, so the page can change it
@@ -68,7 +66,6 @@ impl Share {
         obj! {
             "name": Json::str(&self.name),
             "path": Json::str(&self.path),
-            "guest": Json::Bool(self.guest),
             "custom": Json::Bool(self.custom),
             "editable": Json::Bool(self.editable),
             "access": Json::Obj(self.access.iter().map(|(u, l)| (u.clone(), Json::str(l.name()))).collect()),
@@ -125,7 +122,6 @@ pub fn list(c: &Conf, users: &[String]) -> Vec<Share> {
                 name: s.to_string(),
                 path: c.get(s, "path").unwrap_or("").to_string(),
                 access,
-                guest: get("guest ok").is_some_and(yes),
                 custom: LISTS.iter().any(|k| get(k).is_some_and(|v| v.contains('@'))),
                 editable: names::share(s).is_ok(),
             }
@@ -308,7 +304,7 @@ mod tests {
         assert_eq!(c.bad_line(), None);
         let s = &list(&Conf::parse(&c.text()), &users)[0];
         assert_eq!((s.name.as_str(), s.path.as_str(), &s.access), ("Photos", "/srv/data/Photos", &a));
-        assert!(!s.guest && !s.custom && s.editable);
+        assert!(!s.custom && s.editable);
 
         let b = access(&[("anna", Level::Read), ("marc", Level::Write), ("tv", Level::Read)]);
         set_access(&mut c, "photos", &b).unwrap();
@@ -364,7 +360,7 @@ mod tests {
         assert_eq!(level("[global]\nvalid users = marc\n[A]\npath = /a\n"), (None, Read));
         let l = list(&Conf::parse("[A]\nvalid users = @family\nguest ok = yes\n[Ünï]\n[ipc$]\n"), &users);
         assert_eq!(l.len(), 2);
-        assert!(l[0].custom && l[0].guest && l[0].editable && !l[1].editable);
+        assert!(l[0].custom && l[0].editable && !l[1].editable);
     }
 
     #[test]
