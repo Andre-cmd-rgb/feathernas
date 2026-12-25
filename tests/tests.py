@@ -6030,13 +6030,18 @@ def usb_refused(s):
     time.sleep(35)
     check(usb_told(n) is None and "beep-long" not in n.pic.since(began), f"it tries again: {usb_told(n)} {n.pic.since(began)}")
     # The button does, and so does plugging it in again
+    began = time.time()
     _, _, told = usb_after(n, lambda: n.sh(PACK + "button-copy || true"))
     check(not told["ok"] and "already a folder" in told["text"], f"with the button: {told}")
+    check(n.wait(lambda: "beep-long" in n.pic.since(began), 20) and "usb-8hz" in n.pic.since(began), f"no beep or no light for the button: {n.pic.since(began)}")
     n.pull_stick(at)
     n.sh(PACK + "feather-ctl share rename 'usb copies' other")
-    at, j, told = usb_after(n, lambda: n.plug_stick(p))
-    check(told["ok"] and usb_honest(n, "REFUSED", d, told, "with room for the folder") == 0, f"{j} {told}")
-    n.pull_stick(at)
+    # Somebody has written lines into the kernel's log that get very long when they are read
+    n.sh("y=$(head -c 900 /dev/zero | tr '\\0' '\\377'); for i in 1 2 3 4 5 6 7 8; do echo \"$y\" > /dev/kmsg; done")
+    for what in ("with room for the folder", "once more"):
+        at, j, told = usb_after(n, lambda: n.plug_stick(p))
+        check(told["ok"] and usb_honest(n, "REFUSED", d, told, what) == 0, f"{what}: {j} {told}")
+        n.pull_stick(at)
 
 
 @test("USB sticks: a partition that the kernel leaves out, because the list of them is damaged, is not forgotten")
@@ -6064,6 +6069,7 @@ def usb_parts(s):
     dos = f"label: dos\n1 : start={M}, size={48 * M}, type=c\n2 : start={60 * M}, size={130 * M}, type=5\n5 : start={61 * M}, size={48 * M}, type=c\n6 : start={111 * M}, size={48 * M}, type=c\n"
     gpt = "label: gpt\n" + "".join(f"start={a * M}, size={48 * M}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n" for a in (1, 61, 111))
     over = f"label: dos\n1 : start={M}, size={100 * M}, type=c\n"
+    flipped = f"label: dos\n1 : start={M}, size={48 * M}, type=b\n2 : start={61 * M}, size={48 * M}, type=f\n3 : start={111 * M}, size={48 * M}, type=b\n"
     where = {"ONE": M, "TWO": 61 * M, "THREE": 111 * M}
     make(dos, where)
     raw = open(image, "rb").read()
@@ -6079,6 +6085,7 @@ def usb_parts(s):
             ("second link unreadable", dos, None, links[1], ("ONE", "TWO")),
             ("good, GPT", gpt, None, None, every),
             ("GPT, first copy damaged", gpt, 1, None, ()),
+            ("one wrong bit, and FAT is one with others inside", flipped, None, None, ("ONE", "THREE")),
             ("the table goes over the end", over, None, None, ("ONE",))):
         make(table, where)
         if table is over:  # as some cameras do. The file system in it is smaller, and all there
@@ -6088,7 +6095,7 @@ def usb_parts(s):
                 f.seek(zero * 512)
                 f.write(bytes(512))
         at, j, told = usb_after(n, lambda: n.plug_stick(image, serial="PARTS", bad=bad), 600)
-        for name in every:
+        for name in every if table is not over else there:
             missing = usb_honest(n, name, d[name], {"ok": True} if name in there else told, f"{what}, {name}")
             check((missing == 0) is (name in there), f"{what}, {name}: {missing} files are missing. {j} {told}")
         check(told["ok"] is (there == every or table is over), f"{what}: {j} {told}")
