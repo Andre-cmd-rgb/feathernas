@@ -363,7 +363,8 @@ def share(size=900 << 20, piece=1 << 17):
         f.truncate(size)
     info = {"name": "leaktest.bin", "piece length": piece, "length": size, "pieces": hashlib.sha1(bytes(piece)).digest() * (size // piece)}
     t = bencode({"announce": "http://tracker.leaktest.example:6969/announce", "announce-list": [["http://tracker.leaktest.example:6969/announce"], ["udp://udp.leaktest.example:6969/announce"]], "info": info})
-    open("/share/leaktest.torrent", "wb").write(t)
+    for path in ("/share/leaktest.torrent", "/run/leaktest.torrent"):  # the partner takes the first one away
+        open(path, "wb").write(t)
     return hashlib.sha1(bencode(info)).hexdigest()
 
 
