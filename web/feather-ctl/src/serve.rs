@@ -12,6 +12,9 @@ use std::time::Duration;
 
 const SOCKET: &str = "/run/feather/ctl.sock";
 const BUTTON: &str = "button";
+/// A door of its own, only for root: whoever switches the downloads off keeps the other one busy until Transmission has ended, and
+/// the end of it asks here
+const DOWNLOADS: &str = "/run/feather/ctl-downloads.sock";
 /// Before Transmission starts, and after it has ended
 pub const BEGIN: &str = "torrents-begin";
 pub const END: &str = "torrents-end";
@@ -44,6 +47,11 @@ pub fn run(env: &Env) -> Res<String> {
     }
     let env2 = env.clone();
     std::thread::spawn(move || chores(&env2));
+    let own = env.path(DOWNLOADS);
+    let _ = std::fs::remove_file(&own);
+    let own = UnixListener::bind(&own).map_err(|e| failed(DOWNLOADS, &e))?;
+    let env2 = env.clone();
+    std::thread::spawn(move || own.incoming().flatten().for_each(|s| answer(&env2, s)));
 
     // One request after the other: changes are rare and must not overlap
     for s in listener.incoming() {
@@ -117,11 +125,16 @@ fn answer(env: &Env, mut s: UnixStream) {
 
 /// Passes a button press on to the running service. `None` if there is none.
 pub fn ask_button(env: &Env) -> Option<Res<String>> {
-    ask(env, BUTTON)
+    ask(env, SOCKET, BUTTON)
 }
 
-pub fn ask(env: &Env, word: &str) -> Option<Res<String>> {
-    let mut s = UnixStream::connect(env.path(SOCKET)).ok()?;
+/// `BEGIN` or `END`
+pub fn ask_downloads(env: &Env, word: &str) -> Option<Res<String>> {
+    ask(env, DOWNLOADS, word)
+}
+
+fn ask(env: &Env, door: &str, word: &str) -> Option<Res<String>> {
+    let mut s = UnixStream::connect(env.path(door)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
     wire::send_request(&mut s, &[word.to_string()], "").ok()?;
     let (ok, text) = wire::read_answer(&mut s).ok()?;

@@ -66,8 +66,8 @@ fn lost(env: &Env) -> bool {
 
 /// Transmission has ended. If this works, what it has written down can be believed at the next start
 pub fn end(env: &Env) -> Res<String> {
-    let _all = env.lock()?;
-    let r = if lost(env) { doubt(env, "") } else { Ok(()) };
+    // Whoever has switched the downloads off has the lock, and waits for this. So it is only taken if there is something to change
+    let r = if lost(env) { env.lock().and_then(|_all| doubt(env, "")) } else { Ok(()) };
     // Nothing of ours keeps the disk busy any more
     eyes().retain(|e| e.root != env.root);
     r.map(|()| String::new())
@@ -517,7 +517,7 @@ pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     publish(env)?;
     drop(turn);
     // Without an answer, `lost` says that nobody has looked, and everything is checked once more
-    let _ = crate::serve::ask(env, crate::serve::BEGIN);
+    let _ = crate::serve::ask_downloads(env, crate::serve::BEGIN);
     Ok(String::new())
 }
 

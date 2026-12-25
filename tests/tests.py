@@ -2835,7 +2835,9 @@ def downloads_cut(s):
     home = "/srv/data/.feather/torrents/open"
 
     def off():
+        began = time.time()
         w.ok(do="off")
+        check(time.time() - began < 15 * emu.SLOW, f"switching off took {time.time() - began:.0f} s, somebody waits for himself")
         w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
 
     # Its first note about a download may be empty after a power cut. What was loaded before is still there
