@@ -4,7 +4,7 @@
 |---|---|---|
 | **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
-| **Long tests** | from **Image**, on `try/` and for pull requests | the tests that take more than ten minutes, with the image of that run |
+| **Long tests** | from **Image**, on `try/` and for pull requests | the tests that wait in real time or do one thing very often, with the image of that run |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
@@ -21,12 +21,13 @@ believes its results. One from a branch `try/...` of this repository was tested 
 wait in real time. On a `try/` branch only the tests run that a change can matter for: 10 minutes for the page alone, up to 20 for
 most other things, because the longest of these tests takes 13. A release takes about an hour
 and a half. A new push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
-passed there still counts, if nothing has changed for it.
+passed there still counts, if nothing has changed for it: at once after a push to the same branch or pull request, which waits until the
+older run has put its results aside, and for a branch with a new name only in its next run.
 
 **Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
 what, and which test depends on what.
-- **On `try/` and in a pull request** a test is left out only if an earlier run has passed it with exactly the same input: its own code, the code that
-  starts and judges all tests, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
+- **On `try/` and in a pull request** a test is left out only if an earlier run has passed it with exactly the same
+  input, and no later one was red with it: its own code, the code that starts and judges all tests, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
   with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
   (`runner` in the table).
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
@@ -41,9 +42,9 @@ what, and which test depends on what.
 status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
 the longest.
 
-**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` and in a pull request they have a run of their own,
-`long.yml`, started as soon as the image is built. A new push does not end it, and a later commit with the same input takes over its
-result. Each is a status `long/TEST` on the commit: still running, passed or red. The report of the first run says "N long ones still
+**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` and in a pull request they have a
+run of their own, `long.yml`, started as soon as the image is built. A new push does not end it, and a later commit with the same
+input gets its result when all of its tests are through. Each is a status `long/TEST` on the commit: still running, passed or red. The report of the first run says "N long ones still
 running", with a link. **That is enough to go on working, but not for `main`, a NAS or a release**: there, the long ones must be green
 too. On `main` and in a release they are in the same run as all others, if they have not passed with exactly this image.
 

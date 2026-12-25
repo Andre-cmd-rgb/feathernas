@@ -274,18 +274,26 @@ def ranks(names):
     return {n: 0 if n in red else 1 if old and code_of(n, now) != code_of(n, old) else 2 for n in names}
 
 
+def when(r):
+    return int(r["run"]), int(r.get("attempt", 1))
+
+
 def plan(out, sources):
     want, tests = keys()
-    known = {}  # test -> [{"key", "run", "commit", "seconds"}], all passed, the newest first
+    known, failed = {}, {}  # test -> [{"key", "run", "attempt", "commit", "seconds"}], the newest first
     for path in sources:
         with open(path, encoding="utf-8") as f:
-            for name, rows in json.load(f)["passed"].items():
-                known.setdefault(name, []).extend(r for r in rows if r not in known.get(name, []))
-    for rows in known.values():
-        rows.sort(key=lambda r: -int(r["run"]))
+            r = json.load(f)
+        for to, rows_of in (known, r["passed"]), (failed, r.get("failed", {})):
+            for name, rows in rows_of.items():
+                to.setdefault(name, []).extend(x for x in rows if x not in to.get(name, []))
+    for rows in [*known.values(), *failed.values()]:
+        rows.sort(key=when, reverse=True)
+    # A fault that shows only sometimes must not be hidden: what was red later with the same input has not passed
+    known = {n: [r for r in rows if not any(f["key"] == r["key"] and when(f) >= when(r) for f in failed.get(n, []))] for n, rows in known.items()}
     everything = os.environ.get("EVERYTHING", "")
-    p = {"commit": git("rev-parse", "HEAD").strip(), "head": status.SHA, "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
-         "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}}
+    p = {"commit": git("rev-parse", "HEAD").strip(), "head": status.SHA, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
+         "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}, "failed": {n: r[:4] for n, r in failed.items()}}
     chosen = []
     for name in tests:
         rows = known.get(name, [])
@@ -327,7 +335,7 @@ def plan(out, sources):
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\n")
+            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
@@ -452,8 +460,8 @@ def ast_attributes(source):
 # --- One report ---
 
 def results(p, folder, results_file):
-    """All results that came, and for the next runs a file with what has passed. A test that skips something has not passed"""
-    done, passed = {}, {n: list(r) for n, r in p["known"].items()}
+    """All results that came, and for the next runs a file with what has passed and what was red. A test that skips something has not passed"""
+    done, passed, failed = {}, dict(p["known"]), dict(p["failed"])
     for path in glob.glob(os.path.join(folder, "*", "*.json")):
         try:
             with open(path, encoding="utf-8") as f:
@@ -461,10 +469,13 @@ def results(p, folder, results_file):
         except ValueError as e:  # half a file, from a run that was ended
             print(f"{path}: {e}", file=sys.stderr)
     for name, r in done.items():
-        if r["ok"] and not any("SKIPPED" in str(v) for _, v in r["notes"]):
-            passed[name] = [{"key": p["keys"][name], "run": os.environ.get("GITHUB_RUN_ID", p["run"]), "commit": p["commit"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
+        row = {"key": p["keys"][name], "run": os.environ.get("GITHUB_RUN_ID", p["run"]), "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", 1)), "commit": p["commit"], "seconds": r["seconds"]}
+        if not r["ok"]:
+            failed[name] = [row, *failed.get(name, [])][:4]
+        elif not any("SKIPPED" in str(v) for _, v in r["notes"]):
+            passed[name] = [row, *passed.get(name, [])][:4]
     with open(results_file, "w", encoding="utf-8") as f:
-        json.dump({"commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
+        json.dump({"commit": p["commit"], "run": p["run"], "passed": passed, "failed": failed}, f, indent=1)
     return done
 
 
