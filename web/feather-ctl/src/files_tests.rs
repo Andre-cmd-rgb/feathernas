@@ -1,7 +1,7 @@
 //! The file helper on a real file system, asked in the same way as by `featherd`. As root on ext4 nothing is skipped.
 
 use crate::env::Env;
-use crate::files::{answer, is_it};
+use crate::files::{answer, is_it, seek_for};
 use feather_common::files::{how, step, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
@@ -1346,6 +1346,21 @@ fn a_very_large_folder() {
 }
 
 // --- Downloads ----------------------------------------------------------------------------------
+
+/// It ends when its time is over, and says so. "Not there" would be wrong
+#[test]
+fn looking_for_something_ends() {
+    let n = Nas::new("seek");
+    for i in 0..400 {
+        n.put(&format!("Photos/{}/{i}/x", i % 20), "x");
+    }
+    n.put("Photos/7/7/deep/one", "x");
+    let id = feather_common::kernel::stat_open(&fs::File::open(n.at("Photos/7/7/deep/one")).unwrap()).unwrap().id();
+    let look = |id, ms| seek_for(&n.at("Photos"), id, Duration::from_millis(ms));
+    assert_eq!(look(id, 20_000).unwrap().as_deref(), Some(&b"7/7/deep/one"[..]));
+    assert_eq!(look(id ^ 1, 20_000).unwrap(), None);
+    assert!(look(id ^ 1, 0).unwrap_err().contains("too large"));
+}
 
 /// The answer of `Word::Place`: what it is, which folder, its path, and the name
 fn placed(b: &[u8]) -> (u64, u64, String, String) {

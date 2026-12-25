@@ -610,12 +610,12 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     }
 }
 
-/// Nothing has no mark
 /// Whether this is what somebody has noted. If the time of birth is not known, nobody can say so
 pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
     s.id() != 0 && s.id().to_string().as_bytes() == noted
 }
 
+/// Nothing has no mark
 /// Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
     static ANOTHER: AtomicUsize = AtomicUsize::new(0);
@@ -1497,7 +1497,11 @@ impl Visitor for Seeker {
 
 /// The same in the whole shared folder. Only for what is not where it was
 fn seek(root: &Dir, id: u64) -> Do<Option<Name>> {
-    let mut s = Seeker(id, None, Instant::now() + SEEK);
+    seek_until(root, id, Instant::now() + SEEK)
+}
+
+fn seek_until(root: &Dir, id: u64, end: Instant) -> Do<Option<Name>> {
+    let mut s = Seeker(id, None, end);
     if id == 0 {
         return Ok(None);
     }
@@ -1505,6 +1509,11 @@ fn seek(root: &Dir, id: u64) -> Do<Option<Name>> {
         Err(e) if s.1.is_none() => Err(e),
         _ => Ok(s.1),
     }
+}
+
+#[cfg(test)]
+pub fn seek_for(root: &std::path::Path, id: u64, time: Duration) -> Result<Option<Name>, String> {
+    seek_until(&Dir::top(root).unwrap(), id, Instant::now() + time).map_err(|e| e.text().into_owned())
 }
 
 /// `a`: the number of a torrent whose files belong to us now, and a `step`. A folder gets its real name only when everything is in it, so
