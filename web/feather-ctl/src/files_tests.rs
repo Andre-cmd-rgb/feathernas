@@ -535,11 +535,12 @@ fn cancel_forgets_nothing() {
         fs::File::create(n.at(&format!("Photos/many/{i}"))).unwrap();
     }
     let mut t = n.start(&Ask { flag: 1, names: vec![b"many".into()], ..ask(Word::Delete, "Photos", "") }, None);
+    let Say::Moved(..) = t.said().unwrap() else { panic!("the first one was not moved") };
     // Nobody reads for a moment. What is told about 20,000 files does not fit into the socket, so however quick the computer
     // is, the helper has to wait in the middle of it, and then finds the stop
     t.stop();
     std::thread::sleep(Duration::from_millis(500));
-    let mut told = 0;
+    let mut told = 1;
     let end = loop {
         match t.said().unwrap() {
             Say::Moved(..) => told += 1,
@@ -551,7 +552,21 @@ fn cancel_forgets_nothing() {
     let (here, there) = (n.tree("Photos/many").len(), n.tree("Photos/Recycle bin/many").len() - 1);
     println!("{told} of {all} moved, then: {end}");
     assert_eq!((told, here + there), (there, all));
-    assert!(end == "Stopped." && here > 0 && told > 0, "{end}, {here} left");
+    assert!(end == "Stopped." && here > 0, "{end}, {here} left");
+}
+
+/// The page may have given up before the first one, if a disk was silent for long. Then nobody would hear what was moved
+#[test]
+fn nothing_is_moved_if_nobody_waits() {
+    let n = Nas::new("nobody");
+    n.put("Photos/a", "a");
+    // The question is there, and whoever has asked is gone before the helper reads it
+    let (mine, theirs) = UnixStream::pair().unwrap();
+    let mut t = Talk::new(mine, Duration::from_secs(5)).unwrap();
+    t.ask(&Ask { flag: 1, names: vec![b"a".into()], ..ask(Word::Delete, "Photos", "") }, None).unwrap();
+    drop(t);
+    answer(&n.0, theirs);
+    assert_eq!(n.tree("Photos"), ["Recycle bin/", "a"]);
 }
 
 #[test]
