@@ -60,7 +60,9 @@
 .load.trouble .dir { color: var(--bad); }
 .load > .small { grid-column: 3 / 5; justify-self: end; padding: 0 .8rem; }
 .load > .small .pic { display: none; }
-.load.trouble > .speed { display: none; }
+/* Without a speed, its place belongs to the words */
+.load:is(.trouble, .done) > .speed { display: none; }
+.load:is(.trouble:not(:has(> .small)), .done) > .grow { grid-column: 2 / 4; }
 .load .place { display: flex; align-items: center; justify-self: end; gap: .4rem; max-width: 100%; min-height: 2.2rem; padding: 0 .5rem; border-radius: .5rem; color: var(--soft); transition: background var(--fast), color var(--fast); }
 .load.trouble > .place { grid-column: 4; }
 .place:enabled:hover { background: var(--fill); color: var(--text); }

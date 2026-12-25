@@ -21,7 +21,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 **What is new.** It has everything that stands under v0.7 below, and since then:
 
 - **Downloads (torrents):** the NAS loads by itself, also when the PC is off. A magnet link or a .torrent file on the page, a folder for each one, and
-  the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then.
+  the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then. Not on the page yet: first the test has to pass
+  that nothing gets out beside the VPN.
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
@@ -54,8 +55,6 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
   opens its curve.
-- **Downloads:** the NAS loads torrents by itself, your PC can be off. Magnet links and .torrent files can be dropped on the page. It is switched
-  on once the part for the VPN is there.
 - **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
