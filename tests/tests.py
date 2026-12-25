@@ -7,6 +7,7 @@
 Every number in the report is from an emulated 2002 ARM board and says nothing about the speed of the NAS.
 """
 import argparse
+import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -169,6 +170,12 @@ class Suite:
         check(got != "QTS", "the boot loader fell back to QTS")
         return self.up()
 
+    def for_the_next(self):
+        """The NAS with the mirror, started once more for a test that goes on with it. If each test runs by itself (--prepared), nobody does"""
+        if not self.prepared:
+            self.again([self.a, self.b])
+            self.nas.is_mirror = True
+
     def boot(self, disks, **k):
         """Through the boot loader, also when it is QNAP's turn first."""
         got = self.nas.start(disks=disks, **k)
@@ -317,25 +324,38 @@ def boot_tools(s):
 SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=300"  # far enough apart for a slow computer
 
 
+def side_by_side(case, machines):
+    """case(name, NAS) for several NASes that do not know each other, at the same time. The first error counts, and it ends all of them"""
+    with concurrent.futures.ThreadPoolExecutor(len(machines)) as pool:
+        try:
+            for f in [pool.submit(case, name, m) for name, m in machines.items()]:
+                f.result()
+        finally:
+            for m in machines.values():
+                m.start = lambda **k: check(False, "another case has failed")  # so ends whoever still waits, at the next start at the latest
+                m.kill()
+
+
 @test("A first start that nobody confirms goes back to QTS; without a disk it restarts", real=True)
 def unconfirmed(s):
     n = s.fresh("unconfirmed")
     a, b = s.disk("a.img"), s.disk("b.img")
     for d in (a, b):
         d.make_area(s.image, "a", s.seed())
-    n.start(disks=[a, b], extra=SHORT)
-    check(n.ended(400) == "reset", "two disks: no restart")
-    check("nobody confirmed this start" in n.console(), "restarted for another reason: " + n.console()[-500:])
-    check(n.start(disks=[a, b]) == "QTS", "QTS does not come next")
-    n.start(image=s.image, extra=SHORT)
-    check(n.ended(400) == "reset", "no disk: no restart")
-    check("nobody confirmed this start" in n.console(), "no disk, another reason: " + n.console()[-500:])
-    # start-guard alone, when "healthy" is broken
-    n.start(image=s.image, extra=SHORT)
-    check(n.reachable(), "SSH")
-    n.ssh("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')")
-    check(n.ended(700) == "reset", "start-guard did nothing")
-    check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
+    guard = "no disk, and nothing that could confirm it"
+    machines = {"two disks": n, "no disk": Nas(os.path.join(n.work, "alone"), s.key), guard: Nas(os.path.join(n.work, "guard"), s.key)}
+
+    def case(name, m):
+        m.start(**({"disks": [a, b]} if m is n else {"image": s.image}), extra=SHORT)
+        if name == guard:  # start-guard alone, when "healthy" is broken
+            check(m.reachable(), "SSH")
+            m.ssh("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')")
+        check(m.ended(700 if name == guard else 400) == "reset", f"{name}: no restart")
+        words = "start-guard: this start was never confirmed" if name == guard else "nobody confirmed this start"
+        check(words in m.console(), f"{name}: restarted for another reason: " + m.console()[-500:])
+        if m is n:
+            check(m.start(disks=[a, b]) == "QTS", "QTS does not come next")
+    side_by_side(case, machines)
 
 
 @test("The very first start is confirmed by the button with the page open, or by signing in", real=True)
@@ -756,6 +776,7 @@ def many_files(s):
     b, _ = browser_setup(s, n, ["sda", "sdb"], by_button=True)
     n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 56 GB of nothing need not be copied to the other disk
     q, count, base = urllib.parse.quote, 120_000, "/srv/data/Our photos"
+    as_owner = "chpst -u feather-files:feather-files"
     free = int(n.sh("stat -f -c %d /srv/data"))
     check(free > 200_000, f"room for only {free} files")
 
@@ -774,7 +795,8 @@ def many_files(s):
     check(soft == hard == 64 << 20, f"limit of the file helper: {soft} {hard}")
     # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
     n.sh(f"cd '{base}' && mkdir -p 'Recycle bin/Many' Many && chown feather-files:feather-files 'Recycle bin/Many' Many && chmod 775 'Recycle bin/Many' Many && "
-         f": > 'Recycle bin/Many/first' && cd Many && awk 'BEGIN {{ for (i = 1; i <= {count}; i++) printf \"IMG_%06d.jpg\\n\", i }}' | xargs touch && chown -R feather-files:feather-files . && sync", seconds=1800)
+         # As their owner: to give them to him afterwards took half as long again as to make them
+         f": > 'Recycle bin/Many/first' && cd Many && {as_owner} awk 'BEGIN {{ for (i = 1; i <= {count}; i++) {{ f = sprintf(\"IMG_%06d.jpg\", i); printf \"\" > f; close(f) }} }}' && sync", seconds=1800)
     check(here() == count, "the files for the test")
     ids, times = ["ab" * 16, "cd" * 16], []
     for i in ids:
@@ -789,7 +811,7 @@ def many_files(s):
     note("Files put into the bin and taken back one by one", f"{count}, twice: {', '.join(times)} s, emulator")
     note("The file helper needed at most", f"{now[2] / 1024:.1f} MB of memory, {now[1] / 1024:.0f} of {soft >> 20} MB of addresses")
     # What does not fit into its memory is refused with a sentence
-    n.sh(f"mkdir '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | xargs mkdir && chown -R feather-files:feather-files .", seconds=1800)
+    n.sh(f"mkdir '{base}/wide'; chown feather-files:feather-files '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | {as_owner} xargs mkdir", seconds=1800)
     r = ask(f"do=count&path={q('Our photos')}/wide")
     check(r.get("ok") is False and "too many folders" in r["text"], f"more folders than the helper can keep in mind: {r}")
     check(helper()[0] == pid and n.ssh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", "the file helper does not live on")
@@ -1480,8 +1502,7 @@ def power_cut(s):
     r = subprocess.run(["e2fsck", "-fn", part], capture_output=True, text=True)
     os.unlink(part)
     check(r.returncode == 0, f"file system check: {r.stdout[-600:]}")
-    s.again([s.a, s.b])
-    n.is_mirror = True
+    s.for_the_next()
 
 
 def loop_free(disk, lba, work):
@@ -2169,8 +2190,7 @@ def silent_disk(s):
     check(n.wait(lambda: n.pic.last("status") == "status-green", 60), f"light: {n.pic.last('status')}")
     note("A disk that does not answer for 25 s, 8 times", f"no reset, the page answered within {max(seen):.1f} s")
     n.reboot()
-    s.again([s.a, s.b])
-    n.is_mirror = True
+    s.for_the_next()
 
 
 @test("A disk that answers no read, or much too slowly, from the first moment: the NAS starts without it, and says so", real=True)
@@ -2211,8 +2231,7 @@ def mute_from_start(s):
         n.fault(1)
         check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), f"{delay} s: mute.bin")
     n.reboot()
-    s.again([s.a, s.b])
-    n.is_mirror = True
+    s.for_the_next()
 
 
 AREA_END = emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]  # here begins the partition with the data
@@ -3115,11 +3134,12 @@ def sleep(s):
     check(n.wait(lambda: json.loads(n.ssh("cat /run/feather/board.json") or "{}").get("disks") == {"sda": "asleep", "sdb": "asleep"}, 20), "board.json")
     stat = "cat /sys/block/sd[ab]/stat | awk '{print $1, $5}'"
     before = n.sh(stat)
-    time.sleep(300)
+    seconds = 60 if SHORT_WAITS else 300  # "idle" waits much longer for the same, and counts what reaches the disks
+    time.sleep(seconds)
     after = n.sh(stat)
     check(before == after, f"disk access while idle: {before} -> {after}")
     check(n.near.who_has("10.0.2.15", "10.0.2.77"), "no answer while the disks sleep")
-    note("Idle for 5 minutes", "no read and no write on either disk")
+    note(f"Idle for {seconds} s", "no read and no write on either disk")
     n.smb("ls")
     check(n.code == 0, "no access after waking up")
 
@@ -3335,38 +3355,31 @@ def way_back(s):
              "file server dead": (ruin("/usr/sbin/ksmbd.mountd", "ksmbd"), 600, ten),
              "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
     machines = {}
-    for name, (harm, after, words) in cases.items():
+    for name in cases:
         m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
-        m.mine = []
-        for d in (s.a, s.b):
-            m.mine.append(copy_of(d, m.work))
+        m.mine = [copy_of(d, m.work) for d in (s.a, s.b)]
+
+    def case(name, m):
+        harm, after, words = cases[name]
         net = {} if harm else {"dhcp": False, "neighbour": False, "nic": False}
         check(m.start(disks=m.mine, extra="ignore_loglevel", **net) != was, f"{name}: the trial was not started")
         if harm:
             check(m.reachable(), f"{name}: not reachable")
             m.sh(harm)
             check("healthy" not in m.sh("ls /run/feather || true").split(), f"{name}: the test was too slow, it was confirmed already")
-    try:
-        for name, (harm, after, words) in cases.items():
-            m = machines[name]
-            got = m.ended(max(1, after + 240 - (time.time() - m.began)))
-            took = time.time() - m.began
-            log = m.console()
-            check(got == "reset", f"{name}: no restart after {took:.0f} s. The log ends with: {log[-1500:]}")
-            check(words in log and "ready after" not in log, f"{name}: restarted for another reason: {log[-1500:]}")
-            check(took > after - 60, f"{name}: too early, after {took:.0f} s")
-            note(f"New version, {name}", f"restart after {took / 60:.1f} min")
-        for name, m in machines.items():
-            check(m.start(disks=m.mine) == was, f"{name}: the old version was not started")
-            check(m.healthy(), f"{name}: the old version does not come up")
-            st = json.loads(m.sh("/usr/lib/feather/update status"))
-            check(st["state"] == "rolled-back" and st["slot"] == was, f"{name}: {st}")
-            m.kill()
-    finally:
-        for m in machines.values():
-            m.kill()
-    s.again([s.a, s.b])
-    n.is_mirror = True
+        got = m.ended(max(1, after + 240 - (time.time() - m.began)))
+        took = time.time() - m.began
+        log = m.console()
+        check(got == "reset", f"{name}: no restart after {took:.0f} s. The log ends with: {log[-1500:]}")
+        check(words in log and "ready after" not in log, f"{name}: restarted for another reason: {log[-1500:]}")
+        check(took > after - 60, f"{name}: too early, after {took:.0f} s")
+        note(f"New version, {name}", f"restart after {took / 60:.1f} min")
+        check(m.start(disks=m.mine) == was, f"{name}: the old version was not started")
+        check(m.healthy(), f"{name}: the old version does not come up")
+        st = json.loads(m.sh("/usr/lib/feather/update status"))
+        check(st["state"] == "rolled-back" and st["slot"] == was, f"{name}: {st}")
+    side_by_side(case, machines)
+    s.for_the_next()
 
 
 def copy_of(disk, folder):
