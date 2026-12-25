@@ -3,7 +3,9 @@
 # Called by feather-board when something was plugged in or out, and by ntpd when it knows the time
 exec > /dev/kmsg 2>&1
 case $1 in
-step | stratum) : > /run/feather/clock-right ;; # see the service "time"
+step | stratum) # see the service "time"
+	if [ "$1" = step ] || [ ! -e /run/feather/clock-right ]; then /usr/lib/feather/disks clock & fi # it may wait for the disks
+	: > /run/feather/clock-right ;;
 usb) [ ! -x /usr/lib/feather/feather-ctl ] || exec /usr/lib/feather/usb-plugged ;;
 link) /usr/lib/feather/network plugged ;;
 disks)

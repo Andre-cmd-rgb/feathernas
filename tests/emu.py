@@ -114,12 +114,22 @@ class Disk:
         """What this disk says about its partner, see "disks": [mirror, own name, name of the other or "-", time], or None. other: writes
         that instead, "" = no note at all"""
         at = L["AREA_LBA"] + L["PARTNER"]
-        words = self.read(at, 8).rstrip(b"\0").decode("latin1").split()
+        lines = self.read(at, 8).rstrip(b"\0").decode("latin1").split("\n")
+        words = lines[0].split()
         good = len(words) == 6 and hashlib.sha256((" ".join(words[:5]) + "\n").encode()).hexdigest()[:16] == words[5]
         if other is not None:
             line = " ".join(words[:3] + [other, "1798130000"])
-            self.write(at, (f"{line} {hashlib.sha256((line + chr(10)).encode()).hexdigest()[:16]}\n".encode() if other else b"").ljust(4096, b"\0"))
+            self.write(at, (f"{line} {hashlib.sha256((line + chr(10)).encode()).hexdigest()[:16]}\n{lines[1] if len(lines) > 1 else ''}".encode() if other else b"").ljust(4096, b"\0"))
         return words[1:5] if good else None
+
+    def last(self):
+        """The line behind it: {"count": how often a start with this disk was confirmed, "time": the last one or 0, "next": the half that the next start
+        shall take or "-", "met": {other half: (its count, the own one)}}, or None"""
+        lines = self.read(L["AREA_LBA"] + L["PARTNER"], 1).rstrip(b"\0").decode("latin1").split("\n")
+        w = lines[1].split() if len(lines) > 1 else []
+        if len(w) < 6 or w[0] != "last" or hashlib.sha256((" ".join(w[:-1]) + "\n").encode()).hexdigest()[:16] != w[-1]:
+            return None
+        return {"count": int(w[2]), "time": int(w[3]) if w[3] != "-" else 0, "next": w[4], "met": {w[i]: (int(w[i + 1]), int(w[i + 2])) for i in range(5, len(w) - 1, 3)}}
 
     def md_events(self, new=None):
         """The number in md's superblock (1.2, 4 KB behind the start of the partition) that says which half is newer. new: writes this one instead"""
@@ -569,7 +579,7 @@ class Nas:
             f.seek(256 << 10)
             f.write(block)  # number 1 lives in the second half
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None, clock=None):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
@@ -577,6 +587,7 @@ class Nas:
         # stay: a restart happens inside QEMU, so the RAM keeps its content. The place for the last messages of the
         # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
         # frozen: goes on with the memory in this folder, see thaw(). The kernel and its command line are in there already
+        # clock: what the clock chip says, "2000-01-01T00:00:00" if its battery was empty. None: the right time
         # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from the start on
         self.starts += 1
         self.disks = list(disks)
@@ -627,6 +638,8 @@ class Nas:
                     drive = f"if=none,id=d{i},driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={run}/disk{i}.sock,cache.writeback=on"
                     more = ",rerror=report,werror=report"
                 q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial={d.serial or f'FEATHER{i}'},model=EMULATED-DISK,rotation_rate=7200{more}"]
+        if clock:
+            q += ["-rtc", f"base={clock}"]
         if late:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb or self.usb_ports:

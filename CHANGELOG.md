@@ -113,6 +113,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Replace also works when the disk in use has a spot that it could not store.** Until now each new disk was refused then
   ("cannot be added"). Only that spot stays empty on the new disk, and the page says so.
 - **A disk that was loose for a moment while nothing was written** is used again by itself. Until now the page said that all is well, with only one disk in use.
+- **The newest files are in use, not the disk that was used more often,** when the two disks of a mirror were used without each other. It is the same one at
+  each start. The other one can only be erased from the page if everything on it is certainly on the disk in use as well.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
