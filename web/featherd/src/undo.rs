@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAX_KEPT: usize = 16;
-/// Of all of them together. Enough for some 300,000 files
+/// Of all of them together. Enough for some 230,000 files
 const MAX_BYTES: usize = 8 << 20;
 /// For one question to the file helper
 const PORTION: usize = 100 * 1024;

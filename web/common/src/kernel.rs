@@ -58,7 +58,7 @@ impl Stat {
     /// Different as soon as somebody has written to the file, or put another one in its place
     pub fn mark(&self) -> Vec<u8> {
         let (sec, nsec) = self.time;
-        [&self.id().to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
+        [&self.id().to_be_bytes()[..], &self.ino.to_be_bytes(), &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
     }
 
     pub fn is_dir(&self) -> bool {
@@ -738,6 +738,9 @@ mod tests {
         assert_eq!(s.id() >> 32, s.ino & 0xffff_ffff);
         assert_ne!(Stat { born: (s.born.0, s.born.1 ^ 1), ..s }.id(), s.id());
         assert_eq!(Stat { born: (0, 0), ..s }.id(), 0);
+        // Without a time of birth the number still counts, or two files of the same size and time would look alike
+        let unknown = Stat { born: (0, 0), ..s };
+        assert_ne!(Stat { ino: s.ino + 1, ..unknown }.mark(), unknown.mark());
         d.mkdir(b"dir", 0o775).unwrap();
         assert_eq!(d.rename(b"y", &d, b"dir").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(d.rename(b"y", &d, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
