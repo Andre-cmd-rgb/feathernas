@@ -165,7 +165,9 @@ that I may not change, **nothing** is deleted. Nothing goes back into a folder t
 Folders are never skipped without a word.
 
 `new`, `name`, `del`, `undo` and `back` say `ok` only when the change is on the disk, as an upload does: the file system alone would write it
-up to 15 s later.
+up to 15 s later. If a disk is silent, that can take longer than `featherd` waits for the helper (90 s). Then the answer is an error, also if the
+change has been made. A deleted file is in its place, or in the bin with an Undo, or, if the move itself had to wait for the disk, in the bin
+without one. Nothing is lost, and Put back works for all of them.
 
 ### Who can use a folder
 `rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
