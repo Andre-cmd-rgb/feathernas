@@ -890,7 +890,9 @@ fn finished_downloads() {
     assert_eq!((n.text("Photos/film (2).mkv").as_str(), n.text("Photos/film.mkv").as_str()), ("film", "another"));
 
     // Something that is still open for writing gets a file of its own, which stays as it is
-    let mut late = fs::OpenOptions::new().append(true).open(n.at(&format!("{from}/film.mkv"))).unwrap();
+    let film = n.at(&format!("{from}/film.mkv"));
+    fs::set_permissions(&film, fs::Permissions::from_mode(0o664)).unwrap();
+    let mut late = fs::OpenOptions::new().append(true).open(&film).unwrap();
     let name = place("").unwrap();
     std::io::Write::write_all(&mut late, b" and more").unwrap();
     assert_eq!((name.as_str(), n.text("Photos/film (3).mkv").as_str()), ("film (3).mkv", "film"));
