@@ -1,0 +1,33 @@
+# The boot tests with the real start program of the NAS instead of the imitation in CI, see .github/scripts/boot-real.sh.
+# Before a release that changes boot/, see docs/releases.md. By hand, or by a push to a branch whose name begins with claude/real-boot
+name: Real start program
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/real-boot**']
+
+permissions: {}
+
+concurrency:
+  group: boot-real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [uboot, qts, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test
+        env:
+          TEST: ${{ matrix.test }}
+        run: bash .github/scripts/boot-real.sh "$TEST"
