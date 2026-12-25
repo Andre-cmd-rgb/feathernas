@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 10:00:17 +0000
+Subject: [PATCH] ksmbd: note who moves a file to the recycle bin
+
+With many users in one bin, nobody can tell who has deleted a file. In a
+share with "force user" the owner of the file does not say it either.
+
+Write it to the file, in a trusted attribute: clients can neither read
+nor set those, and copies do not have them. Take the supplementary group
+of the user with the highest number instead of the name, which somebody
+else can have later. Add the time, because the ctime of the file changes
+when something is done with the bin.
+
+A file that cannot get the attribute is deleted all the same. Then it
+must not have an old one either, as no name is better than a wrong one.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  5 ++
+ fs/smb/server/recycle.c                 | 72 ++++++++++++++++++++++++-
+ 2 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 0a7f0e2b8..02c88e624 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -82,6 +82,11 @@ script can remove the files that were deleted a certain time ago.
+   STATUS_ACCESS_DENIED.
+ * Empty directories are really deleted.  Overwriting or truncating a file is not
+   deleting it.  A named stream is deleted without a trace.
++* The file gets the attribute ``trusted.feather``: three big endian numbers of
++  32 bits.  The first one says who has deleted it, as the supplementary group of
++  this user with the highest number, the others the time in seconds since 1970.
++  There is none if the user has no such group, if the file has other names, or
++  if there is no space.  Clients cannot see or write it.
+ * A file that is new and was made with FILE_DELETE_ON_CLOSE is a temporary file,
+   like the lock file of a word processor, and is really deleted, unless it has
+   been renamed.
+diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
+index f3fa87d69..ecdb36b1b 100644
+--- a/fs/smb/server/recycle.c
++++ b/fs/smb/server/recycle.c
+@@ -34,6 +34,9 @@
+ 
+ #define RECYCLE_BIN		"Recycle bin"
+ 
++/* Who has deleted a file, see struct recycle_mark */
++#define RECYCLE_MARK		XATTR_TRUSTED_PREFIX "feather"
++
+ /* What follows the last dot is kept as the extension up to this length */
+ #define RECYCLE_EXT_MAX		16
+ 
+@@ -57,6 +60,20 @@ enum recycle_op {
+ 	RECYCLE_LINK,		/* add a hard link, the caller removes the file */
+ };
+ 
++/**
++ * struct recycle_mark - value of the attribute RECYCLE_MARK
++ * @who:	highest supplementary group of the user, see recycle_who()
++ * @day:	time of the deletion in seconds
++ * @at:		time when this was written, the same
++ *
++ * It is small enough to find room in the inode of the file.
++ */
++struct recycle_mark {
++	__be32	who;
++	__be32	day;
++	__be32	at;
++};
++
+ /* A directory between the root of the share and the file */
+ struct recycle_dir {
+ 	struct list_head	list;
+@@ -787,6 +804,54 @@ static struct dentry *recycle_target_dir(struct recycle_ctx *ctx, int flat)
+ 	return target;
+ }
+ 
++/*
++ * The users of a share with "force user" all have the same uid, and a name can
++ * be given to somebody else later.  So this takes a group that only this user
++ * has.  If there are several, the one with the highest number.
++ */
++static u32 recycle_who(void)
++{
++	const struct group_info *gi = current_cred()->group_info;
++	u32 who = 0;
++	int i;
++
++	for (i = 0; i < gi->ngroups; i++)
++		who = max(who, from_kgid(&init_user_ns, gi->gid[i]));
++	return who;
++}
++
++static void recycle_unmark(struct mnt_idmap *idmap, struct dentry *file)
++{
++	/* Mostly there is none, and nothing depends on it */
++	scoped_with_kernel_creds()
++		vfs_removexattr(idmap, file, RECYCLE_MARK);
++}
++
++/*
++ * Note who deletes the file.  Nobody can make up a trusted attribute over the
++ * network.  A file is deleted also if this does not work, but then there must
++ * not be an old mark either.
++ */
++static void recycle_mark(struct recycle_ctx *ctx)
++{
++	u32 now = ktime_get_real_seconds(), who = recycle_who();
++	struct recycle_mark mark = {
++		.who	= cpu_to_be32(who),
++		.day	= cpu_to_be32(now),
++		.at	= cpu_to_be32(now),
++	};
++	int err = -ENODATA;
++
++	/* With another name, it would say who has deleted that one */
++	if (who && d_inode(ctx->file)->i_nlink == 1) {
++		scoped_with_kernel_creds()
++			err = vfs_setxattr(ctx->idmap, ctx->file, RECYCLE_MARK,
++					   &mark, sizeof(mark), 0);
++	}
++	if (err)
++		recycle_unmark(ctx->idmap, ctx->file);
++}
++
+ /* Move or link the file into @target.  Both parents are locked. */
+ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
+ 			 struct dentry *target, enum recycle_op op,
+@@ -803,6 +868,7 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
+ 	if (IS_ERR(new))
+ 		return PTR_ERR(new);
+ 
++	recycle_mark(ctx);
+ 	if (op == RECYCLE_LINK) {
+ 		err = vfs_link(ctx->file, ctx->idmap, dir, new, NULL);
+ 		if (!err)
+@@ -822,6 +888,8 @@ static int recycle_enter(struct recycle_ctx *ctx, struct dentry *parent,
+ 
+ 		err = vfs_rename(&rd);
+ 	}
++	if (err)
++		recycle_unmark(ctx->idmap, ctx->file);
+ 	dput(new);
+ 	return err;
+ }
+@@ -1120,9 +1188,11 @@ static void recycle_undo_link(struct vfsmount *mnt,
+ 		if (!ksmbd_vfs_lock_parent(parent, rep->copy)) {
+ 			if (!d_unhashed(rep->copy) &&
+ 			    is_subdir(rep->copy, rep->bin) &&
+-			    d_inode(rep->copy)->i_nlink > 1)
++			    d_inode(rep->copy)->i_nlink > 1) {
++				recycle_unmark(mnt_idmap(mnt), rep->copy);
+ 				vfs_unlink(mnt_idmap(mnt), d_inode(parent),
+ 					   rep->copy, NULL);
++			}
+ 			inode_unlock(d_inode(parent));
+ 		}
+ 		dput(parent);

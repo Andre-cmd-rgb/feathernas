@@ -44,6 +44,13 @@ impl Known {
     }
 }
 
+impl Known {
+    /// For the note who has deleted something. 0: not known
+    fn number(&self, me: &str) -> u32 {
+        self.people.iter().find(|p| p.0 == me).map_or(0, |p| p.1)
+    }
+}
+
 type Each<'a> = &'a mut dyn FnMut(&mut Talk, Say) -> bool;
 
 fn question(word: Word, at: &Spot) -> Ask {
@@ -60,7 +67,7 @@ fn flag(how: How) -> u8 {
 }
 
 fn entry(f: feather_common::files::Found) -> Entry {
-    Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, rights: None }
+    Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, ..Entry::default() }
 }
 
 impl NasFiles {
@@ -245,11 +252,16 @@ impl Store for NasFiles {
     }
 
     fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()> {
-        if me.is_empty() || self.known(share).owner != me {
+        let k = self.known(share);
+        if me.is_empty() || k.owner != me {
             return Ok(());
         }
         self.ask(&question(Word::Deleted, &Spot::new(share, b"")), None, &mut |_, s| match s {
-            Say::Entry(f) => each(Some(entry(f))),
+            // Somebody who was removed has no name any more, and nobody else ever gets the number
+            Say::Entry(f) => {
+                let who = k.people.iter().find(|p| p.1 == f.who).map(|p| p.0.clone());
+                each(Some(Entry { who, ..entry(f) }))
+            }
             _ => each(None),
         })?;
         Ok(())
@@ -298,8 +310,9 @@ impl Store for NasFiles {
 
     fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
         let mut report = Report::default();
+        let k = self.known(&at.share);
         // Before the first thing is touched
-        let own = self.rules_inside(me, at, names, &self.known(&at.share), tell)?;
+        let own = self.rules_inside(me, at, names, &k, tell)?;
         if let Some((name, _)) = own.iter().find(|o| o.1 != Level::Write) {
             if at.in_bin() {
                 return Err(ONLY_ALL.into());
@@ -310,7 +323,7 @@ impl Store for NasFiles {
             report.ask = Some(question_for(&own));
             return Ok(report);
         }
-        let ask = Ask { flag: how.bin as u8, names: names.to_vec(), ..question(Word::Delete, at) };
+        let ask = Ask { flag: how.bin as u8, number: k.number(me).into(), names: names.to_vec(), ..question(Word::Delete, at) };
         self.with_place(at, || {
             let mut each = |s| match s {
                 Say::Moved(now, before, ino) => moves.push(&at.share, &now, &before, ino.to_string().as_bytes()),
@@ -385,7 +398,7 @@ impl Store for NasFiles {
         }
     }
 
-    fn create<'a>(&'a self, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>> {
         let up = Spot { share: at.share.clone(), path: at.path[..at.path.len().saturating_sub(1)].to_vec() };
         let mut file = None;
         let name = at.path.last().cloned().unwrap_or_default();
@@ -393,7 +406,7 @@ impl Store for NasFiles {
             file = t.file();
             true
         })?;
-        Ok(Box::new(Arrives { files: self, at: at.clone(), old, file: file.ok_or(AWAY)? }))
+        Ok(Box::new(Arrives { files: self, at: at.clone(), who: self.known(&at.share).number(me), old, file: file.ok_or(AWAY)? }))
     }
 }
 
@@ -420,6 +433,7 @@ impl Report {
 struct Arrives<'a> {
     files: &'a NasFiles,
     at: Spot,
+    who: u32,
     /// The mark of the file that had this name when the upload began
     old: Vec<u8>,
     file: File,
@@ -438,7 +452,7 @@ impl Write for Arrives<'_> {
 impl Arriving for Arrives<'_> {
     fn finish(self: Box<Self>, how: How, time: Option<i64>) -> Res<Done> {
         // -1 is not a time for the helper
-        let ask = Ask { flag: flag(how), number: time.unwrap_or(-1) as u64, names: vec![self.old.clone()], ..question(Word::Finish, &self.at) };
+        let ask = Ask { flag: flag(how), number: time.unwrap_or(-1) as u64, names: vec![self.old.clone(), self.who.to_string().into()], ..question(Word::Finish, &self.at) };
         let up = Spot { share: self.at.share.clone(), path: self.at.path[..self.at.path.len() - 1].to_vec() };
         match self.files.with_place(&up, || self.files.ask(&ask, Some(&self.file), &mut |_, _| true)) {
             Err(e) if e == TAKEN => Ok(Done::Taken),

@@ -12,6 +12,8 @@ mod files;
 mod files_tests;
 mod folders;
 mod job;
+#[cfg(target_os = "linux")]
+mod marks;
 mod ops;
 #[cfg(unix)]
 mod pty;
@@ -92,6 +94,8 @@ fn main() -> ExitCode {
         ["serve"] => serve::run(&env),
         #[cfg(target_os = "linux")]
         ["files"] => files::run(&env),
+        #[cfg(target_os = "linux")]
+        ["marks"] => marks::serve(&env.root, feather_common::shares::FILE_OWNER, files::HELPER_GROUP),
         #[cfg(target_os = "linux")]
         ["files", "ping"] => files::ping(&env),
         ["tidy"] => {

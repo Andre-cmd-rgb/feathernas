@@ -22,7 +22,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
-- **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, and how large it is. Put
+- **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
   things back, delete them for good, or empty it. In Windows there is no folder "Recycle bin" any more. What is in there now stays and is in
   the new list. The name "Recycle bin", in any capitals, cannot be used for something else at the top of a shared folder.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it

@@ -30,6 +30,7 @@ OUT=$W/x86 ./build-x86.sh $W/linux
 | `stress_recycle.py` | many clients on the same few names, then looks for every file that was ever made |
 | `Test-Windows.ps1` | a real Windows 11 on the same PC: Explorer, saving like Office, restoring, two people (`TESTS=shell`, then see its first lines) |
 | `power_cut.py` | kills the machine while files are deleted and replaced (`TESTS=power`) |
+| `older_version.py` | back to a kernel without patches 19 and 20 and to the new one again: nothing is lost, and no wrong name (`TESTS=older`, `OLDER=KERNEL`) |
 | `race_parent.py` | a file is opened while it is moved and its folder deleted. Needs a kernel with `race_parent.diff` (`TESTS=race`) |
 | `samba_tests.sh` | Samba's SMB2 tests, to compare two kernels (`TESTS=samba`) |
 | `smbtest.py` | raw SMB3 client on top of impacket, root shell on the test machine |

@@ -6,6 +6,8 @@ Usage: test_recycle.py [part of a test name...]
 Env: TEMPORARY=gone if the kernel has patch 13"""
 
 import os
+import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -189,6 +191,155 @@ def nobody_gets_the_name_of_the_bin():
     a.rename("Files", "f", f"d/{BIN}/f")
     a.delete("Files", f"d/{BIN}/f")
     eq(files(f"{R}/Files"), {f"{BIN}/d/{BIN}/f": "1"})
+
+
+@test
+def nobody_sees_it_by_any_door():
+    """Old and new protocols, a second share of the same folder, and people with fewer rights or none"""
+    a = P.anna
+    for share, path in (("Files", "Files"), ("Mixed", "Mixed")):
+        a.write(share, "f", b"1")
+        a.delete(share, "f")
+        a.write(share, "stays", b"1")
+        assert files(f"{R}/{path}/{BIN}") == {"f": "1"}
+    srv(f"mkdir -p {R}/Rules/'{BIN}' && echo old > {R}/Rules/'{BIN}'/f && chown -R 990:990 {R}/Rules/'{BIN}'")
+    try:
+        for who, share, dialect in (("marc", "Files", 0x300), ("anna", "Files", 0x302), ("anna", "Files", 0x311),
+                                    ("marc", "Mixed", 0x311), ("tv", "Rules", 0x311), ("marc", "Rules", 0x300), ("anna", "Twice", 0x311)):
+            c = Client(who, dialect=dialect)
+            tree, fid = c.open(share, "", READ, OPEN, DIRECTORY)
+            got = b""
+            try:
+                while True:
+                    got += c.c.queryDirectory(tree, fid, "*", informationClass=3)
+            except Exception as e:
+                assert "NO_MORE_FILES" in str(e), e
+            assert BIN.encode("utf-16le") not in got, (who, share, hex(dialect))
+            for name in (BIN, BIN.upper(), f"{BIN}/f", f"{BIN.upper()}/F"):
+                fails(("NOT_FOUND", "PATH_NOT_FOUND"), c.open, share, name, READ)
+            fails("ACCESS_DENIED", c.mkdir, share, BIN)
+        # SMB2 is not spoken at all, here and on the NAS
+        for old in (0x202, 0x210):
+            try:
+                Client("anna", dialect=old)
+            except Exception as e:
+                assert "NOT_SUPPORTED" in str(e), e
+            else:
+                raise AssertionError(f"{old:x} works, so it needs the same test")
+        # Nobody who has no rights in a share learns anything, and nobody speaks SMB1
+        fails(("ACCESS_DENIED", "BAD_SHARE"), Client("marc").tree, "Anna")
+        p = subprocess.run(["smbclient", f"//{HOST}/Files", "-p", str(PORT), "-U", "anna%secret-anna", "-m", "NT1", "--option=client min protocol=NT1", "-c", "ls"],
+                           capture_output=True, text=True, timeout=100)
+        assert p.returncode != 0 and BIN not in p.stdout, p.stdout + p.stderr
+    finally:
+        srv(f"rm -r {R}/Rules/'{BIN}'")
+
+
+NUMBER = {"anna": 1500000001, "marc": 1600000002}
+
+
+def mark(path):
+    """Who has deleted something and when, or None. A name of our own for the attribute, the page has the same one"""
+    out = srv(f"getfattr --absolute-names --only-values -n trusted.feather {q(path)} 2> /dev/null | od -An -tx1 | tr -d ' \\n'", check=False).strip()
+    return struct.unpack(">III", bytes.fromhex(out)) if out else None
+
+
+def by(path, who):
+    got, now = mark(path), int(srv("date +%s"))
+    assert got and got[0] == NUMBER[who] and got[1] == got[2] and 0 <= now - got[1] < 100, f"{path}: {got}, not {who} at {now}"
+    ctime = int(stat(path, "%Z"))
+    assert abs(ctime - got[2]) <= 100, f"{path}: written at {got[2]}, changed at {ctime}"
+
+
+@test
+def who_has_deleted_it():
+    a, m = P.anna, P.marc
+    for c, name in ((a, "anna"), (m, "marc")):
+        c.mkdir("Files", name)
+        for i, on_close in enumerate((False, True)):
+            c.write("Files", f"{name}/{i}", b"1")
+            assert mark(f"{R}/Files/{name}/{i}") is None
+            c.delete("Files", f"{name}/{i}", on_close)
+            by(f"{R}/Files/{BIN}/{name}/{i}", name)
+        c.write("Files", f"{name}/r", b"old")
+        c.write("Files", "new", b"new")
+        c.rename("Files", "new", f"{name}/r", True)
+        by(f"{R}/Files/{BIN}/{name}/r", name)
+        eq(mark(f"{R}/Files/{name}/r"), None, "the new one was not deleted")
+    # The same name from two people
+    for c in (a, m):
+        c.write("Files", "same.txt", c.user.encode())
+        c.delete("Files", "same.txt")
+    eq(files(f"{R}/Files/{BIN}")["same.txt"] + files(f"{R}/Files/{BIN}")["same (2).txt"], "annamarc")
+    by(f"{R}/Files/{BIN}/same.txt", "anna")
+    by(f"{R}/Files/{BIN}/same (2).txt", "marc")
+    # marc closes it last, but it was anna who has deleted it
+    a.write("Files", "open", b"1")
+    ha, hm = a.open("Files", "open"), m.open("Files", "open", READ)
+    a.mark(ha)
+    a.close(ha)
+    m.close(hm)
+    by(f"{R}/Files/{BIN}/open", "anna")
+    # In a share without "force user", also by a link that takes the place
+    a.write("Unix", "f", b"1")
+    a.write("Unix", "g", b"2")
+    h = a.open("Unix", "f")
+    a.link_handle(h, "g", True)
+    a.close(h)
+    by(f"{R}/Unix/{BIN}/g", "anna")
+    # f has two names now. A mark would be on both
+    a.delete("Unix", "f")
+    eq(mark(f"{R}/Unix/{BIN}/f"), None, "a file with two names")
+
+
+@test
+def nobody_makes_up_who_it_was():
+    m = P.marc
+    fake = struct.pack(">III", NUMBER["anna"], 1, 1)
+    for n in (b"trusted.feather", b"feather", b"TRUSTED.FEATHER"):
+        m.write("Files", "f", b"1")
+        h = m.open("Files", "f", READ | WRITE | DELETE)
+        ea = struct.pack("<IBBH", 0, 0, len(n), len(fake)) + n + b"\0" + fake
+        try:
+            m.info(h, 15, ea)
+        except SmbError:
+            pass
+        m.close(h)
+        eq(mark(f"{R}/Files/f"), None, n)
+        m.delete("Files", "f")
+    for n in srv(f"ls '{R}/Files/{BIN}'").splitlines():
+        by(f"{R}/Files/{BIN}/{n}", "marc")
+    # An old mark, as after an older version: a new one takes its place, and clients do not see it
+    m.write("Files", "g", b"1")
+    srv(f"setfattr -n trusted.feather -v 0x{fake.hex()} {R}/Files/g")
+    code, out = smbclient("marc", "Files", "geteas g")
+    assert "feather" not in out.lower() and "trusted" not in out.lower(), out
+    m.delete("Files", "g")
+    by(f"{R}/Files/{BIN}/g", "marc")
+
+
+@test
+def no_mark_without_a_deletion():
+    """What stays where it is has none. Without room for it, the file is deleted all the same and has no old one"""
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"old")
+    a.write("Files", "new", b"new")
+    srv(f"chattr +i {R}/Files/new")
+    fails(("ACCESS_DENIED", "SHARING_VIOLATION"), a.rename, "Files", "new", "d/f", True)
+    srv(f"chattr -i {R}/Files/new")
+    eq((mark(f"{R}/Files/d/f"), mark(f"{R}/Files/new")), (None, None))
+    # The place for attributes is full to the last byte
+    a.write("Files", "x", b"1")
+    fake = struct.pack(">III", NUMBER["marc"], 1, 1).hex()
+    srv(f"cd {R}/Files && setfattr -n trusted.feather -v 0x{fake} x; for s in 2000 1000 500 200 100 50 20 10 5 1; do i=0; "
+        f"while setfattr -n user.$s.$i -v $(printf '%0*d' $s 0) x 2> /dev/null; do i=$((i+1)); done; done", check=False)
+    before = mark(f"{R}/Files/x")
+    assert before, "the test did not work"
+    a.delete("Files", "x")
+    got = mark(f"{R}/Files/{BIN}/x")
+    assert got is None or got[0] == NUMBER["anna"], f"an old mark: {got}"
+    eq(files(f"{R}/Files/{BIN}"), {"x": "1"})
 
 
 @test
@@ -616,7 +767,7 @@ def streams_and_attributes_move_along():
     before = srv(f"getfattr -d -m - -e hex --absolute-names {R}/Files/f | tail -n +2")
     assert "DosStream.note" in before and "DOSATTRIB" in before, before
     a.delete("Files", "f")
-    eq(srv(f"getfattr -d -m - -e hex --absolute-names '{R}/Files/{BIN}/f' | tail -n +2"), before)
+    eq(srv(f"getfattr -d -m - -e hex --absolute-names '{R}/Files/{BIN}/f' | tail -n +2 | grep -v ^trusted.feather="), before)
     srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/f")
     eq(a.read("Files", "f:note"), b"stream")
 
@@ -780,7 +931,7 @@ def path_too_long_for_the_bin():
 
 @test
 def private_folder_stays_private():
-    a, m = P.anna, P.marc
+    a = P.anna
     a.mkdir("Unix", "p")
     a.mkdir("Unix", "p/q")
     srv(f"chmod 700 {R}/Unix/p")
@@ -937,6 +1088,9 @@ def full_disk():
     got = srv(f"cd '{base}/{BIN}' && find . -type f -exec md5sum {{}} + | cut -c1-32 | sort")
     eq(got.split(), sorted(l.split()[0] for l in sizes.splitlines()))
     print("   in the bin:", names(f"{base}/{BIN}"))
+    for n in srv(f"cd '{base}/{BIN}' && find . -type f -printf '%P\\n'").splitlines():
+        got = mark(f"{base}/{BIN}/{n}")
+        assert got is None or got[0] == NUMBER["anna"], f"{n}: {got}"
     srv(f"rm -r '{base}/{BIN}'/*; sync")
     assert free() > 2000, f"no space was freed: {free()}"
     # No inodes left: no folder can be made, but files can still be moved

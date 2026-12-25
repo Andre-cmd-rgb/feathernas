@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Boot a kernel and run the tests. Usage: run.sh arm|x86 KERNEL ROOT.img DIR [DTB]
-# Env: PORT, TESTS="recycle stress rules rules-stress power samba race shell" (default: recycle stress), ONLY=part of a test name,
-#      SECONDS_STRESS=60, WORKERS=12, SHARE=Files|Small|Xfs, ROUNDS=5 (power cuts)
+# Env: PORT, TESTS="recycle stress rules rules-stress power older samba race shell" (default: recycle stress), ONLY=part of a test name,
+#      SECONDS_STRESS=60, WORKERS=12, SHARE=Files|Small|Xfs, ROUNDS=5 (power cuts), OLDER=a kernel without patches 19 and 20
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 kind=$1 kernel=$2 root=$3 dir=$4 dtb=${5:-}
@@ -41,6 +41,15 @@ for t in ${TESTS:-recycle stress}; do
 			for d in ext4 small; do e2fsck -fp "$dir/$d.img" > "$dir/fsck.log" 2>&1; [ $? -le 1 ] || { cat "$dir/fsck.log"; bad=1; }; done
 			KEEP=1 start
 			python3 "$here/power_cut.py" after || bad=1
+		done ;;
+	older)  # OLDER: a kernel without patches 19 and 20
+		new=$kernel
+		for step in new old again; do
+			python3 "$here/older_version.py" $step || bad=1
+			[ $step != again ] || break
+			stop
+			[ $step = new ] && kernel=${OLDER:?} || kernel=$new
+			KEEP=1 start
 		done ;;
 	samba) bash "$here/samba_tests.sh" "$dir/samba.txt" ;;
 	race) python3 "$here/race_parent.py" || bad=1 ;;

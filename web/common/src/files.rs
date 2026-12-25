@@ -45,7 +45,7 @@ pub enum Word {
     Folder,
     /// Gives something the path in the first name. Never replaces anything
     Rename,
-    /// Deletes the names in this folder, with the flag into the recycle bin. `Moved` for each thing that is in the recycle bin now,
+    /// Deletes the names in this folder, with the flag into the recycle bin. The number is that of the person, see `rules.rs`. `Moved` for each thing that is in the recycle bin now,
     /// `Left` for each one that could not be deleted, `Sum` now and then
     Delete,
     /// From this folder in the recycle bin to the one in the first name. Then three for each thing: how it is called here,
@@ -59,14 +59,15 @@ pub enum Word {
     /// A new file without a name in this folder, for an upload with so many bytes. The answer is the mark of what has the
     /// first name now, or nothing. The flag is a `How`
     New,
-    /// Gives such a file its name. The flag is a `How`, the number its time, the first name the mark. The answer is the name
+    /// Gives such a file its name. The flag is a `How`, the number its time, the first name the mark, the second one in decimal
+    /// the person who replaces something. The answer is the name
     Finish,
     /// Owner and access list of each folder on the way, the shared folder first: `Step`
     Steps,
     /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
     /// `Sum` now and then
     Rules,
-    /// What was deleted in this share: `Entry` for each thing in its recycle bin, with the path there, the time when it was deleted
+    /// What was deleted in this share: `Entry` for each thing in its recycle bin, with the path there, the time when it was deleted (0: nobody knows it), who it was,
     /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
     /// the others each file. Nothing if there is no recycle bin
     Deleted,
@@ -105,6 +106,8 @@ pub struct Found {
     pub size: u64,
     /// `Walk`: the path below the place where it began
     pub name: Name,
+    /// `Deleted`: the number of the person who did it, 0 if nobody knows
+    pub who: u32,
     /// Only if the folder does not belong to the account of all shared files, so it may have rules of its own
     pub folder: Option<Box<Folder>>,
 }
@@ -281,6 +284,7 @@ impl Talk {
                 o.push(e.dir as u8);
                 o.extend(e.time.to_be_bytes());
                 o.extend(e.size.to_be_bytes());
+                o.extend(e.who.to_be_bytes());
                 put(o, &e.name)?;
                 if let Some(f) = &e.folder {
                     put_folder(o, f);
@@ -339,7 +343,7 @@ impl Talk {
         Ok(match head[0] {
             b'e' => {
                 let [dir] = t.array()?;
-                let mut e = Found { dir: dir == 1, time: t.u64()? as i64, size: t.u64()?, name: t.text()?, folder: None };
+                let mut e = Found { dir: dir == 1, time: t.u64()? as i64, size: t.u64()?, who: t.u32()?, name: t.text()?, folder: None };
                 if !t.0.is_empty() {
                     e.folder = Some(Box::new(take_folder(&mut t)?));
                 }
@@ -416,7 +420,7 @@ mod tests {
         assert_eq!(b.asked().unwrap(), q);
         let f = Folder { uid: 1, gid: 2, mode: 0o40770, acl: vec![1, 2, 3] };
         let all = [
-            Say::Entry(Found { dir: true, time: -5, size: 7, name: b"\xff\0".into(), folder: Some(Box::new(f.clone())) }),
+            Say::Entry(Found { dir: true, time: -5, size: 7, who: 9, name: b"\xff\0".into(), folder: Some(Box::new(f.clone())) }),
             Say::Entry(Found::default()),
             Say::Sum(Sum { files: 1, folders: 2, bytes: u64::MAX }),
             Say::Moved(b"now".into(), b"".into(), u64::MAX),

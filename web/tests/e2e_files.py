@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
 e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, socket, struct, sys, time, zipfile
+import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
 
 port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
@@ -374,6 +374,14 @@ os.makedirs(on_disk("Old", "in")), put(b"12345", "Old", "in", "x"), put(b"123", 
 ours()
 ask("del", names=["Old"], how="bin")
 ask("del", "2026", names=["kept.txt"], how="bin")
+def status(p):
+    try:
+        with open(f"/proc/{p}/status") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def deleted():
     lines = ask("bin").lines()
     ok(lines[-1] == {"ok": True}, "the list of the recycle bin", lines[-3:])
@@ -382,8 +390,30 @@ def deleted():
     return {r[1]: r for r in rows}
 there = deleted()
 ok(there[SHARE + "/Old"][0] == "d" and there[SHARE + "/Old"][3] == 8 and there[SHARE + "/2026/kept.txt"][3] == 1 and abs(there[SHARE + "/Old"][2] - time.time()) < 60, "from where, how large and when", there)
+# Who it was. The process that writes it has one right of root and nothing to use it for. Without seccomp, as in the emulator, it does not run
+marks = [p for p in os.listdir("/proc") if p.isdigit() and re.search(rf"^PPid:\s+{helper}$", status(p), re.M)]
+if marks:
+    s = status(marks[0])
+    ok(re.search(r"^Uid:\s+1000\s+1000\s+1000\s+1000$", s, re.M) and re.search(r"^CapEff:\s+0*200000$", s, re.M) and re.search(r"^CapPrm:\s+0*200000$", s, re.M) and re.search(r"^Seccomp:\s+2$", s, re.M) and re.search(r"^NoNewPrivs:\s+1$", s, re.M), "the process that notes names can do nothing else", s)
+    ok(there[SHARE + "/Old"][4:] == ["robin"] and there[SHARE + "/2026/kept.txt"][4:] == ["robin"], "who has deleted it", there)
+    ok([l[1] for l in ask("bin", who="dad").lines() if isinstance(l, list)] == [] and len([l for l in ask("bin", who="robin").lines() if isinstance(l, list)]) >= 2, "what one person has deleted")
+else:
+    print("NOT TESTED: who has deleted something, there is no seccomp here")
+    ok(len(there[SHARE + "/Old"]) == 4, "without the note nobody is named", there)
 for r in (ask("list", "Recycle bin"), ask("get", "Recycle bin", names=["Old"]), ask("del", "Recycle bin", names=["Old"], how="gone"), ask("count", "Recycle bin", "Old"), binned("gone"), binned("back", []), binned("gone", ["..", "Old"])):
     ok(r.status == 400 and os.path.exists(on_disk("Recycle bin", "Old", "in", "x")), "no other way into the bin", r.body)
+# The name is taken again, and the folder is there again or not
+put(b"new", "2026", "kept.txt")
+ours()
+r = last(binned("back", ["2026", "kept.txt"], ["Old"]))
+ok(r["ok"] and open(on_disk("2026", "kept.txt"), "rb").read() == b"new" and open(on_disk("2026", "kept (2).txt"), "rb").read() == b"1" and open(on_disk("Old", "in", "x"), "rb").read() == b"12345", "back beside what is there, and with its folder", (r, tree()))
+ask("del", "Old", "in", names=["x"], how="bin")
+ask("del", names=["Old"], how="gone")
+r = last(binned("back", ["Old", "in", "x"]))
+ok(r["ok"] and open(on_disk("Old", "in", "x"), "rb").read() == b"12345", "back into a folder that is gone", (r, tree()))
+os.remove(on_disk("2026", "kept.txt")), os.rename(on_disk("2026", "kept (2).txt"), on_disk("2026", "kept.txt"))
+ask("del", names=["Old"], how="bin")
+ask("del", "2026", names=["kept.txt"], how="bin")
 r = last(binned("gone", ["2026", "kept.txt"], ["Old"], ["2026", "nothing"]))
 ok(r["ok"] is False and r["left"] == ["nothing"] and not os.path.exists(on_disk("Recycle bin", "Old")) and not {SHARE + "/Old", SHARE + "/2026/kept.txt"} & set(deleted()), "gone for good, and what was not there is named", r)
 ask("del", "2026", names=["deep"], how="gone")

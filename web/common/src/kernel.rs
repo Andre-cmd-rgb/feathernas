@@ -455,16 +455,51 @@ const REFUSED: [libc::c_long; 22] = [
     libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_init_module, libc::SYS_finit_module,
 ];
 
+/// The only calls of the process that writes who has deleted something: talk to the file helper, attributes of files, memory, the end
+const MARKS_ONLY: [libc::c_long; 26] = [
+    libc::SYS_recvmsg, libc::SYS_recvfrom, libc::SYS_read, libc::SYS_write, libc::SYS_sendto, libc::SYS_close, libc::SYS_lgetxattr,
+    libc::SYS_lsetxattr, libc::SYS_lremovexattr, libc::SYS_brk, libc::SYS_munmap, libc::SYS_mremap, libc::SYS_mprotect, libc::SYS_madvise,
+    #[cfg(target_arch = "arm")]
+    libc::SYS_mmap2,
+    #[cfg(not(target_arch = "arm"))]
+    libc::SYS_mmap,
+    libc::SYS_futex, libc::SYS_rt_sigreturn, libc::SYS_rt_sigaction, libc::SYS_rt_sigprocmask, libc::SYS_sigaltstack, libc::SYS_restart_syscall,
+    libc::SYS_clock_gettime, libc::SYS_fcntl, libc::SYS_exit, libc::SYS_exit_group, libc::SYS_gettid,
+];
+
+/// Becomes a user like `become_user`, but keeps one right of root, and can do nothing with it but write attributes.
+pub fn become_user_who_marks(root: &Path, user: &str, also: &str) -> Result<(), String> {
+    const CAP_SYS_ADMIN: u32 = 21;
+    // SAFETY: no preconditions.
+    unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) };
+    become_user(root, user, also, &Limits { files: Some(16), memory: None })?;
+    // Version 3 has two halves: effective, permitted, inherited, each for 32 rights
+    let head = [0x2008_0522u32, 0];
+    let mine = [1 << CAP_SYS_ADMIN, 1 << CAP_SYS_ADMIN, 0u32, 0, 0, 0];
+    // SAFETY: both pointers are to what this version of the call expects.
+    if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), mine.as_ptr()) } != 0 {
+        return Err(format!("cannot keep the right to write attributes: {}", io::Error::last_os_error()));
+    }
+    // Without this it would be a program with nearly all rights of root
+    filter(&MARKS_ONLY, false).map_err(|e| format!("no seccomp: {e}"))
+}
+
 /// From here on the kernel refuses these calls, for this program and all of its threads.
 pub fn refuse_the_rest() -> io::Result<()> {
+    filter(&REFUSED, true)
+}
+
+/// `refuse`: these calls and no others. Else all others
+fn filter(calls: &[libc::c_long], refuse: bool) -> io::Result<()> {
     let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
     // Reads the number of the call and compares it with one after the other. The last two lines are the answers
     let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
-    for (i, n) in REFUSED.iter().enumerate() {
-        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (REFUSED.len() - i) as u8, *n as u32));
+    for (i, n) in calls.iter().enumerate() {
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (calls.len() - i) as u8, *n as u32));
     }
-    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ALLOW));
-    p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32));
+    let (yes, no) = (libc::SECCOMP_RET_ALLOW, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, if refuse { yes } else { no }));
+    p.push(step(libc::BPF_RET | libc::BPF_K, 0, if refuse { no } else { yes }));
     let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
     // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
     ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)

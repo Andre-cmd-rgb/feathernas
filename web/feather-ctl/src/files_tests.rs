@@ -460,6 +460,131 @@ fn what_was_deleted() {
     assert!(n.ask(&ask(Word::Deleted, "Nothing", "")).1.is_err());
 }
 
+/// Who it was: noted at the moment of the deletion, gone when it is back, and never a guess
+#[test]
+fn who_has_deleted_it() {
+    use crate::marks::{self, Mark};
+    if !is_root() {
+        return;
+    }
+    let n = Nas::new("who");
+    let dir = |p: &str| fs::File::open(n.at(p)).unwrap();
+    let mark = |p: &str| marks::get(&dir(p.rsplit_once('/').unwrap().0), p.rsplit_once('/').unwrap().1.as_bytes());
+    let del = |path: &str, names: &[&str], who: u64| {
+        let r = n.ask(&Ask { flag: 1, number: who, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, "Photos", path) });
+        assert!(r.1.is_ok() && left(&r).is_empty(), "{r:?}");
+    };
+    let seen = || -> Vec<(String, u32, i64)> {
+        let (v, r) = n.ask(&ask(Word::Deleted, "Photos", ""));
+        r.unwrap();
+        let mut v: Vec<_> = v.into_iter().filter_map(|s| if let Say::Entry(e) = s { Some((String::from_utf8(e.name).unwrap(), e.who, e.time)) } else { None }).collect();
+        v.sort();
+        v
+    };
+    let who = || seen().into_iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
+    let is = |v: &[(&str, u32)]| v.iter().map(|(n, w)| (n.to_string(), *w)).collect::<Vec<_>>();
+    for f in ["a", "b", "Trip/1", "Trip/in/2", "Both/1", "Both/2", "plain"] {
+        n.put(&format!("Photos/{f}"), "x");
+    }
+    del("", &["a"], 7);
+    del("", &["b", "Trip"], 8);
+    // As the file server does it when a folder goes file by file
+    del("Both", &["1"], 7);
+    del("Both", &["2"], 8);
+    fs::remove_dir(n.at("Photos/Both")).unwrap();
+    del("", &["plain"], 0);
+    assert_eq!(who(), is(&[("Both", 0), ("Trip", 8), ("a", 7), ("b", 8), ("plain", 0)]), "two people: nobody is named");
+    // Something else comes into the place of Trip later, without a mark or from somebody else
+    n.put("Photos/Trip/3", "x");
+    n.put("Photos/Trip/4", "x");
+    del("Trip", &["3"], 9);
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::rename(n.at("Photos/Trip/4"), n.at("Photos/Recycle bin/Trip/4")).unwrap();
+    assert_eq!(who(), is(&[("Both", 0), ("Trip/1", 8), ("Trip/3", 9), ("Trip/4", 0), ("Trip/in", 8), ("a", 7), ("b", 8), ("plain", 0)]));
+
+    // Back: no mark is left, on files and on folders
+    n.back("Recycle bin/a", "a", false).unwrap();
+    n.back("Recycle bin/Trip/in", "Trip/in", false).unwrap();
+    assert_eq!((mark("Photos/a"), mark("Photos/Trip/in")), (None, None));
+    // A file that is replaced by an upload
+    let mut t = n.start(&ask(Word::New, "Photos", ""), None);
+    all(&mut t).1.unwrap();
+    let f = t.file().unwrap();
+    let r = all(&mut n.start(&Ask { flag: how::REPLACE, number: 1_700_000_000, names: vec![vec![], b"9".to_vec()], ..ask(Word::Finish, "Photos", "a") }, Some(&f)));
+    assert!(r.1.is_ok(), "{r:?}");
+    assert_eq!((mark("Photos/a"), mark("Photos/Recycle bin/a").map(|m| m.who)), (None, Some(9)));
+
+    // An older version has taken it out and has deleted it again: the mark is from another day
+    let now = marks::seconds();
+    marks::set(&dir("Photos/Recycle bin"), b"b", Some(Mark { who: 8, day: now - 9 * 86400, at: now - 9 * 86400 })).unwrap();
+    assert!(seen().iter().any(|x| x.0 == "b" && x.1 == 0 && x.2 >= i64::from(now)), "{:?}", seen());
+    // While the clock was wrong: who it was is right, the day is not known
+    marks::set(&dir("Photos/Recycle bin"), b"b", Some(Mark { who: 8, day: 1000, at: now })).unwrap();
+    assert!(seen().contains(&("b".into(), 8, 0)), "{:?}", seen());
+    // Two names: nobody can say for which one the mark is
+    n.put("Photos/one", "x");
+    fs::hard_link(n.at("Photos/one"), n.at("Photos/two")).unwrap();
+    del("", &["one"], 7);
+    assert_eq!((mark("Photos/two"), mark("Photos/Recycle bin/one")), (None, None));
+}
+
+/// A folder in one piece: the first tidying gives all that is in it new times. The person and the day stay
+#[test]
+fn the_tidying_keeps_who_and_when() {
+    use crate::marks::{self, Mark};
+    if !is_root() {
+        return;
+    }
+    let n = Nas::new("spread");
+    let bin = |p: &str| n.at(&format!("Photos/Recycle bin/{p}"));
+    let seen = |p: &str| {
+        let (v, _) = n.ask(&ask(Word::Deleted, "Photos", ""));
+        v.iter().find_map(|s| if let Say::Entry(e) = s { (e.name == p.as_bytes()).then_some((e.who, e.time)) } else { None })
+    };
+    for f in ["1", "in/2", "in/deep/3"] {
+        n.put(&format!("Photos/Trip/{f}"), "x");
+    }
+    n.ask(&Ask { flag: 1, number: 7, names: vec![b"Trip".to_vec()], ..ask(Word::Delete, "Photos", "") }).1.unwrap();
+    // Three days ago. The clock cannot be set here, so the mark says it
+    let now = marks::seconds();
+    let day = now - 3 * 86400;
+    let set = |at| marks::set(&fs::File::open(bin("")).unwrap(), b"Trip", Some(Mark { who: 7, day, at })).unwrap();
+    set(now);
+    // Files in it are older than that
+    let _ = fs::create_dir(n.at("Photos/Trip"));
+    let tidy = || crate::ops::empty(&bin(""), Some(u64::from(now) - 30 * 86400), 100, &mut crate::ops::Emptied { account: 0, ..Default::default() }).unwrap();
+    tidy();
+    for f in ["1", "in/2", "in/deep/3"] {
+        let (up, name) = f.rsplit_once('/').unwrap_or(("", f));
+        let m = marks::get(&fs::File::open(bin(&format!("Trip/{up}"))).unwrap(), name.as_bytes());
+        // They were made after this day here, so nobody may say that they were in the folder at that time
+        assert_eq!(m.map(|m| m.who), Some(0), "{f}: {m:?}");
+    }
+    // The same with files that were there before
+    n.put("Photos/Old/in/1", "x");
+    n.ask(&Ask { flag: 1, number: 7, names: vec![b"Old".to_vec()], ..ask(Word::Delete, "Photos", "") }).1.unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    tidy();
+    let m = marks::get(&fs::File::open(bin("Old/in")).unwrap(), b"1").unwrap();
+    assert!(m.who == 7 && i64::from(m.day) >= i64::from(now) && m.at > m.day, "{m:?}");
+    assert_eq!(seen("Old"), Some((7, i64::from(m.day))));
+    // Only once
+    let before = fs::metadata(bin("Old/in/1")).unwrap().ctime_nsec();
+    tidy();
+    assert_eq!(fs::metadata(bin("Old/in/1")).unwrap().ctime_nsec(), before);
+    // Something is put into a folder before the first tidying: what was in it still waits its 30 days
+    n.put("Photos/New/1", "x");
+    n.ask(&Ask { flag: 1, number: 7, names: vec![b"New".to_vec()], ..ask(Word::Delete, "Photos", "") }).1.unwrap();
+    n.put("Photos/New/2", "x");
+    n.ask(&Ask { flag: 1, number: 8, names: vec![b"2".to_vec()], ..ask(Word::Delete, "Photos", "New") }).1.unwrap();
+    let ctime = fs::metadata(bin("New/1")).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    tidy();
+    assert!(fs::metadata(bin("New/1")).unwrap().ctime() > ctime.ctime(), "its time counts from now on");
+    fs::create_dir_all(n.at("Photos/New")).unwrap();
+    assert_eq!((seen("New/1").unwrap().0, seen("New/2").unwrap().0), (7, 8));
+}
+
 /// A file must not become visible to more people because it was deleted
 #[test]
 fn the_bin_keeps_private_things_private() {
