@@ -99,7 +99,7 @@ class World:
             if os.path.exists(old):
                 os.unlink(old)
         self.proc = subprocess.Popen(
-            ["qemu-system-x86_64", "-M", "pc", "-cpu", "max", "-m", "1500", "-display", "none", "-no-reboot", "-kernel", f"{folder}/vmlinuz", "-initrd", f"{folder}/world.cpio",
+            ["qemu-system-x86_64", "-M", "pc", "-cpu", "max", "-m", "1000", "-display", "none", "-no-reboot", "-kernel", f"{folder}/vmlinuz", "-initrd", f"{folder}/world.cpio",
              "-append", "console=ttyS0 quiet panic=1", "-serial", f"file:{self.log}", "-nic", "none",
              "-netdev", f"user,id=test,restrict=on,{fwd}", "-device", "virtio-net-pci,netdev=test,mac=52:54:00:00:00:01",
              "-netdev", f"stream,id=cable,server=on,addr.type=unix,addr.path={self.cable}", "-device", "virtio-net-pci,netdev=cable,mac=52:54:00:00:00:02"],
