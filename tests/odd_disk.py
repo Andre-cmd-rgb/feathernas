@@ -5,6 +5,7 @@ CONTROL is a JSON file that may change at any time: {"silent": true} = no reques
 again, or an error after 31 s: Linux has given up after 30 s and does not listen any more, but QEMU would stand still
 until there is one. {"delay": seconds} for each request, {"fail": true} = every request ends with an error, {"bad_read": [[sector, count]]} and
 {"bad_write": [[sector, count]]} = only requests that touch these places. {"torn": true}: of such a write, everything else is stored.
+{"slow_read": [[sector, count, seconds]]} = the disk tries that long before the error, and nobody else gets an answer meanwhile, like a real one.
 While there is a file CONTROL.record, every write and flush that was done is added to it: kind (1 write, 3 flush), offset, length, data."""
 import json
 import os
@@ -20,7 +21,7 @@ size = os.fstat(disk).st_size
 HAS_FLAGS, FLUSH, FUA, TRIM = 1, 4, 8, 32
 MAGIC = 0x3e889045565a9
 seen = {"at": None, "now": {}}
-note = threading.Lock()
+note, busy = threading.Lock(), threading.Lock()
 
 
 def fault():
@@ -86,7 +87,12 @@ def serve(c):
             given_up = time.time() - came > 31
         time.sleep(fault().get("delay", 0))
         out, error = b"", 0
-        if given_up or fault().get("fail") or hit(fault().get({0: "bad_read", 1: "bad_write"}.get(kind)), offset, n):
+        with busy:
+            for first, count, seconds in fault().get("slow_read", []) if kind == 0 else []:
+                if hit([[first, count]], offset, n):
+                    time.sleep(seconds)
+                    error = 5
+        if error or given_up or fault().get("fail") or hit(fault().get({0: "bad_read", 1: "bad_write"}.get(kind)), offset, n):
             error = 5
             if kind == 1 and fault().get("torn"):
                 for i in range(0, n, 512):
