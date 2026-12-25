@@ -22,6 +22,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
+- Nobody with the right password is refused any more in the moment in which an account or a shared folder is changed.
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or

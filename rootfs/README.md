@@ -37,7 +37,8 @@ Without it, SSH does not even listen until somebody stores a key.
 branch 2025.02 is maintained until 2028 and had 21 maintenance releases in 22 months. It pins and checks the hash of
 every source and can list known CVEs of exactly our packages (`make pkg-stats`). To take over security fixes: change two
 lines in `versions.sh`, build, test.
-Its packages that were too old or missing are in `package/`: ksmbd-tools 3.5.7, wsdd2, our own tools.
+Its packages that were too old or missing are in `package/`: ksmbd-tools 3.5.7, wsdd2, our own tools. Our changes to ksmbd-tools
+are in `patches-ksmbd-tools/`. `patches-ksmbd-tools/test/run.sh` tries them on the PC with the address and the thread sanitizer.
 
 **musl, not glibc.** The whole C library is 0.69 MB, and nothing in the image needs glibc.
 
