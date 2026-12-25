@@ -733,8 +733,9 @@ details[open] > summary .pic { transform: rotate(180deg); }
 
 /* --- People: who may do what, as one picture --- */
 /* With many folders or people, this scrolls and not the page, and the names above and at the left stay: */
-/* a choice must not land with somebody else */
-.table { overflow: auto; max-height: calc(100dvh - 11.5rem); scroll-padding: 4rem 0 0 11.5rem; }
+/* a choice must not land with somebody else. The limit leaves the page itself nothing to scroll: else its scroll bar goes when a */
+/* window opens, and WebKit moves the table */
+.table { overflow: auto; max-height: calc(100dvh - 12.2rem); scroll-padding: 4rem 0 0 11.5rem; }
 thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
 tbody th, thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--card); }
 thead th:first-child { z-index: 3; }
@@ -1019,7 +1020,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .first .file .who { display: block; grid-area: 2 / 2; margin: 0; }
   .pane:has(.heads)::before { content: none !important; }
   table { width: 100%; }
-  .table { max-height: calc(100dvh - 19rem); min-height: 14rem; scroll-padding-left: 8.2rem; }
+  .table { max-height: calc(100dvh - 23.8rem); min-height: 14rem; scroll-padding-left: 8.2rem; }
   .table:has(tbody:empty) { min-height: 0; }
   tbody th { width: 100%; max-width: 7.8rem; min-width: 7.8rem; padding-right: .5rem; }
   tbody th > span { gap: .5rem; }
