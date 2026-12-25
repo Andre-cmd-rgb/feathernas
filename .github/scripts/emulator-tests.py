@@ -170,6 +170,7 @@ TESTS = {
     "usb_doubt": (500, "usb disks board web"),
     "usb_cards": (300, "usb disks board web"),
     "usb_damaged": (900, "usb disks board web"),
+    "usb_two": (500, "usb disks board web"),
     "usb_around": (700, "usb disks board web"),
     "usb_cuts": (900, "usb disks board web"),
     "usb_many": (1500, "usb disks board web shares"),
