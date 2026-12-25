@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds the root file system of featherNAS. Runs unattended and without root.
 #
-#   rootfs/build.sh            makes $OUT/rootfs.cpio, rootfs.cpio.xz, sizes.txt and packages.json
+#   rootfs/build.sh            makes $OUT/rootfs.cpio, sizes.txt and packages.json
+#   rootfs/build.sh sizes      only sizes.txt again
 #
 #   WORK       build directory, kept between runs (default ~/.cache/feathernas)
 #   OUT        results (default $WORK/out)
 #   VERSION    of the image (default: today, 2026.12.24)
 #   RELEASE    name that people see, for example v0.7 (default: none)
 #   JOBS       parallel jobs (default: all processors)
+#   SIZES=no   without sizes.txt, which takes 10 s
 #   KERNEL_OUT kernel build directory, only if the kernel has modules that must be on board
 #   UPDATE_URL where the NAS looks for new images (default: none. It can be set later on the
 #              NAS: "url = http://..." in /etc/feather/update.conf)
@@ -30,6 +32,9 @@ export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-} RELEASE=${RELEASE:-}
 export WEB_DIST=${WEB_DIST:-$here/../web/dist} BOOT_DIR=${BOOT_DIR:-$here/../boot}
 mkdir -p "$WORK" "$OUT"
 
+sizes() { "$here/sizes.sh" "$WORK/br/target" "$OUT/rootfs.cpio" > "$OUT/sizes.txt" && cat "$OUT/sizes.txt"; }
+[ "${1:-}" != sizes ] || { sizes; exit; }
+
 br=$WORK/buildroot-$BUILDROOT
 if [ ! -d "$br" ]; then
 	tarball=$WORK/buildroot-$BUILDROOT.tar.xz
@@ -38,11 +43,16 @@ if [ ! -d "$br" ]; then
 	mkdir -p "$br.part" && tar -C "$br.part" --strip-components=1 -xf "$tarball" && mv "$br.part" "$br"
 fi
 
-# A copy with proper permissions: on a Windows drive every file looks executable
+# A copy with proper permissions: on a Windows drive every file looks executable. A file that is the same stays untouched, also its
+# time. Otherwise Buildroot takes busybox.config for a new one
 tree=$WORK/tree
-rsync -a --delete --exclude old --chmod=D755,F644 "$here/" "$tree/"
+rsync -rlpgoD --checksum --delete --exclude old --chmod=D755,F644 "$here/" "$tree/"
 grep -rlE '^#!' "$tree/overlay" "$tree/post-build.sh" 2> /dev/null | xargs -r chmod 755
 
+if [ -e "$WORK/br/target/etc/feather-release" ] && [ ! -d "$WORK/br/installed" ]; then
+	echo "$WORK/br is from an older version of this script. Everything is built again."
+	rm -rf "$WORK/br"
+fi
 export BR2_DL_DIR=${BR2_DL_DIR:-$WORK/dl}
 [ "$(id -u)" -ne 0 ] || export FORCE_UNSAFE_CONFIGURE=1
 mk() { env -u CC -u CFLAGS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make -C "$br" O="$WORK/br" BR2_EXTERNAL="$tree" BR2_JLEVEL="${JOBS:-$(nproc)}" "$@"; }
@@ -51,15 +61,51 @@ missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defcon
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 [ "${1:-}" != toolchain ] || { mk toolchain; exit; }
 ls "$WORK"/br/build/toolchain-buildroot/.stamp_installed > /dev/null 2>&1 || echo "The first build makes the compiler as well. That takes much longer than all the rest."
-# These are local or configured by files that Buildroot does not watch. Not in the first build: there is nothing to
-# throw away yet, and this step would build the compiler without a word
-if ls "$WORK"/br/build/busybox-*/.stamp_built > /dev/null 2>&1; then
-	mk feather-tools-dirclean dropbear-dirclean busybox-reconfigure > "$WORK/reconfigure.log" 2>&1 || { tail -30 "$WORK/reconfigure.log"; exit 1; }
+
+# Packages that are made from files here. Buildroot does not watch those files, so each package has a list of them with their
+# checksums, and is built again if one has changed
+made_from() {
+	local from
+	case $1 in
+	busybox) from="busybox.config patches/busybox" ;;
+	dropbear) from=dropbear-options.h ;;
+	mdadm) from=patches/mdadm ;;
+	ksmbd-tools-feather) from="package/ksmbd-tools-feather patches-ksmbd-tools" ;;
+	*) from=package/$1 ;;
+	esac
+	cat "$WORK/br/.config"
+	# shellcheck disable=SC2086 # a list
+	(cd "$tree" && find $from -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+}
+stamps=$WORK/br/made-from new=$WORK/made-from again=
+rm -rf "$new" && mkdir "$new"
+for p in busybox dropbear mdadm ksmbd-tools-feather wsdd2 feather-tools; do
+	made_from "$p" > "$new/$p"
+	cmp -s "$new/$p" "$stamps/$p" || again="$again $p"
+done
+# What the packages have installed, before anything here adds or removes a file. Every build begins with a copy of that, so
+# it makes no difference what an earlier build has done
+installed=$WORK/br/installed
+start_from() { rm -rf "$2.part" "$2" && cp -a "$1" "$2.part" && mv "$2.part" "$2"; }
+if [ -n "$again" ] || [ ! -d "$installed" ]; then
+	rm -rf "$stamps"
+	if [ -d "$installed" ]; then
+		start_from "$installed" "$WORK/br/target"
+		# What only these packages have installed goes first: the new one may no longer have all of it. Lines: package,./file
+		find "$WORK/br/build" -mindepth 2 -maxdepth 2 -name .files-list.txt -exec cat {} + |
+			awk -F, -v again="$again " '{f = substr($0, length($1) + 2); all[f]; if (!index(again, " " $1 " ")) keep[f]} END {for (f in all) if (!(f in keep)) print f}' |
+			(cd "$WORK/br/target" && xargs -r -d '\n' rm -f --)
+	fi
+	for p in $again; do
+		! ls "$WORK/br/build/$p"-[0-9]*/.stamp_built > /dev/null 2>&1 || { echo "$p has changed"; mk "$p-dirclean"; }
+	done
+	mk host-finalize # all packages, and nothing after them
+	start_from "$WORK/br/target" "$installed"
+	mv "$new" "$stamps"
 fi
+start_from "$installed" "$WORK/br/target"
 mk
 
 cp "$WORK/br/images/rootfs.cpio" "$OUT/rootfs.cpio"
-xz -T1 --check=crc32 --arm --lzma2=preset=9e,dict=16MiB,lc=0,lp=2,pb=2 -c "$OUT/rootfs.cpio" > "$OUT/rootfs.cpio.xz"
 mk -s show-info > "$OUT/packages.json"
-"$here/sizes.sh" "$WORK/br/target" "$OUT/rootfs.cpio.xz" > "$OUT/sizes.txt"
-cat "$OUT/sizes.txt"
+if [ "${SIZES:-}" = no ]; then rm -f "$OUT/sizes.txt"; else sizes; fi

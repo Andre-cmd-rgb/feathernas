@@ -28,7 +28,8 @@ put)
 	to=$(cd "$2" && pwd) packages=false kernels=false
 	if [ "${PACKAGES:-}" != true ]; then
 		bash "$repo/.github/scripts/buildroot.sh" trim >&2
-		tar -C "$WORK" -I 'zstd -3 -T0' -cf "$to/packages.tar.zst" br tree && packages=true
+		# With the two downloads that a build with finished packages can still need
+		(cd "$WORK" && tar -I 'zstd -3 -T0' -cf "$to/packages.tar.zst" br tree dl/feather-tools buildroot-*.tar.xz) && packages=true
 	fi
 	if [ "${KERNELS:-}" != true ]; then tar -C "$CCACHE_DIR" -I 'zstd -1 -T0' -cf "$to/kernels.tar.zst" . && kernels=true; fi
 	ls -lh "$to" >&2

@@ -154,9 +154,11 @@ jobs:
         if: ${{ !inputs.clean }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &packages |
             /root/feathernas/br
             /root/feathernas/tree
+            /root/feathernas/dl/feather-tools
+            /root/feathernas/buildroot-*.tar.xz
           key: packages-${{ steps.keys.outputs.packages }}
       - name: What other branches have made
         id: shared
@@ -210,7 +212,9 @@ jobs:
           path: /root/feathernas/br
           key: toolchain-${{ steps.keys.outputs.toolchain }}
       - name: Root file system
-        run: bash .github/scripts/buildroot.sh restored && bash .github/scripts/image.sh system
+        env:
+          SIZES: 'no' # they are measured while the images are linked, which leaves processors free
+        run: bash .github/scripts/image.sh system
       - name: Wait for the kernels
         run: bash .github/scripts/kernels.sh wait
       - name: Images for the NAS and for the emulator
@@ -242,9 +246,7 @@ jobs:
         if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            /root/feathernas/br
-            /root/feathernas/tree
+          path: *packages
           key: packages-${{ steps.keys.outputs.packages }}
       - name: Keep the downloads
         if: ${{ !inputs.clean && steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
