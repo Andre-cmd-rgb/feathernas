@@ -466,6 +466,28 @@ class Neighbour(threading.Thread):
 _next_port = itertools.count(os.getpid() * 101)
 
 
+def give_buttons():
+    """A program for the emulated NAS. The keyboard of the emulator has no keys for the two buttons on the case, and only the program that asks
+    the kernel for it can change that: F12 is the copy button afterwards, F11 the reset button. No compiler is needed for so little"""
+    words = [0xe28f0000, 0xe3a01002, 0xe3a07005, 0xef000000, 0xe1a04000]  # r4 = open(path, O_RDWR)
+    pairs = [(0x07, 133), (0x78, 408)]  # scan code, KEY_COPY and KEY_RESTART
+    path = b"/dev/input/event0\0".ljust(20, b"\0")
+    size = 4 * (5 + 6 * len(pairs) + 3)
+    at = lambda: 4 * len(words) + 8  # what "pc" is there
+    for i in range(len(pairs)):  # r5 |= ioctl(r4, EVIOCSKEYCODE, pair)
+        words += [0xe1a00004, 0]
+        words[-1] = 0xe59f1000 | (size - at() + 4)
+        words.append(0)
+        words[-1] = 0xe28f2000 | (size + 4 + len(path) + 8 * i - at() + 4)
+        words += [0xe3a07036, 0xef000000, 0xe1855000]
+    words += [0xe1a00005, 0xe3a07001, 0xef000000]  # exit(r5)
+    words[0] |= size + 4 - 8
+    code = struct.pack(f"<{len(words)}I", *words) + struct.pack("<I", 0x40084504) + path + b"".join(struct.pack("<2I", *p) for p in pairs)
+    base, head = 0x10000, 52 + 32
+    return (b"\x7fELF\1\1\1".ljust(16, b"\0") + struct.pack("<2H5I6H", 2, 40, 1, base + head, 52, 0, 0x5000200, 52, 32, 1, 40, 0, 0)
+            + struct.pack("<8I", 1, 0, base, base, head + len(code), head + len(code), 5, 4096) + code)
+
+
 def free_port():
     """Several test programs run at the same time, so each looks at another place, and never gives out the same one twice in a row.
     Below 32768: above that, the kernel takes them for connections that go out"""
@@ -491,7 +513,9 @@ class Nas:
             f.truncate(64 << 20)
         self.proc = None
         self.starts = 0
-        self.usb = []
+        self.usb = []         # images of sticks that are plugged in when it starts
+        self.usb_ports = False  # True: also without them, for plug_stick()
+        self.sticks = 0
         self.odd = []
         self.console_path = None
 
@@ -562,10 +586,10 @@ class Nas:
                 q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200{more}"]
         if late:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
-        if self.usb:
-            q += ["-device", "pci-ohci,id=ohci"]
-        for i, path in enumerate(self.usb):
-            q += ["-drive", f"if=none,id=u{i},file={path},format=raw,readonly=on", "-device", f"usb-storage,drive=u{i},removable=on"]
+        if self.usb or self.usb_ports:
+            q += ["-device", "usb-ehci,id=usb"]
+        for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does
+            q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i},id=first{i}"]
         if nic:
             q += ["-device", f"virtio-net-pci,netdev=nic,mac={mac}", "-netdev", "hubport,id=nic,hubid=0"]
         if dhcp:
@@ -639,6 +663,27 @@ class Nas:
 
     def plug(self):
         self.command("device_add", driver="scsi-hd", bus="late.0", drive="late0", id="latedisk", vendor="ATA", product="LATE-DISK", serial="LATE", rotation_rate=7200)
+
+    def plug_stick(self, path, serial="STICK", bad=None):
+        """A USB stick, while it runs. bad: a sector (512 bytes) that cannot be read. -> what pull_stick() needs"""
+        self.sticks += 1
+        name = f"stick{self.sticks}"
+        file = {"driver": "file", "filename": path}
+        if bad is not None:
+            file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": False}]}
+        self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": file})
+        self.command("device_add", driver="usb-storage", bus="usb.0", drive=name, id="usb-" + name, serial=serial, removable=True)
+        return name
+
+    def pull_stick(self, name):
+        before = self.events.count("DEVICE_DELETED")
+        self.command("device_del", id=name if name.startswith("first") else "usb-" + name)
+        assert self.wait(lambda: self.events.count("DEVICE_DELETED") > before, 20, 0.05), "the stick is still there"
+        if not name.startswith("first"):
+            self.command("blockdev-del", **{"node-name": name})
+
+    def press(self, key):
+        self.command("send-key", keys=[{"type": "qcode", "data": key}])
 
     def console(self):
         try:
