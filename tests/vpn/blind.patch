@@ -75,6 +75,15 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
              return false;
          }
          let running = !programs(env).is_empty();
+@@ -364,7 +364,7 @@
+                 return self.next();
+             }
+         }
+-        if self.state == "up" && self.anew && self.began.is_none_or(|t| t.elapsed() > ANEW) {
++        if self.state == "up" && self.anew && !self.env.has("/run/no-numbers") && self.began.is_none_or(|t| t.elapsed() > ANEW) {
+             (self.anew, self.began) = (false, Some(Instant::now()));
+             // Without a tunnel it believes that all partners and trackers are gone, and waits up to two hours before it asks again.
+             // And with another server it shall have another number, or partners could connect the two addresses
 --- a/web/feather-ctl/src/vpn/world.rs
 +++ b/web/feather-ctl/src/vpn/world.rs
 @@ -10,6 +10,9 @@

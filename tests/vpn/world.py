@@ -154,7 +154,7 @@ def private_seen():
 
 def forget():
     """What was seen until now was meant to be"""
-    sh("rm -f /log/tracker /log/names /log/caught /log/check")
+    sh("rm -f /log/tracker /log/names /log/caught /log/check /log/dht")
     for r in RELAYS:
         sh(f"ip netns exec {r} nft flush set ip inner home")
     for x in ("check", "tracker", "partner"):
@@ -354,6 +354,23 @@ def named():
     return b"".join(socket.inet_aton(a) + struct.pack(">H", p) for a, p in (home if ONLY_HOME else ((PARTNER, 51413), *home)))
 
 
+def numbers(name):
+    """Which number a customer of this server has in the DHT, as everybody behind the server sees it"""
+    def ear():
+        s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+        s.bind(("wg0", 0x0800))
+        return s
+    s, known = inside(name, ear), set()
+
+    def serve():
+        m = s.recv(2000)
+        at = m.find(b"d2:id20:")
+        if m[9] == 17 and m[12:14] == b"\x0a\x42" and at > 0 and (i := m[at + 8:at + 28].hex()) not in known:
+            known.add(i)
+            note("dht", by=RELAYS[name][1], id=i)
+    forever(serve)
+
+
 def udp_tracker():
     s = inside("tracker", bound(socket.SOCK_DGRAM, (TRACKER, 6969)))
 
@@ -508,6 +525,8 @@ def main():
     for r in RELAYS:
         names(r, GATE, r)
     ntp(), udp_tracker()
+    for name in RELAYS:
+        numbers(name)
     Server("check", (CHECK, 443), "check", context("check"))
     Server("tracker", (TRACKER, 6969), "tracker")
     anybody("pc", "pc")
