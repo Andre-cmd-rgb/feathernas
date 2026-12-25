@@ -234,6 +234,7 @@ def no_disks(s):
 @test("Login with the key that was built in, no other way in")
 def built_in_key(s):
     n = s.fresh("key")
+    n.one_connection = False
     n.start(image=s.image, settings="flash")  # no settings in the flash and no disk
     check(n.reachable(), "the key given as FEATHER_SSH_KEY does not work")
     check(n.sh("cat /run/feather/settings; ls /root/.ssh") == "lost", "this start was seeded with something")
@@ -9151,6 +9152,7 @@ def crash_report(s):
 @test("Programs that die are started again")
 def supervise(s):
     n = s.mirror()
+    n.one_connection = False  # is there somebody again who lets people in?
     for p, port in (("dropbear", 22), ("ksmbd.mountd", 445), ("wsdd2", 0), ("mdnsd", 0), ("udhcpc", 0), ("featherd", 80)):
         if p == "featherd" and not n.sh("pidof featherd || true"):
             continue
@@ -9169,6 +9171,7 @@ def at_noon(n):
 @test("Disks fall asleep and nothing wakes them")
 def sleep(s):
     n = s.mirror()
+    n.one_connection = False  # nobody is signed in while the NAS is idle
     n.sh("dmesg -c > /dev/null")
     at_noon(n)
     s.synced()
@@ -9337,6 +9340,7 @@ def flicker(s):
 @test("Fixed address: tried, goes back by itself, kept when confirmed")
 def fixed(s):
     n = s.fresh("fixed")
+    n.one_connection = False  # the address goes away and comes back
     n.seed_flash(s.seed())
     n.start(image=s.image, settings="flash")
     s.up()
@@ -9752,6 +9756,7 @@ def late_internet(s):
 @test("A fixed address is never given up, and the page says when another device has it too")
 def fixed_taken(s):
     n = s.mirror()
+    n.one_connection = False  # as in "fixed"
     near = n.near
     me = ("10.0.2.15", "10.0.2.77")
     n.sh("dmesg -c > /dev/null; printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = -\\n' > /etc/feather/network; "
@@ -11137,6 +11142,7 @@ IDLE_MINUTES = int(os.environ.get("IDLE_MINUTES", "30"))
 
 def quiet(n, disks, what):
     minutes = IDLE_MINUTES
+    n.one_connection = False  # nobody is signed in while the NAS is idle
     at_noon(n)
     n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
     check(n.wait(lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == disks, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
