@@ -193,6 +193,10 @@ impl Loads for DemoLoads {
         m.json()
     }
 
+    fn there(&self) -> bool {
+        true
+    }
+
     fn act(&self, _: &App, _: &str, a: Act) -> Res<Done> {
         let mut i = self.lock();
         let standard = (i.set.share.clone(), i.set.path.clone());
