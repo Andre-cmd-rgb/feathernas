@@ -2,8 +2,8 @@
 
 | Workflow | Starts | Does |
 |---|---|---|
-| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, the page in Chrome, size limits, kernel settings, the kernel with only the required patches and with every series |
-| **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
@@ -25,6 +25,8 @@ what, and which test depends on what.
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
 - **On `main`** every test must have passed with exactly this image. If a `try/` run has done that, its result counts, with a link. Only
   documents and other tests may have changed since.
+- **The page** is tested in three browsers, but only if it, its tests or the browsers have changed. The run says since when they are
+  the same, see `.github/scripts/pages.py`.
 - **A release** believes nothing: everything is built from the sources, and every test runs.
 
 **A red test shows at once,** long before the report: as the status `red/TEST` on the commit, with the reason
