@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // feather-tool copy STATUS TO FROM IDENTITY HOW NAME [FROM IDENTITY HOW NAME]...
+// feather-tool idle DISK NUMBER   is partition NUMBER, which cannot be read, one that systems make for themselves, or empty? Exit 0: yes
 // feather-tool unclean DEVICE     was this file system not closed properly? Exit 0: it was, 1: it was not, 2: and it is not to be copied
 //
 // Brings what is new or changed on USB sticks to the NAS. FROM is where a file system is mounted, for reading only. Each one
@@ -24,7 +25,8 @@
 // - What does not fit, with some space left free, is not begun.
 // - "Done" has to be proven, because people empty a card after it. FAT does not report a folder that cannot be read: the folder only
 //   looks shorter. So the stick is counted again after each round of copying. It is done when that found nothing more to copy, saw
-//   no less than any round before, and neither the disk nor the kernel had anything to complain about meanwhile, see proven().
+//   no less than any round before, the disk refused nothing meanwhile, and the kernel found nothing wrong with the file system since
+//   it was opened, see proven() and hear().
 //   In any doubt the message says what may be missing, and not to empty the stick yet.
 
 #define _GNU_SOURCE
@@ -39,6 +41,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -88,10 +92,18 @@ struct stick {
 	int raw, log;              // the partition itself, and the log of the kernel. -1: not known
 	long seq;                  // the number of the disk. Another card in the reader has another one
 	long errors;               // how many commands the disk had refused before this round. -1: it does not say
+	bool heard;                // the word of "usb-copy" in the log, just before this file system was opened
+	bool disk_said;            // the kernel, about the disk, in this round
+	bool damaged, hidden;      // the kernel, about the file system since it was opened: it is damaged, or messages may be missing
+	unsigned long long when[10]; // the last ones, in microseconds
+	unsigned lines;
 };
 
 // A small file that is written but was not read back yet
 struct small { int fd, dir; char *name, *path; struct timespec time; size_t at, len; bool changed; };
+
+static struct stick sticks[MOST];
+static int count; // of them
 
 static struct {
 	const char *status;
@@ -148,12 +160,15 @@ static size_t clean(char *to, size_t n, size_t size, const char *name, size_t mo
 	return n;
 }
 
+static void hear(struct stick *s);
+
 static void status(const char *state)
 {
 	char path[160];
 	time_t t = time(NULL);
 	if (!strcmp(state, "copying") && t == usb.shown) return;
 	usb.shown = t;
+	for (int i = 0; i < count; i++) hear(&sticks[i]); // often enough that nothing is lost
 	snprintf(path, sizeof path, "%s.new", usb.status);
 	FILE *f = fopen(path, "we");
 	if (!f) return;
@@ -229,30 +244,62 @@ static bool there(const struct stick *s)
 	return number(s, "size", 10) > 0 && (s->seq < 0 || disk_number(s) == s->seq) && (s->raw < 0 || pread(s->raw, sector, sizeof sector, 0) > 0);
 }
 
-static void listen(struct stick *s) // before a round
+// What the kernel has written into its log since the last time. ext4 tells of damage once, and then keeps quiet for as long as the file system
+// is open, whatever it leaves out. So that stays true for all rounds. Only what the disk itself could not do begins again with each round:
+// maybe it can the next time. "usb-copy" writes a line before each try to open the file system: what is older belongs to something else
+static void hear(struct stick *s)
 {
-	s->errors = refused(s);
-	if (s->log >= 0) lseek(s->log, 0, SEEK_END);
-}
-
-// Has the disk refused something since then, or has the kernel found its file system damaged?
-static bool complained(const struct stick *s)
-{
-	char line[2048], file_system[40], disk[40];
-	bool bad = refused(s) != s->errors;
+	char line[2048], file_system[40], disk[40], opened[48];
 	snprintf(file_system, sizeof file_system, "%s)", s->part); // "FAT-fs (sdc1): error, ", "EXT4-fs error (device sdc1): "
 	snprintf(disk, sizeof disk, "dev %s,", s->disk);           // "I/O error, dev sdc, sector "
+	snprintf(opened, sizeof opened, "usb: opening %s\n", s->part);
 	while (s->log >= 0) {
 		ssize_t n = read(s->log, line, sizeof line - 1);
-		if (n < 0 && errno == EPIPE) bad = true; // some of it was lost before we could read it
-		else if (n <= 0) break;
-		else {
-			line[n] = 0;
-			// "3,1234,56789,-;text". Up to 4: a warning or worse, from the kernel itself and not from a program
-			if (atoi(line) <= 4 && (strstr(line, file_system) || strstr(line, disk))) bad = true;
+		if (n < 0 && errno == EPIPE) { // some of it was lost before we could read it
+			s->hidden = true;
+			continue;
 		}
+		if (n <= 0) break;
+		line[n] = 0;
+		// "3,1234,56789,-;text": the first number is below 8 if it is from the kernel itself. Up to 4: a warning or worse
+		int level = atoi(line);
+		char *time = strchr(line, ','), *text = strchr(line, ';');
+		if (!time || !(time = strchr(time + 1, ',')) || !text) continue;
+		if (level >= 8) {
+			if (!strncmp(text + 1, opened, strlen(opened))) {
+				s->heard = true;
+				s->damaged = s->hidden = s->disk_said = false;
+				s->lines = 0;
+			}
+			continue;
+		}
+		if (level > 4) continue;
+		if (strstr(text, disk)) s->disk_said = true;
+		// The number of free clusters is wrong on many cards, and nobody needs it
+		if (!strstr(text, file_system) || strstr(text, "FSINFO")) continue;
+		// FAT tries a block again each time, so this is about the disk. All others are about the file system
+		if (strstr(text, "bread(block") || strstr(text, "FAT read failed")) s->disk_said = true;
+		else s->damaged = true;
+		// After 10 in 5 seconds the kernel leaves out the rest
+		unsigned long long now = strtoull(time + 1, NULL, 10), *slot = &s->when[s->lines++ % 10];
+		if (s->lines > 9 && now - s->when[s->lines % 10] < 5500000) s->hidden = true;
+		*slot = now;
 	}
-	return bad;
+}
+
+static void listen(struct stick *s) // before a round
+{
+	hear(s);
+	s->errors = refused(s);
+	s->disk_said = false;
+}
+
+static bool lasting(const struct stick *s) { return s->usb && (s->damaged || s->hidden || !s->heard); } // no further round helps
+
+static bool complained(struct stick *s)
+{
+	hear(s);
+	return refused(s) != s->errors || s->disk_said || lasting(s);
 }
 
 static time_t seconds(void) // by the clock that nobody sets
@@ -616,6 +663,20 @@ static int compare(int in, int out, off_t size)
 	return 1;
 }
 
+static bool same_moment(const struct timespec *a, const struct timespec *b) { return a->tv_sec == b->tv_sec && a->tv_nsec == b->tv_nsec; }
+
+// Is this what a clock shows that was never set? They begin on 1 January of some year. In any time zone
+static bool no_clock(time_t t)
+{
+	if (t < YEAR_2000 || t > time(NULL)) return true;
+	for (int hours = -12; hours <= 14; hours += 13) {
+		time_t there = t + hours * 3600;
+		struct tm d;
+		if (gmtime_r(&there, &d) && d.tm_mon == 0 && d.tm_mday <= 2) return true;
+	}
+	return false;
+}
+
 static void one_file(int from, int to, const char *name, const char *path, const struct stat *st)
 {
 	struct stat old;
@@ -626,8 +687,7 @@ static void one_file(int from, int to, const char *name, const char *path, const
 		return;
 	}
 	// A camera or recorder whose clock was never set gives each file the same time, and the next recording can have the same size
-	bool same_time = like && old.st_mtim.tv_sec == st->st_mtim.tv_sec && old.st_mtim.tv_nsec == st->st_mtim.tv_nsec;
-	bool look_inside = usb.now->all || st->st_mtim.tv_sec < YEAR_2000 || st->st_mtim.tv_sec > time(NULL);
+	bool same_time = like && same_moment(&old.st_mtim, &st->st_mtim), look_inside = usb.now->all || no_clock(st->st_mtim.tv_sec);
 	if (same_time && (!look_inside || (usb.counting && !usb.first))) { // after copying, all of those were compared
 		if (usb.counting) usb.same++;
 		return;
@@ -650,7 +710,10 @@ static void one_file(int from, int to, const char *name, const char *path, const
 	if (like) {
 		int out = openat(to, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 		flush(); // needs its memory
-		int r = out < 0 ? 0 : compare(in, out, st->st_size);
+		struct stat before, after;
+		int r = out < 0 || fstat(out, &before) < 0 ? 0 : compare(in, out, st->st_size);
+		// Somebody has written into the one on the NAS meanwhile: then it is another one, and is kept as such
+		if (r > 0 && (fstat(out, &after) < 0 || !same_moment(&before.st_mtim, &after.st_mtim) || !same_moment(&before.st_ctim, &after.st_ctim))) r = 0;
 		if (r > 0) {
 			struct timespec times[2] = { st->st_mtim, st->st_mtim };
 			if (!same_time && futimens(out, times) < 0) stop("The NAS cannot store a file");
@@ -815,7 +878,7 @@ static void copy_stick(struct stick *s)
 		usb.total = total;
 		usb.maybe = maybe;
 		usb.more = more;
-		if (before && s->complained && s->entries == entries && usb.left + usb.unsure == usb.failed - failed_before) break; // always the same: no use
+		if ((lasting(s) || (before && s->complained)) && s->entries == entries && usb.left + usb.unsure == usb.failed - failed_before) break; // no use
 	}
 	if (!good && !over()) doubt(s, "Not everything on ", " could be read, so files may be missing on the NAS.");
 }
@@ -907,6 +970,60 @@ int usb_unclean(const char *device)
 	return fd < 0 ? 1 : unclean(fd);
 }
 
+// --- Partitions that cannot be read ---
+
+static bool of_a_system(int fd, unsigned number)
+{
+	static const uint8_t kinds[] = { 0x05, 0x0f, 0x85, 0x82, 0xef, 0xab, 0x41 }; // with partitions inside, swap, EFI, Apple boot, PowerPC boot
+	static const uint8_t guids[][16] = { // as they lie on the disk
+		{ 0x16, 0xe3, 0xc9, 0xe3, 0x5c, 0x0b, 0xb8, 0x4d, 0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15, 0xae }, // Microsoft reserved
+		{ 0xa4, 0xbb, 0x94, 0xde, 0xd1, 0x06, 0x40, 0x4d, 0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6, 0xac }, // Windows recovery
+		{ 0xaa, 0xc8, 0x08, 0x58, 0x8f, 0x7e, 0xe0, 0x42, 0x85, 0xd2, 0xe1, 0xe9, 0x04, 0x34, 0xcf, 0xb3 }, // Windows, about its dynamic disks
+		{ 0x48, 0x61, 0x68, 0x21, 0x49, 0x64, 0x6f, 0x6e, 0x74, 0x4e, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49 }, // BIOS boot
+		{ 0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b }, // EFI
+		{ 0x74, 0x6f, 0x6f, 0x42, 0x00, 0x00, 0xaa, 0x11, 0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac }, // Apple boot
+		{ 0x38, 0x2d, 0x1a, 0x9e, 0x12, 0xc6, 0x16, 0x43, 0xaa, 0x26, 0x8b, 0x49, 0x52, 0x1e, 0x5a, 0x8b }, // PowerPC boot
+		{ 0x6d, 0xfd, 0x57, 0x06, 0xab, 0xa4, 0xc4, 0x43, 0x84, 0xe5, 0x09, 0x33, 0xc8, 0x4b, 0x4f, 0x4f }, // swap
+	};
+	uint8_t b[512], e[16];
+	int sector = 512;
+	if (!number || !read_all(fd, b, sizeof b, 0) || le16(b + 510) != 0xaa55) return false;
+	if (b[446 + 4] == 0xee) {
+		ioctl(fd, BLKSSZGET, &sector);
+		if (!read_all(fd, b, 92, sector) || memcmp(b, "EFI PART", 8)) return false;
+		unsigned size = le32(b + 84);
+		if (number > le32(b + 80) || size < 128 || size > 4096) return false;
+		if (!read_all(fd, e, sizeof e, (off_t)le32(b + 72) * sector + (number - 1) * (off_t)size)) return false;
+		for (size_t i = 0; i < sizeof guids / sizeof *guids; i++) if (!memcmp(e, guids[i], 16)) return true;
+		return false;
+	}
+	if (number > 4) return false; // one inside another: nobody makes those for a system
+	return memchr(kinds, b[446 + (number - 1) * 16 + 4], sizeof kinds);
+}
+
+static bool all_empty(int fd) // up to 256 MB
+{
+	for (off_t at = 0; at < 256 << 20; at += CHUNK) {
+		ssize_t n = pread(fd, buf, CHUNK, at);
+		if (n < 0) return false;
+		if (n == 0) return true;
+		if (!all_zero(buf, n)) return false;
+	}
+	return false;
+}
+
+int usb_idle(const char *disk, const char *number)
+{
+	char part[64];
+	unsigned n = strtoul(number, NULL, 10);
+	int fd = open(disk, O_RDONLY | O_CLOEXEC), of = -1;
+	if (fd < 0) return 1;
+	if (of_a_system(fd, n)) return 0;
+	snprintf(part, sizeof part, n ? "%s%u" : "%s", disk, n);
+	of = open(part, O_RDONLY | O_CLOEXEC);
+	return of < 0 || !all_empty(of);
+}
+
 static const char *size_of(unsigned long long n, char *text, size_t size)
 {
 	if (n < 1000000000) snprintf(text, size, "%llu MB", n / 1000000 + 1);
@@ -932,8 +1049,6 @@ static int open_target(const char *to) // may be a folder in a folder
 
 int usb_copy(int argc, char **argv)
 {
-	static struct stick sticks[MOST];
-	int count = 0;
 	char a[32], b[32];
 	usb.status = argv[0];
 	setlocale(LC_CTYPE, "C.UTF-8");

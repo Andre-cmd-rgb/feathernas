@@ -207,14 +207,17 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   shares do not allow them ([rules.md](../kernel/patches/shares/rules.md)). It would also cost 100,000 new names each time for a stick with 100,000 files
   on which nothing has changed.
 - **What counts as unchanged.** With the button: only what was compared completely. By itself: the same size and the same time, but the content is
-  compared if the time is before 2000 or in the future, because then the clock was never set and the next recording can look the same. The same size with
+  compared if the time is before 2000, in the future, or on 1 or 2 January of any year: clocks that were never set begin there, and the next recording
+  can look the same. The same size with
   another time is always compared. If somebody changes the copy on the NAS, that counts as well: the next copy puts the file of the stick there again and
   moves theirs to "Older versions".
 - **A file counts as copied** only when it is on the disks, was read back from there, and is the same. Until then it has no name (`O_TMPFILE`), so
   after a power cut or when the stick is pulled out there is no half file.
 - **"Done" has to be proven**, because people empty a card after it. After each round of copying, the stick is counted again. It is done if that round
-  found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`), is still the same
-  (`diskseq`, and it really reads something) and the kernel has written nothing about it into its log. Otherwise it copies once more, three times at
+  found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`, and "I/O error" in the log)
+  and is still the same (`diskseq`, and it really reads something). What the kernel says about the **file system** counts from the moment it was opened,
+  for all rounds: ext4 tells of damage once, and then leaves things out without a word. `usb-copy` writes "usb: opening sdc1" into the log for that.
+  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Otherwise it copies once more, three times at
   most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". The reason: FAT skips a block of a folder that
   it cannot read, exFAT leaves out a file whose name it cannot read, and with all of them the error can get lost on its way to the program.
 - **Not closed properly**, because the stick was pulled out of a computer that was still writing:
@@ -230,6 +233,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   The message says to plug the stick into the computer once more and to eject it there. That puts it in order.
 - **What nobody notices:**
   - by itself, a file that has changed but has the same size and the same plausible time. An encrypted container can be like that. The button finds it
+  - by itself, a recording of a device whose clock was never set and begins on another day than 1 or 2 January, with the same name, size and time as an
+    older one
   - two copies of one card in a reader with one place that calls itself something else, if a file has the same size and time but another content.
     The button finds that as well
   - a damaged file system on which neither the disk nor the kernel finds a mistake, such as a folder on FAT that somebody has cut off
@@ -237,7 +242,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
 - **Space:** first everything is counted. If it does not fit, nothing is copied. The number of files counts as well: the data area has room for one per 256 KB. 2 % of the disk, at most 4 GB, always stay free.
 - **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). FAT, exFAT, NTFS, ext4, and each partition.
   Links and devices are skipped, and the page says how many. So are the folders at its top that Windows and macOS keep for themselves, and an empty
-  `lost+found`. At most 32 file systems at once, the rest is named.
+  `lost+found`. At most 32 file systems at once, the rest is named. A partition that cannot be read is named, unless it is empty or of a kind that systems make for
+  themselves (`feather-tool idle`: Microsoft reserved, EFI, Apple boot, swap and the like).
 - **Time zone:** FAT stores the local time of the camera without saying which. It counts as UTC, so that nothing looks changed when the clocks change.
   The times of these copies are therefore off by the time zone when a PC shows them.
 - **Card readers:** the kernel learns the size of a card only when somebody opens the disk. `usb-sticks` does that once for each new `diskseq`.

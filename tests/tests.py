@@ -4720,14 +4720,14 @@ def exfat_put(image, files):
     return folders
 
 
-def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None, inodes=None):
+def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None, inodes=None, more=()):
     """A stick of this kind with these files (a folder of this computer)"""
     p = os.path.join(n.work, name + ".usb")
     with open(p, "wb") as f:
         f.truncate(mb << 20)
     label, quiet = label or name.upper(), dict(check=True, capture_output=True)
-    if kind == "ext4":
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), *(["-N", str(inodes)] if inodes else []), "-d", files, p], **quiet)
+    if kind in ("ext3", "ext4"):
+        subprocess.run(["mke2fs", "-q", "-F", "-t", kind, *more, "-L", label, *(["-U", uuid] if uuid else []), *(["-N", str(inodes)] if inodes else []), "-d", files, p], **quiet)
     if kind == "vfat":
         subprocess.run(["mkfs.vfat", "-F", "32", "-n", label, *(["-i", uuid] if uuid else []), p], **quiet)
         subprocess.run(["mcopy", "-s", "-m", "-i", p, *(os.path.join(files, f) for f in sorted(os.listdir(files))), "::"], env=dict(os.environ, LC_ALL="C.UTF-8", TZ="UTC0"), **quiet)
@@ -5299,6 +5299,148 @@ def usb_cuts(s):
     n.usb = []
     note("Power cuts while 44 files are replaced: pieces of 4 KB lost, of those not flushed", ", ".join(f"{a} of {b}" for a, b in losses))
     s.again([s.a, s.b])
+
+
+def folder_blocks(image, folder):
+    """-> size of a block, the blocks of this folder on ext"""
+    out = subprocess.run(["debugfs", "-R", f"blocks {folder}", image], capture_output=True, text=True, check=True).stdout.split()
+    size = re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", image], capture_output=True, text=True, check=True).stdout).group(1)
+    return int(size), [int(b) for b in out]
+
+
+@test("USB sticks with a damaged file system: what the kernel says once is not forgotten, and a spot that can be read the second time is no damage")
+def usb_damaged(s):
+    n = usb_nas(s, s.mirror())
+    d = os.path.join(n.work, "stick")
+    os.makedirs(f"{d}/DCIM")
+    for i in range(400):
+        rnd_file(f"{d}/DCIM/a picture with a long name {i:03}.jpg", 700 + i, i)
+    crowd = os.path.join(n.work, "crowd")
+    for k in range(12):
+        os.makedirs(f"{crowd}/{k}")
+        for i in range(60):
+            rnd_file(f"{crowd}/{k}/a picture with a long name {i:03}.jpg", 300 + i, 100 * k + i)
+
+    def hurt(image, folder, how):
+        size, blocks = folder_blocks(image, folder)
+        with open(image, "r+b") as f:
+            f.seek(blocks[len(blocks) // 2] * size)
+            b = bytearray(f.read(size))
+            if how == "zeros":
+                b[:] = bytes(size)
+            if how == "half":
+                b[size // 2:] = bytes(size - size // 2)
+            if how == "bit":
+                b[size // 2] ^= 4
+            f.seek(blocks[len(blocks) // 2] * size)
+            f.write(b)
+    seen = []
+    # An index as Linux makes it: "e2fsck -D" writes the folders anew with one
+    for name, files, kind, more, index, how, folders in (
+            ("EXT3", d, "ext3", (), False, "zeros", ["/DCIM"]), ("EXT3X", d, "ext3", (), True, "zeros", ["/DCIM"]),
+            ("NOSUM", d, "ext4", ("-O", "^metadata_csum"), False, "half", ["/DCIM"]), ("NOSUMX", d, "ext4", ("-O", "^metadata_csum"), True, "half", ["/DCIM"]),
+            ("FLIP", d, "ext4", (), False, "bit", ["/DCIM"]), ("CROWD", crowd, "ext4", (), False, "bit", [f"/{k}" for k in range(12)])):
+        p = stick_image(n, name.lower(), files, kind, more=more)
+        if index:
+            subprocess.run(["e2fsck", "-fyD", p], capture_output=True)
+        good = p + ".good"
+        shutil.copy(p, good)
+        for f in folders:
+            hurt(p, f, how)
+        for turn in ("new", "known", "known, everything compared"):
+            n.sh("dmesg -c > /dev/null")
+            at, j, told = usb_after(n, lambda: n.plug_stick(p, serial=name), 600)
+            if "compared" in turn:
+                _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"), 600)
+            missing = usb_honest(n, name, files, told, f"{name}, {turn}")
+            check(missing, f"{name}: nothing is missing, so this shows nothing")
+            check("EXT4-fs" in n.sh("dmesg"), f"{name}, {turn}: the kernel has said nothing")
+            check(not told["ok"] and "Nothing new" not in told["text"], f"{name}, {turn}: {j} {told}")
+            n.pull_stick(at)
+        seen.append(f"{name} {missing} missing")
+        # The computer has repaired it: then all is well, nothing is left of the doubt
+        at, j, told = usb_after(n, lambda: n.plug_stick(good, serial=name), 600)
+        check(told["ok"] and usb_honest(n, name, files, told, f"{name}, repaired") == 0, f"{name}, repaired: {j} {told}")
+        n.pull_stick(at)
+        n.sh(f"rm -rf '{COPIES}/{name}'")
+    note("Damaged file systems that were not called complete", ", ".join(seen))
+    # A spot in a folder on FAT that cannot be read the first time only
+    p = stick_image(n, "once", d, "vfat")
+    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], once=True), 600)
+    check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
+    check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
+    n.pull_stick(at)
+
+
+@test("USB sticks: somebody works with the copy while it is compared, a card that cannot be closed, small partitions that cannot be read")
+def usb_around(s):
+    n = usb_nas(s, s.mirror())
+    # Written into while it is compared
+    d = os.path.join(n.work, "work")
+    os.makedirs(d)
+    rnd_file(f"{d}/base.db", 150 << 20, 1)
+    p = stick_image(n, "work", d, mb=200)
+    at, j, told = usb_after(n, lambda: n.plug_stick(p), 600)
+    check(told["ok"] and j["files"] == 1, f"{j} {told}")
+    n.pull_stick(at)
+    base = f"'{COPIES}/WORK/Files/base.db'"
+    n.sh(f"touch {base}")
+
+    def write():
+        n.plug_stick(p)
+        hold = n.wait(lambda: usb_state(n).get("state") == "copying", 120, 0.05)
+        check(hold, "it does not compare")
+        n.sh(f"printf 'written by anna' | dd of={base} conv=notrunc bs=15 2> /dev/null")
+        check(usb_told(n) is None, "it was done before anybody could write, so this shows nothing")
+        return f"stick{n.sticks}"
+    at, j, told = usb_after(n, write, 900)
+    check(told["ok"] and j["changed"] == 1 and usb_honest(n, "WORK", d, told, "written into meanwhile") == 0, f"written into meanwhile: {j} {told}")
+    check(n.sh(f"head -c 15 '{COPIES}/WORK/Older versions/'*/base.db") == "written by anna", "what somebody has written is gone")
+    n.pull_stick(at)
+    n.sh(f"rm -rf '{COPIES}/WORK'")
+    # The top folder of a card is damaged. The next cards in this reader are good
+    flat = os.path.join(n.work, "flat")
+    os.makedirs(flat)
+    for i in range(150):
+        rnd_file(f"{flat}/a file with a long name {i:03}.jpg", 700 + i, i)
+    bad, good, fat = stick_image(n, "bad", flat, "ntfs"), stick_image(n, "good", flat, "ntfs"), stick_image(n, "fat", flat, "vfat")
+    raw = open(bad, "rb").read()
+    index = [m.start() for m in re.finditer(b"INDX", raw) if m.start() % 4096 == 0 and "a file with".encode("utf-16-le") in raw[m.start():m.start() + 4096]]
+    with open(bad, "r+b") as f:
+        f.seek(index[len(index) // 2])
+        f.write(bytes(4096))
+    del raw
+    reader, j, told = usb_after(n, lambda: n.plug_reader(bad), 600)
+    check(not told["ok"] and usb_honest(n, "BAD", flat, told, "damaged top folder") > 0, f"damaged top folder: {j} {told}")
+    for name, card in (("FAT", fat), ("GOOD", good)):
+        _, j, told = usb_after(n, lambda: n.card(reader, card), 600)
+        check(told["ok"] and usb_honest(n, name, flat, told, f"{name} after the damaged card") == 0, f"{name} after the damaged card: {j} {told}")
+    n.pull_stick(reader)
+    # Partitions. Each: its kind, MB, what is in it
+    small = os.path.join(n.work, "small")
+    os.makedirs(small)
+    rnd_file(f"{small}/x", 5000, 1)
+    windows, luks, linux = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "CA7D7CCB-63ED-4C53-861C-1742536059CC", "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+    fat = open(stick_image(n, "pa", small, "vfat"), "rb").read()
+    noise = random.Random(1).randbytes(2 << 20)
+    for what, parts, named in (
+            ("from Windows", [("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", 16, noise), (windows, 48, fat)], None),
+            ("from a Mac", [("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 100, noise), (windows, 48, fat), ("426F6F74-0000-11AA-AA11-00306543ECAC", 100, noise)], None),
+            ("from Linux", [("21686148-6449-6E6F-744E-656564454649", 1, noise[:1 << 20]), (windows, 48, fat), ("0657FD6D-A4AB-43C4-84E5-0933C84B4F4F", 100, noise)], None),
+            ("empty", [(windows, 48, fat), (linux, 100, b"")], None),
+            ("encrypted", [(windows, 48, fat), (luks, 200, b"LUKS\xba\xbe\0\2" + noise)], "partition 2")):
+        image = os.path.join(n.work, "table.usb")
+        with open(image, "wb") as f:
+            f.truncate(300 << 20)
+        starts = [1 + sum(m for _, m, _ in parts[:i]) for i in range(len(parts))]
+        subprocess.run(["sfdisk", "-q", image], input="label: gpt\n" + "".join(f"start={2048 * a}, size={2048 * m}, type={k}\n" for a, (k, m, _) in zip(starts, parts)), text=True, check=True)
+        with open(image, "r+b") as f:
+            for a, (_, _, content) in zip(starts, parts):
+                f.seek(a << 20)
+                f.write(content)
+        at, j, told = usb_after(n, lambda: n.plug_stick(image, serial="TABLE"))
+        check(told["ok"] is (named is None) and (named or "") in told["text"], f"{what}: {j} {told}")
+        n.pull_stick(at)
 
 
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")
