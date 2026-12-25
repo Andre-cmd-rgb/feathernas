@@ -76,7 +76,7 @@ struct DemoVpn {
 }
 
 impl DemoVpn {
-    fn json(&self) -> Json {
+    fn json(&self) -> Option<(&'static str, Json)> {
         let now = os_now();
         let vpn = self.since.map_or(obj! { "state": Json::str("off"), "text": Json::str("") }, |since| {
             obj! {
@@ -95,7 +95,7 @@ impl DemoVpn {
                 "made": Json::num(since),
             }
         });
-        obj! { "network": Json::opt_str(self.way), "vpn": vpn }
+        Some((self.way?, vpn))
     }
 
     fn run(&mut self, v: &Vpn) -> Res<String> {
@@ -382,7 +382,7 @@ impl Demo {
         }
     }
 
-    pub fn vpn(&self) -> Json {
+    pub fn vpn(&self) -> Option<(&'static str, Json)> {
         self.lock().vpn.json()
     }
 
@@ -641,7 +641,7 @@ mod tests {
     fn everything_is_valid_json() {
         for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
-            for j in [d.live(0), d.state(), d.past(false), d.past(true), d.vpn()] {
+            for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
             }
         }
