@@ -261,6 +261,15 @@ class Lab:
             self.world.py("partner_anew()")
         return c
 
+    def usual(self):
+        """After a case with a server that has a name: a file without one. Only then nobody may ask for that name any more, for as long as the
+        other file is there the NAS does so again and again, and rightly"""
+        self.customer = self.set_up("r1", "r2")
+        self.silent("back to the usual servers")
+        # Everything until here was looked at. The name server of the world would go on telling of that name
+        self.forgive()
+        self.cable.names = wire.SYSTEM_NAMES
+
     # --- The torrent program ---
 
     def enter(self, door=True):
@@ -976,7 +985,7 @@ def files_of_others(l):
     T.note("a server whose name leads into the home", s["text"])
     l.stands(15)
     l.silent("a server whose name leads into the home")
-    l.cable.names = wire.SYSTEM_NAMES
+    l.usual()
 
 
 def paused(l, path, script):
@@ -1129,7 +1138,7 @@ def other_address(l):
     if again := (first & second) | (old & new):
         raise Leak(f"known again behind another address or key: {again}")
     l.silent("another address and another key")
-    l.cable.names = wire.SYSTEM_NAMES
+    l.usual()
 
 
 @case("numbers")
@@ -1158,7 +1167,7 @@ def silent_then_another_address(l):
     if again := first & second:
         raise Leak(f"known again behind another address: {again}")
     l.silent("silence, and then another address")
-    l.cable.names = wire.SYSTEM_NAMES
+    l.usual()
 
 
 @case("numbers")
