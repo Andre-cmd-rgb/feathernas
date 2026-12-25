@@ -126,15 +126,15 @@ turns a tag into both, on GitHub and on the PC.
        git tag -a v1.0.0 -m "The first version for everybody"
        git push origin v1.0.0
 
-4. Wait for the run **Release**. It ends with a draft: image, sources, checksums, test report. Nothing is
+4. Wait for the run **Release**. It ends with a draft: image, the part for downloads, sources, checksums, test report. Nothing is
    signed or visible yet.
 5. In Git Bash, with the key at hand:
 
        scripts/release-sign.sh v1.0.0 /e/feathernas-signing.key
 
-   This builds the same release again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
-   are equal byte for byte. Then it signs, shows what it is about to publish, and asks. If it stops in between, for example because the
-   internet is gone, give the same command again: nothing is visible before the last step. That builds for another hour, unless you have built
+   This builds the same release again on the PC (WSL `nas-build`, about an hour and a half), and goes on only if the image and
+   the part for downloads are equal byte for byte. Then it signs both, shows what it is about to publish, and asks. If it stops in between, for example because the
+   internet is gone, give the same command again: nothing is visible before the last step. That builds as long again, unless you have built
    before with `scripts/release-build.sh` and give the image as a third argument.
 6. Look at it like a NAS: Settings, Updates, Look for updates must offer it. Then do step 3 of the [installation](install.md#a-published-release)
    on a PC, down to the three checks.
@@ -178,6 +178,8 @@ The script only signs tags that were made on this PC, so a tag from a stolen acc
 |---|---|
 | `feathernas.img` | the update: 512 bytes signed header, then the image |
 | `feathernas-<name>.uimg` | the same system without the header, for a first [installation](install.md) |
+| `feathernas-torrents.part` | the program for Downloads (Transmission), signed like the update. Only a NAS where somebody switches Downloads on loads it |
+| `feathernas-torrents-<name>.tar.xz`, `feathernas-torrents-<name>-sources.tar` | the same without the header, and source and licences of everything in it |
 | `feathernas-<name>-sources.tar` | source and licences of everything in it: Linux, Buildroot packages, Rust crates, this repository |
 | `report.md` | emulator test results |
 | `SHA256SUMS`, `SHA256SUMS.sig`, `update.pub.pem` | checking by hand |
@@ -190,6 +192,10 @@ The NAS asks one fixed address once a day:
 `https://github.com/Andre-cmd-rgb/feathernas/releases/latest/download/feathernas.img`. This only works while the
 repository is public. The web page has no button to upload an update; without GitHub, only
 `/usr/lib/feather/update install FILE` over SSH is left.
+
+**The part for downloads** lies beside it, under `.../latest/download/feathernas-torrents.part`. It has the version of its release, and a
+NAS takes none that is older than its system. **So every release needs one,** also if nothing in it has changed: neither the draft nor
+`release-sign.sh` goes on without it. The number in `parts/torrents/kind` goes up when a part no longer fits older systems.
 
 By hand, in the folder with the files (compare `update.pub.pem` with `rootfs/update.pub` first):
 
@@ -206,6 +212,9 @@ already use are the official ones. It never merges and never releases. If somebo
 The actions and the Rust crates get pull requests from Dependabot, monthly.
 
 **Not covered:**
+- the part for downloads: Transmission (`parts/torrents/package/transmission-feather`) and the certificates (`CACERT` in
+  `parts/torrents/build.sh`). Its curl and mbedTLS come with Buildroot. Transmission speaks with strangers, so look at
+  [its releases](https://github.com/transmission/transmission/releases) before each release
 - a new kernel series after 6.18 or a new Buildroot series. The run reminds you
 - the browsers: the container in `ci.yml` and `image.yml` with `.github/browsers.txt`, always the same version in all, and
   Chrome in `.github/tools.env`, where the emulator for single programs is too

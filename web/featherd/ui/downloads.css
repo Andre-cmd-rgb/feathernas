@@ -1,0 +1,167 @@
+/* The page Downloads. All values come from app.css, build.rs puts this into downloads.js */
+
+/* --- Switched off --- */
+.intro { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: center; gap: .35rem; min-height: 34rem; padding: 0 1.5rem 2.5rem; overflow: hidden; text-align: center; }
+.intro .scene { --tall-box: 12.5rem; width: 24rem; max-width: 100%; height: 16.5rem; padding: 0; margin-bottom: .5rem; }
+.fall { position: absolute; top: .4rem; left: 50%; translate: -50%; width: 2.6rem; height: 2.6rem; padding: .6rem; border-radius: 50%; background: linear-gradient(135deg, var(--g1), var(--g2)); color: #fff; box-shadow: 0 .4rem 1.4rem color-mix(in srgb, var(--g1) 45%, transparent); }
+.intro h2 { position: relative; font: 600 1.3rem/1.4 var(--display); }
+.intro p { position: relative; max-width: 27rem; }
+.intro .acts { position: relative; justify-content: center; margin-top: 1rem; }
+
+/* --- Setting it up --- */
+.route em { margin-left: .6rem; padding: .1rem .55rem; border-radius: 99px; background: var(--fill); font: 500 .8rem/1.5 var(--display); }
+.choices.route { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: var(--gap); }
+.choices.route .choice { padding: 1.15rem 1.25rem 1.15rem 3.4rem; border-radius: var(--R); background: var(--card); }
+.choices.route .choice::before { content: ""; position: absolute; top: 1.2rem; left: 1.25rem; width: 1.3rem; height: 1.3rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--edge); transition: box-shadow var(--slow) var(--ease); }
+.choices.route .choice:has(:checked)::before { box-shadow: inset 0 0 0 .4rem var(--main); }
+.choices.route small { margin-top: .25rem; }
+.byfile { padding: 1.6rem; }
+.byfile h2 { font: 600 1.3rem/1.3 var(--display); }
+.byfile .steps { margin: 1.1rem 0 1.3rem; }
+.byfile .steps b { font-weight: 600; }
+.byfile .steps li { grid-template-columns: 1.6rem minmax(0, 1fr) auto; }
+.byfile p.soft { margin-top: .6rem; font-size: .867rem; }
+.byfile > .btn { margin-top: 1.1rem; }
+.card h2 ~ p.soft { margin-top: .6rem; }
+.dash { display: flex; align-items: center; gap: .6rem .9rem; padding: 1rem 1.1rem; border: 1.5px dashed color-mix(in srgb, var(--edge) 60%, transparent); border-radius: 1rem; }
+.dash > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dash small { display: block; }
+.dash > .pic { color: var(--soft); }
+.card .dash { padding: 1.35rem 1.3rem; background: color-mix(in srgb, var(--fill) 35%, transparent); }
+.dash.wrong { border-color: var(--bad); }
+.dash + .error { margin-top: .9rem; }
+.land { display: flex; flex-wrap: wrap; gap: .75rem; }
+
+.land .pick { flex: 1 1 14rem; width: auto; }
+.trip { display: grid; grid-template-columns: auto 1fr auto 1fr auto; gap: .5rem; margin: 1.1rem 0 1rem; font-size: .867rem; color: var(--soft); text-align: center; }
+.trip span { display: grid; place-items: center; width: 3.1rem; height: 3.1rem; margin: 0 auto .3rem; border-radius: 1rem; background: var(--fill); color: var(--text); }
+.trip i { height: 2px; margin-top: 1.5rem; border-radius: 2px; background: linear-gradient(90deg, var(--g2), var(--g1)); }
+
+/* --- The list. One surface that fills the window, as in Folders: if there are more than fit, they scroll inside of it, never the page --- */
+.desk { padding: 0; overflow: hidden; }
+.loads { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.reel { flex: 1 1 auto; min-height: 0; padding: .3rem; }
+.reel > .nothing { padding-block: 4rem; }
+.rows > .load { --from: 2.9rem; display: grid; position: relative; grid-template-columns: 1.3rem minmax(0, 1fr) 4.6rem 6rem 4.4rem; align-items: center; gap: .9rem; min-height: 3.4rem; padding: .35rem .85rem; }
+.load b { display: block; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+.load .grow { min-width: 0; }
+/* How far it is takes no room: it is the line below the row */
+.load > .meter { position: absolute; inset: auto 0 -1px var(--from); z-index: 1; height: 2px; margin: 0; background: none; }
+.load .meter i[style*="0%"] { min-width: 0; }
+.load.still .meter i { background: color-mix(in srgb, var(--edge) 70%, transparent); }
+.rows .load .says { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rows .load.trouble .says { white-space: normal; }
+.load .speed { text-align: right; white-space: nowrap; font-weight: 500; font-variant-numeric: tabular-nums; }
+.rows .load .speed small { display: inline; }
+.load .near { display: flex; justify-content: flex-end; gap: .2rem; }
+.load .dir { display: grid; width: auto; height: auto; background: none; color: var(--soft); }
+.load .dir .pic { color: inherit; }
+.load:not(.still, .done, .trouble) .dir { color: var(--down); }
+.load.trouble .dir { color: var(--bad); }
+.load > .small { grid-column: 3 / 5; justify-self: end; padding: 0 .8rem; }
+.load > .small .pic { display: none; }
+/* Without a speed, its place belongs to the words */
+.load:is(.trouble, .done) > .speed { display: none; }
+.load:is(.trouble:not(:has(> .small)), .done) > .grow { grid-column: 2 / 4; }
+.load .place { display: flex; align-items: center; justify-self: end; gap: .4rem; max-width: 100%; min-height: 2.2rem; padding: 0 .5rem; border-radius: .5rem; color: var(--soft); transition: background var(--fast), color var(--fast); }
+.load.trouble > .place { grid-column: 4; }
+.place:enabled:hover { background: var(--fill); color: var(--text); }
+.place span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place .pic { width: 1.05rem; height: 1.05rem; }
+.place.usual .pic { color: var(--soft); fill: none; }
+.total { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; min-height: 2.6rem; padding: 0 .5rem 0 1.15rem; border-top: 1px solid var(--hair); color: var(--soft); font-size: .867rem; }
+.total > div { display: flex; }
+.total .btn { min-height: 2rem; padding: 0 .65rem; font-size: inherit; }
+
+/* --- How everything is: a fact at the side while it is as it should be, else a line above the list --- */
+.vpn { display: flex; align-items: center; gap: .75rem; }
+.vpn > .pic { flex: none; color: var(--tone); }
+.vpn > div { flex: 1; min-width: 0; }
+.vpn b { font-weight: 500; }
+.vpn small { display: block; }
+.vpn.is-off { --tone: var(--up); }
+.vpn.is-open { --tone: var(--soft); }
+.loads > .vpn { flex: none; min-height: 3.2rem; padding: .5rem .85rem .5rem 1.15rem; background: color-mix(in oklab, var(--tone) 9%, var(--card)); border-bottom: 1px solid color-mix(in srgb, var(--tone) 34%, transparent); }
+.loads > .vpn.is-open { min-height: 2.3rem; padding-block: .1rem; border-color: var(--hair); background: none; color: var(--soft); font-size: .867rem; }
+.vpn.is-open b { font-weight: 400; }
+.vpn.is-open .pic { width: 1rem; height: 1rem; }
+.vpn.is-open .btn { font-size: inherit; }
+.forall > .vpn { padding-bottom: .9rem; border-bottom: 1px solid var(--hair); }
+.forall > .vpn .btn { margin-right: -.8rem; padding: 0 .8rem; }
+.spin { flex: none; width: 1.2rem; height: 1.2rem; border: 2px solid var(--tone); border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
+
+/* --- For all of them --- */
+.forall { display: grid; align-content: start; gap: 1rem; padding: 1rem 1.15rem; }
+.forall .field { margin: 0; }
+.forall > #switch-off { justify-self: start; margin-left: -.85rem; padding: 0 .85rem; }
+.input.to { display: flex; gap: .6rem; padding: 0 .85rem 0 .95rem; }
+.input.to:disabled { box-shadow: inset 0 0 0 1px var(--hair); background: none; color: var(--soft); }
+.input.to .pic { width: 1.1rem; height: 1.1rem; color: var(--soft); }
+.input.to span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- Windows --- */
+.or { display: flex; align-items: center; gap: 1rem; margin: .4rem 0 1rem; color: var(--soft); font-size: .867rem; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+.input > .pic:first-child { margin-left: .85rem; width: 1.15rem; height: 1.15rem; color: var(--soft); }
+.input.to > .pic:first-child { margin-left: 0; }
+.input > .pic:first-child + input { padding-left: .6rem; }
+.body .dash, .body .dash + .error, .body .error + .field, .body .facts + * { margin-top: 1rem; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4286rem 1.143rem; font-size: .929rem; }
+.facts dt { color: var(--soft); }
+.facts dd { text-align: right; overflow-wrap: anywhere; }
+.body .facts:empty, .body p.soft:empty { display: none; }
+.body p + .facts { margin-top: .9rem; }
+.body .path { font-size: 1rem; }
+.body .path button { padding: .15rem .4rem; border-radius: .5rem; color: var(--main); }
+.body .path .pic { margin-left: 0; }
+.tree { min-height: 12rem; margin: .7rem -.75rem 0; }
+.tree > button { min-height: 2.8rem; padding: .3rem .75rem; border-radius: .85rem; }
+.tree > button::before { display: none; }
+.tree > p { padding: .6rem .75rem; }
+.foot > .quiet:first-child:not(.bad) { margin: 0 auto 0 -1.05rem; }
+.body > .forth { margin: 1rem 0 0 -.65rem; color: var(--main); }
+
+@media (min-width: 1200px) {
+  .shell:has(.fills) { height: 100vh; height: 100dvh; min-height: 0; }
+  .shell:has(.fills) > main { max-width: none; min-height: 0; }
+  .fills { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .desk { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--side); min-height: 0; }
+  .two:has(.route) > .col:first-child { padding: var(--gap); gap: var(--gap); }
+  .two:has(.route) .byfile { padding: .6rem 0; }
+  .reel { overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .forall { overflow-y: auto; border-left: 1px solid var(--hair); }
+}
+@media (min-width: 1700px) { .rows > .load { grid-template-columns: 1.3rem minmax(0, 1fr) 6rem 14rem 4.4rem; } }
+@media (max-width: 1199px) { .forall { border-top: 1px solid var(--hair); } }
+@media (min-width: 700px) and (max-width: 899px) {
+  .rows > .load { --from: 2.5rem; grid-template-columns: 1.3rem minmax(0, 1fr) 4.6rem 3.6rem 4.4rem; gap: .5rem; }
+  .load .place span { display: none; }
+}
+@media (max-width: 699px) {
+  .intro { min-height: 28rem; }
+  .byfile { padding: var(--pad); }
+  .byfile .steps li { grid-template-columns: 1.6rem minmax(0, 1fr); }
+  .byfile .steps .btn { grid-column: 2; justify-self: start; }
+  .dash { flex-wrap: wrap; }
+  .dash > div { flex: 1 1 12rem; }
+  .dash > .btn { margin-left: 2.15rem; }
+  .dash > .btn ~ .btn { margin-left: 0; }
+  .vpn:has(.btn:not(.quiet)) { flex-wrap: wrap; }
+  .rows > .load { grid-template-columns: 1.3rem max-content minmax(0, 1fr) auto; gap: .1rem .75rem; padding: .5rem .6rem; }
+  .load > .grow, .load:is(.trouble:not(:has(> .small)), .done) > .grow { grid-column: 2 / 5; }
+  .load > .speed { grid-area: 2 / 2; text-align: left; font-size: .933rem; }
+  .load.trouble > .place, .load > .place, .load > .small { grid-area: 2 / 3; justify-self: end; }
+  .load > .near { grid-area: 2 / 4; gap: 0; margin-right: -.4rem; }
+  .load > .near .btn, .load .place { min-width: 2.75rem; min-height: 2.75rem; justify-content: center; }
+  .rows .load .says { white-space: normal; }
+  .vpn.is-open b span { display: none; }
+  /* "New folder" gets a line of its own */
+  dialog .foot:has(> .quiet:first-child:not(.bad)) { flex-wrap: wrap; }
+  dialog .foot > .quiet:first-child:not(.bad) { flex: 0 0 auto; margin: -.4rem auto 0 -1.05rem; }
+  dialog .foot:has(> .quiet:first-child:not(.bad))::before { content: ""; order: 1; flex-basis: 100%; height: 0; }
+  dialog .foot > .quiet:first-child:not(.bad) ~ .btn { order: 2; }
+}
+@media (max-width: 359px) { .load .place span { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation: breathe .8s ease-in-out infinite alternate !important; }
+}

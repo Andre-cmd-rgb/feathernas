@@ -7,6 +7,7 @@ on:
     paths: &paths
       - 'boot/**'
       - 'kernel/**'
+      - 'parts/**'
       - 'rootfs/**'
       - 'scripts/**'
       - 'tests/**'
@@ -70,6 +71,7 @@ jobs:
       page: ${{ steps.plan.outputs.page }}
       long: ${{ steps.plan.outputs.long }}
       waits: ${{ steps.plan.outputs.waits }}
+      torrents: ${{ steps.plan.outputs.torrents }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -447,6 +449,70 @@ jobs:
           overwrite: true
           retention-days: 14
 
+  # The program for downloads. It is built once for the same files and then only fetched. A release always builds its own, and that
+  # very one is tested, signed and offered
+  part:
+    name: Part for downloads
+    needs: plan
+    if: ${{ needs.plan.outputs.torrents == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read # for what other runs have put aside
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    env:
+      BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the key
+    steps:
+      - name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git python3 > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Folders and settings
+        run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - name: Which one?
+        id: key
+        run: bash .github/scripts/parts.sh key | tee -a "$GITHUB_OUTPUT"
+      # Not the same name: the one of a release has another date in it
+      - name: Its name here
+        id: name
+        env:
+          NAME: ${{ inputs.clean && 'part-release' || format('part-torrents-{0}', steps.key.outputs.torrents) }}
+        run: echo "name=$NAME" >> "$GITHUB_OUTPUT"
+      - name: What other runs have built
+        id: part
+        if: ${{ !inputs.clean }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/parts.sh get part | tee -a "$GITHUB_OUTPUT"
+      - name: Build it
+        if: ${{ steps.part.outputs.have != 'true' }}
+        env:
+          VERSION: ${{ inputs.version }} # empty if this is no release
+        run: bash .github/scripts/deps.sh image && bash .github/scripts/parts.sh build part "$VERSION"
+      - name: Its sources and licences
+        if: ${{ inputs.clean }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/parts.sh sources sources "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.clean }}
+        with:
+          name: sources-release
+          path: sources/torrents-sources.tar
+          compression-level: 0
+          retention-days: 14
+      # Also if it was fetched, so that it stays there as long as somebody uses it
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: part/torrents.tar.xz
+          compression-level: 0
+          retention-days: 90
+
   # The page's own tests. WebKit is the engine of Safari on Macs and phones. In which browsers they have to run: pages.py.
   # A change of this job repeats them
   browsers:
@@ -529,11 +595,18 @@ jobs:
           pattern: older-*
           path: older
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ env.JOB == 'torrents' }}
+        with:
+          pattern: part-*
+          path: part
+          merge-multiple: true
       - name: Tests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$WORK"
+          [ ! -s part/torrents.tar.xz ] || export TORRENTS_IMAGE=$PWD/part/torrents.tar.xz
           [ ! -s older/four.uimg ] || export OLD_IMAGE=$PWD/older/four.uimg
           [ ! -s older/before.uimg ] || export OTHER_IMAGE=$PWD/older/before.uimg
           bash .github/scripts/image.sh test plan/plan.json "$JOB" for-tests result
@@ -557,6 +630,21 @@ jobs:
     container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     env:
       JOB: apart
+    steps: *emulator
+
+  # And these for the part
+  downloads:
+    name: Emulator (downloads)
+    needs: [plan, build, part]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.part.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      statuses: write
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      JOB: torrents
     steps: *emulator
 
   # Before main: the tests that wait in real time or do one thing very often, in a run of their own. A new push ends this run, but not that one
@@ -597,7 +685,7 @@ jobs:
   # A push has ended this run. What had passed until then counts for the next one, if nothing has changed for it
   ended:
     name: Keep what has passed
-    needs: [plan, build, test, path, result]
+    needs: [plan, build, test, path, downloads, result]
     if: ${{ always() && needs.build.result == 'success' && contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -629,7 +717,7 @@ jobs:
 
   result:
     name: Report and image
-    needs: [build, test, path, long]
+    needs: [build, test, path, downloads, long]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -666,11 +754,17 @@ jobs:
           name: results
           path: results/
           retention-days: 90
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() }}
+        with:
+          pattern: part-*
+          path: part
+          merge-multiple: true
       - name: Rehearse the signing with a throwaway key
         if: ${{ !cancelled() }}
         env:
           VERSION: ${{ needs.build.outputs.version }}
-        run: bash .github/scripts/rehearse-signing.sh result "$VERSION"
+        run: bash .github/scripts/rehearse-signing.sh result "$VERSION" part/torrents.tar.xz
       - name: Upload image and report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Downloads (torrents). Sleeps until somebody switches them on
+exec > /dev/kmsg 2>&1
+exec /usr/lib/feather/torrents run

@@ -21,6 +21,9 @@ mod pty;
 mod serve;
 #[cfg(test)]
 mod tests;
+mod torrents;
+#[cfg(target_os = "linux")]
+mod vpn;
 
 use env::Env;
 use feather_common::cmd::Cmd;
@@ -63,8 +66,16 @@ System
   updates check|install|undo
   usb copy                               brings what is new on the USB sticks to the NAS
   usb when plugged|button                when a stick is copied. The button always works
+Downloads (torrents)
+  torrents on|off
+  torrents set share=NAME path=PATH speed=KB up=KB after=none|fair|long
   power restart|off
   rescue-once                            restarts into the QNAP system, one time
+VPN for the torrents
+  vpn file                               WireGuard file of your provider on stdin, or several with the same key
+  vpn next | check                       another server | asks which address others see
+  vpn forget                             forgets the key
+  vpn way vpn | way open sure            open: torrents through the normal network, everybody sees the address of your home
 Login for the web page
   admin code                             shows the setup code
   admin reset                            forgets the login, makes a new setup code
@@ -74,7 +85,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|end, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -104,8 +115,19 @@ fn main() -> ExitCode {
             ops::tidy_bins(&env);
             Ok(String::new())
         }
+        #[cfg(target_os = "linux")]
+        ["vpn", "run"] => vpn::service(&env),
+        #[cfg(target_os = "linux")]
+        ["vpn", "enter", "in", dir, program, ref args @ ..] => vpn::enter(&env, dir, program, args),
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["people", "apply"] => ops::start_people(&env),
+        ["torrents", "publish"] => torrents::publish(&env).map(|()| String::new()),
+        #[cfg(target_os = "linux")]
+        ["torrents", "prepare", way] => torrents::prepare(&env, way),
+        #[cfg(unix)]
+        ["torrents", "end"] => serve::ask_downloads(&env, serve::END).unwrap_or(Err("The service ctl does not answer.".into())),
+        #[cfg(target_os = "linux")]
+        ["torrents", "enter", way] => torrents::enter(&env, way),
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),
         ["button", "copy"] => button(&env),
@@ -148,8 +170,12 @@ fn from_shell(env: &Env, args: &[&str]) -> Res<String> {
     let cmd = Cmd::parse(args).map_err(|e| format!("{e}\nRun feather-ctl --help for the commands."))?;
     let mut stdin = String::new();
     if cmd.secrets() > 0 {
-        let r = std::io::stdin().take(1024).read_to_string(&mut stdin);
+        let r = std::io::stdin().take(512 * 1024).read_to_string(&mut stdin);
         r.map_err(|_| "Could not read stdin.")?;
+    }
+    if matches!(cmd, Cmd::Vpn(_)) && !stdin.trim().is_empty() {
+        // May have several lines. What the page sends is sealed instead
+        stdin = format!("h:{}\n", feather_common::util::hex(stdin.trim().as_bytes()));
     }
     ops::run(env, &cmd, &stdin)
 }

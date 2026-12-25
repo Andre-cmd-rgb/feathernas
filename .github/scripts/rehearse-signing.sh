@@ -1,7 +1,8 @@
 #!/bin/bash
-# rehearse-signing.sh DIR VERSION     signs a copy of DIR with a throwaway key, the way scripts/release-sign.sh does
+# rehearse-signing.sh DIR VERSION [PART]     signs a copy of DIR with a throwaway key, the way scripts/release-sign.sh does
 # on the owner's PC, and gives the result to the NAS's own checker (feather-tool, built for this computer): the
 # one of today, and those of versions that are out there and must still understand a new release
+# PART: the part for downloads, if this run has one. Else a small made-up one goes the same way
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -17,6 +18,8 @@ mkdir "$tmp/r"
 find "$1" -maxdepth 1 -type f -exec cp {} "$tmp/r/" \;
 image=feathernas-$version.uimg signed=$tmp/r/feathernas.img
 release=v0.0.0-beta.1 # with all parts that a name can have
+part=$tmp/r/feathernas-torrents-$version.tar.xz kind=$(cat parts/torrents/kind)
+if [ -s "${3:-}" ]; then cp "$3" "$part"; else (mkdir -p "$tmp/p/world" && tar -C "$tmp/p" -cJf "$part" .); fi
 if ! grep -q 'release=' rootfs/sign.sh; then
 	not_tested "Name of the release in the signed header" "rootfs/sign.sh does not write it yet"
 	release=
@@ -48,6 +51,19 @@ accepts() { # SOURCE NAME
 }
 accepts rootfs/package/feather-tools/src/tool.c "this version"
 passed "Signing, rehearsed with a throwaway key" "accepted by the NAS's own checker, wrong key and changed file refused"
+
+# The part, as /usr/lib/feather/part does it. "$tmp/tool" is the checker of this version
+signed_part=$tmp/r/feathernas-torrents.part
+part() { "$tmp/tool" part "$tmp/pub" "$1" "$2" "$tmp/packed" 2> /dev/null; }
+[ "$(part "$kind" "$signed_part")" = "$version" ] && cmp "$tmp/packed" "$part" || failed "Signing the part for downloads" "the NAS would not accept it"
+cp "$signed_part" "$tmp/bad"
+printf '\377\000' | dd of="$tmp/bad" bs=1 seek=$(($(stat -c %s "$tmp/bad") / 2 + 256)) conv=notrunc status=none
+for wrong in "$kind $tmp/bad" "torrents-0 $signed_part" "$kind $signed"; do
+	! part "${wrong%% *}" "${wrong#* }" > /dev/null || failed "Signing the part for downloads" "the NAS would accept ${wrong##*/} as ${wrong%% *}"
+done
+! "$tmp/tool" unpack "$tmp/pub" "$signed_part" "$tmp/packed" > /dev/null 2>&1 || failed "Signing the part for downloads" "the NAS would install the part as its system"
+grep -q ' feathernas-torrents.part$' "$tmp/r/SHA256SUMS" || failed "Signing the part for downloads" "it is not in SHA256SUMS"
+passed "Signing the part for downloads" "$([ -s "${3:-}" ] && echo "the one of this run" || echo "a made-up one, this run has none"): accepted by the NAS's own checker. A changed one, another kind, and image and part for each other are refused"
 for o in $older; do
 	if git -c safe.directory="$repo" show "${o%%:*}:rootfs/package/feather-tools/src/tool.c" > "$tmp/old.c" 2> /dev/null && grep -q '"unpack"' "$tmp/old.c"; then
 		accepts "$tmp/old.c" "${o#*:}"

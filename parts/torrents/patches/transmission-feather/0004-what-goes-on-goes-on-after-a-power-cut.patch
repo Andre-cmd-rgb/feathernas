@@ -1,0 +1,16 @@
+What goes on again goes on after a power cut
+
+Pausing is written to the disk at once, going on only with the next round, up to six minutes later. After a power cut in between, a
+download was paused again, and nobody had paused it.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/libtransmission/torrent.cc
++++ b/libtransmission/torrent.cc
+@@ -688,6 +688,7 @@
+     bytes_downloaded_.start_new_session();
+     bytes_corrupt_.start_new_session();
+     set_dirty();
++    save_resume_file();
+ 
+     session->announcer_->startTorrent(this);
+     lpdAnnounceAt = now;

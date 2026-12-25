@@ -19,3 +19,6 @@ modules.order
 mtd*.bin
 *.key
 *.pem
+
+# What the leak test needs from elsewhere, see tests/vpn/run.sh
+/tests/vpn/local/

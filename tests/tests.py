@@ -146,8 +146,11 @@ class Suite:
             self.a, self.b = n.disks
             n.is_mirror = True
             return n
-        n = self.fresh("mirror")
-        self.a, self.b = self.disk("a.img"), self.disk("b.img")
+        return self.new_mirror("mirror")
+
+    def new_mirror(self, name, **size):
+        n = self.fresh(name)
+        self.a, self.b = self.disk("a.img", **size), self.disk("b.img", **size)
         self.a.make_area(self.image, "a", self.seed())
         self.b.make_area(self.image, "a", self.seed())
         check(n.start(disks=[self.a, self.b]) == "a", "boot loader did not find the image")
@@ -3523,6 +3526,688 @@ def update_server(s):
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+def torrents_part(s, version, key="sign.key"):
+    """The part "torrents", signed with a key of the tests. A NAS takes none that is older than its own system"""
+    path = os.path.join(s.work, f"torrents-{version}.part")
+    key = os.path.join(s.work, key)
+    if not os.path.exists(key):
+        pub = subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--new-key", key], capture_output=True, text=True, check=True).stdout.strip()
+        open(key + ".pub", "w").write(pub)
+    env = dict(os.environ, FEATHER_SIGNING_KEY=open(key).read())
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", open(f"{HERE}/../parts/torrents/kind").read().strip(), version, os.environ["TORRENTS_IMAGE"], path], env=env, check=True, capture_output=True)
+    return open(path, "rb").read()
+
+
+class Loads:
+    """A NAS with downloads, somebody at its page, and a world outside with a tracker and a partner. For the tests of downloads"""
+    def __init__(self, s, name, odd=False):
+        import http.server
+        from swarm import Swarm
+        self.s, self.odd, self.offer, self.key = s, odd, {}, None
+        offer = self.offer
+        # Nothing is loaded with less than 5 GB free
+        n = self.n = s.new_mirror(name, size=14 << 30)
+        n.is_mirror = False  # the others want one of their own afterwards
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                d = offer.get(self.path)
+                self.send_response(200 if d else 404)
+                self.send_header("Content-Length", str(len(d or b"")))
+                self.end_headers()
+                self.wfile.write(d or b"")
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        # The world outside has an address that is not one of a home: the rules for torrents make a difference
+        self.world = Swarm("198.51.100.2")
+        n.sh(f"echo 'url = http://10.0.2.2:{self.srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
+        n.reboot()
+        self.b = Browser(n)
+        self.start(first=True)
+        code = re.search(r"[a-z2-9]{4}(-?[a-z2-9]{4}){3}", n.sh(CTL + "admin code")).group(0)
+        # An owner who is also a person with an account for the folders
+        c, j = self.b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
+        check(c == 200, f"login: {c} {j}")
+
+    def start(self, first=False, trusted=True):
+        """trusted: False = as after a real start, where it refuses the part of the tests"""
+        wan = ["-netdev", "user,id=wan,net=198.51.100.0/24,host=198.51.100.2,dhcpstart=198.51.100.15", "-device", "virtio-net-pci,netdev=wan"]
+        self.s.again([self.s.a, self.s.b], neighbour=False, host=True, args=wan, odd=self.odd)
+        # 13 GB of nothing need not be copied to the other disk
+        self.n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up; echo frozen > /sys/block/md0/md/sync_action")
+        if trusted:
+            self.trust()
+        # Another start has other ports, and has forgotten who was signed in
+        self.b.__init__(self.n)
+        if not first:
+            c, j = self.b.ask("/api/login", [("name", "nas"), ("password", PW)])
+            check(c == 200, f"login after a start: {c} {j}")
+
+    def trust(self):
+        # After a start it knows only the key of the real releases again
+        if self.key:
+            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 20 restart torrents")
+
+    def ask(self, **f):
+        c, j = self.b.ask("/api/downloads", list(f.items()))
+        return c == 200 and j["ok"], j.get("text", ""), j.get("id")
+
+    def ok(self, **f):
+        r = self.ask(**f)
+        check(r[0], f"{f}: {r}")
+        return r
+
+    def view(self):
+        c, j = self.b.ask("/api/downloads")
+        check(c == 200, f"GET /api/downloads: {c} {j}")
+        return j
+
+    def one(self, t):
+        return next((x for x in self.view()["list"] if x["id"] == t.id), {"state": "not there"})
+
+    def loaded(self, t):
+        """So many percent. While something is checked, also when it is new, the page says how far the check is: that does not count"""
+        x = self.one(t)
+        return x["percent"] if x["state"] == "loading" else 0
+
+    def until(self, what, seconds, why):
+        got = self.n.wait(what, seconds, 2)
+        check(got, f"{why}: {self.view()} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i -E \"torrent|transmission\"; ls -laR /run/feather/part | head -50')}")
+        return got
+
+    def upload(self, t, where=None):
+        b = self.b
+        q = urllib.request.Request(b.base + "/api/torrent", data=t.file(self.world.tracker))
+        for k, v in {"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token, "Content-Type": "application/octet-stream", **({"X-Feather-File": "path=" + urllib.parse.quote(where)} if where else {})}.items():
+            q.add_header(k, v)
+        with urllib.request.urlopen(q, timeout=120) as r:
+            j = json.loads(r.read())
+        check(j["ok"] and j["id"] == t.id, f"upload: {j}")
+
+    def same(self, t, folder, name=None):
+        """What is in the folder is what was made here, byte for byte"""
+        out = self.n.sh(f"cd '{folder}' && find . -type f -exec sha256sum {{}} +")
+        have = {x[66:].removeprefix("./"): x[:64] for x in out.splitlines()}
+        for p, d in t.files.items():
+            if name:
+                p = p.replace(t.name, name, 1)
+            check(have.get(p) == hashlib.sha256(d).hexdigest(), f"{p} is wrong or not there: {out}")
+
+    def switch_on(self):
+        """With the way that nobody can choose on the page yet"""
+        self.n.sh("echo open > /etc/feather/torrents.network; " + CTL + "torrents publish")
+        self.offer["/feathernas-torrents.part"] = torrents_part(self.s, "2098.01.01")
+        self.key = open(os.path.join(self.s.work, "sign.key.pub")).read()
+        self.n.sh(f"echo {self.key} > /etc/feather-update.pub")
+        self.ok(do="on")
+        self.until(lambda: self.view()["state"] == "on", 120, "switched on")
+
+    def end(self):
+        self.world.close()
+        self.srv.shutdown()
+
+
+@test("Downloads: torrents with a tracker and a partner of our own, from the switch on the page to the file on the PC")
+def downloads(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads")
+    n, b, world, offer = w.n, w.b, w.world, w.offer
+    ask, ok, view, one, until, upload, same, start = w.ask, w.ok, w.view, w.one, w.until, w.upload, w.same, w.start
+    # As long as nobody can choose a way, there are no downloads at all. Later nothing starts before somebody has chosen
+    c, j = b.ask("/api/downloads")
+    check(c == 404 or (j["state"], j["network"], j["list"]) == ("off", "none", []), f"before: {c} {j}")
+    check(not ask(do="on")[0], "switched on before the owner has chosen a way")
+    n.sh("echo open > /etc/feather/torrents.network; " + CTL + "torrents publish")
+    v = view()
+    check((v["state"], v["network"], v["list"]) == ("off", "open", []), f"with a way: {v}")
+    # Signed by somebody else, then an update in place of a part, then the real one
+    n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2098.01.01")
+    pub = w.key = open(os.path.join(s.work, "sign.key.pub")).read()
+    ok(do="on")
+    until(lambda: view()["state"] == "failed" and "not from featherNAS" in view()["text"], 60, "a part with a wrong signature")
+    # The program is not there yet, but a link can wait for it. A file cannot, and what is removed does not come back
+    early, never = world.add(Torrent("Early one.bin", 700_000)), world.add(Torrent("Changed my mind.bin", 700_000))
+    for t in (early, never):
+        ok(do="add", link=t.magnet(world.tracker))
+        check((one(t)["state"], one(t)["name"]) == ("waiting", t.name), f"a link that waits: {one(t)}")
+    ok(do="remove", id=never.id, files="yes")
+    try:
+        upload(never)
+        raise Failed("a file was accepted without the program")
+    except urllib.error.HTTPError as e:
+        check("not running yet" in json.loads(e.read())["text"], "a file without the program")
+    n.sh(f"echo {pub} > /etc/feather-update.pub")
+    # An old one with a good signature: it may have holes that everybody knows by now
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2026.01.01")
+    ok(do="on")
+    until(lambda: view()["state"] == "failed" and "older than this system" in view()["text"], 90, "an old part")
+    offer["/feathernas-torrents.part"] = make_update(s, s.image, "2099.03.01")
+    ok(do="on")
+    until(lambda: view()["state"] == "failed", 90, "an update in place of a part")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2098.01.01")
+    t0 = time.time()
+    ok(do="on")
+    until(lambda: view()["state"] == "on", 120, "switched on")
+    note("Downloads: from the switch to running", f"{time.time() - t0:.0f} s")
+    check(view()["set"]["share"] == "Downloads" and "Downloads" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "no folder for downloads")
+    until(lambda: one(early)["state"] == "shared", 120, "a link that was added before the program was there")
+    same(early, "/srv/data/Downloads")
+    check([x["id"] for x in view()["list"]] == [early.id], f"something else is on the list: {view()['list']}")
+
+    # What Transmission is, and what it can see
+    out = n.sh("p=$(pidof transmission-daemon); grep -E '^(Uid|Gid|Groups|CapEff|NoNewPrivs|Seccomp|VmRSS)' /proc/$p/status; ls /proc/$p/root/ /proc/$p/root/run -l; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat; ls -ld /srv/data/.feather /srv/data/.feather/torrents")
+    for want in ("Uid:\t902\t902\t902\t902", "Groups:\t902", "CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "srwxrwx---"):
+        check(want in out, f"{want!r} is missing: {out}")
+    owner = n.sh("stat -c '%U' /srv/data/.feather/torrents/open/state/settings.json")
+    check(owner == "feather-torrents", f"it writes its settings itself: {owner}")
+    note("Memory of Transmission at rest", re.search(r"VmRSS:\s*(.*)", out).group(1))
+    check("not permitted" in n.ssh("chpst -u nobody ls /srv/data/.feather/torrents 2>&1; chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower() or "denied" in n.ssh("chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower(), "others see the folder of the torrents")
+
+    # A folder with many files, into the standard folder, and the PC opens it
+    many = world.add(Torrent("Some songs", [(f"Part {i % 3}/song {i:02} äö.mp3", 30000 + 1111 * i) for i in range(40)] + [("empty.txt", 0)]))
+    upload(many)
+    until(lambda: one(many)["state"] == "shared", 240, "the first download")
+    same(many, "/srv/data/Downloads")
+    e = one(many)
+    check(e["place"] == "Some songs" and e["percent"] == 100 and e["files"] == 41 and e["until"] > time.time() + 86400, f"{e}")
+    check(set(n.sh("find '/srv/data/Downloads/Some songs' -exec stat -c '%U:%G' {} +").split()) == {"feather-files:feather-files"}, "files of another account in the shared folder")
+    # As long as it is shared with others it is one file with two names, and needs its space once
+    check(set(n.sh("find '/srv/data/Downloads/Some songs' -type f -exec stat -c %h {} +").split()) == {"2"}, "it was copied")
+    out = n.smb('get "Some songs/Part 1/song 01 äö.mp3" got.mp3; rename "Some songs/Part 1/song 04 äö.mp3" "Some songs/x.mp3"; del "Some songs/x.mp3"; ls "Some songs/Part 1/*"', share="Downloads")
+    check(n.code == 0 and sha(os.path.join(n.work, "got.mp3")) == hashlib.sha256(many.files["Some songs/Part 1/song 01 äö.mp3"]).hexdigest() and "song 04" not in out, f"from the PC: {out}")
+    check("Permission denied" in n.ssh("chpst -u feather-torrents sh -c 'echo x >> \"/srv/data/.feather/torrents/open/files/" + many.id + "/Some songs/empty.txt\"' 2>&1"), "the program can still write to finished files")
+
+    # A magnet link, into a folder with rules of its own
+    n.sh("mkdir /srv/data/Files/Private; chown feather-files:feather-files /srv/data/Files/Private; chmod 775 /srv/data/Files/Private")
+    b.do("folder", "access", "Files", "Private", "nas=write")
+    film = world.add(Torrent("Film.2026.mkv", 3_000_000))
+    ok(do="add", link=film.magnet(world.tracker), share="Files", path="Private")
+    check("already" in ok(do="add", link=film.magnet(world.tracker))[1], "the same link twice")
+    until(lambda: one(film)["state"] == "shared", 240, "a magnet link")
+    same(film, "/srv/data/Files/Private")
+
+    # The same name again, and nothing is shared afterwards. Our own second name of the file is gone then
+    ok(do="set", after="none", up="0", speed="0")
+    again = world.add(Torrent("Film.2026.mkv", 2_000_000, content="another one"))
+    upload(again, "Files/Private")
+    until(lambda: one(again)["state"] == "ready", 240, "a name that is taken")
+    check(one(again)["place"] == "Film.2026 (2).mkv", f"{one(again)}")
+    same(again, "/srv/data/Files/Private", "Film.2026 (2).mkv")
+    until(lambda: n.sh("stat -c %h '/srv/data/Files/Private/Film.2026 (2).mkv'") == "1", 60, "the second name of a file that is not shared any more")
+
+    # Names that lead out, and names that Windows cannot store
+    odd = world.add(Torrent("odd", [("../../../../etc/evil", 5000), ("a:b?.txt", 5000), ("aux", 5000), ("end.", 5000)]))
+    upload(odd)
+    until(lambda: one(odd)["state"] == "ready", 120, "strange names")
+    out = n.sh("cd /srv/data/Downloads/odd && find . -type f | sort; find / -name evil -not -path '/proc/*' | grep -v /srv/data/ || true")
+    check(out.split() == ["./___/___/___/___/etc/evil", "./_aux", "./a_b_.txt", "./end_"], f"strange names: {out}")
+
+    # The plug is pulled in the moment when the page has said that it was added
+    world.speed = 60_000
+    just = world.add(Torrent("Just added.bin", 700_000))
+    upload(just)
+    n.kill()
+    start()
+    until(lambda: view()["state"] == "on", 240, "after the first power cut")
+    world.speed = 0
+    until(lambda: one(just)["state"] == "ready", 300, "added right before a power cut")
+    same(just, "/srv/data/Downloads")
+
+    # Pause, go, other folder, remove. Half a file never shows up anywhere
+    world.speed = 60_000
+    slow = world.add(Torrent("Slow one.bin", 4_000_000))
+    upload(slow)
+    until(lambda: one(slow)["state"] == "loading" and one(slow)["percent"] > 2, 120, "a slow one")
+    e = one(slow)
+    check(e["down"] > 0 and e["partners"] == 1 and 0 < e["have"] < e["size"] == 4_000_000 and e["place"] is None, f"{e}")
+    ok(do="pause", id=slow.id)
+    until(lambda: one(slow)["state"] == "paused", 20, "paused")
+    ok(do="folder", id=slow.id, share="Files", path="")
+    ok(do="go", id=slow.id)
+    until(lambda: one(slow)["state"] == "loading", 60, "it goes on")
+    gone = world.add(Torrent("Never mind.bin", 2_000_000))
+    upload(gone)
+    until(lambda: w.loaded(gone) > 1, 120, "another slow one")
+    ok(do="remove", id=gone.id, files="yes")
+    check(one(gone)["state"] == "not there" and gone.id not in n.sh("find /srv/data -name '*" + gone.id[:16] + "*'"), "something is left of a removed one")
+    check("Slow one" not in n.sh("ls /srv/data/Files /srv/data/Downloads"), "half a file in a shared folder")
+
+    # The plug is pulled. It goes on by itself, and ends with the right content
+    ids = {x["id"] for x in view()["list"]}
+    n.kill()
+    # The program cannot be used: the page says so, and still shows what is on the list
+    start(trusted=False)
+    until(lambda: view()["state"] == "failed", 120, "a part that is refused after a start")
+    check({x["id"] for x in view()["list"]} == ids, f"the list without the program: {view()['list']}")
+    w.trust()
+    until(lambda: view()["state"] == "on", 240, "after a power cut")
+    first = one(slow)
+    check(first["state"] in ("checking", "loading", "looking", "waiting"), f"after a power cut: {first}")
+    world.speed = 0
+    until(lambda: one(slow)["state"] == "ready", 300, "it goes on after a power cut")
+    check("torrents check" in n.sh("dmesg"), "nothing was checked after the power cut")
+    same(slow, "/srv/data/Files")
+
+    # Ready ones: with their files into the recycle bin, and off the list
+    ok(do="remove", id=odd.id, files="yes")
+    check("odd" not in n.sh("ls /srv/data/Downloads").split() and "/odd/" in n.sh("find '/srv/data/Downloads/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    # The owner has given it another name, and something else has the old one now. That is not ours
+    n.sh("cd /srv/data/Downloads && mv 'Just added.bin' Mine.bin && chpst -u feather-files sh -c 'echo precious > \"Just added.bin\"'")
+    r = ok(do="remove", id=just.id, files="yes")
+    check("something else" in r[1] and n.sh("cat '/srv/data/Downloads/Just added.bin'; ls /srv/data/Downloads/Mine.bin").split("\n")[0] == "precious", f"another file with the same name: {r}")
+    # The folder "Files" of these tests was made by hand and has none. Then nothing is deleted for good, and the page says why
+    r = ask(do="remove", id=again.id, files="yes")
+    check(not r[0] and "no recycle bin" in r[1] and "(2)" in n.sh("ls /srv/data/Files/Private"), f"a folder without a recycle bin: {r}")
+    ok(do="clear")
+    check({x["id"] for x in view()["list"]} <= {many.id, film.id, early.id}, f"after clearing: {view()['list']}")
+
+    # What it has to refuse
+    for f, why in ((dict(do="add", link="http://198.51.100.2/x.torrent"), "a link that is no magnet link"), (dict(do="add", link=film.magnet("x"), share="Files", path="nothing"), "a folder that does not exist"),
+                   (dict(do="add", link=film.magnet("x"), share="Nope"), "a shared folder that does not exist"), (dict(do="set", speed="-1"), "a speed below zero")):
+        check(not ask(**f)[0], f"accepted: {why}")
+    c, j = b.ask("/api/do", [("a", "torrents"), ("a", "forget"), ("a", film.id)])
+    check(c == 403, f"the page may use words that are not for it: {c} {j}")
+
+    # A clean restart and the switch. The list is still there, and the disks could be stopped although it was running
+    n.reboot()
+    start()
+    # After a power cut there is "power". What the kernel says at the end does not get through a new start of the emulator
+    check(n.sh("cat /run/feather/last-end 2> /dev/null || true") in ("", "clean") and "torrents check" not in n.sh("dmesg"), "the end was not clean")
+    until(lambda: view()["state"] == "on", 240, "after a restart")
+    ids = {x["id"] for x in view()["list"]}
+    ok(do="off")
+    until(lambda: not n.ssh("pidof transmission-daemon"), 30, "switched off")
+    check(view()["state"] == "off" and "part" not in n.sh("mount | grep /run/feather/part || true"), "it still uses memory")
+    ok(do="on")
+    until(lambda: view()["state"] == "on" and {x["id"] for x in view()["list"]} == ids, 90, "switched on again")
+    # Back to an older system: the part that belongs to it is taken, not the newest one, and an even older one never
+    own = n.sh(". /etc/feather-release; echo $VERSION")
+    for v in (own, "2026.01.02"):
+        open(os.path.join(s.work, "x.part"), "wb").write(torrents_part(s, v))
+        n.ssh("cat > /tmp/x.part; /usr/lib/feather/part put torrents /tmp/x.part", data=open(os.path.join(s.work, "x.part"), "rb").read())
+        check((n.code == 0) == (v == own), f"part {v} for system {own}: {n.code} {n.err}")
+    n.sh("cp '/srv/data/.feather/parts/torrents-2098.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
+    # While it is unpacked there is none
+    until(lambda: n.ssh("cat /run/feather/part/torrents/VERSION") == own, 90, "the wrong one of two parts")
+    until(lambda: n.ssh("pidof transmission-daemon") and view()["state"] == "on", 90, "with two parts")
+    note("Torrents that were loaded", f"6, {world.sent / 1e6:.0f} MB, from a file, from a magnet link, through a power cut; all bytes right")
+    w.end()
+    n.sh(f"rm /etc/feather/update.conf /etc/feather/torrents.network; {CTL} torrents off; {KEEP}")
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+
+
+@test("Downloads: what was loaded before a power cut is checked to the end, and not loaded again")
+def downloads_cut(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_cut")
+    n, world = w.n, w.world
+    w.switch_on()
+    home = "/srv/data/.feather/torrents/open"
+
+    def off():
+        began = time.time()
+        w.ok(do="off")
+        check(time.time() - began < 15 * emu.SLOW, f"switching off took {time.time() - began:.0f} s, somebody waits for himself")
+        w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
+
+    # Its first note about a download may be empty after a power cut. What was loaded before is still there
+    note_ = world.add(Torrent("Empty note.bin", 30_000_000))
+    world.speed, world.limit = 2_000_000, 21_000_000
+    w.upload(note_)
+    w.until(lambda: w.loaded(note_) > 50, 200, "it does not load")
+    off()
+    there = world.sent / len(note_.data)
+    check(0.5 <= there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
+    n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
+    before, world.speed, world.limit = world.sent, 0, None
+    w.ok(do="on")
+    # As on a slow computer: Transmission runs for a while before featherd looks at it. Nothing may be loaded in that time
+    n.sh("kill -STOP $(pidof featherd)")
+    began = n.wait(lambda: n.ssh("pidof transmission-daemon"), 90, 1)
+    time.sleep(15)
+    early = world.sent - before
+    n.sh("kill -CONT $(pidof featherd)")
+    check(began and not early, f"{early} bytes were loaded before anybody looked at what is there")
+    w.until(lambda: w.one(note_)["state"] == "shared", 300, "it does not go on with an empty note")
+    again = (world.sent - before) / len(note_.data)
+    check(again < 1.1 - there, f"{again:.0%} was loaded, although {there:.0%} was there")
+    w.same(note_, "/srv/data/Downloads")
+    note("After a power cut with an empty note", f"{there:.0%} was there, {again:.0%} was loaded")
+
+    # A check that does not come to its end is still due after the next start, however clean the end in between was
+    t = world.add(Torrent("Long check.bin", 200_000_000))
+    world.speed, world.limit = 8_000_000, world.sent + 140_000_000
+    w.upload(t)
+    w.until(lambda: w.loaded(t) > 60, 400, "it does not load")
+    n.sh("sync")
+    n.kill()
+    w.start()
+    check(n.wait(lambda: w.one(t)["state"] == "checking", 120, 0.3), f"no check after the power cut: {w.one(t)}")
+    off()
+    check('"check":true' in n.sh(f"cat {home}/list") and n.sh(f"cat {home}/running") == "no", "the check was over too soon, or nobody knows of it")
+    # A block that has never reached the disk: zeros, and the file has its old time
+    done = n.sh(f"""cd {home}/files/{t.id}; f=$(ls); d=$(stat -c %Y "$f")
+        for i in $(seq 100 40 2900); do
+            [ "$(dd if="$f" bs=64k skip=$i count=1 2> /dev/null | tr -d '\\0' | head -c 1 | wc -c)" = 1 ] || continue
+            dd if=/dev/zero of="$f" bs=64k seek=$i count=1 conv=notrunc 2> /dev/null; touch -d "@$d" "$f"; echo "$i"; break
+        done; sync""")
+    check(done.isdigit(), f"no block to damage: {done!r}")
+    n.reboot()
+    w.start()
+    w.ok(do="on")
+    world.speed, world.limit = 0, None
+    w.until(lambda: w.one(t)["state"] == "shared", 600, "it does not end after a check that was interrupted")
+    w.same(t, "/srv/data/Downloads")
+    note("A damaged block, and a restart in the middle of the check", "found and loaded again")
+    w.end()
+
+
+def lies_at(w, t, disk):
+    """The sector where this file of one piece begins. Only answers that were given are on the disk"""
+    at = [x for i, x in w.world.given if i == t.id]
+    first = {find(disk, t.data[x:x + 64]) - x // 512 for x in (min(at), max(at), at[len(at) // 2])}
+    check(len(first) == 1, f"the file lies in several places: {first}")
+    return first.pop()
+
+
+@test("Downloads: the last disk refuses one single block, and nobody calls it ready")
+def downloads_lost(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_lost", odd=True)
+    n, world = w.n, w.world
+    w.switch_on()
+    n.sh("echo idle > /sys/block/md0/md/sync_action")
+    check(n.wait(lambda: s.status()["action"] == "idle", 900, 3), "the mirror did not finish copying")
+    n.fault(0, fail=True)
+    n.sh("echo x > /srv/data/Files/x; sync")
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"the failed disk is not out: {s.status()}")
+    t = world.add(Torrent("One block.bin", 24_000_000))
+    world.speed, world.limit = 2_000_000, 8_000_000
+    w.upload(t)
+    w.until(lambda: world.sent >= world.limit, 200, "it does not load")
+    time.sleep(5)
+    n.sh("sync")
+    first, given = lies_at(w, t, s.b), {x for i, x in world.given if i == t.id}
+    miss = next(x for x in range(5 << 20, len(t.data), 64 << 10) if not any(y in given for y in range(x, x + (64 << 10), 16 << 10)))
+    n.fault(1, bad_write=[[first + miss // 512 + 16, 8]])
+    # The kernel tells about it only once, and somebody else is always quicker
+    n.sh(f"""(cd /srv/data/.feather/torrents/open/files/{t.id}; while :; do dd if=/dev/null of="$(ls)" conv=notrunc,fsync || echo "$?" >> /tmp/heard; sleep 0.1; done) > /dev/null 2>&1 < /dev/null &""")
+    world.speed, world.limit = 0, None
+    seen, end = [], time.time() + 90
+    while time.time() < end:
+        e = w.one(t)
+        if [e["state"], e["error"]] not in seen:
+            seen.append([e["state"], e["error"]])
+        check(e["state"] not in ("ready", "shared"), f"ready, and the disk has refused a part of it: {seen}")
+        time.sleep(0.5)
+    check(n.ssh("cat /tmp/heard"), "nobody else has heard of it")
+    check(any(x[0] == "problem" and "disk did not take it" in x[1] for x in seen), f"the page does not say it: {seen}")
+    n.fault(1)
+    n.ssh("reboot", seconds=30)
+    if n.ended(300) is None:
+        raise Failed("no restart: " + n.console()[-800:])
+    w.start()
+    w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 400, "it does not go on with a good disk")
+    n.sh("echo 3 > /proc/sys/vm/drop_caches")
+    w.same(t, "/srv/data/Downloads")
+    note("The last disk has refused one block", " -> ".join(x[0] for x in seen) + ", after a restart complete and right")
+    w.end()
+
+
+@test("Downloads: the plug is pulled while one is handed over: it is there once, and complete")
+def downloads_twice(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_twice")
+    n, world = w.n, w.world
+    w.switch_on()
+    home = "/srv/data/.feather/torrents/open"
+
+    def busy_when(what):
+        """As soon as `what` is true, another change keeps the lock for a while: it looks at disks that take their time"""
+        n.sh(f"""cd /usr/lib/feather; mv disks disks.real; printf '#!/bin/sh\\nsleep 50\\n' > disks; chmod 755 disks
+            (until {what}; do sleep 0.1; done; ./feather-ctl disks scan) > /dev/null 2>&1 < /dev/null &""")
+
+    # It gets its name in the folder, and that cannot be written down
+    many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(300)]))
+    busy_when(f"grep -q taken {home}/list")
+    w.upload(many)
+    w.until(lambda: "taken" in n.sh(f"cat {home}/list"), 200, "it is not handed over")
+    time.sleep(20)
+    n.kill()
+    w.start()
+    w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
+    time.sleep(10)
+    inside = lambda: sorted(x for x in n.sh("ls -A /srv/data/Downloads").split("\n") if x != "Recycle bin")
+    check(inside() == ["Many files"], f"not exactly once: {inside()}")
+    w.same(many, "/srv/data/Downloads")
+
+    # Its files have their new owner already, and one block of them has never reached the disks
+    t = world.add(Torrent("Handed over.bin", 24_000_000))
+    file = f"{home}/files/{t.id}/Handed over.bin"
+    busy_when(f"[ \"$(stat -c %U '{file}' 2> /dev/null)\" = feather-files ]")
+    # As long as somebody has it open, the NAS waits, right after the change of the owner
+    n.sh(f"""(until f=$(ls '{file}'*); do sleep 0.1; done; exec 9<> "$f"; sleep 100) > /dev/null 2>&1 < /dev/null &""")
+    w.upload(t)
+    w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{file}'"), 200, "it is not handed over")
+    time.sleep(8)
+    n.sh("sync")
+    check('"taken"' not in n.sh(f"cat {home}/list"), "the hand-over was too quick for this test")
+    n.kill()
+    for d in (s.a, s.b):
+        d.write(lies_at(w, t, d) + (10 << 20) // 512, bytes(64 << 10))
+    w.start()
+    w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 300, "a block that is missing is not loaded again")
+    w.same(t, "/srv/data/Downloads")
+
+    # One file has the name that others give to a half one of the other
+    twins = world.add(Torrent("Twins", [("x", 100_000), ("x.part", 90_000), ("y.part", 80_000), ("y", 70_000)]))
+    w.upload(twins)
+    w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
+    w.same(twins, "/srv/data/Downloads")
+    check(inside() == ["Handed over.bin", "Many files", "Twins"], f"{inside()}")
+
+    # It has its name, that is not in the list yet, and the power fails. Before the downloads go on, the owner deletes the folder for good
+    # and makes a new one, which gets the same number on the disk. That one is his
+    w.ok(do="set", after="none")
+    album = world.add(Torrent("Album", [("1.jpg", 90_000), ("2.jpg", 70_000)]))
+    w.upload(album)
+    own = f"{home}/files/{album.id}"
+    w.until(lambda: w.one(album)["state"] == "ready" and not n.ssh(f"ls {own}"), 200, "ready, and no longer shared")
+    w.same(album, "/srv/data/Downloads")
+    w.ok(do="remove", id=album.id, files="yes")
+    w.ok(do="set", after="long")
+    w.upload(album)
+    w.until(lambda: w.one(album)["state"] == "shared", 200, "the same once more")
+    w.ok(do="off")
+    w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
+    n.sh(f"""sed -i 's/\\("id":"{album.id}"[^}}]*"stage":"\\)ready/\\1taken/' {home}/list; grep -q taken {home}/list; sync""")
+    n.kill()
+    w.start()
+    n.sh("""cd /srv/data/Downloads; old=$(ls -di Album | awk '{print $1}'); rm -r Album
+        for i in $(seq 200); do mkdir "new $i"; [ "$(ls -di "new $i" | awk '{print $1}')" != "$old" ] || { mv "new $i" "My photos"; break; }; done
+        rmdir new* 2> /dev/null; echo mine > "My photos/me.jpg"; sync""")
+    w.ok(do="set", after="none")
+    w.ok(do="on")
+    w.until(lambda: w.one(album)["state"] == "problem", 200, "the folder of the owner was taken for the download")
+    e = w.one(album)
+    check("moved or deleted" in e["error"] and e["name"] == "Album" and n.sh(f"ls {own}/Album"), f"{e}")
+    w.ok(do="folder", id=album.id, share="Downloads", path="")
+    w.until(lambda: w.one(album)["state"] == "ready", 200, "not again after the owner has chosen")
+    w.same(album, "/srv/data/Downloads")
+    w.ok(do="remove", id=album.id, files="yes")
+    check(n.sh("cat '/srv/data/Downloads/My photos/me.jpg'") == "mine" and "Album" not in inside(), f"what belongs to the owner: {inside()}")
+    note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
+    w.end()
+
+
+@test("Downloads: a disk that gets full, and goes on when there is room")
+def downloads_full(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_full")
+    n, world = w.n, w.world
+    w.switch_on()
+    free = lambda: int(n.sh("df -k /srv/data | awk 'NR == 2{print $4}'")) << 10
+    # Somebody else fills the disk while it loads: first below the 5 GB that stay free for people, then to the last byte
+    world.speed = 100_000
+    t = world.add(Torrent("While it gets full.bin", 12_000_000))
+    w.upload(t)
+    w.until(lambda: w.one(t)["state"] == "loading" and w.one(t)["percent"] > 2, 120, "it does not begin")
+    n.sh(f"fallocate -l {free() - 4_500_000_000} /srv/data/Files/a.fill; sync", seconds=300)
+    w.until(lambda: w.view()["state"] == "full", 60, "nobody sees that less than 5 GB are free")
+    v = w.view()
+    check(v["text"] == "It goes on by itself when there is room.", f"{v}")  # the page says itself that less than 5 GB are free
+    w.until(lambda: w.view()["down"] == 0, 90, "it goes on loading")
+    before = world.sent
+    time.sleep(20)
+    check(world.sent - before <= 256 << 10, f"{world.sent - before} bytes came although the disk is nearly full")
+    note("Bytes that still came in 20 s with less than 5 GB free", world.sent - before)
+    n.sh("rm /srv/data/Files/a.fill; sync")
+    w.until(lambda: w.view()["state"] == "on" and w.one(t)["state"] == "loading", 200, "it does not go on when there is room")
+    # Faster than anybody can look: there is nothing left at all
+    n.sh(f"fallocate -l {free() - 1_000_000} /srv/data/Files/b.fill; chpst -u feather-files dd if=/dev/zero of=/srv/data/Files/c.fill bs=64k 2> /dev/null; sync", seconds=300)
+    world.speed = 0
+    w.until(lambda: w.one(t)["state"] == "problem" or w.view()["state"] == "full", 120, "a disk without room")
+    time.sleep(20)
+    e = w.one(t)
+    check(e["state"] != "ready" and e["state"] != "shared" and "While" not in n.sh("ls /srv/data/Downloads"), f"ready without room: {e}")
+    note("With no room at all", f"{w.view()['state']}, the download: {e['state']} {e['error']}")
+    out = n.smb("ls; mkdir can; rmdir can")
+    check(n.code == 0, f"the folders with a full disk: {out}")
+    n.sh("rm /srv/data/Files/[bc].fill; sync")
+    t0 = time.time()
+    # What had no room is tried again after 10 minutes at the latest
+    w.until(lambda: w.one(t)["state"] == "shared", 900, "it does not end when there is room again")
+    note("From the room to the finished file", f"{time.time() - t0:.0f} s, emulator")
+    w.same(t, "/srv/data/Downloads")
+    w.end()
+
+
+@test("Downloads: one disk fails, then the last one refuses to be written")
+def downloads_disk(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_disk", odd=True)
+    n, world = w.n, w.world
+    w.switch_on()
+    # The test of the copy is another one: both disks must be alike before one goes
+    n.sh("echo idle > /sys/block/md0/md/sync_action")
+    check(n.wait(lambda: s.status()["action"] == "idle", 900, 3), "the mirror did not finish copying")
+    world.speed = 60_000
+    t, u = world.add(Torrent("One disk is enough.bin", 3_000_000)), world.add(Torrent("Nobody takes it.bin", 12_000_000))
+    w.upload(t)
+    w.until(lambda: w.one(t)["state"] == "loading" and w.one(t)["percent"] > 2, 120, "it does not begin")
+    n.fault(0, fail=True)
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"the failed disk is not out: {s.status()}")
+    w.until(lambda: w.one(t)["state"] == "shared", 300, "with one disk")
+    n.sh("echo 3 > /proc/sys/vm/drop_caches")
+    w.same(t, "/srv/data/Downloads")
+    # Now nothing can be written any more. It must not say "ready", and everything else has to stay alive
+    w.upload(u)
+    w.until(lambda: w.one(u)["state"] == "loading" and w.one(u)["percent"] > 2, 120, "the second one does not begin")
+    n.fault(1, bad_write=[[0, 1 << 40]])
+    world.speed = 0
+    check(n.wait(lambda: "readonly:" in alerts(n), 240, 3), f"no message: {alerts(n)} {n.sh('dmesg | tail -20')}")
+    time.sleep(40)
+    e = w.one(u)
+    check(e["state"] not in ("ready", "shared"), f"ready on a disk that takes nothing: {e}")
+    said = n.sh("dmesg | grep -c 'download was not taken\\|stays outside\\|has stopped a download' || true")
+    note("The last disk refuses to be written", f"{w.view()['state']}, the download: {e['state']} {e['error']}, {said} lines in the log")
+    check(sha_of(n, "/srv/data/Downloads/One disk is enough.bin") == hashlib.sha256(t.data).hexdigest(), "what was there before cannot be read any more")
+    # The disk takes everything again after a restart. The download goes on, and what it had is checked first
+    n.fault(1)
+    n.ssh("reboot", seconds=30)
+    if n.ended(300) is None:
+        raise Failed("no restart: " + n.console()[-800:])
+    w.start()
+    w.until(lambda: w.view()["state"] == "on", 240, "after the restart")
+    if w.one(u)["state"] == "problem":
+        w.ok(do="go", id=u.id)
+    w.until(lambda: w.one(u)["state"] == "shared", 400, "it does not go on after the restart")
+    w.same(u, "/srv/data/Downloads")
+    w.end()
+
+
+def sha_of(n, path):
+    return n.sh(f"sha256sum '{path}'").split()[0]
+
+
+@test("Downloads: 300 torrents, and the memory of the NAS")
+def downloads_many(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_many")
+    n, world = w.n, w.world
+    w.switch_on()
+    memory = lambda: {k: int(v) for k, v in re.findall(r"^(MemAvailable|VmRSS|VmHWM|VmSize):\s+(\d+) kB", n.sh("cat /proc/meminfo /proc/$(pidof transmission-daemon)/status"), re.M)}
+    note("Memory before", f"{memory()}")
+    # As from a real page: each has a few files, and nearly all of them have nobody who loads them. 5 load at the same time, and their
+    # partner is slow, so that all others wait
+    world.speed = 20_000
+    all_ = [world.add(Torrent(f"Number {i:03}", [(f"file {k}.bin", 40_000) for k in range(5)])) for i in range(300)]
+    t0, refused = time.time(), []
+    for t in all_:
+        try:
+            w.upload(t)
+        except urllib.error.HTTPError as e:
+            refused.append(json.loads(e.read())["text"])
+    check(len(refused) == 100 and all("There are 200 downloads on the list" in x for x in refused), f"{len(refused)} refused: {set(refused)}")
+    note("300 torrents added", f"200 are on the list, 100 were refused with a sentence, {time.time() - t0:.0f} s, emulator")
+    check(len(w.view()["list"]) == 200, "not 200 on the list")
+    m = memory()
+    note("Memory with 200 torrents, 256 MB in the emulator", f"{m}")
+    check(m["VmRSS"] < 64 << 10 and m["MemAvailable"] > 60 << 10, f"too much memory: {m}")
+    t0 = time.time()
+    w.view()
+    note("One look at the list of 200", f"{time.time() - t0:.1f} s, emulator")
+    # The rest of the NAS goes on meanwhile
+    want = rnd_file(os.path.join(n.work, "big.bin"), 64 << 20, 7)
+    out = n.smb("put big.bin; get big.bin back.bin")
+    check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"a copy beside 200 torrents: {out}")
+    world.speed = 0
+    ready = lambda: sum(x["state"] in ("ready", "shared") for x in w.view()["list"])
+    t0, got = time.time(), 0
+    w.until(lambda: ready() >= 40, 900, "40 of them")
+    got = ready()
+    note("Small torrents that got ready", f"{got} in {time.time() - t0:.0f} s, emulator")
+    m = memory()
+    note("Memory while many get ready", f"{m}")
+    check(m["VmHWM"] < 96 << 10 and m["MemAvailable"] > 60 << 10, f"too much memory: {m}")
+    done = {x["id"] for x in w.view()["list"] if x["state"] in ("ready", "shared")}
+    for t in [t for t in all_ if t.id in done][:10]:
+        check(sha_of(n, f"/srv/data/Downloads/{t.name}/file 3.bin") == hashlib.sha256(t.files[f"{t.name}/file 3.bin"]).hexdigest(), f"{t.name} is wrong")
+    check("Out of memory" not in n.sh("dmesg") and "oom" not in n.sh("dmesg").lower(), "the NAS ran out of memory")
+    # All of them are there again after a restart, without a check of everything
+    n.reboot()
+    w.start()
+    w.until(lambda: w.view()["state"] == "on" and len(w.view()["list"]) == 200, 300, "after a restart")
+    w.end()
 
 
 # --- docs/install.md from step 10 on, the way a person goes: the page, the button, the plug ---

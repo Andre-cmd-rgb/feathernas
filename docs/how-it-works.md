@@ -88,9 +88,9 @@ phones understand. Older versions of SMB and guests without a password are refus
 - The NAS shows up under its name in Windows and on a Mac.
 - A USB stick is copied to the folder "USB copies" as soon as it is plugged in, and only what is new on it. What it replaces is kept as an
   older version. The stick is only read. [How](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
-- Our [kernel patches](../kernel/patches/README.md) come in four series. `fixes` is always there: without it, Windows 11
-  refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, and for a
-  recycle bin and rules for single folders.
+- Our [kernel patches](../kernel/patches/README.md) come in five series. `fixes` is always there: without it, Windows 11
+  refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, for a
+  recycle bin and rules for single folders, and so that file copies go before the tunnel of the torrents.
 - Encrypted SMB is switched off if the kernel does not have the `dataplane` series. Without it, encryption is not safe
   on this processor.
 
@@ -101,13 +101,20 @@ Two small programs in Rust, one of them in two roles:
 - `feather-ctl` runs as root and makes the changes. It accepts a short list of commands and checks each one again.
 - `feather-ctl files` opens, moves and deletes files for the page. It has no rights except for the shared folders.
 
-The page is one file with no parts from elsewhere, about 60 KB on the wire. It asks for new numbers only while somebody looks
-at it.
+The page is one file with no parts from elsewhere, about 60 KB on the wire. Only Downloads is a second one, 15 KB, which comes when somebody
+opens it. It asks for new numbers only while somebody looks at it. The NAS writes down the numbers for the graphs by itself, in memory.
 
 There is no default password. For the first login you press the button on the front of the NAS, which shows that
 the box is yours.
 
 More: [web/README.md](../web/README.md), also on what is done against attackers.
+
+## Torrents and the VPN
+The torrent program lives in a network of its own in which there is nothing but a WireGuard tunnel. If the tunnel is down, it reaches nobody.
+File sharing, the page and updates do not go through it. The owner drops the WireGuard file of their VPN provider
+on the page. Without a VPN it is possible too, after a clear question.
+
+More: [vpn.md](vpn.md), also on what a VPN does not hide.
 
 ## Updates
 An update is always the whole system.

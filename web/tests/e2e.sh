@@ -142,9 +142,9 @@ is '"step":2000' "$(get /api/past)" "the last 10 minutes"
 [ "$(get /api/past | sed 's/.*"data":"\([^"]*\).*/\1/' | wc -c)" -gt 60 ] || fail "nothing was written down for the graphs: $(get /api/past)"
 is '"step":60000' "$(get /api/past/day)" "the last 24 hours"
 busy() { awk '{ s += $1 } END { printf "%d", s / 1000 }' /proc/$web/task/*/schedstat; }
-sleep 2; a=$(busy); sleep 20; a=$(($(busy) - a))
-echo "ok   processor time for the graphs: $a us in 20 s, $((a / 200000)).$(printf %02d $((a % 200000 / 2000))) %, emulator"
-[ $a -lt 200000 ] || fail "the graphs need too much"
+sleep 2; graphs=$(busy); sleep 20; graphs=$(($(busy) - graphs))
+echo "ok   processor time for the graphs: $graphs us in 20 s, $((graphs / 200000)).$(printf %02d $((graphs % 200000 / 2000))) %, emulator"
+[ "$graphs" -lt 200000 ] || fail "the graphs need too much"
 
 if [ "${MEASURE:-}" ]; then
 	# Memory of the ARM program itself: qemu puts it at the fixed base given with -B
@@ -169,7 +169,7 @@ if [ "${MEASURE:-}" ]; then
 	for p in / /api/hello /api/live /api/state; do
 		urls=$(for _ in $(seq 200); do printf '%s ' "$url$p"; done)
 		a=$(cpu $web)
-		# shellcheck disable=SC2086
+		# shellcheck disable=SC2046,SC2086 # many words
 		curl -s -b "$jar" -w '%{time_total} %{size_download}\n' $(printf -- '-o /dev/null %s ' $urls) | sort -n | awk -v p="$p" '{t[NR]=$1; s=$2} END{printf "%-11s %5d bytes, median %.2f ms\n", p, s, t[int(NR/2)+1]*1000}'
 	done
 	echo "page on the wire: $(curl -s -D - -o /dev/null $url/ | wc -c) bytes of header, $(get / | wc -c) of content"

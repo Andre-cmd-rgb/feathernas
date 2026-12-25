@@ -51,5 +51,11 @@ You do not need to report these:
   elsewhere over SSH or with an older version can still be reached through that name.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.
 - **The processor is old.** It cannot forbid running data as code, a protection that newer ones have.
+- **The file of your VPN crosses your home network once**, when you drop it on the page. The page seals it first, so somebody who only listens
+  cannot read the key in it. Somebody who can change the page on its way can take the seal out.
+- **The key of the VPN is on the disks**, not encrypted. Whoever has a disk can use the VPN as this NAS, until you remove the device at the provider.
+- **A VPN does not make anybody untraceable.** What it hides and what not: [docs/vpn.md](docs/vpn.md#what-it-does-not-hide).
+- **Torrents without a VPN** show the internet address of your home to everybody who loads the same thing. A torrent program that was
+  taken over cannot reach your PCs or the NAS itself, but that depends on firewall rules, not on a network of its own.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new
   versions from you. The page always shows how old your version is.

@@ -621,7 +621,7 @@ class Nas:
         what, self.mark = flash_model.starts(chip, self.mark, "armed" if any_of("FN1+", "FN2+") else "again" if again else "", flash_model.kind(chip))
         return what
 
-    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None, clock=None):
+    def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None, clock=None, args=()):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
         settings: "disk" = as in stage 1. "flash" = U-Boot looks into the flash memory first. If our system is not installed there yet, image
         goes there, twice; after that the flash memory decides what starts. Returns "copy 1", "copy 2", "QTS", "nothing" or the slot of a disk then.
@@ -632,6 +632,7 @@ class Nas:
         # kernel is given on the command line here and by the device tree on the NAS (kernel/patches/fixes/0009)
         # frozen: goes on with the memory in this folder, see thaw(). The kernel and its command line are in there already
         # clock: what the clock chip says, "2000-01-01T00:00:00" if its battery was empty. None: the right time
+        # args: arguments for QEMU, for example another network card
         # late: a disk that appears only when plug() is called. odd: the disks can misbehave, see fault(). {1: {...}}: from the start on
         self.starts += 1
         self.disks = list(disks)
@@ -726,6 +727,7 @@ class Nas:
         if frozen:
             shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
             q += ["-incoming", f"file:{frozen}/memory"]
+        q += args
         self.began = time.time()
         self.events, self.answers = [], []
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
@@ -755,8 +757,12 @@ class Nas:
                 e = json.loads(line)
                 if "return" in e and proc is self.proc:
                     self.answers.append(e["return"])
-                if "event" in e and proc is self.proc:
-                    self.events.append(e["event"])
+                if "event" in e:
+                    # With its reason and the time: whoever finds that QEMU has ended can read here who wanted it
+                    with open(os.path.join(os.path.dirname(path), "events.log"), "a") as log:
+                        log.write(f"{time.strftime('%T')} {json.dumps(e)}\n")
+                    if proc is self.proc:
+                        self.events.append(e["event"])
                 if e.get("event") == "SHUTDOWN":
                     # A restart keeps the memory. So the mark is there at the next start, unless kill() pulls the plug
                     to = os.path.join(os.path.dirname(path), "mark.after")

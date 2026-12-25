@@ -44,7 +44,7 @@ say nothing about the NAS**, whose processor is much slower.
 
 | | Goal | Measured |
 |---|---|---|
-| `featherd` + `feather-ctl` | under 1.9 MB together | 0.88 + 0.94 MB |
+| `featherd` + `feather-ctl` | under 2.2 MB together | 1.00 + 1.12 MB |
 | Memory of `featherd` after the tests | under 4 MB | 0.92 MB |
 | Memory of `feather-ctl serve` | | 0.80 MB, 8.9 MB for a moment while it checks a password |
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
@@ -246,11 +246,48 @@ file is kept and comes back, of a larger one only name and size. It asks before 
 when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Counting more than 1000 files
 takes a second. Everything is as before after a restart of the demo.
 
+## Downloads: what the page and the NAS say to each other
+`featherd/src/downloads.rs` checks every request and puts the answer together. Behind the trait `Loads` is `nas_downloads.rs`, which speaks with
+Transmission, or `demo_downloads.rs`. How the parts of the system work together: [INTERFACES.md](../rootfs/INTERFACES.md#downloads-torrents).
+
+The page has a script of its own, `ui/downloads.js` with `downloads.css`, and what reads and seals the file of the VPN (`seal.js`, `vpnfile.js`). `build.rs` makes
+one file of them, `/downloads-CONTENT.js`, which the browser loads when somebody opens Downloads for the first time. So whoever has no torrents
+pays nothing for them, and the first page stays under 60 KB. Its name comes from its content and its hash is in the rules of the first page, so
+old and new never meet: after an update, an open page gets a 404 and says that it has to be loaded again.
+
+| Request | Does |
+|---|---|
+| `GET /api/state` | `downloads` is true if there is something to ask for here. Else the page has no "Downloads" in its menu |
+| `GET /api/downloads` | everything the page shows. 404 on a system without downloads, and if somebody builds one that hides them (`CHOICE` in `feather-ctl/src/torrents.rs`). Then the others say 404 as well |
+| `POST /api/downloads` | one change, as a form with the word in `do`. The answer has `ok` and `text`, after `add` also `id` |
+| `POST /api/torrent` | a .torrent file as it is, up to 4 MB. `X-Feather-File: path=Films/2026` says where it goes |
+
+| `do=` | With |
+|---|---|
+| `on`, `off`, `clear` | `clear` takes all that are ready and no longer shared off the list |
+| `add` | `link`, and if wanted `share` and `path`. Only magnet links, reduced to number, name and trackers. Works whenever the disks are there |
+| `pause`, `go` | `id`, or `id=all`. `go` for a `problem`: what is really on the disk is checked, then it goes on |
+| `remove` | `id`, `files=yes` or `no`. With files, a ready one goes to the recycle bin |
+| `folder` | `id`, `share`, `path`: another folder for one that is not ready |
+| `set` | `share` and `path` for new ones, `speed`, `up` (KB per second), `after` (`none`, `fair`, `long`) |
+
+- **`state` of everything:** `off`, `getting`, `failed`, `nodisk`, `offline`, `waiting` (for the VPN), `full`, `on`. With a sentence in `text` where one is needed. While it is
+  `waiting`, `vpn.state` says why: `connecting` is no fault, only `down` is.
+- **`loading` in `GET /api/live`,** the number in the menu, counts only what is `loading`, and nothing while the `state` of everything is not `on`.
+- **`state` of one:** `looking`, `loading`, `waiting`, `paused`, `checking`, `moving`, `shared`, `ready`, `problem`.
+- **A link goes on our own list first,** then to Transmission. So it can be added while the program is still being loaded or cannot be loaded, and starts
+  by itself later. If Transmission has forgotten one, it gets it again from there. A .torrent file is not kept, and is refused without the program.
+- What Transmission says about a fault goes into the log without names. The page gets a sentence of our own (`fault()` in `downloads.rs`).
+- `featherd` asks Transmission every 2 seconds while somebody looks, else every 15, or every 2 minutes if there is nothing to do. When something is
+  complete, it asks `feather-ctl` to take the files, and then the file helper to put them into their folder.
+- **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 4 MB and only read as data, its names are only text, and it can never say
+  where files go. That stands in a list that only `feather-ctl` writes.
+
 ## How it stays quiet
 Everything the page shows comes from memory. Disk health is read by the image's board service while a disk is
 awake anyway, `drivetemp` is not used because it can keep a disk from sleeping, and folder sizes are not shown
 because counting them would wake the disks. The page asks once per second on Home, every two seconds
-elsewhere, and not at all in a hidden tab. Without a visitor both programs only wait.
+elsewhere, and not at all in a hidden tab. Without a visitor both programs only wait. While downloads are on, `featherd` looks after them now and then.
 
 ## The file helper
 `feather-ctl files` (`feather-ctl/src/files.rs`) is the only part of the page that gets at files. It starts as root, makes the socket

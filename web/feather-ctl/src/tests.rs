@@ -12,6 +12,7 @@ use std::path::PathBuf;
 const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
 
 mod rules;
+mod torrents;
 
 struct Tree(Env);
 
@@ -835,7 +836,7 @@ mod with_programs {
 
     /// Accounts, access and settings, and what is told about them
     fn everything(t: &Tree) -> Vec<Option<String>> {
-        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group"]
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF]
             .iter()
             .map(|f| t.0.read(f))
             .collect()
@@ -865,6 +866,11 @@ mod with_programs {
         t.run("look|midnight", "").unwrap();
         t.run("name|other", "").unwrap();
         t.run("usb|when|button", "").unwrap();
+        // Downloads, through a VPN of that person
+        t.put("/etc/sv/torrents/run", "");
+        for (f, text) in [(feather_common::torrents::CONF, "on = yes\n"), (feather_common::torrents::NETWORK, "vpn\n"), (crate::vpn::CONF, "key = x\n")] {
+            t.put(f, text);
+        }
         assert!(everything(&t) != before);
         let _ = fs::remove_file(t.0.path("/calls"));
         assert!(!press(&t, 1100, 1, 5));
@@ -873,6 +879,8 @@ mod with_programs {
         let calls = t.calls();
         let at = |what: &str| calls.iter().position(|c| c.ends_with(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
         assert!(at("force-stop web") < at("force-stop files") && at("force-stop files") < at("restart ksmbd") && at("restart ksmbd") < at("start web"), "{calls:?}");
+        assert!(at("force-stop torrents") < at("force-restart vpn") && at("force-restart vpn") < at("start torrents"), "{calls:?}");
+        assert_eq!(t.json("downloads").get("network").as_str(), Some("none"));
         assert!(!t.0.has("/run/feather/alerts/start-over") && !t.0.has("/etc/feather/claimed"));
     }
 
