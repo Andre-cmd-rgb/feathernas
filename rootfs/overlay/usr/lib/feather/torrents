@@ -12,7 +12,8 @@ world=$run/part/torrents/world log=$run/torrents.log base=/srv/data/.feather/tor
 conf() { sed -n "s/^$1 *= *//p" /etc/feather/torrents.conf 2> /dev/null; }
 # Which way torrents go. Anything but exactly "open" is the VPN
 way=vpn
-[ "$(cat /etc/feather/torrents.network 2> /dev/null)" != open ] || way=open
+case "$(cat /etc/feather/torrents.network 2> /dev/null; echo .)" in open. | "open
+.") way=open ;; esac
 home=$base/$way
 # For the page: off, getting, failed, nodisk, waiting, starting. No quotation marks in the sentences
 say() {
