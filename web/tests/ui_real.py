@@ -265,7 +265,14 @@ try:
     p.js("T.clear(); T.by('Delete').click(); return 1")
     ok(p.until("/Deleted/.test(T.toast())") and not os.path.exists(disk("Recycle bin", "2026")), "gone for good", (p.js("T.toast()"), ls("Recycle bin")))
     ok(go("Pictures/Nothing") and p.js("/not there any more/.test(document.querySelector('main').innerText)"), "a folder that is gone says so")
-    wrong = [w for w in p.wrong if "favicon" not in w and "status of 400" not in w and "status of 401" not in w]
+
+    # Signed out and in again in another tab: the cookie is a new one, the token of this page is old
+    p.js("quiet = true; await fetch('/api/logout', { method: 'POST', headers: { 'X-Feather-Token': me.token } }); return 1")
+    p.js(f"""const r = await fetch('/api/login', {{ method: 'POST', body: new URLSearchParams({{ name: {json.dumps(name)}, password: {json.dumps(password)} }}) }}); return r.status""")
+    p.js("window.old = me.token; quiet = false; T.clear(); return 1")
+    p.js("await upload([T.file('tab.bin', new Uint8Array(300000), ['Pictures', '2026'])]); return 1")
+    ok(p.js("me.token !== old && /is on the NAS/.test(T.toast())") and os.path.getsize(disk("2026", "tab.bin")) == 300000, "another tab has signed in again: this one goes on", p.js("[me.token === old, T.toast()]"))
+    wrong = [w for w in p.wrong if "favicon" not in w and "status of 400" not in w and "status of 401" not in w and "status of 403" not in w]
     ok(not wrong, "no error in the browser", wrong)
 finally:
     p.end()
