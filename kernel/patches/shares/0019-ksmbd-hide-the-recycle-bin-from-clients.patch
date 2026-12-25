@@ -1,0 +1,459 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 09:42:51 +0000
+Subject: [PATCH] ksmbd: hide the recycle bin from clients
+
+A directory "Recycle bin" in every share is in the way, above all in the
+Explorer, and whoever gets into a share sees what others have deleted.
+Showing and restoring deleted files is a job for the server.
+
+Leave the recycle bin out of directory listings, and answer lookups of
+paths into it as if there was nothing. Look at the path as the client has
+sent it, so that the answer is the same whether something is there or not,
+and at what was found, because there are many ways to write a path. Keep
+the name at the root of each share, also without a recycle bin: a client
+that could make the directory would switch the bin on and lose sight of
+it.
+
+A file can be moved to the bin on the server while a client has it open.
+Give the client its name from before.
+
+Clients cannot open anything in the bin now, so remove what was needed to
+really delete a file there.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  13 +-
+ fs/smb/server/misc.c                    |  17 ++-
+ fs/smb/server/recycle.c                 | 150 ++++++++++++++----------
+ fs/smb/server/recycle.h                 |   9 +-
+ fs/smb/server/smb2pdu.c                 |   7 +-
+ fs/smb/server/vfs.c                     |  24 +++-
+ fs/smb/server/vfs_cache.h               |   2 -
+ 7 files changed, 141 insertions(+), 81 deletions(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 4a4ae38d6..0a7f0e2b8 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -74,7 +74,12 @@ is such a file already, also if the name differs only in case (this is not
+ checked in directories with some thousand files).  This sets their ctime, so a
+ script can remove the files that were deleted a certain time ago.
+ 
+-* A file that a client deletes in the recycle bin is really deleted.
++* Clients do not see the recycle bin.  It is left out of directory listings, and
++  there is nothing at a path that leads into it.  Whatever shows, restores or
++  really deletes what is in there does so on the server.
++* The name is kept for it at the root of every share, in upper and lower case,
++  also if there is no recycle bin.  Clients that want to use it there get
++  STATUS_ACCESS_DENIED.
+ * Empty directories are really deleted.  Overwriting or truncating a file is not
+   deleting it.  A named stream is deleted without a trace.
+ * A file that is new and was made with FILE_DELETE_ON_CLOSE is a temporary file,
+@@ -86,10 +91,8 @@ script can remove the files that were deleted a certain time ago.
+ * If a file cannot be moved, it is not deleted, and the client gets an error.
+   This is also the case for files on another file system than the root of the
+   share (``crossmnt``).
+-* Moving a file does not free any space.  Deleting it from the recycle bin does,
+-  and always works, also on a full disk.  If there is no space for a directory,
+-  files are moved into the recycle bin itself.
+-* Clients cannot delete or rename the recycle bin itself.
++* Moving a file does not free any space.  It works on a full disk as well: if
++  there is no space for a directory, files are moved into the recycle bin itself.
+ 
+ ``/sys/module/ksmbd/parameters/recycle_bin`` switches this off for all shares.
+ 
+diff --git a/fs/smb/server/misc.c b/fs/smb/server/misc.c
+index 529f5e9ae..fe57c4931 100644
+--- a/fs/smb/server/misc.c
++++ b/fs/smb/server/misc.c
+@@ -12,6 +12,7 @@
+ #include "misc.h"
+ #include "smb_common.h"
+ #include "connection.h"
++#include "recycle.h"
+ #include "vfs.h"
+ 
+ #include "mgmt/share_config.h"
+@@ -169,7 +170,7 @@ int parse_stream_name(char *filename, char **stream_name, int *s_type)
+ char *convert_to_nt_pathname(struct ksmbd_share_config *share,
+ 			     const struct path *path)
+ {
+-	char *pathname, *ab_pathname, *nt_pathname;
++	char *pathname, *ab_pathname, *nt_pathname, *name;
+ 	int share_path_len = share->path_sz;
+ 
+ 	pathname = kmalloc(PATH_MAX, KSMBD_DEFAULT_GFP);
+@@ -187,15 +188,23 @@ char *convert_to_nt_pathname(struct ksmbd_share_config *share,
+ 		goto free_pathname;
+ 	}
+ 
+-	nt_pathname = kzalloc(strlen(&ab_pathname[share_path_len]) + 2,
++	name = ab_pathname + share_path_len;
++	/*
++	 * It was deleted on the server while a client has it open.  The client
++	 * gets the name from before, as clients do not know the recycle bin.
++	 */
++	if (ksmbd_recycle_hides(share, path->dentry) && *name)
++		name = strchrnul(name + 1, '/');
++
++	nt_pathname = kzalloc(strlen(name) + 2,
+ 			      KSMBD_DEFAULT_GFP);
+ 	if (!nt_pathname) {
+ 		nt_pathname = ERR_PTR(-ENOMEM);
+ 		goto free_pathname;
+ 	}
+-	if (ab_pathname[share_path_len] == '\0')
++	if (!*name)
+ 		strcpy(nt_pathname, "/");
+-	strcat(nt_pathname, &ab_pathname[share_path_len]);
++	strcat(nt_pathname, name);
+ 
+ 	ksmbd_conv_path_to_windows(nt_pathname);
+ 
+diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
+index 9ef108a88..f3fa87d69 100644
+--- a/fs/smb/server/recycle.c
++++ b/fs/smb/server/recycle.c
+@@ -4,8 +4,8 @@
+  *
+  * A share has a recycle bin if there is a directory with the name RECYCLE_BIN
+  * at its root.  A file that is deleted, or replaced by a rename or by a hard
+- * link, is moved to the same path below that directory.  A file that a client
+- * deletes in the bin is gone.  See Documentation/filesystems/smb/ksmbd.rst.
++ * link, is moved to the same path below that directory.  Clients do not see it.
++ * See Documentation/filesystems/smb/ksmbd.rst.
+  */
+ 
+ #include <linux/cred.h>
+@@ -91,14 +91,12 @@ struct recycle_scan {
+  * struct ksmbd_recycle - how to delete a file that is marked for deletion
+  * @share:	share through which the deletion was requested
+  * @cred:	credentials of the handle that requested it
+- * @from_bin:	the handle was opened in the recycle bin
+  * @temporary:	the file was only made to be deleted, do not keep it
+  * @writable:	what the share says, see struct ksmbd_tree_connect
+  */
+ struct ksmbd_recycle {
+ 	struct ksmbd_share_config *share;
+ 	const struct cred	*cred;
+-	bool			from_bin;
+ 	bool			temporary;
+ 	bool			writable;
+ };
+@@ -130,27 +128,94 @@ static struct dentry *recycle_get_bin(struct ksmbd_share_config *share)
+ 	return bin;
+ }
+ 
++static bool recycle_is_name(const struct qstr *name)
++{
++	return name->len == strlen(RECYCLE_BIN) &&
++	       !strncasecmp(name->name, RECYCLE_BIN, name->len);
++}
++
+ /**
+- * ksmbd_recycle_name_in_bin() - check if a name leads into the recycle bin
++ * ksmbd_recycle_hides_name() - check if clients must not know this name
+  * @share:	share
+- * @name:	name relative to the share, as it was found on disk
++ * @dir:	directory that has the name in it
++ * @name:	name in this directory, in any case
+  *
+- * This has to look at the name that the client used.  By the time a handle is
+- * used to delete a file, somebody else may have deleted the same file and so
+- * moved it to the bin.
++ * Clients never see the recycle bin.  The name is kept for it, also if there is
++ * none or something else has it: a client that could make a directory with this
++ * name could switch the recycle bin on, and would then lose sight of it.
+  *
+- * Return:	true if the name is below the recycle bin
++ * Return:	true if the name is the one of the recycle bin
+  */
+-bool ksmbd_recycle_name_in_bin(struct ksmbd_share_config *share,
+-			       const char *name)
++bool ksmbd_recycle_hides_name(struct ksmbd_share_config *share,
++			      const struct dentry *dir,
++			      const struct qstr *name)
+ {
+-	size_t len = strlen(RECYCLE_BIN "/");
++	return dir == share->vfs_path.dentry && recycle_is_name(name);
++}
+ 
+-	if (strstr(name, "/../"))
+-		return false;
+-	if (IS_CASEFOLDED(d_inode(share->vfs_path.dentry)))
+-		return !strncasecmp(name, RECYCLE_BIN "/", len);
+-	return !strncmp(name, RECYCLE_BIN "/", len);
++/**
++ * ksmbd_recycle_hides() - check if clients must not know a file
++ * @share:	share
++ * @dentry:	file or directory that was found by its name
++ *
++ * This looks at where the file is, not at the name that the client has sent:
++ * there are many ways to write a path.
++ *
++ * Return:	true if it is the recycle bin, or something in it
++ */
++bool ksmbd_recycle_hides(struct ksmbd_share_config *share,
++			 struct dentry *dentry)
++{
++	struct dentry *root = share->vfs_path.dentry, *parent;
++	bool hides = false;
++
++	dget(dentry);
++	while (dentry != root && !IS_ROOT(dentry)) {
++		parent = dget_parent(dentry);
++		if (parent == root) {
++			struct name_snapshot name;
++
++			take_dentry_name_snapshot(&name, dentry);
++			hides = recycle_is_name(&name.name);
++			release_dentry_name_snapshot(&name);
++		}
++		dput(dentry);
++		dentry = parent;
++	}
++	dput(dentry);
++	return hides;
++}
++
++/**
++ * ksmbd_recycle_hides_path() - check if a path leads through the recycle bin
++ * @name:	path relative to the share, as the client has sent it
++ *
++ * ksmbd_recycle_hides() finds the same, but only if there is such a file.  With
++ * this, the error does not tell either whether there is one, or a directory
++ * that is closed for the client.
++ *
++ * Return:	true if a component at the root of the share is the recycle bin
++ */
++bool ksmbd_recycle_hides_path(const char *name)
++{
++	unsigned int depth = 0;
++
++	while (*name) {
++		size_t len = strcspn(name, "/");
++
++		if (len == 2 && !strncmp(name, "..", 2)) {
++			if (depth)
++				depth--;
++		} else if (len && !(len == 1 && *name == '.')) {
++			if (!depth && recycle_is_name(&QSTR_LEN(name, len)))
++				return true;
++			depth++;
++		}
++		name += len;
++		if (*name)
++			name++;
++	}
++	return false;
+ }
+ 
+ /* Length of the extension with the dot, or 0 */
+@@ -876,44 +941,6 @@ static int recycle_file(struct ksmbd_share_config *share, struct dentry *bin,
+ 	return err == -ENOSPC || err == -EDQUOT ? -ENOSPC : -EACCES;
+ }
+ 
+-/*
+- * Delete a file that is in the bin.
+- *
+- * Return:	0 on success, -ESTALE if the file is not in the bin any more
+- */
+-static int recycle_unlink(struct dentry *bin, const struct path *path)
+-{
+-	struct dentry *parent, *trap, *file = path->dentry;
+-	int err;
+-
+-	err = mnt_want_write(path->mnt);
+-	if (err)
+-		return err;
+-
+-	/* As long as this is locked, nothing can be moved out of the bin */
+-	trap = lock_rename_child(file, bin);
+-	if (IS_ERR(trap)) {
+-		err = PTR_ERR(trap);
+-		goto out;
+-	}
+-	parent = dget(file->d_parent);
+-	/* The file is still open, so the dentry must not become negative */
+-	dget(file);
+-	if (d_unhashed(file) || d_is_negative(file))
+-		err = 0;
+-	else if (!is_subdir(file, bin))
+-		err = -ESTALE;
+-	else
+-		err = vfs_unlink(mnt_idmap(path->mnt), d_inode(parent), file,
+-				 NULL);
+-	dput(file);
+-	unlock_rename(parent, bin);
+-	dput(parent);
+-out:
+-	mnt_drop_write(path->mnt);
+-	return err;
+-}
+-
+ void ksmbd_recycle_free(struct ksmbd_recycle *rec)
+ {
+ 	if (!rec)
+@@ -982,7 +1009,6 @@ int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 	atomic_inc(&share->refcount);
+ 	rec->share = share;
+ 	rec->cred = get_cred(fp->filp->f_cred);
+-	rec->from_bin = fp->from_recycle_bin;
+ 	rec->temporary = temporary;
+ 	rec->writable = work->tcon->writable;
+ 
+@@ -1008,7 +1034,7 @@ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp)
+ {
+ 	const struct cred *saved_cred;
+ 	struct dentry *bin;
+-	int err = -ESTALE;
++	int err;
+ 
+ 	if (!rec)
+ 		return ksmbd_vfs_unlink(filp);
+@@ -1023,7 +1049,6 @@ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp)
+ 	if (rec->temporary || d_is_dir(filp->f_path.dentry))
+ 		return ksmbd_vfs_unlink(filp);
+ 
+-	err = -ESTALE;
+ 	bin = recycle_get_bin(rec->share);
+ 	/* Switched off in the meantime */
+ 	if (!bin)
+@@ -1033,11 +1058,8 @@ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp)
+ 	if (IS_ERR(bin)) {
+ 		err = PTR_ERR(bin);
+ 	} else {
+-		if (rec->from_bin)
+-			err = recycle_unlink(bin, &filp->f_path);
+-		if (err == -ESTALE)
+-			err = recycle_file(rec->share, bin, &filp->f_path,
+-					   RECYCLE_MOVE, NULL);
++		err = recycle_file(rec->share, bin, &filp->f_path,
++				   RECYCLE_MOVE, NULL);
+ 		dput(bin);
+ 	}
+ 	revert_creds(saved_cred);
+diff --git a/fs/smb/server/recycle.h b/fs/smb/server/recycle.h
+index 7ea4acbc1..dba55197e 100644
+--- a/fs/smb/server/recycle.h
++++ b/fs/smb/server/recycle.h
+@@ -15,6 +15,7 @@ struct ksmbd_recycle;
+ struct ksmbd_share_config;
+ struct ksmbd_work;
+ struct path;
++struct qstr;
+ 
+ /**
+  * struct ksmbd_recycle_replace - a file that a rename is about to replace
+@@ -30,8 +31,12 @@ struct ksmbd_recycle_replace {
+ 	bool			replaces;
+ };
+ 
+-bool ksmbd_recycle_name_in_bin(struct ksmbd_share_config *share,
+-			       const char *name);
++bool ksmbd_recycle_hides_name(struct ksmbd_share_config *share,
++			      const struct dentry *dir,
++			      const struct qstr *name);
++bool ksmbd_recycle_hides(struct ksmbd_share_config *share,
++			 struct dentry *dentry);
++bool ksmbd_recycle_hides_path(const char *name);
+ int ksmbd_recycle_prepare(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 			  bool temporary);
+ int ksmbd_recycle_delete(struct ksmbd_recycle *rec, struct file *filp);
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index b128497be..2d72a0d66 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3578,7 +3578,6 @@ int smb2_open(struct ksmbd_work *work)
+ 	fp->daccess = daccess;
+ 	fp->saccess = req->ShareAccess;
+ 	fp->coption = req->CreateOptions;
+-	fp->from_recycle_bin = ksmbd_recycle_name_in_bin(share, name);
+ 
+ 	/* Set default windows and posix acls if creating new file */
+ 	if (created) {
+@@ -4631,6 +4630,10 @@ static bool __query_dir(struct dir_context *ctx, const char *name, int namlen,
+ 	if (ksmbd_share_veto_filename_len(priv->work->tcon->share_conf, name,
+ 					  namlen))
+ 		return true;
++	if (ksmbd_recycle_hides_name(priv->work->tcon->share_conf,
++				     priv->dir_fp->filp->f_path.dentry,
++				     &QSTR_LEN(name, namlen)))
++		return true;
+ 	if (!match_pattern(name, namlen, priv->search_pattern))
+ 		return true;
+ 
+@@ -6656,7 +6659,7 @@ static int smb2_create_link(struct ksmbd_work *work,
+ 			goto out;
+ 	}
+ 	rc = ksmbd_vfs_link(work, target_name, link_name);
+-	if (rc)
++	if (rc && rc != -EACCES)
+ 		rc = -EINVAL;
+ out:
+ 
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index e4c09c854..8154cefd1 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -817,7 +817,12 @@ int ksmbd_vfs_rename(struct ksmbd_work *work, const struct path *old_path,
+ 		goto out2;
+ 	}
+ 
+-	err = ksmbd_rules_allow(work->tcon, old_path, FILE_DELETE_LE);
++	if (ksmbd_recycle_hides_name(share_conf, new_path.dentry, &new_last))
++		err = -EACCES;
++	else if (ksmbd_recycle_hides(share_conf, new_path.dentry))
++		err = -ENOENT;
++	else
++		err = ksmbd_rules_allow(work->tcon, old_path, FILE_DELETE_LE);
+ 	if (!err)
+ 		err = ksmbd_rules_allow(work->tcon, &new_path,
+ 					FILE_WRITE_DATA_LE);
+@@ -1410,8 +1415,18 @@ int __ksmbd_vfs_kern_path(struct ksmbd_work *work, char *filepath,
+ 	size_t path_len, remain_len;
+ 	int err;
+ 
++	if (ksmbd_recycle_hides_path(filepath))
++		return -ENOENT;
++
+ retry:
+ 	err = ksmbd_vfs_path_lookup(share_conf, filepath, flags, path, do_lock);
++	if (!err && ksmbd_recycle_hides(share_conf, path->dentry)) {
++		if (do_lock)
++			ksmbd_vfs_kern_path_unlock(path);
++		else
++			path_put(path);
++		return -ENOENT;
++	}
+ 	if (!err || err != -ENOENT || !caseless)
+ 		return err;
+ 
+@@ -1537,7 +1552,12 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
+-	err = ksmbd_rules_allow(work->tcon, path, FILE_WRITE_DATA_LE);
++	if (ksmbd_recycle_hides_name(share_conf, path->dentry, &last))
++		err = -EACCES;
++	else if (ksmbd_recycle_hides(share_conf, path->dentry))
++		err = -ENOENT;
++	else
++		err = ksmbd_rules_allow(work->tcon, path, FILE_WRITE_DATA_LE);
+ 	if (err) {
+ 		path_put(path);
+ 		return ERR_PTR(err);
+diff --git a/fs/smb/server/vfs_cache.h b/fs/smb/server/vfs_cache.h
+index 488782f6e..5c4831460 100644
+--- a/fs/smb/server/vfs_cache.h
++++ b/fs/smb/server/vfs_cache.h
+@@ -144,8 +144,6 @@ struct ksmbd_file {
+ 	bool				is_resilient;
+ 
+ 	bool                            is_posix_ctxt;
+-	/* opened by a name in the recycle bin */
+-	bool				from_recycle_bin;
+ 	/* jiffies, see ksmbd_rules_still_allow() */
+ 	unsigned long			rules_checked;
+ 	struct durable_owner		owner;

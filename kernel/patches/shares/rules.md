@@ -45,9 +45,9 @@ The number is a group of Linux. ksmbd gives every request the groups of its user
   belong to `Docs` or to a folder that is really called `Docs (2)`. So it can happen that people get at a deleted file only through
   the page, which can look into everything. If a folder was renamed after something was deleted from it, its old place in the
   bin keeps the old rules until somebody empties it.
-- **A folder with rules in the bin** is not emptied after 30 days, only by people who may change it, or on the page after a question. Whoever may
-  change the folder around a closed one can move both into the bin, and nothing on the disk tells for certain whether something in there is
-  such a folder or a place that the kernel has made for deleted files.
+- **A folder with rules in the bin** is not emptied after 30 days, only on the page after a question. Nothing on the disk tells for certain
+  whether it was deleted as a whole or is a place that the kernel has made for deleted files.
+- **Nobody sees the bin over the network**, so nobody gets at deleted files from a PC, whatever the rules say.
 - **Its date** cannot be set from a PC, because it belongs to `root`. Programs that copy the dates of folders may complain.
 - **No hard links** in shares with `force user`, so in all of ours. A second name in another folder would stay open for somebody who is
   shut out later, and nobody can find all names of a file. Programs that need them, such as some backup programs, get the

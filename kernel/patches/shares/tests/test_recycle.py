@@ -113,20 +113,119 @@ def ctime_is_the_time_of_deletion():
 
 
 @test
-def delete_in_the_bin_is_final():
+def clients_never_see_the_bin():
+    """No way to write the name, and no kind of list, shows a client that there is a recycle bin"""
     a = P.anna
     a.mkdir("Files", "d")
-    for on_close in (False, True):
-        a.write("Files", "d/f", b"1")
-        a.delete("Files", "d/f", on_close)
-        eq(files(f"{R}/Files/{BIN}"), {"d/f": "1"})
-        a.delete("Files", f"{BIN}/d/f", on_close)
-        eq(files(f"{R}/Files"), {})
-    # The name does not have to be written the same way
-    a.write("Files", "g", b"1")
-    a.delete("Files", "g")
-    a.delete("Files", f"{BIN.upper()}/G")
-    eq(files(f"{R}/Files"), {})
+    for n in ("f", "d/f"):
+        a.write("Files", n, b"1")
+        a.delete("Files", n)
+    a.write("Files", "Recycle bin 2", b"another name")
+    a.mkdir("Files", f"d/{BIN}")
+    a.write("Files", f"d/{BIN}/x", b"only the one at the root is hidden")
+    want = files(f"{R}/Files")
+    tree = a.tree("Files")
+    for kind in (1, 2, 3, 12, 37, 38):
+        for pattern in ("*", "R*", "*.*", "<", "Recycle?bin", BIN, BIN.upper(), "RECYCL~1", "f", "d"):
+            _, fid = a.open("Files", "", READ, OPEN, DIRECTORY)
+            got = b""
+            try:
+                while True:
+                    got += a.c.queryDirectory(tree, fid, pattern, informationClass=kind)
+            except Exception as e:
+                assert "NO_MORE_FILES" in str(e) or "NO_SUCH_FILE" in str(e), e
+            a.close((tree, fid))
+            got = got.decode("utf-16le", errors="replace") + got[1:].decode("utf-16le", errors="replace")
+            assert BIN not in got.replace("Recycle bin 2", ""), f"list {kind} for {pattern!r}"
+            eq("Recycle bin 2" in got, pattern in ("*", "R*"), f"list {kind} for {pattern!r}: the other name")
+    code, out = smbclient("anna", "Files", "recurse", "ls")
+    eq(out.count(BIN), 3, "names in smbclient")  # the other name, and the folder in d with its headline
+    nowhere = ("NOT_FOUND", "NAME_INVALID", "PATH_NOT_FOUND")
+    for top in (BIN, BIN.upper(), BIN.lower(), f"./{BIN}", f"d/../{BIN}", f"{BIN}/.", f"nothing/../{BIN}", f"{BIN}/d/..",
+                f"/{BIN}", f"d/../d/.././{BIN}", "RECYCL~1", f"{BIN}/../{BIN}"):
+        for n in ("", "/f", "/F", "/d", "/d/f", "/nothing", "/d/nothing/x"):
+            for access, options in ((READ, 0), (ATTRS, 0), (DELETE | ATTRS, 0), (READ, DIRECTORY), (0x2000000, 0)):
+                fails(nowhere, a.open, "Files", top + n, access, OPEN, options)
+        fails(nowhere, a.delete, "Files", f"{top}/f", True)
+    for n in (f"{BIN}:x", f"{BIN}/f:x", f"{BIN}::$DATA", f"{BIN}/f::$DATA"):
+        fails(nowhere, a.open, "Files", n, READ)
+    for n in (f'cd "{BIN}"', f'ls "{BIN}/*"', f'get "{BIN}/f" /dev/null', f'allinfo "{BIN}"', f'del "{BIN}/f"', f'deltree "{BIN}"'):
+        code, out = smbclient("anna", "Files", n)
+        assert "NT_STATUS_" in out and "ACCESS_DENIED" not in out, (n, out)
+    eq(files(f"{R}/Files"), want)
+    # The same if the switch is off
+    param(False)
+    try:
+        fails(nowhere, a.open, "Files", f"{BIN}/f", READ)
+        assert f"{BIN}  " not in smbclient("anna", "Files", "ls")[1]
+    finally:
+        param(True)
+
+
+@test
+def nobody_gets_the_name_of_the_bin():
+    """Making something with this name or renaming to it is refused, with a bin and without one"""
+    a = P.anna
+    for share in ("Files", "NoBin"):
+        a.write(share, "f", b"1")
+        a.mkdir(share, "d")
+        before = names(f"{R}/{share}")
+        for n in (BIN, BIN.upper(), "recycle Bin", f"d/../{BIN}"):
+            fails("ACCESS_DENIED", a.mkdir, share, n)
+            for how in (CREATE, OPEN_IF, OVERWRITE_IF, SUPERSEDE):
+                fails("ACCESS_DENIED", a.write, share, n, b"2", how)
+            for replace in (False, True):
+                fails("ACCESS_DENIED", a.rename, share, "f", n, replace)
+                fails("ACCESS_DENIED", a.rename, share, "d", n, replace)
+        for n in (f"{BIN}/x", f"{BIN}/f", f"{BIN}/d/x"):
+            fails(("NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"), a.mkdir, share, n)
+            fails(("NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"), a.write, share, n, b"2", CREATE)
+            for replace in (False, True):
+                fails(("NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"), a.rename, share, "f", n, replace)
+                fails(("NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"), a.rename, share, "d", n, replace)
+        eq(names(f"{R}/{share}"), before)
+    # Further down it is a name like any other
+    a.mkdir("Files", f"d/{BIN}")
+    a.rename("Files", "f", f"d/{BIN}/f")
+    a.delete("Files", f"d/{BIN}/f")
+    eq(files(f"{R}/Files"), {f"{BIN}/d/{BIN}/f": "1"})
+
+
+@test
+def deleted_on_the_page_while_it_is_open():
+    """The page moves it into the bin, whole folders too. An open handle does not tell where it is now"""
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"1")
+    a.write("Files", "g", b"2")
+    h, g, d = a.open("Files", "d/f"), a.open("Files", "g"), a.open("Files", "d", READ, OPEN, DIRECTORY)
+    srv(f"cd {R}/Files && mv d g '{BIN}/'")
+    for x in (h, g, d):
+        got = a.c.queryInfo(*x, fileInfoClass=18)
+        assert BIN.encode("utf-16le") not in got, "the name of the bin"
+        assert got.endswith({h: "\\d\\f", g: "\\g", d: "\\d"}[x].encode("utf-16le")), got[-40:]
+    eq(a.pread(h), b"1")
+    fails(("NOT_FOUND", "PATH_NOT_FOUND"), a.open, "Files", "d/f")
+    # Marked now: it is in the bin already
+    a.mark(g)
+    for x in (h, g, d):
+        a.close(x)
+    eq(files(f"{R}/Files"), {f"{BIN}/d/f": "1", f"{BIN}/g": "2"})
+
+
+@test
+def free_space():
+    """What is in the bin still takes room, and clients are told so"""
+    a = P.anna
+    a.write("Files", "f", b"1")
+    srv(f"head -c 20000000 /dev/zero > {R}/Files/f; sync")
+    room = lambda: int(smbclient("anna", "Files", "du")[1].split(" blocks available")[0].split()[-1])
+    before = room()
+    a.delete("Files", "f")
+    srv("sync")
+    assert abs(before - room()) < 500, (before, room())
+    srv(f"rm '{R}/Files/{BIN}/f'; sync")
+    assert room() > before + 4000, (before, room())
 
 
 @test
@@ -143,9 +242,6 @@ def deltree():
     assert code == 0 and "NT_STATUS" not in out, out
     eq(files(f"{R}/Files/{BIN}"), want)
     eq([n for n in names(f"{R}/Files") if not n.startswith(BIN)], [])
-    # Emptying the bin in the same way really deletes everything, but the bin stays
-    code, out = smbclient("anna", "Files", f'deltree "{BIN}/t"')
-    eq(names(f"{R}/Files"), [BIN])
 
 
 @test
@@ -204,12 +300,10 @@ def switched_off():
 @test
 def the_bin_itself_is_protected():
     a = P.anna
-    fails("ACCESS_DENIED", a.delete, "Files", BIN)
-    fails("ACCESS_DENIED", a.delete, "Files", BIN, True)
-    fails("ACCESS_DENIED", a.rename, "Files", BIN, "other")
-    a.mkdir("Files", "d")
-    fails(("ACCESS_DENIED", "COLLISION"), a.rename, "Files", "d", BIN, True)
-    eq(names(f"{R}/Files"), [BIN, "d"])
+    for on_close in (False, True):
+        fails("NOT_FOUND", a.delete, "Files", BIN, on_close)
+    fails("NOT_FOUND", a.rename, "Files", BIN, "other")
+    eq(names(f"{R}/Files"), [BIN])
 
 
 # ---- Handles ---------------------------------------------------------------------------------
@@ -272,10 +366,12 @@ def deleted_by_two_people():
     a.mark(h)
     a.close(h)
     eq(files(f"{R}/Files"), {f"{BIN}/f": "1"})
-    # Opened in the bin and restored in the meantime: moved again, not destroyed
-    h = a.open("Files", f"{BIN}/f")
-    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/g")
+    # Restored on the page before the handle is closed: moved again, not destroyed
+    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/f")
+    h = a.open("Files", "f")
+    srv(f"mv {R}/Files/f '{R}/Files/{BIN}/f'")
     a.mark(h)
+    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/g")
     a.close(h)
     eq(files(f"{R}/Files"), {f"{BIN}/g": "1"})
 
@@ -339,24 +435,6 @@ def temporary_files():
     eq(files(f"{R}/Files"), {f"{BIN}/x.docx": "1"})
 
 
-@test
-def others_see_the_bin_change():
-    """marc has the folder in the bin open and may cache it (a directory lease): he must be told"""
-    a, m = P.anna, Client("marc", dialect=0x300)
-    a.mkdir("Files", "d")
-    a.write("Files", "d/f", b"1")
-    a.delete("Files", "d/f")
-    for name in (f"{BIN}/d", BIN):
-        h = m.lease_folder("Files", name)
-        eq(h[2], 3, "lease state")  # read and handle caching
-        a.write("Files", "d/f", b"2")
-        a.write("Files", "f", b"2")
-        ack = m.answer_lease_breaks()
-        a.delete("Files", "d/f" if name != BIN else "f")
-        assert ack(), f"no news about {name}"
-        m.close_folder(h)
-
-
 # ---- Rename and hard links -------------------------------------------------------------------
 
 
@@ -372,10 +450,6 @@ def rename_over_a_file():
     assert code == 0 and "NT_STATUS" not in out, out
     eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "old"})
     eq(stat(f"{R}/Files/{BIN}/d/doc", "%h"), "1", "links")
-    # In the bin, a file is replaced for good
-    a.write("Files", "x", b"3")
-    a.rename("Files", "x", f"{BIN}/d/doc", True)
-    eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "3"})
 
 
 @test
@@ -493,16 +567,6 @@ def saving_like_office():
 
 
 @test
-def move_in_and_out_by_hand():
-    a = P.anna
-    a.write("Files", "f", b"1")
-    a.rename("Files", "f", f"{BIN}/f")
-    a.write("Files", "g", b"2")
-    a.rename("Files", f"{BIN}/f", "g", True)
-    eq(files(f"{R}/Files"), {"g": "1", f"{BIN}/g": "2"})
-
-
-@test
 def hard_links():
     """In a share without "force user", the others have none"""
     a = P.anna
@@ -513,7 +577,7 @@ def hard_links():
     eq(files(f"{R}/Unix"), {"f": "1", "g": "1"})
     a.delete("Unix", "f")
     eq(files(f"{R}/Unix"), {"g": "1", f"{BIN}/f": "1"})
-    a.delete("Unix", f"{BIN}/f")
+    srv(f"rm '{R}/Unix/{BIN}/f'")
     eq(files(f"{R}/Unix"), {"g": "1"})
     eq(stat(f"{R}/Unix/g", "%h"), "1", "links")
 
@@ -553,7 +617,8 @@ def streams_and_attributes_move_along():
     assert "DosStream.note" in before and "DOSATTRIB" in before, before
     a.delete("Files", "f")
     eq(srv(f"getfattr -d -m - -e hex --absolute-names '{R}/Files/{BIN}/f' | tail -n +2"), before)
-    eq(a.read("Files", f"{BIN}/f:note"), b"stream")
+    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/f")
+    eq(a.read("Files", "f:note"), b"stream")
 
 
 @test
@@ -727,12 +792,6 @@ def private_folder_stays_private():
     eq(files(f"{R}/Unix/{BIN}"), {"p (2)/q/secret": "1"})
     for d in ("p", "p/q"):
         eq(stat(f"{R}/Unix/{BIN}/{d.replace('p', 'p (2)', 1)}", "%U %G %a"), stat(f"{R}/Unix/{d}", "%U %G %a"))
-    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID"), m.open, "Unix", f"{BIN}/p (2)", READ)
-    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID", "PATH_NOT_FOUND"), m.read, "Unix",
-          f"{BIN}/p (2)/q/secret")
-    code, out = smbclient("marc", "Unix", f'cd "{BIN}/p (2)"', "ls")
-    assert "NT_STATUS" in out and "secret" not in out, out
-    eq(a.read("Unix", f"{BIN}/p (2)/q/secret"), b"1")
     # The folder gets new permissions later: the old one in the bin is not used any more
     srv(f"chmod 750 {R}/Unix/p")
     a.write("Unix", "p/q/other", b"2")
@@ -777,7 +836,6 @@ def not_allowed_to_delete():
         fails("ACCESS_DENIED", m.delete, "Mixed", "f", on_close)
     fails("ACCESS_DENIED", m.rename, "Mixed", "f", "g", True)
     a.delete("Mixed", "f")
-    fails("ACCESS_DENIED", m.delete, "Mixed", f"{BIN}/f")
     eq(files(f"{R}/Mixed"), {"g": "2", f"{BIN}/f": "1"})
     # UNIX permissions: a folder of anna that marc may read, and a sticky one
     a.mkdir("Unix", "ro")
@@ -879,9 +937,7 @@ def full_disk():
     got = srv(f"cd '{base}/{BIN}' && find . -type f -exec md5sum {{}} + | cut -c1-32 | sort")
     eq(got.split(), sorted(l.split()[0] for l in sizes.splitlines()))
     print("   in the bin:", names(f"{base}/{BIN}"))
-    for n in srv(f"cd '{base}/{BIN}' && find . -type f -printf '%P\\n'").splitlines():
-        a.delete("Small", f"{BIN}/{n}")
-    srv("sync")
+    srv(f"rm -r '{base}/{BIN}'/*; sync")
     assert free() > 2000, f"no space was freed: {free()}"
     # No inodes left: no folder can be made, but files can still be moved
     clean(base)
@@ -910,7 +966,7 @@ def full_disk_does_not_open_private_folders():
 @test
 def other_file_systems():
     for share, base in (("Xfs", "/srv/xfs/Files"), ("Vfat", "/srv/vfat/Files")):
-        if "Files" not in srv(f"ls {base}/.. 2>&1", check=False):
+        if "yes" not in srv(f"grep -q ' {base[:-6]} ' /proc/mounts && echo yes", check=False):
             print("   not there:", share)
             continue
         clean(base)
@@ -924,8 +980,6 @@ def other_file_systems():
         a.rename(share, "new", "d/g", True)
         eq(files(base), {f"{BIN}/d/f.txt": "0", f"{BIN}/d/f (2).txt": "1", f"{BIN}/d/f (3).txt": "2",
                          f"{BIN}/d/g": "old", "d/g": "new"}, share)
-        a.delete(share, f"{BIN}/d/g")
-        eq(len(files(base)), 4, share)
         clean(base)
 
 
