@@ -375,6 +375,23 @@ compared() {
 	else tell mismatch ""; fi
 }
 
+# --- 3b. A disk that was catching up, and md has ended it ---
+# The one in use could not be read at some place. md leaves the other one as it is there (our patch 0029), but it is half new and half old now
+stopped=0
+caught_up() {
+	local m
+	m=/sys/block/md0/md
+	if [ "$(value $m/level) $(value $m/degraded) $(value $m/sync_action) $(value $m/last_sync_action)" = "raid1 1 idle recover" ] &&
+		cat $m/dev-*/state 2> /dev/null | grep -v in_sync | grep -v faulty | grep -q spare; then
+		stopped=$((stopped + 1))
+		# Not at the first look: between "added" and "begun" it is the same for a moment
+		[ $stopped -lt 3 ] || tell catching "The second disk could not be brought up to date, because some places on the disk in use cannot be read. Keep both disks, and do not erase either of them. Copy all files to another computer now. What cannot be copied may still be on the other disk: a program for data recovery can find it there."
+	else
+		stopped=0
+		tell catching ""
+	fi
+}
+
 # --- 4. The file server must answer a real question, see the script "sharing" ---
 # Something that is only starting does not answer either. So do nothing before it has been silent for 15 seconds
 clock() { # for people
@@ -453,6 +470,7 @@ while :; do
 	stored
 	spots
 	compared
+	caught_up
 	sharing
 	thrown_out
 	page

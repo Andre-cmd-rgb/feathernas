@@ -90,7 +90,7 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","failed":0}]}` |
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","failed":0,"keep":false}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
@@ -109,6 +109,7 @@ cannot start). `modes` is empty while the data area works. `action`: `idle`, `re
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
 `foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
+`keep`: true if this disk has files that the one in use could not store. Never say "pull it out" or offer to erase it then: the alert `mirror` has the steps.
 `failed`: 0, or the unix time at which this disk had stopped working. Also for a `member` that md has just thrown out. `disks faulty`, which `watch` calls
 then, asks for a new list (`feather-ctl disks scan`) at its end, so that an open page shows it.
 
@@ -357,8 +358,16 @@ the complete one. A normal restart goes on where the filling was.
 **A disk that has something which the one in use could not store is not taken back by itself.** What a disk has refused is on md's list of bad blocks, and the other one has it. If the first
 one is then used alone and the other one comes back, md would note "bad" for these places on that one as well, and nobody could read them any more. So the page says what to do, and
 "Replace" refuses to erase it. It would be nicer to copy these places from the other one. But an entry does not say where it comes from: versions up to v18 also noted what a disk refused
-while it was alone, and a read error on the good disk while the other one catches up looks the same. Then the other one only has older content. If both have the same entry, nothing is lost, and
+while it was alone, and what the other one has there may be outdated. If both have the same entry, nothing is lost, and
 it is taken back as always.
+**Before a disk that was away is taken back, everything that md would copy to it is read on the disk in use.** md copies 64 MB for each mark in its bitmap, although only some KB of that may
+be new. If a place cannot be read there, the other disk has the last good content, and in the middle of copying it would be half new and half old. So first the marks are taken from the
+bitmap on the disk, and their places are read past the cache. Up to 16 of them at once; more go on without the lock of the disks (`disks source`), and the alert `mirror` says that the NAS
+looks first. Something cannot be read, or the marks cannot: the other disk is not touched, stays whole and could be used alone, and the page says the same as above. "Try again" looks
+again. A spot that goes bad in between: md ends the copying there and writes nothing (`fixes/0029`). The alert `catching` says that both disks must be kept.
+**A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME` (when it was last used). If it is not in the NAS, the alert `kept` names it. It is over when that disk is
+in use itself, or when another one has taken its place: then a note says it once more.
+**A mirror is never `ok` with only one disk in use.** If the power fails while a single disk gets a second one, the two may say different numbers: that of the complete half counts.
 **Known, and left as it is:** both disks refuse the same write while a comparison evens something out (`repair`). md then moves the mark for "not the same from here on" to where the
 comparison was. The place is still compared, because `watch` stores the wish for it. Only if the NAS is restarted in the 20 s before `watch` has looked, the two can stay different there until the
 monthly comparison. The write had failed.
