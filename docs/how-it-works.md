@@ -78,7 +78,7 @@ The file system is ext4, on Linux software RAID. So you can read the disks with 
 
 ## Sharing files
 The file server is **ksmbd**, a part of the Linux kernel. It speaks SMB3, which Windows 8 and later, macOS, Linux and
-phones understand. Older versions of SMB and guests without a password are refused.
+phones understand. Older versions of SMB and guests without a password are refused. Every transfer is signed or encrypted.
 
 - For each folder you choose who can open it and who can change it. Everybody with a login sees the names of all
   folders.
