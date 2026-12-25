@@ -101,7 +101,7 @@ is 'ERASE' "$(post /api/do a=disks a=create a=$plan a=erase s=)" "wrong word"
 is '"ok":true' "$(post /api/do a=disks a=create a=$plan a=ERASE s=)" "erase after confirmation"
 is '"state":"run"' "$(get /api/live)" "progress is visible"
 sleep 3
-is 'setup mirror sda sdb' "$(cat "$R/erased")" "the script got exactly the shown disks"
+is 'setup mirror sda:7 sdb:7' "$(cat "$R/erased")" "the script got exactly the shown disks, with the kernel's number of each"
 is '"ok":true' "$(post /api/do a=user a=add a=dad s=12345678)" "second person"
 is '"ok":true' "$(post /api/do a=share a=add 'a=Our photos' a=robin=write a=dad=read)" "first folder"
 [ "$(stat -c '%a %u %g' "$R/srv/data/Our photos")" = "770 1000 1000" ] || fail "owner of the folder"

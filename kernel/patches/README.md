@@ -5,7 +5,7 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 
 | Folder | What it does | Status |
 |---|---|---|
-| `fixes/` | Makes ksmbd work with Windows 11: correct signatures on every reply, unsigned requests refused when signing is required, no freeze when two PCs use the same file. 14 to 27: corrections of ksmbd that Linux has and 6.18.71 does not have yet, see below. Also for disks: one that does not answer does not stop the start (0010), a dying one does not hold up the others for minutes (0012), what the disks still have stays readable after all of them have refused a write (0013), and what was being written in a power cut is copied to a disk that comes back later (0028). While a disk catches up, nothing is written or noted on it where the other one cannot be read (0029) | in every kernel, 0012, 0013, 0028 and 0029 not on the NAS yet |
+| `fixes/` | Makes ksmbd work with Windows 11: correct signatures on every reply, unsigned requests refused when signing is required, no freeze when two PCs use the same file. 14 to 27: corrections of ksmbd that Linux has and 6.18.71 does not have yet, see below. Also for disks: one that does not answer does not stop the start (0010), a dying one does not hold up the others for minutes (0012), what the disks still have stays readable after all of them have refused a write (0013), and what was being written in a power cut is copied to a disk that comes back later (0028). While a disk catches up, nothing is written or noted on it where the other one cannot be read (0029), and after that the next start does not go on behind that place (0031). A disk that was just being added when the power failed is filled, and not taken for a complete one (0032) | in every kernel, 0012, 0013, 0028 to 0032 not on the NAS yet |
 | `crypto/` | Signs large SMB3 messages with the chip's crypto engine instead of the CPU. More in [bench/crypto](../../bench/crypto/README.md) | reviewed, runs on the NAS |
 | [`dataplane/`](dataplane/README.md) | Fewer memory copies when reading and writing files, network driver and cache fixes. Encrypted SMB needs it on this CPU | reviewed, runs on the NAS |
 | [`shares/`](shares/README.md) | Recycle bin for deleted files, [rules for single folders](shares/rules.md), and fixes for deleting and renaming | runs on the NAS up to patch 17, with the recycle bin and the rules. 18 to 20 only in the emulator |
@@ -29,6 +29,10 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 | 25 | a connection without a login ends after 20 s, and makes room if all places are taken, or all of its address | ours |
 | 26 | a request that ends without an answer gives its credits back | 4a0b782661 |
 | 27 | the answer to a cancelled lock grants credits like any other | ours |
+
+Also in `fixes/`, for the disks: a new disk is accepted next to one that has a spot it could not store (0030, ours),
+but not a disk of the mirror that has lost its list of such spots.
+It has only run in the emulator.
 
 ## USB sticks are only read
 Both are ours. Without them, "read-only" was a wish: a stick with a spot in a folder that cannot be read lost this folder for good when the
