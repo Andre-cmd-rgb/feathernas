@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the tunnel costs, and whether file copies suffer from it. Same machines as leaks.py.
 
-    cost.py IMAGE WORLD PART WORK
+    cost.py IMAGE PLAIN WORLD PART WORK      PLAIN: the same without kernel/patches/vpn
 
 The clock of the emulated NAS is tied to its instructions (one per nanosecond), so all times here are numbers of instructions.
 That says something about relations, and nothing about the speed of the real NAS: there, an instruction can take one cycle or, when it
 waits for the memory, a hundred."""
 import os
 import sys
+import threading
 import time
 
 import leaks
@@ -37,9 +38,6 @@ class Cost(leaks.Lab):
         cmd = f"echo {mb} | {room}nc {self.world.py('PARTNER')} 7007 > /dev/null"
         return self.n.sh(cmd, seconds=1500) if wait else self.n.sh(f"({cmd}) > /dev/null 2>&1 &")
 
-    def priority(self, nice):
-        self.n.sh(f"echo {nice} > /sys/devices/virtual/workqueue/wg-crypt-wg0/nice; for p in /proc/[0-9]*; do case $(cat $p/comm 2> /dev/null) in napi/wg0-*) renice -n {nice} -p ${{p#/proc/}};; esac; done; true")
-
     def received(self):
         return int(self.n.sh("inroom cat /sys/class/net/wg0/statistics/rx_bytes 2> /dev/null || inroom cat /proc/net/dev | sed -n 's/.*wg0: *\\([0-9]*\\).*/\\1/p'"))
 
@@ -49,8 +47,8 @@ class Cost(leaks.Lab):
         return mb
 
 
-def main(image, world, part, work):
-    leaks.emu.SLOW = 6
+def one(name, image, world, part, work, size=24):
+    """-> how many times as long a copy takes with a download next to it"""
     c = Cost(image, world, part, work)
     try:
         c.first()
@@ -58,36 +56,49 @@ def main(image, world, part, work):
         c.until("up", 300)
         c.n.sh("sync")
         c.n.kill()
-        c.start(more=["-icount", "shift=0,sleep=off"])
+        c.begin(more=["-icount", "shift=0,sleep=off"])
         c.up()
-        c.load_part()
         c.until("up", 900)
         c.world.talk(py=f"open('/run/send.py', 'w').write({SEND!r})")
         c.world.talk(py="subprocess.Popen('ip netns exec partner python3 /run/send.py 0.0.0.0', shell=True).pid")
         time.sleep(3)
         for what, tunnel in (("without the tunnel", False), ("through the tunnel", True)):
-            t, busy, _ = c.spent(lambda: c.stream(40, tunnel))
-            T.note(f"40 MB received {what}", f"{busy / 40 * 1000:.0f} million instructions per MB, {t:.0f} s of its clock")
-        size = 48
-        path = os.path.join(c.n.work, "big")
-        T.rnd_file(path, size * MB, 3)
-        t0, busy, _ = c.spent(lambda: c.copy("big", size))
-        T.note(f"{size} MB copied to the NAS, nothing else", f"{t0:.1f} s of its clock, busy {busy:.1f} s")
-        for nice in (0, 19):
-            c.stream(4000, True, wait=False)
-            time.sleep(20)
-            c.priority(nice)
+            t, busy, _ = c.spent(lambda: c.stream(20, tunnel))
+            T.note(f"{name}: 20 MB received {what}", f"{busy / 20 * 1000:.0f} million instructions per MB, {t:.1f} s of its clock")
+        T.rnd_file(os.path.join(c.n.work, "big"), size * MB, 3)
+        alone = []
+        for _ in range(3):
+            alone.append(c.spent(lambda: c.copy("big", size))[0])
+        T.note(f"{name}: {size} MB copied to the NAS, nothing else", " ".join(f"{t:.1f}" for t in alone) + " s of its clock")
+        c.stream(4000, True, wait=False)
+        time.sleep(20)
+        T.note(f"{name}: priority of the encryption", c.n.ssh("cat /sys/devices/virtual/workqueue/wg-crypt-wg0/nice 2> /dev/null || echo cannot be chosen"))
+        both = []
+        for _ in range(3):
             a = c.received()
-            t, busy, _ = c.spent(lambda: c.copy("big", size))
-            got = (c.received() - a) / MB
-            T.note(f"the same with a download through the tunnel, priority {nice}", f"{t:.1f} s, {t / t0:.2f} times as long; the download got {got:.0f} MB, {got / size:.2f} for each MB copied")
-            c.n.ssh("killall nc")
-            time.sleep(10)
+            t = c.spent(lambda: c.copy("big", size))[0]
+            both.append((t, (c.received() - a) / MB / size))
+        T.note(f"{name}: the same next to a download through the tunnel", ", ".join(f"{t:.1f} s and {got:.2f} MB of the download for each MB copied" for t, got in both))
+        return sorted(t for t, _ in both)[1] / sorted(alone)[1]
     finally:
-        if c.n:
-            c.n.kill()
-        c.world.proc.kill()
+        c.stop()
+
+
+def main(image, plain, world, part, work):
+    leaks.emu.SLOW = 6
+    r = {}
+
+    def go(name, i):
+        r[name] = one(name, i, world, part, os.path.join(work, name.replace(" ", "-")))
+    all_of_them = [threading.Thread(target=go, args=x) for x in (("with the patch", image), ("without the patch", plain))]
+    for t in all_of_them:
+        t.start()
+        time.sleep(2)
+    for t in all_of_them:
+        t.join()
+    print("\n".join(f"{name}: a copy next to a download takes {x:.2f} times as long" for name, x in sorted(r.items())))
+    return len(r) != 2
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    sys.exit(main(*sys.argv[1:]))
