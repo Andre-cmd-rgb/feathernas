@@ -30,7 +30,7 @@ const PIECE: usize = 16 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Word {
-    /// One entry
+    /// One entry. The answer is its number on the disk, 8 bytes
     #[default]
     Look,
     /// Every entry of a folder
@@ -66,7 +66,8 @@ pub enum Word {
     /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
     /// `Sum` now and then
     Rules,
-    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number, the answer its name there
+    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number there, the answer 8 bytes
+    /// with its number on the disk, and its name
     Place,
 }
 
