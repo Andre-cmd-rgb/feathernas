@@ -54,6 +54,8 @@ pub type Done = (String, Option<String>);
 pub trait Loads {
     /// `None`: this system knows nothing about downloads
     fn view(&self, app: &App) -> Option<Json>;
+    /// Whether `view` has something to say. For the page, so that it does not have to ask for it
+    fn there(&self) -> bool;
     /// How many are loading right now, for the menu. `None`: switched off
     fn loading(&self) -> Option<u64>;
     /// Every folder in it was checked: it exists, and the owner may write there
