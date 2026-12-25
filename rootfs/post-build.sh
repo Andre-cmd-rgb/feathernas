@@ -38,7 +38,7 @@ mkdir -p usr/lib/feather
 # Their configuration. "install" sets the mode, a copy would keep the one of an earlier build
 [ ! -d "$WEB_DIST/usr" ] || (cd "$WEB_DIST" && find usr -type f) | while read -r f; do install -D -m 644 "$WEB_DIST/$f" "$f"; done
 install -m 644 "$BOOT_DIR/layout.conf" usr/lib/feather/layout.conf
-install -m 755 "$BOOT_DIR/boot-ctl" "$BOOT_DIR/image/rescue-once" "$BOOT_DIR/image/start-guard" usr/lib/feather/
+install -m 755 "$BOOT_DIR/boot-ctl" "$BOOT_DIR/flash-ctl" "$BOOT_DIR/image/rescue-once" "$BOOT_DIR/image/start-guard" usr/lib/feather/
 
 # Only programs that something here calls
 for f in mdmon e4crypt e2freefrag filefrag mklost+found logsave uuidd e2undo e4defrag dumpe2fs e2label badblocks e2mmpstatus \

@@ -35,6 +35,7 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 
 # --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
 KINDS = [
+    ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
     # Not in the image, and no test of the emulator reads them
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|test_settings\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
