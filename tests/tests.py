@@ -913,6 +913,26 @@ def page_cut(s):
         now = names(top)
         check(there <= now and not gone & now, f"{what}: the page had said done, but after the power cut there is {now}")
         n.sh("echo frozen > /sys/block/md0/md/sync_action")
+    # A silent disk can keep the NAS waiting for longer than the page does. Then it says so, and either nothing was moved or there is an Undo
+    for x in ("slow", "first"):
+        put(f"{top}/{x}", x.encode())
+    n.sh("sync")
+    n.kill()
+    n.start(image=s.image, settings="flash", disks=disks, odd=True)
+    s.up()
+    b = Browser(n)
+    check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
+    # Once before, so that what is needed for it was read from the disk
+    do("del", top, "first", how="bin")
+    n.fault(1, silent=True)
+    began = time.time()
+    r = send("/api/files", f"do=del&path={q(top)}&name=slow&how=bin&id={'ab' * 16}".encode())
+    note("Delete while one disk is silent", f"{time.time() - began:.0f} s, {r.get('text', 'done')}")
+    n.fault(1)
+    if r.get("undo"):
+        check(n.wait(lambda: send("/api/files", f"do=undo&id={'ab' * 16}".encode()).get("ok") is True or "slow" in names(top), 300, 10), f"Undo afterwards: {names(top)}")
+    time.sleep(10)
+    check("slow" in names(top), f"it is not in its place and there was no Undo: {r}, {names(top)}")
 
 
 @test("What was deleted waits 30 days in the recycle bin, also a whole folder, and then it goes")
