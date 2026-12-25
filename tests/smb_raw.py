@@ -4,6 +4,7 @@
 
   smb_raw.py PORT USER%PASSWORD SHARE locks      a cancelled lock that somebody waits behind
   smb_raw.py PORT USER%PASSWORD SHARE cancels    40 cancelled locks on one connection
+  smb_raw.py PORT USER%PASSWORD SHARE refused    700 requests without a signature, then one with
   smb_raw.py PORT USER%PASSWORD SHARE sessions   how many times one connection can sign in
   smb_raw.py PORT USER%PASSWORD SHARE signing    requests with and without a signature
 Prints one line of JSON.
@@ -106,6 +107,18 @@ def cancels(*who):
     return {"cancelled": answers.count(0xc0000120), "without_credits": credits.count(0), "others": sorted(set(answers) - {0xc0000120}), "after": b.answer()[0]}
 
 
+def refused(*who):
+    """A request that ends early must not cost the connection anything. 700 is more than the credits of a connection"""
+    a = Client(*who)
+    f = a.open("refused.txt", 0x120089, 3)
+    answers = set()
+    for _ in range(700):
+        a.send(s3.SMB2_LOCK, struct.pack("<HHI16sQQII", 48, 1, 0, f, 0, 10, EXCLUSIVE | NOW, 0), sign=False)
+        answers.add(a.answer()[0])
+    a.lock(f, EXCLUSIVE | NOW)
+    return {"refused": sorted(answers), "after": a.answer()[0]}
+
+
 def sessions(port, user, password, _share):
     c = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=port, timeout=20, preferredDialect=s3.SMB2_DIALECT_302)
     n = 0
@@ -131,4 +144,4 @@ def signing(*who):
 
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
-    print(json.dumps({"locks": locks, "cancels": cancels, "sessions": sessions, "signing": signing}[what](int(port), *login.split("%", 1), share)))
+    print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing}[what](int(port), *login.split("%", 1), share)))
