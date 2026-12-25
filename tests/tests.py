@@ -3136,9 +3136,16 @@ def supervise(s):
     check(n.wait(lambda: n.smb("ls") and n.code == 0, 60, 3), "file sharing did not recover")
 
 
+def at_noon(n):
+    """The NAS has its work for the night: at 04:10 it looks for updates, and may store how that went. That wakes the disks once, and it is meant
+    to. A test of a quiet NAS shall not fall into it, whatever time it is here"""
+    n.sh("date -s \"$(date +%Y-%m-%d) 12:00:00\"")
+
+
 @test("Disks fall asleep and nothing wakes them")
 def sleep(s):
     n = s.mirror()
+    at_noon(n)
     s.synced()
     src = os.path.join(n.work, "src.bin")
     rnd_file(src, 24 << 20, 1)
@@ -3413,6 +3420,7 @@ IDLE_MINUTES = int(os.environ.get("IDLE_MINUTES", "30"))
 
 def quiet(n, disks, what):
     minutes = IDLE_MINUTES
+    at_noon(n)
     n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; sv restart board")
     check(n.wait(lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == disks, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
     time.sleep(5)
