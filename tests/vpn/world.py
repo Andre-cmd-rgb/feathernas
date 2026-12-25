@@ -289,7 +289,7 @@ class Web(http.server.BaseHTTPRequestHandler):
             status, r = 200, dict(ip=ip, country="Testland" if theirs.get(ip) != "r3" else "Otherland", city="Northtown", mullvad_exit_ip=ip in theirs, longitude=1.5, latitude=2.5)
         else:
             status, r = 200, self.tracker()
-        note(site, by=self.client_address[0], what=f"{self.command} {self.path.split('?')[0]}", status=status)
+        note(site, by=self.client_address[0], what=f"{self.command} {self.path.split('?')[0]}", status=status, home=len(ONLY_HOME))
         data = r if isinstance(r, bytes) else b"" if r is None else json.dumps(r).encode()
         self.send_response(status)
         if status != 204:
@@ -300,8 +300,7 @@ class Web(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = any
 
     def tracker(self):
-        # The partner, and a PC at the NAS's home: a tracker can name whoever it likes
-        peers = b"".join(socket.inet_aton(a) + struct.pack(">H", p) for a, p in ((PARTNER, 51413), (PC, 51413), ("192.168.77.1", 80), ("127.0.0.1", 80)))
+        peers = named()
         return b"d8:intervali60e12:min intervali30e5:peers%d:%se" % (len(peers), peers)
 
 
@@ -341,16 +340,25 @@ def context(site):
     return f
 
 
+ONLY_HOME = {}  # {1: 1}: the tracker names nobody but partners at the home of the NAS
+
+
+def named():
+    """What the tracker answers: the partner, and a PC, the router and the NAS itself. A tracker can name whoever it likes"""
+    home = ((PC, 51413), ("192.168.77.1", 80), ("127.0.0.1", 80))
+    return b"".join(socket.inet_aton(a) + struct.pack(">H", p) for a, p in (home if ONLY_HOME else ((PARTNER, 51413), *home)))
+
+
 def udp_tracker():
     s = inside("tracker", bound(socket.SOCK_DGRAM, (TRACKER, 6969)))
 
     def serve():
         m, a = s.recvfrom(1500)
-        note("tracker", by=a[0], what="UDP", status=0)
+        note("tracker", by=a[0], what="UDP", status=0, home=len(ONLY_HOME))
         if len(m) >= 16 and m[8:12] == bytes(4):
             s.sendto(bytes(4) + m[12:16] + os.urandom(8), a)
         elif len(m) >= 98 and m[8:12] == b"\0\0\0\1":
-            s.sendto(b"\0\0\0\1" + m[12:16] + struct.pack(">III", 60, 0, 1) + socket.inet_aton(PARTNER) + struct.pack(">H", 51413), a)
+            s.sendto(b"\0\0\0\1" + m[12:16] + struct.pack(">III", 60, 0, 1) + named(), a)
     forever(serve)
 
 
