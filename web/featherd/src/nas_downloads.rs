@@ -513,6 +513,10 @@ impl Loads for NasLoads {
         self.moment().json()
     }
 
+    fn there(&self) -> bool {
+        self.moment().json().is_some()
+    }
+
     fn act(&self, app: &App, me: &str, a: Act) -> Res<Done> {
         let helper = |d: Do| app.run(&Cmd::Torrents(d), "");
         let _turn = lock(&self.turn);
@@ -584,14 +588,17 @@ mod tests {
         let set = feather_common::settings::Settings::default;
         let app = App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set());
         let ask = || (app.downloads().status, app.change_downloads("anna", b"do=on").status, app.loads().and_then(|l| l.loading()));
+        let there = || app.loads().is_some_and(|l| l.there());
         // `feather-ctl` has never written it, or says that there is no way
         assert_eq!(ask(), (404, 404, None));
+        assert!(!there());
         let list = root.join("run/feather/downloads.json");
         std::fs::write(&list, "null").unwrap();
         assert_eq!(ask(), (404, 404, None));
         // Now there is one. Nobody is there to switch it on in this test
         std::fs::write(&list, r#"{"on":false,"network":"open","set":{},"list":[]}"#).unwrap();
         assert_eq!(ask(), (200, 400, None));
+        assert!(there());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

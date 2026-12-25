@@ -61,7 +61,7 @@ window.fetch = async (url, o) => {
 		if (path.startsWith('past')) return T.past(path === 'past/day' ? nas.day : nas.short, path === 'past/day' ? 60000 : 2000);
 		if (path === 'live') { nas.ms += 1000; nas.each(); return { ms: nas.ms, ...copy(nas.live) }; }
 		if (path === 'downloads') return !nas.loads ? { ok: false, text: 'There is nothing here.' } : o.body ? nas.load(Object.fromEntries(o.body)) : copy(nas.loads);
-		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + nas.ms };
+		if (path === 'state') return { ...copy(nas.state), downloads: !!nas.loads, now: nas.state.now + nas.ms };
 		const f = new URLSearchParams(o.body), a = f.getAll('a').join(' ');
 		sent.push([a, ...f.getAll('s')].join(' | '));
 		return nas.says(a);
