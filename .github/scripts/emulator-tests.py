@@ -429,10 +429,7 @@ def run(p, job, image, work, out):
         shutil.rmtree(d, ignore_errors=True)
         r = json.load(open(result, encoding="utf-8"))[0]
         say(text.rstrip())
-        if r["ok"]:
-            status.passed(name)
-        else:
-            status.red(name, r["why"])
+        status.result(r)
         return r["ok"]
 
     missing = [n for n in names if p["needs"].get(n) and not os.environ.get(p["needs"][n])]

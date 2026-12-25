@@ -86,12 +86,14 @@ jobs:
         with:
           name: results
           path: results/
+          overwrite: true # if somebody runs this run again
           retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
         with:
           name: tested-long
           path: result/
+          overwrite: true # if somebody runs this run again
           retention-days: 14
       - name: Say how it ended # status.py knows this name
         if: ${{ always() }}
