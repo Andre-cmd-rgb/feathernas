@@ -10,7 +10,7 @@ use feather_common::util::random;
 use feather_common::Res;
 use std::path::PathBuf;
 
-const PEOPLE: &str = "/etc/feather/people";
+pub const PEOPLE: &str = "/etc/feather/people";
 /// Exists if the kernel's file server listens to rules of single folders
 const KERNEL: &str = "/sys/module/ksmbd/parameters/folder_rules";
 /// Stands in the comment field of the accounts that we make

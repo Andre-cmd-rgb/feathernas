@@ -82,7 +82,7 @@ fn a_name_that_comes_back() {
     t.run("user|add|tom", "12345678\n").unwrap();
     assert_ne!(number(&t, "tom").unwrap(), first);
     // The owner of the page is one of them
-    ops::button(&t.0).unwrap();
+    ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
     t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
     assert!(number(&t, "robin").is_some());
 }

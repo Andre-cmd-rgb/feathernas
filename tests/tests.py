@@ -9,9 +9,11 @@ Every number in the report is from an emulated 2002 ARM board and says nothing a
 import argparse
 import concurrent.futures
 import copy
+import difflib
 import glob
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -27,6 +29,7 @@ import tarfile
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -367,6 +370,39 @@ def first_button(s):
     # The login comes afterwards, as long as it may take
     code, j = p.ask("/api/claim", [("name", "robin"), ("password", PW), ("id", p.id)])
     check(code == 200, f"first login: {code} {j}")
+    # It was the wrong device: five quick presses, and somebody else can have it
+    # Somebody presses eight times, every half second and without waiting. Meanwhile another page keeps asking for the button
+    other, answers, asking = Browser(n), [], threading.Event()
+
+    def keep_asking():
+        while not asking.is_set():
+            try:
+                code, j = other.ask("/api/button", [("id", getattr(other, "id", ""))], seconds=20)
+                other.id = j["id"] if code == 200 else ""
+                answers.append(j["button"] if code == 200 else code)
+            except (OSError, ValueError, TypeError, KeyError):  # the page is just being started again
+                pass
+            time.sleep(0.5)
+    asker = threading.Thread(target=keep_asking, daemon=True)
+    asker.start()
+    t = time.time()
+    n.sh("for i in 1 2 3 4 5 6 7 8; do /usr/lib/feather/button-copy > /dev/null 2>&1 & sleep 0.5; done; wait", seconds=120)
+    check(n.sh("ls /etc/feather/admin 2> /dev/null || true") == "", f"eight presses in {time.time() - t:.0f} s did not delete the login: {n.sh('dmesg | tail -20')}")
+    time.sleep(10)
+    check(n.sh("ls /run/feather/claim 2> /dev/null || true") == "", "one press too many counts for the next login")
+    asking.set()
+    asker.join(30)
+    check("waiting" in answers and "yours" not in answers, f"the other page has got the button, or never asked: {set(answers)}")
+    check(n.wait(lambda: port_open(n.ports[80]) and p.ask("/api/hello")[1].get("phase") == "claim", 60), "the page does not ask for a new login")
+    check(n.sh("cut -d: -f1 /etc/ksmbd/ksmbdpwd.db 2> /dev/null | grep -x robin || true") == "", "the login still opens shared folders")
+    p = Browser(n)
+    p.id = open_page(p)["id"]
+    check(open_page(p)["button"] == "waiting", "the presses gave the login to the next one")
+    check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > int(n.sh("cut -d' ' -f2 /run/feather/start-over")) + 31, 60), "time")
+    press()
+    check(n.wait(lambda: open_page(p)["button"] == "yours", 20, 1), "the button does not work a second time")
+    code, j = p.ask("/api/claim", [("name", "robin"), ("password", PW), ("id", p.id)])
+    check(code == 200, f"second login: {code} {j}")
     n.sh("touch /etc/feather/setup-done; /usr/lib/feather/settings save")
     saved = a.settings()[-1][2]
     n.reboot()
@@ -1531,6 +1567,70 @@ def accounts(s):
     check([x[0] for x in got.values()] == [False, False, True], f"after two accounts were removed: {got} {n.sh('cut -d: -f1 /etc/ksmbd/ksmbdpwd.db; dmesg | tail -15')}")
     note("A change while the file server reads the one before", "counts for the very next login, 3 of 3 times")
 
+    # The first login was the wrong one, and it has made another account. Five presses put accounts, access and settings back to
+    # what they were before that login, also if its page is still working. The files stay
+    kept = "/etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.conf /etc/feather/people /etc/feather/look /etc/feather/network /etc/hostname /etc/passwd /etc/group"
+    all_of_it = lambda: n.sh(f"for f in {kept}; do echo \"== $f\"; cat $f 2> /dev/null || true; done")
+    # These people were made without the page. They get their numbers at the next start, or now
+    n.sh("/usr/lib/feather/feather-ctl people apply")
+    before = all_of_it()
+    b = owner(n)
+    b.do("user", "add", "guest1", "Files=write", secret=PW)
+    b.do("user", "passwd", "ida", secret=PW + "x")
+    out = n.smb("mkdir theirs; ls", user=f"guest1%{PW}")
+    check(n.code == 0 and "theirs" in out, f"the second account cannot write: this check proves nothing: {out}")
+    done, end = [0] * 4, threading.Event()
+
+    def ask_on(k):
+        x, i = Browser(n), 0
+        x.token, x.cookie = b.token, b.cookie
+        while not end.is_set():
+            i += 1
+            words, secret = [(("user", "add", f"more{i}", "Files=write"), PW), (("user", "passwd", "ida"), PW + "y"),
+                             (("share", "access", "Files", "ida=write"), None), (("share", "add", f"New{i}", "ida=write"), None)][k]
+            try:
+                code, j = x.ask("/api/do", [("a", w) for w in words] + ([("s", secret)] if secret else []), seconds=60)
+                done[k] += code == 200 and bool(j.get("ok"))
+            except (OSError, ValueError, http.client.HTTPException):  # the page has ended
+                time.sleep(0.2)
+    # Half of a file. The other half comes after the presses
+    half = socket.create_connection(("127.0.0.1", n.ports[80]), 30)
+    half.sendall(f"POST /api/put HTTP/1.1\r\nHost: 127.0.0.1:{n.ports[80]}\r\nOrigin: {b.base}\r\nCookie: {b.cookie}\r\nX-Feather-Token: {b.token}\r\n"
+                 "X-Feather-File: path=Files/late.bin&how=new&time=1700000000\r\nContent-Length: 200000\r\n\r\n".encode() + bytes(100000))
+    asking = [threading.Thread(target=ask_on, args=(k,), daemon=True) for k in range(4)]
+    for a in asking:
+        a.start()
+    check(n.wait(lambda: all(done), 90, 1), f"the page does not work while four ask, this check proves nothing: {done}")
+    # A finger does not wait for the answer to each press
+    n.sh("for i in 1 2 3 4 5; do /usr/lib/feather/button-copy > /dev/null 2>&1 & sleep 0.3; done; wait", seconds=180)
+    check(n.wait(lambda: port_open(n.ports[80]) and Browser(n).ask("/api/hello")[1].get("phase") == "claim", 60),
+          f"no new login, {done}: {n.sh('cat /run/feather/again /run/feather/start-over /proc/uptime 2>&1; dmesg | tail -40')}")
+    try:
+        half.sendall(bytes(100000))
+        half.settimeout(10)
+        half.recv(1000)
+    except OSError:
+        pass
+    half.close()
+    time.sleep(5)
+    end.set()
+    for a in asking:
+        a.join(70)
+    after = all_of_it()
+    check(after == before, "not as before the first login:\n" + "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="")) + n.sh("dmesg | tail -20"))
+    left = n.sh("ls /etc/feather/claimed /run/feather/alerts/start-over 2> /dev/null || true")
+    check(left == "", f"it says that something is left: {left}")
+    check(n.sh("ls /srv/data/Files/late.bin 2> /dev/null || true") == "", "an upload of the first login has come to its end")
+    note("Five presses while the page is asked by four at once", f"{sum(done)} changes taken back")
+    check(n.wait(lambda: login("nas"), 60), "the file server does not come back")
+    for who in ("guest1", "robin"):
+        out = n.smb("ls", user=f"{who}%{PW}")
+        check(n.code != 0 and "LOGON_FAILURE" in out, f"{who} can still open the folder: {out}")
+    code, j = b.ask("/api/state")
+    check(code != 200, f"the first login is still signed in: {code}")
+    out = n.smb("ls")
+    check(n.code == 0 and "theirs" in out, f"who was there before has to stay, with all files: {out}")
+
 
 @test("Accounts and folders are read again and again: nobody with the right password is refused, and who is removed is out")
 def reload_logins(s):
@@ -2137,7 +2237,7 @@ def names(s):
     opened = len(near.open)
     near.connect_silently("10.0.2.15", "10.0.2.77", 3702, 1)
     check(len(near.open) == opened + 1, "no connection to port 3702: this check proves nothing")
-    near.keep_open = False
+    near.forget_open()
     check(sockets() == before, "a silent connection has made wsdd2 open its sockets again")
 
 
@@ -2156,7 +2256,7 @@ def hostile(s):
         out = n.smb("ls")
         check(n.code == 0, f"nobody else can log in: {out}; {n.ssh('dmesg | grep -v netstat | tail -40')}")
     note("40 silent connections from one address", f"{held} are kept, others can still log in")
-    near.keep_open = False
+    near.forget_open()
 
     # A2: answers to questions that nobody has asked. mDNS remembers them
     pid = n.sh("pidof mdnsd; pidof wsdd2").split()
@@ -2187,6 +2287,23 @@ def hostile(s):
     q = head + b"\x0afeathernas\0\0\x01\0\x01"
     check(near.ask_udp("10.0.2.77", 50999, "10.0.2.15", 5355, q, bytes([10, 0, 2, 15])), "LLMNR does not answer any more")
     check(n.sh("pidof mdnsd; pidof wsdd2").split() == pid, "one of the two was started again")
+
+    # Many wrong passwords: the owner hears of it, and the right one still works. After ten the NAS answers 5 s later each time
+    wrong = lambda i: subprocess.run(["smbclient", "//127.0.0.1/Files", "-p", str(n.ports[445]), "-U", f"nas%wrong{i}", "-m", "SMB3", "-c", "ls"], capture_output=True, text=True, timeout=180)
+    note_there = lambda: n.sh("cat /run/feather/notes/passwords 2> /dev/null || true")
+    with ThreadPoolExecutor(6) as pool:
+        answers = [p.stdout + p.stderr for p in pool.map(wrong, range(40))]
+        check(all("NT_STATUS_LOGON_FAILURE" in a for a in answers), f"not looked at as a wrong password: {[a for a in answers if 'NT_STATUS_LOGON_FAILURE' not in a][:3]}")
+        time.sleep(2)
+        check(note_there() == "", f"40 wrong passwords, and there is a note already: {note_there()!r}")
+        answers = [p.stdout + p.stderr for p in pool.map(wrong, range(10))]
+        check(all("NT_STATUS_LOGON_FAILURE" in a for a in answers), "not looked at as a wrong password, the last 10")
+    check(n.wait(lambda: "50 wrong passwords" in note_there() and "nas" in note_there(), 10), f"no note about 50 wrong passwords: {note_there()!r} {n.sh('ls -la /run/feather; dmesg | tail')}")
+    b = owner(n)
+    check(any("50 wrong passwords" in t for t in b.ask("/api/live")[1]["notes"]), f"the page does not show it: {b.ask('/api/live')[1]['notes']}")
+    out = n.smb("ls")
+    check(n.code == 0, f"the right password does not work after that: {out}")
+    n.sh("rm /run/feather/notes/passwords")
 
 
 @test("File server: signatures, waiting requests, many logins, forgotten connections")
@@ -2230,7 +2347,7 @@ def server_limits(s):
     near.connect_silently("10.0.2.15", "10.0.2.77", 445, 3, first=31000)
     ports = sorted(int(p) for p in re.findall(r"10\.0\.2\.77:(\d+) +ESTABLISHED", n.sh("netstat -tn | grep ':445 '")))
     check(ports == [*range(30003, 30008), *range(31000, 31003)], f"8 silent connections and three new ones from one address: {ports} are left")
-    near.keep_open = False
+    near.forget_open()
     note("Silent connections to the file server", f"{before} held, others can sign in, none left after 20 to 30 s")
 
 
@@ -3402,7 +3519,14 @@ def marked_file(s):
 
 def unread_line(n, disk, sector):
     """Has the kernel said that this place cannot be read? It says so nowhere else, and it names the start of what it wanted to read"""
-    return any(sector - 4096 < int(x) < sector + 8 for x in n.sh(f"dmesg | sed -n 's/.* error, dev {disk}, sector \\([0-9]*\\) op 0x0:(READ).*/\\1/p'").split())
+    for more in (2, 1, 0):
+        if any(sector - 4096 < int(x) < sector + 8 for x in n.sh(f"dmesg | sed -n 's/.* error, dev {disk}, sector \\([0-9]*\\) op 0x0:(READ).*/\\1/p'").split()):
+            return True
+        if more:
+            # At most 10 such lines in 5 seconds, and other places may have used them up. So wait, and read it from the disk again
+            time.sleep(6)
+            n.sh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/Files/marked.bin > /dev/null 2>&1 || true", seconds=200)
+    return False
 
 
 # Writes into a file at the place that it has already
@@ -4252,7 +4376,12 @@ def crash_report(s):
         check(old, "SSH does not work, so a new start could not be told from the old one")
         ask(what)
         time.sleep(5)
-        check(n.wait(lambda: n.reachable(5) and boot() not in ("", old), seconds, 3), f"no new start: {n.console()[-600:]}")
+        def new_start():
+            try:
+                return n.reachable(5) and boot() not in ("", old)
+            except subprocess.TimeoutExpired:  # it was reset in the middle of this question, so nobody will answer it
+                return False
+        check(n.wait(new_start, seconds, 3), f"no new start: {n.console()[-600:]}")
         check(n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 60, 2), "data area")
         return notes()
     check(notes() == "", f"first start: {notes()}")

@@ -70,6 +70,14 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - Somebody who is removed on the page People is out at once, also with folders that are still open on their PC.
 - The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
 - Updates have a name, such as v1.0.0. The page shows it with the day it was built.
+- **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
+  do not exist are not counted.
+- **The recycle bins wait for a clock that can be trusted.** Files go after 30 days, but only once the clock has run evenly for 30 days.
+  So nothing is deleted in the first 30 days after this update, or after the clock was set. With an empty battery in the NAS, files stay
+  until updates come: what was deleted more than 30 days before the installed version was built then goes. After a clock
+  that was behind, updates do not shorten the 30 days.
+- If another device got the first login during the setup, press the copy button five times quickly. The login is deleted, and you
+  can choose yours. Accounts, access to the folders and the settings are then as they were before that login. No file is touched.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
