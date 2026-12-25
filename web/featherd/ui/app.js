@@ -1450,12 +1450,12 @@ const visit = path => { location.hash = hashOf(path); };
 const here = () => F.path[F.path.length - 1];
 
 const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
-const zone = h('div', { class: 'zone' }, pic('send'), 'Drag files here to upload them'), sum = h('div', { class: 'sum' }), how = h('section', { class: 'card how' });
+const lands = h('div', { class: 'lands' }), sum = h('div', { class: 'sum' }), how = h('section', { class: 'card how' });
 const heads = h('div', { class: 'file heads' }), rowsBox = h('div');
 const listBox = h('div', { id: 'files', class: 'list', tabindex: 0, role: 'listbox', 'aria-multiselectable': 'true' }, rowsBox);
 const noneBox = h('div', { class: 'nothing' });
 const side = h('aside', { class: 'card side', 'aria-label': 'Properties' });
-const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'two' }, h('div', { class: 'col' }, h('section', { class: 'card pane' }, heads, listBox, noneBox, zone, sum), how), side));
+const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'two' }, h('div', { class: 'col' }, h('section', { class: 'card pane' }, heads, listBox, noneBox, lands, sum), how), side));
 const small = () => wide('(max-width: 1199px)');
 
 // The page: only draws again what is different, so that the place in the list stays
@@ -1594,7 +1594,7 @@ function drawFiles() {
   heads.hidden = !rows.length;
   sum.hidden = !rows.length || F.part;
   fill(sum, h('span', {}, [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
-  zone.hidden = !write || bin || !rows.length || rows.length > 12 || !wide('(hover: hover)');
+
   how.hidden = !top || !rows.length || several;
   filesView.classList.toggle('few', !how.hidden);
   if (!how.hidden) fill(how, h('div', {}, h('h2', {}, 'In Windows'), addr(windows('').slice(0, -1)), h('p', { class: 'soft' }, 'Paste it into the address bar of the Explorer.')),
@@ -1603,7 +1603,7 @@ function drawFiles() {
   fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…') : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
     : top && seek.value ? [pic('find'), h('b', {}, 'No folder with this name')]
     : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
-      : [pic('folders'), h('b', {}, bin ? 'Nothing was deleted' : 'This folder is empty'), write && !bin && (wide('(hover: hover)') ? 'Drag files here to upload them.' : '')]);
+      : [pic('folders'), h('b', {}, bin ? 'Nothing was deleted' : 'This folder is empty'), write && !bin && (wide('(hover: hover)') ? 'Drop files anywhere on this page.' : '')]);
   drawRows();
   drawSide();
 }
@@ -2135,9 +2135,9 @@ const sendFile = (x, tell) => new Promise(done => {
   q.send(x.file);
 });
 
-// Files and whole folders that are dropped on the page
-async function dropped(data) {
-  const at = begin(), { path } = at, items = [], dirs = [];
+// Files and whole folders that are dropped on the page. `path`: where they go
+async function dropped(data, path = F.path) {
+  const at = { ...begin(), path, bin: !!(F.path.length ? F.head : shares().find(f => f.name === path[0]))?.bin }, items = [], dirs = [];
   const look = async (entry, dir) => {
     if (entry.isFile) items.push({ dir, name: entry.name, file: await new Promise((r, j) => entry.file(r, j)) });
     else {
@@ -2167,14 +2167,28 @@ async function dropped(data) {
   if (!all.length) return at.again();
   upload(all, at);
 }
-let over = 0;
-const mayDrop = e => page === 'folders' && [...e.dataTransfer.types].includes('Files') && canWrite() && !inBin() && !document.querySelector('dialog');
-const drag = on => { over = Math.max(0, over + on); filesView.classList.toggle('drop', over > 0); };
+// Where files would go that are let go now: into the folder under the mouse, else into the one that is open, wherever on the page.
+// null: nowhere
+function landing(e) {
+  if (page !== 'folders' || ![...e.dataTransfer.types].includes('Files') || inBin() || document.querySelector('dialog')) return null;
+  const r = F.rows[e.target.closest?.('.file[role=option]')?.id.slice(5)];
+  if (!r || r[0] === 'f' || isBin(r)) return canWrite() ? F.path : null;
+  return (r[4]?.access ? r[4].custom || r[4].access[me.user] === 'write' : canWrite()) ? [...F.path, r[1]] : null;
+}
+// Shows it, as long as something is dragged over the page: the browser says so again and again, and when it stops, that was it
+let landEnd = 0, landRow = null;
+function land(e) {
+  const to = e && landing(e), row = to && to !== F.path ? e.target.closest('.file') : null, text = to ? 'Drop to upload to ' + safe(to.at(-1)) : '';
+  clearTimeout(landEnd);
+  if (to) landEnd = setTimeout(land, 600);
+  if (row !== landRow) { landRow?.classList.remove('into'); row?.classList.add('into'); landRow = row; }
+  filesView.classList.toggle('drop', !!to);
+  if (lands.textContent !== text) lands.textContent = text;
+  return to;
+}
 // A file that is dropped beside the list must not make the browser leave the page
-addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = mayDrop(e) ? 'copy' : 'none'; });
-addEventListener('dragenter', e => { if (mayDrop(e)) drag(1); });
-addEventListener('dragleave', e => { if (mayDrop(e)) drag(-1); });
-addEventListener('drop', e => { e.preventDefault(); const ok = mayDrop(e); drag(-9); if (ok) dropped(e.dataTransfer); });
+addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = land(e) ? 'copy' : 'none'; });
+addEventListener('drop', e => { e.preventDefault(); const to = land(e); land(); if (to) dropped(e.dataTransfer, to); });
 listBox.addEventListener('paste', e => { if (canWrite() && !inBin() && e.clipboardData.files.length) upload([...e.clipboardData.files].map(file => ({ dir: F.path, name: file.name, file }))); });
 
 // --- People ---
