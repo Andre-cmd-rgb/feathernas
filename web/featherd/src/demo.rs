@@ -49,6 +49,7 @@ struct Inner {
     ready: bool,
     host: String,
     look: String,
+    usb: String,
     net: Net,
     /// `mirror`, `stripe`, `separate`, `single`, or empty before the setup
     mode: &'static str,
@@ -129,6 +130,7 @@ impl Demo {
                 ready: !fresh,
                 host: if fresh { "feathernas" } else { "nas" }.into(),
                 look: settings::LOOK.into(),
+                usb: settings::USB[0].into(),
                 net: Net::Auto,
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
@@ -354,6 +356,7 @@ impl Demo {
                 "ready": Json::Bool(i.ready),
                 "name": Json::str(&i.host),
                 "look": Json::str(&i.look),
+                "usb": Json::str(&i.usb),
                 "network": i.net.words().map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
                 "sharing": Json::Bool(true),
                 "bad_line": Json::Null,
@@ -553,9 +556,13 @@ impl Demo {
                 i.checking = Some(Instant::now());
                 ok
             }
+            Cmd::UsbWhen { when } => {
+                i.usb = when.clone();
+                ok
+            }
             Cmd::UsbCopy => work(
                 i, "usb", "Copying the USB stick", 9, true,
-                "The USB stick is copied: 214 files, in the folder USB copies. You can take it out.", Json::Null, |_| (),
+                "Copied from HOLIDAYS: 214 files new, 3 changed. You can take it out.", Json::Null, |_| (),
             ),
             Cmd::UpdatesCheck => work(i, "update-check", "Looking for updates", 2, false, "", Json::Null, |i| i.update = true),
             Cmd::UpdatesInstall => work(
