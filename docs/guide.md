@@ -93,23 +93,30 @@ What is deleted in a shared folder goes to **one recycle bin for all folders** a
 - Each shared folder can be without a recycle bin: select it, "Recycle bin". Then deleted is gone.
 
 ## USB sticks
-The NAS can copy a USB stick or a memory card in a reader. It never writes to the stick, and there is no copy in the other direction, from the NAS to a USB disk.
+**Plugged in is backed up:** the NAS copies a USB stick, or a memory card in a reader, by itself, and only what is new on it. It never writes to the stick, and there is no copy in
+the other direction, from the NAS to a USB disk.
 
-1. Push the stick into the port at the front. The disks have to be set up.
-2. Press the copy button next to it, or on the page Disks "Copy to the NAS".
-3. The light at the port blinks while it copies. **Pull the stick out only when it has stopped.**
+1. Push the stick into the port at the front.
+2. The light at the port blinks while it copies.
+3. **Pull the stick out only when the light has stopped.** Then look at the page Disks, which says how it went.
 
 | You hear | Means |
 |---|---|
-| one short beep at once | the button was noticed |
-| another short beep, the light at the port is off | the copy has ended |
-| a long beep | something went wrong, or a file could not be read. The page says what. The rest may be there all the same |
+| one short beep, and the light at the port is off | everything is on the NAS, read back and compared |
+| one long beep | **not everything is safe. Do not empty the stick yet.** The page says what may be missing and why |
 
-Every copy makes a new folder with the date in "USB copies", with everything that the NAS can read on the stick. The time in its name is world time (UTC), not that of your home. FAT, exFAT, NTFS
-and ext4 can be read. **Compare the folder with the stick before you empty it.** If the stick has several parts (partitions), one that the NAS cannot read, for example with BitLocker, is left out
-**without a word and without a long beep**. At first only the owner can open "USB copies".
+- **The copies are in the folder "USB copies"**, one folder for each stick: `Files` has everything as it was the last time, `Older versions` what has changed. What you delete on
+  the stick stays on the NAS. At first only the owner can open "USB copies".
+- **By itself**, a file with the same size and date as on the NAS counts as copied. **With the copy button**, or "Copy to the NAS" on the page Disks, every file is compared completely.
+  That takes longer. Press it before you empty a stick with something that you cannot replace.
+- Do you want it only with the button? Settings, "Copy a stick to the NAS".
+- If the stick was not ejected properly on the PC, the page says so. Plug it into that PC once more, eject it there, and try again.
+- **What nobody can notice:** a damaged folder on a stick with FAT or exFAT, if neither the stick nor the system finds a mistake, and a stick that gives wrong data. Look into the
+  folder on the NAS before you empty the stick.
+- **A part of the stick (a partition) that the NAS cannot read**, for example with BitLocker, is not copied. The page names it, and you hear the long beep. The rest is copied.
+- FAT, exFAT, NTFS and ext4 can be read. Files that Windows keeps only in the cloud are not on the stick, and the page names them.
 
-*Tried in the emulator only, not with the real button.*
+*Tried in the emulator only, not with real sticks and the real button.*
 
 ## Disks
 The page **Disks** shows both disks, how warm they are, and what to do.
@@ -162,6 +169,7 @@ Files and settings stay.
 | | |
 |---|---|
 | Password | your own, for the page and for the folders |
+| Copy a stick to the NAS | as soon as it is plugged in, or only with the button |
 | Colours | the look of the page, on all devices |
 | Name of the NAS | afterwards the page and the folders are at a new address, and copies that are running stop |
 | Address | automatic is right for most homes. **After a change, open the new address within two minutes**, or the NAS goes back to the old one |
@@ -197,8 +205,8 @@ Look at the page first. It says in plain words what has happened and what to do.
 ### The beeps
 | Beep | Means |
 |---|---|
-| one short | the NAS is ready, a button was noticed, or a copy from a USB stick has ended |
-| one long | there is a new message on the page, a disk is missing, the fan does not turn, or a copy from a USB stick has failed |
+| one short | the NAS is ready, a button was noticed, or everything from a USB stick is on the NAS |
+| one long | there is a new message on the page, a disk is missing, the fan does not turn, or a USB stick was not copied completely: do not empty it yet |
 
 *This is what the program tells the board to do. Nobody has checked each of them on a real NAS yet.*
 
