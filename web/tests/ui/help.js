@@ -34,7 +34,8 @@ async function framed([w, h], { zoom = 1, look = 'sunset', dark = true, out = fa
 	// WebKit measures inside such a frame in other units than around it. There the page gets the size it has at this zoom, and no zoom
 	const scale = /AppleWebKit/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent) ? 1 : zoom;
 	const css = document.querySelector('style').textContent.replace(/\(prefers-color-scheme: (\w+)\)/g, (_, m) => m === (dark ? 'dark' : 'light') ? '(min-width: 1px)' : '(max-width: 1px)');
-	const [its, app] = [0, 1].map(i => document.scripts[i].textContent.replaceAll('location.hash', 'T.hash'));
+	// Those in the body: the script of Downloads is in the head, as soon as somebody has opened that page
+	const [its, app] = [0, 1].map(i => document.body.querySelectorAll('script')[i].textContent.replaceAll('location.hash', 'T.hash'));
 	f.style = `position: fixed; inset: 0 auto auto 0; width: ${w / zoom}px; height: ${h / zoom}px; zoom: ${scale}; border: 0`;
 	f.srcdoc = `<!doctype html><html data-look="${look}"><meta charset="utf-8"><style>${css}</style><div id="app"></div><script>${its}</scr` + `ipt><script>T.hash = ''; T.nas.out = ${out}; T.nas.hello.look = '${look}'; T.nas.state.conf.look = '${look}'; T.nas.hello.demo = true;</scr` + `ipt><script>${app}</scr` + 'ipt>' + ['second-css', 'second'].map(i => document.getElementById(i).outerHTML).join('');
 	document.body.append(f);
