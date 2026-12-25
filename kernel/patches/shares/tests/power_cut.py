@@ -65,4 +65,4 @@ if __name__ == "__main__":
     except Exception as e:
         if not os.path.exists(NOTE):
             raise
-        print("the connection broke:", type(e).__name__)
+        print("the connection broke:", type(e).__name__, e)

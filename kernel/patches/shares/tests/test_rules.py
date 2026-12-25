@@ -453,6 +453,9 @@ def t_moves():
     check("closed above is closed below", tried(m.read, "Rules", "Outer/Inner/i.txt"), DENIED)
 
 
+NO_NAME = {"NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"}
+
+
 def t_bin():
     """Deleted files of a private folder stay private"""
     c = people()
@@ -466,14 +469,15 @@ def t_bin():
     check("in the bin", srv(f"cd '{DATA}/Rules/{BIN}' && find . -type f | sort"),
           "./Private/in/i.txt\n./Private/p.txt\n./Private/r2.txt\n")
     check("same rules there", state(f"Rules/{BIN}/Private"), state("Rules/Private"))
-    check("tv and the bin", tried(names, tv, "Rules", f"{BIN}/Private"), DENIED)
-    check("tv and a deleted file", tried(tv.read, "Rules", f"{BIN}/Private/in/i.txt"), DENIED)
-    check("marc may read it", tried(m.read, "Rules", f"{BIN}/Private/p.txt"), b"old p.txt\n")
-    check("marc may not delete it for good", tried(m.delete, "Rules", f"{BIN}/Private/p.txt"), DENIED)
-    check("marc may not take it out", tried(m.rename, "Rules", f"{BIN}/Private/p.txt", "p.txt"), DENIED)
-    check("marc may not take the folder out", tried(m.rename, "Rules", f"{BIN}/Private", "Mine"), DENIED)
-    check("anna brings it back", tried(a.rename, "Rules", f"{BIN}/Private/p.txt", "Private/p.txt"), "ok")
-    check("anna deletes for good", tried(a.delete, "Rules", f"{BIN}/Private/in/i.txt"), "ok")
+    for who, me in c.items():
+        for n in (f"{BIN}/Private", f"{BIN}/Private/p.txt", f"{BIN}/Private/in/i.txt", BIN):
+            check(f"{who} does not see {n}", tried(me.open, "Rules", n, S.READ), NO_NAME)
+            check(f"{who} does not take out {n}", tried(me.rename, "Rules", n, "mine"), NO_NAME)
+    # What the page does when it puts them back
+    srv(f"cd {DATA}/Rules && mv '{BIN}/Private/p.txt' Private/p.txt")
+    check("marc may read it again", tried(m.read, "Rules", "Private/p.txt"), b"old p.txt\n")
+    check("tv may not", tried(tv.read, "Rules", "Private/p.txt"), DENIED)
+
 
 
 def t_live():
@@ -1158,18 +1162,24 @@ def t_moved_out_of_a_mount():
 
 
 def t_into_the_bin():
-    """Somebody who is shut out moves the folder around a closed one into the bin. It stays closed there, and whole.
+    """The folder around a closed one goes into the bin on the page. It stays closed there, and whole.
     What feather-ctl does with it when it empties the bin has a test of its own"""
     c = people()
     make("Rules/P/Secret", "s")
     rule("Rules/P/Secret", anna="write")
-    check("marc moves P", tried(c["marc"].rename, "Rules", "P", f"{BIN}/P"), "ok")
-    for fn in (c["marc"].read, c["marc"].delete):
-        check(f"marc and Secret: {fn.__name__}", tried(fn, "Rules", f"{BIN}/P/Secret/s"), DENIED)
-    check("marc deletes Secret", tried(c["marc"].delete, "Rules", f"{BIN}/P/Secret", False, S.DIRECTORY), DENIED)
-    check("marc deletes P", tried(c["marc"].delete, "Rules", f"{BIN}/P", False, S.DIRECTORY), {"NOT_EMPTY"})
-    check("anna takes it back", tried(c["anna"].rename, "Rules", f"{BIN}/P/Secret", "Secret"), "ok")
-    check("whole", tried(c["anna"].read, "Rules", "Secret/s"), b"old s\n")
+    # The library forgets a handle if the same client opens the name once more
+    other = Client("marc")
+    h = other.open("Rules", "P", S.READ | S.DELETE, S.OPEN, S.DIRECTORY)
+    check("marc cannot move P there", tried(c["marc"].rename, "Rules", "P", f"{BIN}/P"), NO_NAME)
+    srv(f"cd {DATA}/Rules && mv P '{BIN}/P'")
+    for n in ("P", "P/Secret", "P/Secret/s"):
+        check(f"marc and {n}", tried(c["marc"].open, "Rules", f"{BIN}/{n}", S.READ), NO_NAME)
+    # He has had P open since before
+    check("marc takes P back", tried(other.rename_handle, h, "P"), "ok")
+    other.close(h)
+    check("marc and Secret", tried(c["marc"].read, "Rules", "P/Secret/s"), DENIED)
+    check("whole", tried(c["anna"].read, "Rules", "P/Secret/s"), b"old s\n")
+
 
 
 def t_damaged():

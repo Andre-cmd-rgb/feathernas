@@ -103,25 +103,32 @@ def worker(n, seconds, logdir):
     def read():
         c.read(SHARE, rnd.choice(NAMES))
 
+    def on_the_page(old, new):
+        """The page does this on the NAS itself, clients do not see the bin"""
+        return srv(f"cd '{PATH}' && mv -nT '{old}' '{new}' 2> /dev/null && cat '{new}' 2> /dev/null", check=False).strip()
+
     def empty_bin():
         """Really delete something: say so before"""
-        name = f"{BIN}/{rnd.choice(NAMES)}"
-        h = c.open(SHARE, name, READ | DELETE)
-        try:
-            token = c.pread(h).decode().strip()
+        away = f"{PATH}/../away-{n}"
+        token = on_the_page(f"{BIN}/{rnd.choice(NAMES)}", away)
+        if token:
             print("gone", token, file=log)
-            c.mark(h)
-        finally:
-            c.close(h)
+        srv(f"rm -rf {away}")
 
     def restore():
-        c.rename(SHARE, f"{BIN}/{rnd.choice(NAMES)}", rnd.choice(NAMES), rnd.random() < 0.5)
+        on_the_page(f"{BIN}/{rnd.choice(NAMES)}", rnd.choice(NAMES))
 
     def restore_folder():
-        c.rename(SHARE, f"{BIN}/{rnd.choice(DIRS)}", f"back-{n}-{rnd.randrange(1 << 30)}")
+        on_the_page(f"{BIN}/{rnd.choice(DIRS)}", f"back-{n}-{rnd.randrange(1 << 30)}")
+
+    def peek():
+        """A client that looks for the bin"""
+        name = f"{BIN}/{rnd.choice(NAMES)}"
+        c.close(c.open(SHARE, name, READ))
+        print("odd", "peek has opened", name, file=log)
 
     ops = [replace] * 6 + [place] * 6 + [link] * 2 + [delete] * 8 + [slow_delete] * 3 + [move] * 4 + \
-          [move_folder] + [folder] * 3 + [read] * 2 + [empty_bin] * 2 + [restore] * 2 + [restore_folder]
+          [move_folder] + [folder] * 3 + [read] * 2 + [empty_bin] * 2 + [restore] * 2 + [restore_folder, peek]
     while time.time() < end:
         op = rnd.choice(ops)
         try:

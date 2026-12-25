@@ -73,7 +73,7 @@ def move(c, rnd):
     """marc, who may change everything around the closed folder"""
     t, u = rnd.choice(TOPS), rnd.choice(TOPS)
     old, new = rnd.choice([(f"{t}/sub", f"{t}/moved"), (f"{t}/moved", f"{t}/sub"), (t, "Tx"), ("Tx", t), (f"{t}/sub", f"{u}/sub"),
-                           (f"{t}/Closed", "Mine"), (f"{t}/sub/Closed", f"{u}/open"), (f"{S.BIN}/{t}/Closed", "Mine2")])
+                           (f"{t}/Closed", "Mine"), (f"{t}/sub/Closed", f"{u}/open")])
     c.rename("Rules", old, new)
     if new.startswith("Mine") or new.endswith("open"):
         found.append(f"marc has moved a closed folder: {old} to {new}")
@@ -93,7 +93,8 @@ def work(c, rnd):
     """anna, who may change everything"""
     p = places(rnd)
     if p.startswith(S.BIN):
-        c.rename("Rules", f"{p}/s{rnd.randrange(6)}", f"{rnd.choice(TOPS)}/Closed/s{rnd.randrange(6)}")
+        # Clients do not see the bin, the page puts things back
+        srv(f"cd {DATA}/Rules && mv -nT '{p}/s{rnd.randrange(6)}' {rnd.choice(TOPS)}/Closed/s{rnd.randrange(6)}", check=False)
         return
     name = f"{p}/{rnd.choice(['', 'in/'])}s{rnd.randrange(6)}"
     a = rnd.random()

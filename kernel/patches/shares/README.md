@@ -2,10 +2,10 @@
 
 What patches 15 to 17 do is in [rules.md](rules.md), and 18 is [below](#end-the-sessions-of-one-person). The rest of this page is about the recycle bin.
 
-18 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+19 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
-Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patch 18 is newer and
-has not seen a real Windows yet.
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 20 are newer
+and have not seen a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
 source of 24 December 2026 nor a web search shows any work on it.
@@ -17,12 +17,17 @@ source of 24 December 2026 nor a web search shows any work on it.
 | On | the share has a real folder `Recycle bin` at its root. No setting, works at once |
 | Off for all | `echo N > /sys/module/ksmbd/parameters/recycle_bin` |
 | Where files go | `Recycle bin/<same path>`, then `name (2).ext`, `name (3).ext`, also if the name differs only in case |
-| Delete in the bin | final |
+| Who sees it | nobody over the network (patch 19). The page has one list for the bins of all shares |
 | Time of deletion | ctime of the file |
 
 The folder must have the same owner and mode as the share, `share bin NAME on` in the web helper does that.
-Nobody can delete or rename the folder itself over the network, so the bin cannot be lost by accident.
-In Explorer, "delete" on the folder empties it, the folder itself stays (tried with Windows 11).
+
+**Clients do not see the bin.** It is in no list, and every path into it is "not found", in any upper and lower case and also for
+somebody who has rights there. It makes no difference whether there is something at that path. The name is taken at the root of every share,
+with a bin and without one: making something with it or renaming to it is "access denied". Further down it is a name like any other.
+Restoring and deleting for good is only on the page. ksmbd gives out no short names of its own (`RECYCL~1`) that would lead there, and it
+answers no requests to watch a folder (`CHANGE_NOTIFY`), so no names get out that way either.
+On the disk nothing is different. An older version shows the same bin as a folder again.
 
 ## Every way to delete
 
@@ -35,7 +40,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | Overwrite, replace by copying, cut to zero | **not a delete.** The old content is gone, as with a local disk in Windows |
 | Delete a named stream | only the stream is gone |
 | Client loses the connection | files that were marked are moved |
-| Somebody drags a folder into the bin | it is moved as a whole. The files in it keep their old ctime, so whoever empties the bin by age has to look at the folder as well |
+| A whole folder is deleted on the page | it is moved as a whole. The files in it keep their old ctime, so whoever empties the bin by age has to look at the folder as well |
 
 ## When it does not simply work
 
@@ -43,10 +48,10 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
   "access denied" and the file stays. The check is made when the client asks. If it goes wrong later, at the last
   close, the client cannot be told any more: the file stays and there is a line in the kernel log.
 - **Disk full**: a move needs no space for the data. If there is no room for the folders, files go into the bin
-  itself. Deleting never destroys a file to make room. **To get space back, delete in the bin**, that always
+  itself. Deleting never destroys a file to make room. **To get space back, empty the bin** on the page, that always
   works. If the folders cannot be made and the bin is open to more people than the old folder, the client gets "disk full".
-- **Two people delete the same file at once**: the second delete does nothing. What counts is whether the file was
-  *opened* in the bin, not where it is a moment later.
+- **Two people delete the same file at once**: the second delete does nothing. Over the network, nothing in the bin is ever deleted for good.
+- **A file is open while the page deletes it**: the client can go on with it. If it asks for the name, it gets the one from before.
 - **Private folders**: a folder in the bin gets owner, mode, POSIX and Windows ACLs of the original. A folder with
   the same name but other rights is not used, `name (2)` is made instead. So nobody sees more than before, even
   if they put a folder there on purpose.
@@ -73,7 +78,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
   bin (patch 13). Windows does not even send their last data.
 - In a very busy moment (somebody deletes a file that somebody else is just replacing, while a third person moves
   the folder out of the bin) a file can end up there with two names. Both are complete.
-- Explorer cannot open paths of more than 260 characters. `Recycle bin\` adds 12.
+- The free space that Windows shows is right: what is in the bin still needs its room.
 - The web helper does not go deeper than 100 folders. The kernel has no such limit.
 
 ## The patches
@@ -96,6 +101,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 16 | new rules also count for what is under way: open files, files that are marked to be deleted | new |
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |
 | 18 | the connections of one person can be ended, and nobody else notices | new |
+| 19 | clients do not see the recycle bin | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new
