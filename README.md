@@ -23,7 +23,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/downloads-dark.png">
-  <img src="docs/images/downloads-light.png" width="640" alt="Downloads: a line says that others see an address of the VPN, below it a list of torrents with how far they are, and on the right the folder and the speed for all of them">
+  <img src="docs/images/downloads-light.png" width="640" alt="Downloads: a list of torrents, below each one a line that shows how far it is. On the right it says that others see an address of the VPN, and there are the folder and the speed for all of them">
 </picture>
 
 *Torrents that the NAS loads by itself. New: this has not run on the real NAS yet, and the part for the VPN is still being built.*
