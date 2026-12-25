@@ -696,23 +696,24 @@ body:has(.files) #toasts { max-width: none; }
 .heads button.size { justify-self: end; }
 .heads button:hover { background: var(--fill); color: var(--text); }
 .heads .pic { width: .85rem; height: .85rem; }
-.nothing { display: grid; justify-items: center; gap: .2rem; padding: 2.2rem 1rem 3rem; text-align: center; color: var(--soft); }
+/* Nothing in it: that stands in the middle of the card */
+.pane:has(.nothing:not(:empty)) .list { flex: none; }
+.nothing { flex: 1; display: grid; justify-items: center; align-content: center; gap: .2rem; padding: 2.2rem 1rem 3rem; text-align: center; color: var(--soft); }
 .nothing:empty { display: none; }
 .nothing .pic { width: 2.5rem; height: 2.5rem; margin-bottom: .4rem; stroke-width: 1.1; }
 .nothing b { color: var(--text); font: 600 1.2rem/1.4 var(--display); }
 .sum { flex: none; display: flex; justify-content: space-between; gap: 1rem; padding: .7rem 1.3rem; border-top: 1px solid var(--hair); color: var(--soft); font-size: .867rem; }
-/* What is left below a few files is the place to drop more */
-.pane:has(.zone:not([hidden])) .list { flex-grow: 0; }
-.zone { flex: 1; display: flex; align-items: center; justify-content: center; gap: .6rem; margin: .35rem .85rem .85rem; min-height: 4.2rem; border: 1.5px dashed color-mix(in srgb, var(--edge) 38%, transparent); border-radius: 1rem; color: var(--soft); }
-.zone .pic { width: 1.1rem; height: 1.1rem; }
-.drop .pane { min-height: 14rem; }
-.drop .pane::after { content: "Drop to upload"; position: absolute; inset: .5rem; display: grid; place-items: center; border: 2px dashed var(--main); border-radius: 1.1rem; background: color-mix(in srgb, var(--card) 88%, transparent); font: 600 1.3rem/1.4 var(--display); color: var(--main); pointer-events: none; }
+/* Only while files are dragged over the page: a thin frame around the list that takes them, or around the folder under the mouse */
+.lands { position: absolute; left: 50%; bottom: 4rem; translate: -50%; max-width: calc(100% - 2rem); padding: .6rem 1.2rem; border-radius: 99px; background: var(--main); color: var(--on-main); font-weight: 600; box-shadow: var(--float); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.lands:empty { display: none; }
+.drop .pane:not(:has(.into)) { box-shadow: inset 0 0 0 2px var(--main), var(--lift); }
+.list .file.into { background: var(--pick); box-shadow: inset 0 0 0 2px var(--main); }
 /* How one gets there from a PC or a Mac */
 .how { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1.25rem 2rem; }
 .how .addr { margin: .7rem 0 .6rem; }
 .how > div { max-width: 36rem; }
 .how p { font-size: .867rem; }
-@media (max-height: 600px) { .how, .zone { display: none; } }
+@media (max-height: 600px) { .how { display: none; } }
 .addr { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.6rem; padding: 0 .3rem 0 .95rem; border-radius: var(--r); background: color-mix(in srgb, var(--fill) 60%, transparent); text-align: left; }
 .addr code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .btn.sign { width: 2rem; min-height: 2rem; padding: 0; background: none; box-shadow: none; color: var(--soft); flex: none; }
@@ -948,7 +949,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .file .who { display: none; }
   .first .file .who { display: flex; grid-area: 2 / 2; }
   .file .faces { display: none; }
-  .zone, .sum { display: none; }
+  .sum { display: none; }
   /* A few folders, and below them how to get there: that scrolls as one page */
   .shell:has(.few) { display: block; height: auto; min-height: 100dvh; padding-bottom: calc(5.8rem + env(safe-area-inset-bottom)); }
   .few .pane { min-height: 0; margin-bottom: .5rem; }
