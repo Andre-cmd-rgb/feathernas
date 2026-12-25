@@ -2015,6 +2015,14 @@ def people(s):
                 compared += 1
             # The owner may always look on the page, but changes only what the rules allow
             check(head["can"] == max("read", should(f, place, "robin")), f"seed {seed}, state {states}, {f}/{place}: the page lets the owner {head['can']}")
+    # A clock that is wrong by years: nobody is thrown out, and the page and the file server go on
+    for day in ("2000-01-01", "2039-06-01"):
+        n.sh(f"date -u -s '{day} 12:00:00'")
+        said = [b.ask("/api/" + x)[0] for x in ("state", "live")] + [Browser(n).ask("/api/login", [("name", "robin"), ("password", PW)])[0]]
+        b.do("user", "passwd", "anna", secret=PW)
+        out = n.smb("ls", user=f"robin%{PW}", share=next(f for f in folders if asked[f][""]["robin"] != "none"))
+        check(said == [200] * 3 and n.code == 0, f"on {day}: page {said}, {out}")
+    n.sh(f"date -u -s @{int(time.time())}")
     note("Random rules, compared on the page and with smbclient", f"{states} states, {compared} times person and place, no difference (seed {seed})")
     for f in folders:
         b.do("share", "remove", f)

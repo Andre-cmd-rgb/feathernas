@@ -726,7 +726,7 @@ impl App {
                 }
                 if !missing.is_empty() {
                     let text = [b"These files could not be read, so they are not in this zip:\r\n\r\n".to_vec(), missing.concat()].concat();
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let now = feather_common::util::now();
                     z.file(&[b"NOT IN THIS ZIP.txt".to_vec()], now as i64, text.len() as u64, &mut &text[..])?;
                 }
                 z.end()
