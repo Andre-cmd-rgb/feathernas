@@ -6076,6 +6076,7 @@ def usb_parts(s):
     dos = f"label: dos\n1 : start={M}, size={48 * M}, type=c\n2 : start={60 * M}, size={130 * M}, type=5\n5 : start={61 * M}, size={48 * M}, type=c\n6 : start={111 * M}, size={48 * M}, type=c\n"
     gpt = "label: gpt\n" + "".join(f"start={a * M}, size={48 * M}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n" for a in (1, 61, 111))
     over = f"label: dos\n1 : start={M}, size={100 * M}, type=c\n"
+    three = "label: dos\n" + "".join(f"start={a * M}, size={48 * M}, type=c\n" for a in (1, 61, 111))
     flipped = f"label: dos\n1 : start={M}, size={48 * M}, type=b\n2 : start={61 * M}, size={48 * M}, type=f\n3 : start={111 * M}, size={48 * M}, type=b\n"
     where = {"ONE": M, "TWO": 61 * M, "THREE": 111 * M}
     make(dos, where)
@@ -6093,8 +6094,13 @@ def usb_parts(s):
             ("good, GPT", gpt, None, None, every),
             ("GPT, first copy damaged", gpt, 1, None, ()),
             ("one wrong bit, and FAT is one with others inside", flipped, None, None, ("ONE", "THREE")),
+            ("one wrong bit, and the size is 0", three, None, None, ("ONE", "THREE")),
             ("the table goes over the end", over, None, None, ("ONE",))):
         make(table, where)
+        if what == "one wrong bit, and the size is 0":
+            with open(image, "r+b") as f:
+                f.seek(446 + 16 + 12)
+                f.write(bytes(4))
         if table is over:  # as some cameras do. The file system in it is smaller, and all there
             os.truncate(image, 60 << 20)
         if zero is not None:
@@ -6145,10 +6151,9 @@ def usb_beyond(s):
             what = f"{name}, {'with' if table else 'without'} a table"
             n.sh("dmesg -c > /dev/null")
             at, j, told = usb_after(n, lambda: n.plug_stick(image, serial="LONG"), 600)
-            said = n.sh("dmesg | grep -A1 -E 'beyond end|exFAT-fs|ntfs3|not proven' | head -12 || true")
+            said = n.sh("dmesg | grep -A1 -E 'beyond end|failed to read volume|not proven' || true")
             missing = usb_honest(n, name, files, told, what)
             note(what, f"{missing} files missing. {told['text'][:160]}")
-            print(said, flush=True)
             check(missing, f"{what}: nothing is missing, so this shows nothing")
             # exFAT does not open such a folder at all, so it has a name in the message. NTFS does
             check("beyond end of device" in said or name == "EXFAT" and "DCIM" in told["text"], f"{what}: nothing behind the end was read, so this shows nothing: {said}")

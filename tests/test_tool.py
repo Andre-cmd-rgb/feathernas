@@ -669,6 +669,18 @@ def table():
         x = make(text)[-1]
         shorter(x["start"] - 1)
         assert not good(), f"begins behind the end: {x}"
+    # The size of a partition was a power of two, and one bit is wrong
+    parts = make("label: dos\n1 : start=2048, size=16384, type=c\n2 : start=24576, size=350000, type=5\n5 : start=26624, size=16384, type=c\n6 : start=126624, size=32768, type=c\n")
+    link = next(s for s in range(26624 + 16384, 126624) if sector(p, s)[510:] == b"\x55\xaa")
+    for at, gone in ((446, ["1"]), (24576 * 512 + 446, ["5", "6"]), (link * 512 + 446, ["6"]), (24576 * 512 + 462, ["6"])):
+        back = change(at + 12, bytes(4))
+        for g in gone:
+            os.rename(f"{sys_}/sdx{g}", f"{sys_}/away{g}")
+        assert not good(), (at, gone)
+        for g in gone:
+            os.rename(f"{sys_}/away{g}", f"{sys_}/sdx{g}")
+        change(*back)
+    assert good()
     # The way to a link leads to a partition itself. The kernel takes its first sector for the end of the chain
     for kind in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
         parts = make("label: dos\n1 : start=2048, size=20480, type=c\n2 : start=24576, size=350000, type=5\n" + "".join(f"{5 + i} : start={26624 + 100000 * i}, size=90000, type=c\n" for i in range(3)))
