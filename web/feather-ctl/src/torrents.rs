@@ -2,6 +2,8 @@
 //! the small world of Transmission. How it all fits together: `common/src/torrents.rs`.
 
 use crate::env::{failed, now, Env};
+#[cfg(target_os = "linux")]
+use crate::vpn;
 use crate::{job, ops};
 use feather_common::json::Json;
 use feather_common::shares::{self, Level, DATA};
@@ -337,12 +339,17 @@ mod hand {
 
 /// For the service, right before Transmission starts. If this does not work, it must not start
 #[cfg(target_os = "linux")]
-pub fn prepare(env: &Env) -> Res<String> {
+pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     let _all = env.lock()?;
     if !env.is_mounted(DATA[0]) {
         return Err(NO_DISK.into());
     }
-    let home = home(env)?;
+    let way = vpn::same(env, begun)?;
+    let home = format!("{HOME}/{}", way.name());
+    // Each folder belongs to one way for good
+    if !env.has(&format!("{home}/way")) {
+        env.write(&format!("{home}/way"), begun, 0o600, None)?;
+    }
     // The power has failed, or the program has crashed. Then what Transmission has written down may be more than what has reached the
     // disk. That stands in the list before anything else goes on, and stays there until each check has come to its end
     let running = format!("{home}/running");
@@ -356,12 +363,11 @@ pub fn prepare(env: &Env) -> Res<String> {
         store(env, &all)?;
     }
     let bad = |what: &'static str| move |e: std::io::Error| failed(what, &e);
-    // A new address or account: nothing of what others could know us by goes on
-    let id = env.read("/run/feather/vpn/identity").unwrap_or_default();
-    let known = format!("{home}/identity");
-    if env.read(&known).unwrap_or_default().trim() != id.trim() {
+    // Another key or server: nothing of what others could know us by goes on
+    let (now, known) = (vpn::seen_as(env, way), format!("{home}/identity"));
+    if now.as_deref().map(str::trim) != Some(env.read(&known).unwrap_or_default().trim()) {
         hand::delete(env, &home, "state", "dht.dat").map_err(bad("the number for others"))?;
-        env.write(&known, &id, 0o600, None)?;
+        env.write(&known, &now.unwrap_or_default(), 0o600, None)?;
     }
     // What has not got a folder of its own yet has nothing in it that counts
     hand::empty(env, &home, "files/new").map_err(bad("the folder for new downloads"))?;
@@ -418,10 +424,23 @@ fn settings(s: &Set, way: Way) -> String {
     .text()
 }
 
-/// The last step of the service `torrents`: becomes Transmission, in a world that has nothing but itself. The folder of it was
-/// made by `/usr/lib/feather/torrents`. Never returns if it works.
+/// Are the folders in that small world those of this way?
 #[cfg(target_os = "linux")]
-pub fn enter(env: &Env) -> Res<String> {
+fn fits(env: &Env, way: Way) -> Res<()> {
+    use std::os::unix::fs::MetadataExt;
+    let home = format!("{HOME}/{}", way.name());
+    let which = |p: String| fs::metadata(env.path(&p)).map(|m| (m.dev(), m.ino())).ok();
+    let same = |d: &str| which(format!("{home}/{d}")).is_some_and(|m| which(format!("{}/{d}", torrents::WORLD)) == Some(m));
+    if env.read(&format!("{home}/way")).as_deref() == Some(way.name()) && same("state") && same("files") {
+        return Ok(());
+    }
+    Err("The folders of the downloads do not belong to the way that was chosen.".into())
+}
+
+/// The last step of the service `torrents`: becomes Transmission, in a world that has nothing but itself. The folder of it was
+/// made by `/usr/lib/feather/torrents`, for the way `begun`. Never returns if it works.
+#[cfg(target_os = "linux")]
+pub fn enter(env: &Env, begun: &str) -> Res<String> {
     use feather_common::kernel::World;
     let id = |file: &str| env.id(file, torrents::USER).filter(|n| *n > 0);
     let (Some(uid), Some(gid)) = (id("/etc/passwd"), id("/etc/group")) else {
@@ -429,9 +448,11 @@ pub fn enter(env: &Env) -> Res<String> {
     };
     // If the NAS runs out of memory, this one goes first
     let _ = fs::write("/proc/self/oom_score_adj", "800");
-    // The network that belongs to the choice of the owner, or nothing starts
-    crate::vpn::world::enter(env)?;
-    let settings = settings(&set(env), way(env).ok_or("Choose first how torrents should go out.")?);
+    // The network that belongs to the choice of the owner, and the folders that belong to this network, or nothing starts
+    let way = vpn::same(env, begun)?;
+    vpn::world::enter(env, way)?;
+    fits(env, way)?;
+    let settings = settings(&set(env), way);
     let own = [("/state/settings.json", &settings[..])];
     let world = World { root: env.path(torrents::WORLD), uid, gid, files: 512, memory: 160 << 20, own: &own };
     let args = [c"transmission-daemon", c"-f", c"-g", c"/state"];

@@ -142,25 +142,25 @@ fn a_check_stays_due() {
         t.run(&format!("torrents|add|{id}|Films|"), "").unwrap();
     }
     t.run(&format!("torrents|placed|{B}|5|7|x|Films|"), "").unwrap();
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!((due(), t.read(&format!("{home}/running")).trim()), (vec![false, false], "yes"), "the first start");
     // It did not end. What is ready has been on the disk before anybody said so
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!(due(), [true, false]);
     // A clean end, but the check was not over
     t.put(&format!("{home}/running"), "no\n");
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!(due(), [true, false]);
     t.run(&format!("torrents|take|{A}"), "").unwrap();
     assert_eq!(list(&t)[0].3, Stage::Loading, "nothing is given on before");
     t.run(&format!("torrents|check|{A}|done"), "").unwrap();
     t.put(&format!("{home}/running"), "no\n");
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!(due(), [false, false]);
     // What cannot be read counts as "not clean"
     fs::remove_file(t.0.path(&format!("{home}/running"))).unwrap();
     fs::create_dir(t.0.path(&format!("{home}/running"))).unwrap();
-    assert!(prepare(&t.0).is_err());
+    assert!(prepare(&t.0, "open").is_err());
     assert_eq!(due(), [true, false]);
 }
 
@@ -175,15 +175,22 @@ fn before_a_start() {
         for f in ["state/dht.dat", "files/new/a/b", "files/new/c"] {
             t.put(&format!("{home}/{f}"), "x");
         }
-        prepare(&t.0).unwrap();
+        prepare(&t.0, "vpn").unwrap();
         assert!(!there("files/new/a") && !there("files/new/c"));
         there("state/dht.dat")
     };
     t.put("/run/feather/vpn/identity", "one\n");
+    assert!(!start() && !start(), "nobody has seen the program through a server yet");
+    t.put("/run/feather/vpn/server", "first");
     assert!(!start(), "another account must not have the number of the old one");
-    assert!(start(), "the same account keeps it");
+    assert!(start(), "the same account and server keep it");
+    t.put("/run/feather/vpn/server", "second");
+    assert!(!start(), "another server");
     t.put("/run/feather/vpn/identity", "two\n");
-    assert!(!start());
+    assert!(!start(), "another key");
+    // The way has to be the one that the service has begun with. Each folder says whose it is
+    assert!(prepare(&t.0, "open").is_err() && prepare(&t.0, "").is_err());
+    assert_eq!(t.read(&format!("{home}/way")), "vpn");
 }
 
 /// An empty one written over it would be worse than no change

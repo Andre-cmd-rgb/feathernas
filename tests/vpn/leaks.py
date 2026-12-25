@@ -303,6 +303,8 @@ class Lab:
         home     the same as room, but the home can be reached
         private  nothing keeps private addresses out of the tunnel
         tunnel   the tunnel is in the normal network
+        lock     the way can be changed at any time, and each step of a start reads it anew
+        numbers  with another server the torrent program goes on as it is
         ipv6     a kernel with IPv6 (see main)"""
         how = self.hole
         if how in ("room", "fall", "names", "home", "route"):
@@ -504,9 +506,9 @@ class Service(Lab):
         super().flows(seconds)
 
     def break_it(self):
-        if self.hole in ("door", "second"):
+        if self.hole in ("door", "second", "lock", "numbers"):
             self.put(os.path.join(self.part, "feather-ctl-blind"), "/usr/lib/feather/feather-ctl", 755)
-            self.n.sh("sv restart vpn" + ("; touch /run/no-door" if self.hole == "door" else ""))
+            self.n.sh("sv restart vpn" + ("" if self.hole == "second" else f"; touch /run/no-{self.hole}"))
         else:
             super().break_it()
 
@@ -880,8 +882,9 @@ def off_in_the_middle(l):
     T.check(s, l.state())
     l.flows(400)
     l.silent("another server")
-    T.check("still running" in l.ctl("vpn way open sure", ok=False), "the way was changed under a running program")
+    T.check("Switch Downloads off" in l.ctl("vpn way open sure", ok=False), "the way was changed under a running program")
     l.end()
+    T.check("another one now" in l.ctl("torrents enter open", ok=False), "a start that was prepared for the other way went on")
     time.sleep(10)
     l.silent("switched off")
     l.program()
@@ -939,6 +942,101 @@ def files_of_others(l):
     l.stands(15)
     l.silent("a server whose name leads into the home")
     l.cable.names = wire.SYSTEM_NAMES
+
+
+def paused(l, path, script):
+    """Puts a program of this name in front of the real one, which stops the NAS at one place until /run/go-on is there"""
+    l.n.sh(f"rm -f /run/paused /run/go-on; mv {path} {path}.real; cat > {path}; chmod 755 {path}", data=f"#!/bin/sh\nhalt() {{ : > /run/paused; until [ -e /run/go-on ]; do sleep 1; done; }}\n{script}\n".encode())
+
+
+def on(l):
+    """Switches Downloads on and waits until it stands at that place"""
+    l.n.sh("/usr/lib/feather/feather-ctl torrents on")
+    T.check(l.n.wait(lambda: l.n.ssh("ls /run/paused"), 200, 1), f"does not get that far: {l.why()}")
+
+
+def refused(l, what):
+    said = l.ctl(what, ok=bool(l.hole))
+    T.check(l.hole or "Switch Downloads off" in said, said)
+
+
+@case("lock")
+def way_while_it_loads(l):
+    """Downloads is on, but its program is still being unpacked. The way stays, and so does what was added for it"""
+    l.ready()
+    l.end()
+    part = "/usr/lib/feather/part"
+    paused(l, part, f'[ "$1" != open ] || halt\nexec {part}.real "$@"')
+    on(l)
+    if l.hole:
+        l.n.sh(f"mkdir -p {HOME_OF}/open/state {HOME_OF}/open/files; chown 902:902 {HOME_OF}/open/state")  # somebody has used the other way once
+    refused(l, "vpn way open sure")
+    l.n.sh(f"touch /run/go-on; mv {part}.real {part}")
+    T.check(l.n.wait(l.running, 200, 1), f"does not start: {l.why()}")
+    T.check(l.hole or l.n.sh("cat /etc/feather/torrents.network") == "vpn", "the way has changed")
+    l.flows(400)
+    l.silent("the way was to be changed while it was unpacked")
+
+
+@case("lock")
+def way_at_the_start(l):
+    """The same in the last step, when it is already certain where the program goes, but it is not there yet"""
+    l.ready()
+    l.end()
+    l.ctl("vpn way open sure")
+    nft = l.n.sh("which nft")
+    paused(l, nft, f'[ "$*" = "-f -" ] || exec {nft}.real "$@"\nt=$(cat)\ncase $t in *"goto torrents"*) halt ;; esac\nprintf "%s\\n" "$t" | {nft}.real -f -')
+    on(l)
+    refused(l, "vpn way vpn")
+    l.n.sh(f"touch /run/go-on; mv {nft}.real {nft}")
+    if l.hole:
+        T.check(l.n.wait(l.running, 100, 1), l.why())
+        time.sleep(40 * SLOW)
+        l.silent("the VPN was chosen at the last moment")
+    T.check(l.n.wait(l.running, 100, 1), f"does not start: {l.why()}")
+    T.check(l.n.sh("cat /etc/feather/torrents.network") == "open" and "goto torrents" in l.n.sh("nft list table ip torrents"), "the way or its rules have changed")
+    l.end()
+    l.ctl("vpn way vpn")
+    T.check(l.n.ssh("nft list table ip torrents 2> /dev/null") == "", "rules of the other way are left")
+    l.forgive()
+    l.program()
+    l.until("up", 300)
+    l.flows(400)
+    l.silent("the VPN again")
+
+
+@case("numbers")
+def other_numbers(l):
+    """Another server, twice within minutes: nobody can know the torrent program again by the numbers it gives itself"""
+    l.ready()
+
+    def dht():
+        """Its number in the DHT. It is written down at a clean end"""
+        l.end()
+        b = base64.b64decode(l.n.sh(f"base64 {HOME_OF}/vpn/state/dht.dat"))
+        return re.search(rb"2:id20:(.{20})", b, re.DOTALL)[1].hex()
+    a, since = dht(), l.world.now()
+    l.program()
+    l.until("up", 300)
+    l.flows(400)
+    for _ in range(2):
+        first = l.state()["server"]
+        l.ctl("vpn next")
+        T.check(l.n.wait(lambda: l.state().get("state") == "up" and l.state().get("server") != first, 300, 2), l.state())
+        l.flows(400)
+    b, seen = dht(), {}
+    for x in l.world.notes("tracker", since):
+        if x.get("id"):
+            seen.setdefault(x["id"], set()).add(x["by"])
+    T.note("numbers in the torrent, and the addresses they were seen from", {i[-8:]: sorted(v) for i, v in seen.items()})
+    T.check(len(set().union(*seen.values())) == 2, f"not seen from two servers: {seen}")
+    if a == b or any(len(v) > 1 for v in seen.values()):
+        raise Leak(f"known again behind another server. In the DHT: {a == b}, in the torrent: {seen}")
+    l.silent("two other servers")
+
+
+# Only the real service has what these are about
+REAL = (way_while_it_loads, way_at_the_start, other_numbers)
 
 
 @case(None)
@@ -1084,7 +1182,7 @@ KIND = Lab if os.environ.get("PROGRAM") == "stand-in" else Service
 
 def main(image, world, part, work, *only):
     check = os.environ.get("BROKEN") == "1"
-    left = [f for f in CASES if (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
+    left = [f for f in CASES if (KIND is Service or f not in REAL) and (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
     unknown = set(only) - {f.__name__ for f in CASES}
     if unknown:
         sys.exit(f"no such case: {', '.join(sorted(unknown))}")

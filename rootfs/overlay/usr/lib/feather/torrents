@@ -10,11 +10,13 @@ set -u
 run=/run/feather lib=/usr/lib/feather user=feather-torrents
 world=$run/part/torrents/world log=$run/torrents.log base=/srv/data/.feather/torrents
 conf() { sed -n "s/^$1 *= *//p" /etc/feather/torrents.conf 2> /dev/null; }
-# Which way torrents go. Anything but exactly "open" is the VPN
-way=vpn
-case "$(cat /etc/feather/torrents.network 2> /dev/null; echo .)" in open. | "open
+# Which way torrents go. Anything but exactly "open" is the VPN. Read only once for each start, see "run"
+read_way() {
+	way=vpn
+	case "$(cat /etc/feather/torrents.network 2> /dev/null; echo .)" in open. | "open
 .") way=open ;; esac
-home=$base/$way
+	home=$base/$way
+}
 # For the page: off, getting, failed, nodisk, waiting, starting. No quotation marks in the sentences
 say() {
 	printf '{"state":"%s","text":"%s"}\n' "$1" "${2:-}" > $run/torrents.json.new
@@ -35,8 +37,16 @@ run)
 		$lib/part close torrents 2> /dev/null
 		exec sleep 2147483647
 	fi
-	mountpoint -q /srv/data || { say nodisk "The disks are not ready yet."; sleep 3; exit; }
-	[ -s /etc/feather/torrents.network ] || { say failed "Choose first how torrents should go out."; exec sleep 2147483647; }
+	# The way can be changed only while Downloads is off. From here to the end of Transmission this lock says that it is on. What only
+	# waits or loads does not get it (8>&-), because it could outlive this script
+	umask 077
+	exec 8>> $run/torrents.lock
+	umask 022
+	flock 8
+	[ "$(conf on)" = yes ] || exit
+	read_way
+	mountpoint -q /srv/data || { say nodisk "The disks are not ready yet."; sleep 3 8>&-; exit; }
+	[ -e /etc/feather/torrents.network ] || { say failed "Choose first how torrents should go out."; exec 8>&-; exec sleep 2147483647; }
 	# The file helper gets in with its group, Transmission only through its world, everybody else not at all. Before
 	# the program is there: links can wait in the list, and that is in here
 	mkdir -p "$home/state" "$home/files"
@@ -46,24 +56,26 @@ run)
 	chown $user:$user "$home/state" && chmod 700 "$home/state"
 	chown $user:feather-files "$home/files" && chmod 2750 "$home/files"
 	# Whatever happens now, the page shows what is on the list
-	$lib/feather-ctl torrents publish
-	if ! $lib/part open torrents 2> $run/torrents.why; then
+	$lib/feather-ctl torrents publish 8>&-
+	if ! $lib/part open torrents 2> $run/torrents.why 8>&-; then
 		say getting
-		$lib/part get torrents 2> $run/torrents.why && $lib/part open torrents 2> $run/torrents.why || {
+		$lib/part get torrents 2> $run/torrents.why 8>&- && $lib/part open torrents 2> $run/torrents.why 8>&- || {
 			cat $run/torrents.why
 			say failed "$(tail -n 1 $run/torrents.why | tr -d '"\\')"
-			sleep 600 # "Try again" on the page starts this again at once
+			sleep 600 8>&- # "Try again" on the page starts this again at once
 			exit
 		}
 	fi
 	# Again and again within minutes: something in it cannot work. Then the page says so, instead of keeping the disks busy
 	now=$(cut -d. -f1 /proc/uptime)
-	{ cat $run/torrents.starts 2> /dev/null; echo "$now"; } | awk -v n="$now" '$1 > n - 900' > $run/torrents.starts.new
+	# The service "vpn" has asked for this one, because the tunnel leads to another server or is back: no fault of the program
+	if [ -e $run/torrents.again ]; then rm $run/torrents.again; else echo "$now" >> $run/torrents.starts; fi
+	cat $run/torrents.starts 2> /dev/null | awk -v n="$now" '$1 > n - 900' > $run/torrents.starts.new
 	mv $run/torrents.starts.new $run/torrents.starts
 	if [ "$(wc -l < $run/torrents.starts)" -gt 6 ]; then
 		say failed "The program for the downloads ends again and again. If the last one that was added is the reason, remove it."
 		: > $run/torrents.starts
-		sleep 900
+		sleep 900 8>&-
 		exit
 	fi
 	say starting
@@ -75,17 +87,19 @@ run)
 	chown $user:$user $world/tmp
 	# What is made in here belongs to the group of the web page, so featherd can speak with it
 	chown $user:feather $world/run && chmod 2750 $world/run
-	mount -o bind "$home/state" $world/state && mount -o bind "$home/files" $world/files || { say failed "The folder for the downloads cannot be used."; sleep 60; exit; }
+	mount -o bind "$home/state" $world/state && mount -o bind "$home/files" $world/files || { say failed "The folder for the downloads cannot be used."; sleep 60 8>&-; exit; }
 	names
 	# What the last end means for each download, and what has to be gone before a new start
-	why=$($lib/feather-ctl torrents prepare 2>&1) || { say failed "$(echo "$why" | tail -n 1 | tr -d '"\\')"; sleep 30; exit; }
+	why=$($lib/feather-ctl torrents prepare $way 2>&1) || { say failed "$(echo "$why" | tail -n 1 | tr -d '"\\')"; sleep 30 8>&-; exit; }
+	echo $way > $run/torrents.began
 	cut -d" " -f1 /proc/uptime > $run/torrents.went
 	# Names of torrents never get into the log of the system. This one is in memory, short, and only for root
 	umask 077
-	exec $lib/feather-ctl torrents enter > $log 2>&1 ;;
+	exec $lib/feather-ctl torrents enter $way > $log 2>&1 ;;
 ended)
 	# It was only waiting for the disks or the program. That says nothing about how Transmission has ended the last time
 	[ -e $run/torrents.went ] || exit 0
+	home=$base/$(cat $run/torrents.began)
 	rm $run/torrents.went
 	# First everything that it has loaded and written down, then the word that this can be believed
 	if [ "${2:-}" = 0 ]; then sync; echo no > "$home/running"; exit 0; fi

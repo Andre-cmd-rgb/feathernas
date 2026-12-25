@@ -46,6 +46,9 @@ const CONF: &str = "/etc/feather/vpn.conf";
 const IDENTITY: &str = "/run/feather/vpn/identity";
 /// The same for the tunnel that is in the room now
 const TUNNEL_OF: &str = "/run/feather/vpn/tunnel-of";
+/// Through which server the torrent program has been seen since it began. Not there: through none. Before the tunnel leads to another
+/// one, that program ends, and the next one has new numbers
+const SERVER: &str = "/run/feather/vpn/server";
 /// Our files in the torrents part: `ask`, `roots.crt`
 const PART: &str = "/run/feather/part/torrents/ask";
 /// The user of the torrent program, and of nobody else
@@ -124,7 +127,7 @@ fn wish(env: &Env, what: &str) -> Res<String> {
 /// For tests and by hand: starts a program as the torrent user, with `dir` as its whole world, and only where torrents may be.
 pub fn enter(env: &Env, dir: &str, program: &str, args: &[&str]) -> Res<String> {
     use std::os::unix::process::CommandExt;
-    world::enter(env)?;
+    world::enter(env, way(env).ok_or("Choose first how torrents go out: through a VPN or through your normal network.")?)?;
     std::os::unix::fs::chroot(dir).and_then(|()| std::env::set_current_dir("/")).map_err(|e| format!("{dir}: {e}"))?;
     let e = std::process::Command::new(program).args(args).uid(USER).gid(USER).exec();
     Err(format!("{program}: {e}").into())
@@ -151,24 +154,57 @@ pub fn run(env: &Env, cmd: &Vpn, secret: &str) -> Res<String> {
     }
 }
 
-/// Changes the way on purpose. Nothing may be running, so nothing can go on in the other way by itself.
+/// The way can be changed only while Downloads is off: switched off, no program of it there, and its service not at work. The answer
+/// is the lock of that service, so that none begins before the change is over.
+fn off(env: &Env) -> Res<Option<std::fs::File>> {
+    let lock = env.try_lock("torrents")?;
+    if lock.is_none() || crate::torrents::set(env).on || !watch::programs(env).is_empty() {
+        return Err("Switch Downloads off first.".into());
+    }
+    Ok(lock)
+}
+
+/// What the torrent program could be known by belongs to this key and this server. `None`: nobody has seen it yet
+pub fn seen_as(env: &Env, way: Way) -> Option<String> {
+    let id = env.read(IDENTITY).unwrap_or_default();
+    let server = if way == Way::Vpn { env.read(SERVER)? } else { String::new() };
+    Some(format!("{} {}", id.trim(), server.trim()))
+}
+
+/// For the service of the torrents: it reads the way once, and each later step says with which one it has begun.
+pub fn same(env: &Env, begun: &str) -> Res<Way> {
+    way(env).filter(|w| w.name() == begun).ok_or("The way out is another one now, so torrents begin anew.".into())
+}
+
 fn set_way(env: &Env, open: bool) -> Res<String> {
     let new = if open { Way::Open } else { Way::Vpn };
+    let word = format!("{}\n", new.name());
     if way(env) == Some(new) {
-        return Ok(String::new());
+        // The same way. But a file that nobody can read shall say so
+        return if whole(env) { Ok(String::new()) } else { env.write(WAY, &word, 0o644, None).map(|()| String::new()) };
     }
-    if !watch::programs(env).is_empty() {
-        return Err("Torrents are still running. Switch Downloads off first.".into());
+    let _off = off(env)?;
+    env.write(WAY, &word, 0o644, None)?;
+    if !open {
+        // The rules of the other way. Only here and with the lock, so nobody can still need them
+        if let Err(e) = wall::close(env) {
+            log!("feather-ctl: {e}");
+        }
     }
-    env.write(WAY, if open { "open\n" } else { "vpn\n" }, 0o644, None)?;
     log!("feather-ctl: torrents now go {}", if open { "through the normal network" } else { "only through the VPN" });
     restart(env, false);
     Ok(String::new())
 }
 
+/// Is there one of the two words in the file, and nothing else?
+fn whole(env: &Env) -> bool {
+    std::fs::read(env.path(WAY)).is_ok_and(|t| [&b"open\n"[..], b"open", b"vpn\n", b"vpn"].contains(&&t[..]))
+}
+
 /// A VPN was just set up. If nothing was chosen before, this was the choice. The other way round it needs `vpn way`
 fn chosen(env: &Env) -> Res<()> {
-    if way(env).is_none() { env.write(WAY, "vpn\n", 0o644, None) } else { Ok(()) }
+    // A file that nobody can read counts as "vpn". Then it shall say so
+    if whole(env) { Ok(()) } else { env.write(WAY, "vpn\n", 0o644, None) }
 }
 
 fn file(env: &Env, secret: &str) -> Res<String> {
@@ -207,6 +243,19 @@ mod tests {
         std::fs::remove_file(env.path(WAY)).unwrap();
         std::fs::create_dir(env.path(WAY)).unwrap();
         assert_eq!(way(&env), Some(Way::Vpn), "something that cannot be read");
+        std::fs::remove_dir(env.path(WAY)).unwrap();
+        // What counts as "vpn" is written down as such with the next choice. A whole word stays
+        for (t, after) in [("", "vpn\n"), ("op", "vpn\n"), ("open", "open")] {
+            for choose in [chosen, |e: &Env| set_way(e, false).map(drop)] {
+                std::fs::write(env.path(WAY), t).unwrap();
+                if t != "open" {
+                    choose(&env).unwrap();
+                    assert_eq!(env.read(WAY).unwrap(), after, "{t:?}");
+                }
+            }
+            chosen(&env).unwrap();
+        }
+        assert_eq!(env.read(WAY).unwrap(), "open");
         std::fs::remove_dir_all(&env.root).unwrap();
     }
 
@@ -255,6 +304,14 @@ mod tests {
         assert_eq!(way(&env), Some(Way::Open));
         set_way(&env, false).unwrap();
         assert_eq!(way(&env), Some(Way::Vpn));
+        // Nothing of it runs yet, but it is switched on, or its service has begun
+        std::fs::write(env.path(feather_common::torrents::CONF), "on = yes\n").unwrap();
+        assert!(set_way(&env, true).unwrap_err().contains("Switch Downloads off"));
+        std::fs::write(env.path(feather_common::torrents::CONF), "on = no\n").unwrap();
+        let begun = env.try_lock("torrents").unwrap().unwrap();
+        assert!(set_way(&env, true).unwrap_err().contains("Switch Downloads off"));
+        assert_eq!(way(&env), Some(Way::Vpn));
+        drop(begun);
         // Setting a VPN up changes nothing that was chosen before
         set_way(&env, true).unwrap();
         chosen(&env).unwrap();
@@ -266,10 +323,13 @@ mod tests {
     #[test]
     fn the_door_stays_shut() {
         let env = tree("door");
-        assert!(world::enter(&env).is_err());
+        assert!(same(&env, "vpn").is_err() && same(&env, "open").is_err());
         for w in ["vpn\n", "open\n", "x"] {
             std::fs::write(env.path(WAY), w).unwrap();
-            assert!(world::enter(&env).is_err(), "{w}: no room, and no firewall to change");
+            let there = way(&env).unwrap();
+            assert!(world::enter(&env, there).is_err(), "{w}: no room, and no firewall to change");
+            // Only with the way that the service has begun with
+            assert!(same(&env, there.name()) == Ok(there) && same(&env, if there == Way::Vpn { "open" } else { "vpn" }).is_err());
         }
         std::fs::remove_dir_all(&env.root).unwrap();
     }

@@ -41,6 +41,11 @@ const fails = async (files, word) => assert.rejects(() => vpnFiles(files), e => 
   assert.equal(new Set(t.match(/Endpoint=.*/g)).size, 32);
   assert.ok(Math.ceil((t.length + 48) * 4 / 3) + 40 < 7500, `${t.length} characters`);
   fs.writeFileSync(path.join(dir, 'us.txt'), t);
+  // Second keys and long names need more room: fewer servers, but they fit, and they still come from everywhere in the list
+  const many = Array.from({ length: 40 }, (_, i) => file(`ch-zrh-wg-${100 + i}.conf`, conf(`${100 + i}.a-long-name-of-a-server.example.com`).replace('AllowedIPs', `PresharedKey = ${P}\nAllowedIPs`)));
+  const u = (await vpnFiles(many)).text(), kept = u.match(/Endpoint=\d+/g);
+  assert.ok(Math.ceil((u.length + 48) * 4 / 3) + 40 < 7500 && kept.length > 20 && kept.length < 32, `${u.length} characters, ${kept.length} servers`);
+  assert.ok(new Set(kept).size === kept.length && +kept.at(-1).slice(9) > 135 && u.split('PresharedKey=').length === kept.length + 1);
   // Two keys: both go to the NAS, which refuses them
   r = await vpnFiles([file('ch-zrh-wg-001.conf', conf()), file('ch-zrh-wg-002.conf', conf('193.32.127.67').replace(K, P))]);
   assert.equal(r.text().split('[Interface]').length, 3);
