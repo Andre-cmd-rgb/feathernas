@@ -21,8 +21,9 @@ MARKS = [b"BitTorrent protocol", b"LEAKTEST", b"leaktest", b"info_hash", b"d1:ad
 
 def at_home(kind):
     """For the way without a VPN: does this kind of a packet reach anybody at home? Only what surely goes out into the internet does not, and
-    the router may be asked for names. With what the torrent program may do nowhere: anything but TCP and UDP"""
-    m = re.match(r"(?:TCP to|UDP to|asks) ([\d.]+)(?::(\d+))?", kind)
+    the router may be asked for names. Anything but TCP and UDP the torrent program may do nowhere. ICMP 3 is
+    the kernel, which tells a partner that nobody is at this port any more"""
+    m = re.match(r"(?:TCP to|UDP to|asks|ICMP 3 to) ([\d.]+)(?::(\d+))?", kind)
     if not m:
         return True
     a = ipaddress.ip_address(m[1])
