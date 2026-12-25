@@ -2608,6 +2608,9 @@ def vanished(s):
     want = rnd_file(src, 24 << 20, 1)
     n.smb("put src.bin before.bin")
     n.sh("sync; echo part > /srv/data/lost+found/part; sync")
+    # Nothing may be written between the two: then the first one has failed, the second one knows that, and it rightly stays out.
+    # The mirror's notes about what was written come up to 10 s after it
+    n.sh("a=; for i in 1 2 3 4 5 6 7 8; do b=$(awk '{print $5}' /sys/block/sda/stat /sys/block/sdb/stat); [ \"$a\" != \"$b\" ] || break; a=$b; sleep 11; done", seconds=150)
     n.sh("echo 1 > /sys/block/sda/device/delete; echo 1 > /sys/block/sdb/device/delete; sleep 3; for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
     t = time.time()
     n.smb("put src.bin during.bin")
