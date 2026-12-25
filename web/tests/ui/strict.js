@@ -61,11 +61,19 @@ async function test() {
 		ok(W.getComputedStyle(box()).overscrollBehaviorY === 'auto', name + 'and where the table has nothing to scroll, the page does');
 	}));
 	await one('people, one more', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
+		// robin is signed in and stands first. What is measured is the button of somebody for one folder: [left, top]
 		const base = ['ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'robin'], D = W.document, box = () => D.querySelector('.table'), x = (u, f = 14) => { const b = D.getElementById('may ' + u + '/Rechnungen und Versicherungen ' + f)?.getBoundingClientRect(); return b && [Math.round(b.left), Math.round(b.top)]; };
-		family(nas, 25, base); await wait(2300); await open('people'); const near = (a, b) => a && b && Math.abs(a[0] - b[0]) < 3 && Math.abs(a[1] - b[1]) < 3;
-		const at = x('dad'); family(nas, 25, base); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); await wait(2600); ok(D.querySelector('tbody b').textContent === 'Another one' && near(x('dad'), at), name + 'also at the top of the table a new first folder pushes nothing under the finger', [at, x('dad')]);
-		if (W.innerWidth > 1000) return;
-		box().scrollLeft = 120; await wait(100); const who = x('emma'); nas.state.conf.users = ['anna', ...base]; nas.live.rev += 'p'; await wait(2600); ok(x('anna') && near(x('emma'), who), name + 'nor does a new person push another one there', [who, x('emma'), box().scrollLeft]);
+		const near = (a, b) => !!a && !!b && Math.abs(a[0] - b[0]) < 3 && Math.abs(a[1] - b[1]) < 3, users = async list => { nas.state.conf.users = list; nas.live.rev += 'p'; await wait(2600); };
+		family(nas, 25, base); await wait(2300); await open('people');
+		let was = x('dad'); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); nas.live.rev += 'f'; await wait(2600); ok(D.querySelector('tbody b').textContent === 'Another one' && near(x('dad'), was), name + 'also at the top of the table a new first folder pushes nothing under the finger', [was, x('dad')]);
+		was = x('ben'); const left = box().scrollLeft; await users(['anna', ...base]); ok(left === 0 && x('anna') && near(x('ben'), was), name + 'at the left edge a new person pushes nobody there', [left, was, x('ben'), box().scrollLeft]);
+		// Now anna is just outside. Without her there is one column less at the left
+		was = x('carl'); await users(base); ok(!x('anna') && near(x('carl'), was), name + 'nor does it when that person is removed', [was, x('carl')]);
+		box().scrollLeft = 120; await wait(100); was = x('emma'); await users(['anna', ...base]); ok(near(x('emma'), was), name + 'nor somewhere in the middle', [was, x('emma')]);
+		const hidden = box().getBoundingClientRect().left + D.querySelector('thead th').offsetWidth, seen = base.filter(u => u !== 'robin' && D.getElementById('may ' + u + '/Rechnungen und Versicherungen 14').closest('td').getBoundingClientRect().right > hidden + 1), gone = seen[0], next = seen[1];
+		was = x(next); await users(['anna', ...base.filter(u => u !== gone)]); ok(!x(gone) && near(x(next), was), name + 'and if the first one that can be seen is removed, the next one stays', [gone, next, was, x(next)]);
+		box().scrollTop = 150; await wait(100); const under = box().getBoundingClientRect().top + D.querySelector('thead').offsetHeight, rows = [...D.querySelectorAll('tbody tr')].filter(r => r.getBoundingClientRect().bottom > under + 1), y = n => Math.round([...D.querySelectorAll('tbody tr')].find(r => r.dataset.name === n)?.getBoundingClientRect().top), [first, second] = rows.map(r => r.dataset.name), at = y(second);
+		nas.state.conf.shares = nas.state.conf.shares.filter(f => f.name !== first); nas.live.rev += 'g'; await wait(2600); ok(Number.isNaN(y(first)) && Math.abs(y(second) - at) < 3, name + 'the same with a folder', [first, second, at, y(second)]);
 	}));
 	await one('people, few folders', () => windows([320, 390], async ({ W, nas, open }, name) => { family(nas, 2, many); await wait(2300); await open('people'); const e = W.document.querySelector('.table'), t = e.firstChild; ok(e.clientHeight - t.offsetHeight < 3, name + 'two folders need only their own room', [e.clientHeight, t.offsetHeight]); }));
 	// One after the other: only one frame has the keyboard
