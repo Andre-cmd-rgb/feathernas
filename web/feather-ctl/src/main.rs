@@ -61,7 +61,8 @@ System
   look sunset|midnight                   of the page, on every device
   network auto | fixed ADDRESS/PREFIX ROUTER DNS | keep       - stands for none
   updates check|install|undo
-  usb copy                               copies a USB stick to the NAS
+  usb copy                               brings what is new on the USB sticks to the NAS
+  usb when plugged|button|never          when that happens by itself. The button always works
   power restart|off
   rescue-once                            restarts into the QNAP system, one time
 Login for the web page
@@ -73,7 +74,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), tidy (the daily tidying of the recycle bins, now), status publish, people apply";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -108,6 +109,7 @@ fn main() -> ExitCode {
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),
         ["button", "copy"] => button(&env),
+        ["usb", "plugged"] => plugged(&env),
         _ => from_shell(&env, &args),
     };
     match res {
@@ -132,6 +134,14 @@ fn button(env: &Env) -> Res<String> {
     }
     // Without the service nobody waits at its socket
     ops::button(env, env.uptime(), &|| ())
+}
+
+fn plugged(env: &Env) -> Res<String> {
+    #[cfg(unix)]
+    if let Some(r) = serve::tell_plugged(env) {
+        return r;
+    }
+    ops::plugged(env)
 }
 
 fn from_shell(env: &Env, args: &[&str]) -> Res<String> {

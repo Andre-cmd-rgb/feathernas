@@ -277,6 +277,8 @@ impl Sys {
             "disks": Json::Arr(disks.collect()),
             "scan": self.json("disks"),
             "update": self.json("update"),
+            // What became of the last USB stick
+            "usb": self.json("usb-last"),
             "check": self.json("check").get("at").clone(),
             "trial": Json::Bool(self.trial()),
             // The bay at the left, seen from the front. Null: not known
