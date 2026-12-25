@@ -433,6 +433,17 @@ fn hold(dir: &Path) -> std::io::Result<((), PathBuf)> {
 /// 1 January 2026. A file that was deleted before that was deleted while the clock was wrong
 const CLOCK_IS_RIGHT: u64 = 1_767_225_600;
 
+/// A clock that is certainly wrong: before this system was built, ten years after that, or past January 2038. What is deleted by such a
+/// clock does not come back. Whoever goes on with the same system for ten years empties the bins by hand
+pub fn clock_can_be_right(env: &Env, now: u64) -> bool {
+    const YEAR: u64 = 365 * 86400;
+    let release = env.read("/etc/feather-release").unwrap_or_default();
+    let built = release.lines().find_map(|l| l.strip_prefix("BUILT=")?.trim_matches('"').parse::<u64>().ok()).unwrap_or(CLOCK_IS_RIGHT);
+    // The time of a build may be that of its day, in any part of the world
+    let from = built.saturating_sub(2 * 86400).max(CLOCK_IS_RIGHT);
+    (from..built.saturating_add(10 * YEAR).min(i32::MAX as u64)).contains(&now)
+}
+
 /// Gives a file the time of now, as if it had been deleted now. Does not follow a link.
 #[cfg(unix)]
 fn renew(p: &Path) -> std::io::Result<()> {
@@ -563,7 +574,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
 /// Deletes files that have been in a bin for 30 days.
 pub fn tidy_bins(env: &Env) {
     let (Ok(c), Ok((account, _))) = (load(env), owner(env)) else { return };
-    if now() < CLOCK_IS_RIGHT {
+    if !clock_can_be_right(env, now()) {
         return;
     }
     let limit = now().saturating_sub(30 * 86400);
