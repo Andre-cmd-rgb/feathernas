@@ -1361,7 +1361,13 @@ fn finished_downloads() {
     n.put(&format!("{from}/Song.Book/a/1.mp3"), "one");
     n.put(&format!("{from}/Song.Book/2.mp3"), "two");
     fs::create_dir_all(n.at("Photos/In")).unwrap();
-    assert_eq!(place("In").unwrap(), "Song.Book");
+    // As the service makes it: nobody but root can list what is in the folder of the downloads. (For root itself this says nothing)
+    let home = n.at(".feather/torrents");
+    let mode = |m| fs::set_permissions(&home, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o110);
+    let r = place("In");
+    mode(0o755);
+    assert_eq!(r.unwrap(), "Song.Book");
     assert_eq!(n.tree("Photos/In"), ["Song.Book/", "Song.Book/2.mp3", "Song.Book/a/", "Song.Book/a/1.mp3"]);
     assert_eq!(fs::metadata(n.at("Photos/In/Song.Book/2.mp3")).unwrap().nlink(), 2);
     assert_eq!(fs::metadata(n.at("Photos/In/Song.Book/a")).unwrap().permissions().mode() & 0o777, 0o775);
