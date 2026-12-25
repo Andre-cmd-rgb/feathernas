@@ -78,7 +78,7 @@ async function test() {
 		await say([kept, ...(failed ? ['Disk 2 (serial number ending in 1A2B) stopped working on 24 December. Do not erase it and do not throw it away: some files are only on it.'] : [])], []); await wait(1500);
 		const there = $('main').innerText, what = failed ? 'a disk to keep that has failed' : 'a disk to keep that was only loose';
 		ok(/^Keep disk 2$/.test($('h1').textContent) && all('.steps li').length === 3 && /^Shut the NAS down, take Disk 1 out .* uses Disk 2\.$/.test(all('.steps li')[1].innerText.trim()), what + ' has the steps of the message', there.slice(0, 500));
-		ok(!/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk') && !by('Try the old disk again'), what + ': nothing says the opposite', there.slice(0, 500));
+		ok(!/Pull out disk|are safe on|disk( \d+)? is new|not in use yet|only one copy/i.test(there) && !by('Use this disk') && !by('Try the old disk again'), what + ': nothing says the opposite', there.slice(0, 500));
 		await go('home'); await wait(300);
 		ok(!/files are fine/.test($('main').innerText), what + ': Home does not say that the files are fine', $('main').innerText.slice(0, 400));
 		await go('disks'); await wait(300);
@@ -94,7 +94,7 @@ async function test() {
 		if (steps > 0) { nas.state.disks = both[0].slice(0, 1); nas.state.scan.disks = both[1].slice(0, 1); } else [nas.state.disks, nas.state.scan.disks] = both;
 		nas.live.rev += 'o'; await say([text], []); await wait(1500);
 		const there = $('main').innerText;
-		ok(title.test($('h1').textContent) && all('.steps li').length === (steps === -1 ? 0 : Math.abs(steps)) && !/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
+		ok(title.test($('h1').textContent) && all('.steps li').length === (steps === -1 ? 0 : Math.abs(steps)) && !/Pull out disk|are safe on|disk( \d+)? is new|not in use yet|only one copy/i.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
 		await go('home'); await wait(300); ok(!/files are fine|add it again/.test($('main').innerText), 'and Home: ' + text.slice(0, 60), $('main').innerText.slice(0, 400)); await go('disks'); await wait(300);
 	}
 	// The disk to keep is out, and an empty one is in its place: the steps ask for it, so it can also be used
