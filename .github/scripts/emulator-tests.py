@@ -119,7 +119,7 @@ TESTS = {
     "no_address": (296, "boot settings network web"),
     "late_settings": (148, "boot disks settings web"),
     "update": (583, "boot disks settings update start"),
-    "update_server": (219, "update web settings"),
+    "update_server": (330, "update web settings"),
     "update_between": (340, "boot settings update shares"),
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
