@@ -201,8 +201,11 @@ A part of the system that not everybody needs, so it is not in the image. It is 
   means `check`, and the page says so (`fault`). The kernel tells about a lost write only once, so the service `ctl` keeps one file on the disk open
   from `torrents prepare` until `torrents end`, and hears of all of them. If it has not looked all the time, everything unfinished is checked.
   Before a check the files go back to `feather-torrents`, and out of the memory: what is read is what is on the disk.
-- **A finished one gets into its folder only once.** First it lies there under a hidden name (`.feather-...`), then its number is noted in `list`,
-  then it gets its name. Whatever breaks off in between, the next try finds it by its number.
+- **A finished one gets into its folder only once.** First `list` notes which folder it is (`dir`), then it lies there under a hidden name
+  (`.feather-...`), then `list` notes what it is (`ino`), then it gets its name. Whatever breaks off in between, and whatever the owner renames or
+  moves in the meantime, the next try goes on with these. If it or the folder is gone, nothing is done before he has chosen (`gone`).
+- **Which file or folder something is** (`Stat::id`): its number on the disk together with its time of birth, from `statx`. The number alone goes to
+  the next new file as soon as something is deleted. Before Transmission's own files are deleted, all of them must be in the shared folder.
 - **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
   marks each of them in `list` before Transmission starts (`check`), and the mark goes when that check has come to its end. A restart or a pause
   in the middle of it changes nothing about that. `running` says whether the last end was a clean one, `/run/feather/torrents.went` that it runs now.
