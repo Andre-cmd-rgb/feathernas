@@ -243,6 +243,7 @@ Transmission, or `demo_downloads.rs`. How the parts of the system work together:
 
 | Request | Does |
 |---|---|
+| `GET /api/state` | `downloads` is true if there is something to ask for here. Else the page has no "Downloads" in its menu |
 | `GET /api/downloads` | everything the page shows. 404 on a system without downloads, and as long as nobody can choose a way for them (`CHOICE` in `feather-ctl/src/world.rs`). Then the others say 404 as well |
 | `POST /api/downloads` | one change, as a form with the word in `do`. The answer has `ok` and `text`, after `add` also `id` |
 | `POST /api/torrent` | a .torrent file as it is, up to 4 MB. `X-Feather-File: path=Films/2026` says where it goes |
