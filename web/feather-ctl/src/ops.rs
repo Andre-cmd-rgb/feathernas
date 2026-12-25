@@ -695,7 +695,8 @@ pub fn tidy_bins(env: &Env) {
     if now() < CLOCK_IS_RIGHT {
         return;
     }
-    let Some(limit) = clock::limit(env, now()) else { return };
+    // Without a clock that has run evenly, nothing goes. But what nobody has noted gets its note already now, so that its 30 days begin
+    let limit = clock::limit(env, now()).unwrap_or(0);
     for s in shares::list(&c, &[]) {
         if let Ok(p) = bin_path(env, &s.name) {
             if is_real_dir(&p) {
