@@ -103,9 +103,13 @@ class Suite:
 
     def up(self, seconds=300):
         s = self.nas.healthy(seconds)
-        check(s, "did not become healthy; " + self.why())
+        if not s:  # only then: to ask for all of this takes the NAS 3 s
+            raise Failed("did not become healthy; " + self.why())
         # Then it confirms this version, which takes a few seconds more, or waits for a person at the very first start
         check(self.nas.wait(lambda: {"healthy", "first-start"} & set(self.nas.ssh("ls /run/feather").split()), 90), "ready, but never confirmed")
+        # A NAS is ready as soon as everything works that is there. With the short waits that may be before the data area is there. So wait
+        # until nobody works on the disks any more, and the file server answers. Without a data area, or if it cannot be used, that is at once
+        self.nas.wait(lambda: self.nas.ssh("flock -n /run/feather/disks.lock true && { ! mountpoint -q /srv/data || /usr/lib/feather/sharing; } && echo yes") == "yes", 60)
         return s
 
     def why(self):
@@ -172,7 +176,8 @@ class Suite:
 
     def synced(self, seconds=600):
         n = self.nas
-        check(n.wait(lambda: self.status()["action"] == "idle", seconds, 3), "the mirror did not finish copying")
+        # Not "disks status": that keeps the emulated processor busy for 1.5 s, and the copy needs it, too
+        check(n.wait(lambda: n.ssh("cat /sys/block/md0/md/sync_action") == "idle", seconds), "the mirror did not finish copying")
 
 
 # --- First start ---

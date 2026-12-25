@@ -5,10 +5,12 @@ Runs without root. Nothing leaves the emulator: QEMU's user network only passes 
 (restrict=on), and the other computers on the cable are raw Ethernet frames made in this file. In
 particular the address 169.254.100.100 of the emulated NAS is never contacted through the real network.
 """
+import atexit
 import hashlib
 import io
 import itertools
 import json
+import lzma
 import os
 import re
 import shutil
@@ -17,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import zlib
@@ -24,9 +27,11 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
 # Words on the command line of the kernel of every NAS that starts. The kernel hands words that it does not know to the first program as
-# environment, and so to all scripts: GOOD_STEP and LOOK_WAIT, see "healthy" and "looking". tests.py says which test may have them. U-Boot on
-# the NAS has none of them, and everybody else who uses this file gets a start as on the NAS
+# environment, and so to all scripts: GOOD_STEP and LOOK_WAIT, see "healthy" and "looking". tests.py says which test may have them, and the
+# kernel of these comes unpacked. U-Boot on the NAS has none of them, and everybody else who uses this file gets a start as on the NAS
 WAITS = ""
+SOCKETS = tempfile.mkdtemp(prefix="nas-")  # of the SSH connections. A short path: a socket may have 108 letters
+atexit.register(shutil.rmtree, SOCKETS, True)
 
 
 def layout():
@@ -53,6 +58,25 @@ def split_uimage(data):
     body = data[64:64 + size]
     start, end = struct.unpack("<II", body[0x28:0x30])
     return body[:end - start], body[end - start:]
+
+
+def unpacked(z, known={}):
+    """The kernel out of a zImage, as an uImage that QEMU puts at its place in the memory. It is the same kernel, but the emulated processor
+    needs 4 s to unpack it. None: it cannot be unpacked, then the emulated one shall say so"""
+    name = hashlib.sha256(z).digest()
+    if name not in known:
+        known[name], at = None, z.find(b"\xfd7zXZ\0")
+        while at >= 0 and not known[name]:  # the program that unpacks has the same sign in itself, so the first one may be the wrong one
+            try:
+                x = lzma.LZMADecompressor()
+                kernel = x.decompress(z[at:])
+                if x.eof:
+                    head = lambda crc: struct.pack(">7I4B32s", 0x27051956, crc, 0, len(kernel), 0x8000, 0x8000, zlib.crc32(kernel), 5, 2, 2, 0, b"unpacked")
+                    known[name] = head(zlib.crc32(head(0))) + kernel
+            except lzma.LZMAError:
+                pass
+            at = z.find(b"\xfd7zXZ\0", at + 1)
+    return known[name]
 
 
 MAC = "52:54:00:12:34:56"        # the NAS under test
@@ -429,6 +453,17 @@ def free_port():
                 pass
 
 
+def says(port, word, seconds=1.5):
+    """Does this port of the NAS say this first, without being asked? QEMU itself always takes the connection, also when nobody is there"""
+    with socket.socket() as c:
+        c.settimeout(seconds * SLOW)
+        try:
+            c.connect(("127.0.0.1", port))
+            return c.recv(64).startswith(word)
+        except OSError:
+            return False
+
+
 class Nas:
     """One emulated NAS. Disks and flash stay between starts, like on the real one."""
 
@@ -441,6 +476,7 @@ class Nas:
             f.truncate(64 << 20)
         self.proc = None
         self.starts = 0
+        self.line = None
         self.usb = []
         self.odd = []
         self.console_path = None
@@ -471,13 +507,15 @@ class Nas:
         self.slot_started = slot
         run = os.path.join(self.work, f"run{self.starts}")
         os.makedirs(run)
-        for old in ("zImage", "board.dtb"):  # of the start before
+        for old in ("kernel", "board.dtb"):  # of the start before
             try:
                 os.unlink(os.path.join(self.work, f"run{self.starts - 1}", old))
             except OSError:
                 pass
         z, dtb = split_uimage(image)
-        for name, data in (("zImage", z), ("board.dtb", dtb)):
+        if WAITS and not frozen:
+            z = unpacked(z) or z
+        for name, data in (("kernel", z), ("board.dtb", dtb)):
             with open(os.path.join(run, name), "wb") as f:
                 f.write(data)
         self.console_path = os.path.join(run, "console.log")
@@ -493,12 +531,13 @@ class Nas:
             top = (self.memory - 1) << 20
             cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"
         q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", *([] if stay else ["-no-reboot"]),
-             "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
+             "-kernel", f"{run}/kernel", "-dtb", f"{run}/board.dtb", "-append", cmdline,
              "-chardev", f"file,id=console,path={self.console_path},append=on", "-serial", "chardev:console", "-serial", f"unix:{run}/pic.sock",
              "-qmp", f"unix:{run}/qmp.sock,server=on,wait=off",
              "-drive", f"if=pflash,format=raw,file={self.flash}",
              "-nic", "none",  # else QEMU adds a card of its own, with a way to the real network
-             "-device", "i6300esb", "-action", "watchdog=reset", "-device", "ich9-ahci,id=ahci"]
+             "-device", "i6300esb", "-action", "watchdog=reset", "-device", "ich9-ahci,id=ahci",
+             "-device", "virtio-rng-pci"]  # else SSH waits up to 10 s longer, until the kernel has collected enough for its random numbers
         for i, d in enumerate(self.disks):
             if d:
                 drive, more = f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap", ""
@@ -614,9 +653,14 @@ class Nas:
         return None
 
     def ssh(self, command, seconds=60, data=None, check=False):
+        """Runs a command on the NAS. The connection stays for 15 s after the last command, and the next ones go through it: each new
+        one costs the emulated processor a quarter of a second. Not longer, so that nobody is connected while a test only waits"""
+        line = os.path.join(SOCKETS, f"{self.ports[22]}-{zlib.crc32(f'{self.work} {self.starts} {self.key}'.encode()):08x}")
         r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "root@127.0.0.1", command],
+                            "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes",
+                            "-o", "ControlMaster=auto", "-o", f"ControlPath={line}", "-o", "ControlPersist=15", "root@127.0.0.1", command],
                            input=data, capture_output=True, timeout=seconds * SLOW)
+        self.line = line
         out = r.stdout.decode("utf-8", "replace").strip()
         if check and r.returncode:
             raise RuntimeError(f"{command!r} ended with {r.returncode}: {out} {r.stderr.decode('utf-8', 'replace').strip()}")
@@ -626,14 +670,24 @@ class Nas:
     def sh(self, command, **k):
         return self.ssh(command, check=True, **k)
 
+    def hang_up(self):
+        """The next command makes a new connection. For a NAS that has got another address, or was started again in the same QEMU"""
+        if self.line and os.path.exists(self.line):
+            subprocess.run(["ssh", "-o", f"ControlPath={self.line}", "-O", "exit", "root@127.0.0.1"], capture_output=True, timeout=30)
+        self.line = None
+
     def reachable(self, seconds=240):
+        """Can somebody who comes now log in? Always with a new connection. Its first word is cheap, the login is not"""
         def ok():
+            self.hang_up()
+            if not says(self.ports[22], b"SSH-"):
+                return False
             try:
                 self.ssh("true", seconds=20)
                 return self.code == 0
             except subprocess.TimeoutExpired:
                 return False
-        return self.wait(ok, seconds, 2)
+        return self.wait(ok, seconds, 0.5)
 
     def healthy(self, seconds=300):
         """Seconds of the NAS's own clock from the start of the kernel to "ready"."""
@@ -647,7 +701,7 @@ class Nas:
                 return int(m.group(1))
             # Later, other messages push that line out of the log
             return {"healthy", "first-start"} & set(out.split()) and int(float(self.ssh("cut -d' ' -f1 /proc/uptime")))
-        return self.wait(ready, seconds, 3)
+        return self.wait(ready, seconds)
 
     def ended(self, seconds=90):
         """Waits for a restart or power off. Returns "reset", "off" or None."""
