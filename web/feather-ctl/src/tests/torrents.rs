@@ -205,12 +205,12 @@ fn a_disk_that_did_not_take_it() {
     t.put(&format!("{home}/list"), &text);
     t.put(&format!("{home}/running"), "no\n");
     fs::set_permissions(t.0.path(&file(B)), fs::Permissions::from_mode(0o664)).unwrap();
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!((all()[1], mode(B), mode(A)), ((Stage::Loading, true, 0), 0o644, 0o664));
     // What has a second name belongs to somebody
     fs::hard_link(t.0.path(&file(B)), t.0.path(&format!("{home}/files/y"))).unwrap();
     fs::set_permissions(t.0.path(&file(B)), fs::Permissions::from_mode(0o664)).unwrap();
-    prepare(&t.0).unwrap();
+    prepare(&t.0, "open").unwrap();
     assert_eq!(mode(B), 0o664);
     // An end that everybody can believe, and one of which nobody knows
     checked(B);
