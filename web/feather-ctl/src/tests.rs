@@ -774,6 +774,64 @@ mod with_programs {
     }
 
     #[test]
+    fn usb_by_itself() {
+        let t = Tree::new("plugged");
+        t.tool("/usr/lib/feather/settings", "echo $1 >> $R/calls");
+        t.tool("/usr/lib/feather/usb-copy", r#"echo "copy $1" >> $R/calls; [ ! -e $R/answer ] || cp $R/answer $R/run/feather/usb.json; [ ! -e $R/bad ]"#);
+        let copies = || t.calls().iter().filter(|c| c.starts_with("copy")).count();
+        // Not without an owner, not before the end of the setup
+        ops::plugged(&t.0).unwrap();
+        ops::button(&t.0).unwrap();
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        ops::plugged(&t.0).unwrap();
+        assert_eq!(copies(), 0);
+        t.run("setup|finish", "").unwrap();
+        assert_eq!(t.json("state").get("usb").as_str(), Some("plugged"));
+        let last = || t.0.read("/run/feather/usb-last.json").and_then(|j| Json::parse(&j)).map(|j| (j.get("ok").as_bool(), j.get("text").as_str().unwrap().to_string()));
+        // Somebody else was quicker: not a word
+        fs::remove_file(t.0.path("/calls")).unwrap();
+        ops::plugged(&t.0).unwrap();
+        assert_eq!((t.calls(), last()), (vec!["copy new".to_string(), "save".into()], None), "the new folder must survive a restart");
+        assert!(t.json("state").get("shares").items().iter().any(|s| s.get("name").as_str() == Some("USB copies")), "the page must know the folder");
+        let answer = |state: &str, n: [u32; 4], message: &str| {
+            let [new, changed, same, failed] = n;
+            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"KINGSTON","files":{new},"changed":{changed},"same":{same},"skipped":4,"failed":{failed},"bytes":1,"total":1,"message":"{message}"}}"#));
+        };
+        let good = |s: &str| Some((Some(true), s.to_string()));
+        for (n, text) in [([12, 3, 7, 0], "Copied from KINGSTON: 12 files new, 3 changed."), ([1, 0, 7, 0], "Copied from KINGSTON: 1 file new."), ([0, 2, 0, 0], "Copied from KINGSTON: 2 files changed.")] {
+            answer("done", n, "");
+            assert_eq!(ops::plugged(&t.0).unwrap(), format!("{text} You can take it out."));
+            assert_eq!(last(), good(text));
+        }
+        // Nothing new: only whoever has pressed the button hears it
+        answer("done", [0, 0, 7, 0], "");
+        assert_eq!((ops::plugged(&t.0).unwrap().as_str(), last()), ("", good("Nothing new on KINGSTON.")));
+        assert!(ops::button(&t.0).unwrap().starts_with("Nothing new on KINGSTON."));
+        assert_eq!(t.calls().last().map(String::as_str), Some("save"));
+        // Some files could not be read, or all of it went wrong
+        t.put("/bad", "");
+        answer("done", [5, 0, 0, 1], "Could not be copied: a.jpg.");
+        let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Plug it in again to try once more.";
+        assert_eq!((ops::plugged(&t.0).unwrap_err().as_ref(), last()), (text, Some((Some(false), text.into()))));
+        answer("failed", [5, 0, 0, 0], "The stick was pulled out too early.");
+        assert_eq!(ops::plugged(&t.0).unwrap_err(), "The stick was pulled out too early.");
+        // Killed in the middle
+        answer("copying", [5, 0, 0, 0], "");
+        assert!(ops::plugged(&t.0).unwrap_err().contains("could not be copied"));
+        // Only the button
+        let was = copies();
+        for when in ["button", "never"] {
+            t.run(&format!("usb|when|{when}"), "").unwrap();
+            assert_eq!(t.json("state").get("usb").as_str(), Some(when));
+            ops::plugged(&t.0).unwrap();
+        }
+        assert_eq!(copies(), was);
+        let _ = ops::button(&t.0);
+        assert_eq!(copies(), was + 1);
+    }
+
+    #[test]
     fn usb_stick() {
         let t = Tree::new("stick");
         ops::button(&t.0).unwrap();
@@ -785,7 +843,7 @@ mod with_programs {
         assert_eq!(ops::button(&t.0).unwrap_err(), "There is no USB stick.");
         t.tool("/usr/lib/feather/usb-copy", &format!("{}; sleep 1; {}", status("copying"), status("done")));
         let said = ops::button(&t.0).unwrap();
-        assert!(said.contains("12 files") && said.contains("take it out"), "{said}");
+        assert!(said.contains("12 files new") && said.contains("take it out"), "{said}");
         // Only the owner can open the copies
         assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
         ops::button(&t.0).unwrap();

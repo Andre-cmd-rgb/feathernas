@@ -11,7 +11,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 
 const SOCKET: &str = "/run/feather/ctl.sock";
-const BUTTON: &str = "button";
+pub const BUTTON: &str = "button";
+pub const PLUGGED: &str = "plugged";
 
 pub fn run(env: &Env) -> Res<String> {
     job::use_background();
@@ -83,6 +84,8 @@ fn answer(env: &Env, mut s: UnixStream) {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let res = if args == [BUTTON] && uid != web {
         ops::button(env)
+    } else if args == [PLUGGED] && uid != web {
+        ops::plugged(env)
     } else {
         Cmd::parse(&args).and_then(|c| {
             // Secrets are never part of the arguments
@@ -104,11 +107,11 @@ fn answer(env: &Env, mut s: UnixStream) {
     let _ = wire::send_answer(&mut s, ok, text);
 }
 
-/// Passes a button press on to the running service. `None` if there is none.
-pub fn ask_button(env: &Env) -> Option<Res<String>> {
+/// Passes a button press (`BUTTON`) or a new USB stick (`PLUGGED`) on to the running service. `None` if there is none.
+pub fn tell(env: &Env, what: &str) -> Option<Res<String>> {
     let mut s = UnixStream::connect(env.path(SOCKET)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
-    wire::send_request(&mut s, &[BUTTON.to_string()], "").ok()?;
+    wire::send_request(&mut s, &[what.to_string()], "").ok()?;
     let (ok, text) = wire::read_answer(&mut s).ok()?;
     Some(if ok { Ok(text) } else { Err(text.into()) })
 }

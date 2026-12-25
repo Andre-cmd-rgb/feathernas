@@ -87,7 +87,8 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::UpdatesCheck => update_check(env),
         Cmd::UpdatesInstall => update_install(env),
         Cmd::UpdatesUndo => update_undo(env),
-        Cmd::UsbCopy => usb_copy(env),
+        Cmd::UsbCopy => usb_copy(env, false),
+        Cmd::UsbWhen { when } => env.write(USB, &format!("{when}\n"), 0o644, None).map(|()| String::new()),
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
@@ -750,7 +751,7 @@ pub fn button(env: &Env) -> Res<String> {
         return Ok(String::new());
     }
     let _lock = env.lock()?;
-    usb_copy(env)
+    and_keep(env, usb_copy(env, false))
 }
 
 fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
@@ -1002,9 +1003,30 @@ fn rescue(env: &Env) -> Res<String> {
 /// Where the copies of USB sticks go, see `usb_copy_to` in board.conf
 const COPIES: &str = "USB copies";
 
+const USB: &str = "/etc/feather/usb";
+
+/// A stick was plugged in. Quiet if it is not to be copied by itself, and as long as something else runs: the script
+/// `usb-plugged` asks again. It also looks whether this start is good and the disks can be written to.
+pub fn plugged(env: &Env) -> Res<String> {
+    if !env.has(ADMIN) || !env.has(DONE) || settings::usb(env.read(USB).as_deref()) != "plugged" || job::busy(env) {
+        return Ok(String::new());
+    }
+    let _lock = env.lock()?;
+    and_keep(env, usb_copy(env, true))
+}
+
+/// For what does not come through `run`: the page hears of the change, and it survives a restart
+fn and_keep(env: &Env, r: Res<String>) -> Res<String> {
+    if let Err(e) = publish(env) {
+        feather_common::log!("feather-ctl: {e}");
+    }
+    keep(env);
+    r
+}
+
 /// The image's `usb-copy` does the work. We make sure that the copies land in a folder that only the
-/// owner can open, and show the progress.
-fn usb_copy(env: &Env) -> Res<String> {
+/// owner can open, and show the progress. `alone`: nobody has asked for it, only the sticks that are new
+fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if env.tool("usb-copy").is_none() {
         return Err("This system cannot copy USB sticks.".into());
     }
@@ -1018,34 +1040,69 @@ fn usb_copy(env: &Env) -> Res<String> {
         let owner = admin(env).map(|a| a.0).filter(|n| all.contains(n));
         share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect())?;
     }
-    job::start(env, "usb", "Looking at the USB stick", |env, job| {
+    job::start(env, "usb", "Looking at the USB stick", move |env, job| {
         let state = |env: &Env| env.read("/run/feather/usb.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
         let _ = fs::remove_file(env.path("/run/feather/usb.json"));
+        // It was about a stick that was not copied
+        let _ = fs::remove_file(env.path("/run/feather/notes/usb"));
         let worker = {
             let env = env.clone();
-            std::thread::spawn(move || env.run("usb-copy", &[], Duration::from_secs(24 * 3600)))
+            let args: &[&str] = if alone { &["new"] } else { &[] };
+            std::thread::spawn(move || env.run("usb-copy", args, Duration::from_secs(7 * 24 * 3600)))
         };
         while !worker.is_finished() {
             std::thread::sleep(Duration::from_millis(700));
             let j = state(env);
-            if let (Some(n), Some(all @ 1..)) = (j.get("bytes").as_u64(), j.get("total").as_u64()) {
-                job.step("Copying the USB stick", Some((n / 1024 * 100 / (all / 1024).max(1)).min(99) as u32));
+            if let (Some("copying"), Some(n), Some(all @ 1..)) = (j.get("state").as_str(), j.get("bytes").as_u64(), j.get("total").as_u64()) {
+                job.step(&format!("Copying {}", stick(&j)), Some((n / 1024 * 100 / (all / 1024).max(1)).min(99) as u32));
             }
         }
         let r = worker.join().ok().flatten();
         let j = state(env);
-        let said = j.get("message").as_str().unwrap_or("");
-        if !r.as_ref().is_some_and(|r| r.ok()) || j.get("state").as_str() == Some("failed") {
-            let why = "The USB stick could not be copied. Plug it in again and press the button once more.";
-            return Err(if said.is_empty() { r.map_or(why.into(), |r| r.why(why)) } else { said.to_string().into() });
+        // Nobody has waited for a stick that was looked at already
+        if j == Json::Null && alone && r.as_ref().is_some_and(|r| r.ok()) {
+            return Ok((String::new(), Json::Null));
         }
-        let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
-        let text = match n("skipped") {
-            0 => format!("The USB stick is copied: {}, in the folder {COPIES}. You can take it out.", files(n("files"))),
-            s => format!("{} copied to the folder {COPIES}, but {s} could not be read.", files(n("files"))),
+        let said = match &r {
+            // The script itself has a reason
+            Some(r) if j == Json::Null => Err(r.why("The USB stick could not be copied. Plug it in again.")),
+            _ => usb_result(&j),
         };
-        Ok((text, Json::Null))
+        let line = said.as_ref().map_or_else(|e| e.to_string(), |s| s.clone());
+        let last = obj! { "at": Json::num(now()), "ok": Json::Bool(said.is_ok()), "text": Json::str(&line) };
+        let _ = env.publish("/run/feather/usb-last.json", &last.text());
+        let nothing = j.get("files").as_u64() == Some(0) && j.get("changed").as_u64() == Some(0);
+        match said {
+            // Whoever has pressed the button wants to hear it. For the others it stands on the page Disks
+            Ok(_) if alone && nothing => Ok((String::new(), Json::Null)),
+            Ok(text) => Ok((text + " You can take it out.", Json::Null)),
+            Err(e) => Err(e),
+        }
     })
+}
+
+/// The name of a stick as in `usb.json`
+fn stick(j: &Json) -> String {
+    j.get("stick").as_str().filter(|s| !s.is_empty()).unwrap_or("the USB stick").to_string()
+}
+
+/// One or two sentences about a copy that has ended
+fn usb_result(j: &Json) -> Res<String> {
+    let said = j.get("message").as_str().unwrap_or("");
+    if j.get("state").as_str() != Some("done") {
+        let why = "The USB stick could not be copied. Plug it in again.";
+        return Err(if said.is_empty() || j.get("state").as_str() != Some("failed") { why } else { said }.to_string().into());
+    }
+    let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
+    let text = match (n("files"), n("changed"), n("same")) {
+        (0, 0, 0) => "There are no files on the USB stick.".to_string(),
+        (0, 0, _) => format!("Nothing new on {}.", stick(j)),
+        (new, 0, _) => format!("Copied from {}: {} new.", stick(j), files(new)),
+        (0, changed, _) => format!("Copied from {}: {} changed.", stick(j), files(changed)),
+        (new, changed, _) => format!("Copied from {}: {} new, {changed} changed.", stick(j), files(new)),
+    };
+    // What could not be read. Everything else is on the NAS
+    if n("failed") > 0 { Err(format!("{text} {said} Plug it in again to try once more.").into()) } else { Ok(text) }
 }
 
 // --- What the web page may know --------------------------------------------------------------
@@ -1071,6 +1128,7 @@ pub fn publish(env: &Env) -> Res<()> {
         "ready": Json::Bool(env.has(DONE)),
         "name": Json::str(env.read(HOST).unwrap_or_default().trim()),
         "look": Json::str(settings::look(env.read(LOOK).as_deref())),
+        "usb": Json::str(settings::usb(env.read(USB).as_deref())),
         "network": net.map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
         "sharing": Json::Bool(env.tool("ksmbd.adduser").is_some()),
         "bad_line": Json::opt(c.bad_line()),
