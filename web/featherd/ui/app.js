@@ -803,9 +803,9 @@ function strip() {
     if (none) return;
     // Folders with rules of their own are not deleted from the recycle bin without a yes. The question waits until somebody has time for it
     // The NAS says which bins it is about: this may be another page than the one that has begun, or the same after a reload
-    const { ask, bins, question } = j.name === 'bin' && j.result || {}, more = ask && question && bins?.length && ['Delete as well', () => {
+    const { ask, names, bins, question } = j.name === 'bin' && j.result || {}, more = ask && question && bins?.length && ['Delete as well', () => {
       store.set('seen', j.at);
-      asking = [j.at, sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', question, ...bins]), true)];
+      asking = [j.at, sure('Delete for good?', [ask, names?.length > 5 && nameList(names)], 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', question, ...bins]), true)];
     }];
     const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
       : say(j.text, j.state === 'failed' ? 'bad' : ask ? 'info' : 'good', true, more);
@@ -1529,7 +1529,8 @@ const F = { path: null, rows: [], head: {}, by: [1, 1], pick: new Set(), fresh: 
 const inBin = () => F.path[0] === BIN;
 // The name that is shown. In the recycle bin two things can have the same one, so `r[1]` is the whole place there
 const shownAs = r => r[5] ?? r[1];
-const thrown = r => { const at = r[1].lastIndexOf('/'); return [...r.slice(0, 4), null, r[1].slice(at + 1), r[1].slice(0, at), people().length > 1 && r[4]]; };
+// Its place in the bin can have another number than the one where it was
+const thrown = r => { const p = r[5] || r[1], at = p.lastIndexOf('/'); return [...r.slice(0, 4), null, p.slice(at + 1), p.slice(0, at), people().length > 1 && r[4]]; };
 // Only what this person has deleted, and the choice of one, new with each visit
 let deleter, byWhom;
 const canWrite = () => F.path.length > 0 && F.head.can === 'write';
@@ -1613,8 +1614,8 @@ async function loadFiles(select, was = F.pick) {
     const names = new Set(got.map(r => r[1])), mine = !select || F.pick !== was, next = (mine ? [...F.pick] : select).filter(n => names.has(n));
     const at = framed();
     F.rows = got;
-    // The time belongs to these rows. While the next list is on its way, the old ones can still be deleted
-    F.seen = F.head.now || '';
+    // The time belongs to these rows. While the next list is on its way, the old ones can still be deleted, also from an open menu
+    got.forEach(r => r.seen = F.head.now || '');
     if (!mine || next.length < F.pick.size) F.pick = new Set(next);
     sortFiles(at);
     if (mine || !next.length) return;
@@ -1927,13 +1928,14 @@ function busy(text, stop) {
 }
 const count = (n, one) => num(n, 0) + ' ' + (n === 1 ? one : one + 's');
 // Whoever deletes several things sees which ones, with their whole names
-const which = all => all.length > 1 && h('ul', { class: 'names', tabindex: 0 }, all.slice(0, 100).map(r => h('li', {}, safe(shownAs(r)))), all.length > 100 && h('li', {}, 'and ' + num(all.length - 100, 0) + ' more'));
+const nameList = (all, most = 1000) => h('ul', { class: 'names', tabindex: 0 }, all.slice(0, most).map(n => h('li', {}, safe(n))), all.length > most && h('li', {}, 'and ' + num(all.length - most, 0) + ' more'));
+const which = all => all.length > 1 && nameList(all.map(shownAs), 100);
 const what = all => all.length === 1 ? safe(shownAs(all[0])) : count(all.length, 'thing');
 
 // Deleting (`del`, and `gone` out of the recycle bin), putting back (`back`) and taking a deletion back (`undo`). Long lists go in several requests, but
 // with one `id`, so one Undo is for all of it. The NAS may ask something, and may have to leave some things where they are
 async function moving(word, path, names, more, show, signal) {
-  const all = { ok: true, undo: '', text: '', stopped: false, lost: false };
+  const all = { ok: true, undo: '', text: '', stopped: false, lost: false, place: '' };
   // Without a path these are things in the recycle bin
   const key = path ? 'name' : 'thing', back = /back|undo/.test(word);
   let before = 0;
@@ -1947,6 +1949,7 @@ async function moving(word, path, names, more, show, signal) {
     }
     before += name.length;
     all.undo = r.undo || all.undo;
+    all.place = r.place || all.place;
     if (r.ok) continue;
     all.ok = false;
     all.text ||= r.text || '';
@@ -1969,7 +1972,7 @@ function removeRows(all) {
     return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
       apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
   }
-  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = F.seen;
+  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = all[0].seen;
   const go = async how => {
     const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
@@ -2004,7 +2007,7 @@ async function putBack(all) {
   const at = begin(), b = busy('Putting back');
   const r = await moving('back', null, all.map(x => x[1]), {}, n => b.set(null, 'Putting back', n && count(n, 'file')));
   b.end();
-  r.ok ? say(what(all) + (all.length === 1 ? ' is back where it was.' : ' are back where they were.')) : say(r.text || 'Not everything is back.', 'warn');
+  r.ok ? say(what(all) + (all.length === 1 ? ' is back in ' + safe(r.place || all[0][6]) + '.' : ' are back where they were.')) : say(r.text || 'Not everything is back.', 'warn');
   at.again();
 }
 

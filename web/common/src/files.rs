@@ -71,12 +71,15 @@ pub enum Word {
     /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
     /// the others each file. Nothing if there is no recycle bin
     Deleted,
+    /// Where these things in a folder of the recycle bin were: `Entry` with the path of the folder, then one for each name. `dir` of the
+    /// first one: that is not certain
+    Home,
 }
 
-const WORDS: [Word; 16] = [
+const WORDS: [Word; 17] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
-    Word::Deleted,
+    Word::Deleted, Word::Home,
 ];
 
 /// What `Finish` does if the name is taken
@@ -110,6 +113,8 @@ pub struct Found {
     pub size: u64,
     /// `Walk`: the path below the place where it began
     pub name: Name,
+    /// `Deleted`: where it was, if that is not its path in the bin
+    pub home: Name,
     /// `Deleted`: the number of the person who did it, 0 if nobody knows
     pub who: u32,
     /// Only if the folder does not belong to the account of all shared files, so it may have rules of its own
@@ -290,6 +295,7 @@ impl Talk {
                 o.extend(e.size.to_be_bytes());
                 o.extend(e.who.to_be_bytes());
                 put(o, &e.name)?;
+                put(o, &e.home)?;
                 if let Some(f) = &e.folder {
                     put_folder(o, f);
                 }
@@ -347,7 +353,7 @@ impl Talk {
         Ok(match head[0] {
             b'e' => {
                 let [dir] = t.array()?;
-                let mut e = Found { dir: dir == 1, time: t.u64()? as i64, size: t.u64()?, who: t.u32()?, name: t.text()?, folder: None };
+                let mut e = Found { dir: dir == 1, time: t.u64()? as i64, size: t.u64()?, who: t.u32()?, name: t.text()?, home: t.text()?, folder: None };
                 if !t.0.is_empty() {
                     e.folder = Some(Box::new(take_folder(&mut t)?));
                 }
@@ -424,7 +430,7 @@ mod tests {
         assert_eq!(b.asked().unwrap(), q);
         let f = Folder { uid: 1, gid: 2, mode: 0o40770, acl: vec![1, 2, 3] };
         let all = [
-            Say::Entry(Found { dir: true, time: -5, size: 7, who: 9, name: b"\xff\0".into(), folder: Some(Box::new(f.clone())) }),
+            Say::Entry(Found { dir: true, time: -5, size: 7, who: 9, name: b"\xff\0".into(), home: b"\xfe".into(), folder: Some(Box::new(f.clone())) }),
             Say::Entry(Found::default()),
             Say::Sum(Sum { files: 1, folders: 2, bytes: u64::MAX }),
             Say::Moved(b"now".into(), b"".into(), u64::MAX),

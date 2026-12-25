@@ -531,6 +531,27 @@ r = last(ask("del", names=["Private"], how="gone"))
 ok(r["ok"] is False and "sub" in r["ask"] and os.path.exists(on_disk("Private", "sub", "deep")), "rules in a folder that would be gone for good: a question", r)
 ok(last(ask("del", names=["Private"], how="gone", sure="1"))["ok"] and not os.path.exists(on_disk("Private")), "and after a yes it is gone")
 
+# The rules change while something is in the bin: the next one goes to another place there, and still comes back to where it was
+put(b"1", "Own", "1"), put(b"2", "Own", "2"), put(b"3", "Own", "3")
+ours()
+do("folder", "access", SHARE, "Own", "robin=write", "dad=none")
+ask("del", "Own", names=["1"], how="bin")
+do("folder", "same", SHARE, "Own")
+ask("del", "Own", names=["2", "3"], how="bin")
+if os.path.exists(on_disk("Recycle bin", "Own (2)")):
+    if marks:
+        row = deleted()[SHARE + "/Own (2)/2"]
+        ok(row[5] == SHARE + "/Own/2", "the list says where it really was", row)
+        r = last(binned("back", ["Own (2)", "2"]))
+        ok(r == {"ok": True, "place": SHARE + "/Own"} and open(on_disk("Own", "2"), "rb").read() == b"2" and not os.path.exists(on_disk("Own (2)")), "back to where it was, whatever its place in the bin is called", (r, tree()))
+        os.removexattr(on_disk("Recycle bin", "Own (2)"), "trusted.feather-number")
+    r = last(binned("back", ["Own (2)", "3"]))
+    ok(r["ok"] is False and "It would go to " + SHARE + "/Own (2)," in r["ask"] and r["left"] == ["3"] and not os.path.exists(on_disk("Own (2)")), "if nobody knows it, there is a question that names the place", r)
+    r = last(binned("back", ["Own (2)", "3"], sure="1"))
+    ok(r == {"ok": True, "place": SHARE + "/Own (2)"} and open(on_disk("Own (2)", "3"), "rb").read() == b"3", "and after a yes it goes there", r)
+else:
+    ok(os.stat(on_disk("Recycle bin", "Own")).st_uid != 0, "the rules in this place are not the same as those of the folder", tree())
+
 # --- Slow and greedy ---
 os.makedirs(on_disk("many"))
 for i in range(300):
