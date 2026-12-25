@@ -5820,6 +5820,31 @@ def lost_list(s):
     check(s.b.read(place, 8) == good, "the new content was overwritten")
 
 
+@test("A disk goes away and comes back while nothing is written: it is in the mirror again by itself")
+def loose_and_quiet(s):
+    """md does not see that a disk is gone before it writes to it. It waited for the old name, and the state was "ok" with only one disk in use"""
+    n = s.mirror()
+    s.synced()
+    time.sleep(60)  # nothing is on its way any more
+    for one in ("sdb", "sda"):
+        there = set(n.sh("cd /sys/block; ls -d sd*").split())
+        one = one if one in there else (there - {"sda", "sdb"}).pop()
+        n.sh(f"echo 1 > /sys/block/{one}/device/delete")
+        check(n.wait(lambda: s.status()["state"] == "degraded", 30, 1), f"{one} is out, and nobody says it: {s.status()} {n.sh('dmesg | tail -20')}")
+        time.sleep(8)
+        n.sh(RESCAN)
+
+        def both():
+            disks = n.sh("cd /sys/block; ls -d sd*").split()
+            used = n.sh("cd /sys/block/md0/md; grep -l in_sync dev-*/state").split()
+            return len(disks) == 2 and sorted(used) == [f"dev-{d}2/state" for d in sorted(disks)]
+        check(n.wait(both, 90, 3), f"{one} is back, and not in use: {s.status()} {alerts(n)} {n.sh('cat /proc/mdstat; dmesg | grep md | tail')}")
+        check(s.status()["state"] == "ok" and s.status()["missing"] == 0 and "mirror:" not in alerts(n) and "failed-" not in alerts(n), f"{s.status()} {alerts(n)}")
+        time.sleep(30)
+    n.smb("mkdir After")
+    s.synced()
+
+
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
 def refusing_stripe(s):
     n = s.fresh("stripe")
