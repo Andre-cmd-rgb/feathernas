@@ -3,6 +3,7 @@
 """Single SMB3 requests to the file server, for what no normal client does. Needs impacket.
 
   smb_raw.py PORT USER%PASSWORD SHARE locks      a cancelled lock that somebody waits behind
+  smb_raw.py PORT USER%PASSWORD SHARE cancels    40 cancelled locks on one connection
   smb_raw.py PORT USER%PASSWORD SHARE sessions   how many times one connection can sign in
   smb_raw.py PORT USER%PASSWORD SHARE signing    requests with and without a signature
 Prints one line of JSON.
@@ -86,6 +87,25 @@ def locks(*who):
     return {"has": has, "wait": waits, "cancelled": cancelled, "unlock": a.answer()[0], "next": given}
 
 
+def cancels(*who):
+    """As Office does it all day long. Each answer has to grant a credit again, else the connection is over some time"""
+    a, b = (Client(*who) for _ in range(2))
+    fa, fb = (x.open("cancels.txt", 0x120089, 3) for x in (a, b))
+    a.lock(fa, EXCLUSIVE | NOW)
+    assert a.answer()[0] == 0
+    answers, credits = [], []
+    for _ in range(40):
+        mid = b.lock(fb, EXCLUSIVE)
+        status, p = b.answer()
+        if status == PENDING:
+            b.send(s3.SMB2_CANCEL, struct.pack("<HH", 4, 0), mid)
+            status, p = b.answer()
+        answers.append(status)
+        credits.append(p["CreditRequestResponse"])
+    b.send(s3.SMB2_ECHO, struct.pack("<HH", 4, 0))
+    return {"cancelled": answers.count(0xc0000120), "without_credits": credits.count(0), "others": sorted(set(answers) - {0xc0000120}), "after": b.answer()[0]}
+
+
 def sessions(port, user, password, _share):
     c = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=port, timeout=20, preferredDialect=s3.SMB2_DIALECT_302)
     n = 0
@@ -111,4 +131,4 @@ def signing(*who):
 
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
-    print(json.dumps({"locks": locks, "sessions": sessions, "signing": signing}[what](int(port), *login.split("%", 1), share)))
+    print(json.dumps({"locks": locks, "cancels": cancels, "sessions": sessions, "signing": signing}[what](int(port), *login.split("%", 1), share)))

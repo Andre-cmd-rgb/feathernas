@@ -350,12 +350,12 @@ class Neighbour(threading.Thread):
         t = t[:16] + struct.pack(">H", checksum(ip4(src) + ip4(dst) + struct.pack(">BBH", 0, 6, len(t)) + t)) + t[18:]
         self.send_ip(mac, src, dst, 6, t)
 
-    def connect_silently(self, target, src, port, count):
+    def connect_silently(self, target, src, port, count, first=30000):
         """Opens connections and says nothing on them, like a broken device."""
         self.mine.add(src)
         self.keep_open = True
         for i in range(count):
-            self.tcp(self.arp[target], src, 30000 + i, target, port, 5000 + i, 0, 2)
+            self.tcp(self.arp[target], src, first + i, target, port, 5000 + i, 0, 2)
             time.sleep(0.05)
         time.sleep(3)
         return len(self.open)

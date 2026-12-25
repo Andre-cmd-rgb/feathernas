@@ -3,9 +3,47 @@ wsd: read a request that arrives in pieces
 The reader of the HTTP header took it for granted that the first line is complete. And when more had to be fetched, it
 went on at the old place, although the rest had been moved to the start of the buffer. Both ended the program.
 
+Now the whole header is fetched before anybody looks at it, wherever it was cut, and then the body. The program does one
+thing at a time, so a request that is not there after about 2 seconds is given up.
+
 --- a/wsd.c
-+++ b/wsd.c
-@@ -901,6 +901,10 @@
++++ c/wsd.c
+@@ -885,12 +885,33 @@
+ }
+ 
+ /*
++ * More of a request that arrives in pieces. The program does one thing at a
++ * time, so a whole request gets WSD_RECV_SECS, however many pieces it has.
++ */
++#define WSD_RECV_SECS	2
++
++static time_t wsd_clock(void)
++{
++	struct timespec t;
++
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec;
++}
++
++static ssize_t wsd_recv_more(int fd, char *buf, size_t len, time_t start)
++{
++	if (wsd_clock() - start >= WSD_RECV_SECS)
++		return 0;
++	return recv(fd, buf, len, 0); /* waits for 1 s at most */
++}
++
++/*
+  * Validate HTTP POST header lines.
+  * Re-fill buffer with HTTP body.
+  * Return MIME error code.
+  */
+ static int wsd_parse_http_header(int fd, struct endpoint *ep,
+-				char *buf, size_t len, size_t bsize)
++				char *buf, size_t len, size_t bsize, time_t start)
+ {
+ #define __FUNCTION__	"wsd_pars_http_header"
+ 	size_t contentlength = 0;
+@@ -901,6 +922,10 @@
  	if (!endpointlen)
  		endpointlen = strlen(wsd_endpoint);
  
@@ -16,11 +54,85 @@ went on at the old place, although the rest had been moved to the start of the b
  	*eol = '\0';
  	if (strncmp(p, "POST /", 6) != 0) {
  		ep->errstr = __FUNCTION__ ": Only POST method supported";
-@@ -960,6 +964,7 @@
- 		}
- 		len += len2;
- 		buf[len] = '\0';
-+		p = buf; /* what was not read yet has moved there */
- 		goto again;
+@@ -917,7 +942,6 @@
+ 
+ 	p = eol + 2;
+ 
+-again:
+ #define HEADER_IS(p,h) (strncasecmp((p), (h), strlen((h))) ? NULL : (p) + strlen(h))
+ 	while (*p && (eol = strstr(p, "\r\n")) != p) {
+ 		const char *val;
+@@ -951,16 +975,9 @@
+ 	memmove(buf, p, len -= (p - buf));
+ 	buf[len] = '\0';
+ 
+-	if (!eoh) { /* Have not reached end of header. */
+-		ssize_t len2 = recv(fd, buf + len, bsize - len - 1, 0);
+-
+-		if (len2 <= 0) {
+-			ep->errstr = __FUNCTION__ ": Data receiving error";
+-			return 500;
+-		}
+-		len += len2;
+-		buf[len] = '\0';
+-		goto again;
++	if (!eoh) { /* wsd_recv() has waited for the rest */
++		ep->errstr = __FUNCTION__ ": The header is not complete";
++		return 400;
  	}
  
+ 	if (!contentlength) {
+@@ -974,11 +991,14 @@
+ 			return 500;
+ 		}
+ 
+-		ssize_t len2 = recv(fd, buf + len, contentlength - len, 0);
++		while (len < contentlength) {
++			ssize_t len2 = wsd_recv_more(fd, buf + len, contentlength - len, start);
+ 
+-		if (len2 < (ssize_t) (contentlength - len)) {
+-			ep->errstr = __FUNCTION__ ": Data receiving error";
+-			return 500;
++			if (len2 <= 0) {
++				ep->errstr = __FUNCTION__ ": Data receiving error";
++				return 500;
++			}
++			len += len2;
+ 		}
+ 	}
+ 
+@@ -1042,6 +1062,7 @@
+ 	socklen_t slen = (ep->family == AF_INET) ? sizeof sa.in : sizeof sa.in6;
+ 	int fd = ep->sock;
+ 	ssize_t len;
++	time_t start = wsd_clock();
+ 
+ 	if (ep->type == SOCK_STREAM) {
+ 		struct timeval to = { .tv_sec = 1, .tv_usec = 0};
+@@ -1068,6 +1089,17 @@
+ 
+ 	buf[len] = '\0';
+ 
++	/* The header may come in pieces, also in the middle of its first line */
++	while (ep->type == SOCK_STREAM && (size_t) len < sizeof buf - 1 &&
++	       strncmp(buf, "POST ", len < 5 ? len : 5) == 0 && !strstr(buf, "\r\n\r\n")) {
++		ssize_t len2 = wsd_recv_more(fd, buf + len, sizeof buf - 1 - len, start);
++
++		if (len2 <= 0)
++			break;
++		len += len2;
++		buf[len] = '\0';
++	}
++
+ 	{
+ 		char ip[_ADDRSTRLEN];
+ 		inet_ntop(sa.ss.ss_family, _SIN_ADDR(&sa), ip, sizeof ip);
+@@ -1075,7 +1107,7 @@
+ 	}
+ 
+ 	if (ep->type == SOCK_STREAM && strncmp(buf, "POST ", 5) == 0) {
+-		int status = wsd_parse_http_header(fd, ep, buf, len, sizeof buf);
++		int status = wsd_parse_http_header(fd, ep, buf, len, sizeof buf, start);
+ 
+ 		{
+ 			char ip[_ADDRSTRLEN];

@@ -11,7 +11,7 @@
 #      SKIP_BUILD=1 use the image from last time
 #
 # Needs on Debian or Ubuntu, besides what build.sh needs: qemu-system-arm smbclient openssh-client
-# openssl ccache gcc-arm-linux-gnueabi e2fsprogs mdadm fdisk dosfstools mtools exfatprogs ntfs-3g
+# openssl ccache gcc-arm-linux-gnueabi e2fsprogs mdadm fdisk dosfstools mtools exfatprogs ntfs-3g python3-impacket
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export PATH=$PATH:/usr/sbin:/sbin

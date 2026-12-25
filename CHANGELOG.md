@@ -32,8 +32,9 @@ What people who use or build featherNAS notice. The newest release is at the top
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
   longer needed for it.
 - **Every file transfer is signed now.** Windows 11 did that already, older clients that did not are slower than before.
-- **The file server** has eleven corrections from newer Linux. A connection without a login ends after 20 seconds, so that forgotten
-  ones do not take the places of others. There are no guest logins at all any more, also not by the name `nobody`.
+- **The file server** has twelve corrections from newer Linux. It is steadier when many connect at once: a connection without a login
+  ends after 20 seconds, or earlier if somebody else needs the place. A PC that takes back many lock requests, as Office does, keeps
+  its connection. There are no guest logins at all any more, also not by the name `nobody`.
 - An [installation guide](docs/install.md) from the backup of the flash memory to the setup in the browser.
 - One command each to check, build and test: `make check`, `make image`, `make test`.
 - The kernel scripts build in `~/.cache/feathernas`, like everything else.

@@ -1,7 +1,7 @@
-From 44f70c2d5043df6e78d16cf1f4647b98d7132818 Mon Sep 17 00:00:00 2001
+From d4d2cf453130424411154e100de845ff4259dde6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 01:43:03 +0000
-Subject: [PATCH 25/25] ksmbd: do not keep a connection on which nobody signs
+Subject: [PATCH 25/27] ksmbd: do not keep a connection on which nobody signs
  in
 
 "max connections" keeps the memory for clients small. But a connection counts
@@ -12,21 +12,27 @@ and nobody else could connect.
 - End a connection after 20 seconds without a login. Clients open a new one
   when they need it.
 - If all places are taken, a new connection gets the place of one on which
-  nobody is signed in: the oldest one of the address that has the most of
-  them. So a device with many of them makes room itself, and a login that
-  is under way elsewhere goes on. Connections with a login or with open
-  files are never touched.
+  nobody is signed in. The oldest one that has not said anything yet goes
+  first, as a client that signs in speaks at once. If there is none, it is
+  the oldest one of the address that has the most of them.
+- An address that has as many as it may have gives up one of its own in the
+  same way.
+
+Connections with a login or with open files are not chosen.
+
+For that, a connection is put into the list only when it is complete, with
+its transport.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
 ---
- fs/smb/server/connection.c    | 60 +++++++++++++++++++++++++++++++++++
- fs/smb/server/connection.h    |  4 +++
- fs/smb/server/transport_tcp.c | 13 ++++++--
- 3 files changed, 74 insertions(+), 3 deletions(-)
+ fs/smb/server/connection.c    | 78 +++++++++++++++++++++++++++++++++++
+ fs/smb/server/connection.h    |  4 ++
+ fs/smb/server/transport_tcp.c | 30 +++++++++-----
+ 3 files changed, 101 insertions(+), 11 deletions(-)
 
 diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
-index e8739b482b..a27a20b9dc 100644
+index e8739b482b..edbd36f6df 100644
 --- a/fs/smb/server/connection.c
 +++ b/fs/smb/server/connection.c
 @@ -156,6 +156,8 @@ struct ksmbd_conn *ksmbd_conn_alloc(void)
@@ -38,7 +44,7 @@ index e8739b482b..a27a20b9dc 100644
  	conn->total_credits = 1;
  	conn->outstanding_credits = 0;
  
-@@ -410,6 +412,57 @@ int ksmbd_conn_rdma_write(struct ksmbd_conn *conn,
+@@ -410,6 +412,75 @@ int ksmbd_conn_rdma_write(struct ksmbd_conn *conn,
  	return ret;
  }
  
@@ -51,35 +57,53 @@ index e8739b482b..a27a20b9dc 100644
 +
 +/**
 + * ksmbd_conn_make_room() - end a connection on which nobody is signed in
++ * @inet_hash:	only one of this address, or NULL for all
 + *
-+ * For a new connection when there are as many as allowed. It takes the oldest one
-+ * of the address that has the most of them, so that one device with many
-+ * connections makes room itself, and does not push out others who are just
-+ * signing in.
++ * For a new connection when there are as many as allowed.  The oldest one that
++ * has not said anything yet goes first: a client that signs in speaks at once.
++ * If there is none, it is the oldest one of the address that has the most.
 + *
 + * Return:	true if there was one
 + */
-+bool ksmbd_conn_make_room(void)
++bool ksmbd_conn_make_room(const unsigned int *inet_hash)
 +{
 +	struct ksmbd_conn *conn, *other, *found = NULL;
++	bool silent, found_silent = false;
 +	unsigned int count, most = 0;
 +	int bkt, bkt2;
 +
 +	down_read(&conn_list_lock);
 +	hash_for_each(conn_list, bkt, conn, hlist) {
++		if (inet_hash && conn->inet_hash != *inet_hash)
++			continue;
++		/*
++		 * A login can be finished at any moment, so @conn itself is
++		 * asked only once
++		 */
 +		if (!ksmbd_conn_waits_for_login(conn))
 +			continue;
-+		count = 0;
-+		hash_for_each(conn_list, bkt2, other, hlist)
-+			if (other->inet_hash == conn->inet_hash &&
-+			    ksmbd_conn_waits_for_login(other))
-+				count++;
-+		if (count > most ||
++		silent = ksmbd_conn_new(conn);
++		if (found && found_silent && !silent)
++			continue;
++		count = 1;
++		if (!silent)
++			hash_for_each(conn_list, bkt2, other, hlist)
++				if (other != conn &&
++				    other->inet_hash == conn->inet_hash &&
++				    ksmbd_conn_waits_for_login(other))
++					count++;
++		if (!found || silent != found_silent || count > most ||
 +		    (count == most && time_before(conn->born, found->born))) {
 +			most = count;
 +			found = conn;
++			found_silent = silent;
 +		}
 +	}
++	/*
++	 * Whoever is in the list still has its first reference: ksmbd_conn_free()
++	 * takes it out before it drops that one.  With ours, the connection and
++	 * its socket stay until ksmbd_conn_abort() is done.
++	 */
 +	ksmbd_conn_get(found);
 +	up_read(&conn_list_lock);
 +	if (!found)
@@ -96,7 +120,7 @@ index e8739b482b..a27a20b9dc 100644
  bool ksmbd_conn_alive(struct ksmbd_conn *conn)
  {
  	if (!ksmbd_server_running())
-@@ -424,6 +477,13 @@ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
+@@ -424,6 +495,13 @@ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
  	if (atomic_read(&conn->stats.open_files_count) > 0)
  		return true;
  
@@ -111,7 +135,7 @@ index e8739b482b..a27a20b9dc 100644
  	 * Stop current session if the time that get last request from client
  	 * is bigger than deadtime user configured and opening file count is
 diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
-index d6c116875b..7393b10e11 100644
+index d6c116875b..8ae2bd90df 100644
 --- a/fs/smb/server/connection.h
 +++ b/fs/smb/server/connection.h
 @@ -67,6 +67,9 @@ struct ksmbd_conn {
@@ -128,24 +152,62 @@ index d6c116875b..7393b10e11 100644
  extern struct rw_semaphore conn_list_lock;
  
  bool ksmbd_conn_alive(struct ksmbd_conn *conn);
-+bool ksmbd_conn_make_room(void);
++bool ksmbd_conn_make_room(const unsigned int *inet_hash);
  void ksmbd_conn_wait_idle(struct ksmbd_conn *conn);
  int ksmbd_conn_wait_idle_sess(struct ksmbd_conn *curr_conn,
  			      struct ksmbd_session *sess);
 diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
-index 83ccf9224d..85363174bc 100644
+index 83ccf9224d..3f5b58aa76 100644
 --- a/fs/smb/server/transport_tcp.c
 +++ b/fs/smb/server/transport_tcp.c
-@@ -223,7 +223,7 @@ static int ksmbd_kthread_fn(void *p)
+@@ -85,13 +85,14 @@ static struct tcp_transport *alloc_transport(struct socket *client_sk)
+ 	conn->inet_addr = inet_sk(client_sk->sk)->inet_daddr;
+ 	conn->inet_hash = ipv4_addr_hash(inet_sk(client_sk->sk)->inet_daddr);
+ #endif
+-	down_write(&conn_list_lock);
+-	hash_add(conn_list, &conn->hlist, conn->inet_hash);
+-	up_write(&conn_list_lock);
+-
+ 	conn->transport = KSMBD_TRANS(t);
+ 	KSMBD_TRANS(t)->conn = conn;
+ 	KSMBD_TRANS(t)->ops = &ksmbd_tcp_transport_ops;
++
++	/* Others may end it as soon as it is in the list */
++	down_write(&conn_list_lock);
++	hash_add(conn_list, &conn->hlist, conn->inet_hash);
++	up_write(&conn_list_lock);
+ 	return t;
+ }
+ 
+@@ -222,8 +223,8 @@ static int ksmbd_kthread_fn(void *p)
+ 	struct socket *client_sk = NULL;
  	struct interface *iface = (struct interface *)p;
  	struct ksmbd_conn *conn;
- 	int ret, inet_hash;
+-	int ret, inet_hash;
 -	unsigned int max_ip_conns;
-+	unsigned int max_ip_conns, active;
++	int ret;
++	unsigned int max_ip_conns, active, inet_hash;
  
  	while (!kthread_should_stop()) {
  		if (!iface->ksmbd_socket) {
-@@ -281,8 +281,15 @@ static int ksmbd_kthread_fn(void *p)
+@@ -267,22 +268,29 @@ static int ksmbd_kthread_fn(void *p)
+ 				max_ip_conns++;
+ #endif
+ 			if (server_conf.max_ip_connections <= max_ip_conns) {
+-				pr_info_ratelimited("Maximum IP connections exceeded (%u/%u)\n",
+-						    max_ip_conns, server_conf.max_ip_connections);
+ 				ret = -EAGAIN;
+ 				break;
+ 			}
+ 		}
+ 		up_read(&conn_list_lock);
+-		if (ret == -EAGAIN) {
++		if (ret == -EAGAIN && !ksmbd_conn_make_room(&inet_hash)) {
++			pr_info_ratelimited("Maximum IP connections exceeded (%u/%u)\n",
++					    max_ip_conns, server_conf.max_ip_connections);
+ 			/* Per-IP limit hit: release the just-accepted socket. */
+ 			sock_release(client_sk);
+ 			continue;
  		}
  
  skip_max_ip_conns_limit:
@@ -159,7 +221,7 @@ index 83ccf9224d..85363174bc 100644
 +			atomic_inc_return(&active_num_conn) : 0;
 +		if (active > server_conf.max_connections &&
 +		    (active > 2 * server_conf.max_connections ||
-+		     !ksmbd_conn_make_room())) {
++		     !ksmbd_conn_make_room(NULL))) {
  			pr_info_ratelimited("Limit the maximum number of connections(%u)\n",
  					    atomic_read(&active_num_conn));
  			atomic_dec(&active_num_conn);
