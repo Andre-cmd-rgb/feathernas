@@ -392,8 +392,8 @@ def the_file(l):
     T.check("do not belong together" in (e := l.ctl("vpn file", l.world.py(f"files({c}, 'r1') + files(customer(), 'r2')"), ok=False)), e)
     T.check("not a WireGuard" in l.ctl("vpn file", "rubbish", ok=False), "rubbish")
     T.check(l.n.ssh("ls /etc/feather/vpn.conf /etc/feather/torrents.network") == "", "a refused file left something behind")
-    l.load_part()  # the program that asks for our address
     l.customer = l.set_up("r1", "r2")
+    l.load_part()  # brings the program that asks for our address. With new files the service of the torrents begins anew, and closes it
     T.check(l.said == "", l.said)
     conf = l.n.sh("cat /etc/feather/vpn.conf; stat -c %a%u /etc/feather/vpn.conf")
     T.check(conf.endswith("6000") and conf.count("server = ") == 2, conf)
