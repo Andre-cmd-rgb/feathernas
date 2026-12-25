@@ -1284,7 +1284,7 @@ function sticks() {
   const when = last && new Date(last.at * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
     h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick' + (self ? ': ' : ' and press the copy button next to it: ') + 'what is new on it is copied to the NAS.'),
-    last && h('p', { class: 'last' }, !last.ok && icon('warn', '1rem'), ' ', when + ': ' + last.text),
+    last && h('p', { class: 'last gap' }, !last.ok && icon('warn', '1rem'), ' ', when + ': ' + last.text),
     all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
 }
 // A button that starts a job shows that it works until the job is over
