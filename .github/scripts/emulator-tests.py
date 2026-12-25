@@ -135,6 +135,9 @@ TESTS = {
     "update": (583, "boot disks settings update start"),
     "update_server": (330, "update web settings"),
     "downloads": (400, "parts files web network shares"),
+    "downloads_full": (500, "parts files web network shares disks"),
+    "downloads_disk": (700, "parts files web network shares disks watch"),
+    "downloads_many": (900, "parts files web network shares"),
     "update_between": (340, "boot settings update shares"),
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
@@ -408,9 +411,11 @@ def plan(out, sources):
         p["long"] = {n: now.get((n, want[n][:8]), "") for n in chosen if n in LONG}
         chosen = [n for n in chosen if n not in LONG]
     p["apart"] = [n for n in chosen if n in APART]
+    # These wait for the part "torrents", which takes long when it has changed. All others do not
+    p["torrents"] = [n for n in chosen if p["needs"].get(n) == "TORRENTS_IMAGE"]
     p["seconds"] = {n: seconds(n, known) for n in [*chosen, *p["long"]]}
     p["rank"] = ranks([*chosen, *p["long"]])
-    mine = sorted((n for n in chosen if n not in APART), key=lambda n: (p["rank"][n], -p["seconds"][n]))
+    mine = sorted((n for n in chosen if n not in APART and n not in p["torrents"]), key=lambda n: (p["rank"][n], -p["seconds"][n]))
     # What may be red first (see ranks), then the longest, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
     total = sum(p["seconds"][n] for n in mine)
     count = max(1, min(MOST, -(-total // (AIM * LANES)))) if mine else 0
@@ -422,7 +427,7 @@ def plan(out, sources):
     p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
+    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{', one for the older versions' if p['apart'] else ''}{', one for the downloads' if p['torrents'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
     for name, url in p["long"].items():
         print(f"  long       {name}" + (f", runs already: {url}" if url else ""))
     for name in chosen:
@@ -431,7 +436,7 @@ def plan(out, sources):
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
+            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\ntorrents={'true' if p['torrents'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
@@ -451,7 +456,7 @@ def run(p, job, image, work, out):
         with open(p, encoding="utf-8") as f:
             p = json.load(f)
     image, work, out = os.path.abspath(image), os.path.abspath(work), os.path.abspath(out)
-    names = p["apart"] if job == "apart" else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
+    names = p[job] if job in ("apart", "torrents") else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
     out, width = os.path.join(out, job), lanes()
     print(f"{len(names)} tests, {width} at a time", flush=True)
     os.makedirs(out, exist_ok=True)
