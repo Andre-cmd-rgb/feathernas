@@ -32,6 +32,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
 - If the NAS gets an answer about updates but finds no published version, the page says that, and not that the NAS needs internet.
+- **A USB stick is copied as soon as it is plugged in**, and only what is new on it. Each stick has one folder in "USB copies". What was changed or
+  deleted on the stick is kept, and every file is read back and compared. Only the owner can open the copies until they are given to
+  others. In the Settings: by itself, only with the button on the front, or never. Older copies, in folders with a date, stay as they are.
+- The folder "USB copies" is still shared after a restart, and one file that cannot be read no longer looks as if nothing was copied.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
 - **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
   folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays
