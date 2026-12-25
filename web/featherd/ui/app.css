@@ -632,6 +632,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .path a { padding: .1429rem .4286rem; margin-left: -.4286rem; border-radius: var(--r); color: var(--soft); font-weight: 400; text-decoration: none; transition: background var(--fast), color var(--fast); }
 .path a:hover { background: var(--fill); color: var(--text); }
 .path .pic { color: var(--soft); width: 1rem; height: 1rem; margin-left: -.2858rem; }
+.path h1:only-child { white-space: nowrap; }
 .path h1 { padding-left: .1429rem; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .path h1:first-child { padding: 0; }
 .pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -903,6 +904,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .files .list:not(.first, .same) .file .who { display: flex; margin: 0; text-overflow: clip; }
   .files .list:not(.first, .same) .file .who .pic { display: block; }
   .files .heads:not(.first) .who { visibility: hidden; }
+  /* The search beside them needs the room */
+  .acts:has(.seek:not([hidden])) { flex-wrap: nowrap; }
+  .acts:has(.seek:not([hidden])) #connect { width: var(--tall); padding: 0; font-size: 0; gap: 0; }
+  #connect .pic { margin: 0 !important; width: 1.143rem; height: 1.143rem; }
   .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 14.5rem; }
   .folders .where code { display: none; }
 }
