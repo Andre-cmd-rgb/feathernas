@@ -86,7 +86,7 @@ made_from() {
 	[ "$from" ] || from=versions.sh # without a file, find would take all
 	cat "$WORK/br/.config"
 	# shellcheck disable=SC2086 # a list
-	(cd "$tree" && find $from -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+	(cd "$tree" && find $from -type f ! -path '*/test/*' ! -path '*/tests/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
 }
 stamps=$WORK/br/made-from new=$WORK/made-from again=
 rm -rf "$new" && mkdir "$new"
