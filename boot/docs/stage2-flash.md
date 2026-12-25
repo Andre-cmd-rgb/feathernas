@@ -49,7 +49,7 @@ another way: a header in the flash that U-Boot uses up at the first start of a n
 | 0xf80000 | 256 KB | QTS | the first choice: empty means copy 1 |
 | 0xfc0000 | 256 KB | QTS | spare |
 
-An image has 5.7 MB today. **Above 6.5 MB, two copies do not fit.**
+An image has 5.8 MB today. **Above 6.5 MB, two copies do not fit.**
 
 Tested with a chip that loses its power at every step, or has a wrong bit or a bad block:
 

@@ -16,6 +16,8 @@ file sharing.
 | Sending without copying (`sendfile`) | 106.5 MB/s, 62 % idle | 118.0 MB/s, 81 % idle |
 | The web page, first byte to last | not measured | 17 ms, 21.8 KB |
 
+Later versions of the same day needed 40 to 51 s for a restart. Which ones, and how often it was measured, was not written down.
+
 Two things to keep in mind:
 - The memory is not a fair comparison: featherNAS had no disks set up and nothing to share yet.
 - Raw TCP has no disks and no file sharing in it. It is the most that a file copy could ever reach.

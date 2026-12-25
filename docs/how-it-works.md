@@ -1,6 +1,6 @@
 # How featherNAS works
 
-An overview. Each part links to the document with the details.
+An overview, for people who want to know what is inside. How to use the NAS is in the [guide](guide.md). Each part links to the document with the details.
 
 ## The box
 | | |

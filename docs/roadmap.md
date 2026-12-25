@@ -1,12 +1,23 @@
 # Roadmap
 
-What comes next, in this order. There are no dates.
+What is there, and what comes next, in this order. There are no dates.
 
-## Now: prove what is there
-1. Try on the real NAS what only the emulator has seen so far: the files in the browser, rules for single folders, the copy
-   button, the fan, a disk that is replaced.
-2. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
-3. Weeks of normal use without a surprise.
+## In 1.0
+A simple file server for one home:
+- shared folders for Windows, with a list of people for each, and rules for single folders
+- a mirror of two disks, or one large area, or two separate ones
+- one page for everything: files, people, disks, settings, and one recycle bin for 30 days
+- copies of USB sticks with the button on the front
+- signed updates after a click, and a way back to the version before
+
+What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
+
+## Next: prove what is there
+1. Try on the real NAS what only the emulator has seen so far: the copy button with USB sticks, the fan, disks that sleep, a disk that is
+   replaced, and an installation with a published version by the guide.
+2. Try other devices: a Mac, phones, and several computers at once.
+3. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
+4. Weeks of normal use without a surprise.
 
 ## Later, if it stays small
 - Warnings by e-mail or on the phone

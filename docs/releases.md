@@ -119,7 +119,8 @@ turns a tag into both, on GitHub and on the PC.
 1. In [CHANGELOG.md](../CHANGELOG.md), the part at the top must have the name of the release: `## v1.0.0`, not "Next". Without it, **Release** stops
    at once. A new "Next" begins with the next change.
 2. Every box under [Open before the next release](#open-before-the-next-release) must be ticked, and `main` must be green in **CI** and
-   **Image**, with that commit.
+   **Image**, with that commit. Neither runs for a commit that only changes documents, such as a tick or the name in the changelog. Then the
+   newest commit before it that has runs counts, and **Documents** must be green on the last one.
 3. Tag it on the owner's PC. The first line of the text is what the NAS shows as news, at most 130 plain letters:
 
        git tag -a v1.0.0 -m "The first version for everybody"

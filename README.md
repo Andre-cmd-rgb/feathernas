@@ -37,17 +37,20 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
    be nothing you can do.
 3. **The web page has no encryption.** Someone who can listen in on your network can read your password while you
    sign in. Use it at home only.
-4. **Never open ports 80 or 445 in your router.** The NAS does not belong on the internet.
+4. **The NAS does not belong on the internet.** Open no port for it in your router, above all not 80 and 445.
 5. **A mirror is not a backup.** It helps when a disk dies. It does not help when you delete a file, or when the
    NAS is stolen. Keep another copy somewhere else.
-6. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It installs nothing without a
+6. **Wait a minute before you delete the original or cut the power.** A file that was copied in the last minute before a power cut can be
+   missing or empty, although Windows showed no error. And if a disk does not answer any more, copies can stand still for some minutes: do
+   not unplug the NAS then.
+7. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It installs nothing without a
    click. It also gets the time from pool.ntp.org.
-7. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
+8. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
    page is there, anybody in your network can erase the disks **without a password**. So install featherNAS with a
    cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear
    during the installation, when you ask for it, when no disk with featherNAS is in the NAS, and when the start program cannot
    read one, for example because it is dying. Then it comes back at every start: pull out the dying disk.
-8. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
+9. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
    it, it takes the featherNAS disk for a new one and erases it without asking.
    [Wipe the old disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 
@@ -116,7 +119,7 @@ have to pull the disk out. All known cases are in the
 [failure table](boot/docs/boot-design.md#failure-table).
 
 To install, read the [installation guide](docs/install.md) from top to bottom before the first
-command. It has been done on one NAS so far.
+command. It has been done on one NAS so far. What you can do with the NAS afterwards is in the [guide](docs/guide.md).
 
 ## Try the page without a NAS
 On Windows, macOS or Linux, with [Rust](https://rustup.rs):
@@ -165,7 +168,7 @@ featherNAS: a published release does it as well, from v1.0.0 on.
 ## What is where
 | Folder | What is in it |
 |---|---|
-| [docs/](docs/how-it-works.md) | [installation](docs/install.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
+| [docs/](docs/guide.md) | [guide for every day](docs/guide.md), [installation](docs/install.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md), [parts from others and their licences](docs/licences.md) |
 | [boot/](boot/README.md) | how the NAS starts, the install scripts, and the way back to QNAP |
 | [kernel/](kernel/README.md) | settings and patches for Linux 6.18 |
 | [rootfs/](rootfs/README.md) | the system: programs, start scripts, signing of updates |
@@ -184,11 +187,11 @@ Found a hole? [SECURITY.md](SECURITY.md). Want to help? [CONTRIBUTING.md](CONTRI
 - [DrMeosch/ts219p-kernel](https://github.com/DrMeosch/ts219p-kernel): facts about the board.
 - qcontrol by Martin Michlmayr and Ian Campbell: how to talk to the chip that runs the fan and the lights.
 - The authors of Linux, ksmbd and ksmbd-tools, Buildroot, BusyBox, musl, mdadm, e2fsprogs, nftables, dropbear,
-  wsdd2, mdnsd, Monocypher and the RustCrypto crates. Patches that come from others name their authors.
+  wsdd2, mdnsd, Monocypher, the RustCrypto crates and [all other parts](docs/licences.md). Patches that come from others name their authors.
 
 ## Licence
 - Our own code: GPL-2.0, or any later version ([LICENSE](LICENSE)). A file with an SPDX line of its own follows that
   line: some tools in `bench/` are GPL-2.0 only.
 - The kernel patches in `kernel/patches/`: GPL-2.0 only, like Linux itself.
-- An image also contains the programs named above, under their own licences. Every release has their source and
-  licence texts in one file, `feathernas-<version>-sources.tar`.
+- An image also contains parts from others, under their own licences: [the list](docs/licences.md). Every release has the source and the
+  licence text of all of them in one file, for example `feathernas-v1.0.0-sources.tar`.

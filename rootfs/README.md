@@ -43,7 +43,7 @@ are in `patches-ksmbd-tools/`. `patches-ksmbd-tools/test/run.sh` tries them on t
 **musl, not glibc.** The whole C library is 0.69 MB, and nothing in the image needs glibc.
 
 **BusyBox init and runit, not systemd.** Debian's `systemd` package alone unpacks to 12.7 MB, our whole root file
-system to 6.1 MB. What we need is small: start programs, restart them when they die, stop them in order.
+system to 6.6 MB. What we need is small: start programs, restart them when they die, stop them in order.
 `runsv` does that and is part of BusyBox, which is there anyway.
 
 **Everything in RAM, no overlay, no squashfs.** An unpacked system costs RAM once, but no program ever has to
@@ -96,23 +96,23 @@ disks in the background → `healthy`. SSH and the web page do not wait for the 
 | data disks do not start | everything else runs, red light, message on the page, file server stays off |
 
 ## Sizes
-The image for the NAS is **5,564,416 bytes**, less than half of the 14 MB that are there for it. The kernel
-alone is 3,586,048 bytes of it. Root file system by component, in bytes:
+The image for the NAS had **5,805,056 bytes** on 25 December 2026 (commit c3768da), less than half of the 14 MB that are there for it. Root file system by
+component, in bytes:
 
 | Component | Unpacked | Compressed alone |
 |---|---|---|
-| C library (musl) | 685,736 | 315,720 |
-| BusyBox: init, supervision, shell, DHCP, time | 805,396 | 329,364 |
-| ksmbd-tools with the parts of glib and libnl it uses | 441,816 | 105,844 |
-| mdadm | 467,752 | 179,272 |
-| mke2fs and e2fsck with libraries | 1,020,500 | 352,568 |
-| nftables | 811,496 | 227,192 |
-| dropbear (SSH) | 256,396 | 99,592 |
-| Name discovery (wsdd2, mdnsd) | 60,940 | 20,896 |
-| Board daemon and `feather-tool` | 47,860 | 20,308 |
-| Web page (`featherd`) | 625,140 | 262,360 |
-| Web helper (`feather-ctl`) | 697,588 | 266,100 |
-| **Root file system, everything** | **6,055,301** | **2,000,648** |
+| C library (musl) | 685,736 | 315,624 |
+| BusyBox: init, supervision, shell, DHCP, time | 805,396 | 329,624 |
+| ksmbd-tools with the parts of glib and libnl it uses | 446,000 | 106,452 |
+| mdadm | 467,752 | 179,180 |
+| mke2fs and e2fsck with libraries | 1,020,500 | 352,584 |
+| nftables | 811,496 | 227,064 |
+| dropbear (SSH) | 256,396 | 99,548 |
+| Name discovery (wsdd2, mdnsd) | 60,944 | 21,104 |
+| Board daemon and `feather-tool` | 51,976 | 21,328 |
+| Web page (`featherd`) | 862,108 | 411,772 |
+| Web helper (`feather-ctl`) | 906,804 | 341,612 |
+| **Root file system, everything** | **6,583,317** | **2,241,120** |
 
 `build.sh` writes this table for every build to `$OUT/sizes.txt`.
 

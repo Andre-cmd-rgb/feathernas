@@ -63,7 +63,7 @@ those whose path is not inside `/srv/data/` or `/srv/data2/`: they are removed a
 `smb3 encryption` is `disabled` unless the kernel has the `dataplane` patches (`uname -r` contains `+dataplane`): without
 them, encrypted transfers are not safe on this processor.
 `/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
-names of USB copies. None = UTC.
+names of USB copies and for the times in messages. None = UTC, and nothing on the page sets it: it has to be written by hand.
 
 ## Network and name
 | Command | Does |
@@ -203,7 +203,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 | `/etc/feather/claimed` | the first login is new: for how long, and accounts, access and small settings from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
 | `/run/feather/healthy` | exists once this start is confirmed good |
-| `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21` |
+| `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21`, in a published version also `RELEASE=v1.0.0` |
 
 ## Updates: the whole image
 | Command | Does |
@@ -211,7 +211,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 | `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","release":"v0.8","bytes":6900000,"notes":"one line","worked":<unix time>,"failing":0}`; `worked`: the last check that really reached the server, 0 = never; `failing`: since when it fails, 0 = it works. Both survive a restart (stored when they turn, or weekly). Empty version = nothing newer. Also runs once a day. If the answer is not from featherNAS: it counts as failed, exit 1 and a sentence on stderr, after the JSON; with a wrong signature also `/run/feather/alerts/update` |
 | `update install` | downloads that version, then as below |
 | `update install FILE` | checks signature and version, writes the other slot, reads it back, arms one trial start. Then call `/sbin/reboot` |
-| `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
+| `update status` | JSON: `{"running":"2026.12.24","release":"v1.0.0","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
 | `update rollback` | the next start uses the other version |
 
 `/etc/feather-update.pub` holds one public key per line; a signature from any of them is good. The download runs as the user `feather-net` and ends after 14 MB.
