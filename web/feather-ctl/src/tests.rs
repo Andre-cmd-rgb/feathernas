@@ -835,7 +835,7 @@ mod with_programs {
 
     /// Accounts, access and settings, and what is told about them
     fn everything(t: &Tree) -> Vec<Option<String>> {
-        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group"]
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group"]
             .iter()
             .map(|f| t.0.read(f))
             .collect()
@@ -864,6 +864,7 @@ mod with_programs {
         t.run("share|add|New|eva=write", "").unwrap();
         t.run("look|midnight", "").unwrap();
         t.run("name|other", "").unwrap();
+        t.run("usb|when|button", "").unwrap();
         assert!(everything(&t) != before);
         let _ = fs::remove_file(t.0.path("/calls"));
         assert!(!press(&t, 1100, 1, 5));
