@@ -19,6 +19,16 @@ async function test() {
 		const with2 = shown(W, '.file[role=option] b')[0].clientWidth; ok(with2 >= (w < 900 ? 160 : 200), name + 'also if a folder has rules of its own', with2); ok(line(), name + 'and a row is still one line'); const who = shown(W, '.file[role=option] .who')[0]; ok(/dad/.test(who.textContent) && who.getBoundingClientRect().width > 15, name + 'and that can be seen', who.textContent);
 		run('rowMenu(1, { clientX: 300, clientY: 200 })'); await wait(100); const title = shown(W, '.menu > b')[0]; ok(title && title.textContent === '2026-08-14 Holiday 0000.jpg' && !cut(title), name + 'the menu says the whole name of what it is about', title?.textContent);
 	}));
+	// With and without a folder that has rules of its own: the list has other columns then
+	const apart = (W, r) => { const l = [...r.children].filter(e => e.checkVisibility()).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); const q = e.matches('svg, button') ? e.getBoundingClientRect() : x.getBoundingClientRect(), b = e.getBoundingClientRect(); return { left: Math.max(q.left, b.left), right: Math.min(q.right, b.right), top: q.top, bottom: q.bottom, is: e.className.baseVal ?? (e.className || e.tagName) }; }).filter(q => q.right > q.left); return l.flatMap((a, i) => l.slice(i + 1).filter(b => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 2 && b.top < a.bottom - 2).map(b => a.is + ' on ' + b.is)); };
+	await one('names on a phone', () => windows([320, 390, 430, 600, 744, 820], async ({ W, nas, open }, name, w) => {
+		nas.state.conf.can_rules = true; nas.live.rev += 'n'; await wait(2300); const t = new Date(); t.setDate(t.getDate() - 1); t.setHours(20, 48);
+		for (const [what, more] of [['without', []], ['with', [['d', 'For dad', T0, 0, own]]]]) {
+			nas.files = () => [head(), ...more, ['d', 'Holidays', t / 1000, 0], ...similar(2), ['f', 'x'.repeat(90) + '.mp4', t / 1000, 999e6], { ok: true }]; await open('folders'); await open('folders/Photos'); await wait(250);
+			const rows = shown(W, '.file[role=option]'), room = Math.min(...rows.map(r => r.querySelector('b').clientWidth)), at = `${name}${what} rules of its own in the folder, `, list = W.document.getElementById('files'); ok(rows.length === 4 + more.length && list.matches('.same') === !more.length && room >= (w < 700 ? w - 170 : 150), at + 'a name has room', room);
+			const bad = rows.flatMap(r => apart(W, r)); ok(!bad.length, at + 'no column lies on another', bad); if (w < 700) ok(rows.every(r => r.scrollWidth <= r.clientWidth && r.querySelector('.when').getBoundingClientRect().top > r.querySelector('b').getBoundingClientRect().top + 9), at + 'the date is below the name');
+		}
+	}));
 	// At the same time, they do not need the keyboard
 	await Promise.all([
 		one('dates', () => windows([744, 1280], async ({ W, nas, open }, name) => {
