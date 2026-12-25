@@ -779,6 +779,84 @@ fn the_bin_keeps_private_things_private() {
     assert_eq!(n.tree("Photos/Rules"), ["a", "b"]);
 }
 
+/// `Own` has other rules than before, so its place in the bin is `Own (2)`. That is not the place of a real `Own (2)`
+#[test]
+fn a_number_from_the_bin_goes_away_again() {
+    if !is_root() {
+        return;
+    }
+    let n = Nas::new("number");
+    let give = |p: &str, uid| std::os::unix::fs::chown(n.at(p), Some(uid), None).unwrap();
+    let delete = |dir: &str, f: &str, uid| {
+        n.put(&format!("Photos/{dir}/{f}"), f);
+        give(&format!("Photos/{dir}"), uid);
+        crate::files::prepare_bin(&n.0, "Photos", dir).unwrap();
+        n.delete("Photos", dir, &[f], true).1.unwrap();
+    };
+    let list = || {
+        let (v, r) = n.ask(&ask(Word::Deleted, "Photos", ""));
+        r.unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let mut v: Vec<_> = v.iter().filter_map(|s| if let Say::Entry(e) = s { Some((text(&e.name), text(&e.home))) } else { None }).collect();
+        v.sort();
+        v
+    };
+    let home = |path: &str, name: &str| {
+        let (v, r) = n.ask(&Ask { names: vec![name.into()], ..ask(Word::Home, "Photos", path) });
+        r.unwrap();
+        let v: Vec<_> = v.iter().filter_map(|s| if let Say::Entry(e) = s { Some((e.dir, String::from_utf8_lossy(&e.name).into_owned())) } else { None }).collect();
+        (v[0].1.clone(), v[1].1.clone(), !v[0].0)
+    };
+    let own = |a: &str, b: &str, certain| (a.to_string(), b.to_string(), certain);
+    delete("Own", "a", 1234);
+    delete("Own", "b", 0);
+    delete("Own (2)", "c", 0);
+    delete("Own", "d", 0);
+    assert_eq!(n.tree("Photos/Recycle bin").into_iter().filter(|p| !p.ends_with('/')).collect::<Vec<_>>(), ["Own (2) (2)/c", "Own (2)/b", "Own (2)/d", "Own/a"]);
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(list(), [row("Own (2) (2)/c", "Own (2)/c"), row("Own (2)/b", "Own/b"), row("Own (2)/d", "Own/d"), row("Own/a", "")]);
+    assert_eq!(home("Recycle bin/Own (2)", "b"), own("Own", "b", true));
+    assert_eq!(home("Recycle bin/Own (2) (2)", "c"), own("Own (2)", "c", true));
+    // Without the note, as from an older version
+    let bin = feather_common::kernel::Dir::top(&n.at("Photos/Recycle bin")).unwrap();
+    crate::marks::number(&bin, b"Own (2)", false);
+    assert_eq!(home("Recycle bin/Own (2)", "b"), own("Own (2)", "b", true), "there is a folder with this name");
+    fs::remove_dir(n.at("Photos/Own (2)")).unwrap();
+    assert_eq!(home("Recycle bin/Own (2)", "b"), own("Own (2)", "b", false), "nobody knows it");
+    assert_eq!(home("Recycle bin", "Own (2)"), own("", "Own (2)", false));
+    // A name with a number that nothing else has
+    n.put("Photos/Copy (2)/x", "x");
+    n.delete("Photos", "", &["Copy (2)"], true).1.unwrap();
+    assert_eq!(home("Recycle bin", "Copy (2)"), own("", "Copy (2)", true));
+
+    // Whole folders. The note goes along, and is gone when the folder is back
+    let n = Nas::new("number2");
+    let give = |p: &str, uid| std::os::unix::fs::chown(n.at(p), Some(uid), None).unwrap();
+    n.put("Photos/Trip/1", "1");
+    give("Photos/Trip", 1234);
+    n.delete("Photos", "", &["Trip"], true).1.unwrap();
+    n.put("Photos/Trip/2", "2");
+    n.delete("Photos", "", &["Trip"], true).1.unwrap();
+    let bin = feather_common::kernel::Dir::top(&n.at("Photos/Recycle bin")).unwrap();
+    assert_eq!((crate::marks::is_numbered(&bin, b"Trip"), crate::marks::is_numbered(&bin, b"Trip (2)")), (Some(false), Some(true)));
+    n.back("Recycle bin/Trip (2)", "Trip", false).unwrap();
+    let top = feather_common::kernel::Dir::top(&n.at("Photos")).unwrap();
+    assert_eq!((n.text("Photos/Trip/2").as_str(), crate::marks::is_numbered(&top, b"Trip")), ("2", Some(false)));
+    // The folder around two of them is gone, so it comes back as a whole, and they are one again
+    let n = Nas::new("number3");
+    let bin_it = |f: &str, mode| {
+        n.put(&format!("Photos/Around/Own/{f}"), f);
+        fs::set_permissions(n.at("Photos/Around/Own"), fs::Permissions::from_mode(mode)).unwrap();
+        n.delete("Photos", "Around/Own", &[f], true).1.unwrap();
+    };
+    bin_it("a", 0o775);
+    bin_it("b", 0o770);
+    fs::remove_dir_all(n.at("Photos/Around")).unwrap();
+    assert!(n.has("Photos/Recycle bin/Around/Own (2)/b"));
+    n.back("Recycle bin/Around", "Around", false).unwrap();
+    assert_eq!(n.tree("Photos/Around"), ["Own/", "Own/a", "Own/b"]);
+}
+
 /// Somebody has once decided who may use a folder. The page has to know it before that is gone
 #[test]
 fn finds_rules_inside() {
