@@ -742,6 +742,53 @@ def spare_cases(b):
     time.sleep(6)
     check("  and nothing writes into it later (%.0f s)" % took, same("one", "b", big2) and same("two", "b", big2) and flags("one") == flags("two") == ("FN2+", "FN1+") and
           b.power_on()[1] == 2 and b.ctl("good") == 0 and b.state().endswith("other=v1"), b.out)
+    # As in the first setup: the start was confirmed a minute ago, and now the disks are set up
+    def ways():
+        """what waits or copies: numbers of the processes in this box"""
+        out = []
+        for p in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if os.readlink("/proc/%s/root" % p) == os.path.realpath(R) and b"boot-ctl spare" in open("/proc/%s/cmdline" % p, "rb").read():
+                    out.append(int(p))
+            except OSError:
+                pass
+        return out
+
+    def whole():
+        return flags("one") == flags("two") == ("FN1+", "FN2+") and same("one", "b", big) and same("two", "b", big) and same("one", "a", big) and same("two", "a", big)
+    fresh(big)
+    b.power_on(), b.ctl("good", env=slow)
+    until(copying), time.sleep(3)
+    check("boot-ctl disk in the middle of a copy: stops it, and nobody would start the half of it", b.ctl("disk sda", env=slow) == 0 and not copying() and
+          flags("one") == flags("two") == ("FN1+", "") and not any(slot(n, "b").startswith(big[:4]) for n in ("one", "two")), b.out)
+    check("  the copy begins again by itself, and is complete", until(whole, 90), (flags("one"), flags("two")))
+    until(lambda: not ways())
+    fresh(big)
+    b.power_on(), b.ctl("good")
+    holds = subprocess.Popen(["flock", R + "/run/feather/boot-ctl.lock", "sleep", "5"])
+    time.sleep(0.3)
+    t0 = time.time()
+    b.ctl("spare", env=dict(slow, SPARE_PAUSE="0"))
+    check("a copy that finds the lock taken: waits in the background, nobody waits for it", time.time() - t0 < 3 and flags("one")[1] == "" and holds.poll() is None, b.out)
+    check("  and comes when the other one has ended", "comes later" in b.out and until(whole), (flags("one"), flags("two"), b.out))
+    holds.wait(), until(lambda: not ways())
+    fresh(big)
+    b.power_on(), b.ctl("good")
+    holds = subprocess.Popen(["flock", R + "/run/feather/boot-ctl.lock", "sleep", "3"])
+    time.sleep(0.3)
+    b.ctl("spare", env=dict(slow, SPARE_TRY="30"))
+    check("  but not for ever", "is not made" in b.out and not ways(), (b.out, ways()))
+    holds.wait()
+    for d in ("sda", "sdb", "sda"):
+        b.ctl("disk " + d, env=dict(slow, SPARE_WAIT="4", SPARE_PAUSE="0"))
+    check("three times boot-ctl disk: only one waits", len(ways()) == 1, ways())
+    check("  and makes the copy", until(whole))
+    until(lambda: not ways())
+    fresh(big, confirm=False)
+    before = area("one"), area("two")
+    check("boot-ctl disk in a trial: no copy is planned", b.ctl("disk sda", env=slow) == 0 and not ways(), (b.out, ways()))
+    time.sleep(3)
+    check("  and none is made", (flags("one")[1], flags("two")[1]) == ("", "") and slot("one", "b") == slot("two", "b") == before[0][at["SLOT_b"] * 512:][:len(v1)], b.out)
     for cmd, want in (("rescue", ("QTS",)), ("good", ("OURS", 1, True, "a"))):
         fresh(big)
         b.power_on(), b.ctl("good", env=slow)
