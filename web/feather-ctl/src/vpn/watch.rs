@@ -205,7 +205,7 @@ fn mark(t: &Tunnel, to: &Peer) -> String {
 /// The lock of the service of the torrents, if there is no program of it and none that is about to start: that one has chosen its numbers
 /// already. As long as it is held, none begins
 fn quiet(env: &Env) -> Option<fs::File> {
-    env.try_lock("torrents").ok().flatten().filter(|_| programs(env).is_empty())
+    super::lock_of_torrents(env).filter(|_| programs(env).is_empty())
 }
 
 /// Has anybody behind the mark that stands there now seen the numbers of the torrent program? `answered`: what the kernel says since the
