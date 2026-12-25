@@ -152,10 +152,10 @@ The page cuts long lists of names into several requests, each under 120 KB.
 
 The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
 cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once. If
-folders with rules of their own are left, the result of the job is `{"ask":"...?","bins":["Films"]}`: the question, and the shared folders that it is
-about. After a yes the page sends `bin empty sure Films`. That deletes only the folders with rules that the last question was about, and only
-there: the question may be answered hours later, or on another page. If such a folder came later or has changed since, or if somebody has set the
-clock, it stays and there is another question. Without `bins` there is no button.
+folders with rules of their own are left, the result of the job is `{"ask":"...?","bins":["Films"],"question":"1798200000123456789"}`: the question, the
+shared folders that it is about, and its number. After a yes the page sends `bin empty sure 1798200000123456789 Films`. That deletes only the folders with rules that the last question was about, and only
+there: the question may be answered hours later, or on another page. If such a folder came later, if it or a folder around it has changed since, if there was another
+question, or if somebody has set the clock, it stays and there is another question. Without `bins` or `question` there is no button.
 
 ### Deleting, and taking it back
 **One deletion is one Undo**, however many requests it takes and also after Cancel. For this the page makes up the `id`, 32 hex digits

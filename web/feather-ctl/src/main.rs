@@ -38,7 +38,7 @@ Shared folders
   share bin NAME on|off                  recycle bin
   share empty-bin NAME [sure]             sure: also folders with rules of their own
   bin empty                               the same in all shared folders
-  bin empty sure NAME...                  in these, only the folders with rules of their own
+  bin empty sure QUESTION NAME...         in these, only the folders with rules that this question was about
 Folders in them, PATH such as Holidays/2026
   folder access NAME PATH [USER=none|read|write ...]     rules of its own, others get none
   folder same NAME PATH                  the same as the folder above

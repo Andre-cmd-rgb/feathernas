@@ -781,8 +781,12 @@ const head = (title, text, action, sign) => h('div', { class: 'top' }, h('div', 
 
 // Work in progress and its result, on every page
 let job = null;
+// The open question about folders with rules, and which job has asked it
+let asking = null;
 function strip() {
   const j = live?.job, on = j?.state === 'run';
+  // A yes counts only for the last question, so an older one is closed
+  if (asking && asking[0] !== j?.at) { asking[1].shut(); asking = null; }
   // The speed of a disk is shown where it was asked for
   const none = !j || !j.text || (j.name === 'speed' && (!on || page === 'disks')) || (!on && store.get('seen') === j.at);
   if (none || job?.at !== j.at || job.on !== on || !job.el.isConnected) {
@@ -791,9 +795,9 @@ function strip() {
     if (none) return;
     // Folders with rules of their own are not deleted from the recycle bin without a yes. The question waits until somebody has time for it
     // The NAS says which bins it is about: this may be another page than the one that has begun, or the same after a reload
-    const { ask, bins } = j.name === 'bin' && j.result || {}, more = ask && bins?.length && ['Delete as well', () => {
+    const { ask, bins, question } = j.name === 'bin' && j.result || {}, more = ask && question && bins?.length && ['Delete as well', () => {
       store.set('seen', j.at);
-      sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', ...bins]), true);
+      asking = [j.at, sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', question, ...bins]), true)];
     }];
     const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
       : say(j.text, j.state === 'failed' ? 'bad' : ask ? 'info' : 'good', true, more);

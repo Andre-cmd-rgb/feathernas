@@ -396,7 +396,7 @@ impl Demo {
         let (mut gone, mut stay, mut about) = (0, vec![], vec![]);
         let (bins, sure) = match cmd {
             Cmd::ShareEmptyBin { name, sure } => (vec![name.clone()], *sure),
-            Cmd::BinEmpty { sure } if !sure.is_empty() => (sure.clone(), true),
+            Cmd::BinEmpty { sure: Some((_, names)) } => (names.clone(), true),
             Cmd::BinEmpty { .. } => (self.lock().bins.clone(), false),
             _ => (vec![], false),
         };
@@ -454,11 +454,11 @@ impl Demo {
                     [] => (format!("The recycle bin is empty. {gone} deleted."), Json::Null),
                     [one] => (
                         format!("{gone} deleted from the recycle bin. {one} has rules of its own and is still there."),
-                        obj! { "ask": Json::Str(format!("{one} has rules of its own for who can use it. Delete it for good as well?")), "bins": Json::Arr(about) },
+                        obj! { "ask": Json::Str(format!("{one} has rules of its own for who can use it. Delete it for good as well?")), "bins": Json::Arr(about), "question": Json::str("1") },
                     ),
                     all => (
                         format!("{gone} deleted from the recycle bin. These folders have rules of their own and are still there: {}.", all.join(", ")),
-                        obj! { "ask": Json::Str(format!("These folders have rules of their own for who can use them: {}. Delete them for good as well?", all.join(", "))), "bins": Json::Arr(about) },
+                        obj! { "ask": Json::Str(format!("These folders have rules of their own for who can use them: {}. Delete them for good as well?", all.join(", "))), "bins": Json::Arr(about), "question": Json::str("1") },
                     ),
                 };
                 work(i, "bin", "Emptying the recycle bin", 3, false, &said, result, |_| ())
