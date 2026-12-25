@@ -13,7 +13,7 @@ port=${PORT:-10445}; modes=${MODES:-off sign encrypt}
 tmp=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 fail=0; M=1048576; keep=${KEEP:-/tmp/stress-keep} hostdir=${WORK:-$HOME/.cache/feathernas/transfer}/host
 # One command at a time, the machine has only one mailbox
-g() { flock "$tmp/lock" bash "$here/run-emu.sh" do "$*"; }
+g() { flock "$tmp/lock" bash "$here/run-emu.sh" "do" "$*"; }
 smb() { local mode=$1 p=$2; shift 2; timeout $((${LIMIT:-300} * ${SLOW:-1})) smbclient //127.0.0.1/data -p "$p" -U test%test -m SMB3_11 --client-protection="$mode" -t $((120 * ${SLOW:-1})) -c "$*" 2>&1; }
 sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 bad() { echo "  FAILED: $*"; fail=1; }
