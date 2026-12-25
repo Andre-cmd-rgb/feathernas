@@ -87,8 +87,8 @@ mod tests {
 
     #[test]
     fn refuses_the_same_names_as_the_nas() {
-        let list = names::USER_RESERVED.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
-        assert!(include_str!("../ui/app.js").contains(&format!("const RESERVED = [{list}];")));
+        let list = names::USER_RESERVED.join(" ");
+        assert!(include_str!("../ui/app.js").contains(&format!("const RESERVED = '{list}'.split(' ');")));
     }
 
     #[test]
