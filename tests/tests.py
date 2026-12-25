@@ -5202,8 +5202,8 @@ def quiet_network(s):
     # The router is off, and its lease is over during the first seconds. That may be in the log
     replug(n, [])
     quiet("no router", 180, 75)
-    replug(n, [emu.Router("0.0.0.0", "192.168.77.1")])
-    quiet("a router that gives 0.0.0.0", 60, 60)
+    replug(n, [emu.Router("0.0.0.0", "192.168.77.1"), emu.Router("127.0.0.1", "192.168.77.2")])
+    quiet("two routers that give 0.0.0.0 and 127.0.0.1", 60, 60)
     # The same while the lease of another router still runs. Its address stays
     arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1")]))
     replug(n, [emu.Router("0.0.0.0", "192.168.77.2")])
