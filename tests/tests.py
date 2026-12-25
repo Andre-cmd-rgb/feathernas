@@ -6506,6 +6506,20 @@ def usb_press(s):
     check(n.wait(lambda: usb_told(n), 300), "the press is lost, because something else was running")
     check(usb_told(n)["ok"] and "Nothing new on VERA" in usb_told(n)["text"], f"{usb_told(n)}")
     n.pull_stick(at)
+    # Two sticks. The button is pressed, and then the one that is being copied is pulled out: the good news about the other one is not all
+    two = os.path.join(n.work, "two")
+    os.makedirs(two)
+    rnd_file(f"{two}/b.bin", 50000, 5)
+    other, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "two", two, "vfat"), serial="TWO"))
+    check(told["ok"], f"{j} {told}")
+    n.sh(f"rm -rf '{COPIES}/VERA' /run/feather/usb-last.json")
+    began = time.time()
+    n.pull_stick(in_the_middle())
+    check(n.wait(lambda: "TWO" in (usb_told(n) or {}).get("text", ""), 200), f"the press is lost: {usb_told(n)}")
+    told = usb_told(n)
+    check(not told["ok"] and "VERA was pulled out too early" in told["text"] and told["text"].endswith("Do not empty the stick yet."), f"pulled out after the press: {told}")
+    check(n.wait(lambda: n.pic.last("usb") == "usb-off", 20) and "beep-short" not in n.pic.since(began), f"a good beep: {n.pic.since(began)}")
+    n.pull_stick(other)
     # The second pass dies before it has said a word. What the first one has said is no answer to the press
     n.sh(f"rm -rf '{COPIES}/VERA'; mv {PACK}feather-tool {PACK}feather-tool.real; cat > {PACK}feather-tool; chmod 755 {PACK}feather-tool",
          data=f'#!/bin/sh\n[ "$1" != copy ] || [ ! -e /run/feather/usb-press-done ] || exit 137\nexec {PACK}feather-tool.real "$@"\n'.encode())

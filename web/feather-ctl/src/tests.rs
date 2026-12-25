@@ -1697,6 +1697,19 @@ mod with_programs {
         assert_eq!((copies(), t.0.has("/run/feather/usb-press")), (vec!["copy ".to_string()], false), "several presses are one");
         assert_eq!(ops::asked_by_button(&t.0).unwrap(), "");
         assert_eq!(copies().len(), 1);
+        // One stick is pulled out while the button waits, and the next copy is about the other one. The first one is not forgotten
+        let bad = r#"echo '{"state":"doubt","stick":"A","files":0,"changed":0,"same":0,"skipped":0,"failed":0,"message":"A was pulled out too early. Do not empty the stick yet."}' > $R/run/feather/usb.json; exit 1"#;
+        let good = t.read("/usr/lib/feather/usb-copy");
+        t.tool("/usr/lib/feather/usb-copy", &format!("touch $R/run/feather/usb-press; {bad}"));
+        assert_eq!(ops::plugged(&t.0).unwrap_err(), "A was pulled out too early. Do not empty the stick yet.");
+        t.tool("/usr/lib/feather/usb-copy", good.split_once('\n').unwrap().1);
+        assert_eq!(ops::asked_by_button(&t.0).unwrap_err(), "A was pulled out too early. Nothing new on K. Do not empty the stick yet.");
+        assert_eq!(t.json("usb-last").get("ok").as_bool(), Some(false));
+        assert_eq!(push_button(&t).unwrap(), "Nothing new on K. You can take it out.", "said once, together with the other one");
+        // "done" stands there, but the script has died after that
+        t.tool("/usr/lib/feather/usb-copy", &format!("{}\nexit 137", good.split_once('\n').unwrap().1));
+        assert!(push_button(&t).unwrap_err().ends_with("Do not empty the stick yet."));
+        t.tool("/usr/lib/feather/usb-copy", good.split_once('\n').unwrap().1);
         // Pressed during a copy by itself: whoever has pressed hears of it, also if nothing was new
         assert_eq!(ops::plugged(&t.0).unwrap(), "Nothing new on K. You can take it out.");
     }
