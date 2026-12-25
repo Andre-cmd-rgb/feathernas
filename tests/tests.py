@@ -5421,11 +5421,14 @@ def usb_after(n, do, seconds=300):
     """Does something, then waits until the copy after it has ended and the light is off. -> its numbers, what the page says"""
     n.sh("rm -f /run/feather/usb-last.json")
     began, r = time.time(), do()
-    check(n.wait(lambda: usb_told(n), seconds), f"nothing was copied: {usb_state(n)} {n.ssh('ls /sys/block; cat /run/feather/usb-seen; dmesg | tail -40')}")
+    told = n.wait(lambda: usb_told(n), seconds)
+    state = usb_state(n)
+    check(told, f"nothing was copied: {usb_state(n)} {n.ssh('ls /sys/block; cat /run/feather/usb-seen; dmesg | tail -40')}")
     check(n.wait(lambda: n.pic.last("usb") == "usb-off", 20), "the light still blinks")
     n.lit = n.pic.since(began)
     check("usbstick" not in n.sh("cat /proc/mounts"), "the stick is still open")
-    return r, usb_state(n), usb_told(n)
+    n.untouched()
+    return r, state, told
 
 
 def usb_honest(n, stick, files, told, what):
@@ -5919,6 +5922,9 @@ def usb_cards(s):
     _, j, told = usb_after(n, change)
     missing = usb_honest(n, "CARD1", folders[1], told, "changed in the middle")
     check(missing and not told["ok"], f"changed in the middle: {missing} {j} {told}")
+    # The first card is in the reader now, so the NAS looks at that by itself, and says so by its name
+    check(n.wait(lambda: "CARD0" in usb_told(n)["text"], 60), f"the card that is in now was not looked at: {usb_told(n)}")
+    check(usb_told(n)["ok"] and n.wait(lambda: n.pic.last("usb") == "usb-off", 20), f"the card that is in now: {usb_told(n)}")
     _, j, told = usb_after(n, lambda: n.card(reader, cards[1]))
     check(told["ok"] and usb_honest(n, "CARD1", folders[1], told, "once more") == 0, f"{j} {told}")
     check(set(n.sh(f"find '{COPIES}/CARD1/Files' -type f | sed 's/.*[/]//'").split()) == set(os.listdir(folders[1])), "files of another card in this folder")
@@ -6031,7 +6037,7 @@ def usb_damaged(s):
     note("Damaged file systems that were not called complete", ", ".join(seen))
     # A spot in a folder on FAT that cannot be read the first time only
     p = stick_image(n, "once", d, "vfat")
-    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], once=True), 600)
+    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
     check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
     check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
     n.pull_stick(at)
@@ -6046,6 +6052,7 @@ def usb_two(s):
         os.makedirs(f"{d[name]}/DCIM")
         for i in range(much):
             rnd_file(f"{d[name]}/DCIM/{i}.bin", size, 100 * len(name) + i)
+        rnd_file(f"{d[name]}/A film.bin", 100000, len(name))  # between the top and the folder: a bad spot in one is not in the same 4 KB as the other
     first, second = stick_image(n, "firsts", d["first"], "vfat", mb=100), stick_image(n, "seconds", d["second"], "vfat")
 
     def together(order, then=None, **k):
