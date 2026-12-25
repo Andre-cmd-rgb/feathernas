@@ -4936,7 +4936,7 @@ def weak_source(s, ways):
             held(s, "at the end")
             out = n.ssh(f"/usr/lib/feather/disks replace {other()} erase-the-only-copy", seconds=300) + n.err
             check(n.code == 0 and n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"in clear words: {out} {s.status()}")
-            check("mirror:" not in alerts(n) and "kept:" not in alerts(n) and n.sh("cat /etc/feather/kept-disks") == "", f"in clear words: {alerts(n)}")
+            check("mirror:" not in alerts(n) and "kept:" not in alerts(n) and n.ssh("cat /etc/feather/kept-disks 2> /dev/null") == "", f"in clear words: {alerts(n)}")
             n.reboot()
             continue
 
