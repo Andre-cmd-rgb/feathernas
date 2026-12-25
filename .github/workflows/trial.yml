@@ -1,0 +1,45 @@
+# Only for a trial, not for main: how many tests of the page can run at the same time?
+name: Trial
+on:
+  push:
+    branches: ['try/build-pages-trial']
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  pages:
+    name: ${{ matrix.browser }}, ${{ matrix.n }} at once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+        n: [4, 8]
+    container: mcr.microsoft.com/playwright/python:v1.66.1-noble@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The program that steers them
+        run: |
+          pip install --quiet --root-user-action ignore --break-system-packages --no-deps --only-binary :all: \
+            --require-hashes -r .github/browsers.txt
+      - name: Tests
+        env:
+          HOME: /root
+          BROWSER: ${{ matrix.browser }}
+          AT_ONCE: ${{ matrix.n }}
+        run: |
+          grep -m 1 'model name' /proc/cpuinfo; nproc; free -m
+          bad=0
+          for i in 1 2 3; do
+            read -r _ u n s idle io _ < /proc/stat; t0=$((u + n + s + idle + io)) i0=$idle
+            python3 .github/scripts/browsers.py "$BROWSER" || bad=$((bad + 1))
+            read -r _ u n s idle io _ < /proc/stat; t1=$((u + n + s + idle + io)) i1=$idle
+            echo "ROUND $i: processors idle $((100 * (i1 - i0) / (t1 - t0))) %, $(free -m | awk '/Mem/{print $3}') MB used, rounds with a failure: $bad"
+          done
+          exit $((bad > 0))
