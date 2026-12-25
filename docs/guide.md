@@ -153,7 +153,7 @@ The light turns red, the NAS gives one long beep, and the page Disks says which 
 | the last disk takes nothing new any more | everything on it can still be read, also after a restart. Copy your files to another computer first: a new disk cannot be filled from it |
 | a disk does not answer | copies can stand still for several minutes. Then the NAS goes on with the other one. **Do not unplug it** |
 | a disk was pulled out by mistake | put it back. It gets what it has missed by itself, or the page says what to do |
-| both disks were used alone, one after the other | the NAS never mixes them. It uses one and leaves the other one as it is, and the page says so. **That one has files of its own, so look at them before you erase it** |
+| both disks were used alone, one after the other | the NAS never mixes them. It uses the one that was used last, and the same one at each start. If it cannot tell which one that is, the page says so. **The other one may have files of its own:** the page says how to look at them, and does not erase that disk. Copy what you need, then put a new disk in its place |
 | the disks refuse to be written | every copy fails at once with "write protected", and everything can still be read. Copy your files to another computer first, then restart |
 | "Has bad spots" | the disk still works. Look after your second copy and plan for a new disk |
 
