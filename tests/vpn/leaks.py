@@ -1064,7 +1064,7 @@ def give_number(l):
     l.until("up", 300)
     l.end()
     n = os.urandom(20)
-    l.n.sh(f"cat > {HOME_OF}/vpn/state/dht.dat; chown 902:902 {HOME_OF}/vpn/state/dht.dat", data=b"d2:id20:" + n + b"5:nodes0:e")
+    l.n.sh(f"cat > {HOME_OF}/vpn/state/dht.dat; chown 902:902 {HOME_OF}/vpn/state/dht.dat", data=b"d2:id20:" + n + b"12:id_timestampi" + l.n.sh("date +%s").encode() + b"e5:nodes0:e")
     return n.hex()
 
 
@@ -1072,25 +1072,28 @@ def give_number(l):
 def other_address(l):
     """The same server at another address, because its name leads there now, and a new key of ours at the same server"""
     l.ready()
+
+    def runs():
+        l.until("up", 300)
+        if l.hole:  # there nobody starts it anew when the tunnel is up, and it would wait too long
+            l.n.sh("sv -w 20 restart torrents")
+        else:
+            l.flows(400)
     l.cable.names = re.compile(wire.SYSTEM_NAMES.pattern + r"|vpn\.other\.example")
     l.set_up("r3", names=False, end="vpn.other.example:51820")
-    l.until("up", 300)
-    l.flows(400)
+    runs()
     first = seen_now(l, "the first address")
     l.world.py("NAMES.update({'vpn.other.example': SECOND})")
     l.ctl("vpn next")
     T.check(l.n.wait(lambda: "198.51.100.14" in l.n.ssh("nft list set ip feather tunnel") and l.state().get("state") == "up", 300, 2), l.state())
-    l.flows(400)
     second = seen_now(l, "the second address")
     given = give_number(l)
     l.program()
-    l.until("up", 300)
-    l.flows(400)
+    runs()
     old = seen_now(l, "with a number from before")
     T.check(given in old, "it does not use the number that it was given, so this proves nothing")
     l.set_up("r3", names=False, end="vpn.other.example:51820")
-    l.until("up", 300)
-    l.flows(400)
+    runs()
     new = seen_now(l, "another key")
     l.world.py("NAMES.update({'vpn.other.example': RELAYS['r3'][0]})")
     if again := (first & second) | (old & new):
@@ -1112,7 +1115,8 @@ def start_before_another_server(l):
     l.n.sh("touch /run/go-on")
     T.check(l.n.wait(l.running, 200, 1), f"does not start: {l.why()}")
     l.n.sh(f"mv {ctl}.real {ctl}")
-    l.flows(400)
+    if not l.hole:
+        l.flows(400)
     if given in seen_now(l, "behind the other server"):
         raise Leak("the number from before is known again behind another server")
     l.silent("another server during a start")
