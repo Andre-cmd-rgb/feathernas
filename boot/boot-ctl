@@ -693,6 +693,7 @@ rescue() {
 	[ -z "$bad" ] || die "could not be switched:$bad. The next start may be featherNAS again"
 }
 
+NO_AREA=/run/feather/no-area # the script "settings" remembers there which disks have no such place
 disk() { # DISK
 	case " $INTERNAL " in *" $1 "*) ;; *) die "$1 is not a built-in disk" ;; esac
 	! silent "$1" || die "$1 does not answer"
@@ -708,6 +709,7 @@ disk() { # DISK
 			# No other disk to copy from: an empty area, which can at least hold settings and updates
 			echo "$AREA_MAGIC" | $BB dd of="$T/zero" conv=notrunc 2> /dev/null
 			disk_put "$1" "$HEAD" "$SLOT_a" "$T/zero" "name of the area"
+			[ "$WRITE" != 1 ] || $BB rm -f $NO_AREA
 			return
 		fi
 		disk_get "$FROM" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) > "$T/set"
@@ -717,6 +719,7 @@ disk() { # DISK
 	for s in a b; do copy_slot "$FROM" "$1" $s; done
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
+	[ "$WRITE" != 1 ] || $BB rm -f $NO_AREA
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }

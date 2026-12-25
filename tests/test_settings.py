@@ -632,13 +632,36 @@ def refused():
     n.close()
 
 
+def no_area():
+    """a disk without a boot area is asked for it once, not at every "save": it may sleep"""
+    n = ready(disks=1)
+    n.new_disk("sdb", area=False)
+    n.bays("sda", "sdb")
+    n.set("two")
+    listed = n.text("run/feather/no-area")
+    # If it were read again, it would be found now
+    with open(n.t + "/dev/sdb", "r+b") as f:
+        f.seek(AREA)
+        f.write((L["AREA_MAGIC"] + "\n").encode())
+    n.set("three")
+    check("a disk without a boot area is read only once", (listed, len(n.blocks("sdb"))), ("sdb %d" % n.seq, 0))
+    os.unlink(n.t + "/run/feather/no-area")     # as boot-ctl does it when it has made the place
+    n.set("four")
+    check("  with a new boot area it gets the settings", n.blocks("sdb")[-1][2]["etc/feather/value"], b"four")
+    n.new_disk("sdb", area=False)
+    os.rename(n.t + "/dev/sdb", n.t + "/dev/away")
+    n.set("five")
+    check("  one that cannot be read is asked again later", n.text("run/feather/no-area"), "")
+    n.close()
+
+
 if __name__ == "__main__":
     if os.geteuid() == 0:                       # it needs no rights, so it shall have none
         os.setgroups([])
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (cuts, forget, two_disks, facts, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (cuts, forget, two_disks, facts, newer_version, where_it_looks, newest, lost, refused, no_area) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))
