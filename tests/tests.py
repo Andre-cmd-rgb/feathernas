@@ -594,11 +594,17 @@ def browser_claim(n, by_button):
         my = b.ask("/api/button", [("id", "")])[1]["id"]
         n.sh("/usr/lib/feather/button-copy")  # what feather-board starts when the button is pressed
         check(n.wait(lambda: b.ask("/api/button", [("id", my)])[1]["button"] == "yours", 20), "the button was not noticed")
-        code, j = b.ask("/api/claim", login + [("id", my)])
+        proof = ("id", my)
     else:
         m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("dmesg"))
         check(m, "no setup code in the log")
-        code, j = b.ask("/api/claim", login + [("code", m.group(1))])
+        proof = ("code", m.group(1))
+    code, j = b.ask("/api/claim", login + [proof])
+    # Version .4 can still be busy with its own start then, and says so. It cannot be changed any more. This version has to take the first try
+    end = time.time() + 60
+    while look is None and "busy with another change" in json.dumps(j) and time.time() < end:
+        time.sleep(3)
+        code, j = b.ask("/api/claim", login + [proof])
     check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
     return b
 
