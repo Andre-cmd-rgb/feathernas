@@ -2306,15 +2306,25 @@ def downloads_cut(s):
     world.speed = 2_000_000
     w.upload(note_)
     w.until(lambda: w.one(note_)["percent"] > 50, 200, "it does not load")
+    world.speed = 1
     off()
+    there = world.sent / len(note_.data)
+    check(there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
     n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
     before, world.speed = world.sent, 0
     w.ok(do="on")
+    # As on a slow computer: Transmission runs for a while before featherd looks at it. Nothing may be loaded in that time
+    n.sh("kill -STOP $(pidof featherd)")
+    began = n.wait(lambda: n.ssh("pidof transmission-daemon"), 90, 1)
+    time.sleep(15)
+    early = world.sent - before
+    n.sh("kill -CONT $(pidof featherd)")
+    check(began and not early, f"{early} bytes were loaded before anybody looked at what is there")
     w.until(lambda: w.one(note_)["state"] == "shared", 300, "it does not go on with an empty note")
     again = (world.sent - before) / len(note_.data)
-    check(again < 0.6, f"{again:.0%} was loaded, although more than half was there")
+    check(again < 1.1 - there, f"{again:.0%} was loaded, although {there:.0%} was there")
     w.same(note_, "/srv/data/Downloads")
-    note("Loaded after a power cut with an empty note", f"{again:.0%} of it, more than half was there")
+    note("After a power cut with an empty note", f"{there:.0%} was there, {again:.0%} was loaded")
 
     # A check that does not come to its end is still due after the next start, however clean the end in between was
     t = world.add(Torrent("Long check.bin", 200_000_000))
