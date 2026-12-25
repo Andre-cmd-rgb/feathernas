@@ -9,7 +9,9 @@ mkdir -p "$out"
 stamp=$out/packages.done
 if [ ! -e "$stamp" ]; then
 	rm -rf "$out/root" "$out/kernel"
-	mmdebstrap --variant=minbase --include=python3-minimal,python3,wireguard-tools,iproute2,nftables,dnsmasq-base,openssl,transmission-daemon,kmod,procps,tcpdump,mount \
+	# Debian's keys from the Debian next door: Ubuntu may not have them, or old ones
+	keys=/content/deb13/usr/share/keyrings
+	mmdebstrap $([ ! -s "$keys/debian-archive-keyring.gpg" ] || echo "--keyring=$keys/debian-archive-keyring.gpg") --variant=minbase --include=python3-minimal,python3,wireguard-tools,iproute2,nftables,dnsmasq-base,openssl,transmission-daemon,kmod,procps,tcpdump,mount \
 		--dpkgopt='path-exclude=/usr/share/doc/*' --dpkgopt='path-exclude=/usr/share/man/*' --dpkgopt='path-exclude=/usr/share/locale/*' trixie "$out/root" http://deb.debian.org/debian
 	mkdir "$out/kernel"
 	chroot "$out/root" apt-get -qq update
