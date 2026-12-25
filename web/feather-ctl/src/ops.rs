@@ -1345,7 +1345,7 @@ fn rescue(env: &Env) -> Res<String> {
 /// Where the copies of USB sticks go, see `usb_copy_to` in board.conf
 const COPIES: &str = "USB copies";
 
-const USB: &str = "/etc/feather/usb";
+pub const USB: &str = "/etc/feather/usb";
 /// The button was pressed, and nobody has done anything about it yet. "usb-copy new" makes the second out of it when it has
 const PRESS: &str = "/run/feather/usb-press";
 const PRESS_DONE: &str = "/run/feather/usb-press-done";
