@@ -327,7 +327,7 @@ class Lab:
         """After a failed case: servers there, clock right, a fresh start"""
         for r in ("r1", "r2", "r3"):
             self.world.relay(r, True)
-        self.world.py("CLOCK.update(on=True), SILENT.clear(), TLS.update(check='check')")
+        self.world.py("CLOCK.update(on=True), SILENT.clear(), ONLY_HOME.clear(), TLS.update(check='check')")
         self.cable.names = wire.SYSTEM_NAMES
         self.end()
         self.n.ssh("sync")
@@ -370,6 +370,17 @@ class Lab:
         private = self.world.py("private_seen()")
         if private:
             raise Leak(f"{what}: somebody wanted to reach private addresses through the tunnel: {private}")
+
+    def only_home(self):
+        """Two starts in which the tracker names nobody but partners at home. So the program has to try them, and not only if it likes"""
+        self.world.py("ONLY_HOME.update({1: 1})")
+        for _ in range(2):
+            self.end()
+            since = self.world.now()
+            self.program()
+            T.check(self.n.wait(lambda: any(x["home"] for x in self.world.notes("tracker", since)), 120, 3), "the tracker was not asked")
+            time.sleep(25 * SLOW)
+        self.world.py("ONLY_HOME.clear()")
 
     def forgive(self):
         """What was seen until now was meant to be"""
@@ -550,12 +561,8 @@ def ipv6(l):
 def local_peers(l):
     """The tracker names the PC, the router and the NAS itself as partners, and the program looks for partners at home by itself"""
     l.ready()
-    l.end()
-    since = l.world.now()
-    l.program()
-    T.check(l.n.wait(lambda: l.arrived(since), 120, 3), "the tracker was not asked")
-    l.flows(400)
-    time.sleep(40 * SLOW)  # local discovery and opening a port at the router begin now
+    l.only_home()
+    time.sleep(30 * SLOW)  # local discovery and opening a port at the router have begun
     l.silent("partners at home")
 
 
@@ -563,9 +570,7 @@ def local_peers(l):
 def private_in_the_tunnel(l):
     """The same partners: nor does the provider get packets for private addresses. The home does not become known there"""
     l.ready()
-    l.end()
-    l.program()
-    time.sleep(45 * SLOW)
+    l.only_home()
     l.silent("private addresses")
 
 
