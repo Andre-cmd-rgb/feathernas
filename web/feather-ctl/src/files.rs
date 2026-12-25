@@ -9,7 +9,7 @@
 use crate::env::Env;
 use crate::ops::CONF;
 use feather_common::conf::Conf;
-use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
+use feather_common::files::{how, step, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
@@ -554,7 +554,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             t.say(&Say::Sum(Sum::default()), Some(&d.unnamed(NEW_FILE)?))?;
             Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, takes_place(a.flag))?.as_deref().unwrap_or(to)) })
         }
-        Word::Place => place(env, &root, path, to, t),
+        Word::Place => place(env, &root, a, t),
         Word::Finish => {
             changeable(path)?;
             finish(&root, path, a, t)
@@ -1182,75 +1182,110 @@ impl Placer<'_> {
     }
 }
 
-/// The bytes of all files in it
-fn weight(d: &Dir, name: &[u8], depth: usize) -> io::Result<u64> {
+/// The bytes of all files in it, and whether one of them has a second name somewhere
+fn weight(d: &Dir, name: &[u8], depth: usize) -> io::Result<(u64, bool)> {
     let s = d.stat(name)?;
     if !s.is_dir() || depth > 60 {
-        return Ok(if s.is_file() { s.size } else { 0 });
+        return Ok(if s.is_file() { (s.size, s.links > 1) } else { (0, false) });
     }
-    let (below, mut inside, mut sum) = (d.dir(name)?, vec![], 0);
+    let (below, mut inside, mut sum) = (d.dir(name)?, vec![], (0, false));
     names(&below, |_, n| {
         inside.push(n.to_vec());
         true
     })?;
     for n in inside {
-        sum += weight(&below, &n, depth + 1)?;
+        let (size, given) = weight(&below, &n, depth + 1)?;
+        sum = (sum.0 + size, sum.1 | given);
     }
     Ok(sum)
 }
 
-/// `id`: the number of a torrent whose files belong to us now. The answer is its number on the disk and the name in this folder. A folder
-/// gets that name only when everything is in it, so nobody ever sees half of one, also not after a power cut
-fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<u8>> {
+/// What has this number in a folder
+fn by_number(d: &Dir, ino: u64) -> io::Result<Option<Name>> {
+    let mut buf = vec![0; PORTION];
+    d.rewind()?;
+    while let Some(v) = d.next(&mut buf)? {
+        if let Some((_, _, n)) = v.iter().find(|i| i.0 == ino) {
+            return Ok(Some(n.to_vec()));
+        }
+    }
+    Ok(None)
+}
+
+/// `a`: the number of a torrent whose files belong to us now, and a `step`. A folder gets its real name only when everything is in it, so
+/// nobody ever sees half of one, also not after a power cut
+fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
+    let path = &a.path[..];
     if in_bin(path) {
         return Err("Nothing can be loaded into the recycle bin.".into());
     }
-    let id = std::str::from_utf8(id).ok().filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
+    let id = a.names.first().and_then(|i| std::str::from_utf8(i).ok()).filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
     let way = crate::torrents::way(env).ok_or(DAMAGED)?;
+    let answer = |ino: u64, name: &[u8]| Ok([&ino.to_be_bytes()[..], name].concat());
     // We may go through the folder above, but not look into it
     let from = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes())?;
     let into = root.dir(path)?;
-    let copy = stat_open(&from)?.dev != stat_open(&into)?.dev;
-    if copy && t.is_stopped() {
-        return Err(Fail::Stopped);
+    let part = format!(".feather-{}", &id[..16]).into_bytes();
+    let clean = |t: &mut Talk| match into.stat(&part) {
+        Ok(_) => Cleaner { t, sum: Sum::default(), news: News(Instant::now()) }.gone(&into, &part),
+        Err(_) => Ok(()),
+    };
+    if a.flag == step::UNDO {
+        let there = if a.number == 0 { None } else { by_number(&into, a.number)? };
+        if there.is_some_and(|n| n != part) {
+            return answer(a.number, b"");
+        }
+        clean(t)?;
+        into.sync()?;
+        return answer(0, b"");
     }
     // A torrent is one file, or one folder with everything in it
     let mut name = None;
     names(&from, |_, n| name.replace(n.to_vec()).is_none())?;
     let name = name.ok_or(GONE)?;
+    if a.flag == step::NAME {
+        let done = match by_number(&into, a.number)? {
+            // A download that is called like the recycle bin gets a number, as if there was one
+            Some(n) if n == part => Used::new(&into, true)?.free(&name, |n| {
+                if path.is_empty() && changeable(n).is_err() {
+                    return Err(io::Error::from_raw_os_error(libc::EEXIST));
+                }
+                into.rename(&part, &into, n)
+            })?,
+            Some(n) => n,
+            // It had its name already, and somebody has moved it since
+            None if weight(&from, &name, 0)?.1 => return answer(a.number, &name),
+            None => return answer(0, b""),
+        };
+        into.sync()?;
+        return answer(a.number, &done);
+    }
+    let copy = stat_open(&from)?.dev != stat_open(&into)?.dev;
+    if copy && t.is_stopped() {
+        return Err(Fail::Stopped);
+    }
     let s = from.stat(&name)?;
     // On its own disk it needs no space twice. On another one, people keep the same reserve as with an upload
-    if copy && space(&into)?.1 < weight(&from, &name, 0)? {
+    if copy && space(&into)?.1 < weight(&from, &name, 0)?.0 {
         return Err(NO_SPACE.into());
     }
-    // A download that is called like the recycle bin gets a number, as if there was one
-    let top = path.is_empty();
-    let free = |n: &[u8]| if top && changeable(n).is_err() { Err(io::Error::from_raw_os_error(libc::EEXIST)) } else { Ok(()) };
-    let mut used = Used::new(&into, true)?;
+    // From a time when the power failed
+    clean(t)?;
     let mut p = Placer { t, news: News(Instant::now()), sum: Sum::default(), copy };
-    let done = if s.is_dir() {
-        let part = format!(".feather-{}", &id[..16]).into_bytes();
-        let clean = |p: &mut Placer| Cleaner { t: &mut *p.t, sum: Sum::default(), news: News(Instant::now()) }.gone(&into, &part);
-        // From a time when the power failed
-        if into.stat(&part).is_ok() {
-            clean(&mut p)?;
-        }
+    let r = if s.is_dir() {
         into.mkdir(&part, NEW_FOLDER)?;
-        let r = into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0));
-        match r.and_then(|()| Ok(used.free(&name, |n| free(n).and_then(|()| into.rename(&part, &into, n)))?)) {
-            Ok(n) => n,
-            Err(e) => {
-                let _ = clean(&mut p);
-                return Err(e);
-            }
-        }
+        into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0))
     } else if s.is_file() {
-        used.free(&name, |n| free(n).and_then(|()| p.file(&from, &name, &into, n)))?
+        p.file(&from, &name, &into, &part).map_err(Fail::from)
     } else {
-        return Err(DAMAGED.into());
+        Err(DAMAGED.into())
     };
+    if let Err(e) = r {
+        let _ = clean(p.t);
+        return Err(e);
+    }
     into.sync()?;
-    Ok([&into.stat(&done)?.ino.to_be_bytes()[..], &done].concat())
+    answer(into.stat(&part)?.ino, b"")
 }
 
 // --- Uploads ----------------------------------------------------------------------------------

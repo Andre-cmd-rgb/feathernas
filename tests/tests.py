@@ -2890,6 +2890,114 @@ def downloads_cut(s):
     w.end()
 
 
+def lies_at(w, t, disk):
+    """The sector where this file of one piece begins. Only answers that were given are on the disk"""
+    at = [x for i, x in w.world.given if i == t.id]
+    first = {find(disk, t.data[x:x + 64]) - x // 512 for x in (min(at), max(at), at[len(at) // 2])}
+    check(len(first) == 1, f"the file lies in several places: {first}")
+    return first.pop()
+
+
+@test("Downloads: the last disk refuses one single block, and nobody calls it ready")
+def downloads_lost(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_lost", odd=True)
+    n, world = w.n, w.world
+    w.switch_on()
+    n.sh("echo idle > /sys/block/md0/md/sync_action")
+    check(n.wait(lambda: s.status()["action"] == "idle", 900, 3), "the mirror did not finish copying")
+    n.fault(0, fail=True)
+    n.sh("echo x > /srv/data/Files/x; sync")
+    check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"the failed disk is not out: {s.status()}")
+    t = world.add(Torrent("One block.bin", 24_000_000))
+    world.speed, world.limit = 2_000_000, 8_000_000
+    w.upload(t)
+    w.until(lambda: world.sent >= world.limit, 200, "it does not load")
+    time.sleep(5)
+    n.sh("sync")
+    first, given = lies_at(w, t, s.b), {x for i, x in world.given if i == t.id}
+    miss = next(x for x in range(5 << 20, len(t.data), 64 << 10) if not any(y in given for y in range(x, x + (64 << 10), 16 << 10)))
+    n.fault(1, bad_write=[[first + miss // 512 + 16, 8]])
+    world.speed, world.limit = 0, None
+    seen, end = [], time.time() + 90
+    while time.time() < end:
+        e = w.one(t)
+        if [e["state"], e["error"]] not in seen:
+            seen.append([e["state"], e["error"]])
+        check(e["state"] not in ("ready", "shared"), f"ready, and the disk has refused a part of it: {seen}")
+        time.sleep(0.5)
+    check(any(x[0] == "problem" and "disk did not take it" in x[1] for x in seen), f"the page does not say it: {seen}")
+    n.fault(1)
+    n.ssh("reboot", seconds=30)
+    if n.ended(300) is None:
+        raise Failed("no restart: " + n.console()[-800:])
+    w.start()
+    w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 400, "it does not go on with a good disk")
+    n.sh("echo 3 > /proc/sys/vm/drop_caches")
+    w.same(t, "/srv/data/Downloads")
+    note("The last disk has refused one block", " -> ".join(x[0] for x in seen) + ", after a restart complete and right")
+    w.end()
+
+
+@test("Downloads: the plug is pulled while one is handed over: it is there once, and complete")
+def downloads_twice(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_twice")
+    n, world = w.n, w.world
+    w.switch_on()
+    home = "/srv/data/.feather/torrents/open"
+
+    def busy_when(what):
+        """As soon as `what` is true, another change keeps the lock for a while: it looks at disks that take their time"""
+        n.sh(f"""cd /usr/lib/feather; mv disks disks.real; printf '#!/bin/sh\\nsleep 50\\n' > disks; chmod 755 disks
+            (until {what}; do :; done; ./feather-ctl disks scan) > /dev/null 2>&1 < /dev/null &""")
+
+    # It gets its name in the folder, and that cannot be written down
+    many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(1500)]))
+    busy_when(f"grep -q taken {home}/list")
+    w.upload(many)
+    w.until(lambda: "taken" in n.sh(f"cat {home}/list"), 200, "it is not handed over")
+    time.sleep(20)
+    n.kill()
+    w.start()
+    w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
+    time.sleep(10)
+    there = n.sh("ls -A /srv/data/Downloads").split("\n")
+    check(there == ["Many files"], f"not exactly once: {there}")
+    w.same(many, "/srv/data/Downloads")
+
+    # Its files have their new owner already, and one block of them has never reached the disks
+    t = world.add(Torrent("Handed over.bin", 24_000_000))
+    busy_when(f"[ \"$(stat -c %U '{home}/files/{t.id}/Handed over.bin' 2> /dev/null)\" = feather-files ]")
+    w.upload(t)
+    w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{home}/files/{t.id}/Handed over.bin'"), 200, "it is not handed over")
+    time.sleep(8)
+    n.sh("sync")
+    check('"taken"' not in n.sh(f"cat {home}/list"), "the hand-over was too quick for this test")
+    n.kill()
+    for d in (s.a, s.b):
+        d.write(lies_at(w, t, d) + (10 << 20) // 512, bytes(64 << 10))
+    w.start()
+    w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 300, "a block that is missing is not loaded again")
+    w.same(t, "/srv/data/Downloads")
+
+    # One file has the name that others give to a half one of the other
+    twins = world.add(Torrent("Twins", [("x", 100_000), ("x.part", 90_000), ("y.part", 80_000), ("y", 70_000)]))
+    w.upload(twins)
+    w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
+    w.same(twins, "/srv/data/Downloads")
+    there = n.sh("ls -A /srv/data/Downloads").split("\n")
+    check(sorted(there) == ["Handed over.bin", "Many files", "Twins"], f"{there}")
+    note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
+    w.end()
+
+
 @test("Downloads: a disk that gets full, and goes on when there is room")
 def downloads_full(s):
     if not os.environ.get("TORRENTS_IMAGE"):

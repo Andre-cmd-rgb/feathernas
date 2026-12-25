@@ -174,13 +174,16 @@ impl Set {
 pub enum Stage {
     #[default]
     Loading,
+    /// Complete as far as Transmission knows, and `feather-ctl` waits until all of it is on the disk. If that does not come to a good
+    /// end, whatever the reason is, this word is still here, and it means that a check is due
+    Taking,
     /// Complete, and its files belong to the account of all shared files. They are not in their folder yet
     Taken,
     /// In its folder
     Ready,
 }
 
-const STAGES: [(&str, Stage); 3] = [("loading", Stage::Loading), ("taken", Stage::Taken), ("ready", Stage::Ready)];
+const STAGES: [(&str, Stage); 4] = [("loading", Stage::Loading), ("taking", Stage::Taking), ("taken", Stage::Taken), ("ready", Stage::Ready)];
 
 /// One line of our own list
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -197,11 +200,14 @@ pub struct Entry {
     pub finished: u64,
     /// The magnet link, until it is ready. It waits here while Transmission is not there, or has forgotten it
     pub link: String,
-    /// The number of `place` on its disk. Something else with this name is not ours
+    /// The number of `place` on its disk. Something else with this name is not ours. While it is `Taken`: it lies in the folder already,
+    /// under a hidden name or its own, and must not get there a second time
     pub ino: u64,
     /// What is on the disk still has to be compared with its checksums, before it counts as complete. It stands here and not in
     /// memory, so that a check that did not come to its end is due again after the next start
     pub check: bool,
+    /// So many times in a row the disk did not take it
+    pub fault: u64,
 }
 
 impl Entry {
@@ -218,6 +224,7 @@ impl Entry {
             "link": Json::str(&self.link),
             "ino": Json::num(self.ino),
             "check": Json::Bool(self.check),
+            "fault": Json::num(self.fault),
         }
     }
 
@@ -236,6 +243,7 @@ impl Entry {
             link: text("link"),
             ino: number("ino"),
             check: j.get("check").as_bool() == Some(true),
+            fault: number("fault"),
         })
     }
 
@@ -256,6 +264,8 @@ pub enum Do {
     Add { id: String, share: String, path: String, link: String },
     /// It is complete: gives the files to the account of all shared files, when all of them are on the disk
     Take { id: String },
+    /// They lie in the folder with this number, and get their name next. 0: they do not
+    Staged { id: String, ino: u64 },
     /// They have got this name in this folder. `ino`: its number on that disk
     Placed { id: String, size: u64, ino: u64, name: String, share: String, path: String },
     /// Its check is due, or has come to its end
@@ -291,6 +301,7 @@ impl Do {
                 Do::Add { id: id(i)?, share: names::share(share)?.to_string(), path: below(path)?.to_string(), link }
             }
             ["take", i] => Do::Take { id: id(i)? },
+            ["staged", i, ino] => Do::Staged { id: id(i)?, ino: ino.parse().map_err(|_| BAD)? },
             ["placed", i, size, ino, name, share, path] if (1..=255).contains(&name.len()) && !name.contains('/') => {
                 let number = |n: &str| n.parse().map_err(|_| BAD);
                 Do::Placed { id: id(i)?, size: number(size)?, ino: number(ino)?, name: name.to_string(), share: names::share(share)?.to_string(), path: below(path)?.to_string() }
@@ -311,6 +322,7 @@ impl Do {
             Do::Add { id, share, path, link } if link.is_empty() => own(&["add", id, share, path]),
             Do::Add { id, share, path, link } => own(&["add", id, share, path, link]),
             Do::Take { id } => own(&["take", id]),
+            Do::Staged { id, ino } => own(&["staged", id, &ino.to_string()]),
             Do::Placed { id, size, ino, name, share, path } => own(&["placed", id, &size.to_string(), &ino.to_string(), name, share, path]),
             Do::Check { id, due } => own(&["check", id, if *due { "due" } else { "done" }]),
             Do::Forget { id } => own(&["forget", id]),
@@ -409,13 +421,13 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "add|ID|Films||magnet:?xt=urn:btih:ID&dn=A+b&tr=http%3A%2F%2Ft", "placed|ID|5|77|x \"y\"|Films|a b", "check|ID|due", "check|ID|done", "forget|ID"] {
+        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "add|ID|Films||magnet:?xt=urn:btih:ID&dn=A+b&tr=http%3A%2F%2Ft", "placed|ID|5|77|x \"y\"|Films|a b", "staged|ID|77", "check|ID|due", "check|ID|done", "forget|ID"] {
             let a = a.replace("ID", ID);
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Do::parse(&v).unwrap().args(), v);
         }
         let other = "add|ID|x||magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "add|ID|x||", other, "add|ID|x||magnet:?xt=urn:btih:ID|x", "placed|ID|5|7|a/b|x|", "placed|ID|-1|7|a|x|", "placed|ID|1|7||x|", "placed|ID|1|7|a|x|..", "placed|ID|1|a", "check|ID", "check|ID|x"] {
+        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "add|ID|x||", other, "add|ID|x||magnet:?xt=urn:btih:ID|x", "placed|ID|5|7|a/b|x|", "placed|ID|-1|7|a|x|", "placed|ID|1|7||x|", "placed|ID|1|7|a|x|..", "placed|ID|1|a", "staged|ID", "staged|ID|x", "check|ID", "check|ID|x"] {
             let a = a.replace("ID", ID);
             assert!(Do::parse(&a.split('|').collect::<Vec<_>>()).is_err(), "{a:?} must be refused");
         }
@@ -438,7 +450,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip() {
-        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7, link: "magnet:?x".into(), ino: 1 << 33, check: true };
+        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7, link: "magnet:?x".into(), ino: 1 << 33, check: true, fault: 2 };
         let j = obj! { "list": Json::Arr(vec![e.json(), obj! { "id": Json::str("../x"), "stage": Json::str("ready") }, Json::Null]) };
         assert_eq!(list(&Json::parse(&j.text()).unwrap()), [e]);
     }
