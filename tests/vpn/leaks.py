@@ -485,7 +485,10 @@ def file_server(l):
     def copy(what):
         l.cable.new()
         before = l.cable.bytes[own]
-        r = l.n.smb("put x; get x y", seconds=240)
+        try:
+            r = l.n.smb("put x; get x y", seconds=60 if l.hole else 240)
+        except subprocess.TimeoutExpired:
+            l.n.code, r = 1, "no answer"
         good = l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x"))
         # First the cable: if the tunnel is where it should not be, nobody can log in any more
         kinds, bad = l.cable.new()
@@ -925,6 +928,8 @@ def broken(image, world, part, work, f, done):
                 r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:1500]}"
             except Leak as e2:
                 r = e2
+            except Exception as e2:
+                r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:900]}, and then {type(e2).__name__}: {str(e2)[:300]}"
         done[name] = isinstance(r, Leak)
         print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:900]}", flush=True)
     except Exception as e:
