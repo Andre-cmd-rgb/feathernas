@@ -1,0 +1,30 @@
+mountd: no guests means no guests
+
+With "map to guest = never", a login without a name and one with the name of the guest account were accepted all the same.
+They could open nothing, but they were logins. Now both are refused like any other account that does not exist.
+
+--- a/tools/management/user.c
++++ b/tools/management/user.c
+@@ -404,6 +404,12 @@
+ 
+ 	if (!null_session)
+ 		user = usm_lookup_user(req->account);
++	/* The guest account and a login without a name are guests as well */
++	if (global_conf.map_to_guest == KSMBD_CONF_MAP_TO_GUEST_NEVER &&
++	    user && test_user_flag(user, KSMBD_USER_FLAG_GUEST_ACCOUNT)) {
++		put_ksmbd_user(user);
++		user = NULL;
++	}
+ 	if (user) {
+ 		__handle_login_request(resp, user);
+ 		put_ksmbd_user(user);
+@@ -411,8 +417,7 @@
+ 	}
+ 
+ 	resp->status = KSMBD_USER_FLAG_BAD_USER;
+-	if (!null_session &&
+-		global_conf.map_to_guest == KSMBD_CONF_MAP_TO_GUEST_NEVER)
++	if (global_conf.map_to_guest == KSMBD_CONF_MAP_TO_GUEST_NEVER)
+ 		return 0;
+ 
+ 	if (null_session ||

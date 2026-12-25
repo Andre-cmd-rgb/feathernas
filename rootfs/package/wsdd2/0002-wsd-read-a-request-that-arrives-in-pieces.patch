@@ -1,0 +1,26 @@
+wsd: read a request that arrives in pieces
+
+The reader of the HTTP header took it for granted that the first line is complete. And when more had to be fetched, it
+went on at the old place, although the rest had been moved to the start of the buffer. Both ended the program.
+
+--- a/wsd.c
++++ b/wsd.c
+@@ -901,6 +901,10 @@
+ 	if (!endpointlen)
+ 		endpointlen = strlen(wsd_endpoint);
+ 
++	if (!eol) {
++		ep->errstr = __FUNCTION__ ": The first line is not complete";
++		return 400;
++	}
+ 	*eol = '\0';
+ 	if (strncmp(p, "POST /", 6) != 0) {
+ 		ep->errstr = __FUNCTION__ ": Only POST method supported";
+@@ -960,6 +964,7 @@
+ 		}
+ 		len += len2;
+ 		buf[len] = '\0';
++		p = buf; /* what was not read yet has moved there */
+ 		goto again;
+ 	}
+ 

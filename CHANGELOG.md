@@ -31,6 +31,10 @@ What people who use or build featherNAS notice. The newest release is at the top
 - The page warns if the NAS has not been able to look for updates for two weeks.
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
   longer needed for it.
+- **Every file transfer is signed**, not only with Windows 11. Windows 10, Linux, TVs and media players that did not ask for it before are
+  a little slower now.
+- **The file server** has eleven corrections from newer Linux. A connection without a login ends after 20 seconds, so that forgotten
+  ones do not take the places of others. There are no guest logins at all any more, also not by the name `nobody`.
 - An [installation guide](docs/install.md) from the backup of the flash memory to the setup in the browser.
 - One command each to check, build and test: `make check`, `make image`, `make test`.
 - The kernel scripts build in `~/.cache/feathernas`, like everything else.
