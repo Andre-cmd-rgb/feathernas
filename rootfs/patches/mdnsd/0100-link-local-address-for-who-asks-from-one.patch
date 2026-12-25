@@ -6,6 +6,9 @@ both for as long as the lease runs. The PC has no way to the address of the rout
 It also gets it if it already knows the address of the router and says so, and in the first seconds after the start, while mdnsd
 only announces itself.
 
+Until somebody with another address asks, it is also in what mdnsd repeats by itself: right after the start, and shortly before the
+120 s of an answer are over. Such a repetition makes a PC forget every address that is not in it.
+
 Everybody else gets the same answers as before. The answers still leave from the main address, or mdnsd would take them for
 those of another device with its name.
 
@@ -16,7 +19,7 @@ those of another device with its name.
  
  	struct in_addr addr;
 +	struct in_addr addr_ll;	/* a second address, 169.254.x.x, or 0 */
-+	char ask_ll;		/* somebody with an address like that is asking */
++	char ask_ll;		/* who asked last has an address like that */
  	struct in6_addr addr_v6;
  
  	mdnsd_record_received_callback received_callback;
@@ -105,24 +108,20 @@ those of another device with its name.
  			if (cur->unique)
  				message_an(m, cur->rr.name, cur->rr.type, d->class + 32768, cur->rr.ttl);
  			else
-@@ -1480,6 +1523,8 @@
+@@ -1480,6 +1523,13 @@
  		rc = message_parse(&m, buf);
  		if (rc)
  			continue;
-+		if (m.header.qr == 0 && (ntohl(from.sin_addr.s_addr) >> 16) == 0xa9fe)
-+			d->ask_ll = 1;
++		/*
++		 * Kept until somebody else asks: what we repeat without a question
++		 * makes a PC forget every address that is not in it. Our own
++		 * questions come back to us and do not count
++		 */
++		if (m.header.qr == 0 && from.sin_addr.s_addr != d->addr.s_addr && from.sin_addr.s_addr != d->addr_ll.s_addr)
++			d->ask_ll = (ntohl(from.sin_addr.s_addr) >> 16) == 0xa9fe;
  		rc = mdnsd_in(d, &m, from.sin_addr, ntohs(from.sin_port));
  		if (rc)
  			continue;
-@@ -1526,6 +1571,8 @@
- 		rc = process_in(d, sd);
- 	if (!rc && out)
- 		rc = process_out(d, sd);
-+	if (d)
-+		d->ask_ll = 0;
- 
- 	if (!rc && tv) {
- 		struct timeval *delay;
 --- a/libmdnsd/mdnsd.h
 +++ b/libmdnsd/mdnsd.h
 @@ -115,6 +115,11 @@
