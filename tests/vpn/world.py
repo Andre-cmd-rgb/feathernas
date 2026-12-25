@@ -410,6 +410,9 @@ def share(size=900 << 20, piece=1 << 17):
     return hashlib.sha1(bencode(info)).hexdigest()
 
 
+PARTNERS = []
+
+
 def partner():
     # Another NAS with the same address behind the VPN is turned away as long as the connection of the one before counts. That one was
     # cut off without a word, and Linux would believe in it for a quarter of an hour
@@ -417,7 +420,24 @@ def partner():
     os.makedirs("/tm/torrents", exist_ok=True)
     json.dump({"bind-address-ipv4": "0.0.0.0", "dht-enabled": True, "download-dir": "/share", "lpd-enabled": False, "peer-port": 51413, "port-forwarding-enabled": False, "rpc-enabled": False,
                "speed-limit-up": 400, "speed-limit-up-enabled": True, "utp-enabled": True, "watch-dir": "/share", "watch-dir-enabled": True, "ratio-limit-enabled": False}, open("/tm/settings.json", "w"))
-    subprocess.Popen("ip netns exec partner transmission-daemon -f -g /tm > /log/partner.txt 2>&1", shell=True)
+    # Its questions for names are refused at once instead of being lost: else it needs ten seconds before it knows its torrent
+    os.makedirs("/etc/netns/partner", exist_ok=True)
+    open("/etc/netns/partner/resolv.conf", "w").write("nameserver 127.0.0.1\n")
+    PARTNERS.append(subprocess.Popen(["ip", "netns", "exec", "partner", "transmission-daemon", "-f", "-g", "/tm"], stdout=open("/log/partner.txt", "a"), stderr=subprocess.STDOUT))
+
+
+def partner_anew():
+    """For a new customer of the provider. The program of the one before was cut off without a word, and the partner calls it again and again
+    at the address that both have at the same server. As long as it does, it turns the new one away, after more than 400 seconds still.
+    In a swarm there are others then, but here it is the only one"""
+    p = PARTNERS.pop()
+    p.terminate()
+    try:
+        p.wait(20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    partner()
 
 
 # --- For the test ---
