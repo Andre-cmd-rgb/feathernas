@@ -134,15 +134,19 @@ pub fn create(env: &Env, token: &str) -> Res<String> {
     let mode = plan.get("mode").as_str().and_then(Mode::parse).ok_or(old)?;
     let disks: Vec<String> =
         plan.get("disks").items().iter().filter_map(|d| d.get("dev").as_str().map(str::to_string)).collect();
+    // With the number of each one, because the script may have to wait, and somebody may put in another disk meanwhile
+    let exact: Vec<String> = plan.get("disks").items().iter()
+        .filter_map(|d| Some(format!("{}:{}", d.get("dev").as_str()?, d.get("seq").as_str()?)))
+        .collect();
     let now_there = pick(&scan(env)?, mode, &disks)?;
-    if now_there != plan.get("disks").items() || disks.len() != mode.disks() {
+    if now_there != plan.get("disks").items() || disks.len() != mode.disks() || exact.len() != disks.len() {
         return Err("The disks have changed. Nothing was erased. Look at the list again.".into());
     }
     let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
     job::start(env, "disks", what, move |env, _| {
         let w = word(mode);
         let mut args: Vec<&str> = if mode == Mode::Repair { vec![w] } else { vec!["setup", w] };
-        args.extend(disks.iter().map(String::as_str));
+        args.extend(exact.iter().map(String::as_str));
         let r = env.run("disks", &args, Duration::from_secs(1800)).ok_or(NOT_READY)?;
         after(env);
         if !r.ok() {

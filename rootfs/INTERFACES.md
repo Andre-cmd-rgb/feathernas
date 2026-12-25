@@ -366,11 +366,22 @@ bitmap on the disk, and their places are read past the cache. Up to 16 of them a
 looks first. Something cannot be read, or the marks cannot: the other disk is not touched, stays whole and could be used alone, and the page says the same as above. "Try again" looks
 again. A spot that goes bad in between: md ends the copying there and writes nothing (`fixes/0029`). The alert `catching` says that both disks must be kept,
 and then `disks ended` takes the other one out: it is half new and half old, cannot be started alone, and on md's papers it looks like a new disk that was not filled to its end. So
-`/etc/feather/catching-up` has `SERIAL TIME` since before it was taken back. It gets into `kept-disks` (with `part` behind the time), is not taken back, and the page says what to do,
+`/etc/feather/catching-up` has `SERIAL TIME` since before it was taken back. It gets into `kept-disks` as `part`, is not taken back, and the page says what to do,
 also after restarts. What was read is forgotten as soon as a disk is back or seen missing: the next time all of it is read again. When the mirror is complete again, `watch` calls `disks whole`: all
 notes about the time before are put away.
-**A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME` (when it was last used), and "Replace" refuses it. Only `disks replace sdX erase-the-only-copy` over SSH erases it. If it is not in the NAS, the alert `kept` names it. It is over when that disk is
-in use itself, or when another one has taken its place: then a note says it once more.
+**A disk is there, the mirror misses one, and there is no message:** `disks` is only told once that a disk has come, and its partitions may not be known yet. So `watch` asks again, five
+times with longer and longer pauses (`disks again`). If it stays out, the alert `out` says why.
+**Always the same disk:** each command of `disks` holds the disks in the bays open from before it judges them until its end. The kernel gives a name to another disk only when nobody
+holds it any more, so a disk that is swapped in the middle is never written. `disks replace sdb:12` and `setup` also check the number (`diskseq`) that whoever asks has seen; the page gives it.
+**While "Replace" adds a disk**, the old one has `new:SERIAL` as its partner. They get the notes of a pair only when the new one has a place in the mirror by its own papers. md writes
+its papers on both disks at the same time, and one step less is fine for it. If the power fails when only the old one has them, the empty disk looked complete, and the start "repaired" that
+mixture on both. Now `fixes/0032` takes a disk that calls itself a spare for one, `disks start` never puts such a disk together with the complete one, and if the note says that a person
+has ordered it, the filling begins again from the front by itself.
+**A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME KIND`: when it was last used, and `whole` or `part`. "Replace" and `disks setup` refuse it, and a new setup is not offered for it. Only the word
+`erase-the-only-copy` at the end of these two commands, over SSH, erases it. If it is not in the NAS, the alert `kept` names it. It is over when that disk is
+in use itself or erased. When another one has taken its place, a note says it once more, and the entry stays (`told`): it may come back.
+The same if the power fails just when a disk that was away gets its place back: md writes "spare" on it first, and then nobody can tell that nothing has been copied yet.
+A `part` is also kept if the disk in use can be read again and nothing was lost: nobody can tell, "Try again" does not take it back, and the way out on the page is a new disk.
 **A mirror is never `ok` with only one disk in use.** If the power fails while a single disk gets a second one, the two may say different numbers: that of the complete half counts.
 **Known, and left as it is:** both disks refuse the same write while a comparison evens something out (`repair`). md then moves the mark for "not the same from here on" to where the
 comparison was. The place is still compared, because `watch` stores the wish for it. Only if the NAS is restarted in the 20 s before `watch` has looked, the two can stay different there until the
