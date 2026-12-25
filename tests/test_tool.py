@@ -671,6 +671,23 @@ def table():
             f.truncate(90000 * 512)
         run(kind, *(["-F", "-q"] if kind == "mkntfs" else []), f"{p}.fs", check=True)
         begin = open(f"{p}.fs", "rb").read(512)
+        # One wrong bit in the main table: this is no partition with others inside
+        first = parts[1]["start"] * 512
+        back = change(first, begin)
+        gone = [f"{sys_}/sdx{k}" for k in (5, 6, 7)]
+        for g in gone:
+            os.rename(g, f"{g}.away")
+        assert not good(), f"{kind} as the first link"
+        change(*back)
+        # One that is really empty, and one that only looks so
+        back = change(first, bytes(510) + b"\x55\xaa")
+        assert good(), "nothing inside"
+        change(first + 90, b"NTLDR is missing")
+        assert not good(), "there was something else"
+        change(first, bytes(512))
+        change(*back)
+        for g in gone:
+            os.rename(f"{g}.away", g)
         for x in parts[2:]:
             change(x["start"] * 512, begin)
         assert good(), kind
