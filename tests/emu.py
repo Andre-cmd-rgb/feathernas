@@ -163,22 +163,29 @@ def copy_file(a, b):
 def boot_loader(disks):
     """The same decisions as the U-Boot settings made by boot/pc/mkenv.py (boot/tests runs the real ones).
     First choice, then second choice, from either disk; marked as tried on both before the start.
-    Returns slot, number of the disk, image. Nothing armed: arm again for next time, start QTS."""
+    Returns slot, number of the disk, image. Nothing armed: arm again, and once more if a version was confirmed on this NAS, else QTS."""
     ours = [d for d in disks if d and d.has_area()]
-    for armed, tried in (("FN1+", "FN1-"), ("FN2+", "FN2-")):
-        for s in "ab":
-            for d in ours:
-                image = d.slot(s) if d.flag(s) == armed else None
-                if image and zlib.crc32(image[64:]) == struct.unpack(">I", image[24:28])[0]:
-                    for x in ours:
-                        if x.flag(s) == armed:
-                            x.flag(s, tried)
-                    return s, ours.index(d), image
-    for d in ours:
-        for s in "ab":
-            if d.flag(s) in ("FN1-", "FN2-"):
-                d.flag(s, d.flag(s)[:3] + "+")
-    return None, 0, None
+
+    def choose():
+        for armed, tried in (("FN1+", "FN1-"), ("FN2+", "FN2-")):
+            for s in "ab":
+                for d in ours:
+                    image = d.slot(s) if d.flag(s) == armed else None
+                    if image and zlib.crc32(image[64:]) == struct.unpack(">I", image[24:28])[0]:
+                        for x in ours:
+                            if x.flag(s) == armed:
+                                x.flag(s, tried)
+                        return s, ours.index(d), image
+        return None
+    found = choose()
+    if not found:
+        keep = any(d.flag("keep") == "FNK+" for d in ours)
+        for d in ours:
+            for s in ("a", "b", "keep"):
+                if d.flag(s) in ("FN1-", "FN2-", "FNK-"):
+                    d.flag(s, d.flag(s)[:3] + "+")
+        found = choose() if keep else None
+    return found or (None, 0, None)
 
 
 # --- The board controller (PIC) on the second serial port ---

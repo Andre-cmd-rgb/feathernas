@@ -412,10 +412,10 @@ def ruin(program, service):
     return f"rm -f {program}; printf '#!/bin/sh\\nexit 1\\n' > {program}; chmod 755 {program}; sv restart {service} || true"
 
 
-@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
+@test("Restarting twice in a row, a power cut and a broken start stay with us; rescue leads to QTS once")
 def restart_twice(s):
     n = s.fresh("twice")
-    quiet = "SPARE_WAIT=never"  # no copy of this version into the second slot, it would start instead of QTS
+    quiet = "SPARE_WAIT=never"  # no copy of this version into the second slot, it would start instead of this one
     a, b = s.disk("a.img"), s.disk("b.img")
     for d in (a, b):
         d.make_area(s.image, "a", s.seed())
@@ -441,7 +441,7 @@ def restart_twice(s):
         s.up()
     early(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
     early(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
-    early(n.kill, "QTS", "power cut")
+    early(n.kill, "a", "power cut")
     early(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
 
     def broken():
@@ -449,7 +449,9 @@ def restart_twice(s):
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
         check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
-    early(broken, "QTS", "a start whose page stays dead for two minutes")
+    early(broken, "a", "a start whose page stays dead for two minutes")
+    n.kill()
+    check(n.start(disks=[None, None], extra=quiet) == "QTS", "without disks QTS must come: it is the way in for the owner")
 
 
 @test("The first installation has only one version. A copy of it goes into the second place, and it starts when the first one is damaged")

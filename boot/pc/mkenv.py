@@ -53,9 +53,11 @@ def script():
     A list with ";" always goes on. `uart1` always counts as failed, so it stands alone."""
     n = "%x" % int(L["SLOT_SECTORS"])
     f1, t1, f2, t2 = L["FLAG_WORDS"].split()
+    keep, qts = L["KEEP_WORDS"].split()
     return [
-        # RAM: 1000000 four marker patterns, 1000800 sector just read, 3000000 image
+        # RAM: 1000000 four marker patterns, 1000800 sector just read, 1000a00 two more patterns, 3000000 image
         ("fn_pat", "mw.l 1000000 %s 80;mw.l 1000200 %s 80;mw.l 1000400 %s 80;mw.l 1000600 %s 80" % tuple(map(word, (f1, t1, f2, t2)))),
+        ("fn_pk", "mw.l 1000a00 %s 80;mw.l 1000c00 %s 80" % (word(keep), word(qts))),
         ("fn_l1", "setenv fn_y 1000000;setenv fn_z 1000200"),          # first choice: armed, tried
         ("fn_l2", "setenv fn_y 1000400;setenv fn_z 1000600"),          # second choice
         ("fn_a", "setenv fn_s a;setenv fn_f %s;setenv fn_i %s" % (lba("FLAG_a"), lba("SLOT_a"))),
@@ -83,8 +85,16 @@ def script():
         ("fn_ar", "ide write $(fn_y) $(fn_f) 1"),
         ("fn_rb", "run fn_0 fn_ct fn_ar;run fn_1 fn_ct fn_ar"),
         ("fn_ra", "run fn_a fn_rb;run fn_b fn_rb"),
+        # Was a version of ours confirmed on this NAS? Then fn_k names a variable that works, else one that does not exist. A "-"
+        # means: QTS this time. It is a "+" again afterwards
+        ("fn_lk", "setenv fn_k fn_no;setenv fn_f %s;setenv fn_y 1000a00;setenv fn_z 1000c00" % lba("FLAG_keep")),
+        ("fn_yes", "setenv fn_k fn_l1"),
+        ("fn_kp", "run fn_lk;run fn_0 fn_ck fn_yes;run fn_1 fn_ck fn_yes;run fn_rb"),
         ("fn_stock", "setenv bootargs %s;%s" % (STOCK_ARGS, STOCK_CMD)),
-        ("fn_boot", "uart1 0x68;run fn_pat;run fn_l1 fn_all;run fn_l2 fn_all;run fn_l1 fn_ra;run fn_l2 fn_ra;run fn_stock"),
+        # Both choices, arm them again, and then once more: a system that has worked here does not end in QTS because it was started
+        # and not confirmed a few times. QTS comes if there is nothing of ours that can be loaded, for example without disks
+        ("fn_boot", "uart1 0x68;run fn_pat;run fn_pk;run fn_l1 fn_all;run fn_l2 fn_all;run fn_l1 fn_ra;run fn_l2 fn_ra;run fn_kp;"
+                    "run $(fn_k) fn_l1 fn_all;run $(fn_k) fn_l2 fn_all;run fn_stock"),
     ]
 
 

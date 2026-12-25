@@ -266,7 +266,8 @@ test compares them.
 |---|---|
 | `write a FILE` | puts a checked uImage into slot a on all disks and reads it back. Refuses the running slot |
 | `try b` | next start: b as first choice, the running one as second |
-| `good` | this start is confirmed: the running slot is armed again and is the first choice |
+| `good` | this start is confirmed: the running slot is armed again and is the first choice. From the first time on, U-Boot no longer goes to QTS when all tries are used up |
+| `rescue` | the next start is QTS, once. Use `rescue-once`, which also tells the stop script |
 | `state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: the version in the other slot |
 | `disk sdb` | copies the whole boot area to a disk that has none |
 | `bays` | which disks are in the two bays. `disks` and `settings` use no others |

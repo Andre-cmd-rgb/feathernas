@@ -54,6 +54,7 @@ for d in $DISKS; do
 		# keep saved settings, but make sure nothing can start while the image is being replaced
 		flag_put $d a off
 		flag_put $d b off
+		flag_put $d keep off
 	else
 		disk_put $d 0 $SLOT_a "$T/zero" "zeros: clears markers and settings"
 	fi

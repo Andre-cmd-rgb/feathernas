@@ -160,20 +160,22 @@ flag_file() { # WORD: makes a marker sector, prints its file name. "off" = zeros
 	echo "$T/flag"
 }
 
-flag_get() { # DISK a|b: FN1+ FN1- FN2+ FN2- off damaged
+flag_at() { case $1 in a) echo "$FLAG_a" ;; b) echo "$FLAG_b" ;; keep) echo "$FLAG_keep" ;; esac; }
+
+flag_get() { # DISK a|b|keep: one of FLAG_WORDS or KEEP_WORDS, off, damaged
 	local at w
-	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	at=$(flag_at "$2")
 	disk_get "$1" "$at" 1 > "$T/sector"
 	w=$($BB dd if="$T/sector" bs=4 count=1 2> /dev/null | $BB tr -d '\000')
-	case " $FLAG_WORDS " in *" $w "*) ;; *) w=off ;; esac
+	case " $FLAG_WORDS $KEEP_WORDS " in *" $w "*) ;; *) w=off ;; esac
 	[ "$(file_md5 "$(flag_file "$w")")" = "$(file_md5 "$T/sector")" ] || w=damaged
 	echo "$w"
 }
 
-flag_put() { # DISK a|b WORD, written and read back
+flag_put() { # DISK a|b|keep WORD, written and read back
 	local at
-	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
-	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
+	at=$(flag_at "$2")
+	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker $2: $3"
 	[ "$WRITE" = 1 ] || return 0
 	fresh "$1"
 	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
@@ -186,7 +188,7 @@ show_markers() {
 		case $(area_place $d) in
 		missing) say "$d: no disk" ;;
 		unknown) say "$d: unknown partitions, not touched" ;;
-		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b)"; else say "$d: no boot area yet"; fi ;;
+		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b), keep $(flag_get $d keep)"; else say "$d: no boot area yet"; fi ;;
 		esac
 	done
 }

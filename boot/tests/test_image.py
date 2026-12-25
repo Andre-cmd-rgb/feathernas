@@ -3,6 +3,7 @@
 """boot-ctl (the part inside our own system) together with the NAS's real U-Boot code.
 
   FEATHER_UBOOT=/path/mtd0.bin ./test_image.py [seed [steps] | spare | silent]        (root, Linux, busybox)
+  ./test_image.py model [...]              the same with an imitation of U-Boot, see uboot_model.py
 
 First fixed scenarios, then a random life of a NAS: starts, updates that work and updates that do not,
 power cuts at any write, disks that are pulled and come back.
@@ -23,10 +24,16 @@ import mkimage
 from mkenv import L
 
 UB = os.environ.get("FEATHER_UBOOT")
-if not UB or os.geteuid():
-    print("SKIPPED: needs root and FEATHER_UBOOT")
+MODEL = "model" in sys.argv[1:]
+if not (UB or MODEL) or os.geteuid():
+    print("SKIPPED: needs root, and FEATHER_UBOOT or the word \"model\"")
     sys.exit(0)
-from uboot_emu import Disk, UBoot, env_block, flash_image, STOCK_ENV
+import uboot_emu
+import uboot_model
+from uboot_emu import Disk, env_block, flash_image, STOCK_ENV
+UBoot = uboot_model.UBoot if MODEL else uboot_emu.UBoot
+if MODEL:
+    sys.argv.remove("model")
 
 W = os.environ.get("FEATHER_WORK", os.path.expanduser("~/.cache/feathernas/boot-itest"))
 R = W + "/root"
@@ -319,6 +326,11 @@ def scenarios(b):
     check("  and can start the new version alone", b.power_on() == ("OURS", 4, True, "a", 1) and b.ctl("good") == 0, b.out)
     b.bay(0, None), b.bay(1, None)
     check("no disks: QNAP", b.power_on() == ("QTS",))
+    b.bay(0, "two"), b.bay(1, "three")
+    got = [b.power_on()[1] for _ in range(6)]
+    check("disks back, and nobody confirms: both versions in turn, never QNAP", got == [4, 2, 4, 2, 4, 2], got)
+    check("  rescue: QNAP once, although both can start", b.ctl("good") == 0 and b.ctl("rescue") == 0 and b.power_on() == ("QTS",) and b.power_on()[1] == 4, b.out)
+    check("  and then in turn again, also without a confirmation", [b.power_on()[1] for _ in range(4)] == [2, 4, 2, 4])
 
 
 def review_cases(b):
@@ -550,7 +562,7 @@ def spare_cases(b):
     check("  no message, no other version", b.state().endswith("trial=0 failed=0 other="), b.out)
     check("  nothing is copied while the first one gets another chance", b.ctl("spare") == 0 and not b.log, b.log)
     check("  then the first one again", b.power_on()[3] == "a" and b.ctl("good") == 0 and b.power_on()[3] == "a" and b.ctl("good") == 0, b.out)
-    check("two failed starts in a row: QNAP, then ours", [b.power_on()[-2:] for _ in range(4)] == [("a", 0), ("b", 0), ("QTS",), ("a", 0)] and b.ctl("good") == 0, b.out)
+    check("failed starts in a row: both copies in turn, never QNAP", [b.power_on()[-2:] for _ in range(5)] == [("a", 0), ("b", 0)] * 2 + [("a", 0)] and b.ctl("good") == 0, b.out)
     got = []
     for _ in range(3):                                                   # the first copy fails three times in a row
         got.append((b.power_on()[3], b.power_on()[3], b.ctl("good")))
@@ -655,9 +667,7 @@ def spare_cases(b):
             n += 1
             ok = sound() and (slot("one", "a"), slot("two", "a"), without_b("one"), without_b("two")) == first
             starts = [b.power_on()[:4], b.power_on()[:4]]                   # and the plug is pulled during the next start as well
-            ok = ok and starts[0] == ("OURS", 1, True, "a") and starts[1] in (("OURS", 1, True, "b"), ("QTS",))
-            if starts[1] == ("QTS",):
-                ok = ok and b.power_on()[:4] == ("OURS", 1, True, "a")
+            ok = ok and starts[0] == ("OURS", 1, True, "a") and starts[1] in (("OURS", 1, True, "b"), ("OURS", 1, True, "a"))
             ok = ok and b.ctl("good") == 0 and (b.power_on()[3], b.ctl("good")) == ("a", 0)
             ok = ok and b.ctl("spare") == 0 and flags("one") == flags("two") == ("FN1+", "FN2+") and slot("one", "b") == slot("two", "b") == v1 and slot("one", "a") == slot("two", "a") == v1
             if not ok:
@@ -851,6 +861,7 @@ def life(b, seed, steps):
         b.install(name, image(1))
     works, version, qts, starts, silent, blocked, copies = {1: True}, 1, 0, 0, 0, 0, 0
     trail = []
+    kept = asked = False    # a version was confirmed on both disks; somebody has asked for QTS
 
     def cut():
         return (rnd.randint(1, 8), rnd.choice(("none", "half", "all", "late"))) if rnd.random() < 0.15 else None
@@ -871,6 +882,9 @@ def life(b, seed, steps):
         if r[0] == "POWERCUT":
             continue
         if r[0] == "QTS":
+            if kept and not asked:
+                return check("life %d" % seed, False, ("QTS, although ours was confirmed and nobody has asked for it", b.bays, b.ro, trail[-16:]))
+            asked = False
             qts += 1
             silent += 1
             if all(b.bays) and rnd.random() < 0.5:                                  # QTS copies its md2, either way
@@ -895,6 +909,7 @@ def life(b, seed, steps):
                     continue
                 if rc:
                     return check("life %d" % seed, False, ("good failed", b.out, trail[-12:]))
+                kept, asked = kept or (all(b.bays) and not b.ro), False
                 if any(b.bays) and rnd.random() < 0.6:
                     b.ctl("spare", cut=cut())
                     trail.append("spare%s" % (" CUT" if b.cut else ""))
@@ -920,6 +935,7 @@ def life(b, seed, steps):
                 elif x < 0.40:
                     b.ctl("rescue", cut=cut())
                     trail.append("rescue")
+                    asked = True
                 elif x < 0.47 and all(b.bays):
                     n = rnd.randint(0, 1)
                     away = b.bays[n]

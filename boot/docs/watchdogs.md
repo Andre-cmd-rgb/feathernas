@@ -48,7 +48,7 @@ image) with `setenv verify` in `fn_wo`, which saves half of the U-Boot part.
 
 ## Crash: `panic=10`
 Also on the command line from U-Boot, so no image can forget it. The kernel restarts 10 s after a crash.
-The marker is used up by then, so the other version or QTS follows.
+The marker is used up by then, so the other version follows, or QTS as long as no version was ever confirmed.
 
 ## Kernel messages over the network: netconsole
 The first start is worth watching. Put this into the image's own command line (device tree), with the PC's

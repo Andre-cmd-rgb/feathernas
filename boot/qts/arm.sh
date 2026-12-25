@@ -6,6 +6,7 @@
 #   sh arm.sh probe [--write]   start QTS once more, and let U-Boot change the markers while doing so
 #   sh arm.sh result            after that start: which disks U-Boot has really read and written
 #   sh arm.sh on    [--write]   try our image a once. Without a confirmation QTS comes back after that
+#   sh arm.sh pause [--write]   for an installed featherNAS: QTS once more, then the same versions as before
 #
 # Why "probe" gives each disk a word of its own (port 1: FN1-, port 0: FN2-): at every start QTS copies one
 # half of its swap partition over the other, our markers included. The digit still tells where a word came from.
@@ -33,14 +34,17 @@ if [ "$1" = result ]; then
 fi
 options "$@"
 set -- $ARGS
-[ $# = 1 ] || die "usage: sh arm.sh show|off|probe|result|on [--write]"
+[ $# = 1 ] || die "usage: sh arm.sh show|off|probe|result|on|pause [--write]"
 set -- "$1" $FLAG_WORDS
-case $1 in off) w=off ;; probe) w= ;; on) w=$2 ;; *) die "what is \"$1\"?" ;; esac
+what=$1
+case $1 in off) w=off ;; probe | pause) w= ;; on) w=$2 ;; *) die "what is \"$1\"?" ;; esac
 one=$3 two=$5
 md2_quiet || die "QTS may still copy its swap mirror (md2), wait until 3 minutes after its start"
 
 # A disk that refuses must not keep the other one from being switched
 set_disk() {
+	[ $what != pause ] || { pause_disk $1; return; }
+	flag_put $1 keep off # nobody has confirmed anything on this NAS yet
 	flag_put $1 b off
 	if [ -n "$w" ]; then
 		flag_put $1 a "$w"
@@ -48,12 +52,14 @@ set_disk() {
 		case $(bays | $BB sed -n "s/ $1\$//p") in 0) flag_put $1 a "$two" ;; *) flag_put $1 a "$one" ;; esac
 	fi
 }
-n=0 bad=
+n=0 bad='' kept=''
 for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
+	case $(flag_get $d keep) in FNK?) kept=1 ;; esac
 	if (set_disk $d); then n=$((n + 1)); else bad="$bad $d"; fi
 done
 [ -n "$n$bad" ] && [ "$n$bad" != 0 ] || die "no disk with our boot area"
 say "done on $n disk(s)"
 [ "$WRITE" != 1 ] || show_markers
+[ $what != pause ] || [ -n "$kept" ] || say "note: the version on the disks does not know the marker \"keep\" yet. Update featherNAS before you write newer settings"
 [ -z "$bad" ] || die "could not be switched:$bad. That disk may be failing"

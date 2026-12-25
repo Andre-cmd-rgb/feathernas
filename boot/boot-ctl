@@ -19,6 +19,9 @@
 # The very first start on a NAS cannot confirm itself. It may look fine from the inside and still be out of
 # reach. Somebody has to log in and say "boot-ctl good first" within 15 minutes, otherwise it restarts, and
 # U-Boot brings QTS back.
+#
+# After the first confirmation U-Boot tries our versions again and again (marker "keep"). QTS then only comes after
+# "rescue", or without disks.
 HERE=${0%/*}
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
@@ -180,20 +183,22 @@ flag_file() { # WORD: makes a marker sector, prints its file name. "off" = zeros
 	echo "$T/flag"
 }
 
-flag_get() { # DISK a|b: FN1+ FN1- FN2+ FN2- off damaged
+flag_at() { case $1 in a) echo "$FLAG_a" ;; b) echo "$FLAG_b" ;; keep) echo "$FLAG_keep" ;; esac; }
+
+flag_get() { # DISK a|b|keep: one of FLAG_WORDS or KEEP_WORDS, off, damaged
 	local at w
-	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	at=$(flag_at "$2")
 	disk_get "$1" "$at" 1 > "$T/sector"
 	w=$($BB dd if="$T/sector" bs=4 count=1 2> /dev/null | $BB tr -d '\000')
-	case " $FLAG_WORDS " in *" $w "*) ;; *) w=off ;; esac
+	case " $FLAG_WORDS $KEEP_WORDS " in *" $w "*) ;; *) w=off ;; esac
 	[ "$(file_md5 "$(flag_file "$w")")" = "$(file_md5 "$T/sector")" ] || w=damaged
 	echo "$w"
 }
 
-flag_put() { # DISK a|b WORD, written and read back
+flag_put() { # DISK a|b|keep WORD, written and read back
 	local at
-	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
-	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
+	at=$(flag_at "$2")
+	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker $2: $3"
 	[ "$WRITE" = 1 ] || return 0
 	fresh "$1"
 	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
@@ -206,7 +211,7 @@ show_markers() {
 		case $(area_place $d) in
 		missing) say "$d: no disk" ;;
 		unknown) say "$d: unknown partitions, not touched" ;;
-		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b)"; else say "$d: no boot area yet"; fi ;;
+		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b), keep $(flag_get $d keep)"; else say "$d: no boot area yet"; fi ;;
 		esac
 	done
 }
@@ -378,6 +383,7 @@ settle() { # DISK: brings one disk to the state that "good" has decided on
 		[ $case != replace ] || info_put "$1" "$o" 0 1
 		mark "$1" "$o" "$back"
 	fi
+	mark "$1" keep FNK+ # a version of ours works here, so U-Boot need not end in QTS any more
 }
 
 good() { # [first]
@@ -576,6 +582,7 @@ rescue() {
 			w=$(flag_get "$d" $s)
 			case $w in *+) (mark "$d" $s "${w%+}-") || bad="$bad $d" ;; esac
 		done
+		[ "$(flag_get "$d" keep)" != FNK+ ] || (mark "$d" keep FNK-) || bad="$bad $d"
 	done
 	[ -z "$bad" ] || die "could not be switched:$bad. The next start may be featherNAS again"
 }
@@ -605,6 +612,7 @@ disk() { # DISK
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
+	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }
 
 if [ "$WRITE" = 1 ]; then

@@ -70,7 +70,8 @@ Only the emulator is tested here. What needs the real NAS is not covered by a gr
 
 **Most boot tests** need two private files (the U-Boot of a real NAS and a part of QTS) that are never uploaded, see
 [boot/README.md](../boot/README.md#tests).
-Their runs say "not tested". Run them where these files are before a release that changes `boot/`.
+Their runs say "not tested". CI runs them with an imitation of U-Boot instead, which follows the text of our settings but cannot say
+whether the real U-Boot understands it. Run the real ones where these files are before a release that changes `boot/`.
 
 **What is tested is what is shipped:** the emulator gets the same system file as the NAS, plus a throwaway SSH key
 and a kernel for the emulated machine. Which patch series are in the kernel is `KERNEL_SERIES` in

@@ -19,6 +19,9 @@
 # The very first start on a NAS cannot confirm itself. It may look fine from the inside and still be out of
 # reach. Somebody has to log in and say "boot-ctl good first" within 15 minutes, otherwise it restarts, and
 # U-Boot brings QTS back.
+#
+# After the first confirmation U-Boot tries our versions again and again (marker "keep"). QTS then only comes after
+# "rescue", or without disks.
 HERE=${0%/*}
 # shellcheck source=../common/area.sh
 . "$HERE/area.sh" || exit 1
@@ -189,6 +192,7 @@ settle() { # DISK: brings one disk to the state that "good" has decided on
 		[ $case != replace ] || info_put "$1" "$o" 0 1
 		mark "$1" "$o" "$back"
 	fi
+	mark "$1" keep FNK+ # a version of ours works here, so U-Boot need not end in QTS any more
 }
 
 good() { # [first]
@@ -387,6 +391,7 @@ rescue() {
 			w=$(flag_get "$d" $s)
 			case $w in *+) (mark "$d" $s "${w%+}-") || bad="$bad $d" ;; esac
 		done
+		[ "$(flag_get "$d" keep)" != FNK+ ] || (mark "$d" keep FNK-) || bad="$bad $d"
 	done
 	[ -z "$bad" ] || die "could not be switched:$bad. The next start may be featherNAS again"
 }
@@ -416,6 +421,7 @@ disk() { # DISK
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
+	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }
 
 if [ "$WRITE" = 1 ]; then

@@ -12,18 +12,32 @@ plan. There is no serial console, so every state has to lead somewhere useful by
    is not used: an image can never start twice from the same marker.
 4. It arms the chip's watchdog (21 s) and starts the kernel, which takes the watchdog over.
 5. When everything works, our system calls `boot-ctl good`, which arms the marker again.
-6. If no marker is armed or nothing loads: U-Boot turns "tried" back into "armed" for next time, and
-   starts QTS from flash.
+6. If no marker is armed or nothing loads, U-Boot turns "tried" back into "armed". What comes then depends on a third
+   marker, `keep`:
 
-So unconfirmed starts go: first choice, second choice, QTS, first choice, ... **A power cycle always moves
-one step on, and nobody gets stuck in a system that does not work.**
+| `keep` | Set by | After all tries are used up |
+|---|---|---|
+| not there | the installation | **QTS.** Nobody has seen our system work on this NAS yet |
+| `FNK+` | `boot-ctl good`, from the first confirmation on | our versions again: first choice, second choice, and so on. QTS only if nothing of ours can be loaded |
+| `FNK-` | `boot-ctl rescue`, `arm.sh pause` | QTS once. U-Boot makes `FNK+` of it before it goes there |
+
+So on a new installation unconfirmed starts go: first choice, second choice, QTS, first choice, ... From the first confirmation
+on they go: first, second, first, second, ... **Neither crashes nor power cuts bring QTS then.** As a
+rescue system it asks for no password before it erases a disk, so it should only come when somebody wants it.
+
+**The way in for the owner, if both versions are broken:** pull out both disks and switch the NAS on. Without disks U-Boot has
+nothing else, and starts QTS from the flash memory. That needs only hands at the NAS. With QTS running, put the disks back and give them a good image, see
+[the installation](../../docs/install.md#if-an-installed-nas-no-longer-starts).
+
+`keep` is only read by settings from `mkenv.py` of this version on. Older settings in the flash memory ignore it and go to QTS as
+before, see [Newer settings for an installed NAS](../../docs/install.md#newer-settings-for-an-installed-nas).
 
 U-Boot 1.1.4 has no `if`. The script relies on one property of this exact build, checked in its machine
 code: `run a b c` stops at the first part that fails, a list with `;` goes on. See `pc/mkenv.py`.
 
 ## The second copy
-With only one version on the disks, a single power cut during a start would already lead to QTS. So `boot-ctl good` looks
-at the second slot, a minute after the start was confirmed and with the lowest priority. If the slot is **empty**, it
+With only one version on the disks, one damaged image would already be the end of our system. (With older settings in the flash
+memory also a single power cut during a start.) So `boot-ctl good` looks at the second slot, a minute after the start was confirmed and with the lowest priority. If the slot is **empty**, it
 gets a copy of the running version, as the second choice.
 
 - The copy is written without its first sector and read back from every disk. Then comes the first sector, another
@@ -45,7 +59,7 @@ own layout it is partition 1. The same place in both means: one flash write, and
 later does not touch the boot area. Each of the two slots takes an image of up to 14 MB.
 
 Rules, all tested:
-- U-Boot writes a sector only if it holds one of our four marker words. A foreign disk is never written.
+- U-Boot writes a sector only if it holds one of our marker words. A foreign disk is never written.
 - **Exception: a disk from another featherNAS.** U-Boot cannot tell it from ours, so it sets its "tried" marker there too and may start
   the system on it once. Our own system then leaves that disk alone and arms only ours, so the next start is ours again.
 - An image whose load address is not `0x02000000` is refused everywhere. With the usual `0x8000`, an image
@@ -70,7 +84,7 @@ Rules, all tested:
 | What happens | What you see | What to do |
 |---|---|---|
 | **Power cut** while running | NAS starts again as before | nothing |
-| Power cut during a start | the second choice starts once, then the first again. The second choice is the version before, or a copy of the same one. If there is none (just installed, or an update has not worked): QNAP's page once | nothing, or unplug, plug in |
+| Power cut during a start | the second choice starts once, then the first again. The second choice is the version before, or a copy of the same one. If there is none, the first one starts again | nothing |
 | Power cut during an update | old or new version, never half of one | nothing. If a half one is left in the second slot, the page says so. Then update again |
 | Power cut while the U-Boot settings are written | U-Boot finds a bad checksum, uses its built-in settings and starts QTS, maybe under another address (it makes up a network address of its own; look at 169.254.100.100 too) | `uninstall.sh` (puts the backup back), then the script again |
 | Power cut in any other install step | QTS | run the script again |
@@ -83,12 +97,15 @@ Rules, all tested:
 | Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out |
 | Both disks missing or foreign | QNAP's page | put a disk back |
 | Disk that blocks U-Boot (never answers) | nothing on the network, also after unplug, plug in | pull that disk out, or both: QTS then starts |
-| **Kernel hangs or crashes** | restarts by itself into the other version, or QTS | nothing |
+| **Kernel hangs or crashes** | restarts by itself into the other version, then again the first | nothing |
 | New version does not become healthy | after 10 minutes the old version is back | nothing |
-| Both versions broken | QNAP's page, then the next try, in turn | from QTS: `write-boot-area.sh` with a good image |
+| Both versions broken | it restarts again and again, in turn | pull out both disks: QTS starts. Then [a good image](../../docs/install.md#if-an-installed-nas-no-longer-starts) |
+| The same before the first confirmation | QNAP's page, then the next try, in turn | from QTS: `write-boot-area.sh` with a good image |
 | **Network down** (cable, router) on a confirmed version | not reachable, works again with the network | plug in the cable |
 | Image on one disk damaged | starts from the other disk | nothing, the next update repairs it |
 | Boot area overwritten by something | QNAP's page | from QTS: `write-boot-area.sh` |
+
+The table is about settings that know `keep`. With older ones, "again the first" is QNAP's page once, and then the first.
 
 With wiped disks "QNAP's page" is QTS without its volumes, see [qts.md](qts.md). Two things in QTS erase our disks: **its setup
 wizard**, which asks for no password, so never use it and leave QTS again soon; and **a disk with a QNAP system in the other

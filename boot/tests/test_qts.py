@@ -8,7 +8,8 @@ FEATHER_QTS_ROOT is the unpacked first RAM disk of QTS, see boot/README.md. It r
 a chroot through qemu-arm-static. Disks and flash are files behind loop devices. After every simulated
 power cut the result is given to the real U-Boot code (if FEATHER_UBOOT is set): it must start QTS or a
 complete image of ours, and the interrupted script must work when it is run again.
-"native" uses this PC's BusyBox instead of QTS's own: ten times faster, for the many power cuts.
+"native" uses this PC's BusyBox instead of QTS's own: ten times faster, for the many power cuts. It also works without
+FEATHER_QTS_ROOT, with the few files of QTS that the scripts look at, made up here.
 """
 import hashlib
 import os
@@ -25,14 +26,16 @@ from mkenv import L
 
 QTS = os.environ.get("FEATHER_QTS_ROOT")
 UB = os.environ.get("FEATHER_UBOOT")
-if not QTS or os.geteuid():
-    print("SKIPPED: needs root and FEATHER_QTS_ROOT (unpacked public TS-219 firmware)")
+NATIVE = "native" in sys.argv[1:]
+if os.geteuid() or not (QTS or NATIVE):
+    print("SKIPPED: needs root and FEATHER_QTS_ROOT (unpacked public TS-219 firmware), or the word native")
     sys.exit(0)
-if UB:
-    from uboot_emu import Disk, UBoot, env_block, flash_image, STOCK_ENV
-else:
-    print("note: FEATHER_UBOOT is not set, results are not checked with U-Boot")
-    sys.exit(0)
+import uboot_emu
+import uboot_model
+from uboot_emu import Disk, env_block, flash_image, STOCK_ENV
+if not UB:
+    print("note: FEATHER_UBOOT is not set, so what starts next is checked with an imitation of U-Boot, see uboot_model.py")
+UBoot = uboot_emu.UBoot if UB else uboot_model.UBoot
 
 W = os.environ.get("FEATHER_WORK", os.path.expanduser("~/.cache/feathernas/boot-qtest"))
 R = W + "/root"
@@ -40,8 +43,8 @@ A = int(L["AREA_LBA"])
 SECTORS = 1953525168
 PART = {1: (40, 1060250), 2: (1060296, 1060284), 3: (2120584, 1950387386), 4: (1952507976, 996024)}
 failed = []
-NATIVE = "native" in sys.argv[1:]
 BUSYBOX = os.environ.get("FEATHER_BUSYBOX", "/usr/bin/busybox")         # must be a static one (busybox-static)
+CHECK_BOOTCMD = '#!/bin/sh\nif [ "x$cmd" == "xcp.b" ] || [ "x$cmd" == "xcp.l" ]; then :; fi\n'      # what matters of QTS's own file
 GETCFG = '#!/bin/sh\ncase "$2" in Model) echo TS-219 ;; Version) echo 4.1.3 ;; esac\n'
 
 
@@ -83,7 +86,15 @@ class Nas:
         self.loops = {}
         shutil.rmtree(W, ignore_errors=True)
         os.makedirs(R)
-        subprocess.run(["cp", "-a", QTS + "/.", R], check=True)
+        if QTS:
+            subprocess.run(["cp", "-a", QTS + "/.", R], check=True)
+        else:
+            for d in ("bin", "sbin", "usr/bin"):
+                os.makedirs(R + "/" + d)
+            put(R + "/bin/busybox", "")
+            put(R + "/bin/sh", "")
+            put(R + "/etc/default_config/BOOT.conf", "TS-NASARM\n")
+            put(R + "/etc/init.d/check_bootcmd.sh", CHECK_BOOTCMD)
         for d in ("dev", "proc", "sys", "tmp", "ctl"):
             shutil.rmtree(R + "/" + d, ignore_errors=True)
             os.makedirs(R + "/" + d)
@@ -94,7 +105,8 @@ class Nas:
             os.symlink("busybox.real", R + "/bin/sh")
             put(R + "/sbin/getcfg", GETCFG)
         subprocess.run(["gcc", "-O2", "-static", "-o", R + "/bin/busybox", HERE + "/fakebox.c"], check=True)
-        shutil.copy("/usr/bin/qemu-arm-static", R + "/usr/bin/")
+        if not NATIVE:
+            shutil.copy("/usr/bin/qemu-arm-static", R + "/usr/bin/")
         for n, minor in (("null", 3), ("zero", 5)):
             os.mknod(R + "/dev/" + n, 0o20666, os.makedev(1, minor))
         for n, size in (("sda", SECTORS * 512), ("sdb", SECTORS * 512), ("mtdblock4", 262144)):
@@ -239,6 +251,9 @@ IMG = mkimage.header(ZIMAGE, "test", 0) + ZIMAGE
 IMG += b"\0" * (-len(IMG) % 512)
 OLD = env_block(STOCK_ENV)
 NEW = mkenv.make(OLD)[0]
+# Our settings as they were before the marker "keep": what a NAS has that was installed with version 0.9
+BEFORE = mkenv.build([(n, "uart1 0x68;run fn_pat;run fn_l1 fn_all;run fn_l2 fn_all;run fn_l1 fn_ra;run fn_l2 fn_ra;run fn_stock" if n == "fn_boot" else v)
+                      for n, v in mkenv.parse(NEW)[0] if n not in ("fn_pk", "fn_lk", "fn_yes", "fn_kp")])[0]
 
 
 def flow(nas):
@@ -287,6 +302,46 @@ def flow(nas):
     check("start after uninstall: QTS, twice", [nas.start(), nas.start()] == ["QTS", "QTS"])
 
 
+def installed(nas, flash):
+    """A NAS on which a version of ours is confirmed: what boot-ctl leaves behind, on both disks."""
+    nas.reset()
+    assert nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0, nas.out
+    nas.flash(flash)
+    for n in ("sda", "sdb"):
+        for at, word in (("FLAG_a", "FN1+"), ("FLAG_keep", "FNK+")):
+            FileDisk(nas.loops[n]).write(A + int(L[at]), word.encode() * 128)
+    put(R + "/tmp/f/before", BEFORE, "wb")
+
+
+def other_settings(nas):
+    """An installed NAS gets newer settings, or goes back to the ones before."""
+    for name, now, new, then in (("newer settings", BEFORE, "new", ["QTS"] + ["OURS"] * 4), ("back to the ones before", NEW, "before", ["QTS", "OURS", "QTS", "OURS"])):
+        cmd = "write-uboot-env.sh /tmp/f/%s /tmp/f/old --write" % new
+        want = NEW if new == "new" else BEFORE
+        installed(nas, now)
+        check("%s: refused while a version is armed" % name, nas.sh(cmd) == 1 and nas.flash() == now and not nas.log and "arm.sh pause" in nas.out, nas.out)
+        check("  pause", nas.sh("arm.sh pause --write") == 0 and nas.out.count("image a FN1-, image b off, keep FNK-") == 2 and "note" not in nas.out, nas.out)
+        check("  dry run", nas.sh(cmd.replace(" --write", "")) == 0 and not nas.log and nas.flash() == now, nas.out)
+        check("  written, one write", nas.sh(cmd) == 0 and nas.flash() == want and len(nas.log) == 1, (nas.log, nas.out))
+        got = [nas.start() for _ in then]
+        check("  then %s" % " ".join(then), got == then, got)
+        installed(nas, now)
+        nas.sh("arm.sh pause --write")
+        rc = nas.sh(cmd, fault=1)
+        check("  the flash reads back differently: what was there is back", rc == 2 and nas.flash() == now, (rc, nas.out))
+        got = [nas.start(), nas.start()]
+        check("    and the NAS starts as before", got == ["QTS", "OURS"], got)
+    installed(nas, NEW)
+    check("uninstall: QTS every time", nas.sh("uninstall.sh /tmp/f/old /tmp/f/new --write") == 0 and nas.flash() == OLD and
+          [nas.start() for _ in range(3)] == ["QTS"] * 3, nas.out)
+    check("  and our settings again: QTS once, then the same version", nas.sh("write-uboot-env.sh /tmp/f/new /tmp/f/old --write") == 0 and
+          [nas.start() for _ in range(4)] == ["QTS"] + ["OURS"] * 3, nas.out)
+    installed(nas, NEW)
+    for n in ("sda", "sdb"):
+        FileDisk(nas.loops[n]).write(A + int(L["FLAG_keep"]), bytes(512))
+    check("pause says when the version on the disks is too old for the marker", nas.sh("arm.sh pause --write") == 0 and "Update featherNAS" in nas.out, nas.out)
+
+
 def refusals(nas):
     def refuse(name, cmds, change):
         nas.reset()
@@ -302,8 +357,9 @@ def refusals(nas):
            edit("/proc/mtd", 'mtd4: 00040000 00040000 "U-Boot Config"', 'mtd4: 00140000 00040000 "NAS Config"'))
     refuse("other processor", both, edit("/proc/cpuinfo.nas", "88F6282", "88F6281"))
     refuse("other QTS version", both, edit("/sbin/getcfg", "4.1.3", "4.2.6"))
+    check_bootcmd = open(R + "/etc/init.d/check_bootcmd.sh").read()
     refuse("QTS script that repairs our bootcmd too", both, edit("/etc/init.d/check_bootcmd.sh", '"x$cmd" == "xcp.b"', '"x$cmd" != "xuart1"'))
-    shutil.copy(QTS + "/etc/init.d/check_bootcmd.sh", R + "/etc/init.d/check_bootcmd.sh")
+    put(R + "/etc/init.d/check_bootcmd.sh", check_bootcmd)
     put(R + "/sbin/getcfg", GETCFG)
     refuse("flash is not what the backup says", both, lambda: nas.flash(env_block(STOCK_ENV + [("x", "1")])))
     refuse("damaged settings in flash", both, lambda: nas.flash(OLD[:100] + b"!" + OLD[101:]))
@@ -360,6 +416,7 @@ def cuts(nas, quick):
     probe, on = "arm.sh probe --write", "arm.sh on --write"
     env = "write-uboot-env.sh /tmp/f/new /tmp/f/old --write"
     undo = "uninstall.sh /tmp/f/old /tmp/f/new --write"
+    pause = "arm.sh pause --write"
     disk_modes = ["none", "half", "all"]
     flash_modes = ["none", "0", "4", "256", "2048", "2304", "4096", "all"]
     if quick:
@@ -371,9 +428,16 @@ def cuts(nas, quick):
             ("flash write", [area, probe], env, {"QTS"}),
             ("arming", [area, probe, env, "START"], on, {"QTS", "OURS"}),
             ("reinstall over an armed image", [area, probe, env, on], area, {"QTS", "OURS"}),
-            ("uninstall", [area, probe, env, on], undo, {"QTS", "OURS"})):
+            ("uninstall", [area, probe, env, on], undo, {"QTS", "OURS"}),
+            ("pause of an installed NAS", ["INSTALLED"], pause, {"QTS", "OURS"}),
+            ("other settings for an installed NAS", ["INSTALLED", pause], env, {"QTS", "OURS"}),
+            ("uninstall of an installed NAS", ["INSTALLED"], undo, {"QTS", "OURS"})):
         k, bad = 0, []
-        nas.reset()
+        if before[:1] == ["INSTALLED"]:
+            installed(nas, BEFORE)
+            before = before[1:]
+        else:
+            nas.reset()
         for c in before:
             nas.start() if c == "START" else nas.sh(c)
         saved = nas.save()
@@ -395,7 +459,7 @@ def cuts(nas, quick):
                     bad.append((k, mode, nas.log[-1], got))
                 rc = nas.sh(cmd)
                 if rc and cmd == env and "damaged block" in nas.out:
-                    rc = nas.sh(undo) or nas.flash() != OLD or nas.sh(probe) or nas.sh(cmd) or nas.flash() != NEW
+                    rc = nas.sh(undo) or nas.flash() != OLD or nas.sh(pause if "installed" in name else probe) or nas.sh(cmd) or nas.flash() != NEW
                 if rc:
                     bad.append((k, mode, "second run failed", nas.out[-300:]))
                 if nas.start() not in ("QTS", "OURS"):
@@ -505,6 +569,7 @@ if __name__ == "__main__":
         review_cases(nas)
         if not NATIVE:
             shells(nas)
+        other_settings(nas)
         refusals(nas)
         flash_faults(nas)
         cuts(nas, quick)
