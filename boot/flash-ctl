@@ -539,6 +539,10 @@ step_env() {
 	flash_put "$ENV" 0 "$T/env" "U-Boot's settings of before" && echo "they are back" >&2
 	return 1
 }
+# After the head was written or taken away: a "save" that began before that still works with the old list of places. The next one has the new list
+saves_ended() {
+	[ ! -e /run/feather/settings.lock ] || $BB flock /run/feather/settings.lock $BB true
+}
 step_copy2() {
 	: > "$T/none"
 	did copy2
@@ -548,9 +552,11 @@ step_copy2() {
 		flash_put head 0 "$T/magic" "our system is installed here" && flash_ours || return 1
 	fi
 	# Without them the first start would look for its settings on the disks only
+	saves_ended
 	$BB rm -f /run/feather/settings.sum
 	"$HERE/settings" save || return 1
-	$BB dd if="/dev/mtd$(mtd settings)" bs=65536 2> /dev/null | $BB grep -q '^FEATHER1 [0-9]' || { echo "our settings are not in the flash memory" >&2; return 1; }
+	# They are in one of the two blocks. Which one is next depends on their number
+	{ flash_get settings 0 1; echo; flash_get settings 1 1; } | $BB grep -q '^FEATHER1 [0-9]' || { echo "our settings are not in the flash memory" >&2; return 1; }
 	copy_write 2 "$T/img" && [ "$(copy_state 2)" = good ]
 }
 step_repair() {
@@ -604,6 +610,7 @@ back() { # the saved flash memory, from its end to its start, U-Boot's settings 
 			fi
 			i=$((i - 1))
 		done
+		[ "$p" != head ] || saves_ended
 	done
 	if [ "$WRITE" != 1 ]; then echo "Nothing was written. This does it: flash-ctl back --write"; return 0; fi
 	chip_read "$T/twice" && $BB cmp -s "$T/twice" "$T/chip" || echo "WARNING: some places of the flash memory differ from before, outside of those that our system has used" >&2

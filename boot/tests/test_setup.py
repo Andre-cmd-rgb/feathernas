@@ -44,7 +44,7 @@ class Nas(C.Life):
         self.put("lib/settings", f"""#!/bin/sh
 # FLASH_MAGIC: the real one looks for it, see check() in common/setup.sh
 cp {self.t}/etc/feather/boot-flash {self.t}/stored 2> /dev/null
-[ "$(dd if={self.t}/chip bs=1 skip={F.HEAD} count=10 2> /dev/null)" != featherNAS ] || echo "FEATHER1 7" | dd of={self.t}/chip bs=1 seek={F.SETTINGS} conv=notrunc 2> /dev/null
+[ "$(dd if={self.t}/chip bs=1 skip={F.HEAD} count=10 2> /dev/null)" != featherNAS ] || echo "FEATHER1 7" | dd of={self.t}/chip bs=1 seek={F.SETTINGS + BLOCK} conv=notrunc 2> /dev/null
 """, 0o755)
 
     def on_disk(self, d, name, data):
