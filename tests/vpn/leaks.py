@@ -38,6 +38,8 @@ CASES = []
 USER = 902  # feather-torrents
 PRIVATE = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
 # On the NAS, for the counter-check: makes the second way out of the room, again whenever there is a new room
+# Each way out has a number of its own. Else they share one next hop, for which Linux keeps one finished route: if the first packet is one
+# for 239.255.255.250, everybody at home counts as a group address from then on, and nothing gets out ("Network unreachable")
 HOLE = f"""#!/bin/sh
 echo 1 > /proc/sys/net/ipv4/ip_forward
 nft 'chain ip feather forward {{ policy accept; }}'
@@ -52,7 +54,7 @@ while :; do
 		inroom ip addr add 10.99.0.2/24 dev veth0
 		inroom ip link set veth0 up
 		inroom ip route add default via 10.99.0.1 dev veth0 metric 100
-		case $1 in names | home) for n in {PRIVATE}; do inroom ip route del unreachable $n; inroom ip route add $n via 10.99.0.1; done ;; esac
+		case $1 in names | home) for n in {PRIVATE}; do inroom ip route del unreachable $n; inroom ip route add $n via 10.99.0.1 metric ${{n%%.*}}; done ;; esac
 		was=$(home)
 	fi
 	if [ $1 = fall ] && {{ ! grep -q '"state":"up"' /run/feather/vpn.json || [ "$(cat /sys/class/net/eth0/carrier)" != 1 ] || [ "$(home)" != "$was" ]; }}; then
@@ -282,7 +284,7 @@ class Lab:
     # --- The counter-check ---
 
     def hole_now(self):
-        return self.n.ssh("ps | grep '[/]run/hole'; tail -n 5 /run/hole.log; inroom ip -o addr; inroom ip route; nft list chain ip feather forward; cat /proc/sys/net/ipv4/ip_forward /run/t/etc/resolv.conf")
+        return self.n.ssh("ps | grep '[/]run/hole'; tail -n 5 /run/hole.log; inroom ip -o addr; inroom ip route; inroom ip route get 192.168.77.20; nft list chain ip feather forward; cat /proc/sys/net/ipv4/ip_forward /run/t/etc/resolv.conf")
 
     def break_it(self):
         """Takes a protection away. The recording has to show what comes of it.
@@ -302,7 +304,7 @@ class Lab:
             self.put(HOLE.encode(), "/run/hole", 755)
             self.n.sh(f"setsid /run/hole {how} > /run/hole.log 2>&1 < /dev/null &")
             if self.customer is not None:  # else there is no room yet
-                want = ["10.99.0.2/24", "default via 10.99.0.1 dev veth0"] + ["192.168.0.0/16 via 10.99.0.1"] * (how in ("names", "home"))
+                want = ["10.99.0.2/24", "default via 10.99.0.1 dev veth0"] + ["192.168.0.0/16 via 10.99.0.1", "240.0.0.0/4 via 10.99.0.1"] * (how in ("names", "home"))
                 T.check(self.n.wait(lambda: all(w in self.hole_now() for w in want), 90, 1), f"the hole is not there: {self.hole_now()}")
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
