@@ -36,6 +36,8 @@ struct Inner {
     trouble: bool,
     /// Freshly installed: goes back to QNAP's system if nobody presses the button
     first: bool,
+    /// Its settings cannot be read, its files are still on the disks
+    lost: bool,
     /// The second disk stopped working, and the mirror goes on without it
     failed: bool,
     /// The same disk was taken back and gets everything it has missed
