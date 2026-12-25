@@ -37,7 +37,9 @@ async function test() {
 	const many = ['anna', 'dad', 'grandma', 'maximilian-alexander-the-great1', 'robin', 'sam', 'tv'];
 	await one('people', () => windows([360, 744, 1280], async ({ W, nas, open }, name) => {
 		family(nas, 40, many); await wait(2300); await open('people'); const D = W.document, box = D.querySelector('.table'), at = q => D.querySelector(q).getBoundingClientRect();
-		ok(!shown(W, 'tbody b').some(e => cut(e) || e.scrollHeight > e.clientHeight + 1), name + 'folders that begin with the same words can be told apart');
+		// Not by scrollHeight: Firefox counts the edges of the letters beyond a low line there, and nothing is hidden by that
+		const hides = shown(W, 'tbody b').map(e => { const x = D.createRange(), row = e.closest('th').getBoundingClientRect(); x.selectNodeContents(e); return [e.scrollWidth - e.clientWidth, ...[...x.getClientRects()].flatMap(r => [row.top - r.top, r.bottom - row.bottom, r.right - row.right]).map(Math.round)]; }).filter(([wide, ...out]) => wide > 0 || out.length < 3 || out.some(n => n > 0));
+		ok(!hides.length, name + 'folders that begin with the same words can be told apart', hides.slice(0, 2));
 		box.scrollTop = 9999; box.scrollLeft = 9999; await wait(100); const last = D.querySelector('tbody tr:last-child'), b = box.getBoundingClientRect(), h = at('thead tr:first-child th:last-child');
 		ok(box.scrollTop > 200 && Math.abs(h.top - b.top) < 2 && Math.abs(last.querySelector('th').getBoundingClientRect().left - b.left) < 2, name + 'at the last folder one still sees whose column it is', [box.scrollTop, h.top, b.top]);
 		const p = last.querySelector('td:last-child button').getBoundingClientRect(), over = D.elementFromPoint(p.left + 5, p.top + 5); ok(p.bottom <= b.bottom + 1 && (over?.closest('td') || W.innerWidth < 700), name + 'and can press there', [p.bottom, b.bottom]);
