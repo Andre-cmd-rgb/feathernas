@@ -286,7 +286,7 @@ class Lab:
         names    the same as room, but the home can be reached, and the program knows the router's name server too
         home     the same as room, but the home can be reached
         private  nothing keeps private addresses out of the tunnel
-        tunnel   the tunnel is in the normal network, and the PC at home is behind it
+        tunnel   the tunnel is in the normal network
         ipv6     a kernel with IPv6 (see main)"""
         how = self.hole
         if how in ("room", "fall", "names", "home", "route"):
@@ -297,9 +297,9 @@ class Lab:
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
-            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; (sleep 3; ip route add 192.168.77.20 dev wg0) > /dev/null 2>&1 < /dev/null &")
-            # From now on nobody at the PC gets an answer from the NAS over the cable, and that is how we know that it is done
-            T.check(self.n.wait(lambda: self.n.ssh("echo here", seconds=30) != "here", 90, 1), "the hole for the file server is not there")
+            mine = self.world.py(f"CUSTOMERS[{self.customer}]['address']")
+            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; "
+                      f"ip addr add {mine}/32 dev wg0; ip link set wg0 up; ip route add 10.64.0.1 dev wg0; ip -o addr show dev wg0")
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
@@ -477,7 +477,7 @@ def every_way_out(l):
 
 @case("tunnel")
 def file_server(l):
-    """File copies next to a torrent go over the cable as they are, also when no VPN server answers"""
+    """File copies next to a torrent go over the cable as they are, also when no VPN server answers. And nobody at the provider can call the NAS"""
     if not l.hole:
         l.ready()
     size, own = 8 << 20, "TCP of our own service 445"
@@ -506,6 +506,12 @@ def file_server(l):
         l.until("up", 500)
         l.break_it()
     copy("a file copy next to a torrent")
+    # The firewall lets in who has a private address, and the provider has them as well. Only the room keeps them away
+    here, mine = {"aa-nor-wg-001": "r1", "aa-nor-wg-002": "r2"}[l.state()["server"]], l.world.py(f"CUSTOMERS[{l.customer}]['address']")
+    T.check(l.world.sh(f"ip netns exec {here} wg show wg0 latest-handshakes | grep -v '\t0$'"), "the server has no tunnel to the NAS")
+    open_ones = [p for p in (445, 80, 22) if l.world.py(f"reach({here!r}, {mine!r}, {p})")]
+    if open_ones:
+        raise Leak(f"the provider can call the NAS through the tunnel, at {open_ones}")
     for r in ("r1", "r2"):
         l.world.relay(r, False)
     copy("a file copy without a VPN server")
