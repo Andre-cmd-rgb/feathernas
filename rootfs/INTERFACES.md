@@ -222,7 +222,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`, and "I/O error" in the log)
   and is still the same (`diskseq`, and it really reads something). What the kernel says about the **file system** counts from the moment it was opened,
   for all rounds: ext4 tells of damage once, and then leaves things out without a word. `usb-copy` writes "usb: opening sdc1" into the log for that.
-  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Otherwise it copies once more, three times at
+  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Its log holds 16 KB and belongs to all, so the copy reads it once a
+  second. Lines that are gone before that are also doubt. The log says `is not proven:` and which condition was not met. Otherwise it copies once more, three times at
   most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". What goes wrong while copying counts as well as what
   goes wrong in the count after it. Files whose size and time prove nothing must all have been compared, or it is doubt. The reason: FAT skips a block of a folder that
   it cannot read, exFAT leaves out a file whose name it cannot read, and with all of them the error can get lost on its way to the program.
