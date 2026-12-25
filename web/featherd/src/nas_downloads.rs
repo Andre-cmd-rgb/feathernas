@@ -296,7 +296,7 @@ impl NasLoads {
             Stage::Loading if is_complete(t) => {
                 {
                     let mut m = lock(&self.mind);
-                    if m.check.iter().any(|i| *i == e.id) {
+                    if m.check.contains(&e.id) {
                         m.check.retain(|i| *i != e.id);
                         drop(m);
                         let _ = self.for_one("torrent_verify", &e.id);
