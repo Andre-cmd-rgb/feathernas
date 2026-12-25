@@ -36,6 +36,14 @@ run)
 	fi
 	mountpoint -q /srv/data || { say nodisk "The disks are not ready yet."; sleep 3; exit; }
 	[ -s /etc/feather/torrents.network ] || { say failed "Choose first how torrents should go out."; exec sleep 2147483647; }
+	# The file helper gets in with its group, Transmission only through its world, everybody else not at all. Before
+	# the program is there: links can wait in the list, and that is in here
+	mkdir -p "$home/state" "$home/files"
+	chown root:feather-files /srv/data/.feather $base "$home"
+	chmod 710 /srv/data/.feather $base
+	chmod 750 "$home"
+	chown $user:$user "$home/state" && chmod 700 "$home/state"
+	chown $user:feather-files "$home/files" && chmod 2750 "$home/files"
 	if ! $lib/part open torrents 2> $run/torrents.why; then
 		say getting
 		$lib/part get torrents 2> $run/torrents.why && $lib/part open torrents 2> $run/torrents.why || {
@@ -56,13 +64,6 @@ run)
 		exit
 	fi
 	say starting
-	# The file helper gets in with its group, Transmission only through its world, everybody else not at all
-	mkdir -p "$home/state" "$home/files"
-	chown root:feather-files /srv/data/.feather $base "$home"
-	chmod 710 /srv/data/.feather $base
-	chmod 750 "$home"
-	chown $user:$user "$home/state" && chmod 700 "$home/state"
-	chown $user:feather-files "$home/files" && chmod 2750 "$home/files"
 	# A new address or account: nothing of what others could know us by goes on
 	id=$(cat $run/vpn/identity 2> /dev/null)
 	if [ "$id" != "$(cat "$home/identity" 2> /dev/null)" ]; then
