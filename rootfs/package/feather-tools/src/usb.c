@@ -75,6 +75,7 @@ static struct {
 	const char *status;
 	unsigned long long total, bytes, maybe;
 	unsigned files, changed, same, skipped, failed, entries;
+	unsigned long long more;   // files and folders that will be new on the NAS
 	time_t bad_since;          // nothing could be read since then, by the clock that nobody sets. 0: the last file was good
 	bool counting;             // the first round only counts
 	bool stop, gone;           // no point in going on: at all, with this stick
@@ -86,8 +87,10 @@ static struct {
 	struct small small[BATCH];
 	int waiting;
 	size_t used;
-	uint8_t buf[SLOTS * CHUNK], back[CHUNK];
 } usb = { .out = -1, .older = -1 };
+
+// Not in there: what has a value at the start is in the file of the program, and that is always in RAM
+static uint8_t buf[SLOTS * CHUNK], back[CHUNK];
 
 // --- What the page hears ---
 
@@ -358,8 +361,8 @@ static bool same_on_disk(int fd, const uint8_t *p, size_t n, off_t at)
 	if (sync_file_range(fd, at, n, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER) < 0) return stop("The NAS cannot store a file"), false;
 	posix_fadvise(fd, at, n, POSIX_FADV_DONTNEED);
 	errno = EIO;
-	if (!read_all(fd, usb.back, n, at)) return stop("The NAS cannot read what it has just stored"), false;
-	if (!memcmp(p, usb.back, n)) return true;
+	if (!read_all(fd, back, n, at)) return stop("The NAS cannot read what it has just stored"), false;
+	if (!memcmp(p, back, n)) return true;
 	if (!usb.stop) snprintf(usb.error, sizeof usb.error, "What the NAS has stored is not the same as on the stick, so the copy has ended. The memory or a disk of the NAS may be failing.");
 	return usb.stop = true, false;
 }
@@ -397,7 +400,7 @@ static void flush(void)
 	for (int i = 0; i < usb.waiting && !usb.stop; i++) sync_file_range(usb.small[i].fd, 0, 0, SYNC_FILE_RANGE_WRITE); // all at once
 	for (int i = 0; i < usb.waiting && !usb.stop; i++) {
 		struct small *s = &usb.small[i];
-		if (same_on_disk(s->fd, usb.buf + s->at, s->len, 0)) finish(s->fd, s->len, &s->time);
+		if (same_on_disk(s->fd, buf + s->at, s->len, 0)) finish(s->fd, s->len, &s->time);
 	}
 	// The journal is in order: with the last one, all before it are safe as well
 	if (usb.waiting && !usb.stop && fsync(usb.small[usb.waiting - 1].fd) < 0) stop("The NAS cannot store a file");
@@ -409,24 +412,24 @@ static void flush(void)
 		free(s->name);
 		free(s->path);
 	}
+	if (usb.waiting) space(); // without anything new, a full NAS is no reason to complain
 	usb.waiting = 0;
 	usb.used = 0;
-	if (!usb.counting) space();
 }
 
 static void copy_small(int in, int dir, const char *name, const char *path, const struct stat *st, bool changed)
 {
 	size_t len = st->st_size;
-	if (usb.waiting == BATCH || usb.used + len > sizeof usb.buf) flush();
+	if (usb.waiting == BATCH || usb.used + len > sizeof buf) flush();
 	if (over()) return;
 	struct small *s = &usb.small[usb.waiting];
 	*s = (struct small){ .fd = -1, .dir = -1, .time = st->st_mtim, .at = usb.used, .len = len, .changed = changed };
-	if (!read_all(in, usb.buf + usb.used, len, 0)) return failed(name);
+	if (!read_all(in, buf + usb.used, len, 0)) return failed(name);
 	usb.bad_since = 0;
 	s->dir = fcntl(dir, F_DUPFD_CLOEXEC, 0);
 	s->name = strdup(name);
 	s->path = strdup(path);
-	if (s->dir >= 0 && s->name && s->path && (s->fd = new_file(dir)) >= 0 && write_all(s->fd, usb.buf + s->at, len, 0) &&
+	if (s->dir >= 0 && s->name && s->path && (s->fd = new_file(dir)) >= 0 && write_all(s->fd, buf + s->at, len, 0) &&
 	    (ftruncate(s->fd, len) == 0 || (stop("The NAS cannot store a file"), false))) {
 		usb.waiting++;
 		usb.used += len;
@@ -456,7 +459,7 @@ static void copy_large(int in, int dir, const char *name, const char *path, cons
 	}
 	for (off_t at = 0; at < st->st_size && !usb.stop && readable; n++) {
 		unsigned i = n % SLOTS;
-		uint8_t *p = usb.buf + i * (size_t)CHUNK;
+		uint8_t *p = buf + i * (size_t)CHUNK;
 		if (!same_on_disk(out, p, slot[i].len, slot[i].at)) break; // what was here before
 		slot[i].len = 0;
 		// Over the holes: the size of a prepared file can be many TB
@@ -474,7 +477,7 @@ static void copy_large(int in, int dir, const char *name, const char *path, cons
 		if (n % 16 == 0) space();
 		status("copying");
 	}
-	for (int i = 0; i < SLOTS && readable && !usb.stop; i++) same_on_disk(out, usb.buf + i * (size_t)CHUNK, slot[i].len, slot[i].at);
+	for (int i = 0; i < SLOTS && readable && !usb.stop; i++) same_on_disk(out, buf + i * (size_t)CHUNK, slot[i].len, slot[i].at);
 	if (!readable) failed(name);
 	else if (!usb.stop && finish(out, st->st_size, &st->st_mtim)) {
 		if (fsync(out) < 0) stop("The NAS cannot store a file");
@@ -487,7 +490,7 @@ static void copy_large(int in, int dir, const char *name, const char *path, cons
 // 1 yes, 0 no, -1 the stick cannot be read
 static int compare(int in, int out, off_t size)
 {
-	uint8_t *a = usb.buf, *b = usb.back;
+	uint8_t *a = buf, *b = back;
 	for (off_t at = 0; at < size; at += CHUNK) {
 		size_t len = size - at < CHUNK ? size - at : CHUNK;
 		if (!read_all(in, a, len, at)) return -1;
@@ -514,6 +517,7 @@ static void one_file(int from, int to, const char *name, const char *path, const
 		// Holes need no space. Whether a file of the same size has changed is only known later
 		unsigned long long much = (unsigned long long)st->st_blocks * 512 < (unsigned long long)st->st_size ? (unsigned long long)st->st_blocks * 512 : (unsigned long long)st->st_size;
 		usb.total += much + PER_FILE;
+		usb.more++;
 		if (like) usb.maybe += much + PER_FILE;
 		return;
 	}
@@ -577,7 +581,7 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 			}
 			if (usb.counting) {
 				if (to >= 0) out = open_dir(to, n);
-				if (out < 0) usb.total += PER_FILE;
+				if (out < 0) usb.total += PER_FILE, usb.more++;
 			} else {
 				// A file has become a folder
 				bool ok = fstatat(to, n, &old, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(old.st_mode) || put_aside(to, n, path);
@@ -701,6 +705,12 @@ int usb_copy(int argc, char **argv)
 		usb.stop = true;
 		snprintf(usb.error, sizeof usb.error, "The NAS has not enough space: %s would be new, and there is room for %s. Nothing was copied. Make room, then plug the stick in again.",
 			size_of(need, a, sizeof a), size_of(have, b, sizeof b));
+	}
+	// The file system of the NAS is made for large files: one for each 256 KB
+	struct statvfs v;
+	if (!usb.stop && fstatvfs(usb.out, &v) == 0 && v.f_files && usb.more + v.f_files / 50 > v.f_favail) {
+		usb.stop = true;
+		snprintf(usb.error, sizeof usb.error, "The NAS cannot hold so many more files: %llu would be new. Nothing was copied. Delete some, or pack those on the stick into an archive.", usb.more);
 	}
 	for (int i = 0; i < count && !usb.stop; i++)
 		if (make_home(&sticks[i])) all_of(&sticks[i], false);
