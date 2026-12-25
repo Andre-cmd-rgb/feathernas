@@ -143,7 +143,7 @@ jobs:
           mkdir -p "$OUT"
           df -h /root; nproc; free -m
 
-      # --- From earlier runs, never in a clean build ---
+      # --- From earlier runs, never in a clean build. Only what was made from exactly the same input ---
       - name: Which parts can be used again?
         id: keys
         run: |
@@ -160,13 +160,16 @@ jobs:
             /root/feathernas/dl/feather-tools
             /root/feathernas/buildroot-*.tar.xz
           key: packages-${{ steps.keys.outputs.packages }}
-      - name: What other branches have made
+      - name: What earlier runs have made, on any branch
         id: shared
         if: ${{ !inputs.clean }}
         env:
           GH_TOKEN: ${{ github.token }}
-          HAVE: ${{ steps.packages.outputs.cache-hit }}
-        run: bash .github/scripts/shared.sh get "packages-${{ steps.keys.outputs.packages }}" "kernels-${{ steps.keys.outputs.kernels }}" "$HAVE" | tee -a "$GITHUB_OUTPUT"
+          KERNELS: kernels-${{ steps.keys.outputs.kernels }}
+          PACKAGES: ${{ steps.packages.outputs.cache-hit != 'true' && format('packages-{0}', steps.keys.outputs.packages) || '' }}
+        run: |
+          bash .github/scripts/shared.sh get "$KERNELS" ${PACKAGES:+"$PACKAGES"} | tee -a "$GITHUB_OUTPUT"
+          [ -n "$PACKAGES" ] || echo packages=true >> "$GITHUB_OUTPUT"
       - name: Compiler for the NAS from last time
         id: toolchain
         if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
@@ -176,7 +179,7 @@ jobs:
           key: toolchain-${{ steps.keys.outputs.toolchain }}
       - name: Downloads from last time
         id: downloads
-        if: ${{ !inputs.clean }}
+        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/dl
@@ -194,6 +197,7 @@ jobs:
 
       # --- The system, and at the same time the two kernels ---
       - name: Kernels, in the background
+        if: ${{ steps.shared.outputs.kernels != 'true' }}
         run: bash .github/scripts/kernels.sh start
       - name: Rust
         run: bash .github/scripts/rust.sh
@@ -216,30 +220,33 @@ jobs:
           SIZES: 'no' # they are measured while the images are linked, which leaves processors free
         run: bash .github/scripts/image.sh system
       - name: Wait for the kernels
+        if: ${{ steps.shared.outputs.kernels != 'true' }}
         run: bash .github/scripts/kernels.sh wait
       - name: Images for the NAS and for the emulator
+        env:
+          KERNELS_READY: 1
         run: bash .github/scripts/image.sh both
 
       # --- For later runs, on this and on other branches ---
       - name: Put aside what was new
-        id: aside
-        if: ${{ !inputs.clean }}
+        if: ${{ !inputs.clean && !(steps.shared.outputs.packages == 'true' && steps.shared.outputs.kernels == 'true') }}
         env:
-          PACKAGES: ${{ steps.shared.outputs.packages }}
-          KERNELS: ${{ steps.shared.outputs.kernels }}
-        run: bash .github/scripts/shared.sh put aside | tee -a "$GITHUB_OUTPUT"
+          NEW: ${{ steps.shared.outputs.packages != 'true' && 'packages' || '' }} ${{ steps.shared.outputs.kernels != 'true' && 'kernels' || '' }}
+        run: xargs bash .github/scripts/shared.sh put aside <<< "$NEW"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ steps.aside.outputs.packages == 'true' }}
+        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
         with:
           name: packages-${{ steps.keys.outputs.packages }}
           path: aside/packages.tar.zst
+          overwrite: true
           compression-level: 0
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ steps.aside.outputs.kernels == 'true' }}
+        if: ${{ !inputs.clean && steps.shared.outputs.kernels != 'true' }}
         with:
           name: kernels-${{ steps.keys.outputs.kernels }}
           path: aside/kernels.tar.zst
+          overwrite: true
           compression-level: 0
           retention-days: 14
       - name: Keep the packages
@@ -249,13 +256,13 @@ jobs:
           path: *packages
           key: packages-${{ steps.keys.outputs.packages }}
       - name: Keep the downloads
-        if: ${{ !inputs.clean && steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
+        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' && steps.downloads.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/dl
           key: downloads-${{ steps.keys.outputs.packages }}
       - name: Keep compiled kernel files
-        if: ${{ !inputs.clean && !cancelled() && github.ref == 'refs/heads/main' }}
+        if: ${{ !inputs.clean && !cancelled() && steps.shared.outputs.kernels == 'false' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/ccache
