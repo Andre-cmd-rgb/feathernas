@@ -298,6 +298,7 @@ class Neighbour(threading.Thread):
         self.routers = []             # more DHCP servers, see Router
         self.syn_ack, self.reset, self.udp = set(), set(), []
         self.discovers = 0
+        self.requests = 0             # all that it has asked a DHCP server
         self.open = {}                # half or fully open TCP connections: (our address, our port) -> their port
         self.keep_open = False
         self.clock = None             # answer DNS and NTP; the time is off by this many seconds
@@ -361,6 +362,7 @@ class Neighbour(threading.Thread):
             rest = rest[2 + rest[1]:] if rest[0] else rest[1:]
         kind = options[53][0]
         self.discovers += kind == 1
+        self.requests += 1
         for r in ([Router(*self.lease)] if self.lease else []) + self.routers:
             # A renewal goes to one server only. It does not reach the one of another network
             reply = r.answer(kind, m, options) if kind in (1, 3) and to in ("255.255.255.255", r.server) else None
