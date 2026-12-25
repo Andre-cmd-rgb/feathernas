@@ -14,7 +14,7 @@ The owner chooses once how torrents go out. The choice is one word in one file, 
 | It reaches the home or the NAS itself | no | no, except for the router's name server |
 
 **There is no way from one to the other by accident.** Without the word nothing starts. A word that cannot be read counts as "VPN".
-Changing it is refused while a torrent program runs. A lost key, a deleted setting or signing out leaves the word as it is.
+It can be changed only while Downloads is off, and each start reads it once and stays with it. A lost key, a deleted setting or signing out leaves the word as it is.
 
 ## The room
 A network namespace of Linux. Three things make it tight:
@@ -26,9 +26,12 @@ A network namespace of Linux. Three things make it tight:
 3. **The room is older than the tunnel and outlives it.** It is there as soon as the NAS starts. The service `vpn` may crash, the
    server may change, the key may be wrong: the program stays where it is and reaches nobody.
 
-**When the tunnel comes back**, or leads to another server, the torrent program begins anew. Without a tunnel it takes all partners and trackers
-for unreachable and would ask some of them again only after an hour. And with its old number, partners could tell that the old address and the new
-one are the same person.
+**When the tunnel comes back**, the torrent program begins anew, because without a tunnel it takes all partners and trackers for unreachable
+and would ask some of them again only after an hour.
+
+**Before the tunnel leads to another server**, the torrent program ends. The next one has new numbers: the one it tells its partners, and the
+one it has in the DHT. So these numbers do not say that two addresses are the same NAS. What can still say it: the same rare torrents
+behind both addresses at nearly the same time, the same version of the same program, and a private tracker that knows its members.
 
 Then two nets below that should never catch anything: every 16 seconds the service looks whether a process of the torrent user is outside
 of the room, and ends it. And private addresses are unreachable in the tunnel too, except for its name server.
@@ -79,7 +82,7 @@ Encryption and the thread that hands the packets over have the lowest priority, 
 - **The internet provider** sees that a VPN is used, when, and how much.
 - **Whoever watches both ends** can compare times and amounts.
 - **The browser** in which you look for torrents is not in this VPN. That web page sees your address, unless the PC has a VPN of its own.
-- **A private tracker** knows its members by their login.
+- **A private tracker** knows its members by their login, behind every address.
 - **A file** can be dangerous, wherever it comes from.
 
 "Untraceable" would be a promise that nobody can keep.
@@ -115,6 +118,8 @@ the leak in the recording:
 | the unreachable private addresses | private addresses in the tunnel |
 | the tunnel is not in the room but in the normal network | the file server |
 | a kernel without IPv6 | IPv6 |
+| the way can be changed only while Downloads is off, and is read once for each start | the way while the program is unpacked, the way in the last step |
+| before another server the program ends, and the next one has new numbers | other numbers |
 
 `tests/vpn/escape.c` is a torrent program that was taken over: it tries every way out that we could think of.
 `parts/torrents/ask/test_ask.py`: good and bad certificates. `tests/test_tool.py`: the seal of the page. `tests/vpn/test_page.py`: files and zips in

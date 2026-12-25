@@ -66,9 +66,12 @@ impl Tree {
 
     #[cfg(unix)]
     fn tool(&self, p: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.put(p, &format!("#!/bin/sh\nR='{}'\n{script}\n", self.0.root.display()));
-        fs::set_permissions(self.0.path(p), fs::Permissions::from_mode(0o755)).unwrap();
+        let (at, text) = (self.0.path(p), format!("#!/bin/sh\nR='{}'\n{script}\n", self.0.root.display()));
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        // Written by another process. If we had it open while another test starts a program, that program would have it open for a moment
+        // as well, and Linux starts nothing that somebody can still write to ("text file busy")
+        let done = std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "tool"]).arg(at).arg(text).status();
+        assert!(done.unwrap().success());
     }
 
     #[cfg(unix)]
