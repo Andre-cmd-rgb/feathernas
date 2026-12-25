@@ -7834,7 +7834,8 @@ def bad_spots(s):
     s.again([s.a, s.b], odd=True)
     n.is_mirror = False
     stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
-    n.sh("/usr/lib/feather/disks check")
+    # As the page and the monthly work do it. Older versions have left a time in that file
+    n.sh("echo 1798100000 > /etc/feather/mirror-check; " + CTL + "disks check")
     seen = []
     check(n.wait(lambda: (seen.append((stage(), "mismatch" in alerts(n))), stage() == "done")[1], 1800, 3), f"it was not evened out: {stage()} {s.status()}")
     check(not any(x[1] for x in seen), f"a red light for something that was put right: {seen}")

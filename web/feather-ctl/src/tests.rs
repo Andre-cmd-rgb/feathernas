@@ -1614,6 +1614,7 @@ mod with_programs {
         t.run("disks|check", "").unwrap();
         assert_eq!(t.read("/sys/block/md1/md/sync_action"), "check\n");
         assert!(t.json("check").get("at").as_u64().is_some());
+        assert!(!t.0.path("/etc/feather/mirror-check").exists(), "that one belongs to the script watch");
         assert!(!disks::awake(&t.0));
         t.put("/run/feather/board.json", "{\"disks\":{\"sda\":\"awake\",\"sdb\":\"asleep\"}}");
         assert!(!disks::awake(&t.0));

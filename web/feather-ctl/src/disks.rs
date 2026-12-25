@@ -16,7 +16,8 @@ use std::time::Duration;
 
 const PLAN: &str = "/run/feather/plan.json";
 const LIST: &str = "/run/feather/disks.json";
-const CHECKED: &str = "/etc/feather/mirror-check";
+/// Not "mirror-check": the script `watch` keeps there how far it is with places that were not the same
+const CHECKED: &str = "/etc/feather/mirror-checked";
 const PLAN_SECONDS: u64 = 900;
 const NOT_READY: &str = "This system cannot set up disks yet.";
 /// Made by the script `settings`: none could be read at this start, although this NAS had some
