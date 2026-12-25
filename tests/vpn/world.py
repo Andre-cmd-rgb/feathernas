@@ -129,6 +129,21 @@ def addresses(ns, table, name):
     return {x for e in re.findall(r"elements = {([^}]*)}", t) for x in re.findall(r"\d+\.\d+\.\d+\.\d+", e)}
 
 
+def reach(ns, address, port):
+    """Does somebody in this box get a connection?"""
+    def dial():
+        s = socket.socket()
+        s.settimeout(5)
+        try:
+            s.connect((address, port))
+            return True
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return inside(ns, dial)
+
+
 def private_seen():
     return sorted(set().union(*(addresses(r, "inner", "home") for r in RELAYS)))
 
