@@ -1,0 +1,187 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=busybox
+# Which copy of the system starts next, if it lives in the flash memory (stage 2). boot-ctl hands over to this program when the
+# system was started from there, so the words mean the same:
+#   flash-ctl good           this start works: confirm it. Must be called after every good start
+#   flash-ctl state          prints: default=1 next=1 trial=0 failed=0 other=2026.12.30
+#   flash-ctl running        prints the copy that runs and the other one: 1 2
+#   flash-ctl write 2 FILE   put a checked image into the copy that does not run, and compare it with the chip
+#   flash-ctl try 2          start it once. If it is not confirmed, the start after that uses the old one
+#   flash-ctl spare          repairs a damaged copy and brings the disks up to date. "good" does it later
+#   flash-ctl copies         one line for each copy in the flash: "1 2026.12.24 good running first". Reads all of both
+# "flash-ctl -n ..." only prints what would be written.
+#
+# How a start works: U-Boot leaves a mark in the memory and starts the first choice. "good" takes the mark away. If the watchdog had to
+# restart the NAS instead, U-Boot finds its mark and takes the other copy, and after that the disks. See docs/stage2-flash.md
+HERE=${0%/*}
+# shellcheck source=../common/area.sh
+. "$HERE/area.sh" || exit 1
+# shellcheck source=../common/flash.sh
+. "$HERE/flash.sh" || exit 1
+WRITE=1
+say() { [ "$WRITE" = 1 ] || echo "$*"; }
+[ "$1" = -n ] && { WRITE=0; shift; }
+
+word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+VERSION=$($BB sed -n 's/^VERSION=//p' /etc/feather-release 2> /dev/null)
+RUN=$(word feather.flash)
+# U-Boot with lost settings starts copy 1 and says nothing. The reset button can also start us from the memory: then no copy may be this version
+case $RUN in 1 | 2) ;; *) RUN=1 ;; esac
+[ -z "$(word feather.slot)" ] && flash_ours || die "this system was not started from the flash memory"
+OTHER=$((3 - RUN))
+
+# --- what must survive a restart, a setting: which versions were well, which one is on trial, which one has hung how often ---
+KEPT=/etc/feather/boot-flash
+kept() { $BB sed -n "s/^$1=//p" $KEPT 2> /dev/null | $BB tail -n 1; }
+keep() { # NAME VALUE
+	[ "$(kept "$1")" != "$2" ] || return 0
+	if [ "$WRITE" != 1 ]; then say "would remember $1=$2"; return 0; fi
+	{ $BB grep -v "^$1=" $KEPT 2> /dev/null; echo "$1=$2"; } > "$T/kept"
+	$BB cp "$T/kept" $KEPT.new && $BB mv $KEPT.new $KEPT
+	CHANGED=1
+}
+CHANGED=
+store() { [ -z "$CHANGED" ] || [ ! -x "$HERE/settings" ] || "$HERE/settings" save; }
+id() { copy_head "$1" | md5; } # a version: size, date and checksum are in these 64 bytes
+was_well() { case " $(kept well) " in *" $1 "*) ;; *) return 1 ;; esac; }
+now_well() { was_well "$1" || keep well "$(echo "$1 $(kept well)" | $BB cut -d' ' -f1-4)"; }
+
+LOCK=/run/feather/flash-ctl.lock
+lock() { # SECONDS to wait at most
+	[ -d /run/feather ] || return 0
+	exec 7> $LOCK
+	local i=0
+	while ! $BB flock -n 7 2> /dev/null; do
+		[ $i -lt "$1" ] || return 1
+		$BB sleep 1
+		i=$((i + 1))
+	done
+}
+
+# The copy that runs must be the version that runs, and complete. $T/copy$RUN is the image then
+own_copy() {
+	[ "$(copy_name "$RUN")" = "feathernas-$VERSION" ] || { echo "copy $RUN in the flash memory is not the version that runs" >&2; return 1; }
+	[ "$(copy_state "$RUN")" = good ] || { echo "the running copy $RUN cannot be read back from the flash memory" >&2; return 1; }
+}
+
+good() {
+	local h f n first
+	h=$(id "$RUN")
+	own_copy || die "this start cannot be confirmed"
+	first=$(choice)
+	# From here on the next start takes the first choice again
+	mark_set none || echo "WARNING: the mark in the memory cannot be taken away. The next start may use the other copy" >&2
+	now_well "$h"
+	if [ "$first" = "$RUN" ]; then
+		keep hung ""
+	elif [ "$(kept trial)" = "$h" ]; then
+		choose "$RUN" || die "the first choice could not be stored"
+	else
+		# The first choice was started and has not said that it is well, or it is damaged. Once can be bad luck: then it gets
+		# another chance at the next start. Otherwise this one takes its place
+		f=$(id "$first")
+		n=1
+		[ "$(kept hung | $BB cut -d' ' -f1)" != "$f" ] || n=$(($(kept hung | $BB cut -d' ' -f2) + 1))
+		if [ $n -ge 2 ] || ! was_well "$f" || [ "$(copy_state "$first")" != good ]; then
+			choose "$RUN" || die "the first choice could not be stored"
+		else
+			keep hung "$f $n"
+		fi
+	fi
+	[ "$(kept trial)" != "$h" ] || keep trial ""
+	[ "$WRITE" = 1 ] || return 0
+	$BB touch /run/feather/confirmed
+	[ "${SPARE_WAIT:-600}" = never ] ||
+		$BB setsid $BB sh -c "$BB sleep ${SPARE_WAIT:-600}; exec $BB sh $HERE/flash-ctl spare" < /dev/null > /dev/kmsg 2>&1 7>&- 8>&- 9>&- &
+}
+
+state() {
+	local h oh next def trial=0 failed=0 name=
+	h=$(id "$RUN") oh=$(id "$OTHER") def=$(choice) next=$(choice)
+	was_well "$h" || trial=1
+	[ "$(mark_words)" != trial ] || next=$((3 - next))
+	[ $trial = 0 ] || def=$OTHER
+	if [ "$h" != "$oh" ] && [ "$(copy_head "$OTHER" | $BB dd bs=4 count=1 2> /dev/null | hex)" = 27051956 ]; then
+		name=$(copy_name "$OTHER")
+		# It was to be tried, that is over, and it has never said that it is well
+		[ "$(kept trial)" != "$oh" ] || [ "$next" = "$OTHER" ] || was_well "$oh" || failed=1
+	fi
+	echo "default=$def next=$next trial=$trial failed=$failed other=${name#feathernas-}"
+}
+
+write() { # COPY FILE
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	# While the other one is being written, this one is the only one
+	own_copy || die "nothing was changed"
+	choose "$RUN" || die "the first choice could not be stored"
+	keep trial ""
+	keep repaired ""
+	store
+	copy_write "$OTHER" "$2" || exit 1
+	[ "$WRITE" != 1 ] || [ "$(copy_state "$OTHER")" = good ] || die "the new version reads back differently"
+}
+
+try() { # COPY
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	[ "$(copy_state "$OTHER")" = good ] || die "copy $OTHER is no complete system"
+	own_copy && choose "$RUN" || die "nothing was changed"
+	keep trial "$(id "$OTHER")"
+	store
+	mark_set trial || die "the wish for the next start could not be left in the memory"
+}
+
+NOTE=/run/feather/notes/flash-copy
+note() { [ "$WRITE" = 1 ] || return 0; if [ -n "$1" ]; then $BB mkdir -p "${NOTE%/*}"; echo "$1" > $NOTE; else $BB rm -f $NOTE; fi; }
+
+spare() {
+	local h once
+	$BB renice -n 19 -p $$ > /dev/null 2>&1
+	lock 0 || return 0 # somebody else is writing
+	h=$(id "$RUN")
+	was_well "$h" && own_copy || die "nothing is repaired"
+	case $(copy_state "$OTHER") in
+	good) note "" ;;
+	*)
+		# Only once for each version and copy: a chip that is dying must not be written again and again
+		once="$OTHER $h"
+		if [ "$(kept repaired)" = "$once" ]; then
+			note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+		else
+			note "The second copy of the system in the flash memory is damaged. It is being repaired."
+			echo "flash: copy $OTHER is no complete system, copy $RUN is written over it"
+			keep repaired "$once"
+			store
+			if copy_write "$OTHER" "$T/copy$RUN" && [ "$(copy_state "$OTHER")" = good ]; then
+				echo "flash: copy $OTHER is good again"
+				note ""
+			else
+				note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+			fi
+		fi ;;
+	esac
+	# The disks get a version only after it was well. While it stays the same they are left alone, they may sleep
+	[ "$(kept disks)" = "$h" ] || ! $BB sh "$HERE/boot-ctl" follow "$T/copy$RUN" || keep disks "$h"
+}
+
+copies() {
+	local i
+	for i in 1 2; do
+		echo "$i $(copy_name $i | $BB sed 's/^feathernas-//;s/^$/-/') $(copy_state $i)$([ $i != "$RUN" ] || echo ' running')$([ $i != "$(choice)" ] || echo ' first')"
+	done
+}
+
+if [ "$WRITE" = 1 ]; then
+	case $1 in good | write | try) lock 300 || die "another flash-ctl still writes" ;; esac
+fi
+case "$1 $#" in
+"good 1" | "state 1" | "copies 1" | "spare 1") "$1" ;;
+"try 2" | "write 3") "$@" ;;
+"running 1") echo "$RUN $OTHER" ;;
+"rescue 1") die "QNAP's system is not in the flash memory any more" ;;
+*) $BB sed -n '6,12s/^#   //p' "$0" >&2; exit 2 ;;
+esac
+store
+exit 0

@@ -1,0 +1,481 @@
+#!/bin/sh
+# MADE BY boot/pc/join.sh FROM image/flash-ctl.in AND common/. DO NOT EDIT
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Which copy of the system starts next, if it lives in the flash memory (stage 2). boot-ctl hands over to this program when the
+# system was started from there, so the words mean the same:
+#   flash-ctl good           this start works: confirm it. Must be called after every good start
+#   flash-ctl state          prints: default=1 next=1 trial=0 failed=0 other=2026.12.30
+#   flash-ctl running        prints the copy that runs and the other one: 1 2
+#   flash-ctl write 2 FILE   put a checked image into the copy that does not run, and compare it with the chip
+#   flash-ctl try 2          start it once. If it is not confirmed, the start after that uses the old one
+#   flash-ctl spare          repairs a damaged copy and brings the disks up to date. "good" does it later
+#   flash-ctl copies         one line for each copy in the flash: "1 2026.12.24 good running first". Reads all of both
+# "flash-ctl -n ..." only prints what would be written.
+#
+# How a start works: U-Boot leaves a mark in the memory and starts the first choice. "good" takes the mark away. If the watchdog had to
+# restart the NAS instead, U-Boot finds its mark and takes the other copy, and after that the disks. See docs/stage2-flash.md
+HERE=${0%/*}
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
+# Works with BusyBox 1.01 and bash 3.2 (QTS) as well as with a current BusyBox.
+#
+# Only disk_put writes to a disk: only to the disks named in INTERNAL, only inside the boot area, and it
+# only prints what it would do unless WRITE=1. Nothing in this file knows about flash.
+#
+# The caller sets HERE (the directory with layout.conf).
+
+BB=/bin/busybox
+WRITE=0
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+. "$HERE/layout.conf" || exit 1
+
+# In our own system /run/feather belongs to root, while every account may write to /tmp. QTS has only /tmp
+T=/tmp/feather.$$
+[ ! -d /run/feather ] || T=/run/feather/boot.$$
+umask 077
+$BB mkdir "$T" || exit 1
+trap '$BB rm -rf "$T"' 0
+trap 'exit 1' 1 2 15
+
+die() { echo "STOPPED: $*" >&2; exit 1; }
+say() { echo "$*"; }
+
+# --- reading ------------------------------------------------------------------------------------
+hex() { $BB hexdump -v -e '1/1 "%02x"'; }
+md5() { $BB md5sum | $BB cut -d' ' -f1; }
+bytes() { set -- $($BB ls -ln "$1"); echo "$5"; }
+
+# CRC-32 of stdin as 8 hex digits, high byte first. gzip stores it at the end of its output.
+crc32() {
+	set -- $($BB gzip -c | $BB tail -c 8 | $BB hexdump -v -e '1/1 "%02x "')
+	echo "$4$3$2$1"
+}
+
+# Is this exact line in stdin?
+has_line() { $BB awk -v s="$1" '$0 == s { found = 1 } END { exit !found }'; }
+
+# Reads must come from the device, not from memory. This is for QTS. boot-ctl has its own, for single disks
+fresh() { $BB sync; $BB sync; echo 3 > /proc/sys/vm/drop_caches; }
+
+disk_get() { # DISK START COUNT: sectors of the boot area to stdout
+	$BB dd if="/dev/$1" bs=512 skip=$((AREA_LBA + $2)) count="$3" 2> /dev/null
+}
+
+file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
+
+# --- writing: the only place that touches a disk --------------------------------------------------
+disk_put() { # DISK START COUNT FILE WHAT
+	case " $INTERNAL " in *" $1 "*) ;; *) die "disk_put: $1 is not a built-in disk" ;; esac
+	[ "$2" -ge 0 ] && [ "$3" -gt 0 ] && [ $(($2 + $3)) -le "$AREA_SECTORS" ] || die "disk_put: $2+$3 is outside the boot area"
+	[ -b "/dev/$1" ] && [ -f "$4" ] || die "disk_put: /dev/$1 or $4 is missing"
+	[ "$(bytes "$4")" -le $(($3 * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
+	if [ "$WRITE" != 1 ]; then
+		say "would write  /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+		return 0
+	fi
+	say "writing      /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+	$BB dd if="$4" of="/dev/$1" bs=512 seek=$((AREA_LBA + $2)) count="$3" conv=notrunc 2> /dev/null || die "writing /dev/$1 failed"
+}
+
+# A legacy uImage for this board, padded with zeros to whole sectors, with our load address
+image_ok() { # FILE. Sets IMG_SECTORS, or WHY
+	WHY="not found"
+	[ -f "$1" ] || return 1
+	local n h size full rest
+	n=$(bytes "$1")
+	WHY="size $n is not a multiple of 512, or larger than a slot"
+	[ $((n % 512)) = 0 ] && [ "$n" -gt 512 ] && [ $((n / 512)) -le "$SLOT_SECTORS" ] || return 1
+	h=$($BB dd if="$1" bs=64 count=1 2> /dev/null | hex)
+	WHY="this is not a uImage"
+	[ "$(echo "$h" | $BB cut -c1-8)" = 27051956 ] || return 1
+	WHY="load address or entry point is not $IMAGE_LOAD (0x02000000)"
+	[ $((0x$(echo "$h" | $BB cut -c33-40))) = "$IMAGE_LOAD" ] && [ $((0x$(echo "$h" | $BB cut -c41-48))) = "$IMAGE_LOAD" ] || return 1
+	WHY="not an uncompressed ARM Linux kernel image"
+	[ "$(echo "$h" | $BB cut -c57-64)" = 05020200 ] || return 1
+	WHY="the header checksum is wrong"
+	{ $BB dd if="$1" bs=4 count=1; $BB dd if=/dev/zero bs=4 count=1; $BB dd if="$1" bs=8 skip=1 count=7; } 2> /dev/null > "$T/head"
+	[ "$(crc32 < "$T/head")" = "$(echo "$h" | $BB cut -c9-16)" ] || return 1
+	size=$((0x$(echo "$h" | $BB cut -c25-32)))
+	WHY="the file does not have the size that its header says"
+	[ $((size + 64)) -le "$n" ] && [ $((size + 64 + 511)) -ge "$n" ] || return 1
+	WHY="the data checksum is wrong"
+	full=$((size / 64)) rest=$((size % 64))
+	{
+		$BB dd if="$1" bs=64 skip=1 count=$full
+		[ $rest = 0 ] || $BB dd if="$1" bs=1 skip=$((64 + full * 64)) count=$rest
+	} 2> /dev/null > "$T/data"
+	[ "$(crc32 < "$T/data")" = "$(echo "$h" | $BB cut -c49-56)" ] || return 1
+	$BB rm -f "$T/data"
+	IMG_SECTORS=$((n / 512)) WHY=
+}
+
+# --- disks --------------------------------------------------------------------------------------
+# Disk names say nothing: on this board QTS calls port 0 "sdb", and eSATA and USB disks get names too. The
+# two bays are the two ports of the sata_mv controller. The kernel numbers its hosts in port order, and
+# U-Boot's "ide device" is the port number: both use the registers at f1082000 for 0 and f1084000 for 1.
+mv_hosts() {
+	local h
+	for h in /sys/class/scsi_host/host*; do
+		[ "$($BB cat "$h/proc_name" 2> /dev/null)" = sata_mv ] && echo "${h##*/host}"
+	done | $BB sort -n
+}
+bays() { # one line "PORT DISK" for every disk in a bay
+	local d h x n hosts
+	hosts=$(mv_hosts)
+	# On this board no sata_mv means no bays. Anything else could take an eSATA disk for one
+	[ -n "$hosts" ] || ! $BB grep -qi 'kirkwood\|88f6282\|feroceon' /proc/cpuinfo || return 0
+	n=0
+	for d in /sys/block/sd*; do
+		if [ -z "$hosts" ]; then
+			# Not this board at all (emulator): every ATA disk that is not on USB
+			case $($BB ls -l "$d") in */usb*) continue ;; esac
+			case $($BB cat "$d/device/vendor" 2> /dev/null) in ATA*) echo "$n ${d##*/}"; n=$((n + 1)) ;; esac
+			continue
+		fi
+		# "device" points to .../HOST:0:0:0. What comes before that differs between kernels
+		h=$($BB ls -l "$d/device" 2> /dev/null | $BB sed -n 's|.*/\([0-9]*\):[0-9]*:[0-9]*:[0-9]*$|\1|p')
+		n=0
+		for x in $hosts; do
+			[ "$x" = "$h" ] && echo "$n ${d##*/}"
+			n=$((n + 1))
+		done
+	done | $BB sort -n
+}
+bay_disks() { bays | $BB cut -d' ' -f2 | $BB tr '\n' ' '; }
+
+part() { $BB cat "/sys/block/$1/$1$2/$3" 2> /dev/null; } # DISK NUMBER start|size
+
+# Where may the boot area go on this disk? "swap" = unused end of QNAP's swap partition,
+# "own" = partition 1 of our layout. Anything else: hands off.
+area_place() { # DISK
+	[ -b "/dev/$1" ] || { echo missing; return; }
+	[ "$($BB cat "/sys/block/$1/queue/logical_block_size" 2> /dev/null)" = 512 ] || { echo unknown; return; }
+	if [ "$(part "$1" 1 start)" = "$AREA_LBA" ] && [ "$(part "$1" 1 size)" = "$AREA_SECTORS" ]; then
+		echo own
+	elif [ "$(part "$1" 2 start)" = 1060296 ] && [ "$(part "$1" 2 size)" = 1060284 ]; then
+		echo swap
+	else
+		echo unknown
+	fi
+}
+
+area_is_ours() { # DISK: is there already a boot area of ours?
+	[ "$(disk_get "$1" "$HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$AREA_MAGIC" ]
+}
+
+flag_file() { # WORD: makes a marker sector, prints its file name. "off" = zeros
+	if [ "$1" = off ]; then
+		$BB dd if=/dev/zero of="$T/flag" bs=512 count=1 2> /dev/null
+	else
+		$BB awk 'BEGIN { for (i = 0; i < 128; i++) printf "%s", "'"$1"'" }' > "$T/flag"
+	fi
+	[ "$(bytes "$T/flag")" = 512 ] || die "cannot make a marker"
+	echo "$T/flag"
+}
+
+flag_get() { # DISK a|b: FN1+ FN1- FN2+ FN2- off damaged
+	local at w
+	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	disk_get "$1" "$at" 1 > "$T/sector"
+	w=$($BB dd if="$T/sector" bs=4 count=1 2> /dev/null | $BB tr -d '\000')
+	case " $FLAG_WORDS " in *" $w "*) ;; *) w=off ;; esac
+	[ "$(file_md5 "$(flag_file "$w")")" = "$(file_md5 "$T/sector")" ] || w=damaged
+	echo "$w"
+}
+
+flag_put() { # DISK a|b WORD, written and read back
+	local at
+	[ "$2" = a ] && at=$FLAG_a || at=$FLAG_b
+	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker of image $2: $3"
+	[ "$WRITE" = 1 ] || return 0
+	fresh "$1"
+	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
+}
+
+show_markers() {
+	local d
+	bays | $BB sed 's/^\([0-9]*\) \(.*\)/\2 is "ide device \1" in U-Boot/'
+	for d in $INTERNAL; do
+		case $(area_place $d) in
+		missing) say "$d: no disk" ;;
+		unknown) say "$d: unknown partitions, not touched" ;;
+		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b)"; else say "$d: no boot area yet"; fi ;;
+		esac
+	done
+}
+
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Our system in the flash memory: two copies, and which one is the first choice. Used by boot-ctl. Needs area.sh.
+# Written here like everything about the disks: only flash_put writes, only whole erase blocks, only in the partitions copy1, copy2
+# and choice, and it prints what it would do unless WRITE=1. U-Boot, its settings and the head are never written from here.
+#
+# The chip erases 256 KB at once, and a power cut can leave any mixture in such a block. So whatever matters has a block of its own, and
+# the first block of a copy, with its header, is erased first and written last: in between there is no system at that place.
+
+mtd() { $BB sed -n "s/^mtd\([0-9]*\): .*\"$1\"\$/\1/p" /proc/mtd 2> /dev/null; } # name -> number
+COPY_BLOCKS=$((FLASH_COPY_BYTES / FLASH_BLOCK))
+
+flash_get() { # PART FIRST-BLOCK COUNT: from the chip itself, not from memory (mtd, not mtdblock)
+	$BB dd if="/dev/mtd$(mtd "$1")" bs="$FLASH_BLOCK" skip="$2" count="$3" 2> /dev/null
+}
+
+flash_ours() { # is our system installed there? Before that, QNAP's files are in all these places
+	[ -n "$(mtd head)" ] || return 1
+	case $(flash_get head 0 1 | $BB dd bs=64 count=1 2> /dev/null | $BB sed -n 1p) in "$FLASH_MAGIC"*) ;; *) return 1 ;; esac
+}
+
+flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one block, the rest stays erased) and compares it with the chip
+	local n
+	case $1 in copy1 | copy2 | choice) ;; *) die "flash_put: never $1" ;; esac
+	n=$(mtd "$1")
+	[ -n "$n" ] || die "flash_put: there is no partition $1"
+	[ "$2" -ge 0 ] && [ "$2" -lt $(($($BB cat "/sys/class/mtd/mtd$n/size") / FLASH_BLOCK)) ] || die "flash_put: $1 has no block $2"
+	[ "$($BB cat "/sys/class/mtd/mtd$n/erasesize")" = "$FLASH_BLOCK" ] || die "flash_put: this is another chip"
+	[ -f "$3" ] && [ "$(bytes "$3")" -le "$FLASH_BLOCK" ] || die "flash_put: $3 is missing or too large"
+	if [ "$WRITE" != 1 ]; then
+		say "would write  flash $1, block $2  $4"
+		return 0
+	fi
+	flash_ours || die "flash_put: our system is not installed in the flash memory"
+	# A shorter file is filled up with what an erased chip has
+	{ $BB cat "$3"; $BB dd if=/dev/zero bs="$FLASH_BLOCK" count=1 2> /dev/null | $BB tr '\000' '\377'; } | $BB dd of="$T/fblock" bs="$FLASH_BLOCK" count=1 iflag=fullblock 2> /dev/null
+	[ "$(bytes "$T/fblock")" = "$FLASH_BLOCK" ] || die "flash_put: no memory"
+	$BB dd if="$T/fblock" of="/dev/mtdblock$n" bs="$FLASH_BLOCK" seek="$2" conv=notrunc,fsync 2> /dev/null
+	[ "$(flash_get "$1" "$2" 1 | md5)" = "$(file_md5 "$T/fblock")" ] || { echo "flash $1, block $2 reads back differently" >&2; return 1; }
+}
+
+# --- which copy first ---
+choice() { # 1 or 2
+	[ "$(flash_get choice 0 1 | $BB dd bs=16 count=1 2> /dev/null)" = "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" ] && echo 2 || echo 1
+}
+choose() { # 1|2. A power cut in the middle leaves "copy 1 first": so both must be good before this
+	[ "$(choice)" != "$1" ] || return 0
+	: > "$T/choice"
+	[ "$1" = 1 ] || echo "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" | $BB dd of="$T/choice" bs=16 count=1 2> /dev/null
+	flash_put choice 0 "$T/choice" "copy $1 is the first choice"
+}
+
+# --- the copies ---
+copy_head() { flash_get "copy$1" 0 1 | $BB dd bs=64 count=1 2> /dev/null; }
+copy_name() { copy_head "$1" | $BB dd bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-'; }
+copy_state() { # good, empty (no system there) or damaged. Reads all of it, which takes some seconds. A good one is in $T/copyN then
+	local size
+	copy_head "$1" > "$T/chead"
+	[ "$($BB dd if="$T/chead" bs=4 count=1 2> /dev/null | hex)" = 27051956 ] || { echo empty; return; }
+	size=$((0x$($BB dd if="$T/chead" bs=4 skip=3 count=1 2> /dev/null | hex) + 64))
+	[ "$size" -gt 64 ] && [ "$size" -le "$FLASH_COPY_BYTES" ] || { echo damaged; return; }
+	flash_get "copy$1" 0 $(((size + FLASH_BLOCK - 1) / FLASH_BLOCK)) | $BB dd of="$T/copy$1" bs=512 count=$(((size + 511) / 512)) iflag=fullblock 2> /dev/null
+	if image_ok "$T/copy$1"; then echo good; else $BB rm -f "$T/copy$1"; echo damaged; fi
+}
+
+copy_write() { # 1|2 FILE. The caller has checked that nobody needs this copy
+	local n i blocks
+	image_ok "$2" || die "$2: $WHY"
+	n=$(bytes "$2")
+	[ "$n" -le "$FLASH_COPY_BYTES" ] || die "$2: $n bytes, only $FLASH_COPY_BYTES fit into the flash memory"
+	blocks=$(((n + FLASH_BLOCK - 1) / FLASH_BLOCK))
+	: > "$T/none"
+	flash_put "copy$1" 0 "$T/none" "no system here from now on" || return 1
+	i=$((blocks - 1))
+	while [ $i -ge 0 ]; do
+		$BB dd if="$2" of="$T/piece" bs="$FLASH_BLOCK" skip=$i count=1 2> /dev/null
+		flash_put "copy$1" $i "$T/piece" "$(copy_text $i $blocks)" || { echo "copy $1 could not be written, it is not used" >&2; return 1; }
+		i=$((i - 1))
+	done
+}
+copy_text() { [ "$1" = 0 ] && echo "the first piece, which makes it a system" || echo "piece $1 of $(($2 - 1))"; }
+
+# --- the mark in the memory: what U-Boot has started, and what we want from it ---
+mark_words() { # -> none, first, second, trial or bad
+	local i w='' got
+	for i in 0 4 8 12; do
+		got=$($BB devmem $((MARK_RAM + i)) 32 2> /dev/null) || { echo none; return; }
+		w="$w ${got#0x}"
+	done
+	set -- $w
+	[ "$1$2$3" = "$2$3$4" ] || { echo none; return; }
+	i=0
+	for w in $MARK_WORDS; do
+		i=$((i + 1))
+		[ "$(le_hex "$w")" != "$1" ] || { set -- first second trial; eval "echo \$$i"; return; }
+	done
+	echo none
+}
+le_hex() { # 4 letters -> the number that U-Boot and devmem see
+	echo "$1" | $BB dd bs=4 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%02X "' | { read -r a b c d; echo "$d$c$b$a"; }
+}
+mark_set() { # none|trial
+	local v=0 i
+	[ "$1" != trial ] || v=$(le_hex "${MARK_WORDS##* }")
+	if [ "$WRITE" != 1 ]; then say "would leave the word \"$1\" in the memory for U-Boot"; return 0; fi
+	for i in 0 4 8 12; do $BB devmem $((MARK_RAM + i)) 32 "0x$v" || return 1; done
+	[ "$(mark_words)" = "$1" ]
+}
+WRITE=1
+say() { [ "$WRITE" = 1 ] || echo "$*"; }
+[ "$1" = -n ] && { WRITE=0; shift; }
+
+word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+VERSION=$($BB sed -n 's/^VERSION=//p' /etc/feather-release 2> /dev/null)
+RUN=$(word feather.flash)
+# U-Boot with lost settings starts copy 1 and says nothing. The reset button can also start us from the memory: then no copy may be this version
+case $RUN in 1 | 2) ;; *) RUN=1 ;; esac
+[ -z "$(word feather.slot)" ] && flash_ours || die "this system was not started from the flash memory"
+OTHER=$((3 - RUN))
+
+# --- what must survive a restart, a setting: which versions were well, which one is on trial, which one has hung how often ---
+KEPT=/etc/feather/boot-flash
+kept() { $BB sed -n "s/^$1=//p" $KEPT 2> /dev/null | $BB tail -n 1; }
+keep() { # NAME VALUE
+	[ "$(kept "$1")" != "$2" ] || return 0
+	if [ "$WRITE" != 1 ]; then say "would remember $1=$2"; return 0; fi
+	{ $BB grep -v "^$1=" $KEPT 2> /dev/null; echo "$1=$2"; } > "$T/kept"
+	$BB cp "$T/kept" $KEPT.new && $BB mv $KEPT.new $KEPT
+	CHANGED=1
+}
+CHANGED=
+store() { [ -z "$CHANGED" ] || [ ! -x "$HERE/settings" ] || "$HERE/settings" save; }
+id() { copy_head "$1" | md5; } # a version: size, date and checksum are in these 64 bytes
+was_well() { case " $(kept well) " in *" $1 "*) ;; *) return 1 ;; esac; }
+now_well() { was_well "$1" || keep well "$(echo "$1 $(kept well)" | $BB cut -d' ' -f1-4)"; }
+
+LOCK=/run/feather/flash-ctl.lock
+lock() { # SECONDS to wait at most
+	[ -d /run/feather ] || return 0
+	exec 7> $LOCK
+	local i=0
+	while ! $BB flock -n 7 2> /dev/null; do
+		[ $i -lt "$1" ] || return 1
+		$BB sleep 1
+		i=$((i + 1))
+	done
+}
+
+# The copy that runs must be the version that runs, and complete. $T/copy$RUN is the image then
+own_copy() {
+	[ "$(copy_name "$RUN")" = "feathernas-$VERSION" ] || { echo "copy $RUN in the flash memory is not the version that runs" >&2; return 1; }
+	[ "$(copy_state "$RUN")" = good ] || { echo "the running copy $RUN cannot be read back from the flash memory" >&2; return 1; }
+}
+
+good() {
+	local h f n first
+	h=$(id "$RUN")
+	own_copy || die "this start cannot be confirmed"
+	first=$(choice)
+	# From here on the next start takes the first choice again
+	mark_set none || echo "WARNING: the mark in the memory cannot be taken away. The next start may use the other copy" >&2
+	now_well "$h"
+	if [ "$first" = "$RUN" ]; then
+		keep hung ""
+	elif [ "$(kept trial)" = "$h" ]; then
+		choose "$RUN" || die "the first choice could not be stored"
+	else
+		# The first choice was started and has not said that it is well, or it is damaged. Once can be bad luck: then it gets
+		# another chance at the next start. Otherwise this one takes its place
+		f=$(id "$first")
+		n=1
+		[ "$(kept hung | $BB cut -d' ' -f1)" != "$f" ] || n=$(($(kept hung | $BB cut -d' ' -f2) + 1))
+		if [ $n -ge 2 ] || ! was_well "$f" || [ "$(copy_state "$first")" != good ]; then
+			choose "$RUN" || die "the first choice could not be stored"
+		else
+			keep hung "$f $n"
+		fi
+	fi
+	[ "$(kept trial)" != "$h" ] || keep trial ""
+	[ "$WRITE" = 1 ] || return 0
+	$BB touch /run/feather/confirmed
+	[ "${SPARE_WAIT:-600}" = never ] ||
+		$BB setsid $BB sh -c "$BB sleep ${SPARE_WAIT:-600}; exec $BB sh $HERE/flash-ctl spare" < /dev/null > /dev/kmsg 2>&1 7>&- 8>&- 9>&- &
+}
+
+state() {
+	local h oh next def trial=0 failed=0 name=
+	h=$(id "$RUN") oh=$(id "$OTHER") def=$(choice) next=$(choice)
+	was_well "$h" || trial=1
+	[ "$(mark_words)" != trial ] || next=$((3 - next))
+	[ $trial = 0 ] || def=$OTHER
+	if [ "$h" != "$oh" ] && [ "$(copy_head "$OTHER" | $BB dd bs=4 count=1 2> /dev/null | hex)" = 27051956 ]; then
+		name=$(copy_name "$OTHER")
+		# It was to be tried, that is over, and it has never said that it is well
+		[ "$(kept trial)" != "$oh" ] || [ "$next" = "$OTHER" ] || was_well "$oh" || failed=1
+	fi
+	echo "default=$def next=$next trial=$trial failed=$failed other=${name#feathernas-}"
+}
+
+write() { # COPY FILE
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	# While the other one is being written, this one is the only one
+	own_copy || die "nothing was changed"
+	choose "$RUN" || die "the first choice could not be stored"
+	keep trial ""
+	keep repaired ""
+	store
+	copy_write "$OTHER" "$2" || exit 1
+	[ "$WRITE" != 1 ] || [ "$(copy_state "$OTHER")" = good ] || die "the new version reads back differently"
+}
+
+try() { # COPY
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	[ "$(copy_state "$OTHER")" = good ] || die "copy $OTHER is no complete system"
+	own_copy && choose "$RUN" || die "nothing was changed"
+	keep trial "$(id "$OTHER")"
+	store
+	mark_set trial || die "the wish for the next start could not be left in the memory"
+}
+
+NOTE=/run/feather/notes/flash-copy
+note() { [ "$WRITE" = 1 ] || return 0; if [ -n "$1" ]; then $BB mkdir -p "${NOTE%/*}"; echo "$1" > $NOTE; else $BB rm -f $NOTE; fi; }
+
+spare() {
+	local h once
+	$BB renice -n 19 -p $$ > /dev/null 2>&1
+	lock 0 || return 0 # somebody else is writing
+	h=$(id "$RUN")
+	was_well "$h" && own_copy || die "nothing is repaired"
+	case $(copy_state "$OTHER") in
+	good) note "" ;;
+	*)
+		# Only once for each version and copy: a chip that is dying must not be written again and again
+		once="$OTHER $h"
+		if [ "$(kept repaired)" = "$once" ]; then
+			note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+		else
+			note "The second copy of the system in the flash memory is damaged. It is being repaired."
+			echo "flash: copy $OTHER is no complete system, copy $RUN is written over it"
+			keep repaired "$once"
+			store
+			if copy_write "$OTHER" "$T/copy$RUN" && [ "$(copy_state "$OTHER")" = good ]; then
+				echo "flash: copy $OTHER is good again"
+				note ""
+			else
+				note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+			fi
+		fi ;;
+	esac
+	# The disks get a version only after it was well. While it stays the same they are left alone, they may sleep
+	[ "$(kept disks)" = "$h" ] || ! $BB sh "$HERE/boot-ctl" follow "$T/copy$RUN" || keep disks "$h"
+}
+
+copies() {
+	local i
+	for i in 1 2; do
+		echo "$i $(copy_name $i | $BB sed 's/^feathernas-//;s/^$/-/') $(copy_state $i)$([ $i != "$RUN" ] || echo ' running')$([ $i != "$(choice)" ] || echo ' first')"
+	done
+}
+
+if [ "$WRITE" = 1 ]; then
+	case $1 in good | write | try) lock 300 || die "another flash-ctl still writes" ;; esac
+fi
+case "$1 $#" in
+"good 1" | "state 1" | "copies 1" | "spare 1") "$1" ;;
+"try 2" | "write 3") "$@" ;;
+"running 1") echo "$RUN $OTHER" ;;
+"rescue 1") die "QNAP's system is not in the flash memory any more" ;;
+*) $BB sed -n '6,12s/^#   //p' "$0" >&2; exit 2 ;;
+esac
+store
+exit 0
