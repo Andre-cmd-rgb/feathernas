@@ -2688,10 +2688,11 @@ def update_between(s):
 @test("Update check and download from a server")
 def update_server(s):
     import http.server
+    import ssl
     n = s.mirror()
     data = make_update(s, s.image, "2099.02.01")
 
-    sent = []
+    sent, over = [], threading.Event()
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -2707,6 +2708,10 @@ def update_server(s):
                 return
             if self.path in ("/404", "/500"):
                 self.send_error(int(self.path[1:]))
+                return
+            if self.path == "/open":
+                self.wfile.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
+                over.wait(300)  # and the connection stays open
                 return
             if self.path == "/page":
                 page = b"<html>Please log in to the hotel network" + b" " * 2000
@@ -2727,11 +2732,20 @@ def update_server(s):
             pass
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # The same with https, like GitHub
+    pem = os.path.join(s.work, "server.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=10.0.2.2", "-keyout", pem, "-out", pem + ".crt"], check=True, capture_output=True)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(pem + ".crt", pem)
+    safe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    safe.socket = tls.wrap_socket(safe.socket, server_side=True)
+    threading.Thread(target=safe.serve_forever, daemon=True).start()
     n.reboot()
     s.again([s.a, s.b], neighbour=False, host=True)
     n.sh("sv stop time")  # this NAS may reach a time server, and then it would not stay noon
     at_noon(n)
     server = lambda path: n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/{path}' > /etc/feather/update.conf")
+    secure = lambda path: n.sh(f"echo 'url = https://10.0.2.2:{safe.server_port}/{path}' > /etc/feather/update.conf")
     not_ours = "not from featherNAS"
     # Signed by somebody else: an attack must not look like "nothing new"
     server("f.img")
@@ -2750,23 +2764,33 @@ def update_server(s):
     got = json.loads(out)
     check(got["worked"] == worked and got["failing"] == got["checked"] > 0, f"a check that did not work: {got}")
     # No version is published, or a router without internet says so: another sentence, but it still counts as not reached
-    stored = "touch -d @$(($(date +%s) - 90000)) /etc/feather/update-state"  # it may be stored again
-    n.sh(stored)
+    state, look = "/etc/feather/update-state", lambda: json.loads(n.sh("/usr/lib/feather/update check"))
+    started = lambda: json.loads(n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start; cat /run/feather/update.json"))
+    aged = f"touch -d @$(($(date +%s) - 90000)) {state}; stat -c %Y {state}"  # it may be stored again
     since = got["failing"]
     server("404")
-    got = json.loads(n.sh("/usr/lib/feather/update check"))
+    got = look()
     check(got["online"] is False and got["none"] is True and got["worked"] == worked and got["failing"] == since, f"answer 404: {got}")
     n.ssh("/usr/lib/feather/update install")
     check(n.code == 1 and "No published version was found" in n.err, f"install, answer 404: {n.code} {n.err}")
-    n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
-    again = json.loads(n.sh("cat /run/feather/update.json"))
-    check(again["online"] is False and again["none"] is True and again["failing"] == since, f"answer 404, after a restart: {again}")
-    check(n.sh("read -r a b < /etc/feather/update-state; echo $b") == str(since), "an older version does not understand what is stored")
-    # A server that is broken is not that
-    server("500")
-    n.sh(stored)
-    got = json.loads(n.sh("/usr/lib/feather/update check"))
-    check(got["online"] is False and "none" not in got and got["failing"] == since, f"answer 500: {got}")
+    # It begins to fail with this answer: that is stored, and the sentence with it
+    n.sh(f"echo '{worked} 0' > {state}; rm /run/feather/update-state; {aged}")
+    got = look()
+    again = started()
+    check(again["online"] is False and again["none"] is True and again["failing"] == got["failing"] > 0, f"answer 404, after a restart: {again}")
+    check(n.sh(f"read -r a b < {state}; echo $b") == str(got["failing"]), "an older version does not understand what is stored")
+    # Another answer each day is no reason to store the settings: that would make those of a disk that is behind the newest ones
+    since = got["failing"]
+    for path in ("500", "404", "500"):  # a server that is broken is not that
+        server(path)
+        when = n.sh(aged)
+        got = look()
+        check(got["online"] is False and got.get("none", False) == (path == "404") and got["failing"] == since, f"answer {path}: {got}")
+        check(n.sh(f"stat -c %Y {state}") == when, f"answer {path}: stored, although only the reason is another one")
+    n.sh(f"cp {state} /tmp/state; dd if=/dev/zero of={state} bs=64 count=1 2> /dev/null")
+    again = started()
+    check(again["worked"] == again["failing"] == 0, f"a file with zeros: {again}")
+    n.sh(f"cat /tmp/state > {state}; rm /tmp/state; rm -f /run/feather/update-state")
     # The output of the download is limited
     n.sh("mkdir -p /tmp/bin; cat > /tmp/bin/wget; chmod 755 /tmp/bin /tmp/bin/wget", data=b"#!/bin/sh\necho 'wget: server returned error: HTTP/1.1 404 Not Found' >&2\nexec dd if=/dev/zero bs=64k count=160 >&2\n")
     used = lambda: int(n.sh("df -k /run | awk 'NR == 2{print $3}'"))
@@ -2782,6 +2806,16 @@ def update_server(s):
         n.sh("rm /tmp/said.log")
     check(int(n.sh("stat -c %s /run/feather/update.said")) == 4096, "not limited, or this wget was not used at all")
     n.sh("rm -r /tmp/bin")
+    # https, and the server leaves the connection open after its 404: wget ends, and nobody waits for the rest
+    secure("open")
+    begin = time.monotonic()
+    got = look()
+    check(got["none"] is True and time.monotonic() - begin < 20 * emu.SLOW, f"an open connection: {time.monotonic() - begin:.0f} s, {got}")
+    for _ in range(2):  # the lock of the first one is gone
+        n.ssh("/usr/lib/feather/update install")
+        check(n.code == 1 and "No published version was found" in n.err, f"install, an open connection: {n.code} {n.err}")
+    check(time.monotonic() - begin < 60 * emu.SLOW, f"check and two times install, an open connection: {time.monotonic() - begin:.0f} s")
+    over.set()
     server("page")
     # A restart remembers it. It is stored when it turns, but not twice within a day
     n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
@@ -2813,13 +2847,17 @@ def update_server(s):
     server("f.img")
     got = json.loads(n.sh("/usr/lib/feather/update check"))
     check(got["online"] and got["version"] == "2099.02.01" and got["notes"] == "Test 2099.02.01" and got["bytes"] == len(data) - 512, f"{got}")
-    out = n.sh("/usr/lib/feather/update install", seconds=300)
+    secure("f.img")
+    begin = time.monotonic()
+    out = n.sh("/usr/lib/feather/update install", seconds=600)
     check("2099.02.01 is ready" in out, out)
+    note("Update downloaded over https and stored", f"{time.monotonic() - begin:.0f} s, emulator")
     n.sh("/usr/lib/feather/boot-ctl good; echo 'url = http://10.0.2.2:9/x' > /etc/feather/update.conf")
     got = json.loads(n.sh("/usr/lib/feather/update check"))
     check(got["online"] is False and got["version"] == "", f"offline: {got}")
     n.sh("rm /etc/feather/update.conf")
     srv.shutdown()
+    safe.shutdown()
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
