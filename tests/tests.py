@@ -2705,6 +2705,17 @@ def downloads(s):
     out = n.sh("cd /srv/data/Downloads/odd && find . -type f | sort; find / -name evil -not -path '/proc/*' | grep -v /srv/data/ || true")
     check(out.split() == ["./___/___/___/___/etc/evil", "./_aux", "./a_b_.txt", "./end_"], f"strange names: {out}")
 
+    # The plug is pulled in the moment when the page has said that it was added
+    world.speed = 60_000
+    just = world.add(Torrent("Just added.bin", 700_000))
+    upload(just)
+    n.kill()
+    start()
+    until(lambda: view()["state"] == "on", 240, "after the first power cut")
+    world.speed = 0
+    until(lambda: one(just)["state"] == "ready", 300, "added right before a power cut")
+    same(just, "/srv/data/Downloads")
+
     # Pause, go, other folder, remove. Half a file never shows up anywhere
     world.speed = 60_000
     slow = world.add(Torrent("Slow one.bin", 4_000_000))

@@ -88,7 +88,7 @@ run)
 	[ $way = open ] || encryption=allowed
 	umask 077
 	cat > $world/state/settings.json <<-X
-		{"bind_address_ipv4": "0.0.0.0", "cache_size_mib": 0, "dht_enabled": true, "download_dir": "/files", "download_queue_enabled": true,
+		{"bind_address_ipv4": "0.0.0.0", "cache_size_mib": 0, "dht_enabled": true, "download_dir": "/files/new", "download_queue_enabled": true,
 		"download_queue_size": 5, "encryption": "$encryption", "incomplete_dir_enabled": false, "lpd_enabled": false, "message_level": 1,
 		"peer_limit_global": 120, "peer_limit_per_torrent": 40, "peer_port": 51413, "pex_enabled": true, "port_forwarding_enabled": false,
 		"preallocation": 1, "preferred_transports": ["tcp"], "ratio_limit_enabled": false, "idle_seeding_limit_enabled": false,
