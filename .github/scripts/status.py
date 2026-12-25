@@ -9,8 +9,10 @@
   status.py start PLAN        starts long.yml for the long tests of this plan, and says so on the commit. Prints url=
   status.py finish FOLDER     in long.yml, at the end: what is still open gets its result from the files there. None = did not finish
 
-Env: GH_TOKEN (with "statuses: write", which runs for pull requests of others do not have; "start" needs "actions: write"),
-GITHUB_REPOSITORY, COMMIT or GITHUB_SHA, GITHUB_RUN_ID, GITHUB_API_URL; in long.yml LONG = the run that has started it
+Env: COMMIT = the newest one of the branch: a pull request is tested as a merge, and nobody looks at that commit.
+GH_TOKEN (with "statuses: write", which runs for pull requests of others do not have; "start" needs "actions: write"),
+GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_API_URL, for a pull request GITHUB_HEAD_REF; in long.yml LONG = the run that has started it,
+and COMMIT is what was built there. The statuses go to the commit of that run, see waiting()
 Whatever goes wrong here is only printed, but for "start". It never makes a test red, and never green"""
 import glob
 import json
@@ -28,6 +30,7 @@ SHA = os.environ.get("COMMIT") or os.environ.get("GITHUB_SHA", "")
 LONG = int(os.environ.get("LONG") or 0)
 API = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{REPO}"
 PAGE = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{REPO}/actions/runs/"
+quiet = set()  # commits that do not wait for this run and never will
 known = {}  # commit -> the red ones, as they were when this program asked first
 
 
@@ -64,31 +67,44 @@ def runs(workflow, count, more=""):
 
 
 def waiting():
-    """For long.yml: commit -> tests that it expects from this run. Not only from its own commit: a later one with the same input does not start them again"""
-    out = {}
-    for commit in {SHA, *(r["head_sha"] for r in runs("image.yml", 25) if r["id"] > LONG)}:
-        names = {s["context"][5:] for s in statuses(commit) if s["context"].startswith("long/") and s["state"] == "pending" and s["target_url"] == PAGE + RUN}
+    """For long.yml: commit -> tests that it expects from this run. Not only the one that has started it: a later one with the same input does not start them again"""
+    first = ask(f"/actions/runs/{LONG}")
+    out, over = {}, {}
+    # GitHub answers 1000 questions an hour, for all runs together. So a commit whose run is over is asked once
+    for r in ([first] if first else []) + [r for r in runs("image.yml", 50) if r["id"] > LONG and r["conclusion"] != "skipped"]:
+        if (r.get("head_repository") or {}).get("full_name", "").lower() == REPO.lower():
+            over[r["head_sha"]] = over.get(r["head_sha"], True) and r["status"] == "completed"
+    for commit in over.keys() - quiet:
+        answer = ask(f"/commits/{commit}/status?per_page=100")
+        if answer is None:
+            continue
+        names = {s["context"][5:] for s in answer["statuses"] if s["context"].startswith("long/") and s["state"] == "pending" and s["target_url"] == PAGE + RUN}
         if names:
             out[commit] = names
+        elif over[commit]:
+            quiet.add(commit)
     return out
+
+
+def expecting(name):
+    """The commits that a result belongs to"""
+    return [commit for commit, names in waiting().items() if name in names] if LONG else [SHA]
 
 
 def red(name, why):
     why = why or "no reason given"
-    say(SHA, "red/" + name, "failure", why)
-    for commit, names in waiting().items() if LONG else ():
-        if name in names:
+    for commit in expecting(name):
+        say(commit, "red/" + name, "failure", why)
+        if LONG:
             say(commit, "long/" + name, "failure", why)
-            if commit != SHA:
-                say(commit, "red/" + name, "failure", why)
 
 
 def passed(name):
     """If it was red in an earlier run of the same commit: that stays to be seen, but it is no failure any more"""
-    if SHA and name in reds(SHA):
-        say(SHA, "red/" + name, "success", "was red in an earlier run of this commit, passed in this one")
-    for commit, names in waiting().items() if LONG else ():
-        if name in names:
+    for commit in expecting(name):
+        if commit and name in reds(commit):
+            say(commit, "red/" + name, "success", "was red in an earlier run of this commit, passed in this one")
+        if LONG:
             say(commit, "long/" + name, "success", "passed")
 
 
@@ -115,23 +131,31 @@ def running():
 def start(plan):
     with open(plan, encoding="utf-8") as f:
         p = json.load(f)
-    still = {x.split(":", 2)[2] for x in running()}  # building took a while: perhaps the other run is over
+    # Building took a while: perhaps the other run is over. It is told first that this commit waits too, and only then asked
+    for n, u in p["long"].items():
+        if u:
+            say(SHA, "long/" + n, "pending", "still running, since an earlier commit with the same input", u)
+    still = {x.split(":", 2)[2] for x in running()}
     new, url = [n for n, u in p["long"].items() if u not in still], ""
     if new:
         name = title({n: p["keys"][n] for n in new})
-        answer = ask("/actions/workflows/long.yml/dispatches", {"ref": os.environ["GITHUB_REF_NAME"], "return_run_details": True, "inputs": {"run": RUN, "commit": SHA, "title": name}})
-        if answer is None:
+        # A branch that is older than long.yml does not have it, main has. What is tested comes from p["commit"] in both cases
+        for ref in (os.environ.get("GITHUB_HEAD_REF") or os.environ["GITHUB_REF_NAME"], "main"):
+            answer = ask("/actions/workflows/long.yml/dispatches", {"ref": ref, "return_run_details": True, "inputs": {"run": RUN, "commit": p["commit"], "title": name}})
+            if answer is not None:
+                break
+        else:
             sys.exit("the long tests could not be started")
         url = answer.get("html_url", "")
         for _ in range(12):  # if GitHub does not say which run it is
             if url:
                 break
             time.sleep(5)
-            url = next((r["html_url"] for r in runs("long.yml", 10, "&event=workflow_dispatch") if r["display_title"] == name and r["head_branch"] == os.environ["GITHUB_REF_NAME"]), "")
+            url = next((r["html_url"] for r in runs("long.yml", 10, "&event=workflow_dispatch") if r["display_title"] == name), "")
         if not url:
             sys.exit("the long tests were started, but their run is not to be found")
-    for n, u in p["long"].items():
-        say(SHA, "long/" + n, "pending", "still running" + ("" if n in new else ", since an earlier commit with the same input"), url if n in new else u)
+    for n in new:
+        say(SHA, "long/" + n, "pending", "still running", url)
     print("url=" + (url or next(iter(p["long"].values()), "")))
 
 
