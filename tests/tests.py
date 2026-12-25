@@ -4504,6 +4504,12 @@ def torn_on_both(s):
     n.reboot()
     n.is_mirror = False
     everything = [[0, os.path.getsize(s.a.path) // 512]]
+
+    def wish():
+        """Is a comparison wanted? Only a clear yes or no counts: no answer from the NAS is neither"""
+        got = n.wait(lambda: n.ssh("if [ -e /etc/feather/compare ]; then echo yes; else echo no; fi") or None, 30)
+        check(got in ("yes", "no"), f"the NAS does not say whether a comparison is wanted: {got!r} {n.err}")
+        return got == "yes"
     for what in "a normal restart", "one goes on refusing, and is thrown out", "only the second one is there at the next start", "a power cut before anybody has looked":
         s.boot([s.a, s.b], odd=True)
         s.up()
@@ -4528,6 +4534,9 @@ def torn_on_both(s):
         else:
             check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {alerts(n)}")
             check(n.sh("cat /sys/block/md0/md/dev-*/bad_blocks") == "", f"{what}: noted as bad")
+            # What the start decides by: a refusal, not "itself", "gone" or "filling"
+            mark = n.sh("cat /etc/feather/disks-refused")
+            check(mark.isdigit(), f"{what}: the mark is not that of a refusal: {mark!r}")
             n.fault(0)
             n.fault(1)
             n.ssh("reboot")
@@ -4542,10 +4551,12 @@ def torn_on_both(s):
         s.up()
         check(belong(s.a, s.b) and "mirror:" not in alerts(n), f"{what}: two healthy disks were parted: {s.a.partner()} {s.b.partner()} {alerts(n)}")
         check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"{what}: only one is in use: {s.status()} {alerts(n)}")
-        wish = lambda: n.ssh("ls /etc/feather/compare 2> /dev/null") != ""
         if not what.startswith("a power cut"):
-            check(wish(), f"{what}: nobody wants to compare them: {notes(n)}")
-        if not what.startswith("a power cut"):
+            # On a fast computer that is over already, and the wish is gone. md forgets at each start what it did last, so this was after the start.
+            # Without a wish it says "resync" or "recover" here
+            wanted, last = wish(), n.sh("cat /sys/block/md0/md/last_sync_action")
+            check(wanted or last in ("check", "repair"), f"{what}: nobody wants to compare them, md did last: {last}, {notes(n)}")
+            note(f"Two disks that differ, {what}", f"wish to compare: {wanted}, md did last: {last}")
             check(n.wait(lambda: not wish() and s.status()["action"] == "idle", 600, 3), f"{what}: it does not come to its end: {s.status()} {alerts(n)}")
         # What the comparison finds is evened out and compared again
         check(n.wait(lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null; true") in ("", "done") and s.status()["action"] == "idle", 900, 3), f"{what}: {s.status()} {alerts(n)}")
