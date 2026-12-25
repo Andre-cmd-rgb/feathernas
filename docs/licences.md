@@ -31,6 +31,16 @@ and the licence texts of everything in this list, our patches, all settings, and
 | Rust's standard library 1.100.1 | in the two web programs | MIT or Apache-2.0 |
 | Rust crates: scrypt, sha2, hmac, pbkdf2, salsa20, digest, cipher, block-buffer, crypto-common, hybrid-array, inout, typenum, cpufeatures, cfg-if, cmov, ctutils, libc | passwords, calls to Linux | MIT or Apache-2.0 |
 
+**In the part for Downloads**, which only a NAS loads where somebody switches it on. Its source is in `feathernas-torrents-NAME-sources.tar`:
+
+| Part | What it does here | Licence |
+|---|---|---|
+| Transmission 4.1.5, with our patches | loads torrents | GPL-2.0 or GPL-3.0. The small libraries that come with it have their own free licences, their texts are in its source |
+| curl, zlib | web addresses of trackers | curl, Zlib |
+| Mbed TLS | encryption | Apache-2.0 or GPL-2.0 or later |
+| C++ library of GCC | | GPL-3.0 with the GCC exception |
+| list of certificate authorities of Mozilla | whom to trust | MPL-2.0 |
+
 **Only used to build**, not in the image: Buildroot with its compiler, and the crates zopfli (Apache-2.0), simd-adler32 (MIT), bumpalo, crc32fast, log and const-oid (MIT or Apache-2.0).
 
 **Not from us and not in here:** U-Boot and QTS stay in the flash memory of your NAS. They are QNAP's, and nothing of them is in this repository or in a release.
