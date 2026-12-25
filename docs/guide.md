@@ -184,6 +184,9 @@ Files and settings stay.
 
 **The clock** sets itself from the internet, there is nothing to choose. The page shows the time of your device. In the messages of the NAS itself it is world time (UTC).
 
+**If the settings are lost**, the page says so. Your files are still on the disks. Make a login as on the first day, then "Keep my files". People and shared folders have to be made
+again, with the same names of the folders. Erasing disks that have files of a featherNAS needs the words `ERASE MY FILES`. If the NAS asks for them, look twice.
+
 ## Power cut
 The NAS starts again by itself when the power is back. If it does not, press the power button. Files that were there stay, and the page says that the power was gone.
 
