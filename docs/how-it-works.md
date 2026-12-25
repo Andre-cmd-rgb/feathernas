@@ -108,7 +108,7 @@ More: [web/README.md](../web/README.md), also on what is done against attackers.
 
 ## Torrents and the VPN
 The torrent program lives in a network of its own in which there is nothing but a WireGuard tunnel. If the tunnel is down, it reaches nobody.
-File sharing, the page and updates do not go through it and are as fast as before. The owner drops the WireGuard file of their VPN provider
+File sharing, the page and updates do not go through it. The owner drops the WireGuard file of their VPN provider
 on the page. Without a VPN it is possible too, after a clear question.
 
 More: [vpn.md](vpn.md), also on what a VPN does not hide.

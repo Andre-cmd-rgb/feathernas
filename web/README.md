@@ -241,7 +241,7 @@ takes a second. Everything is as before after a restart of the demo.
 `featherd/src/downloads.rs` checks every request and puts the answer together. Behind the trait `Loads` is `nas_downloads.rs`, which speaks with
 Transmission, or `demo_downloads.rs`. How the parts of the system work together: [INTERFACES.md](../rootfs/INTERFACES.md#downloads-torrents).
 
-The page has a script of its own, `ui/downloads.js` with `downloads.css`, and later the choice of the VPN (`seal.js`, `vpnfile.js`). `build.rs` makes
+The page has a script of its own, `ui/downloads.js` with `downloads.css`, and what reads and seals the file of the VPN (`seal.js`, `vpnfile.js`). `build.rs` makes
 one file of them, `/downloads-CONTENT.js`, which the browser loads when somebody opens Downloads for the first time. So whoever has no torrents
 pays nothing for them, and the first page stays under 60 KB. Its name comes from its content and its hash is in the rules of the first page, so
 old and new never meet: after an update, an open page gets a 404 and says that it has to be loaded again.
@@ -249,7 +249,7 @@ old and new never meet: after an update, an open page gets a 404 and says that i
 | Request | Does |
 |---|---|
 | `GET /api/state` | `downloads` is true if there is something to ask for here. Else the page has no "Downloads" in its menu |
-| `GET /api/downloads` | everything the page shows. 404 on a system without downloads, and as long as nobody can choose a way for them (`CHOICE` in `feather-ctl/src/world.rs`). Then the others say 404 as well |
+| `GET /api/downloads` | everything the page shows. 404 on a system without downloads, and if somebody builds one that hides them (`CHOICE` in `feather-ctl/src/torrents.rs`). Then the others say 404 as well |
 | `POST /api/downloads` | one change, as a form with the word in `do`. The answer has `ok` and `text`, after `add` also `id` |
 | `POST /api/torrent` | a .torrent file as it is, up to 4 MB. `X-Feather-File: path=Films/2026` says where it goes |
 
