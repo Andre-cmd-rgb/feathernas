@@ -522,7 +522,7 @@ fn undo_knows_what_it_was() {
     assert!(!n.has("Photos/a"));
     assert_eq!((left(&back(ino(&two))), n.text("Photos/a").as_str()), (vec![], "two"));
     // A file system that does not know the time of birth: nobody can say that it is the same one
-    n.delete("Photos", "", &["a"], true);
+    n.delete("Photos", "", &["a"], true).1.unwrap();
     assert_eq!(left(&back(b"0".to_vec())), [("a".to_string(), GONE.to_string())]);
     let s = feather_common::kernel::stat_open(&fs::File::open(n.at("Photos/Recycle bin/a")).unwrap()).unwrap();
     assert!(is_it(&s, s.id().to_string().as_bytes()) && !is_it(&s, b"0"));
