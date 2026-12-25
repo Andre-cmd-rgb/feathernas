@@ -24,6 +24,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,7 @@ NAMES = ["anna", "ben", "clara", "marc", "opa", "tv"]
 FOLDERS = ["Photos", "Family videos", "Music", "Taxes 2026", "back-up_1", "Kids"]
 LEVELS = ("none", "read", "write")
 BIN = "Recycle bin"
+THEIRS = "of the owner.dat"
 RULED = "Own"          # this folder in each share can have rules of its own
 LANES = 4              # the last one works on the page
 OPS = 40               # what each lane does in one stretch at least. It goes on until the piece of life is over
@@ -61,6 +63,10 @@ MAX_FINDINGS = 12
 # Places for what comes later: torrents, a VPN that goes away, one recycle bin for everything.
 
 PIECES, CHECKS = {}, []
+
+
+class Wrong(Failed):
+    """A complete answer with other content. Nothing excuses that, a broken connection may be excused"""
 
 
 class Fine:
@@ -95,18 +101,26 @@ def household(life, r):
     return Fine(log=[r"sock_read failed: -108"])   # the connections of whoever has lost something are ended
 
 
-@piece("a disk is loose")
-def loose(life, r):
+# The disk itself may complain. The mirror (md) and its file system never may: the other disk is there
+LOOSE = [r"I/O error(, dev | on dev | on )sd[a-z]", r"^md/raid1:md\d+: Disk failure on sd", r"^watch: .*[Dd]isk"]
+
+
+def pull(life, bay):
     n = life.nas
-    bay = r.randrange(2)
     n.sh(f"echo 1 > /sys/block/$(/usr/lib/feather/bays | sed -n 's/^{bay} //p')/device/delete")
     check(n.wait(lambda: life.suite.status()["missing"] == 1, 60, 2), f"disk {bay + 1} is out, and nobody notices: {life.suite.status()}")
     check(n.wait(lambda: n.pic.last("status") == "status-red-1hz", 60), f"a disk is missing, and the light is {n.pic.last('status')}")
+
+
+@piece("a disk is loose")
+def loose(life, r):
+    n, bay = life.nas, r.randrange(2)
+    pull(life, bay)
     time.sleep(r.uniform(5, 30))
     n.sh(T.RESCAN)
     check(n.wait(lambda: life.suite.status()["missing"] == 0, 150, 3), f"disk {bay + 1} is in again and was not taken: {life.suite.status()} {T.alerts(n)}")
     life.suite.synced()
-    return Fine(red=True, beep=True, log=[r"I/O error", r"Disk failure", r"Operation continuing", r"watch: .*[Dd]isk", r"Synchroniz", r"super_written", r"hostbyte"])
+    return Fine(red=True, beep=True, log=LOOSE)
 
 
 @piece("a USB stick is copied")
@@ -158,7 +172,11 @@ def compare_disks(life, r):
 @piece("a clean restart", ends=True)
 def restart(life, r):
     time.sleep(r.uniform(3, 12))
-    life.down("restart", lambda: check(life.nas.reboot() == "reset", "it did not restart: " + life.nas.console()[-600:]))
+
+    def go():
+        check(life.nas.reboot() == "reset", "it did not restart: " + life.nas.console()[-600:])
+        life.last_words()
+    life.down("restart", go)
     return Fine()
 
 
@@ -175,6 +193,18 @@ def cut(life, r):
             life.say("cut again during the start")
     life.down("cut", go)
     return Fine(log=[r"not clean -- starting background", r"recovery"], notes=[r"lost its power"])
+
+
+@piece("a power cut while a disk is out", ends=True)
+def cut_alone(life, r):
+    """The other disk is in again at the next start. What was saved meanwhile is only on one of them"""
+    life.fine = Fine(red=True, beep=True, log=LOOSE)
+    pull(life, r.randrange(2))
+    time.sleep(r.uniform(5, 40))
+    life.down("cut", life.power_cut)
+    check(life.nas.wait(lambda: life.suite.status()["missing"] == 0, 150, 3), f"the disk that was out was not taken: {life.suite.status()} {T.alerts(life.nas)}")
+    life.suite.synced()
+    return Fine(red=True, beep=True, log=[*LOOSE, r"not clean -- starting background"], notes=[r"lost its power"])
 
 
 # ======== What the NAS has said, and what must be there ========
@@ -241,8 +271,9 @@ class Files:
                 now, folder, open_ = there.get(path), path.split("/")[0], self.open_steps(path)
                 may = {x.state for x in open_}
                 if now not in may:
-                    if now and any(x.smb and x.state and not x.said for x in open_):
-                        halves += 1   # broken off, or the power was cut before it was on the disks
+                    # Broken off, or the power was cut before it was on the disks. But never the whole of another file
+                    if now and any(x.smb and x.state and not x.said for x in open_) and self.sizes.get(now, 0) < 16:
+                        halves += 1
                     else:
                         wrong(f"{path}: should be {' or '.join(self.word(x) for x in may)}, is {self.word(now)}")
                 for x in open_[1:] if now is None else ():
@@ -311,17 +342,19 @@ class Page(T.Browser):
 
 
 class Life:
-    def __init__(self, image, work, seed, prepared, stop):
-        self.seed, self.stop, self.image = seed, stop, image
+    def __init__(self, image, work, seed, prepared, stop=False, only=""):
+        self.seed, self.stop, self.image, self.only = seed, stop, image, only
         self.suite = T.Suite(open(image, "rb").read(), work, prepared)
         self.story, self.findings, self.stretch, self.what = [], [], 0, "the beginning"
         self.files, self.others = Files(), {}
         self.people, self.gone, self.access, self.rules = {OWNER: PW}, {}, {}, {}
         self.made, self.ready = set(), set()   # folders that have places for the lanes, and those that they may use now
-        self.dead = False
+        self.dead = self.beside = False
         self.lock = threading.RLock()          # for people, access and rules
         self.rough = []                        # [from, to, who or None, why]: then an answer may be an error
         self.up, self.over = threading.Event(), threading.Event()   # over: the piece of life has ended
+        self.part, self.told, self.known, self.wrong_tries = "work", collections.Counter(), set(), 0
+        self.old_passwords = []                # (person, password), the newest last
         self.base, self.log_from, self.samples, self.halves, self.done = None, 0.0, [], 0, collections.Counter()
         self.log = open(os.path.join(work, "story.txt"), "w", encoding="utf-8")
 
@@ -333,11 +366,23 @@ class Life:
         self.log.flush()
 
     def finding(self, text):
-        self.findings.append((self.stretch, self.what, text))
+        """One fault can show itself many times. So each part of a stretch counts once, and the next few are only told"""
         self.say("FINDING " + text)
-        print(f"FINDING in stretch {self.stretch} ({self.what}): {text}\n  to see it again: tests/endurance.py {self.image} --seed {self.seed} --until {self.stretch}", flush=True)
+        with self.lock:
+            self.told[self.stretch, self.part] += 1
+            nth = self.told[self.stretch, self.part]
+            if nth == 1:
+                self.findings.append((self.stretch, self.what, text))
+        if nth > 1:
+            if nth < 6:
+                print(f"  and: {text}", flush=True)
+            return
+        print(f"FINDING in stretch {self.stretch} ({self.what}): {text}\n  to see it again: {self.again()}", flush=True)
         if self.stop or len(self.findings) >= MAX_FINDINGS:
             raise Failed("enough findings")
+
+    def again(self):
+        return shlex.join(["tests/endurance.py", self.image, "--seed", str(self.seed), "--until", str(max(self.stretch, 1)), *(["--only", self.only] if self.only else [])])
 
     # --- The NAS ---
     @property
@@ -380,17 +425,23 @@ class Life:
         """The NAS goes away and comes back"""
         spot = self.trouble(None, why)
         self.up.clear()
+        read_log(self)
         go()
         self.suite.again([self.suite.a, self.suite.b])
         self.sign_in()
-        self.base, self.log_from = None, 0.0
+        self.base, self.log_from, self.known, self.wrong_tries = None, 0.0, set(), 0
         spot[1] = time.time()
         self.up.set()
         self.say(f"up again after {why}")
 
+    def last_words(self):
+        """What the kernel has said since the last look, from the console of the NAS that has just ended"""
+        bad_lines(self, self.nas.console().splitlines())
+
     def power_cut(self):
         at = time.time()
         self.nas.kill()
+        self.last_words()
         self.files.power_cut(at)
         self.say("power cut")
 
@@ -451,8 +502,18 @@ class Life:
                     self.page.files("new", f, place)
                 for lane in range(LANES):
                     self.page.files("new", "/".join(filter(None, [f, place])), f"lane {lane}")
+                self.theirs(f, place)
         self.made.add(f)
         self.ready.add(f)
+
+    def theirs(self, f, place):
+        """A file of the owner, which nobody without the right to write may touch"""
+        path, data = "/".join(filter(None, [f, place, THEIRS])), os.urandom(3000)
+        new = [(path, hashlib.sha256(data).hexdigest(), False)]
+        self.files.size(new[0][1], data)
+        self.files.asked(new, False)
+        self.page.put(path, data)
+        self.files.said(new)
 
     def change(self, r):
         with self.lock:
@@ -473,6 +534,7 @@ class Life:
             self.edit(["user", "remove", p], model)
         elif what == "password" and others:
             p, pw = r.choice(others), f"{PW}-{r.randrange(10 ** 6)}"
+            self.old_passwords.append((p, self.people[p]))
             self.edit(["user", "passwd", p], lambda: self.people.update({p: pw}), secret=pw, also=[p])
         elif what == "person" and others:
             p, some = r.choice(others), {f: r.choice(LEVELS) for f in r.sample(shares, min(2, len(shares)))}
@@ -547,7 +609,8 @@ class Life:
                 (self.on_page if page else self.over_smb)(p, f, at, op, old, name, r.randbytes(size), changes)
                 self.files.said(changes)
             except (Failed, OSError, ValueError, http.client.HTTPException) as e:
-                if self.excused(since, p):
+                # After a cut it may rightly have its old content, see Files
+                if self.excused(since, p) and (not isinstance(e, Wrong) or self.files.cut_at > since):
                     self.say(f"lane {lane}, {p}: {op} in {at} was broken off, as it may be")
                     time.sleep(1)
                 else:
@@ -579,7 +642,8 @@ class Life:
             dst = f"got-{threading.get_ident()}"
             run(f'get "{inside(old)}" {dst}')
             got = T.sha(os.path.join(self.nas.work, dst))
-            check(got == have, f"{old} has other content over SMB: {self.files.word(have)} -> {got[:8]}")
+            if got != have:
+                raise Wrong(f"{old} has other content over SMB: {self.files.word(have)} -> {self.files.word(got)}")
         elif op == "name":
             self.ask(changes, [(old, None, True), (f"{at}/{name}", have, False)], True)
             run(f'rename "{inside(old)}" "{inside(f"{at}/{name}")}"')
@@ -602,7 +666,8 @@ class Life:
                 self.files.twice.add(old)
         elif op == "read":
             got = hashlib.sha256(b.get(at, last)).hexdigest()
-            check(got == have, f"{old} has other content on the page: {self.files.word(have)} -> {got[:8]}")
+            if got != have:
+                raise Wrong(f"{old} has other content on the page: {self.files.word(have)} -> {self.files.word(got)}")
         elif op == "name":
             self.ask(changes, [(old, None, True), (f"{at}/{name}", have, False)], False)
             b.files("name", at, last, to=name)
@@ -626,6 +691,12 @@ class Life:
                     lies = next((x for x in places if last in self.inside(b, x)), None)
                     check(lies, f"{old} was deleted and is in none of {places}")
                     b.files("back", lies, last, sure="1")   # it asks if other people can use the place where it was
+                    if last not in self.inside(b, at):
+                        landed = lies.replace(f"/{BIN}/", "/", 1) + "/" + last
+                        self.ask(changes, [(old, None, False), (landed, have, False)], False)
+                        if not self.beside:
+                            self.beside = True   # once in a run: it is the same each time
+                            self.finding(f"{old} was deleted and put back, and now it is not there but in {landed}")
 
     @staticmethod
     def inside(b, path):
@@ -637,7 +708,7 @@ class Life:
     # --- One stretch ---
     def live(self, name):
         self.stretch += 1
-        self.what, self.fine = name, Fine()
+        self.what, self.fine, self.part = name, Fine(), "work"
         self.began, self.rough = time.time(), []
         self.over.clear()
         self.say(f"---- {name}")
@@ -650,6 +721,7 @@ class Life:
         worked = time.time() - self.began
         self.rough = []
         for c in CHECKS:
+            self.part = c.__name__
             c(self)
         print(f"{self.stretch:3} {name}: worked {worked:.0f} s, checked {time.time() - self.began - worked:.0f} s, {len(self.files.steps)} files, findings so far {len(self.findings)}", flush=True)
 
@@ -690,38 +762,51 @@ def same_files(life):
 
 @after
 def right_people(life):
-    """Everybody tries to see, to write and to delete in every folder. And the table on the page says the same"""
+    """Everybody tries to see, to write and to delete in every folder over SMB. Whoever may not write also tries to replace, to rename and to
+    delete a file of somebody else. And the table on the page says the same. Only the owner can sign in there"""
     with open(os.path.join(life.nas.work, "try"), "w") as x:
         x.write("try")
     # A temporary name, because those do not go to the recycle bin
-    tries = [(place, c) for place in ("", RULED) for c in ('ls "{d}*"', 'put try "{d}try {p}.tmp"', 'del "{d}try {p}.tmp"')]
+    own = ['ls "{d}*"', 'put try "{d}try {p}.tmp"', 'del "{d}try {p}.tmp"']
+    foreign = [f'get "{{d}}{THEIRS}" got-{{p}}', f'put try "{{d}}{THEIRS}"', f'rename "{{d}}{THEIRS}" "{{d}}try {{p}}.dat"', f'del "{{d}}{THEIRS}"']
     means = {(True, True, True): "write", (True, False, False): "read", (False, False, False): "none"}
 
     def look(p, f):
+        tries = [(place, c) for place in ("", RULED) for c in own + (foreign if life.may(p, f, place) != "write" else [])]
         said = life.smb(p, f, "; ".join(c.format(d=place and place + "\\", p=p) + "; pwd" for place, c in tries))[1]
         if "tree connect failed: NT_STATUS_ACCESS_DENIED" in said:
             return dict.fromkeys(("", RULED), "none"), said
-        did = tuple("NT_STATUS" not in x for x in said.split("Current directory is ")[:-1])
+        did = ["NT_STATUS" not in x for x in said.split("Current directory is ")[:-1]]
         if len(did) != len(tries):
             return dict.fromkeys(("", RULED), "no answer"), said
-        return {"": means.get(did[:3], f"only {did[:3]}"), RULED: means.get(did[3:], f"only {did[3:]}")}, said
+        levels = {}
+        for place in ("", RULED):
+            mine = [ok for (x, _), ok in zip(tries, did) if x == place]
+            levels[place] = means.get(tuple(mine[:3]), f"only {mine[:3]}")
+            if len(mine) > 3 and (any(mine[4:]) or mine[3] != (levels[place] == "read")):
+                levels[place] = f"{levels[place]}, but with a file of somebody else: read, replace, rename, delete {mine[3:]}"
+        return levels, said
     jobs = [(p, f) for p in life.people for f in life.access]
+    gone = [(p, pw) for p, pw in life.gone.items() if p not in life.people]
+    old = [(p, pw) for p, pw in life.old_passwords if life.people.get(p, pw) != pw]
+    # Not more than three: after 50 in an hour the NAS tells the owner, and that is right
+    shut = [(OWNER, "wrong-password"), *gone[-1:], *old[-1:]]
+    life.wrong_tries += len(shut)
+    away = [(p, f) for f in life.made if f not in life.access for p in list(life.people)[:2]]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         got = dict(zip(jobs, pool.map(lambda x: look(*x), jobs)))
-        out = [(p, pool.submit(life.smb, p, next(iter(life.access)), "ls", pw)) for p, pw in
-               [*((p, pw) for p, pw in life.gone.items() if p not in life.people), (OWNER, "wrong-password")]]
+        out = [(f"{p} with a password that is not right (any more)", "LOGON_FAILURE", pool.submit(life.smb, p, next(iter(life.access)), "ls", pw)) for p, pw in shut]
+        out += [(f"{p} in {f}, which is not shared any more", "BAD_NETWORK_NAME", pool.submit(life.smb, p, f, "ls")) for p, f in away]
     for (p, f), (levels, said) in got.items():
         for place, level in levels.items():
             if level != life.may(p, f, place):
                 again = look(p, f)[0][place]
-                life.finding(f"{p} in {f}/{place}: should be {life.may(p, f, place)}, is {level}, and a moment later {again}. smbclient: {said[-300:]!r}")
-                if again == "none" and life.may(p, f, place) != "none":
-                    life.finding(f"the file server says: {life.nas.sh('dmesg | grep -i ksmbd | tail -5')}")
-                    return
-    for p, x in out:
+                life.finding(f"{p} in {f}/{place}: should be {life.may(p, f, place)}, is {level}, and a moment later {again}. smbclient: {said[-300:]!r}. "
+                             f"The file server says: {life.nas.sh('dmesg | grep -i ksmbd | tail -3')}")
+    for who, word, x in out:
         ok, said = x.result()
-        if ok or "LOGON_FAILURE" not in said:
-            life.finding(f"{p} must not get in: {said[-200:]}")
+        if ok or word not in said:
+            life.finding(f"{who} must not get in: {said[-200:]}")
     code, state = life.page.ask("/api/state")
     table = {x["name"]: {p: x["access"].get(p, "none") for p in life.people} for x in state["conf"]["shares"]} if code == 200 else code
     if table != life.access:
@@ -739,21 +824,31 @@ def calm(life):
     if {x for x in seen if x != "beep-long"} and not fine.red or "beep-long" in seen and not fine.beep:
         life.finding(f"the NAS has shown {sorted(seen)}")
     for x in T.notes(n).splitlines():
-        if not any(re.search(y, x) for y in fine.notes):
+        if not any(re.search(y, x) for y in fine.notes) and not ("wrong passwords for the shared folders" in x and life.wrong_tries >= 50):
             life.finding(f"a note that should not be there: {x}")
     n.sh("rm -f /run/feather/notes/* /etc/feather/notes/*")
-    bad = (r"BUG|Oops|WARNING: |Call [Tt]race|blocked for more than|EXT4-fs (error|warning)|I/O error|allocation failure|[Oo]ut of memory|oom-kill|segfault|unhandled|refcount|"
-           r"Disk failure|not clean|watch: |ksmbd: .*(fail|error|invalid)|mountd.*ERROR|panicked|starting it again")
+    read_log(life)
+
+
+BAD = (r"BUG|Oops|WARNING: |Call [Tt]race|blocked for more than|EXT4-fs (error|warning)|I/O error|allocation failure|[Oo]ut of memory|oom-kill|segfault|unhandled|refcount|"
+       r"Disk failure|not clean|watch: |ksmbd: .*(fail|error|invalid)|mountd.*ERROR|panicked|starting it again")
+
+
+def bad_lines(life, log):
     lines, last = [], life.log_from
-    for x in n.sh("dmesg").splitlines():
+    for x in log:
         m = re.match(r"\[ *(\d+\.\d+)\] (.*)", x)
         if m and float(m[1]) > life.log_from:
-            last = float(m[1])
-            if re.search(bad, m[2]) and "is over" not in m[2] and not any(re.search(y, m[2]) for y in fine.log):
-                lines.append(x)
+            last = max(last, float(m[1]))
+            if re.search(BAD, m[2]) and "is over" not in m[2] and not any(re.search(y, m[2]) for y in life.fine.log):
+                lines.append(x.strip())
     life.log_from = last
     if lines:
         life.finding(f"{len(lines)} lines in the kernel's log: " + " / ".join(lines[:6]))
+
+
+def read_log(life):
+    bad_lines(life, life.nas.sh("dmesg").splitlines())
 
 
 # Number, KB of memory, open files, command; then what belongs to nobody
@@ -800,6 +895,8 @@ def grown(old, new, before=None):
 
 @after
 def no_growth(life):
+    # Some time after a start the NAS copies its version into the second slot, in pieces and by way of /run
+    life.nas.wait(lambda: "no" in life.nas.ssh("ps | grep -v grep | grep -q 'boot-ctl spare' || echo no"), 400, 5)
     now = sample(life.nas)
     life.samples.append((life.stretch, now))
     if not life.base:
@@ -810,9 +907,10 @@ def no_growth(life):
         time.sleep(40 * emu.SLOW)   # some of it may only be on its way out
         before, now = now, sample(life.nas)
         more = grown(life.base, now, before)
-        if more:
-            life.finding(f"more than after the start, {now[0]['up'] - life.base[0]['up']} s before: " + "; ".join(more))
-            life.base = now
+        new = [x for x in more if re.sub(r"\d+", "", x) not in life.known]   # until the next start, each thing once
+        life.known |= {re.sub(r"\d+", "", x) for x in more}
+        if new:
+            life.finding(f"more than after the start, {now[0]['up'] - life.base[0]['up']} s before: " + "; ".join(new))
 
 
 # ======== The whole ========
@@ -857,10 +955,14 @@ def main():
     ap.add_argument("--prepared")
     a = ap.parse_args()
     a.image = os.path.abspath(a.image)
-    shutil.rmtree(os.path.join(a.work, "mirror"), ignore_errors=True)
     os.makedirs(a.work, exist_ok=True)
+    if os.path.exists(os.path.join(a.work, "mirror")):   # of a run that has found something
+        earlier = os.path.join(a.work, time.strftime("earlier-%Y%m%d-%H%M%S"))
+        os.mkdir(earlier)
+        for x in ("mirror", "story.txt"):
+            os.rename(os.path.join(a.work, x), os.path.join(earlier, x))
     print(f"seed {a.seed}, {a.minutes:g} minutes, image {T.sha(a.image)[:16]}, everything that happens is in {a.work}/story.txt", flush=True)
-    life, began, broken = Life(a.image, a.work, a.seed, a.prepared, a.stop), time.time(), False
+    life, began, broken = Life(a.image, a.work, a.seed, a.prepared, a.stop, a.only), time.time(), False
     try:
         life.begin()
         began = time.time()
@@ -874,7 +976,7 @@ def main():
             traceback.print_exc()
             life.findings.append((life.stretch, life.what, f"it ended here: {type(e).__name__}: {str(e)[-1500:]}"))
         print("\nThe last things that happened:\n  " + "\n  ".join(life.story[-40:]))
-        print(f"To see it again: tests/endurance.py {a.image} --seed {a.seed} --until {max(life.stretch, 1)}\nDisks and logs stay in {life.nas.work if life.nas else a.work}")
+        print(f"To see it again: {life.again()}\nDisks and logs stay in {life.nas.work if life.nas else a.work}")
     report(life, (time.time() - began) / 60)
     if life.nas:
         life.nas.kill()
