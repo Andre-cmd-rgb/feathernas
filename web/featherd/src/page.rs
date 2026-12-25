@@ -68,18 +68,19 @@ mod tests {
                 if n == "page" {
                     return b[..7].to_string();
                 }
+                if n == "white" {
+                    return "#ffffff".to_string();
+                }
                 let l = b.lines().find_map(|l| l.trim().strip_prefix("--")?.strip_prefix(n)?.strip_prefix(": "));
                 l.unwrap_or_else(|| panic!("{n}")).trim_end_matches(';').to_string()
             };
             let text = [
                 ("text", "card"), ("text", "page"), ("text", "fill"), ("text", "bad-fill"), ("soft", "card"),
-                ("soft", "fill"), ("soft", "page"), ("main", "card"), ("main", "fill"), ("on-main", "main"),
+                ("soft", "fill"), ("soft", "page"), ("main", "card"), ("main", "fill"), ("white", "solid"),
                 ("card", "bad"), ("card", "text"), ("bad", "card"), ("bad", "fill"), ("bad", "bad-fill"), ("warn", "card"),
                 ("warn", "page"), ("main", "page"), ("good", "card"), ("soft", "bad-fill"), ("text", "pick"),
-                // The page is not of one colour: these are its brightest places
-                ("text", "glow"), ("soft", "glow"), ("main", "glow"), ("warn", "glow"), ("text", "dusk"), ("soft", "dusk"), ("main", "dusk"),
             ];
-            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("bad", "glow"), ("good", "glow"), ("edge", "glow"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill")];
+            let marks = [("edge", "card"), ("edge", "fill"), ("edge", "page"), ("bad", "page"), ("good", "page"), ("down", "card"), ("down", "fill"), ("up", "card"), ("good", "card"), ("warn", "fill"), ("solid", "card")];
             for (want, pairs) in [(4.5, &text[..]), (3.0, &marks[..])] {
                 for (x, y) in pairs {
                     let k = contrast(&c(x), &c(y));

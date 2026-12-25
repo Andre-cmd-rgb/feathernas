@@ -195,7 +195,7 @@ async function test() {
 	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T1', word: 'ERASE', disks: [{ ...disk(2), state: 'foreign', detail: 'ntfs' }] }) } : { ok: true, text: '' };
 	// What the monthly comparison has evened out is no fault
 	const work = nas.live.arrays[0].work; nas.live.arrays[0].work = null; nas.live.rev = '3b'; await go('disks'); await wait(2500);
-	ok(/compared every month/.test($('main').innerText) && !/evened out/.test($('main').innerText), 'nothing evened out, nothing said');
+	ok(/compared every month/i.test($('main').innerText) && !/evened out/.test($('main').innerText), 'nothing evened out, nothing said');
 	Object.assign(nas.state.scan, { evened: 19, evened_time: 1798974000 }); nas.live.rev = '3c'; await wait(2500);
 	ok(/On 3 January 2027 it evened out 19 places\. That is normal\./.test($('main').innerText), 'one calm line about it', $('main').innerText); nas.state.scan.evened = 0; nas.live.arrays[0].work = work;
 	nas.live.arrays[0].working = 1; nas.live.arrays[0].disks = ['sda'];
@@ -231,18 +231,18 @@ async function test() {
 	ok(!cut.length, 'a dropdown is never cut off', cut);
 	const photos = nas.state.conf.shares[0];
 	nas.state.conf.shares = [{ ...photos, name: 'Documents' }]; nas.live.rev = '5b'; await go('home'); await wait(1500);
-	// Also the longer one for a Mac, and with a wider font
+	// Also with a wider font. It is the same one for every device, only what the button copies differs
 	const cutOff = () => all('.where code').filter(c => c.scrollWidth > c.clientWidth).map(c => [c.textContent, c.clientWidth, c.scrollWidth]);
 	for (const who of ['Windows NT 10.0', 'Macintosh']) for (const more of ['0', '1px']) {
 		Object.defineProperty(navigator, 'userAgent', { value: who, configurable: true }); await go('people'); await go('folders'); selectNone(); select(0); await wait(200); all('.where code').forEach(c => { c.style.letterSpacing = more; });
-		ok(phone || (all('.where code').length === 1 && /Documents/.test($('.where code').textContent) && !$('.side .addr') && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
+		ok(phone || (all('.where code').length === 1 && $('.where code').textContent === 'nas/Documents' && !$('.side .addr') && !cutOff().length), 'a normal address is shown in full: ' + who + ', letters ' + more + ' wider', cutOff());
 	}
 	delete navigator.userAgent; await go('people'); await go('home'); await wait(200);
 	nas.state.conf.users[0] = 'maximilian-alexander-the-great1';
 	nas.state.conf.shares = Array.from({ length: 8 }, (_, i) => ({ ...photos, name: 'Holiday pictures from Norway ' + i, access: { 'maximilian-alexander-the-great1': 'read', robin: 'write' } }));
 	nas.live.rev = '6'; await wait(2500);
 	const W = document.documentElement, out = [];
-	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility() && !e.closest('.table'))) out.push(p); }
+	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility())) out.push(p); }
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
 	const rows = all('.folders .file').filter(r => r.checkVisibility()); ok(rows.length === (innerWidth < 1200 ? 4 : 8) && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth) && (phone || W.scrollHeight <= innerHeight), 'many folders and long names keep Home short', [W.scrollHeight, ...rows.map(r => r.getBoundingClientRect().height)]);
