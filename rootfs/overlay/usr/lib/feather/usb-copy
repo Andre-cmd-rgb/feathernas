@@ -5,6 +5,7 @@
 #   usb-copy          all that are plugged in, and everything on them is compared with the NAS
 #   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing. Files with the same size and
 #                     time are not compared, unless the stick cannot be told from others
+#   usb-copy pressed  how "usb-copy new" goes on if somebody has pressed the button meanwhile: like the first one
 #   usb-copy refused  feather-ctl cannot let them be copied, and has said why: the long beep, and no other try until they are plugged in again
 # Progress and result for the web page: /run/feather/usb.json. The sticks are only read and can be pulled out as soon as the light
 # at the USB port stops blinking. /run/feather/usb-seen: a line "DISK NUMBER" for each one that is done, see "usb-plugged".
@@ -14,6 +15,7 @@ exec > /dev/kmsg 2>&1
 lib=/usr/lib/feather run=/run/feather only=${1:-} seen=/run/feather/usb-seen
 exec 9> $run/usb.lock
 if [ -n "$only" ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
+[ "$only" != pressed ] || only=''
 pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; } # nothing is said any more when the NAS stops
 stop() { # message
 	printf '{"state":"failed","message":"%s"}\n' "$1" > $run/usb.json.new
@@ -109,6 +111,21 @@ case " $* " in
 esac
 closed
 done_with
+# The button was pressed while this was running (feather-ctl). It wants more than the copy by itself does: everything compared, for all that is plugged
+# in. So nobody hears that all is well before that. If one of these sticks is gone, what is known about it is said first, and feather-ctl
+# goes on with the press for the others. If it was the button already, it is the same press, unless another stick has come
+if [ -e $run/usb-press ]; then
+	now=$(for d in $($lib/usb-sticks); do echo "$d $(cat "/sys/block/$d/diskseq")"; done)
+	inside() { # all lines of the first one in the second one?
+		echo "$1" | while read -r l; do [ -z "$l" ] || echo "$2" | grep -qxF "$l" || echo no; done | grep -q . && return 1
+		return 0
+	}
+	if [ "$only" = new ] && inside "$names" "$now"; then
+		mv $run/usb-press $run/usb-press-done
+		exec "$0" pressed
+	fi
+	if [ -z "$now" ] || { [ -z "$only" ] && inside "$now" "$names"; }; then rm -f $run/usb-press; fi
+fi
 [ $rc -eq 0 ] || { pic usb-off beep-long; exit 1; } # feather-tool has written the reason
 pic usb-off beep-short
 echo "usb: done, the stick can be pulled out"

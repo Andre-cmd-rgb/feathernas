@@ -768,8 +768,33 @@ pub fn button(env: &Env, at: u64, drop_waiting: &dyn Fn()) -> Res<String> {
     if again::pressed(env, at) {
         return again::start_over(env, at, drop_waiting);
     }
-    let _lock = env.lock()?;
-    and_keep(env, usb_copy(env, false))
+    env.write(PRESS, "", 0o644, None)?;
+    asked_by_button(env)
+}
+
+/// Does what the last press of the button wanted. Something else may be running: then the press stays, and this is called again when
+/// that has ended (`job::start`), or at the latest within half a minute (`serve::chores`). `usb-copy new` looks at it as well before
+/// anybody hears that all is well, because the copy by itself compares less than the button.
+pub fn asked_by_button(env: &Env) -> Res<String> {
+    if !env.has(PRESS) {
+        return Ok(String::new());
+    }
+    let later = || {
+        feather_common::log!("feather-ctl: the copy button waits for: {}", job::running(env));
+        Ok(String::new())
+    };
+    if job::busy(env) {
+        return later();
+    }
+    let Ok(_lock) = env.lock() else { return later() };
+    let _ = fs::remove_file(env.path(PRESS));
+    let r = usb_copy(env, false);
+    if r.is_err() && job::busy(env) {
+        // Something has begun just now
+        env.write(PRESS, "", 0o644, None)?;
+        return later();
+    }
+    and_keep(env, r)
 }
 
 fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
@@ -1022,6 +1047,9 @@ fn rescue(env: &Env) -> Res<String> {
 const COPIES: &str = "USB copies";
 
 const USB: &str = "/etc/feather/usb";
+/// The button was pressed, and nobody has done anything about it yet. "usb-copy new" makes the second out of it when it has
+const PRESS: &str = "/run/feather/usb-press";
+const PRESS_DONE: &str = "/run/feather/usb-press-done";
 
 /// A stick was plugged in. Quiet if it is not to be copied by itself, and as long as something else runs: the script
 /// `usb-plugged` asks again. It also looks whether this start is good and the disks can be written to.
@@ -1068,6 +1096,7 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     job::start(env, "usb", "Looking at the USB stick", move |env, job| {
         let state = |env: &Env| env.read("/run/feather/usb.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
         let _ = fs::remove_file(env.path("/run/feather/usb.json"));
+        let _ = fs::remove_file(env.path(PRESS_DONE));
         // It was about a stick that was not copied
         let _ = fs::remove_file(env.path("/run/feather/notes/usb"));
         let worker = {
@@ -1088,6 +1117,8 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
         }
         let r = worker.join().ok().flatten();
         let j = state(env);
+        // The button was pressed meanwhile, and everything was compared because of that
+        let alone = alone && !env.has(PRESS_DONE);
         // Nobody has waited for a stick that was looked at already
         if j == Json::Null && alone && r.as_ref().is_some_and(|r| r.ok()) {
             return Ok((String::new(), Json::Null));
