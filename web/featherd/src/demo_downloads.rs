@@ -105,6 +105,7 @@ impl DemoLoads {
                 place: if stage == Stage::Ready { name.into() } else { String::new() }, size, finished: if stage == Stage::Ready { t - 40_000 } else { 0 },
                 // Nobody else could say the names then
                 link: if kind == "failed" { format!("magnet:?dn={}", name.replace(' ', "+")) } else { String::new() },
+                ..Default::default()
             },
             name: name.into(), size, have, speed: 0, given: 0, partners: 0, status, files: 1, error: "", since: Instant::now(),
         };

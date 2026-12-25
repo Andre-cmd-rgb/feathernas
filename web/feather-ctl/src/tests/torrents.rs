@@ -81,9 +81,11 @@ fn another_folder_until_it_is_ready() {
     t.run(&format!("torrents|add|{A}|Photos|x"), "").unwrap();
     assert_eq!(torrents::list(&t.json("downloads"))[0].link, link, "the link waits until it is ready");
     assert_eq!(list(&t), [(A.into(), "Photos".into(), "x".into(), Stage::Loading)]);
-    t.run(&format!("torrents|placed|{A}|77|Name (2)"), "").unwrap();
+    // It says itself where it is. Somebody may have chosen another folder while it was on its way
+    t.run(&format!("torrents|placed|{A}|77|4711|Name (2)|Films|y"), "").unwrap();
+    assert_eq!(list(&t), [(A.into(), "Films".into(), "y".into(), Stage::Ready)]);
     let e = torrents::list(&t.json("downloads")).remove(0);
-    assert_eq!((e.stage, e.size, e.place.as_str(), e.link.as_str()), (Stage::Ready, 77, "Name (2)", ""));
+    assert_eq!((e.size, e.ino, e.place.as_str(), e.link.as_str()), (77, 4711, "Name (2)", ""));
     assert!(e.finished > 0);
     assert!(t.run(&format!("torrents|add|{A}|Films|"), "").is_err(), "it is in its folder already");
     t.run(&format!("torrents|forget|{A}"), "").unwrap();
@@ -126,4 +128,72 @@ fn hand_over() {
     assert!(!t.0.path(&dir).exists() && t.read("/secret") == "secret");
     assert!(notes(A).iter().all(|n| t.0.path(n).exists()) && !notes(B).iter().any(|n| t.0.path(n).exists()), "Transmission would begin again with it");
     assert!(t.0.path(&format!("{HOME}/open/files/{A}")).exists());
+}
+
+/// What is due stands in the list, on the disk, until somebody says that it is done. No clean end in between makes it go away
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_stays_due() {
+    use crate::torrents::prepare;
+    let t = tree("tor-check", "open");
+    let home = format!("{HOME}/open");
+    let due = || torrents::list(&t.json("downloads")).iter().map(|e| e.check).collect::<Vec<_>>();
+    for id in [A, B] {
+        t.run(&format!("torrents|add|{id}|Films|"), "").unwrap();
+    }
+    t.run(&format!("torrents|placed|{B}|5|7|x|Films|"), "").unwrap();
+    prepare(&t.0).unwrap();
+    assert_eq!((due(), t.read(&format!("{home}/running")).trim()), (vec![false, false], "yes"), "the first start");
+    // It did not end. What is ready has been on the disk before anybody said so
+    prepare(&t.0).unwrap();
+    assert_eq!(due(), [true, false]);
+    // A clean end, but the check was not over
+    t.put(&format!("{home}/running"), "no\n");
+    prepare(&t.0).unwrap();
+    assert_eq!(due(), [true, false]);
+    t.run(&format!("torrents|take|{A}"), "").unwrap();
+    assert_eq!(list(&t)[0].3, Stage::Loading, "nothing is given on before");
+    t.run(&format!("torrents|check|{A}|done"), "").unwrap();
+    t.put(&format!("{home}/running"), "no\n");
+    prepare(&t.0).unwrap();
+    assert_eq!(due(), [false, false]);
+    // What cannot be read counts as "not clean"
+    fs::remove_file(t.0.path(&format!("{home}/running"))).unwrap();
+    fs::create_dir(t.0.path(&format!("{home}/running"))).unwrap();
+    assert!(prepare(&t.0).is_err());
+    assert_eq!(due(), [true, false]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn before_a_start() {
+    use crate::torrents::prepare;
+    let t = tree("tor-before", "vpn");
+    let home = format!("{HOME}/vpn");
+    let there = |f: &str| t.0.path(&format!("{home}/{f}")).exists();
+    let start = || {
+        for f in ["state/dht.dat", "files/new/a/b", "files/new/c"] {
+            t.put(&format!("{home}/{f}"), "x");
+        }
+        prepare(&t.0).unwrap();
+        assert!(!there("files/new/a") && !there("files/new/c"));
+        there("state/dht.dat")
+    };
+    t.put("/run/feather/vpn/identity", "one\n");
+    assert!(!start(), "another account must not have the number of the old one");
+    assert!(start(), "the same account keeps it");
+    t.put("/run/feather/vpn/identity", "two\n");
+    assert!(!start());
+}
+
+/// An empty one written over it would be worse than no change
+#[test]
+fn a_damaged_list_stays_as_it_is() {
+    let t = tree("tor-damaged", "open");
+    let file = format!("{HOME}/open/list");
+    t.put(&file, "{\"list\":[{\"id\":");
+    for c in [format!("torrents|add|{A}|Films|"), format!("torrents|forget|{A}"), format!("torrents|take|{A}"), format!("torrents|check|{A}|done")] {
+        assert!(t.run(&c, "").unwrap_err().contains("cannot be read"), "{c}");
+    }
+    assert_eq!(t.read(&file), "{\"list\":[{\"id\":");
 }
