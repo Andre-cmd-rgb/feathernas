@@ -2819,7 +2819,12 @@ def whose_file(s):
         check(b.write(0, b"B") == 0, "B cannot write")
         a.begin("both.bin", "lease")
         check(a.lease & 1 and not a.lease & 4, f"B has the file open, and A gets {a.lease}")
-        check(a.write(0, b"A") == 0 and b.write(1, b"B") == 0, "both have it open, and cannot write")
+        check(a.write(0, b"A") == 0, "A cannot write")
+        b.write(1, b"B", 1 << 20)  # everything is sent, but it does not wait for the answer: first A is told that what it has read is old
+        a.asked = a.answer(30)[1]["Data"]
+        check(a.asked[:2] == b"\x2c\0", f"A hears something else: {a.asked}")
+        a.gives_back()
+        check(b.finish() == 0, "B cannot write")
         b.begin("mine.bin", share=1)  # others may read
         a.begin("mine.bin", "lease", want=0xc0000043)
         a.begin("mine.bin", "lease", access=0x120089, share=7)
@@ -3523,8 +3528,10 @@ def update_server(s):
     who = n.wait(lambda: n.ssh("awk '/^Uid/{print $2, $3}' /proc/$(pidof wget | cut -d' ' -f1)/status"), 20, 0.3)
     check(who == "901 901", f"wget runs as {who!r}")
     check(n.wait(lambda: "code" in n.sh("cat /tmp/end.log"), 200, 2), "the endless download did not end")
-    out = n.sh("cat /tmp/end.log; df -k /run | awk 'NR == 2{print $3}'; ls /run/feather | grep -c update.d || true")
-    check("code 1" in out and "incomplete" in out and int(out.split()[-2]) < 2000 and out.split()[-1] == "0", f"after an endless answer: {out}")
+    out = n.sh("cat /tmp/end.log; ls /run/feather | grep -c update.d || true")
+    check("code 1" in out and "incomplete" in out and out.split()[-1] == "0", f"after an endless answer: {out}")
+    # For a while the NAS may need more itself: a minute after the start it makes its second copy of the system there. A left download would stay
+    check(n.wait(lambda: used() < 2000, 120, 2), f"after an endless answer: {used()} KB are left in /run: {n.sh('du -k /run/feather | sort -n | tail -5')}")
     check(len(sent) < 400, f"{len(sent) / 16:.0f} MB were sent")
     note("Update server with a wrong signature, a web page, an endless answer", f"refused with a message; the endless one ended after {len(sent) / 16:.0f} MB")
     server("f.img")
@@ -3976,7 +3983,9 @@ def downloads_lost(s):
         check(e["state"] not in ("ready", "shared"), f"ready, and the disk has refused a part of it: {seen}")
         time.sleep(0.5)
     check(n.ssh("cat /tmp/heard"), "nobody else has heard of it")
-    check(any(x[0] == "problem" and "disk did not take it" in x[1] for x in seen), f"the page does not say it: {seen}")
+    # With luck the file system can still write down why. If its journal was busy with the same file it has stopped, and the page says that
+    # nothing can be saved any more. Both times it is a problem, and "not safe"
+    check(any(x[0] == "problem" and ("disk did not take it" in x[1] or "not safe on the disk yet" in x[1]) for x in seen), f"the page does not say it: {seen}")
     n.fault(1)
     n.ssh("reboot", seconds=30)
     if n.ended(300) is None:
@@ -4368,17 +4377,19 @@ def guide_scripts(s, n, write=True):
         i = tarfile.TarInfo("image")
         i.size = len(s.image)
         t.addfile(i, io.BytesIO(s.image))
-    n.sh("mkdir /tmp/f && tar -C /tmp/f -xf - && [ ! -e /dev/mtdblock4 ] && printf 'crc fn_boot=x\\0' > /dev/mtdblock4", data=buf.getvalue())
+    # Our own system has another part of its flash memory under that name. The file lies over it as long as the scripts run
+    n.sh("mkdir /tmp/f && tar -C /tmp/f -xf - && printf 'crc fn_boot=x\\0' > /tmp/f/env && { [ -e /dev/mtdblock4 ] || : > /dev/mtdblock4; } && "
+         "mount --bind /tmp/f/env /dev/mtdblock4", data=buf.getvalue())
     check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 185, 300, 3), "the scripts want three minutes")
     dry = n.sh("cd /tmp/f; sh write-boot-area.sh image mtd4.bin", seconds=200)
     check("DRY RUN finished" in dry and "writing " not in dry, dry)
     if not write:
-        n.sh("rm -r /tmp/f /dev/mtdblock4")
+        n.sh("umount /dev/mtdblock4 && rm -r /tmp/f")
         return dry
     check(dry.count("image b is gone") == 2, dry)
     out = n.sh("cd /tmp/f; sh write-boot-area.sh image mtd4.bin --write", seconds=200)
     check("BOOT AREA VERIFIED on: sda sdb" in out, out)
-    out = n.sh("cd /tmp/f; sh arm.sh on --write; sync; rm -r /tmp/f /dev/mtdblock4", seconds=100)
+    out = n.sh("cd /tmp/f; sh arm.sh on --write; sync; cd /; umount /dev/mtdblock4 && rm -r /tmp/f", seconds=100)
     check("done on 2 disk(s)" in out, out)
 
 
@@ -5214,8 +5225,12 @@ class Moving:
 
     def step(self, name):
         """looks first, which changes nothing, and then does it"""
-        chip = self.n.chip()
-        check(f"({name})" in self.tool("install") and self.n.chip() == chip, f"{name} is not next, or something was written")
+        # The NAS itself may store its settings at any moment, and they have a place of their own there
+        others = lambda: (lambda c: c[:mkflash.SETTINGS] + bytes(mkflash.CHOICE - mkflash.SETTINGS) + c[mkflash.CHOICE:])(self.n.chip())
+        chip = others()
+        out, now = self.tool("install"), others()
+        check(f"({name})" in out, f"{name} is not next: {out}")
+        check(now == chip, f"something was written before {name}, at {[hex(i << 16) for i in range(len(chip) >> 16) if now[i << 16:(i + 1) << 16] != chip[i << 16:(i + 1) << 16]]}")
         return self.tool("install --write" + " --qnap-ends" * (name == "copy2"))
 
     def cut(self, words, wait):
@@ -6257,7 +6272,9 @@ def older_half_back(s):
     s.boot([s.b, new])
     s.up()
     n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
-    check(n.wait(lambda: s.status()["action"] == "recover" and "mirror:" not in alerts(n), 60, 2), f"it cannot be replaced: {s.status()} {alerts(n)}")
+    # On a quick computer it may be filled before "replace" has ended. Then the kernel has to say so: "ok" alone proves nothing here
+    filled = lambda: s.status()["missing"] == 0 and "md0: recover done" in n.sh("dmesg")
+    check(n.wait(lambda: (s.status()["action"] == "recover" or filled()) and "mirror:" not in alerts(n), 60, 2), f"it cannot be replaced: {s.status()} {alerts(n)}")
 
 
 @test("A new disk is being filled, and the old one refuses to be written: after the restart the complete one is used, not the new one")
@@ -6855,9 +6872,10 @@ def single_to_mirror(s):
     s.up()
     check(s.status()["mode"] == "single", f"{s.status()}")
     # The power fails a moment earlier: the new one is added, but the mirror does not count two yet
-    n.sh("cp $(which mdadm) /run/real-mdadm; printf '#!/bin/sh\\n[ \"$1\" != --grow ] || exec sleep 600\\nexec /run/real-mdadm \"$@\"\\n' > /run/held-mdadm; chmod 755 /run/held-mdadm; "
+    n.sh("cp $(which mdadm) /run/real-mdadm; printf '#!/bin/sh\\n[ \"$1\" != --grow ] || exec sleep 617\\nexec /run/real-mdadm \"$@\"\\n' > /run/held-mdadm; chmod 755 /run/held-mdadm; "
          "mount --bind /run/held-mdadm $(readlink -f $(which mdadm)); /usr/lib/feather/disks replace sdb > /dev/null 2>&1 &")
-    check(n.wait(lambda: "sleep 600" in n.sh("ps"), 120, 1) and not belong(*disks), f"{s.status()} {n.sh('ps | grep mdadm; cat /proc/mdstat')}")
+    # Only that program counts: the shell that got the line above has the same words in its name, from the first moment on
+    check(n.wait(lambda: re.search(r"(?m) sleep 617$", n.sh("ps")), 120, 1) and not belong(*disks), f"{s.status()} {n.sh('ps | grep mdadm; cat /proc/mdstat')}")
     n.sh("sync -f /srv/data")
     n.kill()
     n.start(image=s.image, settings="flash", disks=disks)
@@ -6870,7 +6888,7 @@ def single_to_mirror(s):
     check(n.wait(lambda: s.status()["mode"] == "mirror" and s.status()["action"] == "recover", 120, 1) and belong(*disks), f"{s.status()} {alerts(n)}")
     n.sh("sync -f /srv/data")
     # This NAS has its settings in the flash memory, in two places
-    stored = lambda: n.sh("for i in 0 4; do dd if=/dev/mtdblock0 bs=64k skip=$i count=1 2> /dev/null | tail -c +513 | gunzip 2> /dev/null | tar -xOf - ./etc/feather/data.conf 2> /dev/null; done; true")
+    stored = lambda: b"".join(files.get("etc/feather/data.conf", b"") for _, _, files in n.flash_settings()).decode()
     check("mode=single" in stored() and "mode=mirror" not in stored(), f"the settings were stored, or cannot be read, this test proves nothing: {stored()}")
     n.kill()
     # The number of one of them was not stored any more. The complete one, here disks[0], decides. Never "ok" with only one disk in use, and "Replace" is a way out
@@ -7523,7 +7541,10 @@ def weak_source_ended(s):
     s.boot([s.a, s.b], odd={0: weak, 1: {}})
     check(n.wait(lambda: "md0 : active" in n.ssh("cat /proc/mdstat"), 300, 1), "not started")
     other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
-    out = n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err
+    # Something of the start may still hold the disks. "Busy" erases nothing, but it is not the answer that counts here
+    end = time.time() + 300 * emu.SLOW
+    while "disks are busy" in (out := n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err) and time.time() < end:
+        time.sleep(2)
     check("may have the only copy" in out or "is in use" in out, f"Replace right after the start: {out}")
     s.up()
     held(s, "after the power cut")
@@ -7588,7 +7609,8 @@ def weak_source_restart(s):
     n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
     n.sh("flock /run/feather/disks.lock sh -c 'seq 0 99 > /run/feather/source-read'; dmesg -c > /dev/null")
     n.sh(RESCAN)
-    check(n.wait(lambda: "md: recovery of RAID array md0" in n.sh("dmesg"), 60, 0.3), f"it does not catch up: {alerts(n)}")
+    # The settings are stored before the disk is taken back, and the NAS may just be copying its own system
+    check(n.wait(lambda: "md: recover of RAID array md0" in n.sh("dmesg"), 180, 0.3), f"it does not catch up: {alerts(n)} {n.sh('head -c 60 /run/feather/source-read; ps w | grep -v Child | tail -40; cat /proc/mdstat; dmesg | tail -40')}")
     time.sleep(2)
     check("catching up ends here" not in n.sh("dmesg"), "too late, this test proves nothing")
     n.reboot()
@@ -8168,7 +8190,8 @@ def must_stay(s, left, text, what):
     check(sorted(keep.values()) == [False, True] and (keep.get(dev) or dev not in keep), f"{what}: the page would offer to use it as a new disk: {keep}")
     n.ssh("/usr/lib/feather/disks retry", seconds=200)
     n.ssh(f"/usr/lib/feather/disks replace {dev if dev in keep else next(d for d in keep if keep[d])}", seconds=200)
-    check(n.code == 1 and "may have files that the disk in use does not have" in n.err, f"{what}: \"Replace\" would erase it: {n.code} {n.err}")
+    # If it was used last, it also has the newest settings, and then that is what is said first
+    check(n.code == 1 and re.search("may have files that the disk in use does not have|A disk with newer settings of this NAS was put in", n.err), f"{what}: \"Replace\" would erase it: {n.code} {n.err}")
     check(s.status()["missing"] == 1 and text in alerts(n), f"{what}: {s.status()} {alerts(n)}")
 
 

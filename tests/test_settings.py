@@ -798,7 +798,7 @@ def other_files():
         n.owner()
         n.set("family")
         n.set("family 2")
-        time.sleep(1.1)
+        time.sleep(3.1)                             # the numbers are the time, and two quick changes can be two seconds ahead of it
         n.bays("sdc")
         n.restart()
         n.write("etc/feather/admin", "tom:NEW\n")
