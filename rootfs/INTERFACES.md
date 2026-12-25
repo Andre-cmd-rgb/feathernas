@@ -90,6 +90,8 @@ runs has to remove that file, as `boot-ctl disk` does.
 into every place, first into the flash memory, and then once more, so that no old password is left. As soon as the first one is complete, no power cut
 and no disk that was there can bring the old login back. That the two halves of a mirror may differ (`compare`, `disks-refused`) is kept. One limit: a disk that was used while the clock was wrong and far in the future, and
 was not there during `forget`, has a higher number, and wins. Files on the disks stay. Exit code 1 if a place could not be written.
+Before that it asks every disk in the background, for half a minute at most. If one does not answer, has failed or is not in use, it says "Nothing was done"
+and why, with exit code 1. A disk that dies while it stores is waited for a minute at most.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
 `featherNAS settings <address of the network port>\n`.

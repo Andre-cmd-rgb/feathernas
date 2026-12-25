@@ -555,6 +555,58 @@ save() {
 	case $was in nowhere | lost) say settings new ;; esac
 }
 
+# Before "forget" does anything: is every disk in use, has none failed, and does each one answer? A disk that has just died is still called a member for
+# a while, and whoever asks it waits for minutes. So nobody here waits for a disk: others ask, in the background, without the locks, and there is a
+# limit. A failed disk has to be replaced first, or the NAS would trust it again. One that is not in use may have settings of its own
+nothing() { echo "Nothing was done. $*" >&2; exit 1; }
+unanswered() { # one of them. Each file by itself: a disk may answer, and its file vanish, between two looks
+	for f in $asked/*.asked; do
+		[ ! -e "$f" ] || { f=${f##*/}; echo "${f%.asked}"; return; }
+	done
+}
+ready() {
+	asked=$run/forget.d
+	rm -rf /run/feather/forget.d
+	mkdir $asked || nothing "There is no memory left."
+	for d in $($lib/bays all | sed 's/.* //'); do
+		: > "$asked/$d.asked"
+		( (dd if="/dev/$d" bs=4096 count=1 iflag=direct && mv "$asked/$d.asked" "$asked/$d.ok") < /dev/null > /dev/null 2>&1 &)
+	done
+	i=0
+	while silent=$(unanswered); [ -n "$silent" ]; do
+		[ $i -lt 30 ] || nothing "$($lib/disk-name "$silent") does not answer. Take it out, and begin again."
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -x $lib/disks ] || return 0
+	( ($lib/disks list > $asked/list && mv $asked/list $asked/disks) < /dev/null > /dev/null 2>&1 &)
+	i=0
+	until [ -e $asked/disks ]; do
+		[ $i -lt 60 ] || nothing "The NAS could not look at the disks, probably because one does not answer."
+		sleep 1
+		i=$((i + 1))
+	done
+	grep -q '"data":"' $asked/disks || nothing "The NAS could not look at the disks."
+	each=$(grep -o '"state":"[a-z]*"[^}]*}' $asked/disks)
+	! echo "$each" | grep -q '"failed":[1-9]' || nothing "A disk has stopped working. Replace it first, or take it out: the NAS would forget that, and trust it again."
+	if grep -q '"data":"none"' $asked/disks; then ! echo "$each" | grep -q '"files":true'
+	else [ -z "$each" ] || ! echo "$each" | grep -qv '"state":"member"'; fi ||
+		nothing "There is a disk that is not in use now, and it may have files or settings of its own. Take it out first."
+}
+limited() { # number place slot: "store", but nobody waits longer than a minute. What still comes after that is the same empty block
+	turns=$((${turns:-0} + 1))
+	mine=$run/forget.d/$turns # of its own: one that hangs may end while the next one is running
+	mkdir $mine && cp $tmp/out $mine/out || return 1
+	( (tmp=$mine; if store "$@"; then echo 0; else echo 1; fi > $mine/code; mv $mine/code $mine/stored) < /dev/null > /dev/null 2>&1 9>&- &)
+	i=0
+	while [ ! -e $mine/stored ]; do
+		[ $i -lt 300 ] || return 1 # five in a second
+		sleep 0.2 2> /dev/null || { sleep 1; i=$((i + 4)); }
+		i=$((i + 1))
+	done
+	[ "$(cat $mine/stored)" = 0 ]
+}
+
 # The new block has the highest number and nothing in it. As soon as it is in one place, the next start finds nothing else, also
 # after a power cut or if a disk of today comes back later. First where nobody can take it out. Then once more, so that no old
 # password is left in the other block
@@ -576,8 +628,9 @@ forget() {
 		number=$((number + 1))
 		pack $number || return 1
 		for p in $(echo "$all" | grep '^mtd:') $(echo "$all" | grep '^disk:'); do
+			case " $bad " in *" $p "*) continue ;; esac # once is enough
 			s=$(older "$p")
-			if store $number "$p" $((turn ? 1 - s : s)); then good=1; else bad="$bad $p"; fi
+			if limited $number "$p" $((turn ? 1 - s : s)); then good=1; else bad="$bad $p"; fi
 		done
 		# From the first one on, nothing here may store the old settings again
 		if [ -n "$good" ]; then
@@ -585,7 +638,7 @@ forget() {
 			say settings forgotten
 		fi
 	done
-	[ -n "$good" ] || { echo "Nothing could be written. The settings are still there." >&2; return 1; }
+	[ -n "$good" ] || { echo "Nothing was done. No disk takes the settings, and they are still there." >&2; return 1; }
 	echo "settings: forgotten, number $number" > /dev/kmsg
 	[ -z "$bad" ] || { echo "Old settings may still be on:$bad" >&2; return 1; }
 	echo "The next start begins without settings. Restart the NAS now."
@@ -607,14 +660,23 @@ c=${1:-}
 [ $# -eq 0 ] || shift
 case $c:$# in
 load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9])
+	[ $c != forget ] || ready
 	exec 9> $run/settings.lock
-	flock 9
+	if [ $c = forget ]; then # not longer than a minute: whoever stores something now may wait for a disk
+		i=0
+		until flock -n 9; do
+			[ $i -lt 60 ] || nothing "The settings are just being stored, and that takes too long. A disk may not answer."
+			sleep 1
+			i=$((i + 1))
+		done
+	else flock 9; fi
 	rm -rf /run/feather/settings.tmp.d
 	mkdir $tmp || exit 1
 	me=$(cat $run/settings.mark 2> /dev/null)
 	$c "$@"
 	code=$?
 	rm -rf /run/feather/settings.tmp.d
+	[ $c != forget ] || [ $code != 0 ] || rm -rf /run/feather/forget.d # else a slow disk may still need it
 	exit $code ;;
 *) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
 esac

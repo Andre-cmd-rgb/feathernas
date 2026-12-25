@@ -2957,7 +2957,7 @@ def guide_scripts(s, n, write=True):
 def new_beginning():
     """The commands of "Begin with nothing", as they stand in the guide"""
     text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
-    found = re.search(r"```sh\n([^`]*?rm -rf /etc/feather/[^`]*)```", text)
+    found = re.search(r"```sh\n([^`]*?settings forget[^`]*)```", text)
     check(found, "the guide has no commands for a new beginning")
     return found.group(1).strip()
 
@@ -3016,10 +3016,7 @@ def install_again(s):
     check("image b stays" in out and "image b is gone" not in out, f"after an update: {out}")
 
     # Everything new, with the commands of the guide
-    text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
-    clean = re.search(r"```sh\n([^`]*?settings forget[^`]*)```", text)
-    check(clean, "the guide has no commands for a new beginning")
-    clean = clean.group(1).strip()
+    clean = new_beginning()
     # Not with two separate disks: "Keep my files" opens both again, but nobody has tried that on a real NAS
     for mode in ("separate", "stripe"):
         n.sh(f"cp /etc/feather/data.conf /run/data.conf; sed -i 's/^mode=.*/mode={mode}/' /etc/feather/data.conf")
@@ -3028,13 +3025,13 @@ def install_again(s):
     # Nor with another disk that is not in use: the page could take that one. Nor with one that has failed, or if the list does not come
     tool = "/usr/lib/feather/disks"
     now = n.sh(tool + " list")
-    member = '"state":"member","detail":"","failed":0'
+    member = '"state":"member","detail":"","files":false,"failed":0'
     check(now.count(member) == 2, now)
-    for answer, why in ((now.replace(member, '"state":"feather","detail":"1:2:3:4","failed":0', 1), "not in use"),
-                        (now.replace(member, '"state":"foreign","detail":"unknown partitions","failed":1798191244', 1), "stopped working"),
-                        (now.replace(member, '"state":"foreign","detail":"QNAP system","failed":0', 1), "not in use"), ("", "No disk"), (None, "does not answer")):
+    for answer, why in ((now.replace(member, '"state":"feather","detail":"1:2:3:4","files":true,"failed":0', 1), "not in use"),
+                        (now.replace(member, '"state":"foreign","detail":"unknown partitions","files":false,"failed":1798191244', 1), "stopped working"),
+                        (now.replace(member, '"state":"foreign","detail":"QNAP system","files":false,"failed":0', 1), "not in use"), ("", "could not look"), (None, "does not answer")):
         n.sh(f"mv {tool} {tool}.real; cat > {tool}; chmod 755 {tool}", data=("#!/bin/sh\n" + ("sleep 300" if answer is None else f"echo '{answer}'") + "\n").encode())
-        out = n.ssh(clean, seconds=150)
+        out = n.ssh(clean, seconds=150) + n.err
         n.sh(f"mv {tool}.real {tool}")
         check("Nothing was done" in out and why in out and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l") == "2", f"{why}: {out}")
     n.ssh(clean)
@@ -6098,9 +6095,9 @@ def failed_disk(s):
     check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
     note("A disk stops working", alerts(n))
     check(n.wait(lambda: look() == [False, True], 120, 2), f"an open page does not show it: {shown} {n.sh('cat /run/feather/disks.json; dmesg | grep -v Child | tail -20')}")
-    # The guide's commands for a new beginning would make the NAS forget that. The disk gives only errors, so it does not look like one of ours
-    out = n.ssh(new_beginning(), seconds=150)
-    check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && echo there") == "there", f"a new beginning with a failed disk: {out}")
+    # The guide's commands for a new beginning would make the NAS forget that
+    out = n.ssh(new_beginning(), seconds=150) + n.err
+    check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && cat /run/feather/settings") == "loaded", f"a new beginning with a failed disk: {out}")
     note("A new beginning while a disk has failed", out)
     n.fault(1)  # after a restart it seems to work again
 
@@ -6128,12 +6125,13 @@ def failed_disk(s):
     s.up()
     check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
 
-    # It gives no answer at all any more, and the NAS has not noticed that yet: the list still calls it a member. The guide's commands
-    # for a new beginning must not erase anything then, and storing would wait for it
+    # It gives no answer at all any more, and the NAS has not noticed that yet: the list still calls it a member. Nothing may be forgotten then, and
+    # nobody waits for that disk
     n.fault(1, silent=True)
-    out = n.ssh(new_beginning(), seconds=200)
-    check("Nothing was done" in out and "does not answer" in out and n.alive() and "mode=mirror" in n.sh("cat /etc/feather/data.conf"), f"a new beginning with a dead disk: {out}")
-    note("A new beginning with a disk that does not answer", out)
+    began = time.time()
+    out = n.ssh(new_beginning(), seconds=200) + n.err
+    check("Nothing was done" in out and "does not answer" in out and n.alive() and n.sh("cat /run/feather/settings; sed -n 's/^mode=//p' /etc/feather/data.conf") == "loaded\nmirror", f"a new beginning with a dead disk: {out}")
+    note("A new beginning with a disk that does not answer", f"{out} ({time.time() - began:.0f} s, emulator)")
 
 
 def fail_second(s):

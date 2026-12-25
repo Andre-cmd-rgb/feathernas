@@ -7,6 +7,7 @@
 Its absolute paths are moved into a folder, and "dd" is replaced where it writes: that one counts and can lose the power in the middle
 of a write. A flash chip erases 256 KB before it writes anything into them. Everything else is the real script in the real shell.
 """
+import fcntl
 import hashlib
 import io
 import json
@@ -133,6 +134,7 @@ mountpoint() { [ -d "$2" ]; }
         self.write("dev/kmsg", "")
         self.write("looking", "")
         self.write("noread", "")
+        self.write("usr/lib/feather/disks", f"#!/bin/sh\n[ -e {self.t}/slow ] && sleep 100\ncat {self.t}/list 2> /dev/null || echo '{{\"data\":\"none\",\"disks\":[]}}'\n")
         self.seq = 0
         self.power()
         self.write("proc/mtd", "dev:    size   erasesize  name\n" + ("" if flash is None else 'mtd4: 00080000 00040000 "settings"\nmtd5: 00040000 00040000 "choice"\nmtd6: 00040000 00040000 "head"\n'))
@@ -655,6 +657,56 @@ def undone():
     n.close()
 
 
+def not_ready():
+    """"forget" does nothing, and says why, unless every disk is in use, has not failed and answers"""
+    one = '{"name":"sd%s","state":"%s","detail":"","files":%s,"failed":%d,"keep":false}'
+    ok = one % ("a", "member", "false", 0)
+    for name, data, second, why in (("both in use", "ok", one % ("b", "member", "false", 0), None), ("one disk", "ok", None, None), ("not set up", "none", one % ("b", "foreign", "false", 0), None),
+                                    ("a failed disk", "degraded", one % ("b", "foreign", "false", 1798191244), "stopped working"), ("failed, and still a member", "degraded", one % ("b", "member", "false", 1798191244), "stopped working"),
+                                    ("one that is not in use", "ok", one % ("b", "blank", "false", 0), "not in use"), ("files that are not in use", "none", one % ("b", "feather", "true", 0), "not in use"),
+                                    ("no list", None, None, "could not look")):
+        n = ready("qts", 2)
+        n.write("list", "" if data is None else '{"data":"%s","disks":[%s]}' % (data, ",".join(x for x in (ok, second) if x)))
+        b = n.read("dev/sda"), n.read("dev/sdb")
+        code = n.run("forget")
+        check(f"forget with {name}", (code, "Nothing was done" in n.out and (why or "?") in n.out, b == (n.read("dev/sda"), n.read("dev/sdb"))), (0, False, False) if why is None else (1, True, True))
+        n.close()
+    # A disk that gives no answer, at the first question and in the middle of the storing
+    n = ready("qts", 2)
+    os.remove(n.t + "/dev/sdb")
+    os.mkfifo(n.t + "/dev/sdb")
+    s = n.text("usr/lib/feather/settings")
+    n.write("usr/lib/feather/settings", s.replace("[ $i -lt 30 ]", "[ $i -lt 3 ]").replace("[ $i -lt 300 ]", "[ $i -lt 10 ]") + "\n")
+    b, t = n.read("dev/sda"), time.time()
+    check("forget with a disk that does not answer", (n.run("forget"), "does not answer" in n.out, n.read("dev/sda") == b, time.time() - t < 20), (1, True, True, True))
+    # The other disk answers just while somebody looks who has answered: that must not count as "all of them"
+    n.write("usr/lib/feather/settings", n.text("usr/lib/feather/settings").replace("[ ! -e \"$f\" ] ||", "sleep 0.1; mv {0}/sda.asked {0}/sda.ok 2> /dev/null; [ ! -e \"$f\" ] ||".format(n.t + "/run/feather/forget.d")) + "\n")
+    check("  and the other one answers at that moment", (n.run("forget"), "does not answer" in n.out), (1, True))
+    os.close(os.open(n.t + "/dev/sdb", os.O_RDWR))      # whoever still reads there comes to an end
+    n.close()
+    # The first one hangs and ends, with an error, while the second one is still storing: that one has worked all the same
+    n = ready("qts", 2)
+    s = n.text("usr/lib/feather/settings")
+    n.write("usr/lib/feather/settings", s.replace("[ $i -lt 300 ]", "[ $i -lt 10 ]").replace("write_slot() {", 'write_slot() {\n\tcase $1 in *sda) sleep 3; return 1 ;; *) sleep 1.7 ;; esac', 1) + "\n")
+    check("one hangs, the other one is slow", (n.run("forget"), "disk:sda" in n.out, "disk:sdb" in n.out, n.restart()), (1, True, False, "new"))
+    n.close()
+    # Somebody else is storing, and waits for a disk
+    n = ready("qts", 2)
+    s = n.text("usr/lib/feather/settings")
+    n.write("usr/lib/feather/settings", s.replace("[ $i -lt 60 ] || nothing \"The settings", "[ $i -lt 2 ] || nothing \"The settings") + "\n")
+    with open(n.t + "/run/feather/settings.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        check("forget while somebody stores", (n.run("forget"), "Nothing was done" in n.out), (1, True))
+    check("  and after that", (n.run("forget"), n.restart()), (0, "new"))
+    n.close()
+    n = ready("qts", 2)
+    s = n.text("usr/lib/feather/settings")
+    n.write("usr/lib/feather/settings", s.replace("[ $i -lt 300 ]", "[ $i -lt 10 ]").replace("write_slot() {", 'write_slot() {\n\tcase $1 in *sdb) sleep 15 ;; esac', 1) + "\n")
+    t = time.time()
+    check("a disk that dies while it stores", (n.run("forget"), "disk:sdb" in n.out, time.time() - t < 14, n.restart()), (1, True, True, "new"))
+    n.close()
+
+
 def read_errors():
     """A block that cannot be read is not an empty one"""
     newest = block(1798200000, dict(ADMIN, **{"etc/feather/value": b"newest", "etc/feather/stored-before": b"this 1798200000\n"}))
@@ -1032,7 +1084,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, read_errors, half_in_use, other_files, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

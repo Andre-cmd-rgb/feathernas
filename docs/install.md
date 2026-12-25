@@ -571,18 +571,20 @@ grep '^mode=' /etc/feather/data.conf
 | `mode=stripe` (Big) | nobody has tried it. Copy all files to another computer first, as for `separate` |
 
 The commands below make the NAS forget its login, name, fixed address, folders, people and the SSH keys that were added later. A key that was built
-into the system stays. The old settings do not come back. They erase no files. For safety they do nothing unless the disks are a mirror or a single disk, and if there is another disk with files of a featherNAS that is
-not in use:
+into the system stays. The old settings do not come back. They erase no files.
+For safety they do nothing unless the disks are a mirror or a single disk, and every disk in the NAS is in use, has not failed, and answers. That can take up to half a minute, and longer with a disk that is dying. Otherwise they say
+`Nothing was done` and why:
 
 ```sh
-disks=$(/usr/lib/feather/disks list)
-if grep -qE '^mode=(mirror|single)$' /etc/feather/data.conf &&
-    echo "$disks" | grep -q '"state":"member"' && ! echo "$disks" | grep -q '"state":"feather"'; then
+if grep -qE '^mode=(mirror|single)$' /etc/feather/data.conf; then
     /usr/lib/feather/settings forget && reboot
 else
-    echo "Nothing was done. $why"
+    echo "Nothing was done. The disks are not a mirror or a single disk."
 fi
 ```
+
+**A disk that is dead** can also keep the page Disks and other commands waiting. Take it out first, the NAS can stay on. The page Disks says
+which one it is, and how the number on its label ends.
 
 If your files are safe elsewhere and you want it for another layout, give the line with `settings forget` by itself. `ssh` then warns about a new host key: the NAS has made a new one, so
 remove the old one as it says.
