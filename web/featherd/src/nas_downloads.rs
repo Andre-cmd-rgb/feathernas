@@ -9,7 +9,7 @@ use crate::undo::Moves;
 use feather_common::cmd::Cmd;
 use feather_common::files::{Ask, Word};
 use feather_common::json::Json;
-use feather_common::torrents::{self, After, Do, Entry, Set, Stage, SOCKET};
+use feather_common::torrents::{self, After, Do, Entry, Set, Stage, SOCKET, WORLD};
 use feather_common::util::read_small;
 use feather_common::{log, obj, Res};
 use std::io::{self, Read, Write};
@@ -119,7 +119,7 @@ impl NasLoads {
     // --- Transmission ------------------------------------------------------------------------------
 
     fn once(&self, session: &str, body: &str) -> io::Result<Vec<u8>> {
-        let mut s = UnixStream::connect(self.root.join(SOCKET))?;
+        let mut s = UnixStream::connect(self.root.join(WORLD.trim_start_matches('/')).join(SOCKET))?;
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
         s.set_write_timeout(Some(Duration::from_secs(30)))?;
         let head = format!(

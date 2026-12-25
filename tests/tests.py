@@ -146,8 +146,11 @@ class Suite:
             self.a, self.b = n.disks
             n.is_mirror = True
             return n
-        n = self.fresh("mirror")
-        self.a, self.b = self.disk("a.img"), self.disk("b.img")
+        return self.new_mirror("mirror")
+
+    def new_mirror(self, name, **size):
+        n = self.fresh(name)
+        self.a, self.b = self.disk("a.img", **size), self.disk("b.img", **size)
         self.a.make_area(self.image, "a", self.seed())
         self.b.make_area(self.image, "a", self.seed())
         check(n.start(disks=[self.a, self.b]) == "a", "boot loader did not find the image")
@@ -3415,7 +3418,9 @@ def downloads(s):
         return
     import http.server
     from swarm import Swarm, Torrent
-    n = s.mirror()
+    # Nothing is loaded with less than 5 GB free
+    n = s.new_mirror("downloads", size=14 << 30)
+    n.is_mirror = False  # the others want one of their own afterwards
     offer = {}
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -3436,7 +3441,8 @@ def downloads(s):
 
     def start():
         s.again([s.a, s.b], neighbour=False, host=True, args=wan)
-        n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up")
+        # 13 GB of nothing need not be copied to the other disk
+        n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up; echo frozen > /sys/block/md0/md/sync_action")
     n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
     n.reboot()
     start()
@@ -3462,7 +3468,7 @@ def downloads(s):
 
     def until(what, seconds, why):
         got = n.wait(what, seconds, 2)
-        check(got, f"{why}: {view()} {n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i torrent')}")
+        check(got, f"{why}: {view()} {n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i -E \"torrent|transmission\"; ls -laR /run/feather/part | head -50')}")
         return got
 
     def upload(t, where=None):
