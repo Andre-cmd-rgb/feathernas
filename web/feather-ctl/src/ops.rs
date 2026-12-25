@@ -1083,7 +1083,7 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
         }
         let said = match &r {
             // The script itself has a reason
-            Some(r) if j == Json::Null => Err(r.why("The USB stick could not be copied. Plug it in again.")),
+            Some(r) if j == Json::Null => Err(r.why("The USB stick could not be copied. Do not empty it yet. Plug it in again.")),
             _ => usb_result(&j),
         };
         let line = said.as_ref().map_or_else(|e| e.to_string(), |s| s.clone());
@@ -1092,7 +1092,7 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
         let nothing = j.get("files").as_u64() == Some(0) && j.get("changed").as_u64() == Some(0);
         match said {
             // Whoever has pressed the button wants to hear it. For the others it stands on the page Disks
-            Ok(_) if alone && nothing => Ok((String::new(), Json::Null)),
+            Ok(_) if alone && nothing && j.get("skipped").as_u64() == Some(0) => Ok((String::new(), Json::Null)),
             Ok(text) => Ok((text + " You can take it out.", Json::Null)),
             Err(e) => Err(e),
         }
@@ -1107,9 +1107,10 @@ fn stick(j: &Json) -> String {
 /// One or two sentences about a copy that has ended
 fn usb_result(j: &Json) -> Res<String> {
     let said = j.get("message").as_str().unwrap_or("");
-    if j.get("state").as_str() != Some("done") {
-        let why = "The USB stick could not be copied. Plug it in again.";
-        return Err(if said.is_empty() || j.get("state").as_str() != Some("failed") { why } else { said }.to_string().into());
+    let state = j.get("state").as_str().unwrap_or("");
+    if state != "done" && state != "doubt" {
+        let why = "The USB stick could not be copied. Do not empty it yet. Plug it in again.";
+        return Err(if said.is_empty() || state != "failed" { why } else { said }.to_string().into());
     }
     let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
     let text = match (n("files"), n("changed"), n("same")) {
@@ -1119,8 +1120,17 @@ fn usb_result(j: &Json) -> Res<String> {
         (0, changed, _) => format!("Copied from {}: {} changed.", stick(j), files(changed)),
         (new, changed, _) => format!("Copied from {}: {} new, {changed} changed.", stick(j), files(new)),
     };
-    // What could not be read. Everything else is on the NAS
-    if n("failed") > 0 { Err(format!("{text} {said} Plug it in again to try once more.").into()) } else { Ok(text) }
+    // Something may be missing. The message says what, and not to empty the stick yet
+    if state == "doubt" || n("failed") > 0 {
+        let some = n("files") + n("changed") + n("same") > 0;
+        return Err(if some { format!("{text} {said}") } else { said.to_string() }.into());
+    }
+    let links = match n("skipped") {
+        0 => String::new(),
+        1 => " One link was left out.".into(),
+        n => format!(" {n} links were left out."),
+    };
+    Ok(text + &links)
 }
 
 // --- What the web page may know --------------------------------------------------------------

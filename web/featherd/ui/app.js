@@ -1277,13 +1277,13 @@ function storage() {
   return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
 }
 // When a stick is copied: [what the NAS stores, in the settings, what it means]. The button on the front always works, as the one here
-const USB = [['plugged', 'As soon as it is plugged in', 'By itself, also when it was plugged in while the NAS was off.'], ['button', 'With the button on the front', 'Press the copy button next to the USB port.'], ['never', 'Never', 'Nothing happens by itself. The button still works if somebody presses it.']];
+const USB = [['plugged', 'As soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.'], ['button', 'Only with the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.']];
 const usbNow = () => USB.find(u => u[0] === conf?.conf?.usb) || USB[0];
 function sticks() {
   const all = (conf?.disks || []).filter(d => d.usb && d.bytes), last = conf?.usb, self = usbNow()[0] === 'plugged';
   const when = last && new Date(last.at * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
-    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick' + (self ? ': ' : ' and press the copy button next to it: ') + 'what is new on it is copied to the NAS.'),
+    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. Like the copy button on the front, this compares every file completely.' : 'Push in a USB stick' + (self ? ': ' : ' and press the copy button next to it: ') + 'what is new on it is copied to the NAS.'),
     last && h('p', { class: 'last gap' }, !last.ok && icon('warn', '1rem'), ' ', when + ': ' + last.text),
     all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
 }
@@ -2448,7 +2448,7 @@ const changePassword = () => dialog('Change your password', shut => {
 const changeUsb = () => dialog('Copy a USB stick', shut => {
   let when = usbNow()[0];
   return form(h('div', { class: 'body' }, choices('usb-when', 'When a stick is copied', USB.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), when, v => { when = v; }),
-    h('p', { class: 'soft gap' }, 'The copies are in the folder “USB copies”. Only you can open it until you give it to others. What was changed or deleted on the stick stays on the NAS.')),
+    h('p', { class: 'soft gap' }, 'The copies are in the folder “USB copies”. Only you can open it until you give it to others. The button also works if sticks are copied by themselves. What was changed or deleted on the stick stays on the NAS.')),
   windowFoot(shut, submit('Save')), () => apply(shut, '', [['usb', 'when', when]]));
 }, 'input:checked');
 

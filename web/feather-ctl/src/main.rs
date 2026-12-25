@@ -58,7 +58,7 @@ System
   network auto | fixed ADDRESS/PREFIX ROUTER DNS | keep       - stands for none
   updates check|install|undo
   usb copy                               brings what is new on the USB sticks to the NAS
-  usb when plugged|button|never          when that happens by itself. The button always works
+  usb when plugged|button                when a stick is copied. The button always works
   power restart|off
   rescue-once                            restarts into the QNAP system, one time
 Login for the web page
