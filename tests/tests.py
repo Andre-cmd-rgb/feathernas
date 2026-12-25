@@ -4468,8 +4468,6 @@ def both_refuse(s):
             check(n.sh("cat /sys/block/md0/md/dev-*/bad_blocks") == "", f"{what}, start {start}: noted as bad: {why()}")
             if start == 1:
                 check(re.search(r"The disks could not store everything on \d+ \w+ at \d\d:\d\d", notes(n)), f"{what}: nobody says that files may be missing: {notes(n)!r}")
-                # Each disk may have taken another part: they are compared without being asked, and evened out
-                check(n.sh("cat /sys/block/md0/md/last_sync_action") == "check" or s.status()["action"] == "check", f"{what}: not compared: {why()}")
             s.synced()
             out = n.smb("mkdir after; rmdir after")
             check(n.code == 0 and "NT_STATUS" not in out and "mismatch" not in alerts(n), f"{what}, start {start}: nothing can be saved: {out} {why()}")
@@ -4495,6 +4493,71 @@ def both_refuse(s):
     s.boot([s.a, new], odd=True)
     s.up()
     check(n.wait(lambda: s.status()["missing"] == 0, 900, 5) and "mirror:" not in alerts(n) and belong(s.a, new), f"the filling does not go on: {why()}")
+
+
+@test("Both disks refuse a write, and each has taken another part of it: after the next start both have the same, whatever comes in between")
+def torn_on_both(s):
+    """64 KB in one request: one disk stores all but the end, the other one all but the beginning. The write has failed, but what somebody reads there must not change later"""
+    n = s.mirror()
+    s.synced()
+    large_file(s)
+    n.reboot()
+    n.is_mirror = False
+    everything = [[0, os.path.getsize(s.a.path) // 512]]
+    for what in "a normal restart", "one goes on refusing, and is thrown out", "a power cut before anybody has looked":
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        s.synced()
+        place = find(s.a, b"OLDCONTENT")
+        time.sleep(30)  # the bitmap has nothing any more
+        n.sh("head -c 65536 /dev/urandom > /tmp/torn")
+        parts = lambda: [d.read(place, 128) for d in (s.a, s.b)]
+        before = parts()
+        check(before[0] == before[1], f"{what}: not the same at the beginning")
+        n.fault(0, bad_write=[[place + 120, 8]], torn=True)
+        n.fault(1, bad_write=[[place, 8]], torn=True)
+        out = n.ssh("dd if=/tmp/torn of=/srv/data/Files/large bs=64k seek=3200 count=1 conv=notrunc oflag=direct") + n.err
+        now = parts()
+        check("error" in out and now[0] != now[1] and before[0] not in now, f"{what}: not torn, this test proves nothing: {out}")
+        if what.startswith("one goes on"):
+            n.fault(0, bad_write=everything)
+            check(n.wait(lambda: "sda2[0](F)" in n.sh("cat /proc/mdstat") or "sda2[2](F)" in n.sh("cat /proc/mdstat") or s.status()["missing"] == 1, 90, 2), f"{what}: not thrown out: {n.sh('cat /proc/mdstat')}")
+        if what.startswith("a power cut"):
+            time.sleep(6)
+            n.kill()
+        else:
+            check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {alerts(n)}")
+            check(n.sh("cat /sys/block/md0/md/dev-*/bad_blocks") == "", f"{what}: noted as bad")
+            n.fault(0)
+            n.fault(1)
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+        s.boot([s.a, s.b])
+        s.up()
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"{what}: only one is in use: {s.status()} {alerts(n)}")
+        wish = lambda: n.ssh("ls /etc/feather/compare 2> /dev/null") != ""
+        if not what.startswith("a power cut"):
+            check(wish(), f"{what}: nobody wants to compare them: {notes(n)}")
+        if what == "a normal restart":  # and one more in the middle of the comparison: it begins again
+            n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min")
+            check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
+            n.reboot()
+            s.boot([s.a, s.b])
+            s.up()
+            check(wish(), f"{what}: forgotten in the middle")
+        if not what.startswith("a power cut"):
+            check(n.wait(lambda: not wish() and s.status()["action"] == "idle", 600, 3), f"{what}: it does not come to its end: {s.status()} {alerts(n)}")
+        # What the comparison finds is evened out and compared again
+        check(n.wait(lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null; true") in ("", "done") and s.status()["action"] == "idle", 900, 3), f"{what}: {s.status()} {alerts(n)}")
+        n.reboot()
+        now = parts()
+        check(now[0] == now[1], f"{what}: the two disks hold different content, and nobody says so")
+        # For the next round, the text to look for
+        s.boot([s.a, s.b])
+        s.up()
+        n.sh(middle(s, n, "OLDCONTENT") + "; rm -f /etc/feather/notes/*; /usr/lib/feather/settings save; sync")
+        s.synced()
+        n.reboot()
 
 
 def middle(s, n, text):
@@ -4579,6 +4642,8 @@ def cut_filling(s):
     s.boot([new, s.a])
     s.up()
     check(n.wait(lambda: s.status()["action"] == "recover" or s.status()["missing"] == 0, 120, 2) and "mirror:" not in alerts(n) and belong(new, s.a), f"it does not go on: {s.status()} {alerts(n)}")
+    # The complete one was started alone for a moment. Nobody may believe that the new one has newer files, and pull out the wrong one
+    check("on the other disk" not in notes(n) and n.ssh("ls /run/feather/used-before 2> /dev/null") == "", f"it says that the other disk has something: {notes(n)}")
     n.sh("echo 200000 > /proc/sys/dev/raid/speed_limit_max")
     check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not complete: {s.status()} {alerts(n)}")
     s.synced()
@@ -4599,6 +4664,16 @@ def single_to_mirror(s):
     n.start(image=s.image, settings="flash", disks=disks)
     s.up()
     check(s.status()["mode"] == "single", f"{s.status()}")
+    # The power fails a moment earlier: the new one has its note, but the mirror does not count two yet
+    n.sh("cp /usr/sbin/mdadm /run/real-mdadm; printf '#!/bin/sh\\n[ \"$1\" != --grow ] || exec sleep 600\\nexec /run/real-mdadm \"$@\"\\n' > /run/held-mdadm; chmod 755 /run/held-mdadm; "
+         "mount --bind /run/held-mdadm $(readlink -f $(which mdadm)); /usr/lib/feather/disks replace sdb > /dev/null 2>&1 &")
+    check(n.wait(lambda: belong(*disks) and "--grow" in n.sh("ps"), 120, 1), f"{s.status()} {n.sh('ps | grep mdadm; cat /proc/mdstat')}")
+    n.sh("sync -f /srv/data")
+    n.kill()
+    n.start(image=s.image, settings="flash", disks=disks)
+    s.up()
+    free = {d["name"]: d["state"] for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]}
+    check(s.status()["mode"] == "single" and n.sh("cat /srv/data/first") == "first" and free == {"sda": "member", "sdb": "feather"}, f"the new one is not free: {free} {s.status()} {alerts(n)}")
     # Storing them never comes to its end
     n.sh("cp /usr/lib/feather/settings /run/real; printf '#!/bin/sh\\n[ \"$1\" != save ] || exec sleep 600\\nexec sh /run/real \"$@\"\\n' > /run/held; chmod 755 /run/held; "
          "mount --bind /run/held /usr/lib/feather/settings; " + SLOW_FILLING + "; /usr/lib/feather/disks replace sdb > /dev/null 2>&1 &")

@@ -239,7 +239,8 @@ disk cannot be set up beside it yet (`setup` refuses that, and the page does not
 
 **What the last disk refuses is not noted as bad.** md notes a refused place in `bad_blocks` and never reads it again. That is right if the other disk has taken the write. If
 nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). That also holds for two disks that both refuse the same write: none is
-thrown out, both are in use after the restart, and then they are compared once, because each may have taken another part. Otherwise the
+thrown out, both are in use after the restart. Each may have taken another part. So the setting
+`/etc/feather/compare` is made, `watch` compares the two as soon as the mirror is complete, and takes it back when a comparison has come to its end. Otherwise the
 superblock was always lost, because ext4 writes into it when it stops, and nothing could be opened any more, also with a disk that was well again. Entries from the time with two
 disks stay, that content is outdated.
 

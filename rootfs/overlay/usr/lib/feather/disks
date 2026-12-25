@@ -193,9 +193,9 @@ belongs() { # half-in-use other-half
 in_mirror() { for m in /sys/block/md0/md/dev-*; do ! grep -q in_sync "$m/state" || echo "${m##*dev-}"; done | head -n 1; } # the complete half in use
 assemble() { # device uuid
 	# Only one half, and it does not know whether the other one went on without it. A disk that failed could not even store
-	# that it did. So say how old it is
+	# that it did. So say how old it is. Not if the other one is there and only comes later ("back"): that one has nothing newer
 	last=''
-	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ]; then
+	if [ "$mode" = mirror ] && [ -z "$back" ] && [ "$(echo "$members" | wc -w)" = 1 ]; then
 		p=$(echo "$members" | tr -d ' ')
 		[ "$(examine "/dev/$p" 'Array State')" != AA ] || last=$(last_used "$p")
 	fi
@@ -224,6 +224,9 @@ start_array() { # device uuid
 		mode=mirror
 		remember
 		$lib/settings save &
+	elif [ "$mode" = single ] && [ "$(echo "$members" | grep -c .)" -gt 1 ]; then # the same, but a moment earlier: the new one is only a spare so far.
+		# Without it, or "Replace" could not take it: "in use"
+		for p in $members; do half_filled "$p" || { members=$p && break; }; done
 	fi
 	# Not with a disk that has stopped working, as long as there is a better one. But if it was used alone later, because the
 	# other one was not there, it has files of its own and counts like any other
@@ -271,7 +274,7 @@ start_array() { # device uuid
 	assemble "$1" "$2"
 	if ! running "$1" && [ -n "$other$back" ] && ! half_filled "$other$back"; then # better this one than none
 		mdadm --stop "/dev/$1"
-		members=$other$back
+		members=$other$back other=$other$back back=''
 		assemble "$1" "$2"
 	fi
 	running "$1" || return 1
@@ -387,12 +390,13 @@ say_repaired() { # directory, or two if it is about what was refused on one of t
 	found=''
 	for d_ in "$@"; do found="$found$(ls -A "$d_/lost+found" 2> /dev/null)"; done
 	[ -z "$found" ] || text="$text Parts of files were found, they are in the folder lost+found of the data area."
+	# If both disks of a mirror have refused something, each may have taken another part of it. This wish is a setting: "watch" compares them
+	# as soon as the mirror is complete, and takes it back when that has come to its end
+	[ "$mode" != mirror ] || ! refused_something || : > /etc/feather/compare
 	[ -n "$uuid2" ] && [ $# = 1 ] || rm -f /etc/feather/disks-refused /run/feather/disks-refused # the next time counts again
 	mkdir -p /etc/feather/notes
 	echo "$text" > /etc/feather/notes/repaired
 	$lib/settings save
-	# If both disks of a mirror have refused something, each may have taken another part of it. "watch" evens it out
-	[ -z "$when" ] || [ "$mode" != mirror ] || degraded md0 || echo check > /sys/block/md0/md/sync_action
 }
 
 start() {
