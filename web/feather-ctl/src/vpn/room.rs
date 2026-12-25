@@ -143,6 +143,9 @@ impl Room {
                 r.route(net.into(), bits, None)?;
             }
             r.up(1, None)?;
+            // With another server, others see another address, and every connection from before is dead. Then the torrent program shall
+            // notice it after about half a minute and not after a quarter of an hour. Counts only in here
+            let _ = fs::write("/proc/sys/net/ipv4/tcp_retries2", "6");
             // Last: whoever sees the room sees it complete
             mount(Some("/proc/thread-self/ns/net"), &path)
         })?;
