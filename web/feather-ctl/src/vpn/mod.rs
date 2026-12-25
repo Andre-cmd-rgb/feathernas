@@ -104,7 +104,8 @@ fn store(env: &Env, t: &Tunnel) -> Res<()> {
 /// Something has changed. The service reads everything anew, the room stays. With another key the torrent program begins anew as
 /// well, but only if it goes through the VPN.
 fn restart(env: &Env, new_key: bool) {
-    if let Err(e) = announce(env) {
+    // The page hears of it as well: each way has a list of its own
+    if let Err(e) = announce(env).and_then(|()| crate::torrents::publish(env)) {
         log!("feather-ctl: {e}");
     }
     let _ = env.run("sv", &["restart", "vpn"], SHORT);
@@ -230,8 +231,11 @@ mod tests {
         assert!(a.0 != b.0 && b.1 == "nameserver 10.64.0.9\n");
         set_way(&env, true).unwrap();
         assert_eq!((env.read(IDENTITY).unwrap().as_str(), env.read(NAMES).unwrap().as_str()), ("\n", "nameserver 192.168.1.1\n"));
+        let page = || feather_common::json::Json::parse(&env.read("/run/feather/downloads.json").unwrap()).unwrap().get("network").as_str().map(str::to_string);
+        assert_eq!(page().as_deref(), Some("open"));
         set_way(&env, false).unwrap();
         assert_eq!((env.read(IDENTITY).unwrap(), env.read(NAMES).unwrap()), b);
+        assert_eq!(page().as_deref(), Some("vpn"));
         // The key is gone: nobody to ask, and no identity
         std::fs::remove_file(env.path(CONF)).unwrap();
         restart(&env, true);

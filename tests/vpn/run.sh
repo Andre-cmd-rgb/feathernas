@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds everything for the leak test and runs it. On Ubuntu 24.04 or Debian 13, as root (only the step world needs that).
 #   run.sh programs | kernel | world | image     each needs what stands before it
+#   run.sh service                               Transmission and the program for questions, once, before everything else
 #   run.sh build                                 all four, the independent ones at the same time
 #   run.sh look                                  only the second computer: is everybody there?
 #   run.sh test [CASE...]                        the leak test, see leaks.py
@@ -9,7 +10,7 @@
 #   run.sh cost                                  see cost.py
 # Env: WORK    default ~/.cache/feathernas/vpn
 #      LOCAL   what this branch cannot make itself, default tests/vpn/local: base.image (emulator.uimg from the artifact for-tests of
-#              the workflow Image), and transmission-daemon, ask and cacert.pem (parts/torrents/build.sh)
+#              the workflow Image). run.sh service puts transmission-daemon, ask and cacert.pem there, about 30 minutes with 4 processors
 #      LABS    how many pairs of computers run side by side (2). Each needs two processors and 3 GB
 # Packages: .github/scripts/deps.sh test and image, libc6-dev-armel-cross debian-archive-keyring mmdebstrap qemu-system-x86, and rustup
 set -euo pipefail
@@ -47,19 +48,29 @@ part() {
 
 # all: as on the NAS. plain: without kernel/patches/vpn. ipv6: with IPv6. The last two are for comparison
 kernel() {
-	src=$W/linux p=$repo/kernel/patches/vpn
+	src=$W/linux
+	want=$(cd "$repo/kernel/patches" && for series in fixes crypto dataplane shares vpn; do sha256sum "$series"/*.patch; done)
 	[ -e "$src/.feather-patches" ] || WORK=$W bash "$repo/rootfs/kernel-tree.sh" "$src" crypto dataplane shares vpn
-	build() { OUT=$1 EXTRA="$repo/tests/qemu-extra.config $here/kernel.config ${2:-}" bash "$repo/scripts/build-kernel-qemu.sh" "$src"; }
-	build "$W/kernel"
+	[ "$(cat "$src/.feather-patches")" = "$want" ] || { echo "$src has other patches than this tree. Take another WORK, or remove it" >&2; return 1; }
+	build() { OUT=$2 EXTRA="$repo/tests/qemu-extra.config $here/kernel.config ${3:-}" bash "$repo/scripts/build-kernel-qemu.sh" "$1"; }
+	build "$src" "$W/kernel"
 	[ "${1:-}" = more ] || return 0
-	[ -d "$W/kernel-plain" ] || cp -a "$W/kernel" "$W/kernel-plain"
-	cat "$p"/*.patch | patch -d "$src" -p1 -s -R
-	r=0; build "$W/kernel-plain" || r=1
-	cat "$p"/*.patch | patch -d "$src" -p1 -s
-	[ $r = 0 ]
+	# A source of its own: image.sh compiles again whatever is older than its source
+	if [ ! -e "$src-plain/.plain" ]; then
+		mkdir -p "$src-plain" && cp -a "$src/." "$src-plain/"
+		cat "$repo"/kernel/patches/vpn/*.patch | patch -d "$src-plain" -p1 -s -R
+		touch "$src-plain/.plain"
+	fi
+	build "$src-plain" "$W/kernel-plain"
 	echo "CONFIG_IPV6=y" > "$W/ipv6.config"
 	[ -d "$W/kernel-ipv6" ] || cp -a "$W/kernel" "$W/kernel-ipv6"
-	build "$W/kernel-ipv6" "$W/ipv6.config"
+	build "$src" "$W/kernel-ipv6" "$W/ipv6.config"
+}
+
+service() {
+	mkdir -p "$LOCAL"
+	WORK=$W OUT=$W/service bash "$repo/parts/torrents/build.sh"
+	install -m 755 "$W/service/transmission-daemon" "$W/service/ask/ask" "$W/service/cacert.pem" "$LOCAL/"
 }
 
 world() { bash "$here/world-image.sh" "$W/world"; }
@@ -84,11 +95,13 @@ image() {
 	(cd "$x" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > "$W/sys/out/rootfs.cpio"
 	cp "$x/etc/feather-release" "$W/sys/br/target/etc/"
 	for k in $kinds; do
-		from=$W/kernel-$k to=$W/$k.uimg
+		from=$W/kernel-$k to=$W/$k.uimg src=$W/linux
 		[ "$k" != all ] || from=$W/kernel to=$W/emulator.uimg
+		[ "$k" != plain ] || src=$src-plain
 		[ -d "$from" ] || continue
-		WORK=$W/sys OUT=$W/sys/out bash "$repo/rootfs/image.sh" "$W/linux" "$from" arm/versatile-pb.dtb "$to"
+		WORK=$W/sys OUT=$W/sys/out bash "$repo/rootfs/image.sh" "$src" "$from" arm/versatile-pb.dtb "$to"
 	done
+	[ "$kinds" = all ] || ! cmp -s "$W/emulator.uimg" "$W/plain.uimg" || { echo "plain.uimg is the same as emulator.uimg" >&2; return 1; }
 }
 
 # The archive has a copy of world.py
@@ -97,18 +110,18 @@ fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cp
 what=${1:-}
 [ $# = 0 ] || shift
 case $what in
-programs | kernel | world | part | image) "$what" "$@" ;;
+programs | kernel | world | service | part | image) "$what" "$@" ;;
 build)
 	for s in programs "kernel more" world; do
 		# shellcheck disable=SC2086 # two words
-		(bash "$0" $s > "$W/log/${s%% *}.log" 2>&1 || { echo "$s FAILED:"; tail -n 20 "$W/log/${s%% *}.log"; exit 1; }) &
+		(WORK=$W bash "$0" $s > "$W/log/${s%% *}.log" 2>&1 || { echo "$s FAILED:"; tail -n 20 "$W/log/${s%% *}.log"; exit 1; }) &
 	done
 	for _ in 1 2 3; do wait -n; done
-	bash "$0" image more
+	WORK=$W bash "$0" image more
 	;;
 look) fresh; python3 "$here/try_world.py" "$W/world" "$W/look" ;;
 test) fresh; python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/run" "$@" ;;
 broken) fresh; BROKEN=1 python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/broken" "$@" ;;
 cost) fresh; python3 "$here/cost.py" "$W/emulator.uimg" "$W/plain.uimg" "$W/world" "$W/part" "$W/cost" ;;
-*) sed -n '3,17s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '3,18s/^# *//p' "$0"; exit 2 ;;
 esac

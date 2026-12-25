@@ -90,6 +90,7 @@ tests/vpn/run.sh build            # once, on Ubuntu 24.04 or Debian 13. What it 
 tests/vpn/run.sh test             # every case. run.sh test server_dies restart: only these
 tests/vpn/run.sh broken           # the counter-check
 tests/vpn/run.sh cost             # what the tunnel takes away from file copies
+tests/vpn/machine.sh test 3        # all of it on a new and empty computer: installs, builds, and runs three times
 ```
 
 `leaks.py`: the emulated NAS hangs on one cable, and at its other end is a second emulated computer (`world.py`) that plays router, a PC at
