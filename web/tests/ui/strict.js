@@ -44,6 +44,25 @@ async function test() {
 		const p = last.querySelector('td:last-child button').getBoundingClientRect(), over = D.elementFromPoint(p.left + 5, p.top + 5); ok(p.bottom <= b.bottom + 1 && (over?.closest('td') || W.innerWidth < 700), name + 'and can press there', [p.bottom, b.bottom]);
 		ok(D.documentElement.scrollWidth <= D.documentElement.clientWidth, name + 'nothing is wider than the window');
 	}));
+	await one('people, the place', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
+		family(nas, 40, many); await wait(2300); await open('people'); const D = W.document, box = () => D.querySelector('.table'), row = n => [...D.querySelectorAll('tbody tr')].find(r => r.querySelector('b').textContent === n), y = n => Math.round(row(n).getBoundingClientRect().top - box().getBoundingClientRect().top), last = 'Rechnungen und Versicherungen 49', near = 'Rechnungen und Versicherungen 47';
+		nas.says = a => { const [w, x] = a.split(' '); if (w === 'share' && x === 'access') { const f = nas.state.conf.shares.find(s => a.startsWith('share access ' + s.name + ' ')); f.access = Object.fromEntries(a.slice(('share access ' + f.name + ' ').length).split(' ').map(p => p.split('='))); } return { ok: true, text: '' }; };
+		box().scrollTop = 9999; box().scrollLeft = 9999; await wait(100); const [top, left, at] = [box().scrollTop, box().scrollLeft, y(last)], old = box();
+		row(last).querySelector('td:last-child button').click(); await wait(150); [...D.querySelectorAll('[role=option]')].find(o => o.textContent.startsWith('Can open')).click(); await wait(700);
+		ok(old !== box() && top > 200 && Math.abs(box().scrollTop - top) < 2 && box().scrollLeft === left && Math.abs(y(last) - at) < 2 && nas.state.conf.shares.at(-1).access.tv === 'read', name + 'after a choice in the last folder the table stays where it was', [box().scrollTop, top, box().scrollLeft, left]);
+		box().scrollTop = top - 60; await wait(50); const before = [y(near), box().scrollLeft], was = box(); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); nas.live.rev += 'e'; await wait(2600);
+		ok(was !== box() && row('Another one') && Math.abs(y(near) - before[0]) < 2 && box().scrollLeft === before[1], name + 'a folder that somebody adds elsewhere does not push another one under the finger', [y(near), box().scrollLeft, before]);
+		ok(W.getComputedStyle(box()).overscrollBehaviorY === 'auto', name + 'and where the table has nothing to scroll, the page does');
+	}));
+	// One after the other: only one frame has the keyboard
+	for (const size of [390, 744, 1280]) await one('people, the arrows', () => windows([size], async ({ W, nas, open }, name) => {
+		family(nas, 40, ['anna', 'ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'ida', 'robin']); await wait(2300); await open('people'); const D = W.document, bad = []; D.querySelector('tbody button').focus();
+		for (const [k, n] of [['ArrowDown', 39], ['ArrowRight', 9], ['ArrowUp', 39], ['ArrowLeft', 9], ['ArrowRight', 9], ['ArrowDown', 20], ['ArrowLeft', 9]]) for (let i = 0; i < n; i++) {
+			D.activeElement.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); await wait(1); const e = D.activeElement, r = e.getBoundingClientRect(), b = D.querySelector('.table').getBoundingClientRect(), side = e.closest('tr').querySelector('th').getBoundingClientRect(), up = D.querySelector('thead th').getBoundingClientRect();
+			if (r.left < side.right - 1 || r.top < up.bottom - 1 || r.right > b.right + 1 || r.bottom > b.bottom + 1) bad.push([k, e.id, r.left - side.right, r.top - up.bottom, b.right - r.right, b.bottom - r.bottom].map(x => +x ? Math.round(x) : x));
+		}
+		ok(!bad.length, name + 'with the arrow keys one always sees all of the button', [bad.length, ...bad.slice(0, 3)]);
+	}));
 	await one('three people', () => windows([700, 744, 800, 820, 1280], async ({ W, nas, open }, name) => {
 		family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await open('people'); const e = W.document.querySelector('.table'); ok(e.scrollWidth <= e.clientWidth, name + 'three people fit', [e.scrollWidth, e.clientWidth]);
 	}));
