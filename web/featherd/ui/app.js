@@ -1450,13 +1450,17 @@ const safe = s => s.replace(/[\0-\x1f]/g, c => String.fromCharCode(0x2400 + c.ch
 const BIN = ':bin';
 const order = new Intl.Collator('en', { numeric: true }).compare;
 
-const KINDS = { Picture: 'jpg jpeg png gif webp heic tif tiff bmp svg raw cr2 nef arw dng', Video: 'mp4 mov avi mkv wmv m4v mpg webm mts', Music: 'mp3 flac wav m4a ogg aac wma',
+const KINDS = { Picture: 'jpg jpeg jfif png gif webp avif bmp heic heif tif tiff svg raw cr2 nef arw dng', Video: 'mp4 mov avi mkv wmv m4v mpg webm mts', Music: 'mp3 flac wav m4a ogg aac wma',
   Text: 'txt md log csv', PDF: 'pdf', Document: 'doc docx odt rtf', Spreadsheet: 'xls xlsx ods', Presentation: 'ppt pptx odp', Archive: 'zip 7z rar tar gz', Program: 'exe msi apk dmg' };
+// What the viewer can show: the same list as `SHOWN` in files.rs
+const SEEN = 'jpg jpeg jfif png gif webp avif bmp heic heif mp4 m4v mov webm mkv txt text md markdown log csv tsv json xml yaml yml toml ini cfg conf nfo srt vtt cue m3u'.split(' ');
+const ending = r => r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
+const canSee = r => r[0] === 'f' && !inBin() && SEEN.includes(ending(r));
 function kindOf(r) {
   if (r[0] === 's') return 'Shared folder';
   if (r[0] === 'b') return 'Recycle bin';
   if (r[0] === 'd') return 'Folder';
-  const end = r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
+  const end = ending(r);
   return Object.keys(KINDS).find(k => KINDS[k].split(' ').includes(end)) || (end ? end.toUpperCase() + ' file' : 'File');
 }
 const dayOf = (t, more) => new Date(t * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', ...more }).replace('Sept', 'Sep');
@@ -1744,7 +1748,7 @@ function selectNone() {
 function openRow(r) {
   if (!r) return;
   if (inBin()) return small() && properties([r]);
-  if (r[0] === 'f') return download([r]);
+  if (r[0] === 'f') return canSee(r) ? see(r) : download([r]);
   visit([...F.path, r[1]]);
 }
 const goUp = () => { if (F.path.length) visit(F.path.slice(0, -1)); };
@@ -1770,7 +1774,7 @@ listBox.addEventListener('click', e => {
   if (!r) return selectNone();
   if (e.target.closest('.dots')) return rowMenu(i, e);
   if (finger) {
-    if (r[0] !== 'f' && !inBin()) return openRow(r);
+    if (canSee(r) || (r[0] !== 'f' && !inBin())) return openRow(r);
     select(i);
     return small() && properties([r]);
   }
@@ -1835,7 +1839,7 @@ function deeds(all) {
   if (!all.length) return write ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? [] : [['Add a folder', addFolder]];
   if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', () => removeRows(all), 'Del']] : [])].filter(Boolean) : [];
   return [
-    one && r[0] !== 'f' && ['Open', () => openRow(r), 'Enter'],
+    one && (r[0] !== 'f' || canSee(r)) && ['Open', () => openRow(r), 'Enter'],
     ['Download', () => download(all)],
     one && write && ['Rename', () => renameRow(r), 'F2'],
     write && ['Delete', () => removeRows(all), 'Del'],
@@ -1991,13 +1995,33 @@ async function putBack(all) {
   at.again();
 }
 
-async function download(all) {
-  // Everything that is selected: the folder itself is a shorter way to say that
-  const some = all.length < F.rows.length || !F.rows.includes(all[0]) || !F.path.length ? all.map(r => r[1]) : [];
+async function download(all, path = F.path) {
+  // Everything that is selected: the folder itself is a shorter way to say that. One file alone is never a zip
+  const some = all.length === 1 || all.length < F.rows.length || !F.rows.includes(all[0]) || !path.length ? all.map(r => r[1]) : [];
   if (parts(some).length > 1) return say('That is too much to choose one by one. Download the whole folder instead.', 'warn');
-  const r = F.path.length ? await talk('get', F.path, { name: some }) : await talk('get', [all[0][1]]);
+  const r = path.length ? await talk('get', path, { name: some }) : await talk('get', [all[0][1]]);
   if (!r.ok) return say(r.text, 'bad');
   h('a', { href: '/get/' + r.id, download: true }).click();
+}
+
+// Pictures, videos and texts open in a window over the page. It is a script of its own, viewer.js, which comes when somebody opens
+// the first one
+let viewer = null, coming = null;
+const needViewer = () => coming ||= bring('/viewer-@MORE@.js', () => viewer).then(why => { if (why) coming = null; return why; });
+async function see(r) {
+  const { path } = F, why = await needViewer();
+  if (why) say(why === 'old' ? 'This page is from before an update. Load it again to look at files.' : SILENT, 'warn', true, ['Download', () => download([r], path)]);
+  else if (page === 'folders' && F.path === path && !document.querySelector('dialog')) viewer.open(r);
+}
+// A small preview at the end of the properties, for one picture. Nothing for anything else
+let glancing = 0;
+function glance(r) {
+  clearTimeout(glancing);
+  if (viewer) return viewer.glance(r);
+  if (r && canSee(r) && kindOf(r) === 'Picture') glancing = setTimeout(async () => {
+    // Drawn again only if nobody is at a button there
+    if (!await needViewer() && F.path && !side.contains(document.activeElement)) drawSide();
+  }, 400);
 }
 
 // --- Properties ---
@@ -2018,7 +2042,7 @@ addEventListener('resize', () => {
 const properties = all => dialog(what(all), () => h('div', { class: 'body side' }, about(all, true)));
 function about(all, sheet) {
   stopCount?.abort();
-  const r = all[0], one = all.length === 1, path = one ? [...F.path, r[1]] : F.path;
+  const r = all[0], one = all.length === 1, path = one ? [...F.path, r[1]] : F.path, look = !sheet && glance(one && r);
   const named = (row, name) => !sheet && h('div', { class: 'named' }, fileIcon(row), h('h2', {}, name));
   const where = () => h('div', { class: 'addr' }, road(path), copySign(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')).replace(/[\\/]$/, ''), undefined, 'Copy the address'));
   // The panel is drawn again after every change. With a name, a button gets the focus back
@@ -2045,7 +2069,7 @@ function about(all, sheet) {
   return [named(r, safe(shownAs(r))), !bin && (!share || sheet) && where(), deed,
     list([!dir && ['Kind', kindOf(r)], ['Size', size], dir && ['Inside', inside], bin && ['From', safe(r[6])], bin && ['Deleted by', r[7]], !share && r[2] && [bin ? 'Deleted' : 'Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })],
       (share ? r[4].editable : ruled(r)) && ['Who can use it', whoIn(r), () => whoWindow(r)],
-      share && r[4].editable && conf.conf.can_bin && ['Recycle bin', r[4].bin ? 'Keeps files 30 days' : 'Off', () => binWindow(r[4])]])];
+      share && r[4].editable && conf.conf.can_bin && ['Recycle bin', r[4].bin ? 'Keeps files 30 days' : 'Off', () => binWindow(r[4])]]), look];
 }
 // What is inside is counted only for what is selected, and no longer than it is selected
 function measure(path, show) {
@@ -2313,22 +2337,24 @@ async function askLoads() {
   loads = now.state ? now : null;
 }
 const trust = window.trustedTypes?.createPolicy('second', { createScript: t => t });
-// Its name has its content in it (build.rs), so nobody gets one from before an update out of a cache. `missed` says why it did not come
-const MORE = '/downloads-@MORE@.js';
-let missed = '';
-const fetchMore = async () => {
+// The name of such a script has its content in it (build.rs), so nobody gets one from before an update out of a cache. `there` says
+// if it has come. The answer is empty then, or why it did not
+async function bring(name, there) {
   let r;
-  missed = '';
-  try { r = await fetch(MORE); if (r.ok) r.code = await r.text(); } catch { r = null; }
+  try { r = await fetch(name); if (r.ok) r.code = await r.text(); } catch { r = null; }
   if (r?.ok) {
     const el = h('script');
     el.text = trust ? trust.createScript(r.code) : r.code;
     document.head.append(el);
   }
+  // Not there, or refused by the rules of this page: the NAS has another version by now
+  return there() ? '' : !r || r.status >= 500 ? 'gone' : 'old';
+}
+let missed = '';
+const fetchMore = async () => {
+  missed = await bring('/downloads-@MORE@.js', () => downloads);
   if (downloads) return run();
   second = null;
-  // Not there, or refused by the rules of this page: the NAS has another version by now
-  missed = !r || r.status >= 500 ? 'gone' : 'old';
   if (page === 'downloads') frame();
 };
 function torrents() {

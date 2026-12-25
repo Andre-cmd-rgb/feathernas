@@ -31,6 +31,9 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 ### Files, folders and people
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
+- **Pictures, videos and texts open in the page:** a double click shows the file, and the arrows go to the next one in the folder. Large pictures can be
+  zoomed, videos can be started anywhere in them, and Markdown is shown with its headings, lists and tables. The NAS sends the files as they are. So
+  a video plays if your browser knows its kind, and there are no small pictures of a whole folder.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
   things back where they were, delete them for good, or empty it. In Windows there is no folder "Recycle bin" any more. What is in there now stays and is in
   the new list. Nothing else can get the name "Recycle bin" beside it. What
@@ -75,15 +78,12 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   can be changed in the Settings at any time, for all devices at once.
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
-- **New pages People, Disks and Settings.** People is one table: who may open or change which folder. A choice counts at once and can be
-  taken back for some seconds. Disks shows the front of the NAS, says what to do with a disk that is missing, new or broken, and how
-  warm each disk was.
+- **New pages People, Disks and Settings.** People is a list of people, and each of them has the folders that they may open or change. A choice counts at once and can be
+  taken back for some seconds. Disks says what to do with a disk that is missing, new or broken, and how warm each disk was. The Settings are one list.
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
   opens its curve.
-- **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
-  folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays
-  where it is.
+- **Easier on small tablets and phones:** names of files have room, and the question before deleting shows the whole names.
 - A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
   after signing in again in another tab, and says which file an upload has stopped at.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.

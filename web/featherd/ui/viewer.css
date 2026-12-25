@@ -1,0 +1,85 @@
+/* The viewer for pictures, videos and texts. All values come from app.css, build.rs puts this into viewer.js */
+
+/* --- The window: the name, which one of how many, what one can do, and the stage --- */
+dialog.viewer { width: calc(100% - 2rem); height: calc(100vh - 2rem); height: calc(100dvh - 2rem); }
+.viewer > div { flex: 1; display: grid; grid-template: "name place acts" auto "stage stage stage" minmax(0, 1fr) / minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 0 1rem; min-height: 0; }
+.viewer > div > h2 { grid-area: name; padding-left: 1.143rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; text-align: left; font: 600 1.143rem/1.3 var(--display); }
+.viewer nav { grid-area: place; display: flex; align-items: center; gap: .2858rem; color: var(--soft); white-space: nowrap; }
+.viewer nav span { min-width: 5.5rem; text-align: center; }
+.viewer nav .btn:first-child .pic { transform: scaleX(-1); }
+.viewer nav .btn:disabled { opacity: .4; }
+.viewer > div > .acts { grid-area: acts; flex-wrap: nowrap; justify-content: flex-end; align-items: center; padding: .5715rem; }
+.written { display: flex; align-items: center; gap: .5715rem; margin-right: .5715rem; color: var(--soft); white-space: nowrap; cursor: pointer; }
+
+/* --- The stage: dark and quiet for pictures and videos, like the window for texts --- */
+.stage { grid-area: stage; align-self: stretch; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-width: 0; min-height: 0; overflow: hidden; border-top: 1px solid var(--hair); touch-action: pan-y pinch-zoom; }
+.stage:not(.text) { border: 0; background: var(--night); color: #fff; }
+.stage > * { grid-area: 1 / 1; }
+.stage img { max-width: 100%; max-height: 100%; }
+.stage img:not([src]) { visibility: hidden; }
+/* Drawings are often black on nothing */
+.stage img.here { background: #fff; }
+.stage video { width: 100%; height: 100%; }
+/* Only for whoever has to wait */
+.stage .wait { opacity: .7; animation: fade var(--slow) .5s backwards; }
+.stage.more img { cursor: zoom-in; }
+.stage.big { grid-template: none; place-items: normal; overflow: auto; touch-action: auto; }
+.stage.big img { max-width: none; max-height: none; margin: auto; cursor: zoom-out; }
+.stage .empty .acts { justify-content: center; }
+
+/* --- Text --- */
+.read { place-self: stretch; overflow: auto; overscroll-behavior: contain; padding: 1.4286rem 1.143rem 2rem; touch-action: pan-y pinch-zoom; }
+.read:focus-visible { outline-offset: -2px; }
+.read > .soft { margin-bottom: 1rem; }
+.read pre { font: .929rem/1.6 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; tab-size: 4; }
+.read :where(pre) { margin: 0; }
+.read > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* --- Markdown --- */
+.marked { max-width: 52rem; margin: 0 auto; line-height: 1.6; overflow-wrap: break-word; }
+.marked :where(h1, h2, h3, h4, h5, h6, blockquote, hr) { margin: 0; }
+.marked :is(h1, h2, h3, h4, h5, h6) { font: 600 1rem/1.35 var(--display); }
+.marked h1 { font-size: 1.7143rem; }
+.marked h2 { font-size: 1.286rem; }
+.marked h3 { font-size: 1.143rem; }
+.marked > * + *, .marked :is(blockquote, li) > * + * { margin-top: .8572rem; }
+.marked > * + :is(h1, h2, h3, h4, h5, h6) { margin-top: 1.7143rem; }
+.marked :is(ul, ol) { padding-left: 1.7143rem; }
+.marked ul { list-style: disc; }
+.marked ol { list-style: decimal; }
+.marked li + li { margin-top: .2858rem; }
+.marked li > :is(ul, ol) { margin-top: .2858rem; }
+.marked .task { list-style: none; }
+.marked .task > input { float: left; width: 1rem; height: 1rem; margin: .3rem 0 0 -1.4286rem; accent-color: var(--solid); }
+.marked .task > input + p { margin-top: 0; }
+.marked blockquote { padding: .1rem 0 .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
+.marked hr { height: 1px; border: 0; background: var(--line); }
+.marked code { display: inline-block; max-width: 100%; padding: 0 .35em; border-radius: .2858rem; background: var(--fill); font: .9em/1.5 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.marked pre { overflow: auto; padding: .8572rem 1rem; border-radius: var(--r); background: var(--fill); }
+.marked .wide { overflow-x: auto; }
+.marked table { border-collapse: collapse; }
+.marked :is(th, td) { padding: .4286rem .8572rem; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.marked th { background: var(--fill); font-weight: 600; }
+.marked .mid { text-align: center; }
+.marked .end { text-align: right; }
+.marked .image { color: var(--soft); }
+.marked .image .pic { display: inline-block; margin-right: .35rem; vertical-align: -.25rem; }
+
+/* --- The small preview beside the list --- */
+.glance { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); width: 100%; aspect-ratio: 4 / 3; margin-top: 1rem; overflow: hidden; border-radius: var(--r); background: var(--fill); }
+.glance img { width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity var(--slow); }
+.glance.here img { opacity: 1; }
+
+@media (max-width: 699px) {
+  /* The whole screen, and the arrows where the thumb is */
+  dialog.viewer { width: 100%; height: 100vh; height: 100dvh; max-height: none; bottom: 0; border-radius: 0; }
+  .viewer::before { content: none; }
+  .viewer > div { grid-template: "name acts" auto "stage stage" minmax(0, 1fr) "place place" auto / minmax(0, 1fr) auto; gap: 0; }
+  .viewer > div > h2 { padding-left: 1rem; }
+  .viewer nav { justify-content: space-between; padding: .3rem .5rem calc(.3rem + env(safe-area-inset-bottom)); }
+  .viewer > div > .acts { gap: .25rem; padding: calc(.3rem + env(safe-area-inset-top)) .5rem .3rem; }
+  .viewer > div > .acts > .btn:not(.round) { width: var(--tall); padding: 0; }
+  .viewer > div > .acts > .btn span { display: none; }
+  .viewer > div > .acts > .btn .pic { margin: 0; }
+  .read { padding: 1rem 1rem 2rem; }
+}

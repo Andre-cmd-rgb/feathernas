@@ -149,6 +149,7 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `gone` | `thing`... `seen` | deletes these things from the recycle bin for good. `thing` is a place as in `bin`. `seen` is the `now` of the list that somebody has chosen from: what has come or changed since then stays, and is named in `left`. Nothing is deleted without `seen`, or if the clock was set since then. May ask as below |
 | `back` | `thing`... | from the recycle bin back to where it was: `{"ok":true,"place":"Photos/Own"}`. Missing folders are made. A folder that is there already gets the content, only files get a number. If it is not certain where it was, it asks first and names the place |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
+| `see` | `path` `name` | the same for exactly one picture, video or text, to look at it in the page. `400` with a sentence if it is a folder, or if its ending is not in `SHOWN` (`files.rs`) |
 
 The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
 cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once. If
@@ -201,10 +202,14 @@ the page must not even send it. It could hit another folder with a similar name.
 
 ### `GET /get/ID`
 One file as it is, anything else as a zip (`zip.rs`: written while it is sent, no compression, zip64, without the recycle
-bin). Always `Content-Disposition: attachment`, `application/octet-stream`, nosniff and
-`Content-Security-Policy: sandbox; default-src 'none'`. One file also has `Accept-Ranges`, `ETag` (size and time) and answers
+bin). Always nosniff, `no-store` and `Content-Security-Policy: sandbox; default-src 'none'`. A download (`get`) is an
+`attachment` with the type `application/octet-stream`. What the page shows (`see`) is `inline`, and its type comes from the short list `SHOWN`
+by the ending of its name: pictures, videos, and `text/plain` for every text. Never from the content, and never HTML or SVG, which could run something. One file also has `Accept-Ranges`, `ETag` (size and time) and answers
 `Range` (one range, else the whole file) and `If-Range` with `206` or `416`. `404` with a sentence as text: the file or the
-ID is gone. IDs work until 16 newer ones exist, so a broken download can go on.
+ID is gone. An ID works until there are 16 newer ones of the same sort (download, picture, video, text), so a broken download can go on, and a
+hundred pictures later the film in another tab still plays.
+What somebody looks at has places of its own: ten, four of them for one device. If they are taken, the request waits for up to 3 s, because a
+player that jumps in a film cuts its old connection at the same moment. After that, and for a download at once, the answer is `503`.
 A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file.
 
 ### `POST /api/put`
@@ -238,12 +243,24 @@ the session, so that a long film does not end it.
 `me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
 The list at the end of a zip stays in memory, at most 24 MB.
 
+### Looking at files
+The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens
+the first file or selects the first picture. `SEEN` in `app.js` is the same list as `SHOWN` in `files.rs`, and a unit test compares them.
+
+- The NAS only sends the file as it is. Nothing is made smaller there, its processor is too slow for that.
+- One picture is loaded ahead, never more. Whatever is not on the screen any more is stopped, so that the NAS is free again.
+- Of a text the page takes at most 1 MB. It finds out itself if that is UTF-8, UTF-16 or what older programs of Windows write.
+- The renderer for Markdown is ours. It makes everything with `h()`: HTML in a file stays text, only `http` and `https` can be followed, and pictures in it are
+  not loaded, because they could tell a stranger who reads the file. Depth and number of elements have an end, and its time grows only with the length of the text.
+- What a browser cannot show gets one sentence and the button Download: HEIC in most of them, and films by how they were made.
+
 ### What the demo pretends
 Three shared folders with believable files in memory, `Photos` and `Films` with a recycle bin, `Documents` without one.
 `Photos/Old camera, 100,000 photos` is as large as it says. `Documents/Strange names` has names with HTML, a line break, no UTF-8, a mark
 that turns the direction of writing, and so on. `Films/Private` has rules of its own. Uploads take as long as with 60 MB/s; up to 4 MB of a
 file is kept and comes back, of a larger one only name and size. It asks before folders with rules of their own are deleted for good, but not
-when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Counting more than 1000 files
+when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Its pictures are
+drawn when somebody opens them, its films cannot be played, and `Documents/Garden plan.md` has a bit of everything that Markdown can do. Counting more than 1000 files
 takes a second. Everything is as before after a restart of the demo.
 
 ## Downloads: what the page and the NAS say to each other
@@ -252,7 +269,7 @@ Transmission, or `demo_downloads.rs`. How the parts of the system work together:
 
 The page has a script of its own, `ui/downloads.js` with `downloads.css`, and what reads and seals the file of the VPN (`seal.js`, `vpnfile.js`). `build.rs` makes
 one file of them, `/downloads-CONTENT.js`, which the browser loads when somebody opens Downloads for the first time. So whoever has no torrents
-pays nothing for them, and the first page stays under 60 KB. Its name comes from its content and its hash is in the rules of the first page, so
+pays nothing for them, and the first page stays under 64,000 bytes. Its name comes from its content and its hash is in the rules of the first page, so
 old and new never meet: after an update, an open page gets a 404 and says that it has to be loaded again.
 
 | Request | Does |
@@ -306,7 +323,7 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 | Hiding the bin | `feather-ctl` gives the bin of each share on a data disk the attribute `trusted.feather-hidden` when it writes `state.json`, see `kernel/patches/shares`. `bin` in `state.json` is only true for those |
 | Who deletes something | `feather-ctl marks`, started by the helper before it gives its rights away, writes it on the thing, see `feather-ctl/src/marks.rs`. It keeps one right of root for that (`CAP_SYS_ADMIN`) and seccomp leaves it 26 calls: talk to the helper, attributes, memory. If it does not answer, things are deleted without a name. If it is gone, the helper starts again as soon as nobody needs it |
 | Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
-| Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
+| Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once and ten more that somebody looks at, each time four of them for one device, and eight other long tasks |
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
 
 New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
@@ -350,7 +367,9 @@ What is done against the two attackers we planned for:
 - Every change needs our own origin, a session cookie that other pages cannot send (`SameSite=Strict`), and a
   random token that they cannot read.
 - Requests under a foreign name are refused, against "DNS rebinding".
-- Security policy with hashes: no inline code, no other sources, no frames, no `innerHTML` (Trusted Types).
+- Security policy with hashes: no inline code, no other sources, no frames, no `innerHTML` (Trusted Types). Pictures and videos only come from
+  the NAS itself.
+- A file from a shared folder can run nothing, also if somebody opens its address alone: see `GET /get/ID` above.
 
 **If `featherd` itself has a hole**
 - It runs as user `feather` without any capability and cannot gain rights again. It can ask `feather-ctl` for the

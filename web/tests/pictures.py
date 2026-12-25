@@ -13,7 +13,7 @@ SEEN = "document.querySelector('main')?.innerText.includes(%s)"
 CLICK = "(() => { const b = [...document.querySelectorAll('button, .row, [role=row], [role=option]')].find(b => b.innerText.trim().startsWith(%s)); if (!b) return false; b.click(); return true; })()"
 PICTURES = [
     ("home", "", (1320, 640), [LOGIN, SEEN % "'Photos'"]),
-    ("files", "", (1320, 560), [LOGIN, SEEN % "'Photos'", "(location.hash = 'folders/Films', true)", SEEN % "'Holidays'", "PRESS Holidays", r"/37\sGB/.test(document.body.innerText)"]),
+    ("files", "", (1320, 560), [LOGIN, SEEN % "'Photos'", "(location.hash = 'folders/Photos/2026/Christmas', true)", SEEN % "'IMG_0905.jpg'", "PRESS IMG_0905.jpg", "!!document.querySelector('.glance.here')"]),
     ("downloads", "", (1320, 640), [LOGIN, SEEN % "'Photos'", "(location.hash = 'downloads', true)", SEEN % "'Big Buck Bunny 4K'"]),
     ("setup", "setup", (990, 640), [LOGIN, CLICK % "'Next'", SEEN % "'Network cable'", CLICK % "'Next'", SEEN % "'How should your 2 disks work?'"]),
 ]
