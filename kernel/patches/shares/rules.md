@@ -32,7 +32,9 @@ The number is a group of Linux. ksmbd gives every request the groups of its user
 ## Good to know
 
 - **Open files** are looked at again when they are used, at most once per second, and closed if the rules do not allow them any
-  more (patch 16). So somebody can go on for about one second. A file that they have marked to be deleted stays.
+  more (patch 16). So after a change over SSH, somebody can go on for about
+  one second. A change on the page does not wait for that: it ends the connections of everybody who can do less now (patch 18), also their
+  copies in other folders. The PC connects again by itself. A file that they have marked to be deleted stays.
 - **What Windows already has is out of reach.** A PC may still show a file from its own memory.
 - **The Security tab** does nothing (patch 17). Nobody can change rules from a PC. Windows shows the old ones again.
 - **The name** of a closed folder, its date and its attributes are visible in the folder above.

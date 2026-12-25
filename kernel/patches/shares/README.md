@@ -1,10 +1,11 @@
 # Recycle bin and rules for folders
 
-What patches 15 to 17 do is in [rules.md](rules.md). This page is about the recycle bin.
+What patches 15 to 17 do is in [rules.md](rules.md), and 18 is [below](#end-the-sessions-of-one-person). The rest of this page is about the recycle bin.
 
-17 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+18 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
-Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator.
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patch 18 is newer and
+has not seen a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
 source of 24 December 2026 nor a web search shows any work on it.
@@ -94,10 +95,30 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 15 | a folder in a share can have [rules of its own](rules.md) | new |
 | 16 | new rules also count for what is under way: open files, files that are marked to be deleted | new |
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |
+| 18 | the connections of one person can be ended, and nobody else notices | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new
 commits have no Signed-off-by: a person has to review and sign them before they could go upstream.
+
+## End the sessions of one person
+
+`echo NAME > /sys/class/ksmbd-control/end_sessions`, as root. ksmbd asks for an account and its rights only when somebody connects. So
+after a change, `feather-ctl` tells ksmbd.mountd, waits until it has read everything, and writes the name here.
+
+- **When the write returns without an error, it is over**: no request of this person is being worked on, their files are closed, and
+  what was still waiting to be sent is thrown away. Data that has left the NAS cannot be called back.
+- **Also a sign-in at the same moment.** One that was checked against the old account is ended, however late. One that begins after
+  that is checked against the new one.
+- **All their connections**, also several from one PC. "Multi channel" is off on the NAS. The patch takes care of it, but that is not tested.
+- **Several people over one connection**: ends for all of them. Windows can do that if two people use one PC at the same time.
+- **Also if a request hangs**, for example if the person was just opening a file that another PC has to give back first, and that PC does not
+  answer. The connections of the person in this write end at once all the same. After six seconds the writer gets an error, and `feather-ctl`
+  restarts the file server for everybody, as before this patch.
+- **Several people**: one write for each name, all at the same time. One after the other, the second one would go on for as long as the first
+  write waits.
+
+Tested by `others_keep_copying` and `hanging_request` in [tests/tests.py](../../../tests/tests.py), in the emulator only.
 
 ## Tests
 
