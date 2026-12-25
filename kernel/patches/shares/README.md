@@ -138,9 +138,12 @@ If all places for connections are taken, a new one gets the place of the one tha
 than 5 s. A change of rights, a restart of the file server and an update end a connection at once.
 
 **Two people and one file (patch 23).** Whoever has a file for themselves is asked to give it back when somebody else opens it. Between two
-messages, a PC that is away looks like one that just has nothing to say, so the NAS waits 35 s for the answer. Then it ends the connection
-of that PC, closes its files, and only then lets the other one in. The PC gets an error if it goes on. Before, it could go on writing, and
+messages, a PC that is away looks like one that just has nothing to say, so the NAS waits 35 s for the answer. If nothing has moved
+on the connection either, it ends, the files of that PC are closed, and only then the other one is let in. The PC gets an error if it goes on. Before, it could go on writing, and
 the file had parts of both. Durable handles are switched off on the NAS. If somebody switches them on: none is kept for such a PC.
+
+A PC that is at work is never cut off for that, for example if it has much to write before it can answer. After five minutes the other one
+hears that the file is in use. If several wait for the same file, they get it one after the other.
 
 | Emulator, seconds | before | with 21 to 23 |
 |---|---|---|
