@@ -3384,7 +3384,8 @@ def from_four(s, finished):
     check(n.start(disks=disks) == "b", "the new version was not started")
     second = now(s.image, "b", disks, name, True)
     # Once for all that the new version changes, and once more if the second disk came later
-    check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings: || true')}")
+    log = n.sh("dmesg | grep settings: || true")
+    check(first < second and 1 <= log.count("settings: stored") <= 2, f"stored too often: {first} -> {second} {log}")
     # Nobody has chosen a look yet
     fine(s.image, "sunset")
     n.sh(CTL + "look midnight")
