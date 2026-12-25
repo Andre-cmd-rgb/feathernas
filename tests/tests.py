@@ -3798,7 +3798,7 @@ def only_reading(s):
     spare = s.disk("spare.img")
     s.boot([spare, s.b], odd={1: everything})
     s.up(600)
-    check(n.wait(lambda: "readonly: The disk with your files does not accept anything new. Everything on it can still be read" in alerts(n), 120, 3),
+    check(n.wait(lambda: f"readonly: The disk with your files, {disk_names(n)[1]}, does not accept anything new. Everything on it can still be read" in alerts(n), 120, 3),
           f"not opened: {alerts(n)} {n.sh('cat /proc/mdstat; grep srv /proc/mounts; dmesg | grep -v Child | tail -20')}")
     check("before you restart the NAS" in alerts(n) and "Check that they are plugged in" not in alerts(n), f"{alerts(n)}")
     check(re.search(r" /srv/data ext4 ro,", n.sh("cat /proc/mounts")) and n.sh("cat /sys/block/md0/md/array_state") == "readonly", n.sh("grep srv /proc/mounts; cat /sys/block/md0/md/array_state"))
@@ -4139,7 +4139,7 @@ def filling_stopped(s):
     # It still refuses: only reading, and not from the new one
     s.boot([s.a, new], odd={0: everything})
     s.up(600)
-    check(n.wait(lambda: "readonly: The disk with your files does not accept anything new" in alerts(n) and f"mirror: {disk_names(n)[1]} was just being filled and has only a part of your files" in alerts(n), 120, 3),
+    check(n.wait(lambda: f"readonly: The disk with your files, {disk_names(n)[0]}, does not accept anything new" in alerts(n) and f"mirror: {disk_names(n)[1]} was just being filled and has only a part of your files" in alerts(n), 120, 3),
           f"the old disk still refuses: {alerts(n)} {n.sh('cat /proc/mdstat; dmesg | grep -v Child | tail -20')}")
     all_there("it still refuses")
     n.ssh("reboot")
@@ -4284,7 +4284,7 @@ def unreadable_alone(s):
         check(got == want, f"{what}: not right any more: {sorted(x for x in want if got.get(x) != want[x])} {why()}")
 
     def only_reading(what):
-        check(n.wait(lambda: "readonly: Some places on the disk with your files cannot be read" in alerts(n), 120, 3) and " /srv/data ext4 ro," in n.sh("cat /proc/mounts"), f"{what}: {why()}")
+        check(n.wait(lambda: f"readonly: Some places on the disk with your files, {disk_names(n)[0]}, cannot be read" in alerts(n), 120, 3) and " /srv/data ext4 ro," in n.sh("cat /proc/mounts"), f"{what}: {why()}")
         out = n.smb("mkdir new")
         check("WRITE_PROTECTED" in out, f"{what}: {out}")
         out = n.smb("cd many; get f1 back.bin")
@@ -4431,6 +4431,199 @@ def refused_once(s):
         n.sh("rm -f /etc/feather/notes/*")
     refuse("a file", [[two, 8]], f"{OVER} seek=900; sync -f /srv/data")
     refuse("the journal and the superblock", [[journal, 60000], [at, 8]], "echo x > /srv/data/Files/one-small-file; sync")
+
+
+@test("Both disks of a mirror refuse a write for a moment, or the file system stops by itself: after the restart both are in use again, and saving works")
+def both_refuse(s):
+    """md noted the place as bad on both, and nobody could read it any more: only reading, for good, with two disks that are well. And what is meant for a new
+    disk that is being filled ("parted") ended the partnership of two complete ones"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    n.reboot()
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.is_mirror = False
+    why = lambda: f"{s.status()} {alerts(n)} {n.sh('grep srv /proc/mounts; cat /sys/block/md0/md/array_state /sys/block/md0/md/dev-*/bad_blocks; dmesg | grep -v Child | tail -15')}"
+    everything = [[0, os.path.getsize(s.a.path) // 512]]
+
+    def after(what, write, places=None):
+        for i in (0, 1) if places else ():
+            n.fault(i, bad_write=places)
+        n.ssh(write, seconds=300)
+        check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {why()}")
+        time.sleep(30)  # everything that "watch" starts then is done
+        check("failed-" not in alerts(n), f"{what}: one of them was thrown out, but none is better than the other: {why()}")
+        n.fault(0)
+        n.fault(1)
+        # The disks are well again. The mark with the time could not be stored before if they had refused everything
+        check(n.wait(lambda: any("etc/feather/disks-refused" in x[2] for x in s.a.settings()), 120, 3), f"{what}: the time was never stored: {why()}")
+        for start in 1, 2:
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+            s.boot([s.a, s.b], odd=True)
+            s.up()
+            check(n.wait(lambda: " /srv/data ext4 rw," in n.ssh("cat /proc/mounts"), 60, 3) and "readonly:" not in alerts(n), f"{what}, start {start}: not opened normally: {why()}")
+            check(s.status()["missing"] == 0 and belong(s.a, s.b) and "mirror:" not in alerts(n) and "failed-" not in alerts(n), f"{what}, start {start}: only one is in use: {why()}")
+            check(n.sh("cat /sys/block/md0/md/dev-*/bad_blocks") == "", f"{what}, start {start}: noted as bad: {why()}")
+            if start == 1:
+                check(re.search(r"The disks could not store everything on \d+ \w+ at \d\d:\d\d", notes(n)), f"{what}: nobody says that files may be missing: {notes(n)!r}")
+                # Each disk may have taken another part: they are compared without being asked, and evened out
+                check(n.sh("cat /sys/block/md0/md/last_sync_action") == "check" or s.status()["action"] == "check", f"{what}: not compared: {why()}")
+            s.synced()
+            out = n.smb("mkdir after; rmdir after")
+            check(n.code == 0 and "NT_STATUS" not in out and "mismatch" not in alerts(n), f"{what}, start {start}: nothing can be saved: {out} {why()}")
+            check(n.sh("dd if=/srv/data/Files/marked.bin bs=4k skip=900 count=1 2> /dev/null | head -c 12") == "MARK00000900", f"{what}, start {start}: old files")
+        n.sh("rm -f /etc/feather/notes/*; /usr/lib/feather/settings save")
+    small = "echo x > /srv/data/Files/one-small-file; sync"
+    after("an error in the file system", "echo test > /sys/fs/ext4/md0/trigger_fs_error")
+    after("one place", small, [[AREA_END + 300_000, 6_000_000]])
+    after("everything", small, everything)
+    # The same while a new disk is being filled: if ext4 stops by itself, no disk has refused anything, and the filling goes on after the restart
+    n.reboot()
+    new = s.disk("new.img")
+    s.boot([s.a, new], odd=True)
+    s.up()
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.wait(lambda: s.status()["action"] == "recover", 60, 2) and belong(s.a, new), why())
+    n.sh("echo test > /sys/fs/ext4/md0/trigger_fs_error")
+    check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), why())
+    time.sleep(30)
+    check(belong(s.a, new), f"parted, although no disk has refused anything: {s.a.partner()} {new.partner()} {why()}")
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    s.boot([s.a, new], odd=True)
+    s.up()
+    check(n.wait(lambda: s.status()["missing"] == 0, 900, 5) and "mirror:" not in alerts(n) and belong(s.a, new), f"the filling does not go on: {why()}")
+
+
+def middle(s, n, text):
+    """Writes this text into the middle of a large file, past the memory, at the place that it has. Far from everything else: md's bitmap has one bit for 64 MB"""
+    n.sh(f"head -c 4096 /dev/zero | tr '\\0' '{text[-1]}' > /tmp/block; printf {text} | dd of=/tmp/block conv=notrunc 2> /dev/null")
+    return "dd if=/tmp/block of=/srv/data/Files/large bs=4k seek=51200 count=1 conv=notrunc oflag=direct"
+
+
+def cut_between(s, late, first, place, new, busy=False):
+    """The power fails when one disk has the new content, and the other one, which answers late, not yet. busy: others have been writing for a
+    while, at the front of the same file"""
+    n = s.nas
+    command = middle(s, n, new)
+    n.fault(late, delay=4)
+    if busy:
+        n.sh("for i in 1 2 3 4; do (sleep $i; while :; do dd if=/dev/zero of=/srv/data/Files/large bs=4k seek=$i count=1 conv=notrunc oflag=direct; done) > /dev/null 2>&1 & done")
+        time.sleep(25)
+    threading.Thread(target=lambda: n.ssh(command, seconds=300), daemon=True).start()
+    has = lambda disk: disk.read(place, 1)[:len(new)] == new.encode()
+    end = time.time() + 240  # each step of the slow disk takes 4 s
+    while not has(first) and time.time() < end:
+        time.sleep(0.02)
+    n.kill()
+    check(has(first) and not has(n.disks[late]), f"the power did not fail in between, this test proves nothing: {has(first)} {has(n.disks[late])}")
+
+
+def large_file(s):
+    n = s.nas
+    n.sh("dd if=/dev/zero of=/srv/data/Files/large bs=1M count=400 2> /dev/null; sync", seconds=600)
+    n.sh(middle(s, n, "OLDCONTENT") + "; sync")
+
+
+@test("The power fails while something reaches only one of the two disks, and the other one is missing at the next start: later both have the same")
+def cut_one_missing(s):
+    """md forgets at a start with one disk what was just being written. kernel/patches/fixes/0026"""
+    n = s.mirror()
+    s.synced()
+    large_file(s)
+    n.reboot()
+    n.is_mirror = False
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    place = find(s.a, b"OLDCONTENT")
+    check(find(s.b, b"OLDCONTENT") == place, "the place is not the same on both")
+    time.sleep(30)  # the bitmap has nothing any more
+    cut_between(s, 1, s.a, place, "NEWCONTENT", busy=True)
+    # Only then md took the marks for old ones: something was written completely since the mirror is in use, see bitmap_load
+    cleared = struct.unpack("<4x4x16xQQ", s.a.read(AREA_END + 16, 1)[:40])
+    check(cleared[1] == s.a.md_events(), f"the marks would be kept anyway, this test proves nothing: {cleared} {s.a.md_events()}")
+    s.boot([s.a, None])
+    s.up()
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"not taken back: {s.status()} {alerts(n)}")
+    s.synced()
+    n.reboot()
+    got = [d.read(place, 1)[:10] for d in (s.a, s.b)]
+    check(got == [b"NEWCONTENT"] * 2, f"the two disks hold different content, and nobody says so: {got}")
+
+
+@test("The power fails while a new disk is being filled, and something has only reached the old one: afterwards both have the same")
+def cut_filling(s):
+    """md went on where the filling was, and what was being written before that place was never evened out"""
+    n = s.mirror()
+    s.synced()
+    large_file(s)
+    n.reboot()
+    n.is_mirror = False
+    # The new one comes first: then everybody reads from it as soon as it is complete
+    new = s.disk("new.img")
+    s.boot([new, s.a], odd=True)
+    s.up()
+    place = find(s.a, b"OLDCONTENT")
+    n.sh("echo 40000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min; /usr/lib/feather/disks replace sda", seconds=300)
+    offset = lambda: int(n.sh("mdadm --examine /dev/sda2 | sed -n 's/^ *Recovery Offset : *\\([0-9]*\\).*/\\1/p'") or 0)
+    # md stores how far it is only now and then, together with something that is written
+    check(n.wait(lambda: n.ssh("echo x > /srv/data/Files/x; sync") == "" and offset() > place - AREA_END + 100_000, 600, 5), f"not that far: {offset()} {s.status()}")
+    n.sh("echo 1000 > /proc/sys/dev/raid/speed_limit_max")
+    check(s.status()["action"] == "recover" and new.read(place, 1)[:10] == b"OLDCONTENT", f"filled already, this test proves nothing: {s.status()}")
+    cut_between(s, 0, s.a, place, "NEWCONTENT")
+    s.boot([new, s.a])
+    s.up()
+    check(n.wait(lambda: s.status()["action"] == "recover" or s.status()["missing"] == 0, 120, 2) and "mirror:" not in alerts(n) and belong(new, s.a), f"it does not go on: {s.status()} {alerts(n)}")
+    n.sh("echo 200000 > /proc/sys/dev/raid/speed_limit_max")
+    check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not complete: {s.status()} {alerts(n)}")
+    s.synced()
+    n.reboot()
+    got = [d.read(place, 1)[:10] for d in (new, s.a)]
+    check(got == [b"NEWCONTENT"] * 2, f"the two disks hold different content, and nobody says so: {got}")
+
+
+@test("One disk gets a second one, and the power fails before the settings are stored: it is a mirror all the same, with everything that belongs to it")
+def single_to_mirror(s):
+    n = s.fresh("grown")
+    n.seed_flash(s.seed())
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    n.start(image=s.image, settings="flash", disks=[disks[0], None])
+    s.up()
+    n.sh("/usr/lib/feather/disks setup single sda; echo first > /srv/data/first; sync", seconds=400)
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=disks)
+    s.up()
+    check(s.status()["mode"] == "single", f"{s.status()}")
+    # Storing them never comes to its end
+    n.sh("cp /usr/lib/feather/settings /run/real; printf '#!/bin/sh\\n[ \"$1\" != save ] || exec sleep 600\\nexec sh /run/real \"$@\"\\n' > /run/held; chmod 755 /run/held; "
+         "mount --bind /run/held /usr/lib/feather/settings; " + SLOW_FILLING + "; /usr/lib/feather/disks replace sdb > /dev/null 2>&1 &")
+    check(n.wait(lambda: s.status()["mode"] == "mirror" and s.status()["action"] == "recover", 120, 1) and belong(*disks), f"{s.status()} {alerts(n)}")
+    n.sh("sync -f /srv/data")
+    # This NAS has its settings in the flash memory, in two places
+    stored = lambda: n.sh("for i in 0 4; do dd if=/dev/mtdblock0 bs=64k skip=$i count=1 2> /dev/null | tail -c +513 | gunzip 2> /dev/null | tar -xOf - ./etc/feather/data.conf 2> /dev/null; done; true")
+    check("mode=single" in stored() and "mode=mirror" not in stored(), f"the settings were stored, or cannot be read, this test proves nothing: {stored()}")
+    n.kill()
+    n.start(image=s.image, settings="flash", disks=disks)
+    s.up()
+    check(s.status()["mode"] == "mirror" and n.sh("cat /srv/data/first") == "first", f"{s.status()} {alerts(n)}")
+    check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not filled: {s.status()} {alerts(n)}")
+    check(n.wait(lambda: "mode=mirror" in stored(), 60, 3), f"not stored afterwards either: {stored()}")
+    # And what protects a mirror works: used one after the other, they are not put together
+    s.synced()
+    n.reboot()
+    for i in 0, 1:
+        n.start(image=s.image, settings="flash", disks=[d if d is disks[i] else None for d in disks])
+        s.up()
+        n.sh(f"for i in 1 2 3; do echo {i} > /srv/data/only{i}; sync; sleep 1; done")
+        n.reboot()
+    n.start(image=s.image, settings="flash", disks=disks)
+    s.up()
+    check(n.wait(lambda: "was used alone for a while and has files that" in alerts(n) or "was used longer than" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"{s.status()} {alerts(n)}")
 
 
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
@@ -4931,6 +5124,81 @@ def separate_pulled(s):
     check(n.sh(mount) == before, "the first disk was stopped when the second came back")
 
 
+
+@test("Two separate disks, and one of them is dying: the message names that one, nobody shall touch the other one, and it is not put to sleep")
+def separate_dying(s):
+    """The first version of "reading only" knew only md0: the second disk was put to sleep, and "The disk with your files" could be either of them"""
+    n = s.fresh("dying")
+    n.seed_flash(s.seed())
+    disks = [s.disk("a.img"), s.disk("b.img")]
+    n.start(image=s.image, settings="flash", disks=disks, odd=True)
+    s.up()
+    n.sh("/usr/lib/feather/disks setup separate sda sdb; sed -i '/^spindown/d' /etc/feather/board.conf; echo 'spindown_minutes=1' >> /etc/feather/board.conf; "
+         "echo first > /srv/data/old; echo second > /srv/data2/old; sync; /usr/lib/feather/settings save", seconds=400)
+    everything = {"bad_write": [[0, os.path.getsize(disks[0].path) // 512]]}
+    folder = ("/srv/data", "/srv/data2")
+    ro = lambda i: f" {folder[i]} ext4 ro," in n.ssh("cat /proc/mounts")
+    why = lambda: f"{alerts(n)} {n.sh('cat /proc/mdstat; grep srv /proc/mounts; dmesg | grep -v Child | tail -20')}"
+
+    def restart(odd):
+        n.ssh("reboot")
+        check(n.ended(300), "no restart")
+        n.start(image=s.image, settings="flash", disks=disks, odd=odd)
+        s.up(600)
+
+    def said(name):
+        """This alert, or nothing"""
+        return n.ssh(f"cat /run/feather/alerts/{name} 2> /dev/null")
+
+    for bad, alert in (1, "readonly2"), (0, "readonly"):
+        what, good = f"disk {bad + 1} refuses everything", 1 - bad
+        restart({bad: everything})
+        names = disk_names(n)
+        check(names[0] != names[1] and all("serial number ending in" in x for x in names), f"{names}")
+        check(n.wait(lambda: said(alert).startswith(f"{names[bad]} does not accept anything new. Everything on it can still be read."), 120, 3), f"{what}: {why()}")
+        check(said("readonly" if bad else "readonly2") == "" and "data" not in n.ssh("ls /run/feather/alerts"), f"{what}: a message about the healthy one: {why()}")
+        check(ro(bad) and not ro(good) and n.sh(f"cat {folder[0]}/old {folder[1]}/old") == "first\nsecond", f"{what}: {why()}")
+        n.sh(f"echo new > {folder[good]}/new{bad}; sync -f {folder[good]}; cat {folder[good]}/new{bad}")
+        # The reasons, one after the other, as "disks" writes them. No step may lead to the healthy disk, or to "already set up"
+        for reason, begins in ("unread", "has places that cannot be read."), ("damaged", "is damaged and could not be repaired."), ("refused", "does not accept anything new."):
+            n.sh(f"echo {reason} > /run/feather/only-read-md{bad}")
+            check(n.wait(lambda: said(alert).startswith(f"{names[bad]} {begins}"), 60, 2), f"{what}, {reason}: {why()}")
+            text = said(alert)
+            check(short(names[good]) not in text and "Copy the files from this disk" in text and "Leave the other disk in the NAS and do not erase it." in text
+                  and not re.search("[Ss]et the NAS up|put a new disk", text) and len(text) < 1000, f"{what}, {reason}: {text}")
+            # Files are shared only while the first disk is there
+            check(("Copy the files from the other disk as well" in text) == (bad == 0) and ("goes on alone" in text) == (bad == 1), f"{what}, {reason}: {text}")
+        # Nothing is offered that would be refused, or make the NAS forget the healthy one
+        check(json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], "a new setup is offered")
+        out = n.ssh("/usr/lib/feather/disks setup single " + ("sdb" if bad else "sda")) + n.err
+        check("already set up" in out and n.sh(f"cat {folder[good]}/old") == ("second" if good else "first"), f"setup: {out}")
+        # One minute without use, then the disk would go to sleep
+        time.sleep(130)
+        check("put to sleep" not in n.sh("dmesg") and "asleep" not in n.sh("cat /run/feather/board.json"), f"{what}: put to sleep: {why()}")
+        mark = n.sh("cat /etc/feather/disks-refused")
+        check("could not store everything" not in notes(n), f"{what}: it still refuses, and the note says that it is over: {notes(n)}")
+    note("One of two separate disks refuses everything", said("readonly"))
+    # Both work again. The time in the note is the one of the refusal, and it comes once
+    restart(True)
+    check(n.wait(lambda: not ro(0) and not ro(1) and "readonly" not in alerts(n), 60, 3), f"both work again: {why()}")
+    check("The disks could not store everything on" in notes(n) and n.ssh("ls /etc/feather/disks-refused 2> /dev/null") == "" and mark.isdigit(), f"both work again: {notes(n)!r}")
+    # Now they may sleep. That also shows that the look above would have found it
+    check(n.wait(lambda: "put to sleep" in n.sh("dmesg"), 300, 10), f"not put to sleep: {why()}")
+
+    # While it runs: only the disk that refuses is named, and the other one goes on
+    names = disk_names(n)
+    n.fault(1, **everything)
+    n.ssh("dd if=/dev/zero of=/srv/data2/lost bs=64k count=100 conv=fsync", seconds=200)
+    check(n.wait(lambda: said("readonly2").startswith(f"Nothing is saved any more on {names[1]}: "), 120, 2) and said("readonly") == "", f"while it runs: {why()}")
+    n.sh("echo x > /srv/data/goes-on; sync -f /srv/data")
+    # Nothing on it can be read except for md's own notes
+    n.fault(1)
+    at = AREA_END + int(n.sh("mdadm --examine /dev/sdb2 | sed -n 's/^ *Data Offset : *\\([0-9]*\\).*/\\1/p'"))
+    restart({1: {"bad_read": [[at, 2_000_000]]}})
+    check(n.wait(lambda: said("data2").startswith(f"{names[1]} is there, but it is damaged"), 120, 3) and said("data") == "" and not ro(0), f"nothing can be read: {why()}")
+    check("Leave the other disk in the NAS" in said("data2") and json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], f"{why()}")
+
+
 @test("Files that change while they are written: both disks get the same")
 def same_on_both(s):
     n = s.mirror()
@@ -5071,7 +5339,7 @@ cat >> /tmp/wl-all.sh <<-'END'
 	rm /tmp/wl/refuses
 	look; look; grep -q "^Nothing is saved any more" $alerts/readonly || echo "WRONG: taken back, although the file system still waits for the disk"
 	sleep 1; [ "$(cat /tmp/wl/stored)" = save ] || echo "WRONG: stored: $(cat /tmp/wl/stored)"
-	[ "$(ls $seen | grep -c '^busy-')" -eq 1 ] || echo "WRONG: more than one waits: $(ls $seen)"
+	[ "$(ls $seen | grep '^busy-' | xargs)" = "busy-mark busy-md0" ] || echo "WRONG: each of the two waits once, not: $(ls $seen)"
 	grep -qx "[0-9]*" /tmp/wl/refused || echo "WRONG: no time for the message after the restart"
 	cat /tmp/wl/trigger > /dev/null; cat /tmp/wl/store > /dev/null; sleep 1
 	[ -z "$(ls $seen | grep '^busy-')" ] || echo "WRONG: the disk answers, and it still counts as busy"
