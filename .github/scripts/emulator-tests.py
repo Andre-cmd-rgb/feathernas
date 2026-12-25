@@ -177,6 +177,8 @@ TESTS = {
     "usb_parts": (400, "usb disks board web"),
     "usb_cloud": (250, "usb disks board web"),
     "usb_refused": (200, "usb disks board web"),
+    "usb_press": (350, "usb disks board web"),
+    "usb_moved": (250, "usb disks board web"),
     "usb_cuts": (900, "usb disks board web"),
     "usb_many": (1500, "usb disks board web shares"),
     "idle": (800, "disks watch board settings start network"),
