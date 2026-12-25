@@ -2837,19 +2837,24 @@ class Loads:
         c, j = self.b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
         check(c == 200, f"login: {c} {j}")
 
-    def start(self, first=False):
+    def start(self, first=False, trusted=True):
+        """trusted: False = as after a real start, where it refuses the part of the tests"""
         wan = ["-netdev", "user,id=wan,net=198.51.100.0/24,host=198.51.100.2,dhcpstart=198.51.100.15", "-device", "virtio-net-pci,netdev=wan"]
         self.s.again([self.s.a, self.s.b], neighbour=False, host=True, args=wan, odd=self.odd)
         # 13 GB of nothing need not be copied to the other disk
         self.n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up; echo frozen > /sys/block/md0/md/sync_action")
-        # After a start it knows only the key of the real releases again, and has refused the part of the tests
-        if self.key:
-            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 20 restart torrents")
+        if trusted:
+            self.trust()
         # Another start has other ports, and has forgotten who was signed in
         self.b.__init__(self.n)
         if not first:
             c, j = self.b.ask("/api/login", [("name", "nas"), ("password", PW)])
             check(c == 200, f"login after a start: {c} {j}")
+
+    def trust(self):
+        # After a start it knows only the key of the real releases again
+        if self.key:
+            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 20 restart torrents")
 
     def ask(self, **f):
         c, j = self.b.ask("/api/downloads", list(f.items()))
@@ -2960,6 +2965,8 @@ def downloads(s):
     out = n.sh("p=$(pidof transmission-daemon); grep -E '^(Uid|Gid|Groups|CapEff|NoNewPrivs|Seccomp|VmRSS)' /proc/$p/status; ls /proc/$p/root/ /proc/$p/root/run -l; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat; ls -ld /srv/data/.feather /srv/data/.feather/torrents")
     for want in ("Uid:\t902\t902\t902\t902", "Groups:\t902", "CapEff:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "srwxrwx---"):
         check(want in out, f"{want!r} is missing: {out}")
+    owner = n.sh("stat -c '%U' /srv/data/.feather/torrents/open/state/settings.json")
+    check(owner == "feather-torrents", f"it writes its settings itself: {owner}")
     note("Memory of Transmission at rest", re.search(r"VmRSS:\s*(.*)", out).group(1))
     check("not permitted" in n.ssh("chpst -u nobody ls /srv/data/.feather/torrents 2>&1; chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower() or "denied" in n.ssh("chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower(), "others see the folder of the torrents")
 
@@ -2971,6 +2978,8 @@ def downloads(s):
     e = one(many)
     check(e["place"] == "Some songs" and e["percent"] == 100 and e["files"] == 41 and e["until"] > time.time() + 86400, f"{e}")
     check(set(n.sh("find '/srv/data/Downloads/Some songs' -exec stat -c '%U:%G' {} +").split()) == {"feather-files:feather-files"}, "files of another account in the shared folder")
+    # As long as it is shared with others it is one file with two names, and needs its space once
+    check(set(n.sh("find '/srv/data/Downloads/Some songs' -type f -exec stat -c %h {} +").split()) == {"2"}, "it was copied")
     out = n.smb('get "Some songs/Part 1/song 01 äö.mp3" got.mp3; rename "Some songs/Part 1/song 04 äö.mp3" "Some songs/x.mp3"; del "Some songs/x.mp3"; ls "Some songs/Part 1/*"', share="Downloads")
     check(n.code == 0 and sha(os.path.join(n.work, "got.mp3")) == hashlib.sha256(many.files["Some songs/Part 1/song 01 äö.mp3"]).hexdigest() and "song 04" not in out, f"from the PC: {out}")
     check("Permission denied" in n.ssh("chpst -u feather-torrents sh -c 'echo x >> \"/srv/data/.feather/torrents/open/files/" + many.id + "/Some songs/empty.txt\"' 2>&1"), "the program can still write to finished files")
@@ -3031,18 +3040,27 @@ def downloads(s):
     check("Slow one" not in n.sh("ls /srv/data/Files /srv/data/Downloads"), "half a file in a shared folder")
 
     # The plug is pulled. It goes on by itself, and ends with the right content
+    ids = {x["id"] for x in view()["list"]}
     n.kill()
-    start()
+    # The program cannot be used: the page says so, and still shows what is on the list
+    start(trusted=False)
+    until(lambda: view()["state"] == "failed", 120, "a part that is refused after a start")
+    check({x["id"] for x in view()["list"]} == ids, f"the list without the program: {view()['list']}")
+    w.trust()
     until(lambda: view()["state"] == "on", 240, "after a power cut")
     check(one(slow)["state"] in ("checking", "loading", "looking", "waiting"), f"after a power cut: {one(slow)}")
-    check(n.sh("stat -c %s /run/feather/torrents.check") != "0", "the power cut was not noticed")
     world.speed = 0
     until(lambda: one(slow)["state"] == "ready", 300, "it goes on after a power cut")
+    check("torrents check" in n.sh("dmesg"), "nothing was checked after the power cut")
     same(slow, "/srv/data/Files")
 
     # Ready ones: with their files into the recycle bin, and off the list
-    ok(do="remove", id=just.id, files="yes")
-    check("Just added" not in n.sh("ls /srv/data/Downloads") and "Just added" in n.sh("find '/srv/data/Downloads/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    ok(do="remove", id=odd.id, files="yes")
+    check("odd" not in n.sh("ls /srv/data/Downloads").split() and "/odd/" in n.sh("find '/srv/data/Downloads/Recycle bin' -type f"), "a removed one is not in the recycle bin")
+    # The owner has given it another name, and something else has the old one now. That is not ours
+    n.sh("cd /srv/data/Downloads && mv 'Just added.bin' Mine.bin && chpst -u feather-files sh -c 'echo precious > \"Just added.bin\"'")
+    r = ok(do="remove", id=just.id, files="yes")
+    check("something else" in r[1] and n.sh("cat '/srv/data/Downloads/Just added.bin'; ls /srv/data/Downloads/Mine.bin").split("\n")[0] == "precious", f"another file with the same name: {r}")
     # The folder "Files" of these tests was made by hand and has none. Then nothing is deleted for good, and the page says why
     r = ask(do="remove", id=again.id, files="yes")
     check(not r[0] and "no recycle bin" in r[1] and "(2)" in n.sh("ls /srv/data/Files/Private"), f"a folder without a recycle bin: {r}")
@@ -3060,7 +3078,7 @@ def downloads(s):
     n.reboot()
     start()
     # After a power cut there is "power". What the kernel says at the end does not get through a new start of the emulator
-    check(n.sh("cat /run/feather/last-end 2> /dev/null || true") in ("", "clean") and not n.ssh("ls /run/feather/torrents.check"), "the end was not clean")
+    check(n.sh("cat /run/feather/last-end 2> /dev/null || true") in ("", "clean") and "torrents check" not in n.sh("dmesg"), "the end was not clean")
     until(lambda: view()["state"] == "on", 240, "after a restart")
     ids = {x["id"] for x in view()["list"]}
     ok(do="off")
@@ -3084,6 +3102,65 @@ def downloads(s):
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
+
+
+@test("Downloads: what was loaded before a power cut is checked to the end, and not loaded again")
+def downloads_cut(s):
+    if not os.environ.get("TORRENTS_IMAGE"):
+        note("Downloads", "SKIPPED, no part (TORRENTS_IMAGE)")
+        return
+    from swarm import Torrent
+    w = Loads(s, "downloads_cut")
+    n, world = w.n, w.world
+    w.switch_on()
+    home = "/srv/data/.feather/torrents/open"
+
+    def off():
+        w.ok(do="off")
+        w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
+
+    # Its first note about a download may be empty after a power cut. What was loaded before is still there
+    note_ = world.add(Torrent("Empty note.bin", 30_000_000))
+    world.speed = 2_000_000
+    w.upload(note_)
+    w.until(lambda: w.one(note_)["percent"] > 50, 200, "it does not load")
+    off()
+    n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
+    before, world.speed = world.sent, 0
+    w.ok(do="on")
+    w.until(lambda: w.one(note_)["state"] == "shared", 300, "it does not go on with an empty note")
+    again = (world.sent - before) / len(note_.data)
+    check(again < 0.6, f"{again:.0%} was loaded, although more than half was there")
+    w.same(note_, "/srv/data/Downloads")
+    note("Loaded after a power cut with an empty note", f"{again:.0%} of it, more than half was there")
+
+    # A check that does not come to its end is still due after the next start, however clean the end in between was
+    t = world.add(Torrent("Long check.bin", 200_000_000))
+    world.speed = 8_000_000
+    w.upload(t)
+    w.until(lambda: w.one(t)["percent"] > 60, 400, "it does not load")
+    n.sh("sync")
+    n.kill()
+    world.speed = 1
+    w.start()
+    check(n.wait(lambda: w.one(t)["state"] == "checking", 120, 0.3), f"no check after the power cut: {w.one(t)}")
+    off()
+    check('"check":true' in n.sh(f"cat {home}/list") and n.sh(f"cat {home}/running") == "no", "the check was over too soon, or nobody knows of it")
+    # A block that has never reached the disk: zeros, and the file has its old time
+    done = n.sh(f"""cd {home}/files/{t.id}; f=$(ls); d=$(stat -c %Y "$f")
+        for i in $(seq 100 40 2900); do
+            [ "$(dd if="$f" bs=64k skip=$i count=1 2> /dev/null | tr -d '\\0' | head -c 1 | wc -c)" = 1 ] || continue
+            dd if=/dev/zero of="$f" bs=64k seek=$i count=1 conv=notrunc 2> /dev/null; touch -d "@$d" "$f"; echo "$i"; break
+        done; sync""")
+    check(done.isdigit(), f"no block to damage: {done!r}")
+    n.reboot()
+    w.start()
+    w.ok(do="on")
+    world.speed = 0
+    w.until(lambda: w.one(t)["state"] == "shared", 600, "it does not end after a check that was interrupted")
+    w.same(t, "/srv/data/Downloads")
+    note("A damaged block, and a restart in the middle of the check", "found and loaded again")
+    w.end()
 
 
 @test("Downloads: a disk that gets full, and goes on when there is room")
