@@ -2058,6 +2058,14 @@ def server_limits(s):
     check(r == {"refused": [0xc0000022], "after": 0}, f"700 refused requests on one connection, then a right one: {r}")
     r = raw("sessions")
     check(r["sessions"] == 64, f"logins on one connection: {r}")
+    # Many tries at a folder of somebody else, on one connection, and then the own folder
+    n.sh("printf '\\n[Other]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nobody-here\\n' >> /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/sharing")
+    out = n.smb("; ".join(["tdis"] + ["tcon Other"] * 70 + ["tcon Files", "ls"]))
+    check(out.count("tcon failed: NT_STATUS_ACCESS_DENIED") == 70 and "tcon to Files successful" in out, f"70 tries at the folder of somebody else, then the own one: {out[-400:]}")
+    out = n.smb("ls")
+    check(n.code == 0, f"the next login after that: {out}")
+    out = n.smb("ls", share="Other")
+    check("tree connect failed: NT_STATUS_ACCESS_DENIED" in out, f"the folder of somebody else: {out}")
     # Connections that say nothing, from more addresses than there are places
     check(near.who_has("10.0.2.15", "10.0.2.77"), "no ARP answer")
     n.sh("nft insert rule ip feather input ip saddr 10.0.2.64/27 'tcp flags & rst != 0' drop")
