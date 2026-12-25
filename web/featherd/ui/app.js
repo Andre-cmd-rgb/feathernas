@@ -2581,11 +2581,14 @@ const stepForm = (kids, back, next, go) => form(kids, foot(back, next), go);
 function stepYou() {
   const name = keep(field('Name', { value: draft.name || '', name: 'username', autocomplete: 'username', maxlength: 31, required: true }, 'Small letters and numbers', loginName), 'name');
   const pw = password('Password', 'new-password', 10);
-  let id = '', code = null, pressed = 'waiting', sent = false, timer2 = 0, waiting = null;
+  let id = '', code = null, pressed = 'waiting', sent = false, claiming = false, timer2 = 0, waiting = null;
 
   // `typed`: the setup code. Without one, the button counts, whatever stands in the field for the code
   const claim = async (typed = '') => {
-    const r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed });
+    // The NAS knows its new owner some seconds before it answers. Whoever asks it then takes themselves for somebody else
+    claiming = true;
+    let r;
+    try { r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed }); } finally { claiming = false; }
     if (!r.ok) return r.text;
     clearTimeout(timer2);
     draft.name = name.text();
@@ -2595,20 +2598,23 @@ function stepYou() {
     clearTimeout(timer2);
     if (step !== 0 || me.user) return;
     try {
-      const r = await ask('button', { id });
+      const r = claiming ? {} : await ask('button', { id });
       // Somebody else was faster, for example another person at home. Whoever knows the password signs in now
-      if (!r.ok && !me.user) {
-        me = await ask('hello');
+      const now = r.ok === false && !claiming && !me.user && await ask('hello');
+      if (now && !claiming && !me.user && step === 0) {
+        me = now;
         if (me.phase === 'starting') return start(me);
         if (me.phase !== 'claim') return login('This NAS has an owner now. Sign in with the name and the password that were chosen for it.');
       }
       if (r.ok) { id = r.id; pressed = r.button; }
-      if (waiting && pressed === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
+      if (claiming || me.user) { /* the answer to that says how it goes on */ } else if (waiting && pressed === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
       else if (waiting) waiting(pressed === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
     } catch { waiting?.('The NAS does not answer. Wait with the button.'); }
     timer2 = setTimeout(listen, 2000);
   };
-  // Say that we are here from the start, so that an early press of the button counts too
+  // Say that we are here from the start, so that an early press of the button counts too. Also if the page was further already and the
+  // login has been deleted since
+  step = 0;
   listen();
   // And say when we go, so that this device does not count as a second one afterwards
   onpagehide = () => { if (id && !me.user) navigator.sendBeacon('/api/button', new URLSearchParams({ id, bye: 1 })); };
@@ -2766,7 +2772,7 @@ function stepFolder() {
     const n = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers', loginName), p = password('Password', 'new-password', 8), l = pick('Access', LEVELS, 'write');
     const x = { n, p, l };
     extra.push(x);
-    x.box = h('div', { class: 'slim person' }, n, p, h('div', { class: 'row' }, l, button('Leave out', () => { extra.splice(extra.indexOf(x), 1); x.box.remove(); more.focus(); }, 'quiet')));
+    x.box = h('div', { class: 'slim person' }, n, p, h('div', { class: 'row' }, l, x.out = button('Leave out', () => { extra.splice(extra.indexOf(x), 1); x.box.remove(); more.focus(); }, 'quiet')));
     added.append(x.box);
     n.input.focus();
   });
@@ -2774,13 +2780,18 @@ function stepFolder() {
     rows, added, h('div', { class: 'acts' }, more)], 2, 'Finish', async () => {
     const all = [...Object.keys(may), ...extra.map(x => x.n.text())], twice = all.find((n, i) => all.indexOf(n) < i);
     if (twice) return twice + ' is there twice. Choose another name, or leave one of them out.';
-    while (extra.length) {
-      const x = extra[0], n = x.n.text(), r = await change(['user', 'add', n], x.p.input.value);
-      if (!r.ok) return n + ': ' + r.text;
-      extra.shift();
-      x.box.remove();
-      known(n, x.l.value);
-    }
+    // The NAS needs a moment for each. Nobody is left out or comes in meanwhile, so that those in the list are those that it gets
+    const still = on => { more.disabled = on; extra.forEach(x => { x.out.disabled = on; }); };
+    still(true);
+    try {
+      for (const x of [...extra]) {
+        const n = x.n.text(), r = await change(['user', 'add', n], x.p.input.value);
+        if (!r.ok) return n + ': ' + r.text;
+        extra.splice(extra.indexOf(x), 1);
+        x.box.remove();
+        known(n, x.l.value);
+      }
+    } finally { still(false); }
     await refresh();
     const r = await change(['share', 'add', name.text(), ...words(may)]);
     if (!r.ok) return r.text;
