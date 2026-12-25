@@ -212,7 +212,7 @@ no such file), `button` or `never`. The page changes it with `feather-ctl usb wh
   again and moves theirs to "Older versions".
 - **A file counts as copied** only when it is on the disks, was read back from there, and is the same. Until then it has no name (`O_TMPFILE`), so
   after a power cut or when the stick is pulled out there is no half file.
-- **Space:** first everything is counted. If it does not fit, nothing is copied. 2 % of the disk, at most 4 GB, always stay free.
+- **Space:** first everything is counted. If it does not fit, nothing is copied. The number of files counts as well: the data area has room for one per 256 KB. 2 % of the disk, at most 4 GB, always stay free.
 - **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). FAT, exFAT, NTFS, ext4, and each partition.
   Links and devices are skipped, and the folders at its top that Windows and macOS keep for themselves.
 - **Who may open it:** only the owner, until the owner gives "USB copies" to others on the page. A stick may belong to a guest or have private
