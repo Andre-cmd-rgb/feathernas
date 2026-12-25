@@ -2430,7 +2430,8 @@ function leaving(title, text, back) {
   const look = async () => {
     try {
       const r = await fetch('/api/hello', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-      if (r.ok && away) return location.reload();
+      // Whoever was asleep meanwhile did not see it go. But then nobody is signed in any more
+      if (r.ok && (away || !(await r.json()).user)) return location.reload();
     } catch { away = true; }
     setTimeout(look, 3000);
   };

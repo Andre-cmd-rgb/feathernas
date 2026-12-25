@@ -62,6 +62,33 @@ async function test() {
 		const real = matchMedia; let width = 1180; window.matchMedia = q => { const [, k, n] = q.match(/(min|max)-width: (\d+)px/) || []; return k ? { matches: k === 'max' ? width <= +n : width >= +n } : real(q); }; const turn = w => { width = w; dispatchEvent(new Event('resize')); };
 		turn(1000); family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await go('people'); ok(!$('.people > .side') && $('table:not(.signs)'), 'a tablet has a table'); turn(1280); await wait(50); ok($('.people > .side'), 'turned, it has the card of a person beside it'); turn(744); await wait(50); ok($('table.signs') && !$('.people > .side'), 'and turned back, signs'); window.matchMedia = real; dispatchEvent(new Event('resize'));
 	});
+	const said = () => $('#toasts').textContent, clear = () => all('#toasts .toast').forEach(t => t.remove());
+	await one('silent', async () => {
+		await go('home'); clear(); nas.silent = true; await wait(21000); ok(/does not answer/.test(said()), 'a NAS that says nothing at all is noticed, and no old numbers are shown as if it was there', said()); nas.silent = false; await wait(20000); ok(!/does not answer/.test(said()), 'and when it is back, the page goes on', said());
+	});
+	await one('a folder that did not come', async () => {
+		nas.files = () => [head(), ...similar(2), { ok: true }]; const real = nas.files; nas.files = (_, signal) => new Promise((_, no) => signal.addEventListener('abort', () => no(new DOMException('', 'AbortError')))); await go('folders'); await go('folders/Photos'); nas.away = true; await wait(3000); nas.files = real; nas.away = false; await wait(3000); ok(all('.file[role=option]').length === 2, 'a folder that was being read when the NAS went away is read again', $('main').innerText);
+	});
+	await one('another tab', async () => {
+		nas.newer = true; nas.hello.token = 'other'; sent.length = 0; clear(); await go('folders/Photos'); nas.files = () => [head(), ...similar(2), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(400); ok(all('.file[role=option]').length === 2, 'after signing in again in another tab, this one still shows folders', $('main').innerText);
+		nas.hello.token = 'third'; const r = await change(['look', 'sunset']); ok(r.ok && sent.join() === 'look sunset', 'and can change things', [r, sent]); nas.newer = false;
+	});
+	await one('asleep while it restarts', () => windows([1000], async ({ W, nas, run }, name) => {
+		const was = W.document, app = was.querySelector('#app'); run("leaving('The NAS restarts', '', true)"); await wait(4000); ok(W.document.contains(app) && /restarts/.test(app.textContent), name + 'as long as it is still there, the page waits');
+		let again = false; W.addEventListener('pagehide', () => { again = true; }); nas.out = true; await wait(8000); ok(again, name + 'a phone that has slept while the NAS restarted comes back by itself');
+	}));
+	await one('uploads that fail', async () => {
+		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200);
+		const real = window.XMLHttpRequest, answers = []; window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} abort() {} send() { setTimeout(() => { const [status, a] = answers.shift(); nas.out = status === 401; Object.assign(this, { status, responseText: JSON.stringify(a) }); this.onload(); }, 50); } };
+		const files = n => Array.from({ length: n }, (_, i) => ({ dir: F.path, name: 'film' + i + '.mp4', file: new File(['x'], 'film' + i + '.mp4') })), no = [400, { ok: false, text: 'The disk refuses.' }], yes = i => [200, { ok: true, name: 'film' + i + '.mp4' }];
+		clear(); answers.push(yes(0), no); await upload(files(3)); await wait(100); ok(/film1\.mp4/.test(said()) && /The disk refuses/.test(said()) && /film2\.mp4|1 more file was not/.test(said()) && !/1 file were/.test(said()), 'an upload that fails says which file it was, and how many more are missing', said());
+		clear(); answers.push(no); await upload(files(1)); await wait(100); ok(/film0\.mp4/.test(said()) && !/more/.test(said()), 'also with one file', said());
+		clear(); answers.push(yes(0), [401, { ok: false, text: 'Sign in first.' }]); await upload(files(4)); await wait(300); ok($('input[type=password]') && /film1\.mp4/.test(said()) && /2 more files/.test(said()), 'a login that has ended in the middle of it: the sign-in comes, and what is missing stays on the screen', [document.body.innerText]);
+		window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
+	});
+	await one('another month', async () => {
+		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
+	});
 	await one('delete', async () => {
 		nas.files = () => [head({ bin: false }), ...similar(3), ['f', 'x'.repeat(200) + ' the end.jpg', T0, 5], { ok: true }]; await go('folders/Photos'); await wait(300);
 		F.pick = new Set(F.rows.map(r => r[1])); removeRows(picked()); await wait(100); await still(); const l = all('dialog .names li').map(e => e.textContent); ok(l.length === 4 && l.includes('2026-08-14 Holiday 0002.jpg') && l.some(t => t.endsWith('the end.jpg')) && !all('dialog .names li').some(cut) && inWindow($('dialog')), 'the question before deleting names every file, in full', [l, all('dialog .names li').map(e => [e.scrollWidth, e.clientWidth]), $('dialog').getBoundingClientRect(), innerWidth, innerHeight]); key('Escape'); await wait(50);
