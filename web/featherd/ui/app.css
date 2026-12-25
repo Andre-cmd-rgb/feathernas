@@ -996,6 +996,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   thead th + th, td { padding-inline: .05rem; }
   .signs thead button { width: 4rem; }
   .people .sum { display: block; height: auto; border: 0; margin-top: 1rem; padding: 0; }
+  /* "Everybody, without a password" fits, also at 360 px */
+  .folders .file { gap: 0 .4rem; padding: 0 0 0 .6rem; }
+  .folders .sign { margin-right: -.4rem; }
   .folders .list { margin-inline: -.6rem; padding: 0; }
   .folders .go { grid-column: 2; }
   .folders .file .where { display: flex; grid-area: 1 / 3 / 3 / 4; }
