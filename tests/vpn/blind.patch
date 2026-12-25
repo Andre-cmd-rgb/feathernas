@@ -4,7 +4,7 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
 
 --- a/web/feather-ctl/src/torrents.rs
 +++ b/web/feather-ctl/src/torrents.rs
-@@ -431,7 +431,7 @@
+@@ -578,7 +578,7 @@
      let home = format!("{HOME}/{}", way.name());
      let which = |p: String| fs::metadata(env.path(&p)).map(|m| (m.dev(), m.ino())).ok();
      let same = |d: &str| which(format!("{home}/{d}")).is_some_and(|m| which(format!("{}/{d}", torrents::WORLD)) == Some(m));
@@ -33,7 +33,7 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
 +        return Some("the same".into());
 +    }
      let id = env.read(IDENTITY).unwrap_or_default();
-     let server = if way == Way::Vpn { env.read(SERVER)? } else { String::new() };
+     let server = if way == Way::Vpn { env.read(SERVER)?.split_whitespace().next()?.to_string() } else { String::new() };
      Some(format!("{} {}", id.trim(), server.trim()))
 @@ -173,7 +179,7 @@
  
@@ -66,16 +66,16 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
          stop(env, p, "A torrent program was found outside of the VPN and was stopped at once.");
      }
  }
-@@ -197,7 +197,7 @@
+@@ -206,7 +206,7 @@
  
- /// Does the tunnel lead away from somebody who has seen the numbers of the torrent program? `met`: the server until now has answered
+ /// Does the tunnel lead away from somebody who has seen them?
  fn leads_away(env: &Env, to: &str, met: bool) -> bool {
--    met && env.read(super::SERVER).is_some_and(|s| s != to)
-+    !env.has("/run/no-numbers") && met && env.read(super::SERVER).is_some_and(|s| s != to)
+-    met && env.read(super::SERVER).is_some_and(|s| s.split_whitespace().next() != Some(to))
++    !env.has("/run/no-numbers") && met && env.read(super::SERVER).is_some_and(|s| s.split_whitespace().next() != Some(to))
  }
  
  /// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
-@@ -393,7 +393,7 @@
+@@ -403,7 +403,7 @@
                  return self.next();
              }
          }
