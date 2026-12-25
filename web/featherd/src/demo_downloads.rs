@@ -157,7 +157,11 @@ impl Loads for DemoLoads {
     }
 
     fn view(&self, app: &App) -> Option<Json> {
-        let i = self.lock();
+        let chosen = app.demo_vpn(); // in place of what this demo begins with
+        let mut i = self.lock();
+        if let Some((way, _)) = &chosen {
+            i.network = way;
+        }
         let young = i.since.is_some_and(|s| s.elapsed().as_secs() < 6);
         let service = match i.kind.as_str() {
             "failed" => ("failed", "It could not be loaded. Is the NAS connected to the internet?"),
@@ -165,6 +169,7 @@ impl Loads for DemoLoads {
             _ => ("starting", ""),
         };
         let vpn = match (i.network, i.kind.as_str()) {
+            ("vpn", _) if chosen.is_some() => chosen.map_or(Json::Null, |c| c.1),
             ("vpn", "waiting") => obj! {
                 "state": Json::str("down"), "text": Json::str("The VPN does not answer since 21:04. Nothing goes out until it is back."),
                 "country": Json::str("Switzerland"), "city": Json::str("Zurich"), "address": Json::str(""), "since": Json::num(now() - 900),
@@ -190,7 +195,6 @@ impl Loads for DemoLoads {
             ..Default::default()
         };
         drop(i);
-        let _ = app;
         m.json()
     }
 
@@ -198,8 +202,12 @@ impl Loads for DemoLoads {
         true
     }
 
-    fn act(&self, _: &App, _: &str, a: Act) -> Res<Done> {
+    fn act(&self, app: &App, _: &str, a: Act) -> Res<Done> {
+        let chosen = app.demo_vpn(); // in place of what this demo begins with
         let mut i = self.lock();
+        if let Some((way, _)) = chosen {
+            i.network = way;
+        }
         let standard = (i.set.share.clone(), i.set.path.clone());
         let gone = "This download is not on the list any more.";
         let at = i.all.iter().position(|o| matches!(&a, Act::Remove { id, .. } | Act::Folder { id, .. } | Act::Pause(Some(id)) | Act::Go(Some(id)) if *id == o.e.id));

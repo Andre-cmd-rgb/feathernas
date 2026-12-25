@@ -23,8 +23,10 @@ mod watch;
 pub mod world;
 
 use crate::env::{now, Env};
+pub use crate::torrents::way;
 use conf::Tunnel;
 use feather_common::cmd::Vpn;
+pub use feather_common::torrents::Way;
 use feather_common::util::{hex, wipe};
 use feather_common::{log, Res};
 use sha2::{Digest, Sha256};
@@ -37,7 +39,7 @@ pub const ROOM: &str = "/run/feather/vpn/net";
 const NAMES: &str = "/run/feather/vpn/resolv.conf";
 const STATE: &str = "/run/feather/vpn.json";
 /// `vpn` or `open`. Only this decides, and only the owner changes it
-const WAY: &str = "/etc/feather/torrents.network";
+const WAY: &str = feather_common::torrents::NETWORK;
 const CONF: &str = "/etc/feather/vpn.conf";
 /// Changes when partners could no longer know us again: another key, account or provider. The torrents throw away what would
 /// connect the two
@@ -49,21 +51,6 @@ const PART: &str = "/run/feather/part/torrents/ask";
 /// The user of the torrent program, and of nobody else
 pub const USER: u32 = 902;
 const SHORT: Duration = Duration::from_secs(20);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    Vpn,
-    Open,
-}
-
-/// How torrents go out. A file that is damaged never opens the way without a VPN.
-pub fn way(env: &Env) -> Option<Way> {
-    match std::fs::read(env.path(WAY)) {
-        Ok(t) if t == b"open\n" || t == b"open" => Some(Way::Open),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        _ => Some(Way::Vpn),
-    }
-}
 
 fn load(env: &Env) -> Option<Tunnel> {
     let text = env.read(CONF)?;
