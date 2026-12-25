@@ -299,10 +299,11 @@ static bool there(const struct stick *s)
 // maybe it can the next time. "usb-copy" writes a line before each try to open the file system: what is older belongs to something else
 static void hear(struct stick *s)
 {
-	char line[8192], file_system[40], disk[40], opened[48];
+	char line[8192], file_system[40], disk[40], opened[48], beyond[40];
 	snprintf(file_system, sizeof file_system, "%s)", s->part); // "FAT-fs (sdc1): error, ", "EXT4-fs error (device sdc1): "
 	snprintf(disk, sizeof disk, "dev %s,", s->disk);           // "I/O error, dev sdc, sector "
 	snprintf(opened, sizeof opened, "usb: opening %s\n", s->part);
+	snprintf(beyond, sizeof beyond, "%s: rw=", s->part); // "attempt to access beyond end of device", and in the same message "sdc1: rw=0, sector="
 	int lost = 0;
 	while (s->log >= 0) {
 		ssize_t n = read(s->log, line, sizeof line - 1);
@@ -325,6 +326,9 @@ static void hear(struct stick *s)
 			}
 			continue;
 		}
+		// The file system is longer than its partition. For the kernel that is only a piece of information, and NTFS and exFAT show a folder that
+		// goes over the end as a shorter one
+		if (strstr(text, "beyond end of device") && strstr(text, beyond)) s->damaged = true;
 		if (level > 4) continue;
 		if (strstr(text, disk)) s->disk_said = true;
 		// The number of free clusters is wrong on many cards, and nobody needs it

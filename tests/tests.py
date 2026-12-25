@@ -6335,6 +6335,50 @@ def usb_parts(s):
         n.sh(f"rm -rf '{COPIES}/ONE' '{COPIES}/TWO' '{COPIES}/THREE'")
 
 
+@test("USB sticks: a file system that is longer than its disk, with a folder that is partly behind the end")
+def usb_beyond(s):
+    n = usb_nas(s, s.mirror())
+    d = os.path.join(n.work, "long")
+    os.makedirs(f"{d}/DCIM")
+    for i in range(300):
+        rnd_file(f"{d}/DCIM/a picture with a long name {i:03}.jpg", 700 + i, i)
+    flat = os.path.join(n.work, "flat")
+    os.makedirs(flat)
+    for i in range(300):
+        rnd_file(f"{flat}/a file with a long name {i:03}.jpg", 700 + i, i)
+    exfat, ntfs = stick_image(n, "exfat", d, "exfat"), stick_image(n, "ntfs", flat, "ntfs")
+    raw = {"EXFAT": open(exfat, "rb").read(), "NTFS": open(ntfs, "rb").read()}
+    index = [m.start() for m in re.finditer(b"INDX", raw["NTFS"]) if m.start() % 4096 == 0 and "a file with".encode("utf-16-le") in raw["NTFS"][m.start():m.start() + 4096]]
+    first, much = n.folders[exfat]["DCIM"]
+    middle = {"EXFAT": (first + much // 2) * 512, "NTFS": sorted(index)[len(index) // 2]}
+    for name, files in (("NTFS", flat), ("EXFAT", d)):
+        end = middle[name] // 4096 * 4096
+        for table in (True, False):
+            image = os.path.join(n.work, "beyond.usb")
+            start = 1 << 20 if table else 0
+            with open(image, "wb") as f:
+                f.truncate(start + len(raw[name]))
+            if table:
+                subprocess.run(["sfdisk", "-q", image], input=f"label: dos\nstart=2048, size={len(raw[name]) // 512}, type=7\n", text=True, check=True)
+            with open(image, "r+b") as f:
+                f.seek(start)
+                f.write(raw[name][:end])
+                f.truncate(start + end)
+            what = f"{name}, {'with' if table else 'without'} a table"
+            n.sh("dmesg -c > /dev/null")
+            at, j, told = usb_after(n, lambda: n.plug_stick(image, serial="LONG"), 600)
+            said = n.sh("dmesg | grep -A1 -E 'beyond end|exFAT-fs|ntfs3|not proven' | head -12 || true")
+            missing = usb_honest(n, name, files, told, what)
+            note(what, f"{missing} files missing. {told['text'][:160]}")
+            print(said, flush=True)
+            check(missing, f"{what}: nothing is missing, so this shows nothing")
+            # exFAT does not open such a folder at all, so it has a name in the message. NTFS does
+            check("beyond end of device" in said or name == "EXFAT" and "DCIM" in told["text"], f"{what}: nothing behind the end was read, so this shows nothing: {said}")
+            check(not told["ok"], f"{what}: {j} {told}")
+            n.pull_stick(at)
+            n.sh(f"rm -rf '{COPIES}/{name}'")
+
+
 def ntfs_mark(image, name, tag, data=b"", empty=False, flags=0):
     """Gives a file on NTFS a mark as Windows does ("reparse point"). empty: its content is not on the disk any more"""
     with open(image, "r+b") as f:
