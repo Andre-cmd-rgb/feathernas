@@ -1,4 +1,4 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 exec > /dev/kmsg 2>&1
-exec /usr/lib/feather/torrents ended "$1"
+exec /usr/lib/feather/torrents ended "$1" "$2"
