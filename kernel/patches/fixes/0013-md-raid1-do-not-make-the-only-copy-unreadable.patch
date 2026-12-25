@@ -22,9 +22,13 @@ the error, and do not take writes any more, as it already is when the
 last device refuses too much (MD_BROKEN). Throw out no device for it:
 none is better than the other, and later one of them would come back as
 an outdated one. After the next start the journal is replayed over the
-old content, as after a power cut. The devices may differ in the place
-that was refused, because each may have taken a part. A comparison of
-the array finds that.
+old content, as after a power cut.
+
+The devices may differ in the place that was refused, because each may
+have taken another part. So mark it as dirty in the bitmap, and the array
+as not in sync from there on. The next start evens it out, also after a
+power cut, and also if one of the devices only comes back later. Not
+before that: a resync that cannot write notes bad blocks as well.
 
 Entries for a write that another device has taken stay.
 
@@ -33,10 +37,27 @@ two devices in sync was found in the review.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
+diff --git a/drivers/md/md.c b/drivers/md/md.c
+--- a/drivers/md/md.c
++++ b/drivers/md/md.c
+@@ -10075,8 +10075,11 @@
+ 		return true;
+ 	}
+ 
+-	/* Check if resync is in progress. */
+-	if (mddev->resync_offset < MaxSector) {
++	/* Check if resync is in progress. Not while the devices refuse writes:
++	 * what a resync cannot write is noted as bad.
++	 */
++	if (mddev->resync_offset < MaxSector &&
++	    !test_bit(MD_BROKEN, &mddev->flags)) {
+ 		remove_spares(mddev, NULL);
+ 		set_bit(MD_RECOVERY_SYNC, &mddev->recovery);
+ 		clear_bit(MD_RECOVERY_RECOVER, &mddev->recovery);
 diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
 --- a/drivers/md/raid1.c
 +++ b/drivers/md/raid1.c
-@@ -2574,6 +2574,35 @@
+@@ -2574,6 +2574,46 @@
  	md_done_sync(conf->mddev, s, 1);
  }
  
@@ -53,9 +74,12 @@ diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
 +
 +/* So the writer gets an error, and the array does not take writes any more
 + * until the next start. No device is thrown out: none is better than another
-+ * one, and later it would come back as an outdated one.
++ * one, and later it would come back as an outdated one. But each may have
++ * taken another part. So the place counts as not in sync, and the next start,
++ * or a device that comes back, evens it out.
 + */
-+static void keep_old_content(struct r1conf *conf, struct md_rdev *rdev)
++static void keep_old_content(struct r1conf *conf, struct r1bio *r1_bio,
++			     struct md_rdev *rdev)
 +{
 +	struct mddev *mddev = conf->mddev;
 +
@@ -66,19 +90,28 @@ diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
 +	if (!test_and_set_bit(MD_BROKEN, &mddev->flags))
 +		pr_crit("md/raid1:%s: no device takes this write, no more writes.\n",
 +			mdname(mddev));
++	if (md_bitmap_enabled(mddev, false)) {
++		int shift = ilog2(mddev->bitmap_info.chunksize) - SECTOR_SHIFT;
++
++		mddev->bitmap_ops->dirty_bits(mddev, r1_bio->sector >> shift,
++				(r1_bio->sector + r1_bio->sectors - 1) >> shift);
++	} else if (r1_bio->sector < mddev->resync_offset) {
++		mddev->resync_offset = r1_bio->sector;
++	}
 +	set_bit(MD_RECOVERY_INTR, &mddev->recovery);
 +}
 +
  static void handle_write_finished(struct r1conf *conf, struct r1bio *r1_bio)
  {
  	int m, idx;
-@@ -2592,7 +2621,9 @@
+@@ -2592,7 +2632,10 @@
  			 * errors.
  			 */
  			fail = true;
 -			if (!narrow_write_error(r1_bio, m))
 +			if (nobody_has_it(r1_bio, conf->mirrors[m].rdev))
-+				keep_old_content(conf, conf->mirrors[m].rdev);
++				keep_old_content(conf, r1_bio,
++						 conf->mirrors[m].rdev);
 +			else if (!narrow_write_error(r1_bio, m))
  				md_error(conf->mddev,
  					 conf->mirrors[m].rdev);
