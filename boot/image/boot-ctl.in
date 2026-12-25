@@ -145,8 +145,11 @@ need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started
 # sees to it that it begins again later. Its number is in the file. A "dd" that still writes holds the lock as well
 LOCK=/run/feather/boot-ctl.lock
 AGAIN= # not empty: a copy was stopped, or the disks have changed, so there may be one to make
+STOPPED= FILLS= # only for "spare": somebody has stopped it, and the process that is just writing
 ended() {
 	$BB rm -rf "$T"
+	# Not where the signal is handled: in the middle of a command the words would go wherever its output goes
+	[ -z "$STOPPED" ] || echo "the second copy of this version is stopped: another boot-ctl has to write"
 	# Not in a trial: "good" has not been there then. And "spare" itself looks whether there is something to do
 	[ -z "$AGAIN" ] || [ ! -e /run/feather/confirmed ] || spare_later
 }
@@ -280,7 +283,7 @@ fill() { # DISK SLOT: $T/copy without its first sector, in pieces, so that other
 		$BB dd if="$T/copy" of="$T/part" bs=512 skip=$p count=$n 2> /dev/null
 		disk_put "$1" $(($(at SLOT "$2") + p)) $n "$T/part" "image $2" > /dev/null
 		p=$((p + n))
-		$BB sleep "${SPARE_PAUSE:-1}"
+		$BB sleep "${SPARE_PAUSE:-1}" 7>&- # whoever has stopped us need not wait for the end of the pause
 	done
 }
 
@@ -302,7 +305,7 @@ spare() {
 			return 0
 		fi
 		echo $$ > $LOCK
-		trap 'echo "the second copy of this version is stopped: another boot-ctl has to write"; exit 1' 15
+		trap 'STOPPED=1; [ -z "$FILLS" ] || kill "$FILLS" 2> /dev/null; exit 1' 15
 	}
 	local o d look= empty= full= ok= bad=
 	o=$(other "$RUN")
@@ -333,7 +336,13 @@ spare() {
 		for d in $empty $full; do info_put "$d" "$o" 1 0; mark "$d" "$o" FN2+; done
 		return
 	fi
-	for d in $empty; do (fill "$d" "$o") && ok="$ok $d"; done
+	for d in $empty; do
+		# In the background, because a shell hears a signal only when the command in front has ended, and others wait 30 s at most
+		fill "$d" "$o" &
+		FILLS=$!
+		wait $FILLS && ok="$ok $d"
+		FILLS=
+	done
 	fresh $ok
 	empty=$ok ok=
 	for d in $empty; do
