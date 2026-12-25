@@ -591,10 +591,14 @@ pub enum Ruled {
     Only,
 }
 
-/// The folders with rules that the last question was about: their numbers on the disk, and when they were asked about, in nanoseconds.
+/// Which folder this is: the disk, the number there, and `Stat::id`. As soon as a folder is deleted, the next new one can get its number,
+/// but not its time of birth
+type Key = (u64, u64, u64);
+
+/// The folders with rules that the last question was about, and when they were asked about, in nanoseconds.
 /// It is only in memory: after a restart the question comes once more
 #[derive(Default)]
-pub struct Asked(Vec<(u64, u64, i64)>);
+pub struct Asked(Vec<(Key, i64)>);
 
 const ASKED: &str = "/run/feather/bin-asked";
 
@@ -615,27 +619,41 @@ impl Asked {
         }
         let one = |l: &str| {
             let mut w = l.split(' ');
-            Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?))
+            let mut n = || w.next()?.parse::<u64>().ok();
+            Some(((n()?, n()?, n()?), n()?.try_into().ok()?))
         };
         Asked(l.filter_map(one).collect())
     }
 
     fn write(&self, env: &Env) -> Res<()> {
-        let all: String = self.0.iter().map(|(d, i, at)| format!("{d} {i} {at}\n")).collect();
+        let all: String = self.0.iter().map(|((disk, number, id), at)| format!("{disk} {number} {id} {at}\n")).collect();
         env.write(ASKED, &format!("{}\n{all}", times(env).1), 0o600, None)
     }
 }
 
-/// Number on the disk, and when it was changed or moved for the last time
+/// Without a time of birth `Stat::id` is 0. Then the number counts alone, together with the time of the question: a new folder has changed
+/// after that. Else such a folder could never be deleted, the question would come again and again
+#[cfg(target_os = "linux")]
+fn key(dir: &fs::File) -> Option<Key> {
+    let s = stat_open(dir).ok()?;
+    Some((u64::from(s.dev.0) << 32 | u64::from(s.dev.1), s.ino, s.id()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn key<T>(_: &T) -> Option<Key> {
+    None
+}
+
+/// When it was changed or moved for the last time, in nanoseconds
 #[cfg(unix)]
-fn id(m: &fs::Metadata) -> (u64, u64, i64) {
+fn changed(m: &fs::Metadata) -> i64 {
     use std::os::unix::fs::MetadataExt;
-    (m.dev(), m.ino(), m.ctime() * 1_000_000_000 + m.ctime_nsec())
+    m.ctime() * 1_000_000_000 + m.ctime_nsec()
 }
 
 #[cfg(not(unix))]
-fn id(_: &fs::Metadata) -> (u64, u64, i64) {
-    (0, 0, i64::MAX)
+fn changed(_: &fs::Metadata) -> i64 {
+    i64::MAX
 }
 
 /// What `empty` may do and has done
@@ -659,10 +677,9 @@ pub struct Emptied {
 impl Emptied {
     /// Stays, and the next question names it
     #[cfg(unix)]
-    fn stays(&mut self, name: &std::ffi::OsStr, m: &fs::Metadata) {
-        let (dev, ino, _) = id(m);
+    fn stays(&mut self, name: &std::ffi::OsStr, key: Option<Key>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
-        self.ask.0.push((dev, ino, now));
+        self.ask.0.extend(key.map(|k| (k, now)));
         self.with_rules.push(name.to_string_lossy().into_owned());
     }
 
@@ -705,11 +722,11 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     let only = done.ruled == Ruled::Only;
     let around = done.inside;
     if own && around.is_none() {
-        let (dev, ino, changed) = id(&m);
-        let asked = done.asked.0.iter().find(|a| (a.0, a.1) == (dev, ino) && changed < a.2).map(|a| a.2);
+        let key = key(&_held);
+        let asked = done.asked.0.iter().find(|a| Some(a.0) == key && changed(&m) < a.1).map(|a| a.1);
         #[cfg(unix)]
         if done.ruled == Ruled::Stay || only && asked.is_none() {
-            done.stays(dir.file_name().unwrap_or_default(), &m);
+            done.stays(dir.file_name().unwrap_or_default(), key);
             return Ok(());
         }
         done.inside = asked.or(Some(i64::MAX));
@@ -723,7 +740,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         // It came here after the question
-        if only && done.inside.is_some_and(|at| id(&m).2 >= at) {
+        if only && done.inside.is_some_and(|at| changed(&m) >= at) {
             continue;
         }
         if m.is_dir() {
@@ -751,8 +768,11 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
             match fs::remove_dir(&p) {
                 Ok(()) => done.gone += 1,
                 #[cfg(unix)]
-                Err(_) if only && own && done.inside.is_none() && !done.ask.0.iter().any(|a| (a.0, a.1) == (id(&m).0, id(&m).1)) => {
-                    done.stays(&e.file_name(), &m);
+                Err(_) if only && own && done.inside.is_none() => {
+                    let key = hold(&p).ok().and_then(|(f, _)| key(&f));
+                    if !done.ask.0.iter().any(|a| Some(a.0) == key) {
+                        done.stays(&e.file_name(), key);
+                    }
                 }
                 Err(_) => {}
             }
