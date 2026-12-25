@@ -1982,7 +1982,7 @@ class Loads:
     def __init__(self, s, name, odd=False):
         import http.server
         from swarm import Swarm
-        self.s, self.odd, self.offer = s, odd, {}
+        self.s, self.odd, self.offer, self.key = s, odd, {}, None
         offer = self.offer
         # Nothing is loaded with less than 5 GB free
         n = self.n = s.new_mirror(name, size=14 << 30)
@@ -2016,6 +2016,9 @@ class Loads:
         self.s.again([self.s.a, self.s.b], neighbour=False, host=True, args=wan, odd=self.odd)
         # 13 GB of nothing need not be copied to the other disk
         self.n.sh("ip addr add 198.51.100.15/24 dev eth1; ip link set eth1 up; echo frozen > /sys/block/md0/md/sync_action")
+        # After a start it knows only the key of the real releases again, and has refused the part of the tests
+        if self.key:
+            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 20 restart torrents")
         # Another start has other ports, and has forgotten who was signed in
         self.b.__init__(self.n)
         if not first:
@@ -2066,7 +2069,8 @@ class Loads:
         """With the way that nobody can choose on the page yet"""
         self.n.sh("echo open > /etc/feather/torrents.network; " + CTL + "torrents publish")
         self.offer["/feathernas-torrents.part"] = torrents_part(self.s, "2027.01.01")
-        self.n.sh(f"echo {open(os.path.join(self.s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")
+        self.key = open(os.path.join(self.s.work, "sign.key.pub")).read()
+        self.n.sh(f"echo {self.key} > /etc/feather-update.pub")
         self.ok(do="on")
         self.until(lambda: self.view()["state"] == "on", 120, "switched on")
 
@@ -2094,7 +2098,7 @@ def downloads(s):
     # Signed by somebody else, then an update in place of a part, then the real one
     n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
     offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
-    pub = open(os.path.join(s.work, "sign.key.pub")).read()
+    pub = w.key = open(os.path.join(s.work, "sign.key.pub")).read()
     ok(do="on")
     until(lambda: view()["state"] == "failed" and "not from featherNAS" in view()["text"], 60, "a part with a wrong signature")
     # The program is not there yet, but a link can wait for it. A file cannot, and what is removed does not come back
@@ -2315,7 +2319,8 @@ def downloads_disk(s):
     time.sleep(40)
     e = w.one(u)
     check(e["state"] not in ("ready", "shared"), f"ready on a disk that takes nothing: {e}")
-    note("The last disk refuses to be written", f"{w.view()['state']}, the download: {e['state']} {e['error']}")
+    said = n.sh("dmesg | grep -c 'download was not taken\\|stays outside\\|has stopped a download' || true")
+    note("The last disk refuses to be written", f"{w.view()['state']}, the download: {e['state']} {e['error']}, {said} lines in the log")
     check(sha_of(n, "/srv/data/Downloads/One disk is enough.bin") == hashlib.sha256(t.data).hexdigest(), "what was there before cannot be read any more")
     # The disk takes everything again after a restart. The download goes on, and what it had is checked first
     n.fault(1)
