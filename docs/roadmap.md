@@ -28,6 +28,17 @@ Small things that are known and were left for later. The [guide](guide.md) says 
 - **The time zone.** Times in the messages of the NAS and in the names of USB copies are world time (UTC). Nothing on the page sets another one.
 - **The log as a download**, without names. Today only somebody with SSH gets it, and a published version has no SSH.
 - **A link to the guide** on the page of the NAS.
+- **Two sets of files:** if the disks in the NAS come from two different systems, the page should ask which one to go on with. Today it takes the first
+  one, and the guide says to take the other disk out before.
+- **Settings and files of the same day:** after both disks were used alone, the files are those of the disk that was used last, and the settings those
+  that were changed last. Usually that is the same disk. If it is not, the page should say so.
+- **Put back for others:** each person puts back their own deleted files, and only the owner those of somebody else. Perhaps whoever may change
+  a folder should be able to do that as well.
+- **Finished downloads** can be removed together with their files in every folder, also in one without a recycle bin.
+- **A NAS that hangs for more than two seconds** just when somebody signs in to a folder says "wrong password", although the password is right.
+  A second try works. It should say that it is busy. Seen in the emulator only.
+- **More tests:** the five presses while something is being loaded, both disks gone while the VPN is on, and a new part for downloads while the
+  old one is working.
 
 ## Later, if it stays small
 - Warnings by e-mail or on the phone
