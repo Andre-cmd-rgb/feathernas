@@ -30,6 +30,9 @@ pub const CLAIM: &str = "/run/feather/claim";
 pub const CLAIM_SECONDS: u64 = 300;
 /// Exists while a new address waits for its first visitor
 const TRIAL: &str = "/run/feather/network.good";
+/// The kernel's file server ends all connections of the person whose name is written here. After that, nothing of them is under way
+/// any more
+const END: &str = "/sys/class/ksmbd-control/end_sessions";
 const SHORT: Duration = Duration::from_secs(20);
 
 pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
@@ -163,8 +166,17 @@ fn load(env: &Env) -> Res<Conf> {
     Ok(c)
 }
 
-/// Changes the settings of ksmbd and tells it to read them again.
+/// Changes the settings of ksmbd and tells it to read them again. Whoever can do less now is disconnected.
 fn edit(env: &Env, change: impl FnOnce(&mut Conf, &[String]) -> Res<()>) -> Res<String> {
+    let (warn, lost) = edit_only(env, change)?;
+    if lost.is_empty() {
+        return Ok(warn);
+    }
+    disconnect(env, &lost, true).map(|()| String::new())
+}
+
+/// The same without the last step. The caller has to disconnect the people that come back.
+fn edit_only(env: &Env, change: impl FnOnce(&mut Conf, &[String]) -> Res<()>) -> Res<(String, Vec<String>)> {
     let mut c = load(env)?;
     let before = c.clone();
     let users = users(env);
@@ -176,7 +188,55 @@ fn edit(env: &Env, change: impl FnOnce(&mut Conf, &[String]) -> Res<()>) -> Res<
     if c != before {
         env.write(CONF, &c.text(), 0o644, None)?;
     }
-    Ok(reload(env))
+    Ok((reload(env), shares::lost(&shares::list(&before, &users), &shares::list(&c, &users))))
+}
+
+/// Ends all connections of these people, and nobody else's. When this returns, nothing that they have asked for is still being read
+/// or written. What they do next counts by the new rules.
+///
+/// `accounts`: accounts or shares have changed, so the file server has to know the new ones first. Else somebody could sign in
+/// again with the old ones right after. If any of this is not certain, the whole file server starts again, for everybody.
+pub fn disconnect(env: &Env, who: &[String], accounts: bool) -> Res<()> {
+    if who.is_empty() || !env.has("/run/ksmbd.lock") {
+        return Ok(());
+    }
+    // "sharing" asks it for its folders. It answers that only after it has read everything that was changed before
+    let knows = || !accounts || (reload(env).is_empty() && env.run("sharing", &[], SHORT).is_some_and(|r| r.ok()));
+    let end = |name: &String| match fs::write(env.path(END), name) {
+        Ok(()) => true,
+        Err(e) => {
+            feather_common::log!("feather-ctl: {name} is still connected: {e}");
+            false
+        }
+    };
+    if env.has(END) && knows() && at_once(who, end) {
+        return Ok(());
+    }
+    // Stored first: this takes a moment, and if it does not work, the NAS is to be restarted. The old rights must not be back then
+    keep(env);
+    // The kernel waits for the last request of everybody. One that hangs can take 35 s, and "sv" alone gives up after 7
+    if env.run("sv", &["-w", "45", "restart", "ksmbd"], Duration::from_secs(50)).is_some_and(|r| r.ok()) {
+        return Ok(());
+    }
+    Err(format!("The change is saved, but {} may still be connected. Restart the NAS to be sure.", who.join(", ")).into())
+}
+
+/// Does this for everybody at the same time: it can take seconds for one of them, and nobody else shall go on for that long.
+/// True if it is true for all.
+pub fn at_once(who: &[String], what: impl Fn(&String) -> bool + Sync) -> bool {
+    let what = &what;
+    std::thread::scope(|s| {
+        let all: Vec<_> = who.iter().map(|name| std::thread::Builder::new().spawn_scoped(s, move || what(name))).collect();
+        // Every result, not only those up to the first failure
+        let done: Vec<bool> = all.into_iter().map(|t| t.is_ok_and(|t| t.join().unwrap_or(false))).collect();
+        done.iter().all(|d| *d)
+    })
+}
+
+/// A change and the `disconnect` after it. If the change has failed, that is what the page has to say.
+pub fn both(change: Res<String>, ended: Res<()>) -> Res<String> {
+    let said = change?;
+    ended.map(|()| said)
 }
 
 fn reload(env: &Env) -> String {
@@ -586,7 +646,8 @@ fn user_passwd(env: &Env, name: &str, pw: &str) -> Res<String> {
         return Err("This is your own login. Change its password under Settings.".into());
     }
     adduser(env, "-u", name, Some(pw))?;
-    Ok(reload(env))
+    // Whoever knows only the old one is out
+    disconnect(env, &[name.to_string()], true).map(|()| String::new())
 }
 
 fn user_remove(env: &Env, name: &str) -> Res<String> {
@@ -598,20 +659,16 @@ fn user_remove(env: &Env, name: &str) -> Res<String> {
         return Err(NO_KSMBD.into());
     }
     // First out of the shares: ksmbd.adduser keeps a user that a share still names
-    edit(env, |c, _| shares::forget_user(c, name))?;
-    adduser(env, "-d", name, None)?;
-    if users(env).iter().any(|u| u == name) {
-        return Err("File sharing did not remove the person.".into());
-    }
-    apply_people(env)?;
-    // Stored before the connections end: this takes a moment, and if it does not work, the NAS is to be restarted.
-    // The person must not be back then
-    keep(env);
-    // Somebody who is signed in would stay so, with the old rights. Only a restart ends the connections
-    if env.has("/run/ksmbd.lock") && !env.run("sv", &["restart", "ksmbd"], SHORT).is_some_and(|r| r.ok()) {
-        return Err(format!("{name} is removed, but may still be connected. Restart the NAS to be sure.").into());
-    }
-    Ok(String::new())
+    edit_only(env, |c, _| shares::forget_user(c, name))?;
+    let gone = adduser(env, "-d", name, None).and_then(|()| {
+        if users(env).iter().any(|u| u == name) {
+            return Err("File sharing did not remove the person.".into());
+        }
+        apply_people(env).map(|_| String::new())
+    });
+    // Also if that has failed: the folders are closed to them already
+    let ended = disconnect(env, &[name.to_string()], true);
+    both(gone, ended)
 }
 
 // --- The page's own login --------------------------------------------------------------------
@@ -669,11 +726,15 @@ fn admin_setup(env: &Env, name: &str, proof: &str, pw: &str) -> Res<String> {
         }
     }
     also_for_files(env, name, pw)?;
-    store_admin(env, name, pw)?;
-    for f in [CODE, CLAIM] {
-        let _ = fs::remove_file(env.path(f));
+    let stored = store_admin(env, name, pw).map(|()| String::new());
+    if stored.is_ok() {
+        for f in [CODE, CLAIM] {
+            let _ = fs::remove_file(env.path(f));
+        }
     }
-    Ok(String::new())
+    // After "admin reset" the name can be there already, and has a new password now
+    let ended = disconnect(env, &[name.to_string()], true);
+    both(stored, ended)
 }
 
 fn button_pressed(env: &Env) -> bool {
@@ -696,8 +757,10 @@ fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
     names::admin_password(new)?;
     let name = check_admin(env, old)?;
     also_for_files(env, &name, new)?;
-    store_admin(env, &name, new)?;
-    Ok(String::new())
+    let stored = store_admin(env, &name, new).map(|()| String::new());
+    // The new one counts for the folders in any case
+    let ended = disconnect(env, &[name], true);
+    both(stored, ended)
 }
 
 /// Shows the setup code and makes one if needed. Only for root on the NAS itself.
