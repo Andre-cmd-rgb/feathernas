@@ -37,6 +37,7 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 KINDS = [
     # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
     ("installer", r"boot/qts/|docs/install\.md$"),
+    ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
     # Not in the image, and no test of the emulator reads them
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
@@ -67,7 +68,7 @@ APART = {"from_four_new", "from_four_used", "update_between"}
 FROM_SCRATCH = {"setup", "smb", "degraded"}
 # These wait in real time or do one thing very often. On try/ and in a pull request they get a run of their own (long.yml), which a new
 # push does not end. On main, in a release and for a fork they are in the same run as all others
-LONG = {"way_back", "fifteen_minutes", "idle", "idle_new", "many_files", "sleep"}
+LONG = {"flash_setup", "flash_setup_cuts", "flash_later_cuts", "way_back", "fifteen_minutes", "idle", "idle_new", "many_files", "sleep"}
 TESTS = {
     "no_disks": (125, "boot settings network web start"),
     "built_in_key": (43, "settings"),
@@ -139,6 +140,12 @@ TESTS = {
     "update": (583, "boot disks settings update start"),
     "update_server": (330, "update web settings"),
     "update_between": (340, "boot settings update shares"),
+    "flash_copies": (560, "boot settings update start web"),
+    "flash_cuts": (420, "boot settings update start"),
+    "flash_setup": (1500, "boot disks settings start web"),
+    "flash_broken": (900, "boot disks settings start web"),
+    "flash_setup_cuts": (1200, "boot disks settings start"),
+    "flash_later_cuts": (1300, "boot disks settings start"),
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
     "board": (258, "board web"),

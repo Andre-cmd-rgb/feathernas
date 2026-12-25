@@ -252,6 +252,8 @@ impl Sys {
             // The notes are in both lists, for pages that do not know the second one
             "alerts": Json::Arr(alerts.into_iter().chain(notes.iter().cloned()).collect()),
             "notes": Json::Arr(notes),
+            // Only if the system lives in the flash memory: "1 good", "2 damaged", "sda good", see flash-ctl
+            "copies": read_small(&self.root.join("run/feather/copies"), 1000).map_or(Json::Null, |t| Json::Arr(t.lines().take(9).map(Json::str).collect())),
             "job": self.json("job"),
             "rev": Json::Str(self.revision(&arrays)),
         }
@@ -415,7 +417,10 @@ mod tests {
             put(&format!("sys/block/{d}/size"), "1953525168\n");
             put(&format!("sys/block/{d}/device/model"), &format!("{m}\n"));
         }
+        assert_eq!(s.live(1).get("copies"), &Json::Null);
+        put("run/feather/copies", "1 good\n2 damaged\nsda good\n");
         let l = s.live(1);
+        assert_eq!(l.get("copies").items(), [Json::str("1 good"), Json::str("2 damaged"), Json::str("sda good")]);
         assert_eq!(l.get("alerts").items(), [Json::str("Disk 1 is failing."), Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
         assert_eq!(l.get("notes").items(), [Json::str("Files may be missing."), Json::str("The NAS restarted by itself.")]);
         let n = s.numbers();

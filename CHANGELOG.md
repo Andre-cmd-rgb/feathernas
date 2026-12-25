@@ -149,6 +149,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - The page warns if the NAS has not been able to look for updates for two weeks.
 - If the NAS gets an answer about updates but finds no published version, the page says that, and not that the NAS needs internet.
 - File sharing, the page and the list of files are started again when they hang.
+- **The system can live in the flash memory, twice**, so that the NAS starts without a disk and a disk that hangs cannot stop the start. Not for
+  use yet: no real NAS has done it. `flash-ctl check` only reads and says what is missing. [More](boot/docs/stage2-flash.md)
 
 ### Network and clock
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was

@@ -29,7 +29,8 @@ So on a new installation unconfirmed starts go: first choice, second choice, QTS
 on they go: first, second, first, second, ... **Neither crashes nor power cuts bring QTS then.** As a
 rescue system it asks for no password before it erases a disk, so it should only come when somebody wants it.
 
-**The way in for the owner, if both versions are broken:** pull out both disks and switch the NAS on. Without disks U-Boot has
+**The way in for the owner, if both versions are broken** (not with [our system in the flash memory](stage2-flash.md#with-the-system-in-the-flash-memory-what-is-different),
+which has taken the place of QTS): pull out both disks and switch the NAS on. Without disks U-Boot has
 nothing else, and starts QTS from the flash memory. That needs only hands at the NAS. With QTS running, put the disks back and give them a good image, see
 [the installation](../../docs/install.md#if-an-installed-nas-no-longer-starts).
 
