@@ -50,6 +50,15 @@ fn question(word: Word, at: &Spot) -> Ask {
     Ask { word, share: at.share.clone().into_bytes(), path: at.inside(), ..Default::default() }
 }
 
+fn flag(how: How) -> u8 {
+    match how {
+        How::New => how::NEW,
+        How::Replace => how::REPLACE,
+        How::Gone => how::GONE,
+        How::Both => how::BOTH,
+    }
+}
+
 fn entry(f: feather_common::files::Found) -> Entry {
     Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, rights: None }
 }
@@ -349,11 +358,11 @@ impl Store for NasFiles {
         }
     }
 
-    fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>> {
         let up = Spot { share: at.share.clone(), path: at.path[..at.path.len().saturating_sub(1)].to_vec() };
         let mut file = None;
         let name = at.path.last().cloned().unwrap_or_default();
-        let old = self.ask(&Ask { number: size, names: vec![name], ..question(Word::New, &up) }, None, &mut |t, _| {
+        let old = self.ask(&Ask { flag: flag(how), number: size, names: vec![name], ..question(Word::New, &up) }, None, &mut |t, _| {
             file = t.file();
             true
         })?;
@@ -401,14 +410,8 @@ impl Write for Arrives<'_> {
 
 impl Arriving for Arrives<'_> {
     fn finish(self: Box<Self>, how: How, time: Option<i64>) -> Res<Done> {
-        let flag = match how {
-            How::New => how::NEW,
-            How::Replace => how::REPLACE,
-            How::Gone => how::GONE,
-            How::Both => how::BOTH,
-        };
         // -1 is not a time for the helper
-        let ask = Ask { flag, number: time.unwrap_or(-1) as u64, names: vec![self.old.clone()], ..question(Word::Finish, &self.at) };
+        let ask = Ask { flag: flag(how), number: time.unwrap_or(-1) as u64, names: vec![self.old.clone()], ..question(Word::Finish, &self.at) };
         let up = Spot { share: self.at.share.clone(), path: self.at.path[..self.at.path.len() - 1].to_vec() };
         match self.files.with_place(&up, || self.files.ask(&ask, Some(&self.file), &mut |_, _| true)) {
             Err(e) if e == TAKEN => Ok(Done::Taken),

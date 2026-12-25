@@ -759,7 +759,7 @@ fn replaces_only_what_was_there() {
     let n = Nas::new("mark");
     n.put("Documents/a", "old");
     let begin = |name: &str| {
-        let mut t = n.start(&Ask { number: 3, names: vec![name.into()], ..ask(Word::New, "Papers", "") }, None);
+        let mut t = n.start(&Ask { flag: how::GONE, number: 3, names: vec![name.into()], ..ask(Word::New, "Papers", "") }, None);
         let mark = all(&mut t).1.unwrap();
         let mut f = t.file().unwrap();
         f.write_all(b"new").unwrap();
@@ -779,6 +779,23 @@ fn replaces_only_what_was_there() {
     assert_eq!(n.text("Documents/b"), "was not there before");
     end("A", &begin("A")).unwrap();
     assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents")), ("new", vec!["a".to_string(), "b".into()]));
+}
+
+/// Windows shows both under one name and opens the same one for both
+#[test]
+fn capitals_in_a_large_folder() {
+    let n = Nas::new("capitals");
+    for i in 0..6000 {
+        n.put(&format!("Photos/many/a rather long name for a photo {i:05}.jpg"), "old");
+    }
+    let (name, small) = ("Photos/many/a rather long name for a photo 00007.jpg", "many/A RATHER long name for a photo 00007.JPG");
+    assert!(fs::metadata(n.at("Photos/many")).unwrap().len() > 128 * 1024 || !is_root(), "not large enough for this test");
+    assert_eq!(n.upload("Photos", small, b"new", how::REPLACE).unwrap(), "a rather long name for a photo 00007.jpg");
+    assert_eq!((n.text(name).as_str(), n.text(&name.replace("Photos", "Photos/Recycle bin")).as_str()), ("new", "old"));
+    let up = "many/a rather long name for a photo 00008.jpg";
+    assert_eq!(n.with_name(Word::Rename, "Photos", up, small).unwrap_err(), TAKEN);
+    assert_eq!(n.ask(&ask(Word::Folder, "Photos", small)).1.unwrap_err(), TAKEN);
+    assert_eq!(n.tree("Photos/many").len(), 6000);
 }
 
 /// A disk of its own with 2 MB. Needs root

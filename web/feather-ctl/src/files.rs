@@ -305,7 +305,8 @@ fn names(d: &Dir, mut each: impl FnMut(u8, &[u8]) -> bool) -> io::Result<()> {
     Ok(())
 }
 
-/// How a name is written that is there already, maybe in other letters
+/// How a name is written that is there already, maybe in other letters. In a large folder that takes a moment, so an upload of
+/// many new files goes without (`any_size`). The page has looked for all of their names before
 fn spelled(d: &Dir, name: &[u8], any_size: bool) -> io::Result<Option<Name>> {
     match d.stat(name) {
         Ok(_) => return Ok(Some(name.to_vec())),
@@ -467,7 +468,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::Folder => {
             changeable(path)?;
             let d = root.dir(up)?;
-            if let Some(name) = spelled(&d, name, false)? {
+            if let Some(name) = spelled(&d, name, true)? {
                 t.say(&Say::Entry(Found { dir: d.stat(&name)?.is_dir(), name, ..Default::default() }), None)?;
                 return Err(TAKEN.into());
             }
@@ -480,7 +481,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             let (new_up, new) = split(to);
             let (d, into) = (root.dir(up)?, root.dir(new_up)?);
             // Only other letters is fine, if it is the same file
-            if spelled(&into, new, false)?.is_some_and(|n| up != new_up || n != name || n == new) {
+            if spelled(&into, new, true)?.is_some_and(|n| up != new_up || n != name || n == new) {
                 return Err(TAKEN.into());
             }
             d.rename(name, &into, new)?;
@@ -535,7 +536,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return Err(NO_SPACE.into());
             }
             t.say(&Say::Sum(Sum::default()), Some(&d.unnamed(NEW_FILE)?))?;
-            Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, false)?.as_deref().unwrap_or(to)) })
+            Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, takes_place(a.flag))?.as_deref().unwrap_or(to)) })
         }
         Word::Finish => {
             changeable(path)?;
@@ -1085,16 +1086,21 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
 /// Gives a complete file its name. Until here nobody could see it. Returns when all of it is on the disk, because then
 /// somebody may delete the original
 fn finish(root: &Dir, path: &[u8], a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
-    let f = t.file().ok_or(DAMAGED)?;
+    let f = &t.file().ok_or(DAMAGED)?;
     let d = root.dir(split(path).0)?;
     // Before it takes the place of another one, which would be lost if the power failed right after that
-    if matches!(a.flag, how::REPLACE | how::GONE) {
+    if takes_place(a.flag) {
         f.sync_all()?;
     }
-    let name = arrive(root, &d, path, a, &f)?;
+    let name = arrive(root, &d, path, a, f)?;
     // With the journal of ext4, the first one writes the name as well
     f.sync_all().and_then(|()| d.sync())?;
     Ok(name)
+}
+
+/// The person was told that there is a file with this name, so it has to be found, however large the folder is
+fn takes_place(flag: u8) -> bool {
+    matches!(flag, how::REPLACE | how::GONE)
 }
 
 fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
@@ -1109,13 +1115,13 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
     }
     let old = match a.flag {
         how::BOTH => return Ok(Used::new(d)?.free(name, |n| d.name(f, n))?),
-        _ => spelled(d, name, false)?,
+        _ => spelled(d, name, takes_place(a.flag))?,
     };
     let Some(old) = old else {
         d.name(f, name)?;
         return Ok(name.to_vec());
     };
-    if !matches!(a.flag, how::REPLACE | how::GONE) {
+    if !takes_place(a.flag) {
         return Err(TAKEN.into());
     }
     if !d.stat(&old)?.is_file() {
