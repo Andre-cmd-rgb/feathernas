@@ -345,6 +345,7 @@ compared() {
 	local m stage places rest found last
 	m=/sys/block/md0/md stage='' places=0
 	[ ! -e $checked ] || read -r stage places rest < $checked
+	case $stage in *[!0-9]*) ;; *) stage='' ;; esac # up to version 2026.12.25 feather-ctl wrote only a time here
 	# Only a complete mirror, and nothing else going on
 	if [ "$(value $m/level) $(value $m/raid_disks) $(value $m/degraded) $(value $m/sync_action)" = "raid1 2 0 idle" ]; then
 		found=$(value $m/mismatch_cnt)

@@ -32,7 +32,7 @@ Start order does not matter. Without `ctl` the page says that the NAS is startin
 | `/etc/feather/setup-done` | empty, exists once the setup is finished |
 | `/etc/feather/network`, `/etc/hostname` | as in INTERFACES.md |
 | `/etc/feather/network.wanted` | an address that was chosen but not tried yet. `/etc/feather/network` changes only when the trial starts |
-| `/etc/feather/mirror-check` | time of the last mirror comparison |
+| `/etc/feather/mirror-checked` | time of the last mirror comparison. What it has found is in `mirror-check`, from the script `watch` |
 | `/etc/feather/look` | the look of the page |
 | `/etc/feather/people` | the number of each person, for folders with rules of their own |
 | `/etc/feather/claimed` | only while the first login is new, see INTERFACES.md |
