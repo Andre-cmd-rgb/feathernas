@@ -21,7 +21,7 @@ keys)
 	# build.sh watches itself
 	packages=$({ echo "$toolchain"
 		git -c safe.directory="$repo" ls-files -s rootfs |
-			grep -vE '	rootfs/(overlay/|old/|package/feather-tools/src/|.*\.md$|(image|sign|sizes|post-build|kernel-tree|versions)\.sh$|users\.txt$|update\.pub$)'; } | sha256sum | cut -c 1-20)
+			grep -vE '	rootfs/(overlay/|old/|package/feather-tools/src/|.*/tests?/|.*\.md$|(image|sign|sizes|post-build|kernel-tree|versions)\.sh$|users\.txt$|update\.pub$)'; } | sha256sum | cut -c 1-20)
 	echo "toolchain=$toolchain"
 	echo "packages=$packages"
 	;;
