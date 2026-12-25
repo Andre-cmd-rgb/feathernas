@@ -179,6 +179,14 @@ jobs:
         with:
           path: /root/feathernas/br
           key: toolchain-${{ steps.keys.outputs.toolchain }}
+      # Any branch keeps it as soon as it is finished: it takes the longest, and a new push may end the run before the packages are
+      - name: Compiler for the NAS from another branch
+        id: compiler
+        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN: toolchain-${{ steps.keys.outputs.toolchain }}
+        run: bash .github/scripts/shared.sh get "$TOOLCHAIN" | tee -a "$GITHUB_OUTPUT"
       - name: Downloads from last time
         id: downloads
         if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
@@ -220,11 +228,23 @@ jobs:
         if: ${{ steps.shared.outputs.web != 'true' }}
         run: bash .github/scripts/web.sh arm "$WEB_DIST"
       - name: Compiler for the NAS
-        if: ${{ steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        if: ${{ steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' && steps.compiler.outputs.toolchain != 'true' }}
         run: bash .github/scripts/buildroot.sh toolchain
       - name: Trim the compiler
-        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
-        run: bash .github/scripts/buildroot.sh trim
+        id: trim
+        if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' && steps.compiler.outputs.toolchain != 'true' }}
+        run: |
+          bash .github/scripts/buildroot.sh trim
+          bash .github/scripts/shared.sh put compiler toolchain
+          echo "new=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.trim.outputs.new == 'true' }}
+        with:
+          name: toolchain-${{ steps.keys.outputs.toolchain }}
+          path: compiler/toolchain.tar.zst
+          overwrite: true
+          compression-level: 0
+          retention-days: 14
       - name: Keep the compiler
         if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' && steps.toolchain.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
