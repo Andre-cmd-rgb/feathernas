@@ -11,7 +11,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
-- **Easier on small tablets and phones:** names of files have room, the question before deleting names every file in full, and with many
+- **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
   folders the names of the people stay in sight.
 - A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
   after signing in again in another tab, and says which file an upload has stopped at.
