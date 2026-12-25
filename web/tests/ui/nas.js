@@ -46,9 +46,12 @@ nas.restart = async time => {
 };
 // Downloads as in web/README.md: a test puts the answer here. null: a system without them. `load`: what was asked for, returns the answer
 nas.loads = null;
+nas.second = 200;
 nas.load = () => ({ ok: true, text: '' });
 window.fetch = async (url, o) => {
-	if (url === '/downloads.js') return { text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
+	// `second`: the status of its script, 0 if the NAS does not answer
+	if (url.startsWith('/downloads-') && nas.second !== 200) { asked.push('second'); if (!nas.second) throw new TypeError('Failed to fetch'); return { ok: false, status: nas.second, text: async () => '' }; }
+	if (url.startsWith('/downloads-')) return { ok: true, status: 200, text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
