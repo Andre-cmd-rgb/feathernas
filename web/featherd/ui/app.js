@@ -694,7 +694,7 @@ function frame() {
   // The list of files looks after itself, so that it does not lose its place
   if (!moved && now === 'folders') { folders(); return strip(); }
   page = now;
-  main.className = page === 'home' ? 'at-home' : '';
+  main.className = '';
   tick = [];
   setTitle(PAGES[page][0]);
   if (fresh || bar.host !== host()) {
@@ -950,6 +950,8 @@ function progress(cls) {
 const calm = () => { const v = flow.filter(f => f.cpu != null && f.at > live.ms - 13000).map(f => f.cpu); return v.length ? v.reduce((a, b) => a + b) / v.length : load(); };
 const whole = v => String(Math.round(v * 100)), cent = v => whole(v) + ' %', degrees = v => Math.round(v) + ' °C';
 const above = list => peak => list.find(t => t > peak) || list.at(-1);
+// Only for screen readers. Whoever sees the page sees that no warning is there
+const CALM = 'Nothing needs your attention';
 function home() {
   const top = h('div'), list = h('div', { class: 'alarms', hidden: true });
   let first;
@@ -957,9 +959,9 @@ function home() {
     const w = worries(), n = w.length;
     for (const t of notes()) w.push(['info', t, 'read']);
     if (conf?.update?.version) w.push(['info', 'An update is ready. ' + called(conf.update), 'settings']);
-    const key = JSON.stringify(w), up = 'The NAS has been on for ' + span(live?.up || 0) + '.';
-    if (key + up === first) return;
-    first = key + up;
+    const key = JSON.stringify(w);
+    if (key === first) return;
+    first = key;
     // What helps: another page, or for a note that it was read
     const go = (p, t) => p === 'read' ? button('OK', async () => {
       // Away at once. The NAS deletes it for all devices
@@ -974,12 +976,13 @@ function home() {
     }, '', { 'aria-label': 'OK, do not show this again' })
       : p === 'retry' ? button('Try again', () => { retry(inside().find(gaveUp)); }, '', { id: 'retry' })
         : p && h('a', { class: 'btn', href: '#' + p }, PAGES[p][0]);
-    const kind = n ? w[0][0] : 'good', sign = icon(kind, ''), fine = 'Everything is fine';
-    sign.classList.add('is-' + kind);
-    // One thing is said at the top, more get a line each
-    list.hidden = w.length < 2;
-    const [title, text] = !list.hidden ? [n > 1 ? n + ' things need your attention' : n ? 'One thing needs your attention' : fine, up] : n ? halves(w[0][1]) : [fine, w[0]?.[1] || up];
-    fill(top, head(title, text, list.hidden && w[0] && go(w[0][2], w[0][1]), sign));
+    // Without a warning this is a page like the others. One warning is the title, more get a card each, and so does what is only good to know
+    const alone = n === 1 && w.length === 1, sign = n > 0 && icon(w[0][0], '');
+    if (sign) sign.classList.add('is-' + w[0][0]);
+    main.classList.toggle('at-home', n > 0);
+    list.hidden = alone || !w.length;
+    const [title, text] = alone ? halves(w[0][1]) : [n > 1 ? n + ' things need your attention' : n ? 'One thing needs your attention' : 'Home', ''];
+    fill(top, head(title, text, alone && go(w[0][2], w[0][1]), sign), !n && h('p', { class: 'sr' }, CALM));
     fill(list, !list.hidden && w.map(([kind, t, p]) => {
       const [title, text] = halves(t);
       return h('section', { class: 'alarm is-' + kind }, icon(kind, '1.6rem'), h('div', {}, h('b', {}, title), text && h('small', {}, text)), go(p, t));
@@ -1010,8 +1013,8 @@ function home() {
       }, { high: above([.3, .5, .8, 1]), tag: whole, unit: ' %', say: cent }),
       ring('chip', 'Temperature', () => {
         if (!live?.chip) return null;
-        const t = inside().map(d => d.health?.temp).filter(Boolean);
-        return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: [t.length ? 'Disks ' + and(t.map(x => x + '°')) : 'Processor', !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) ? 'Look at the fan' : 'Fan is fine'] };
+        const d = inside().filter(d => d.health?.temp), fan = !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) && 'Look at the fan';
+        return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: fan ? [d.length ? 'Disks ' + and(d.map(x => x.health.temp + '°')) : 'Processor', fan] : d.length ? d.map(x => bayName(x) + ': ' + x.health.temp + '°') : ['Processor'] };
       }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: ' °C', say: degrees }, 80 / 90)),
     h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
       shares().length ? h('div', { class: 'rows' }, shares().slice(0, 4).map((f, n) => h('div', {}, h('span', { class: 'dir' }, pic('folders', 'fold')), h('a', { class: 'grow', id: 'folder-' + n, href: hashOf([f.name]) }, h('b', {}, f.name), h('small', {}, whoOpens(f))), copySign(address(f.name), 'copy-' + n))))
@@ -1167,7 +1170,7 @@ function disks() {
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
   const gone = all.find(gaveUp), fresh = all.find(d => free(d) && !gaveUp(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
-    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan)];
+    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
     : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
   const others = all.filter(d => d.bay > 2).map(tray);
@@ -1236,11 +1239,12 @@ function work(b, name) {
   return b;
 }
 
+const SAME = 'Both disks hold the same files.';
 function layout(scan) {
   if (!live?.volumes.length) return 'The disks are not available.';
   const a = live.arrays.find(x => isMirror(x) || x.level === 'raid0');
-  if (a?.work?.kind === 'resync' && !conf?.check) return 'Both disks are being made equal. When that is done, one can fail and you lose nothing.';
-  if (a && isMirror(a)) return a.working < a.places ? 'A mirror with one disk missing. There is only one copy of your files.' : 'Both disks hold the same files. One can fail and you lose nothing.';
+  if (a?.work?.kind === 'resync' && !conf?.check) return 'Both disks are being made equal. After that, one disk can fail.';
+  if (a && isMirror(a)) return a.working < a.places ? 'A mirror with one disk missing. There is only one copy of your files.' : SAME;
   if (a) return 'Big: both disks work as one. If one fails, everything is lost, so keep a copy somewhere else.';
   if (live.volumes.length > 1 || scan.mode === 'separate') return 'Separate: each disk has its own folders. If one fails, you lose what was on it.';
   return 'One disk. If it fails, you lose what is on it.';
@@ -1320,7 +1324,7 @@ function mirror() {
     await poll();
   }, 'quiet', { id: 'check' });
   const card = h('section', { class: 'card' }, h('div', { class: 'couple' }, s('svg', { viewBox: '0 0 64 46', 'aria-hidden': 'true' }, [[1, 1], [22, 13]].map(([x, y]) => s('rect', { x, y, width: 40, height: 32, rx: 7 }))),
-    h('div', {}, h('h2', {}, 'Mirror'), h('small', {}, 'Is compared every month by itself'))), rest, check, progress('busy'));
+    h('div', {}, h('h2', {}, 'Mirror'), h('small', {}, 'Is compared every month'))), rest, check, progress('busy'));
   tick.push(() => {
     const m = live.arrays.find(isMirror);
     rest.hidden = check.hidden = !!m?.work;
@@ -1611,7 +1615,7 @@ function drawRows() {
   rowsBox.style.height = n * F.H + 'px';
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
-    r[0] === 's' ? h('span', { class: 'dir' }, fileIcon(r)) : fileIcon(r), h('b', {}, safe(r[1])),
+    fileIcon(r), h('b', {}, safe(r[1])),
     r[0] === 's' ? [h('small', { class: 'who' }, faces(r[4]), h('span', {}, whoIn(r))), h('code', {}, address(r[1])), copySign(address(r[1]))] : h('small', { class: 'who' }, whoIn(r)), r[0] !== 's' && [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
@@ -1916,7 +1920,7 @@ const properties = all => dialog(all.length === 1 ? safe(all[0][1]) : what(all),
 function about(all, sheet) {
   stopCount?.abort();
   const r = all[0], one = all.length === 1, top = !F.path.length;
-  const big = (row, name, kind) => [h('span', { class: 'dir' }, fileIcon(row)), !sheet && h('h2', {}, name), h('p', { class: 'soft' }, kind)];
+  const big = (row, name, kind) => h('div', { class: 'named' }, fileIcon(row), h('div', {}, !sheet && h('h2', {}, name), kind && h('p', { class: 'soft' }, kind)));
   const list = l => h('dl', { class: 'facts' }, l.filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   if (!all.length) {
     const n = F.rows.filter(x => x[0] !== 'f').length, files = F.rows.length - n;
@@ -2289,7 +2293,8 @@ function settings() {
   tick.push(() => {
     const n = worries().length;
     on.textContent = live ? 'On for ' + span(live.up) : 'On';
-    mood.textContent = n ? (n > 1 ? n + ' things need' : 'One thing needs') + ' your attention' : 'Everything is fine';
+    mood.className = n ? 'soft' : 'sr';
+    mood.textContent = n ? (n > 1 ? n + ' things need' : 'One thing needs') + ' your attention' : CALM;
   });
   return [head('Settings'), h('div', { class: 'two settings' }, h('div', { class: 'col' },
     section('You',
