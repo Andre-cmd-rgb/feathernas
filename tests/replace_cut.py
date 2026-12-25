@@ -6,6 +6,7 @@ CASE: replace  a new disk is filled                       single  a single disk 
       back     a disk that was away comes back            setup   a new mirror
       resume   the filling goes on after a restart
 PREPARED: a folder made with "tests.py IMAGE --work WORK --prepare FOLDER", saves two minutes. Env: CUTS=8, how many moments at most.
+Needs 6 GB while it runs, and a short path for WORK (sockets).
 
 Every write that reaches the disks is recorded (odd_disk.py). md writes the superblocks of both disks at the same time, with the same number of
 events. For each such pair in which a role or a mark changes, the disks are made as they are if only one of the two was stored, in both
@@ -215,6 +216,8 @@ class Case:
     def cut(self, text, i, j):
         n, s = self.s.nas, self.s
         say("CUT", text)
+        # A full disk here looks like a broken disk of the NAS
+        check(shutil.disk_usage(n.work).free > 8 << 30, "less than 8 GB are free on this computer")
         disks = [Disk(f"{n.work}/cut{k}.img") for k in (0, 1)]
         for k, last in enumerate((i, j)):
             replay(self.records[k], f"{n.work}/base{k}", disks[k].path, last)
@@ -225,7 +228,7 @@ class Case:
             n.wait(lambda: s.status()["action"] == "idle", 300, 2)
             time.sleep(8)  # another half may be taken back a moment later
             n.wait(lambda: s.status()["action"] == "idle", 300, 2)
-            both = s.status()["missing"] == 0 and s.status()["state"] == "ok"
+            both = n.sh("cat /sys/block/md0/md/dev-*/state 2> /dev/null | grep -c in_sync || true") == "2"  # a single disk is not "missing" anything
             here = n.ssh(f"echo 3 > /proc/sys/vm/drop_caches; sha256sum {FILE}", seconds=200)[:64]
             repaired = "needs repair" in n.ssh("dmesg")
             end = s.status(), alerts(n).replace("\n", " ")
@@ -236,6 +239,13 @@ class Case:
         differ = different(*disks) if both else None
         there = self.name != "setup"  # is the file older than the cut?
         bad = both is None or repaired or bool(differ) or there and (here != self.want or not any(on) or both and not all(on))
+        if there and not any(on):  # the only copy is gone? Look at the old disk itself
+            at = f"{disks[0].path}?offset={half(disks[0])[0]}"
+            for q in (["debugfs", "-R", "ls -p /Files", at], ["e2fsck", "-fn", at]):
+                r = subprocess.run(q, capture_output=True, text=True, errors="replace")
+                say("  the old disk,", q[0], (r.stdout + r.stderr).strip()[:700].replace("\n", " / "))
+        for d in disks:
+            os.unlink(d.path)
         say("RESULT", "BAD" if bad else "ok", {"counts as complete": both, "file on the NAS": here == self.want, "file on disk 1, 2": on, "MB that differ": differ, "file system repaired": repaired}, end)
         return bad
 
@@ -265,6 +275,7 @@ def main():
     finally:
         if s.nas:
             s.nas.kill()
+            shutil.rmtree(s.nas.work, ignore_errors=True)  # 6 GB
     sys.exit(bool(bad))
 
 
