@@ -3193,10 +3193,14 @@ def no_dhcp(s):
     check(22 in near.scan("192.168.77.20", "192.168.77.1", [22]), "SSH does not answer at the DHCP address")
 
 
+# With its length in front: "feathernas-2" is another name
+OUR_NAME = b"\x0afeathernas\x05local"
+
+
 def knows_its_name(near, mine):
     """Does the NAS still answer to feathernas.local? With two addresses it took itself for another NAS and changed its name all the time"""
     q = struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"\x0afeathernas\x05local\0\0\x01\0\x01"
-    return all(near.ask_udp(mine[1], 5353, "224.0.0.251", 5353, q, emu.ip4(mine[0])) for _ in range(3))
+    return all(near.ask_udp(mine[1], 5353, "224.0.0.251", 5353, q, (OUR_NAME, emu.ip4(mine[0]))) for _ in range(3))
 
 
 @test("The cable flickers while the router is off: the NAS keeps its address, and gives it up when somebody else has it")
@@ -3285,7 +3289,7 @@ def not_found(near, me, pc):
              b'<wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To><wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>'
              b'<wsa:MessageID>urn:uuid:0a6dc791-2be6-4991-9af1-454778a1917a</wsa:MessageID></soap:Header><soap:Body><wsd:Probe><wsd:Types>wsdp:Device</wsd:Types>'
              b'</wsd:Probe></soap:Body></soap:Envelope>')
-    wrong = [] if near.ask_udp(pc, 5353, "224.0.0.251", 5353, q("feathernas.local"), emu.ip4(me), wait=2) else ["mDNS"]
+    wrong = [] if near.ask_udp(pc, 5353, "224.0.0.251", 5353, q("feathernas.local"), (OUR_NAME, emu.ip4(me)), wait=2) else ["mDNS"]
     wrong += [] if near.ask_udp(pc, 50123, "224.0.0.252", 5355, q("feathernas"), emu.ip4(me), wait=2) else ["LLMNR"]
     a = near.ask_udp(pc, 50124, "239.255.255.250", 3702, probe, b"ProbeMatches", wait=2)
     wrong += [] if a and a[0] == me else ["WS-Discovery"]
@@ -3467,7 +3471,7 @@ def late_internet(s):
     near = n.near
     # The neighbour is the DNS and the time server. It is silent, like a router whose line is not up yet
     near.mine.add("10.0.2.77")
-    n.sh("echo nameserver 10.0.2.77 > /etc/resolv.conf; sv restart time")
+    n.sh("echo nameserver 10.0.2.77 > /etc/resolv.conf; sv kill time")
     # The worst moment for it to come: right after the NAS has asked in vain
     time.sleep(200)
     asked = lambda: sum(u[3] == 53 for u in near.udp)
