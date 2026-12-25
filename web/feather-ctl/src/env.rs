@@ -122,9 +122,10 @@ impl Env {
         self.read("/proc/sys/kernel/random/boot_id").and_then(|t| t.split_whitespace().next().map(str::to_string)).unwrap_or_else(|| "-".into())
     }
 
-    /// Only one change at a time. The lock goes away with the returned file.
+    /// Only one change at a time. The lock goes away with the returned file. The one before may still store the settings, on two disks or in
+    /// two places of the flash memory. That is some seconds on the NAS, and up to 15 in the emulator.
     pub fn lock(&self) -> Res<File> {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(40);
         loop {
             if let Some(f) = self.try_lock("ctl")? {
                 return Ok(f);
