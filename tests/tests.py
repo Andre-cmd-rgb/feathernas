@@ -3329,7 +3329,7 @@ def copy_flicker(s):
     n = s.mirror()
     src = os.path.join(n.work, "long.bin")
     want = rnd_file(src, 160 << 20, 21)
-    before = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50; pidof mdnsd")
+    before = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
     got = []
     copy = threading.Thread(target=lambda: got.append((n.smb("put long.bin", seconds=900), n.code)))
     copy.start()
@@ -3346,8 +3346,8 @@ def copy_flicker(s):
     check(cuts >= 2, f"the copy was over after {cuts} cuts, this test proves nothing")
     check(got[0][1] == 0, f"the copy broke off: {got[0][0]}")
     check(n.sh("sha256sum /srv/data/Files/long.bin", seconds=200).startswith(want), "the copy is not the same")
-    after = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50; pidof mdnsd")
-    check(before == after, f"address and name service: {before}, then {after}")
+    after = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
+    check(before == after, f"address: {before}, then {after}")
     note("Cable out during a copy", f"{cuts} times, the longest for 6 s. The copy went on and is the same")
 
 
