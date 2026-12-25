@@ -174,7 +174,7 @@
         fill(line, now[1] === 'spin' ? h('i', { class: 'spin' }) : pic(now[1]), h('div', {}, h('b', {}, now[2]), now[3] && h('small', {}, now[3])), now[4]);
         if (had) (document.getElementById('line') || main).focus();
       }
-      const words = !takes() ? '' : !runs ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + speed(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') + '. ' : '') + 'Your PC can be off.';
+      const words = !takes() ? '' : !runs ? 'What you add waits, and starts by itself.' : (busy ? (busy > 1 ? busy + ' are' : 'One is') + ' loading with ' + speed(loads.down) + (busy > 1 ? ' together' : '') + (next ? ', ' + (next > 1 ? next + ' are' : 'one is') + ' waiting' : '') : '');
       if (sub.textContent !== words) sub.textContent = words;
       // Rows stay the same ones, so that nothing is lost while somebody uses them
       for (const [id, r] of rows) if (!l.some(d => d.id === id)) { const had = r.contains(document.activeElement); rows.delete(id); r.remove(); if (had) main.focus(); }
