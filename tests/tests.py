@@ -3884,8 +3884,10 @@ def board(s):
 @test("Buttons on the case: reset does nothing, the copy button copies a USB stick")
 def buttons(s):
     n = usb_nas(s, "never")
+    began = time.time()
     n.sh("cat > /tmp/buttons; chmod 755 /tmp/buttons; /tmp/buttons; sv restart board", data=emu.give_buttons())
     check(n.wait(lambda: "1 button device(s)" in n.sh("dmesg | grep 'started on' | tail -n 1"), 20), "the emulator has no buttons")
+    check(n.wait(lambda: "beep-short" in n.pic.since(began), 30), "no beep that says ready")  # it was started again
     began = time.time()
     n.press("f11")
     check(n.wait(lambda: "reset button pressed, nothing to do" in n.ssh("dmesg"), 20), "the reset button was not seen")

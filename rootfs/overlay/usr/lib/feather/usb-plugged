@@ -6,7 +6,12 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather
 exec 9> $run/usb-plugged.lock
-flock -w 30 9 || exit 0 # if the other one was just about to end
+i=0
+until flock -n 9; do # the other one may be just about to end
+	[ $i -lt 15 ] || exit 0
+	i=$((i + 1))
+	sleep 2
+done
 # A stick may be the reason why the NAS has crashed. It must not crash again and again because it is still plugged in
 if [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; then
 	case $(cat $run/last-end 2> /dev/null) in crash | hang)
