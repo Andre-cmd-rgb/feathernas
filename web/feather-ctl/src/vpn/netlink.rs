@@ -241,8 +241,9 @@ impl Route {
 
     /// Everything to `net/bits` goes to this interface, or nowhere if there is none.
     pub fn route(&self, net: Ipv4Addr, bits: u8, to: Option<u32>) -> io::Result<()> {
-        // Table main, made by an administrator. Scope link or everywhere, kind 1 = normal, 7 = unreachable
-        let (scope, kind) = if to.is_some() { (253, 1) } else { (0, 7) };
+        // Table main, made by an administrator. Kind 1 = normal, scope link. Kind 7 = unreachable, with the narrowest scope: a
+        // question for a neighbour on the same link passes over routes with a wider one
+        let (scope, kind) = if to.is_some() { (253, 1) } else { (254, 7) };
         let head = [libc::AF_INET as u8, bits, 0, 0, 254, 4, scope, kind, 0, 0, 0, 0];
         let mut m = Msg::new(NEWROUTE, ACK | CREATE | REPLACE, &head);
         if bits > 0 {

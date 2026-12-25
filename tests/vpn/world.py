@@ -109,6 +109,9 @@ def boxes():
     nat("router", "home", HOME)
     for name, *a in (("check", CHECK), ("tracker", TRACKER), ("partner", PARTNER), ("time", TIME)):
         box(name, *a)
+    for name in ("check", "tracker", "partner"):
+        # Who has ever sent something there, whatever it was
+        sh(f"ip netns exec {name} nft 'table ip guests {{ set from {{ type ipv4_addr; flags dynamic; }}; chain in {{ type filter hook input priority 0; iifname wan add @from {{ ip saddr }}; }}; }}'")
     for name, (addr, others_see) in RELAYS.items():
         box(name, addr, others_see)
         key = private(name)
@@ -121,9 +124,22 @@ def boxes():
            f"iifname wg0 ip daddr {{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }} ip daddr != {GATE} add @home {{ ip daddr }}; }}; }}'")
 
 
+def addresses(ns, table, name):
+    t = sh(f"ip netns exec {ns} nft list set ip {table} {name}")
+    return {x for e in re.findall(r"elements = {([^}]*)}", t) for x in re.findall(r"\d+\.\d+\.\d+\.\d+", e)}
+
+
 def private_seen():
-    t = "".join(sh(f"ip netns exec {r} nft list set ip inner home") for r in RELAYS)
-    return sorted({x for e in re.findall(r"elements = {([^}]*)}", t) for x in re.findall(r"\d+\.\d+\.\d+\.\d+", e)})
+    return sorted(set().union(*(addresses(r, "inner", "home") for r in RELAYS)))
+
+
+def forget():
+    """What was seen until now was meant to be"""
+    sh("rm -f /log/tracker /log/names /log/caught /log/check")
+    for r in RELAYS:
+        sh(f"ip netns exec {r} nft flush set ip inner home")
+    for x in ("check", "tracker", "partner"):
+        sh(f"ip netns exec {x} nft flush set ip guests from")
 
 
 def nat(ns, inner, address):
