@@ -76,7 +76,7 @@ bound | renew)
 	} > /dev/null
 	;;
 leasefail | nak)
-	[ "$1" != nak ] || rm -f /run/feather/lease # the router says that this address is not ours
+	[ "$1" != nak ] || give_up # the router says that this address is not ours
 	nobody
 	;;
 esac
