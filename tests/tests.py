@@ -50,8 +50,15 @@ def note(name, value):
     print(f"      {name}: {value}", flush=True)
 
 
-def test(title):
+# Each start waits 30 s to see that everything goes on working, and up to 40 s for a disk that is not there. A test that looks at something
+# else only loses time with that, so it gets 1 s steps instead of 5 s, and 10 s. "real" is for a test about just that, or one that does
+# something before the NAS counts as healthy. In a release (REAL_WAITS) all tests wait as the NAS does
+SHORT_WAITS = "" if os.environ.get("REAL_WAITS") else "GOOD_STEP=1 LOOK_WAIT=10"
+
+
+def test(title, real=False):
     def wrap(f):
+        f.waits = "" if real else SHORT_WAITS
         TESTS.append((title, f))
         return f
     return wrap
@@ -140,6 +147,7 @@ class Suite:
 
     def prepare(self, to):
         """Makes the NAS that the tests can go on with, and tries it out"""
+        emu.WAITS = SHORT_WAITS
         n = self.mirror()
         self.synced()
         n.smb("ls")
@@ -169,7 +177,7 @@ class Suite:
 
 # --- First start ---
 
-@test("First start without any disk: healthy, settings kept in flash")
+@test("First start without any disk: healthy, settings kept in flash", real=True)
 def no_disks(s):
     n = s.fresh("flash")
     n.seed_flash(s.seed())
@@ -304,7 +312,7 @@ def boot_tools(s):
 SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=300"  # far enough apart for a slow computer
 
 
-@test("A first start that nobody confirms goes back to QTS; without a disk it restarts")
+@test("A first start that nobody confirms goes back to QTS; without a disk it restarts", real=True)
 def unconfirmed(s):
     n = s.fresh("unconfirmed")
     a, b = s.disk("a.img"), s.disk("b.img")
@@ -325,7 +333,7 @@ def unconfirmed(s):
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
 
-@test("The very first start is confirmed by the button with the page open, or by signing in")
+@test("The very first start is confirmed by the button with the page open, or by signing in", real=True)
 def first_button(s):
     n = s.fresh("firstbutton")
     a, b = s.disk("a.img"), s.disk("b.img")
@@ -412,7 +420,7 @@ def ruin(program, service):
     return f"rm -f {program}; printf '#!/bin/sh\\nexit 1\\n' > {program}; chmod 755 {program}; sv restart {service} || true"
 
 
-@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
+@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS", real=True)
 def restart_twice(s):
     n = s.fresh("twice")
     quiet = "SPARE_WAIT=never"  # no copy of this version into the second slot, it would start instead of QTS
@@ -705,7 +713,7 @@ def files_on_the_page(s, n, b):
     check(not bad, f"services not running: {bad}")
 
 
-@test("Setup in the browser with two blank disks")
+@test("Setup in the browser with two blank disks", real=True)
 def web_blank(s):
     n = s.fresh("webblank")
     n.seed_flash(s.seed())
@@ -853,7 +861,7 @@ def extra_disk(s):
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "adopt")
 
 
-@test("The second disk comes 15 s late: setup waits, mirror waits, settings reach it")
+@test("The second disk comes 15 s late: setup waits, mirror waits, settings reach it", real=True)
 def late_disk(s):
     n = s.fresh("late")
     a, b = s.disk("a.img"), s.disk("b.img")
@@ -913,7 +921,7 @@ def no_example(s):
     check("example" not in n.sh("cat /run/feather/state.json"), "the page still lists it")
 
 
-@test("Setup of a mirror, share, services")
+@test("Setup of a mirror, share, services", real=True)
 def setup(s):
     n = s.mirror()
     st = s.status()
@@ -936,7 +944,7 @@ def setup(s):
     check(n.ssh("/usr/lib/feather/disks setup single sdb") == "" and n.code != 0, "a second setup must be refused")
 
 
-@test("SMB3 write and read: signing, plain, encryption, versions, no guests")
+@test("SMB3 write and read: signing, plain, encryption, versions, no guests", real=True)
 def smb(s):
     n = s.mirror()
     src = os.path.join(n.work, "src.bin")
@@ -1349,7 +1357,7 @@ def hostile(s):
     check(n.sh("pidof mdnsd; pidof wsdd2").split() == pid, "one of the two was started again")
 
 
-@test("Restart keeps settings, account and data")
+@test("Restart keeps settings, account and data", real=True)
 def restart(s):
     n = s.mirror()
     n.sh("echo 'spindown_minutes=20' > /etc/feather/board.conf; echo hello > /srv/data/Files/hello; /usr/lib/feather/settings save")
@@ -1526,7 +1534,7 @@ def make_update(s, image, version, broken=False):
     return open(path + ".fth", "rb").read()
 
 
-@test("Image update, bad files refused, automatic way back")
+@test("Image update, bad files refused, automatic way back", real=True)
 def update(s):
     n = s.mirror()
     good = make_update(s, s.image, "2099.01.01")
@@ -1918,7 +1926,7 @@ def no_address(s):
     note("Network port without an address of its own", "settings are used and keep their mark; with disks of two NASes nothing is written until the port works again")
 
 
-@test("Our disk comes only after the start: its settings are not overwritten")
+@test("Our disk comes only after the start: its settings are not overwritten", real=True)
 def late_settings(s):
     n = s.fresh("latesettings")
     ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
@@ -2160,7 +2168,7 @@ def silent_disk(s):
     n.is_mirror = True
 
 
-@test("A disk that answers no read, or much too slowly, from the first moment: the NAS starts without it, and says so")
+@test("A disk that answers no read, or much too slowly, from the first moment: the NAS starts without it, and says so", real=True)
 def mute_from_start(s):
     n = s.mirror()
     s.synced()
@@ -3297,7 +3305,7 @@ def usb(s):
     n.is_mirror = True
 
 
-@test("The same first start with the real 15 minutes")
+@test("The same first start with the real 15 minutes", real=True)
 def fifteen_minutes(s):
     n = s.fresh("fifteen")
     n.start(image=s.image, extra="ignore_loglevel")
@@ -3305,7 +3313,7 @@ def fifteen_minutes(s):
     note("No disk, nobody confirms: restart after", f"{(time.time() - n.began) / 60:.0f} min")
 
 
-@test("A new version that does not work goes back by itself: page, network or file server dead, or never confirmed")
+@test("A new version that does not work goes back by itself: page, network or file server dead, or never confirmed", real=True)
 def way_back(s):
     """Every case with this image as it is, with the real times, each on its own copy of the disks and at the same time."""
     n = s.mirror()
@@ -3450,6 +3458,7 @@ def main():
         print(f"----  {title}", flush=True)
         t, first = time.time(), len(NOTES)
         try:
+            emu.WAITS = f.waits
             limit(int((LIMIT + (IDLE_MINUTES if f in (idle, idle_new) else 0)) * 60 * emu.SLOW))
             f(s)
             r, why = "ok", ""

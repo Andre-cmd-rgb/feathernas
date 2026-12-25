@@ -29,7 +29,7 @@ while [ $ok -lt 6 ]; do
 		reboot
 		exit 1
 	fi
-	sleep 5
+	sleep "${GOOD_STEP:-5}" # seconds. Only the tests shorten it, see tests/emu.py. Nothing sets it on the NAS
 done
 echo "ready after $(cut -d. -f1 /proc/uptime) s"
 /usr/lib/feather/settings judge # "good" writes only to disks that were judged, and waits for it

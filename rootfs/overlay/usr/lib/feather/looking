@@ -7,4 +7,5 @@
 for h in /sys/class/scsi_host/host*; do
 	[ "$(cat "$h/state" 2> /dev/null)" != recovery ] || exit 0
 done
-[ "$(cut -d. -f1 /proc/uptime)" -lt 40 ]
+# Only the tests shorten it, see tests/emu.py. Nothing sets it on the NAS
+[ "$(cut -d. -f1 /proc/uptime)" -lt "${LOOK_WAIT:-40}" ]

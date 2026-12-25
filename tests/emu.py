@@ -23,6 +23,10 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
+# Words on the command line of the kernel of every NAS that starts. The kernel hands words that it does not know to the first program as
+# environment, and so to all scripts: GOOD_STEP and LOOK_WAIT, see "healthy" and "looking". tests.py says which test may have them. U-Boot on
+# the NAS has none of them, and everybody else who uses this file gets a start as on the NAS
+WAITS = ""
 
 
 def layout():
@@ -484,7 +488,7 @@ class Nas:
         # Stage 2 (flash) has no slot on a disk
         started = f"feather.slot={slot} feather.disk={number} " if settings == "disk" else ""
         cmdline = (f"console=ttyAMA0 panic=10 {started}feather.settings={where} feather.pic=/dev/ttyAMA1 "
-                   "mtdparts=34000000.flash:512k(settings),-(rest) " + extra)
+                   "mtdparts=34000000.flash:512k(settings),-(rest) " + f"{WAITS} {extra}")  # the last one of two equal words counts
         if stay:
             top = (self.memory - 1) << 20
             cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"

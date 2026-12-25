@@ -46,7 +46,7 @@
 #define PIC_TEMP_MAX_AGE 900   // the PIC's temperature is stale after this
 #define SMART_EVERY 1800
 #define RECENT_IO 600          // a disk used this recently is certainly awake
-#define DISKS_SETTLED 45       // no disk is expected any more after this
+#define DISKS_SETTLED 45       // no disk is expected any more after this. 5 s more than in the script "looking"
 #define BOOT_GRACE 600         // not healthy after this long: show a fault
 #define WATCHDOG_TIMEOUT 20    // the chip can do 21 s at most
 #define CANARY_EVERY 60        // try to start a program this often...
@@ -92,7 +92,7 @@ static struct { char port[64]; int spindown_min; bool beep; } conf = { "", 20, t
 static int pic = -1, watchdog = -1;
 static volatile sig_atomic_t stop;
 static int temp_board = -1, temp_cpu = -1, temp_disk = -1, fan_errors;
-static time_t temp_board_at, canary_ok;
+static time_t temp_board_at, canary_ok, settled_at = DISKS_SETTLED;
 static pid_t canary, smart;
 static struct disk disks[MAX_DISKS];
 
@@ -163,6 +163,8 @@ static void load_config(void)
 		else if (!strcmp(line, "beep")) conf.beep = strcmp(v, "no") != 0;
 	}
 	if (f) fclose(f);
+	// The same word as in the script "looking", see tests/emu.py. Nothing sets it on the NAS
+	if ((v = getenv("LOOK_WAIT")) && atoi(v) > 0) settled_at = atoi(v) + 5;
 	// The emulator has the controller on another port and says so on the kernel command line
 	char cmdline[2048];
 	if (read_file("/proc/cmdline", cmdline, sizeof cmdline) > 0 && (v = strstr(cmdline, "feather.pic=")))
@@ -465,7 +467,7 @@ static bool check_disks(void) // true when a disk was used recently
 			memset(&disks[i], 0, sizeof disks[i]);
 			changed = true;
 		}
-	if (!settled && now() >= DISKS_SETTLED) settled = changed = true; // "looking for disks" ends
+	if (!settled && now() >= settled_at) settled = changed = true; // "looking for disks" ends
 	if (changed) event("disks");
 	return recent;
 }

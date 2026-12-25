@@ -30,6 +30,7 @@ A few tests only run if you ask for them with a variable:
 | `OTHER_IMAGE=FILE` | another version of the emulator image, to update to it and back |
 | `OLD_IMAGE=FILE` | an emulator image of version 2026.12.24.4, for the change to settings that know their NAS |
 | `IDLE_MINUTES=N` | how long nobody may touch the sleeping disks (30) |
+| `REAL_WAITS=1` | every start waits as long as on the NAS, 30 s until it counts as healthy and up to 40 s for a disk that is not there. Without it only some tests do, see `real=True`. Every release is tested like this |
 
 ## With a real Windows
 smbclient does not notice some mistakes that Windows refuses. On Windows with WSL:
