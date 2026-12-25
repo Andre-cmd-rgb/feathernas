@@ -44,6 +44,6 @@ and the licence texts of everything in this list, our patches, all settings, and
 
 **Only used to build**, not in the image: Buildroot with its compiler, and the crates zopfli (Apache-2.0), simd-adler32 (MIT), bumpalo, crc32fast, log and const-oid (MIT or Apache-2.0).
 
-**Not from us and not in here:** U-Boot and QTS stay in the flash memory of your NAS. They are QNAP's, and nothing of them is in this repository or in a release.
+**Not from us and not in here:** U-Boot, the start program in the flash memory of your NAS, and QTS, which featherNAS replaces. They are QNAP's, and nothing of them is in this repository or in a release.
 
 Our own code is GPL-2.0 or later, the kernel patches are GPL-2.0 only, see the [README](../README.md#licence).

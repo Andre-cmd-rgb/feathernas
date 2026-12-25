@@ -3,6 +3,9 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
+## Next
+- **The documents say what featherNAS is:** a complete system of its own that replaces QNAP's. The [installation](docs/install.md) is one way from beginning to end.
+
 ## v1.0.0
 The first version that is published. The number says that everything which a simple file server needs is there. It does not say that it
 is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy of your files somewhere else.

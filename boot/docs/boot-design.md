@@ -1,8 +1,13 @@
 # How the NAS starts
 
-This is stage 1, the present design: QTS stays untouched in the flash memory, and our image lies in a small area of both
-disks. Only the U-Boot settings (mtd4) are changed, once. [Stage 2](stage2-flash.md), our image in the flash memory, is a
-plan. There is no serial console, so every state has to lead somewhere useful by itself or after a power cycle.
+featherNAS comes onto a NAS in two stages:
+- **Stage 1**, this page: our image lies in a small area of both disks. Of the flash memory only the U-Boot settings (mtd4) are changed, once. Every
+  NAS with featherNAS runs like this today. QTS is still in the flash memory, for the installation and for emergencies.
+- **[Stage 2](stage2-flash.md)**, the last step of the installation: our image takes the place of QTS in the flash memory, twice, and the disks are the third
+  way to start. The software is finished, but no real NAS has done it yet.
+
+There is no serial console, so every state has to lead somewhere useful by itself or after a power cycle. Where this page says QTS or "QNAP's page", it
+is about stage 1. What is different after stage 2 is [here](stage2-flash.md#with-the-system-in-the-flash-memory-what-is-different).
 
 ## A start
 1. U-Boot (untouched) looks at two marker sectors on each disk. It takes the first **armed** one: image a

@@ -1,4 +1,7 @@
-# QTS as the rescue system
+# QTS, while it is still there
+
+QTS is QNAP's system. The installation of featherNAS begins in it, and until the [last step](../../docs/install.md#14-into-the-flash-memory) removes it from the
+flash memory it is the emergency way in. After that step this page is only about a NAS whose backup was restored.
 
 ## Can a start of QTS damage your files?
 **Not by itself, as long as only featherNAS disks or empty disks are in the NAS.** In two cases it can:
@@ -82,7 +85,7 @@ only one of them set up, the other still holds a QNAP system, and that is the fi
 `run`. Checked on a real NAS; the preflight checks it again. QNAP's own tool `ubootcfg` reads our block
 completely and writes it back unchanged. A firmware **update** of QTS was not looked at: do not update it.
 
-## The rescue system in practice
+## QTS without its disks, in practice
 - Address from DHCP, otherwise 169.254.100.100. Web page on port 8080 or 80, SSH on port 22 with
   QNAP's default login, because its settings were on the disks. Keep it off untrusted networks.
 - `scp` is missing. Copy with `ssh admin@NAS 'cat > /tmp/x' < x`.
