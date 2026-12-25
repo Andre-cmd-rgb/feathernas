@@ -22,10 +22,16 @@ end as well: an open for the attributes passed on to the next open of the same
 client what that one had asked for, and the next open of a client got the
 state from before a break.
 
+And an open counts even if its client keeps nothing in memory any more. After
+a write of the one, the other has no lease left, but still has the file open:
+the next open of the first one got the right to keep writes back, and the
+other one read old data. It gets reading only. The share mode, which was not
+looked at in that case, counts as well.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- fs/smb/server/oplock.c | 167 ++++++++++++++++++++-------------------
- 1 file changed, 100 insertions(+), 67 deletions(-)
+ fs/smb/server/oplock.c | 217 ++++++++++++++++++++------------------
+ 1 file changed, 150 insertions(+), 67 deletions(-)
 
 diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
 --- a/fs/smb/server/oplock.c
@@ -72,7 +78,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  }
  
  void opinfo_put(struct oplock_info *opinfo)
-@@ -227,6 +227,49 @@
+@@ -227,6 +227,82 @@
  	       opinfo->level == SMB2_OPLOCK_LEVEL_EXCLUSIVE;
  }
  
@@ -86,6 +92,39 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
 +
 +	return one->is_lease && two->is_lease && conn &&
 +	       compare_guid_key(one, conn->ClientGUID, two->o_lease->lease_key);
++}
++
++/*
++ * Has somebody else the file open to work with it?  Such an open counts, even if
++ * its client keeps nothing in memory any more: nobody would tell it about writes
++ * that are kept back elsewhere.  Who only looks at the attributes does not count.
++ */
++static bool opened_beside(struct oplock_info *other, struct oplock_info *opinfo)
++{
++	return !same_lease(other, opinfo) &&
++	       (other->o_fp->daccess & ~(FILE_READ_ATTRIBUTES_LE |
++					 FILE_WRITE_ATTRIBUTES_LE |
++					 FILE_SYNCHRONIZE_LE |
++					 FILE_READ_CONTROL_LE));
++}
++
++static bool opened_by_others(struct ksmbd_file *fp, struct oplock_info *opinfo)
++{
++	struct oplock_info *other;
++	bool found = false;
++
++	if (S_ISDIR(file_inode(fp->filp)->i_mode))
++		return false;
++	down_read(&fp->f_ci->m_lock);
++	list_for_each_entry(other, &fp->f_ci->m_op_list, op_entry) {
++		if (!other->conn || ksmbd_conn_releasing(other->conn))
++			continue;
++		found = opened_beside(other, opinfo);
++		if (found)
++			break;
++	}
++	up_read(&fp->f_ci->m_lock);
++	return found;
 +}
 +
 +static void lease_lower(struct oplock_info *opinfo, __le32 left)
@@ -122,7 +161,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  /*
   * @alone:	fails if somebody else was quicker, and one of the two would keep
   *		writes back.  Two who have waited for the same file go on at the
-@@ -236,23 +279,38 @@
+@@ -236,23 +312,39 @@
  		       bool alone)
  {
  	struct ksmbd_inode *ci = fp->f_ci;
@@ -150,7 +189,8 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
 +		    (opinfo_keeps_writes(other) ||
 +		     (opinfo_keeps_writes(opinfo) &&
 +		      (!opinfo->is_lease ||
-+		       other->level != SMB2_OPLOCK_LEVEL_NONE))))
++		       other->level != SMB2_OPLOCK_LEVEL_NONE ||
++		       opened_beside(other, opinfo)))))
 +			goto refuse;
 +	}
 +	/*
@@ -172,7 +212,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  }
  
  static void opinfo_del(struct oplock_info *opinfo)
-@@ -402,37 +460,6 @@
+@@ -402,37 +494,6 @@
  }
  
  /**
@@ -210,7 +250,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
   * close_id_del_oplock() - release oplock object at file close time
   * @fp:		ksmbd file pointer
   */
-@@ -584,10 +611,19 @@
+@@ -584,10 +645,19 @@
  	 */
  	down_read(&ci->m_lock);
  	list_for_each_entry(opinfo, &ci->m_op_list, op_entry) {
@@ -231,7 +271,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  		ret = compare_guid_key(opinfo, client_guid, lctx->lease_key);
  		if (ret) {
  			if (!atomic_inc_not_zero(&opinfo->refcount))
-@@ -621,12 +657,6 @@
+@@ -621,12 +691,6 @@
  					lease->state = lctx->req_state;
  				}
  			}
@@ -244,7 +284,7 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  		}
  	}
  	up_read(&ci->m_lock);
-@@ -1172,10 +1202,12 @@
+@@ -1172,10 +1236,18 @@
  		}
  	}
  
@@ -252,14 +292,20 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
 +	if (brk_opinfo->is_lease) {
  		err = smb2_lease_break_noti(brk_opinfo, refuse);
 -	else
-+		lease_lower_copies(brk_opinfo, ci);
++		/*
++		 * Whoever closes the file instead may have opened it again
++		 * already. What it got then is new, and it knows nothing of
++		 * something lower.
++		 */
++		if (brk_opinfo->op_state != OPLOCK_CLOSING)
++			lease_lower_copies(brk_opinfo, ci);
 +	} else {
  		err = smb2_oplock_break_noti(brk_opinfo, ci, refuse);
 +	}
  
  	ksmbd_debug(OPLOCK, "oplock granted = %d\n", brk_opinfo->level);
  	if (brk_opinfo->op_state == OPLOCK_CLOSING)
-@@ -1542,6 +1574,7 @@
+@@ -1542,6 +1614,7 @@
  	}
  
  again:
@@ -267,7 +313,25 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  	if (lctx) {
  		struct oplock_info *m_opinfo;
  
-@@ -1669,8 +1702,8 @@
+@@ -1561,7 +1634,17 @@
+ 	prev_opinfo = opinfo_get_list(ci);
+ 	if (!prev_opinfo ||
+ 	    (prev_opinfo->level == SMB2_OPLOCK_LEVEL_NONE && lctx)) {
++		bool others = prev_opinfo && opened_by_others(fp, opinfo);
++
+ 		opinfo_put(prev_opinfo);
++		if (others && share_ret < 0) {
++			err = share_ret;
++			goto err_out;
++		}
++		/* Reading ahead is fine, keeping writes back is not */
++		if (others && (req_op_level == SMB2_OPLOCK_LEVEL_BATCH ||
++			       req_op_level == SMB2_OPLOCK_LEVEL_EXCLUSIVE))
++			req_op_level = SMB2_OPLOCK_LEVEL_II;
+ 		goto set_lev;
+ 	}
+ 	prev_op_has_lease = prev_opinfo->is_lease;
+@@ -1669,8 +1752,8 @@
  	brk_opinfo = opinfo_get_list(fp->f_ci);
  	if (!brk_opinfo)
  		return;
