@@ -206,25 +206,6 @@ fn front_button() {
     assert!(!t.0.has(ops::CLAIM));
 }
 
-/// The time comes from the network or from a clock with an empty battery
-#[test]
-fn a_clock_that_is_certainly_wrong_deletes_nothing() {
-    let t = Tree::new("years");
-    let built = |at: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={at}\n"));
-    let (day, y2026, y2037, y2039) = (86400, 1_798_156_800, 2_127_427_200, 2_190_499_200);
-    built(y2026);
-    for (now, right) in [(0, false), (946_684_800, false), (y2026 - 30 * day, false), (y2026 - day, true), (y2026, true), (y2026 + 3000 * day, true), (y2037, false), (y2039, false), (u64::MAX, false)] {
-        assert_eq!(ops::clock_can_be_right(&t.0, now), right, "{now}");
-    }
-    // A system that says nothing about itself, or something impossible
-    for text in ["", "BUILT=x\n", "BUILT=99999999999999999999\n"] {
-        t.put("/etc/feather-release", text);
-        assert!(ops::clock_can_be_right(&t.0, y2026) && !ops::clock_can_be_right(&t.0, y2037) && !ops::clock_can_be_right(&t.0, y2039));
-    }
-    built(u64::MAX);
-    assert!(!ops::clock_can_be_right(&t.0, y2026) && !ops::clock_can_be_right(&t.0, y2039));
-}
-
 /// The owner is robin, at the time `at`
 fn claim(t: &Tree, at: u64) {
     t.put("/proc/uptime", &format!("{at}.0 1.0\n"));
@@ -403,6 +384,31 @@ mod steady_clock {
         // It stays wrong, but runs evenly: after 30 days that have really passed, what was there before is 30 days old
         runs(&t, 3600, 31 * DAY, now + 300 * DAY);
         assert_eq!(at(&t, 31 * DAY, now + 300 * DAY), Some(now + 331 * DAY - IN_BIN));
+    }
+
+    /// The network says a time that cannot be true. Nothing else has to look at the year: 30 even days are what counts
+    #[test]
+    fn a_time_that_cannot_be_true() {
+        fn hourly(t: &Tree, from: u64, to: u64, clock: u64) {
+            (from..=to).step_by(3600).for_each(|up| _ = at(t, up, clock));
+        }
+        const Y2039: u64 = 2_177_452_800;
+        for (name, wrong) in [("year2039", Y2039), ("year2101", 4_133_980_800), ("before", BEGIN - 60 * DAY)] {
+            let t = Tree::new(name);
+            t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={}\n", BEGIN - 5 * DAY));
+            start(&t, 1, BEGIN);
+            hourly(&t, 10, 40 * DAY, BEGIN);
+            assert!(at(&t, 40 * DAY, BEGIN).is_some());
+            // Until 30 days have really passed, also over a restart
+            hourly(&t, 40 * DAY + 300, 60 * DAY, wrong);
+            assert_eq!(at(&t, 60 * DAY, wrong), None, "{name}");
+            start(&t, 2, wrong + 60 * DAY);
+            hourly(&t, 10, 3600, wrong + 60 * DAY);
+            assert_eq!(at(&t, 3600, wrong + 60 * DAY), None, "{name}, after a restart");
+            // And right again: the 30 days begin anew
+            hourly(&t, 3900, 29 * DAY, BEGIN + 60 * DAY);
+            assert_eq!(at(&t, 29 * DAY, BEGIN + 60 * DAY), None, "{name}, right again");
+        }
     }
 
     #[test]
