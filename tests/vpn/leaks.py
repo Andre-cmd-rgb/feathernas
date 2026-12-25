@@ -625,11 +625,12 @@ def program_killed(l):
         l.n.ssh("killall -9 transmission-daemon")
         time.sleep(4)
     l.flows()
+    server = l.until("up")["server"]  # before: a service that has only just begun does not know it yet
+    T.check(server in ("aa-nor-wg-001", "aa-nor-wg-002"), server)
     l.n.ssh("kill -9 $(pidof feather-ctl); sv kill vpn")
-    server = l.state().get("server")
     time.sleep(8 * SLOW)
     l.flows()
-    T.check(l.until("up")["server"] == server, "a new service took another server without a need")
+    T.check(l.until("up")["server"] == server, f"a new service took another server without a need: {server} -> {l.state()}")
     l.silent("program and service killed")
 
 
