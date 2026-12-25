@@ -182,9 +182,9 @@ fn plain_state(state: &str, text: &str) -> Json {
     obj! { "state": Json::str(state), "text": Json::str(text) }
 }
 
-/// One line that stands for a server
-fn mark(server: &Key) -> String {
-    hex(&Sha256::digest(server.text())[..8])
+/// One line that stands for our key at this server
+fn mark(t: &Tunnel, server: &Key) -> String {
+    hex(&Sha256::digest(super::who(Some(t)) + &server.text())[..8])
 }
 
 /// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
@@ -257,10 +257,11 @@ impl Watch<'_> {
     /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
     fn leave(&self, to: &Key) -> bool {
         let env = self.env;
-        if env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
+        if env.read(super::SERVER).is_none_or(|s| s == mark(&self.t, to)) {
             return false;
         }
-        let running = !programs(env).is_empty();
+        // Also one that is only about to start: it has chosen its numbers already
+        let running = !programs(env).is_empty() || !matches!(env.try_lock("torrents"), Ok(Some(_)));
         if running {
             again(env, "down");
             for p in programs(env) {
@@ -342,7 +343,7 @@ impl Watch<'_> {
         let alive = at.handshake != 0 && at.fresh.elapsed() < DEAD;
         if alive && at.up.is_none() {
             at.up = Some(now());
-            let _ = self.env.write(super::SERVER, &mark(&at.peer.public), 0o600, None);
+            let _ = self.env.write(super::SERVER, &mark(&self.t, &at.peer.public), 0o600, None);
             self.anew |= !at.known && !programs(self.env).is_empty();
             self.fails = 0;
             let this = self.tried.pop();
