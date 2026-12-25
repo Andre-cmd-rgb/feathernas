@@ -51,6 +51,8 @@ SMB 3 with signing. Windows 8 and later have it.
 | the name is not found | take the address, `\\192.168.1.50\Photos`. The page shows it: Settings, Network |
 | Windows offers your Windows account or a PIN | "More choices", then "Use a different account" |
 | name or password are wrong, but you are sure | Windows remembers an old one: Control Panel, Credential Manager, Windows Credentials, remove the entry of the NAS |
+| the network is gone for some seconds, or the PC is very busy | a copy waits up to half a minute and goes on. After a longer break Windows asks: "Try again" |
+| an error when saving, after the PC was away | somebody else may have changed the file meanwhile. Save yours under another name |
 | a second person at the same PC | Windows uses one login for each NAS at a time. Sign out of Windows first |
 
 ## People and folders
