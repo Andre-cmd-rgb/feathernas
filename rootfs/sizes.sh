@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# sizes.sh TARGET_DIR ROOTFS_XZ: size of each component, unpacked and as its share of the image
+# sizes.sh TARGET_DIR ROOTFS_CPIO: size of each component, unpacked and compressed as in the image
 set -euo pipefail
 cd "$1"
 arch='--check=crc32 --arm --lzma2=preset=9e,lc=0,lp=2,pb=2'
@@ -27,7 +27,7 @@ row 'web page (featherd)' usr/bin/featherd
 row 'web helper (feather-ctl)' usr/lib/feather/feather-ctl
 row 'kernel modules' lib/modules
 echo
-printf '%-46s %10d %10d\n' 'whole root file system' "$(du -sb --apparent-size . | cut -f1)" "$(stat -c %s "$2")"
+printf '%-46s %10d %10d\n' 'whole root file system' "$(du -sb --apparent-size . | cut -f1)" "$(xz -T1 --check=crc32 --arm --lzma2=preset=9e,dict=16MiB,lc=0,lp=2,pb=2 -c "$2" | wc -c)"
 echo
 echo 'Other files over 8 KB:'
 find . -type f -size +8k -printf '%s %p\n' | sort -rn | head -40

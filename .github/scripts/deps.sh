@@ -12,6 +12,7 @@ test="ca-certificates curl dosfstools e2fsprogs exfatprogs fdisk ipxe-qemu mdadm
 	python3 qemu-system-arm smbclient"
 case ${1:-} in kernel) list=$kernel ;; image) list=$image ;; test) list=$test ;; *) echo "deps.sh kernel|image|test" >&2; exit 2 ;; esac
 export DEBIAN_FRONTEND=noninteractive
-apt-get -qq update
+# Usually the step before the checkout has asked for the lists already
+[ -n "$(find /var/lib/apt/lists -maxdepth 0 -mmin -30)" ] && compgen -G '/var/lib/apt/lists/*Packages*' > /dev/null || apt-get -qq update
 # shellcheck disable=SC2086 # a list
 apt-get -qq install -y --no-install-recommends $list > /tmp/apt.log 2>&1 || { tail -30 /tmp/apt.log; exit 1; }

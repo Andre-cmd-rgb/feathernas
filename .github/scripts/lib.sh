@@ -27,3 +27,7 @@ monocypher() {
 	read -r _ sum name < <(grep -E '^sha256 +[0-9a-f]{64} +monocypher-' "$repo/rootfs/package/feather-tools/feather-tools.hash")
 	download "https://monocypher.org/download/$name" "$1" "$sum"
 }
+
+# debian [PATTERN]: name and exact version of the Debian packages here, for keys. A compiler can be another one tomorrow without
+# any change of ours
+debian() { dpkg-query -W -f '${Package} ${Version}\n' | grep -E "${1:-.}"; }

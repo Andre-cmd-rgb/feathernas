@@ -1,4 +1,5 @@
 #!/bin/bash
+# web.sh key          prints web=..., everything that the programs for the NAS are made from and with
 # web.sh arm [DIR]    the programs for the NAS, with their size limit; everything the image needs goes to DIR
 # web.sh together     both ARM programs together in a made-up system (web/tests/e2e.sh). Needs root by sudo,
 #                     and the first steps of the setup in Chrome (web/tests/ui_looking.sh). The rest: browsers.py
@@ -13,6 +14,11 @@ fi
 cd "$repo/web" || exit
 target=armv5te-unknown-linux-musleabi
 case $what in
+key)
+	echo "web=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s web .github/scripts/web.sh .github/scripts/rust.sh .github/tools.env | grep -vE '	web/tests/|.md$'
+		echo "${BUILD_CONTAINER:-}"
+		debian; } | sha256sum | cut -c 1-20)"
+	;;
 arm)
 	if [ -s build.sh ]; then
 		sh build.sh || failed "Web programs for the NAS" "does not compile"
@@ -68,5 +74,5 @@ together)
 		if why=$(grep -m 1 '^SKIPPED' /tmp/ui.log); then not_tested "Web page in a browser" "${why#SKIPPED: }"; else passed "Web page in a browser" "web/$ui, Chrome $CHROME"; fi
 	done
 	;;
-*) sed -n '2,4s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,5s/^# *//p' "$0"; exit 2 ;;
 esac
