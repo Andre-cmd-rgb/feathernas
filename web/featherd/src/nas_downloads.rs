@@ -259,7 +259,7 @@ impl NasLoads {
             let Some(id) = t.get("hash_string").as_str().filter(|i| torrents::good_id(i)) else { continue };
             match list.iter().find(|e| e.id == id) {
                 // Added a moment before the NAS lost its power, and not on our list yet
-                None => self.adopt(app, id, &ours),
+                None => self.adopt(app, t, id, &ours),
                 Some(e) => busy |= self.step(app, t, e, after),
             }
         }
@@ -305,7 +305,7 @@ impl NasLoads {
             // right folder already, so nothing is moved over it: the check finds it
             Stage::Loading if !in_its_folder(t, &e.id) => {
                 if e.check || self.tell(app, Do::Check { id: e.id.clone(), due: true }) {
-                    let _ = self.settle(&e.id);
+                    let _ = self.settle(t, &e.id);
                 }
                 true
             }
@@ -416,18 +416,8 @@ impl NasLoads {
         if number(t, "size_when_done") == 0 {
             return;
         }
-        let start = read_small(&self.root.join(WENT), 100).unwrap_or_default();
-        let asked = {
-            let mut m = lock(&self.mind);
-            if m.start != start {
-                (m.start, m.asked) = (start, vec![]);
-            }
-            m.asked.iter().any(|i| i == id)
-        };
-        if !asked {
-            if self.for_one("torrent_verify", id).is_ok() {
-                lock(&self.mind).asked.push(id.into());
-            }
+        if !self.this_start().asked.iter().any(|i| i == id) {
+            let _ = self.check(id);
         } else if !matches!(number(t, "status"), 1 | 2) && self.tell(app, Do::Check { id: id.into(), due: false }) {
             let mut m = lock(&self.mind);
             m.asked.retain(|i| i != id);
@@ -438,6 +428,22 @@ impl NasLoads {
                 let _ = self.for_one("torrent_stop", id);
             }
         }
+    }
+
+    /// What we know, without what an earlier start of Transmission was asked
+    fn this_start(&self) -> MutexGuard<'_, Mind> {
+        let start = read_small(&self.root.join(WENT), 100).unwrap_or_default();
+        let mut m = lock(&self.mind);
+        if m.start != start {
+            (m.start, m.asked) = (start, vec![]);
+        }
+        m
+    }
+
+    fn check(&self, id: &str) -> Res<()> {
+        self.for_one("torrent_verify", id)?;
+        self.this_start().asked.push(id.into());
+        Ok(())
     }
 
     /// Whether Transmission was started and has not ended. Then nobody else touches what is its own
@@ -469,19 +475,28 @@ impl NasLoads {
         if ids.is_empty() { Ok(()) } else { self.rpc("torrent_stop", obj! { "ids": Json::Arr(ids) }).map(drop) }
     }
 
-    fn adopt(&self, app: &App, id: &str, ours: &Json) {
+    fn adopt(&self, app: &App, t: &Json, id: &str, ours: &Json) {
         let text = |k: &str| ours.get("set").get(k).as_str().unwrap_or("").to_string();
         if self.tell(app, Do::Add { id: id.into(), share: text("share"), path: text("path"), link: String::new() })
             && self.tell(app, Do::Check { id: id.into(), due: true })
         {
-            let _ = self.settle(id);
+            let _ = self.settle(t, id);
         }
     }
 
-    /// Gives a new one its own folder and lets it go
-    fn settle(&self, id: &str) -> Res<()> {
-        let ids = || Json::Arr(vec![Json::str(id)]);
-        self.rpc("torrent_set_location", obj! { "ids": ids(), "location": Json::Str(format!("/files/{id}")), "move": Json::Bool(false) })?;
+    /// Gives one its own folder
+    fn house(&self, id: &str) -> Res<()> {
+        let ids = Json::Arr(vec![Json::str(id)]);
+        self.rpc("torrent_set_location", obj! { "ids": ids, "location": Json::Str(format!("/files/{id}")), "move": Json::Bool(false) }).map(drop)
+    }
+
+    /// The same for one that may have been loaded before. The check comes first: what arrives before it would be loaded twice, and on
+    /// a fast line that is everything. Transmission waits with the start until the check is over
+    fn settle(&self, t: &Json, id: &str) -> Res<()> {
+        self.house(id)?;
+        if number(t, "size_when_done") > 0 {
+            self.check(id)?;
+        }
         self.for_one("torrent_start", id)
     }
 
@@ -536,7 +551,8 @@ impl NasLoads {
             let _ = self.drop_one(&id);
             return Err(e);
         }
-        self.settle(&id)?;
+        self.house(&id)?;
+        self.for_one("torrent_start", &id)?;
         Ok((String::new(), Some(id)))
     }
 
@@ -706,6 +722,42 @@ mod tests {
         std::fs::write(root.join(WENT), "5").unwrap();
         assert_eq!(me.act(&app, "anna", Act::Remove { id: id.into(), files: true }).unwrap_err(), SILENT);
         assert_eq!(me.act(&app, "anna", Act::Clear).unwrap_err(), SILENT);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A made-up Transmission: what arrives before the check would be loaded twice, so the start comes last
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_check_comes_before_the_start() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!("featherd-order-{}", std::process::id()));
+        let at = root.join(WORLD.trim_start_matches('/')).join(SOCKET);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let door = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let heard = std::thread::spawn(move || {
+            let mut all = vec![];
+            while all.last().is_none_or(|m| m != "torrent_start") {
+                let (mut s, _) = door.accept().unwrap();
+                let (mut b, mut one) = (vec![], [0; 2048]);
+                // The question ends with the bracket around everything
+                while !b.ends_with(b"}}") {
+                    let n = s.read(&mut one).unwrap();
+                    assert!(n > 0, "half a question");
+                    b.extend_from_slice(&one[..n]);
+                }
+                let t = String::from_utf8(b).unwrap();
+                all.push(Json::parse(t.split("\r\n\r\n").nth(1).unwrap()).unwrap().get("method").as_str().unwrap().to_string());
+                s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{}}").unwrap();
+            }
+            all
+        });
+        let set = feather_common::settings::Settings::default;
+        let app = App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set());
+        let me = &app.system().unwrap().loads;
+        me.settle(&obj! { "size_when_done": Json::num(9) }, id).unwrap();
+        assert_eq!(heard.join().unwrap(), ["torrent_set_location", "torrent_verify", "torrent_start"]);
+        // The next look does not ask for the same check again
+        assert_eq!(me.this_start().asked, [id]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
