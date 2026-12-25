@@ -814,7 +814,7 @@ mod with_programs {
         answer("doubt", [5, 0, 0, 1], "Could not be copied: a.jpg. Do not empty the stick yet.");
         let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Do not empty the stick yet.";
         assert_eq!((ops::plugged(&t.0).unwrap_err().as_ref(), last()), (text, Some((Some(false), text.into()))));
-        answer("doubt", [0, 0, 0, 0], "KINGSTON was not removed safely.");
+        answer("doubt", [0, 0, 9, 0], "KINGSTON was not removed safely.");
         assert_eq!(ops::plugged(&t.0).unwrap_err(), "KINGSTON was not removed safely.");
         answer("failed", [5, 0, 0, 0], "The stick was pulled out too early.");
         assert_eq!(ops::plugged(&t.0).unwrap_err(), "The stick was pulled out too early.");

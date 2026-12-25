@@ -1104,7 +1104,8 @@ fn usb_result(j: &Json) -> Res<String> {
     };
     // Something may be missing. The message says what, and not to empty the stick yet
     if state == "doubt" || n("failed") > 0 {
-        let some = n("files") + n("changed") + n("same") > 0;
+        // Not "nothing new": nobody knows
+        let some = n("files") + n("changed") > 0;
         return Err(if some { format!("{text} {said}") } else { said.to_string() }.into());
     }
     let links = match n("skipped") {
