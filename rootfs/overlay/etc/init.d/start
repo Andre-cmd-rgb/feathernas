@@ -7,6 +7,8 @@ lib=/usr/lib/feather run=/run/feather
 exec > /dev/kmsg 2>&1
 echo on > /proc/sys/kernel/printk_devkmsg # services may log as much as they need
 dmesg -n 4
+# What the chip says, before the network can say something else. feather-ctl compares, see clock.rs
+echo "$(date +%s) $(cut -d. -f1 /proc/uptime)" > $run/clock-at-start
 
 mkdir -p /dev/pts /dev/shm
 mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts

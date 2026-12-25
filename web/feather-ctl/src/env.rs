@@ -104,6 +104,11 @@ impl Env {
         self.read("/proc/uptime").and_then(|t| t.split(['.', ' ']).next()?.parse().ok()).unwrap_or(0)
     }
 
+    /// A different word for each start
+    pub fn boot(&self) -> String {
+        self.read("/proc/sys/kernel/random/boot_id").and_then(|t| t.split_whitespace().next().map(str::to_string)).unwrap_or_else(|| "-".into())
+    }
+
     /// Only one change at a time. The lock goes away with the returned file.
     pub fn lock(&self) -> Res<File> {
         let end = Instant::now() + Duration::from_secs(10);

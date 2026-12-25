@@ -7,7 +7,7 @@
 //! Deleted files go into the recycle bin in the same way as with ksmbd, see `kernel/patches/shares/README.md`.
 
 use crate::env::Env;
-use crate::ops::CONF;
+use crate::ops::{ADMIN, CONF};
 use feather_common::conf::Conf;
 use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
@@ -95,6 +95,10 @@ pub fn run(env: &Env) -> Res<String> {
         let who = kernel::peer(&s);
         if who.is_none() || !(who == Some(0) || who == Some(kernel::my_uid()) || who == web) {
             log!("feather-ctl files: refused a request from user {who:?}");
+            continue;
+        }
+        // Without an owner nobody can be signed in. Something of an earlier login may still be on its way
+        if who == web && !env.has(ADMIN) {
             continue;
         }
         *busy.1.wait_while(busy.0.lock().unwrap(), |n| *n >= MAX_THREADS).unwrap() += 1;

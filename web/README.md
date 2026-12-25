@@ -273,8 +273,18 @@ What is done against the two attackers we planned for:
 
 **Someone hostile on the home network**
 - No default password. The first login needs the button on the front or the setup code. The button counts only if
-  exactly one device had the setup page open during the last five minutes. A stranger can block that, but not win
-  it, also not while the owner's phone locks itself on the way. Closing the page counts as leaving at once.
+  exactly one device had the setup page open during the last five minutes. A phone that locks itself on the way still counts.
+  Closing the page counts as leaving at once. This only works if the owner opens the page **before** pressing. If
+  another device got the login, five quick presses delete it (until the setup is finished, and in the first hour that the NAS
+  has run after the login was made, also over restarts). Accounts, access to the shared folders, name, look and network are then as
+  they were before that login. Files stay, and so does what was done to the disks. Five presses also end what the page was still doing.
+  A login that an older version has made is only deleted, and a note says that accounts and folders should be looked at.
+  If something cannot be put back, the page and the red light say so, and the next login, after a restart, tries once more. For
+  30 s after that the button does nothing, so that a press too many does not count for the next login. The
+  [installation guide](../docs/install.md) asks for a direct cable, where there is no other device.
+- The button has a socket of its own, only for root. It comes before anything that the page wants, and what counts is when it was pressed.
+- While the NAS has no owner, `feather-ctl` carries out only three requests of the page: `admin setup` (the first login), `start keep`
+  (this first start may stay) and `network keep` (the new address works). The file helper carries out none.
 - Wrong passwords: three free tries, then the wait doubles up to 5 minutes, per address. Many addresses together
   are slowed down as a whole, but a browser that has signed in before is not affected. It keeps a mark that proves
   this, also after a restart of the NAS, until the password changes. During such a flood, a new browser may have to wait

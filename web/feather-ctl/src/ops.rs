@@ -2,7 +2,7 @@
 //! again, whatever the web page did.
 
 use crate::env::{failed, now, Env};
-use crate::{disks, folders, job};
+use crate::{again, clock, disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
@@ -16,20 +16,20 @@ use std::time::Duration;
 
 pub const CONF: &str = "/etc/ksmbd/ksmbd.conf";
 pub const USERS: &str = "/etc/ksmbd/ksmbdpwd.db";
-const ADMIN: &str = "/etc/feather/admin";
-const CODE: &str = "/etc/feather/setup-code";
-const DONE: &str = "/etc/feather/setup-done";
-const NET: &str = "/etc/feather/network";
+pub const ADMIN: &str = "/etc/feather/admin";
+pub const CODE: &str = "/etc/feather/setup-code";
+pub const DONE: &str = "/etc/feather/setup-done";
+pub const NET: &str = "/etc/feather/network";
 /// An address that somebody has chosen but that was not tried yet. A file of its own, so that a wrong one
 /// can never be what the NAS starts with
-const WANTED: &str = "/etc/feather/network.wanted";
-const HOST: &str = "/etc/hostname";
-const LOOK: &str = "/etc/feather/look";
+pub const WANTED: &str = "/etc/feather/network.wanted";
+pub const HOST: &str = "/etc/hostname";
+pub const LOOK: &str = "/etc/feather/look";
 /// Written when somebody presses the button on the front during setup
 pub const CLAIM: &str = "/run/feather/claim";
 pub const CLAIM_SECONDS: u64 = 300;
 /// Exists while a new address waits for its first visitor
-const TRIAL: &str = "/run/feather/network.good";
+pub const TRIAL: &str = "/run/feather/network.good";
 /// The kernel's file server ends all connections of the person whose name is written here. After that, nothing of them is under way
 /// any more
 const END: &str = "/sys/class/ksmbd-control/end_sessions";
@@ -114,12 +114,15 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
 }
 
 /// True if something was new, and the file server has to read it.
-fn apply_people(env: &Env) -> Res<bool> {
+pub fn apply_people(env: &Env) -> Res<bool> {
     folders::sync_people(env, &users(env))
 }
 
 /// Before the services start. The first time with this version, everybody gets a number.
 pub fn start_people(env: &Env) -> Res<String> {
+    if let Err(e) = clock::begin(env, now()) {
+        feather_common::log!("feather-ctl: clock: {e}");
+    }
     let before = folders::people(env);
     apply_people(env)?;
     if before != folders::people(env) {
@@ -431,7 +434,7 @@ fn hold(dir: &Path) -> std::io::Result<((), PathBuf)> {
 }
 
 /// 1 January 2026. A file that was deleted before that was deleted while the clock was wrong
-const CLOCK_IS_RIGHT: u64 = 1_767_225_600;
+pub const CLOCK_IS_RIGHT: u64 = 1_767_225_600;
 
 /// Gives a file the time of now, as if it had been deleted now. Does not follow a link.
 #[cfg(unix)]
@@ -527,6 +530,9 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         return Ok(());
     }
     for e in fs::read_dir(&here)?.flatten() {
+        if job::stopped() {
+            return Err(std::io::Error::other("stopped"));
+        }
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
@@ -560,13 +566,13 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     Ok(())
 }
 
-/// Deletes files that have been in a bin for 30 days.
+/// Deletes files that have been in a bin for 30 days, if the clock can be trusted for that.
 pub fn tidy_bins(env: &Env) {
     let (Ok(c), Ok((account, _))) = (load(env), owner(env)) else { return };
     if now() < CLOCK_IS_RIGHT {
         return;
     }
-    let limit = now().saturating_sub(30 * 86400);
+    let Some(limit) = clock::limit(env, now()) else { return };
     for s in shares::list(&c, &[]) {
         if let Ok(p) = bin_path(env, &s.name) {
             if is_real_dir(&p) {
@@ -725,6 +731,11 @@ fn admin_setup(env: &Env, name: &str, proof: &str, pw: &str) -> Res<String> {
             return Err("That setup code is not right.".into());
         }
     }
+    again::finish(env).map_err(|e| {
+        feather_common::log!("feather-ctl: {e}");
+        Msg::Borrowed("What was made with the last login could not be taken back. Restart the NAS and try again.")
+    })?;
+    again::remember(env)?;
     also_for_files(env, name, pw)?;
     let stored = store_admin(env, name, pw).map(|()| String::new());
     if stored.is_ok() {
@@ -742,12 +753,19 @@ fn button_pressed(env: &Env) -> bool {
     at.is_some_and(|at| env.uptime().checked_sub(at).is_some_and(|age| age <= CLAIM_SECONDS))
 }
 
-/// The front button. During setup it proves that somebody stands in front of the NAS.
-pub fn button(env: &Env) -> Res<String> {
+/// The front button. During setup it proves that somebody stands in front of the NAS. `at`: when it was pressed, which may be a
+/// while ago if the service had something to finish.
+pub fn button(env: &Env, at: u64, drop_waiting: &dyn Fn()) -> Res<String> {
+    if again::quiet(env, at) {
+        return Ok(String::new());
+    }
     if !env.has(ADMIN) {
         // Everybody may read it: the page only learns that the button was pressed
-        env.write(CLAIM, &format!("{}\n", env.uptime()), 0o644, None)?;
+        env.write(CLAIM, &format!("{at}\n"), 0o644, None)?;
         return Ok(String::new());
+    }
+    if again::pressed(env, at) {
+        return again::start_over(env, at, drop_waiting);
     }
     let _lock = env.lock()?;
     usb_copy(env)
@@ -820,7 +838,7 @@ fn host_name(env: &Env, name: &str) -> Res<String> {
     Ok(String::new())
 }
 
-fn apply_name(env: &Env) {
+pub fn apply_name(env: &Env) {
     env.run("name", &["apply"], Duration::from_secs(60));
 }
 

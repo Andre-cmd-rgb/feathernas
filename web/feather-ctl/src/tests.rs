@@ -189,23 +189,375 @@ fn first_login() {
 #[test]
 fn front_button() {
     let t = Tree::new("button");
-    ops::button(&t.0).unwrap();
+    ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
     t.put("/proc/uptime", "1301.0 1.0\n");
     assert!(t.run("admin|setup|robin", "button\nlong enough\n").is_err(), "too late");
-    ops::button(&t.0).unwrap();
+    ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
     t.put("/proc/uptime", "1400.0 1.0\n");
     t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
     assert!(!t.0.has(ops::CLAIM));
     // From now on the button copies a USB stick
-    assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
+    assert!(ops::button(&t.0, t.0.uptime(), &|| ()).unwrap_err().contains("cannot copy"));
     assert!(!t.0.has(ops::CLAIM));
+}
+
+/// The owner is robin, at the time `at`
+fn claim(t: &Tree, at: u64) {
+    t.put("/proc/uptime", &format!("{at}.0 1.0\n"));
+    ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
+    t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
+}
+
+/// Presses the button and says whether the login is still there
+fn press(t: &Tree, from: u64, every: u64, n: u64) -> bool {
+    for i in 0..n {
+        t.put("/proc/uptime", &format!("{}.0 1.0\n", from + i * every));
+        let _ = ops::button(&t.0, t.0.uptime(), &|| ());
+    }
+    t.0.has("/etc/feather/admin")
+}
+
+/// A restart: another start, the seconds begin at 0, and what is not stored is gone
+fn restart(t: &Tree, n: u32) {
+    t.put("/proc/sys/kernel/random/boot_id", &format!("start-{n}\n"));
+    for f in fs::read_dir(t.0.path("/run/feather")).unwrap().flatten() {
+        let _ = fs::remove_file(f.path());
+    }
+}
+
+#[test]
+fn five_presses_give_a_new_login_back() {
+    let t = Tree::new("five");
+    claim(&t, 1000);
+    assert!(press(&t, 1010, 1, 4), "four are not enough");
+    assert!(press(&t, 1100, 3, 9), "too slow");
+    assert!(!press(&t, 1200, 1, 5));
+    let told = t.read("/run/feather/state.json");
+    assert!(told.contains("\"owner\":null") && !told.contains("robin"), "the page still sees the old owner: {told}");
+    // After the setup only while the login is new
+    claim(&t, 1300);
+    t.put("/etc/feather/setup-done", "");
+    assert!(!press(&t, 1400, 1, 5));
+    claim(&t, 1500);
+    assert!(press(&t, 1500 + 3601, 1, 9));
+}
+
+#[test]
+fn more_than_five_presses_claim_nothing() {
+    for n in 5..=8 {
+        let t = Tree::new("more");
+        claim(&t, 1000);
+        // Every half second: two in each second of the counter
+        for i in 0..n {
+            t.put("/proc/uptime", &format!("{}.0 1.0\n", 1100 + i / 2));
+            ops::button(&t.0, t.0.uptime(), &|| ()).ok();
+        }
+        assert!(!t.0.has("/etc/feather/admin") && !t.0.has(ops::CLAIM), "{n} presses");
+        assert!(t.run("admin|setup|other", "button\nlong enough\n").is_err(), "somebody else gets it after {n} presses");
+        // It takes 40 s. What was pressed meanwhile waits, and is answered right after it, or by somebody else in between
+        t.put("/run/feather/start-over", "busy 1102\n");
+        press(&t, 1140, 1, 1);
+        assert!(!t.0.has(ops::CLAIM), "a press while it is being done");
+        t.put("/run/feather/start-over", "done 1142\n");
+        press(&t, 1172, 1, 1);
+        assert!(!t.0.has(ops::CLAIM), "30 s after its end");
+        press(&t, 1173, 1, 1);
+        assert!(t.0.has(ops::CLAIM), "and then the button works again");
+    }
+}
+
+#[test]
+fn the_hour_counts_running_time_over_restarts() {
+    let t = Tree::new("hour");
+    restart(&t, 1);
+    claim(&t, 1000);
+    t.put("/etc/feather/setup-done", "");
+    let at = |s: u64| t.put("/proc/uptime", &format!("{s}.0 1.0\n"));
+    let run = |from: u64, to: u64| {
+        for s in (from..=to).step_by(30) {
+            at(s);
+            crate::again::tick(&t.0);
+        }
+    };
+    // Half an hour, a restart, and it still works
+    run(1000, 1000 + 1800);
+    restart(&t, 2);
+    run(20, 200);
+    assert!(!press(&t, 210, 1, 5), "after a restart");
+    // Eight restarts, each two minutes after the last: that is a quarter of an hour, and not over
+    for n in 10..18 {
+        restart(&t, n);
+        run(20, 120);
+    }
+    assert!(!press(&t, 130, 1, 5), "after eight restarts");
+    // Many short runs of 5 minutes: it is over after an hour in all, with up to a minute more for each restart
+    claim(&t, 300);
+    let mut total = 0;
+    let mut n = 20;
+    while t.0.has("/etc/feather/claimed") {
+        n += 1;
+        restart(&t, n);
+        run(0, 300);
+        total += 300;
+        assert!(total <= 3600 + 60 * 12, "much longer than an hour");
+    }
+    assert!(total >= 3600, "shorter than an hour: {total}");
+    assert!(press(&t, 310, 1, 9), "it is over");
+    // Without restarts it is the whole hour
+    fs::remove_file(t.0.path("/etc/feather/admin")).unwrap();
+    claim(&t, 1000);
+    run(1000, 1000 + 3570);
+    assert!(t.0.has("/etc/feather/claimed"));
+    run(1000 + 3600, 1000 + 3630);
+    assert!(!t.0.has("/etc/feather/claimed"));
+}
+
+mod steady_clock {
+    use super::*;
+    use crate::clock::{begin, limit, tick, IN_BIN};
+    const DAY: u64 = 86400;
+    const BEGIN: u64 = 1_800_000_000;
+
+    /// A start: what the chip says, and then the clock at once, or something else that the network says
+    fn start(t: &Tree, n: u32, chip: u64) {
+        restart(t, n);
+        t.put("/run/feather/clock-at-start", &format!("{chip} 5\n"));
+    }
+
+    /// The NAS runs from `from` to `to` seconds after its start. The clock is `clock` at the start
+    fn runs(t: &Tree, from: u64, to: u64, clock: u64) {
+        let mut up = from;
+        while up <= to {
+            t.put("/proc/uptime", &format!("{up}.0 1.0\n"));
+            tick(&t.0, clock + up);
+            up += 300;
+        }
+    }
+
+    fn at(t: &Tree, up: u64, clock: u64) -> Option<u64> {
+        t.put("/proc/uptime", &format!("{up}.0 1.0\n"));
+        limit(&t.0, clock + up)
+    }
+
+    #[test]
+    fn right_all_the_time() {
+        let t = Tree::new("steady1");
+        start(&t, 1, BEGIN);
+        runs(&t, 10, 29 * DAY, BEGIN);
+        assert_eq!(at(&t, 29 * DAY, BEGIN), None);
+        runs(&t, 29 * DAY, 31 * DAY, BEGIN);
+        assert_eq!(at(&t, 31 * DAY, BEGIN), Some(BEGIN + 31 * DAY - IN_BIN));
+    }
+
+    #[test]
+    fn far_ahead_and_started_again_and_again() {
+        let t = Tree::new("steady2");
+        start(&t, 1, BEGIN);
+        runs(&t, 10, 40 * DAY, BEGIN);
+        let wrong = BEGIN + 440 * DAY;
+        // 16 looks in a row with the same wrong time
+        t.put("/proc/uptime", &format!("{}.0 1.0\n", 40 * DAY + 10));
+        for _ in 0..16 {
+            assert_eq!(limit(&t.0, wrong), None);
+        }
+        // 16 starts of an hour each. The chip has the wrong time by now
+        for n in 0..16 {
+            let now = wrong + u64::from(n) * 3700;
+            start(&t, n + 2, now);
+            runs(&t, 10, 3600, now);
+            assert_eq!(at(&t, 3600, now), None, "start {n}");
+        }
+        // Whoever turns the clock off right after the jump wins nothing either
+        let now = wrong + 100 * DAY;
+        start(&t, 30, wrong + 17 * 3700);
+        runs(&t, 10, 10, wrong + 17 * 3700);
+        runs(&t, 40, 40, now);
+        start(&t, 31, now + 300 * DAY);
+        runs(&t, 10, 3600, now + 300 * DAY);
+        assert_eq!(at(&t, 3600, now + 300 * DAY), None);
+        // It stays wrong, but runs evenly: after 30 days that have really passed, what was there before is 30 days old
+        runs(&t, 3600, 31 * DAY, now + 300 * DAY);
+        assert_eq!(at(&t, 31 * DAY, now + 300 * DAY), Some(now + 331 * DAY - IN_BIN));
+    }
+
+    #[test]
+    fn many_small_steps_are_a_jump() {
+        let t = Tree::new("steady3");
+        start(&t, 1, BEGIN);
+        let mut clock = BEGIN;
+        for hour in 0..24 * 20 {
+            runs(&t, hour * 3600 + 10, hour * 3600 + 10, clock);
+            clock += 3 * 3600; // each hour three hours too many: after 20 days it says 80
+        }
+        assert_eq!(at(&t, 20 * DAY, clock), None);
+    }
+
+    #[test]
+    fn on_once_a_week_does_not_fall_behind() {
+        let t = Tree::new("steady4");
+        for n in 0..52 {
+            let now = BEGIN + u64::from(n) * 7 * DAY;
+            start(&t, n, now);
+            runs(&t, 10, 2 * 3600, now);
+            let l = at(&t, 2 * 3600, now);
+            assert_eq!(l, (n > 4).then_some(now + 2 * 3600 - IN_BIN), "week {n}");
+        }
+    }
+
+    /// As in a real start: the first looks come before the network has set the clock
+    #[test]
+    fn an_empty_battery_waits_for_an_update() {
+        let t = Tree::new("steady5");
+        let release = |built: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+        const Y2000: u64 = 946_684_800;
+        release(BEGIN - 5 * DAY);
+        for n in 0..24 {
+            let now = BEGIN + u64::from(n) * 30 * DAY;
+            // An update every month, and the NAS is only on for two hours after it
+            release(now - 5 * DAY);
+            start(&t, n, Y2000);
+            begin(&t.0, Y2000).unwrap();
+            runs(&t, 10, 40, Y2000);
+            runs(&t, 70, 7200, now);
+            let l = at(&t, 7300, now);
+            assert_eq!(l, (n > 0).then_some(now - 5 * DAY - IN_BIN), "month {n}");
+        }
+        // Without an update nothing moves on
+        let now = BEGIN + 24 * 30 * DAY;
+        start(&t, 90, Y2000);
+        runs(&t, 10, 40, Y2000);
+        runs(&t, 70, 3600, now);
+        assert_eq!(at(&t, 3700, now), Some(now - 35 * DAY - IN_BIN));
+    }
+
+    /// That can be true, so it is a step back: files may look older than they are, and an update does not change that
+    #[test]
+    fn a_chip_that_is_some_days_behind() {
+        let t = Tree::new("steady8");
+        let release = |built: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+        release(BEGIN - 90 * DAY);
+        start(&t, 1, BEGIN);
+        runs(&t, 10, 3600, BEGIN);
+        start(&t, 2, BEGIN - 20 * DAY);
+        runs(&t, 10, 40, BEGIN - 20 * DAY);
+        runs(&t, 70, 3600, BEGIN + DAY);
+        release(BEGIN - 3 * DAY);
+        assert_eq!(at(&t, 3700, BEGIN + DAY), None);
+        runs(&t, 3700, 31 * DAY, BEGIN + DAY);
+        assert_eq!(at(&t, 31 * DAY, BEGIN + DAY), Some(BEGIN + 32 * DAY - IN_BIN), "after 30 even days it is over");
+    }
+
+    /// The system is newer than what the chip says, but the date could stand on a file
+    #[test]
+    fn a_chip_that_is_a_hundred_days_behind() {
+        for empty_first in [false, true] {
+            let t = Tree::new("steady9");
+            let release = |built: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+            release(BEGIN - 200 * DAY);
+            if !empty_first {
+                start(&t, 1, BEGIN - 150 * DAY);
+                runs(&t, 10, 3600, BEGIN - 150 * DAY);
+            }
+            release(BEGIN - 5 * DAY);
+            start(&t, 2, BEGIN - 100 * DAY);
+            begin(&t.0, BEGIN - 100 * DAY).unwrap();
+            // A file is deleted two hours after the start, then the network comes
+            runs(&t, 10, 7500, BEGIN - 100 * DAY);
+            let file = BEGIN - 100 * DAY + 7200;
+            runs(&t, 7800, 4 * 3600, BEGIN);
+            assert_eq!(at(&t, 4 * 3600, BEGIN), None, "a file from {file}");
+            // Also after the next start and the next update
+            release(BEGIN + DAY);
+            start(&t, 3, BEGIN + 2 * DAY);
+            runs(&t, 10, 3600, BEGIN + 2 * DAY);
+            assert_eq!(at(&t, 3700, BEGIN + 2 * DAY), None);
+            runs(&t, 3700, 31 * DAY, BEGIN + 2 * DAY);
+            assert!(at(&t, 31 * DAY, BEGIN + 2 * DAY).is_some(), "30 even days are enough");
+        }
+    }
+
+    /// Nobody has seen the clock go back
+    #[test]
+    fn a_chip_that_was_behind_from_the_first_look() {
+        // Is the network there after three days, or before the first look?
+        for days in [3, 0] {
+            let t = Tree::new("steady10");
+            let release = |built: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={built}\n"));
+            release(BEGIN - 90 * DAY);
+            start(&t, 1, BEGIN - 60 * DAY);
+            if days > 0 {
+                begin(&t.0, BEGIN - 60 * DAY).unwrap();
+                runs(&t, 10, days * DAY, BEGIN - 60 * DAY);
+            }
+            runs(&t, days * DAY + 300, days * DAY + 3600, BEGIN);
+            // The next day an update
+            let now = BEGIN + (days + 1) * DAY;
+            release(now - DAY);
+            start(&t, 2, now);
+            runs(&t, 10, 3600, now);
+            assert_eq!(at(&t, 3700, now), None, "{days} days without a network");
+            runs(&t, 3700, 31 * DAY, now);
+            assert!(at(&t, 31 * DAY, now).is_some(), "30 even days are enough");
+        }
+    }
+
+    /// The time is not on a disk with files, so it does not matter which of two separate ones is there
+    #[test]
+    fn the_first_of_two_disks_is_missing() {
+        let t = Tree::new("steady6");
+        start(&t, 1, BEGIN);
+        runs(&t, 10, 31 * DAY, BEGIN);
+        fs::remove_dir_all(t.0.path("/srv/data")).unwrap();
+        assert!(at(&t, 31 * DAY, BEGIN).is_some());
+        assert!(!t.0.has("/srv/data"), "written where a disk is missing");
+        start(&t, 2, BEGIN + 32 * DAY);
+        assert!(at(&t, 100, BEGIN + 32 * DAY).is_some());
+    }
+
+    /// Every store writes to the disks. "settings save" stands for that here
+    #[cfg(unix)]
+    #[test]
+    fn only_a_jump_is_worth_a_store() {
+        let t = Tree::new("steady7");
+        t.tool("/usr/lib/feather/settings", "echo $1 >> $R/calls");
+        let stores = || t.read("/calls").lines().count();
+        start(&t, 100, BEGIN);
+        t.put("/proc/uptime", "5.0 1.0\n");
+        begin(&t.0, BEGIN + 5).unwrap();
+        assert!(t.0.has("/etc/feather/clock-steady"), "it has to be there before the start stores the settings");
+        let before = stores();
+        // Forty days, with a tidying each day, and starts in between
+        for n in 0..8 {
+            let now = BEGIN + u64::from(n) * 5 * DAY;
+            start(&t, n + 1, now);
+            for d in 0..5 {
+                runs(&t, d * DAY + 10, d * DAY + 1200, now);
+                let l = at(&t, d * DAY + 1300, now);
+                assert_eq!(l.is_some(), u64::from(n) * 5 + d >= 30, "start {n}, day {d}");
+            }
+        }
+        assert_eq!(stores(), before, "stored although nothing has happened");
+        // A jump, and then rest
+        let now = BEGIN + 35 * DAY;
+        runs(&t, 5 * DAY, 5 * DAY + 3600, now + 100 * DAY);
+        assert_eq!(stores(), before + 2, "the jump, and that it is over");
+        // It jumps all the time: that is one jump
+        for i in 0..50 {
+            runs(&t, 6 * DAY + i * 30, 6 * DAY + i * 30, now + i * 9 * DAY);
+        }
+        assert_eq!(stores(), before + 3);
+        // And the next start does not believe it
+        start(&t, 20, now + 500 * DAY);
+        runs(&t, 10, 3600, now + 500 * DAY);
+        assert_eq!(at(&t, 3700, now + 500 * DAY), None);
+    }
 }
 
 #[test]
 fn finishing_needs_login_and_disks() {
     let t = Tree::new("finish");
     assert!(t.run("setup|finish", "").unwrap_err().contains("login"));
-    ops::button(&t.0).unwrap();
+    ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
     t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
     t.run("name|my-nas", "").unwrap();
     t.put("/proc/self/mountinfo", "");
@@ -294,13 +646,212 @@ mod with_programs {
     fn owner_also_opens_folders() {
         let t = Tree::new("owner");
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
-        ops::button(&t.0).unwrap();
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         assert!(t.read(USERS).contains("robin:MTIzNDU2Nzg5MA=="));
         t.run("admin|passwd", "1234567890\n0987654321\n").unwrap();
         assert!(t.read(USERS).contains("robin:MDk4NzY1NDMyMQ=="));
         assert!(t.run("user|remove|robin", "").unwrap_err().contains("your own"));
         assert!(t.run("user|passwd|robin", "12345678\n").unwrap_err().contains("your own"));
+    }
+
+    /// `sv stop` takes a moment, as with a real program. `$R/stubborn`: this service does not end
+    const FAKE_SV: &str = r#"
+        echo "sv $*" >> $R/calls
+        for s in "$@"; do :; done
+        case "$*" in
+          *force-stop*) grep -qx "$s" $R/stubborn 2> /dev/null || : > $R/down-$s;;
+          status*) [ -e $R/down-$s ] && echo "down: $s: 1s" || echo "run: $s: (pid 7) 1s";;
+          *start*) rm -f $R/down-$s;;
+        esac"#;
+
+    /// Accounts, access and settings, and what is told about them
+    fn everything(t: &Tree) -> Vec<Option<String>> {
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group"]
+            .iter()
+            .map(|f| t.0.read(f))
+            .collect()
+    }
+
+    fn prepared(name: &str) -> Tree {
+        let t = Tree::new(name);
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.tool("/usr/sbin/sv", FAKE_SV);
+        t.put("/run/ksmbd.lock", "");
+        fs::create_dir_all(t.0.path("/run/feather/alerts")).unwrap();
+        t.put(CONF, "[global]\n[A]\n\tpath = /srv/data/A\n\tvalid users = anna\n\twrite list = anna\n");
+        t.put("/srv/data/A/photo", "x");
+        ops::start_people(&t.0).unwrap();
+        t
+    }
+
+    #[test]
+    fn five_presses_put_back_what_the_first_login_has_changed() {
+        let t = prepared("others");
+        let before = everything(&t);
+        claim(&t, 1000);
+        t.run("user|add|eva|A=write", "12345678\n").unwrap();
+        t.run("user|passwd|marc", "another password\n").unwrap();
+        t.run("user|remove|anna", "").unwrap();
+        t.run("share|add|New|eva=write", "").unwrap();
+        t.run("look|midnight", "").unwrap();
+        t.run("name|other", "").unwrap();
+        assert!(everything(&t) != before);
+        let _ = fs::remove_file(t.0.path("/calls"));
+        assert!(!press(&t, 1100, 1, 5));
+        assert_eq!(everything(&t), before);
+        assert!(t.0.has("/srv/data/A/photo") && t.0.has("/srv/data/New"), "files stay");
+        let calls = t.calls();
+        let at = |what: &str| calls.iter().position(|c| c.ends_with(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
+        assert!(at("force-stop web") < at("force-stop files") && at("force-stop files") < at("restart ksmbd") && at("restart ksmbd") < at("start web"), "{calls:?}");
+        assert!(!t.0.has("/run/feather/alerts/start-over") && !t.0.has("/etc/feather/claimed"));
+    }
+
+    /// The page of the first device does not stop asking, with four requests at a time that wait at the socket. Ten rounds
+    #[test]
+    fn what_still_waits_is_not_carried_out() {
+        std::thread::scope(|s| {
+            for first in 0..4 {
+                s.spawn(move || (first..10).step_by(4).for_each(ask_while_pressing));
+            }
+        });
+    }
+
+    fn ask_while_pressing(round: usize) {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+        use std::sync::Arc;
+        let t = prepared(&format!("flood{round}"));
+        let before = everything(&t);
+        claim(&t, 1000);
+        let path = t.0.path("/run/feather/ctl.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let button = UnixListener::bind(t.0.path("/run/feather/button.sock")).unwrap();
+        let env = t.0.clone();
+        std::thread::spawn(move || crate::serve::listen(&env, &listener, &button, None));
+        let (carried, end) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let askers: Vec<_> = (0..4)
+            .map(|k| {
+                let (path, web_down, carried, end) = (path.clone(), t.0.path("/down-web"), carried.clone(), end.clone());
+                std::thread::spawn(move || {
+                    for n in 0.. {
+                        // A page that has ended asks nothing more. What it has sent before stays at the socket
+                        if web_down.exists() || end.load(Relaxed) {
+                            return;
+                        }
+                        let (args, secret): (Vec<String>, &str) = match k {
+                            0 => (vec!["user".into(), "add".into(), format!("guest{n}"), "A=write".into()], "12345678\n"),
+                            1 => (vec!["user".into(), "passwd".into(), "marc".into()], "another password\n"),
+                            2 => (vec!["share".into(), "access".into(), "A".into(), "marc=write".into()], ""),
+                            _ => (vec!["share".into(), "add".into(), format!("New{n}"), "marc=write".into()], ""),
+                        };
+                        let Ok(mut s) = UnixStream::connect(&path) else { return };
+                        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+                        if feather_common::wire::send_request(&mut s, &args, secret).is_ok() && feather_common::wire::read_answer(&mut s).is_ok_and(|(ok, _)| ok) {
+                            carried.fetch_add(1, Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        while carried.load(Relaxed) < 8 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for i in 0..5 {
+            t.put("/proc/uptime", &format!("{}.0 1.0\n", 1100 + i));
+            let _ = crate::serve::ask_button(&t.0).expect("the service answers");
+        }
+        end.store(true, Relaxed);
+        for a in askers {
+            a.join().unwrap();
+        }
+        // Whatever was still on its way has had its time
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!t.0.has("/etc/feather/admin"), "round {round}");
+        assert_eq!(everything(&t), before, "round {round}");
+    }
+
+    /// The service may have had something to finish. What counts is when the button was pressed
+    #[test]
+    fn presses_that_had_to_wait() {
+        let t = prepared("waited");
+        claim(&t, 1000);
+        let late = |now: u64, at: u64| {
+            t.put("/proc/uptime", &format!("{now}.0 1.0\n"));
+            let _ = ops::button(&t.0, at, &|| ());
+            t.0.has("/etc/feather/admin")
+        };
+        // Pressed within four seconds, each handled 20 seconds after the one before
+        for i in 0..4 {
+            assert!(late(1120 + 20 * i, 1100 + i));
+        }
+        assert!(!late(1200, 1104));
+        // The sixth and seventh: pressed before it was over, so they are no new claim, however late they come
+        for now in [1201, 1300] {
+            late(now, 1105);
+            assert!(!t.0.has("/run/feather/claim"));
+        }
+        late(1301, 1301);
+        assert!(t.0.has("/run/feather/claim"));
+        // Slowly pressed, but handled at once
+        t.run("admin|setup|robin", "button\nlong enough\n").unwrap();
+        for i in 0..6 {
+            assert!(late(1500, 1400 + 5 * i));
+        }
+    }
+
+    /// The login was made by an older version, which did not write down what was there before
+    #[test]
+    fn five_presses_say_what_they_cannot_put_back() {
+        let t = prepared("unknown");
+        t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls");
+        claim(&t, 1000);
+        t.run("user|add|eva|A=write", "12345678\n").unwrap();
+        fs::remove_file(t.0.path("/etc/feather/claimed")).unwrap();
+        let _ = fs::remove_file(t.0.path("/calls"));
+        assert!(!press(&t, 1100, 1, 5), "the login goes");
+        assert!(t.read(USERS).contains("eva"));
+        assert!(t.read("/etc/feather/notes/start-over").contains("not put back"));
+        assert!(t.calls().iter().any(|c| c == "settings save"), "after a power cut the login would be back");
+        assert!(!t.0.has("/run/feather/alerts/start-over"));
+    }
+
+    #[test]
+    fn if_something_cannot_be_put_back_nobody_says_that_it_worked() {
+        let t = prepared("stubborn");
+        let before = everything(&t);
+        claim(&t, 1000);
+        t.run("user|add|eva|A=write", "12345678\n").unwrap();
+        t.put("/stubborn", "web\n");
+        press(&t, 1100, 1, 4);
+        t.put("/proc/uptime", "1104.0 1.0\n");
+        assert!(ops::button(&t.0, t.0.uptime(), &|| ()).is_err());
+        assert!(!t.0.has("/etc/feather/admin"));
+        let alert = t.read("/run/feather/alerts/start-over");
+        assert!(alert.contains("not everything"), "red light and a sentence: {alert:?} {:?}", t.calls());
+        assert!(t.0.has("/etc/feather/claimed"));
+        // The old page may still run: no new login before a restart
+        t.put("/proc/uptime", "1200.0 1.0\n");
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
+        assert!(t.run("admin|setup|robin", "button\nlong enough\n").unwrap_err().contains("Restart the NAS"));
+        // The next login tries once more, and only then remembers what was there before
+        restart(&t, 2);
+        fs::remove_file(t.0.path("/stubborn")).unwrap();
+        claim(&t, 1200);
+        assert!(!t.0.has("/run/feather/alerts/start-over") && !t.read(USERS).contains("eva"));
+        assert!(!press(&t, 1300, 1, 5));
+        assert_eq!(everything(&t), before);
+    }
+
+    #[test]
+    fn without_an_owner_the_page_gets_almost_nothing() {
+        let c = |args: &str| crate::serve::without_owner(&Cmd::parse(&args.split('|').collect::<Vec<_>>()).unwrap());
+        for yes in ["admin|setup|robin", "start|keep", "network|keep"] {
+            assert!(c(yes), "{yes}");
+        }
+        for no in ["user|add|tom", "user|passwd|tom", "share|add|A", "share|access|A|tom=write", "share|remove|A", "admin|passwd", "name|x", "power|off", "disks|scan", "setup|finish", "look|midnight"] {
+            assert!(!c(no), "{no}");
+        }
     }
 
     #[test]
@@ -503,7 +1054,7 @@ mod with_programs {
         t.run(fixed, "").unwrap();
         t.run("name|my-nas", "").unwrap();
         assert!(t.calls().is_empty(), "during setup, both change only at the end");
-        ops::button(&t.0).unwrap();
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
         assert_eq!(t.calls(), ["name apply my-nas", "network apply"]);
@@ -690,7 +1241,7 @@ mod with_programs {
     #[test]
     fn after_setup_the_password_is_needed() {
         let t = with_disks("repair");
-        ops::button(&t.0).unwrap();
+        ops::button(&t.0, t.0.uptime(), &|| ()).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
         t.put("/data", "degraded");
@@ -776,23 +1327,30 @@ mod with_programs {
     #[test]
     fn usb_stick() {
         let t = Tree::new("stick");
-        ops::button(&t.0).unwrap();
+        // Not five times within ten seconds, that means something else
+        let mut now = 100;
+        let mut push = || {
+            now += 20;
+            t.put("/proc/uptime", &format!("{now}.0 1.0\n"));
+            ops::button(&t.0, t.0.uptime(), &|| ())
+        };
+        push().unwrap();
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
-        assert!(ops::button(&t.0).unwrap_err().contains("cannot copy"));
+        assert!(push().unwrap_err().contains("cannot copy"));
         let status = |s: &str| format!("echo '{{\"state\":\"{s}\",\"files\":12,\"skipped\":0,\"bytes\":5000,\"total\":9000,\"message\":\"\"}}' > $R/run/feather/usb.json");
         t.tool("/usr/lib/feather/usb-copy", "echo There is no USB stick. >&2; exit 1");
-        assert_eq!(ops::button(&t.0).unwrap_err(), "There is no USB stick.");
+        assert_eq!(push().unwrap_err(), "There is no USB stick.");
         t.tool("/usr/lib/feather/usb-copy", &format!("{}; sleep 1; {}", status("copying"), status("done")));
-        let said = ops::button(&t.0).unwrap();
+        let said = push().unwrap();
         assert!(said.contains("12 files") && said.contains("take it out"), "{said}");
         // Only the owner can open the copies
         assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
-        ops::button(&t.0).unwrap();
+        push().unwrap();
         assert_eq!(t.conf().matches("[USB copies]").count(), 1);
         // The folder may get another name, the copies still belong into it
         t.run("share|rename|USB copies|Sticks", "").unwrap();
-        ops::button(&t.0).unwrap();
+        push().unwrap();
         assert_eq!(t.conf().matches("path = /srv/data/USB copies\n").count(), 1);
     }
 
