@@ -588,8 +588,8 @@ class Nas:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb or self.usb_ports:
             q += ["-device", "usb-ehci,id=usb"]
-        for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does
-            q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i},id=first{i}"]
+        for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does. The first is the one of plug_stick()
+            q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i or ''},id=first{i}"]
         if nic:
             q += ["-device", f"virtio-net-pci,netdev=nic,mac={mac}", "-netdev", "hubport,id=nic,hubid=0"]
         if dhcp:
