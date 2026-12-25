@@ -2144,7 +2144,14 @@ async function upload(items, at = begin()) {
       if (same) how = now;
     } else x.how = how;
   }
-  for (const x of items) if (x.how !== 'skip') up.list.push(x);
+  // Two of them can have the same name for the NAS, in other capitals. The second must not take the place of the first
+  const mine = new Set();
+  for (const x of items) if (x.how !== 'skip') {
+    const k = [...x.dir, x.name].join('/').toLowerCase();
+    if (mine.has(k)) x.how = 'both';
+    mine.add(k);
+    up.list.push(x);
+  }
   if (up.xhr || !up.list.length) return;
 
   let done = 0, n = 0, wrong = '';
