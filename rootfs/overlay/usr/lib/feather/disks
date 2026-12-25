@@ -72,6 +72,21 @@ note_failed() { # and out of the mirror with it, or it could neither be tried ag
 	mdadm --manage /dev/md0 --remove failed 2> /dev/null
 	say_failed
 }
+thrown() { # disk: md has it on its papers, but does not use it any more. The same rule as in "note_failed"
+	for x in /sys/block/md0/md/dev-"$1"*; do
+		case ",$(cat "$x/state" 2> /dev/null)," in *,in_sync,* | *,spare,*) ;; *,faulty,*) return 0 ;; esac
+	done
+	return 1
+}
+tell_page() { # it has a list of its own, and an open page would go on with "in use". Not while we hold the lock of the disks, and not in "note_failed":
+	# feather-ctl has a lock as well, and holds it while it waits for "retry". It may also be busy, or wait for the disk that is dying
+	[ -x $lib/feather-ctl ] || return 0
+	for i in 1 2 3 4 5 6; do
+		! $lib/feather-ctl disks scan > /dev/null 2>&1 || return 0
+		sleep 5
+	done
+	echo "the page does not know yet that a disk has stopped working"
+}
 say_failed() { # one message for each such disk that is there
 	for d in $bays; do
 		t='' text=''
@@ -500,8 +515,8 @@ list() {
 		set -- $(known "$d" describe)
 		state=$1; shift
 		[ "$state" = member ] || free=$((free + 1))
-		t=''
-		[ "$state" = member ] || t=$(gave_up "$d")
+		t='' # a disk in use is not "failed", whatever it did before. One that md has thrown out just now is, also while it is still a member
+		{ [ "$state" = member ] && ! thrown "$d"; } || t=$(gave_up "$d")
 		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"failed\":${t:-0}}"
 		sep=,
 	done
@@ -713,7 +728,7 @@ setup | adopt | replace)
 	[ $# -ge 1 ] || fail "Which disk?"
 	$c "$@" ;;
 retry) flock 8; retry ;;
-faulty) flock -n 8 || exit 0; note_failed ;;
+faulty) flock -n 8 || exit 0; note_failed; exec 8>&-; tell_page ;;
 parted) parted ;; # not after somebody who may be waiting for that disk
 start) flock 8; start; readd ;;
 changed) flock 8; let_go; start; readd ;;
