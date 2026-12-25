@@ -346,7 +346,9 @@ impl Moment {
             Stage::Loading if t.is_none() => "waiting",
             Stage::Loading => match status {
                 1 | 2 => "checking",
-                _ if is_complete(v) && e.check => "checking",
+                // Not checked yet, whatever Transmission does with it until then. A link has nothing to check, and may be stopped as well
+                _ if e.check && size > 0 => "checking",
+                0 if e.check => "waiting",
                 _ if is_complete(v) => "moving",
                 0 => "paused",
                 3 => "waiting",
@@ -519,9 +521,12 @@ mod tests {
 
     #[test]
     fn a_check_comes_before_ready() {
-        for (check, want) in [("true", "checking"), ("false", "moving")] {
-            let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"loading","check":{check}}}]"#), &format!(r#"[{{"hash_string":"{A}","status":6,"size_when_done":10,"left_until_done":0}}]"#));
-            assert_eq!(states(&m)[0].0, want);
+        // What Transmission says from its start to the check: stopped, waits, loads, has everything
+        for (status, size, left, due, done) in [(0, 10, 5, "checking", "paused"), (3, 10, 5, "checking", "waiting"), (4, 10, 5, "checking", "looking"), (6, 10, 0, "checking", "moving"), (0, 0, 0, "waiting", "paused"), (4, 0, 0, "looking", "looking")] {
+            for (check, want) in [(true, due), (false, done)] {
+                let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"loading","check":{check}}}]"#), &format!(r#"[{{"hash_string":"{A}","status":{status},"size_when_done":{size},"left_until_done":{left}}}]"#));
+                assert_eq!(states(&m), [(want.into(), String::new())], "status {status}, {left} of {size}, check {check}");
+            }
         }
     }
 
