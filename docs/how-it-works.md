@@ -85,6 +85,8 @@ phones understand. Older versions of SMB and guests without a password are refus
 - Any folder inside can have rules of its own: who can change it, who can open it, and for whom it is closed. They hold for everything
   below it, at once, on the page and in Windows. [How](../kernel/patches/shares/rules.md).
 - The NAS shows up under its name in Windows and on a Mac.
+- A USB stick is copied to the folder "USB copies" as soon as it is plugged in, and only what is new on it. What it replaces is kept as an
+  older version. The stick is only read. [How](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
 - Our [kernel patches](../kernel/patches/README.md) come in four series. `fixes` is always there: without it, Windows 11
   refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, and for a
   recycle bin and rules for single folders.
