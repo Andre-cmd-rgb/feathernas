@@ -27,6 +27,7 @@ share_grace=0 # when it may be asked again after that, in seconds since the star
 share_note='' # what the page will say when it works again
 page_down=0
 files_down=0
+was_degraded='' # was a disk of the mirror missing at the last look?
 was_out=''    # disks that were thrown out at the last look
 
 tell() { # name text. No text: it is over
@@ -381,11 +382,19 @@ stopped=0
 caught_up() {
 	local m
 	m=/sys/block/md0/md
+	case $(value $m/level):$(value $m/degraded) in
+	raid1:1) was_degraded=1 ;;
+	raid1:0) # complete: whoever kept notes about the time before has to put them away, or the next loose cable brings up old stories
+		[ -z "$was_degraded" ] || later whole /usr/lib/feather/disks whole
+		was_degraded='' ;;
+	esac
 	if [ "$(value $m/level) $(value $m/degraded) $(value $m/sync_action) $(value $m/last_sync_action)" = "raid1 1 idle recover" ] &&
 		cat $m/dev-*/state 2> /dev/null | grep -v in_sync | grep -v faulty | grep -q spare; then
 		stopped=$((stopped + 1))
 		# Not at the first look: between "added" and "begun" it is the same for a moment
-		[ $stopped -lt 3 ] || tell catching "The second disk could not be brought up to date, because some places on the disk in use cannot be read. Keep both disks, and do not erase either of them. Copy all files to another computer now. What cannot be copied may still be on the other disk: a program for data recovery can find it there."
+		[ $stopped -lt 2 ] || tell catching "The second disk could not be brought up to date, because some places on the disk in use cannot be read. Keep both disks, and do not erase either of them. Copy all files to another computer now. What cannot be copied may still be on the other disk: a program for data recovery can find it there."
+		# "disks" takes it out then and says more, if it had files. Only once: a new disk that could not be filled stays where it is
+		[ $stopped != 2 ] || later ended /usr/lib/feather/disks ended
 	else
 		stopped=0
 		tell catching ""
