@@ -4757,7 +4757,7 @@ def torn_on_both(s):
     n.reboot()
     n.is_mirror = False
     everything = [[0, os.path.getsize(s.a.path) // 512]]
-    for what in "a normal restart", "one goes on refusing, and is thrown out", "a power cut before anybody has looked":
+    for what in "a normal restart", "one goes on refusing, and is thrown out", "only the second one is there at the next start", "a power cut before anybody has looked":
         s.boot([s.a, s.b], odd=True)
         s.up()
         s.synced()
@@ -4785,8 +4785,15 @@ def torn_on_both(s):
             n.fault(1)
             n.ssh("reboot")
             check(n.ended(300), "no restart")
+        if what.startswith("only the second"):
+            s.boot([None, s.b])
+            s.up()
+            n.sh("echo x > /srv/data/Files/meanwhile; sync")
+            check(n.ssh("ls /dev | grep ' '") == "", "a file with a space in its name instead of a disk")
+            n.reboot()
         s.boot([s.a, s.b])
         s.up()
+        check(belong(s.a, s.b) and "mirror:" not in alerts(n), f"{what}: two healthy disks were parted: {s.a.partner()} {s.b.partner()} {alerts(n)}")
         check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"{what}: only one is in use: {s.status()} {alerts(n)}")
         wish = lambda: n.ssh("ls /etc/feather/compare 2> /dev/null") != ""
         if not what.startswith("a power cut"):
@@ -5525,6 +5532,26 @@ def separate_dying(s):
     restart({1: {"bad_read": [[at, 2_000_000]]}})
     check(n.wait(lambda: said("data2").startswith(f"{names[1]} is there, but it is damaged"), 120, 3) and said("data") == "" and not ro(0), f"nothing can be read: {why()}")
     check("Leave the other disk in the NAS" in said("data2") and json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], f"{why()}")
+
+
+@test("Both disks are gone for a moment, and one is back 12 seconds after the other: still one mirror, also after a restart")
+def vanished_apart(s):
+    n = s.mirror()
+    s.synced()
+    host = lambda d: n.sh(f"readlink -f /sys/block/{d}/device | sed 's/.*\\/\\(host[0-9]*\\)\\/.*/\\1/'")
+    a, b = host("sda"), host("sdb")
+    check(a != b, f"{a} {b}")
+    scan = "echo '- - -' > /sys/class/scsi_host/%s/scan"
+    n.sh(f"echo 1 > /sys/block/sda/device/delete; echo 1 > /sys/block/sdb/device/delete; sleep 3; {scan % a}; sleep 12; {scan % b}", seconds=100)
+    whole = lambda: s.status()["state"] == "ok" and s.status()["missing"] == 0 and n.ssh("ls -d /sys/block/md0/slaves/sd*/partition") != ""
+    check(n.wait(whole, 240, 3) and belong(s.a, s.b) and "mirror:" not in alerts(n), f"{s.status()} {alerts(n)} {s.a.partner()} {s.b.partner()} {n.sh('cat /proc/mdstat; dmesg | tail -30')}")
+    check("could not store everything on" in notes(n), f"{notes(n)}")
+    s.synced()
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    check(whole() and belong(s.a, s.b) and "mirror:" not in alerts(n), f"after the restart: {s.status()} {alerts(n)}")
+    n.sh("rm -f /etc/feather/notes/*; /usr/lib/feather/settings save")
 
 
 @test("Files that change while they are written: both disks get the same")
