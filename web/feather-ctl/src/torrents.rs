@@ -97,6 +97,12 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             if !env.is_mounted(DATA[0]) {
                 return Err(NO_DISK.into());
             }
+            // A link is in our list. A .torrent file is only with Transmission, which does not wait for the disk. We do, before
+            // anybody hears that it was added
+            #[cfg(target_os = "linux")]
+            if link.is_empty() {
+                hand::keep(env, &home(env)?, id).map_err(|e| failed("a .torrent file", &e))?;
+            }
             let mut all = list(env);
             let full = all.len() >= MOST;
             match all.iter_mut().find(|e| e.id == *id) {
@@ -246,6 +252,15 @@ mod hand {
             f.sync_all()?;
         }
         Ok(())
+    }
+
+    /// Its .torrent file is on the disk afterwards, if there is one
+    pub fn keep(env: &Env, home: &str, id: &str) -> io::Result<()> {
+        let r = Dir::top(&env.path(home))?.dir(b"state/torrents").and_then(|d| {
+            d.file(format!("{id}.torrent").as_bytes())?.sync_all()?;
+            d.sync()
+        });
+        r.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
     }
 
     /// What is left of a torrent on our side. Its files in the shared folder have a name of their own there. Transmission has
