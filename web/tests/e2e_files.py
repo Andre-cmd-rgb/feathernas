@@ -110,6 +110,8 @@ def ask(word, *where, names=(), **more):
 
 def binned(word, *things, **more):
     """`back` and `gone`: things in the recycle bin, by the place where they were"""
+    if word == "gone" and things and "seen" not in more:
+        more["seen"] = list_time()
     body = f"do={word}" + "".join(f"&thing={path(*t)}" for t in things) + "".join(f"&{k}={code(v)}" for k, v in more.items())
     return send("POST", "/api/files", body.encode())
 
@@ -118,9 +120,10 @@ def last(a):
     return a.lines()[-1]
 
 
-def last_but(a):
-    """The line before the last one"""
-    return a.lines()[-2]
+def list_time():
+    """Of a list of the recycle bin that is read now. What came 20 ms before it may as well have come after it, and stays"""
+    time.sleep(0.05)
+    return send("POST", "/api/files", b"do=bin").lines()[-2]["now"]
 
 
 def ls(*where):
@@ -426,14 +429,18 @@ put(b"1", "2026", "listed", "a"), put(b"1", "2026", "listed", "b")
 ours()
 ask("del", "2026", "listed", names=["a"], how="bin")
 time.sleep(0.1)
-seen = last_but(send("POST", "/api/files", b"do=bin"))["now"]
+seen = list_time()
 time.sleep(0.1)
 ask("del", "2026", "listed", names=["b"], how="bin")
-r = last(binned("gone", ["2026", "listed", "a"], ["2026", "listed", "b"], seen=str(seen)))
+r = last(binned("gone", ["2026", "listed", "a"], ["2026", "listed", "b"], seen=seen))
 ok(r["ok"] is False and r["left"] == ["b"] and "since this list was read" in r["text"], "only what was in the list is deleted for good", r)
 ask("del", "2026", names=["listed"], how="gone")
+for none in ("", "0", "0-0", seen.split("-")[0], f"{int(seen.split('-')[0])}-1"):
+    r = last(binned("gone", ["2026", "listed"], seen=none))
+    ok(r["ok"] is False and "Look at the new list" in r["text"] and SHARE + "/2026/listed" in deleted(), "nothing goes for good without the time of a list", (none, r))
+time.sleep(0.1)
 r = last(binned("gone", ["2026", "listed"]))
-ok(r["ok"], "and a request without a time takes all of it", r)
+ok(r["ok"], "and with the new list all of it", r)
 # A folder that the helper may not open. The page does not delete it, so somebody has moved it there by hand
 put(b"1", "Mixed", "a"), put(b"1", "Mixed", "closed", "x")
 ours()

@@ -41,8 +41,8 @@ use feather_common::{log, obj, Res};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Name = Vec<u8>;
 const MAX_NAMES: usize = 4096;
@@ -188,7 +188,7 @@ pub struct Delete {
     pub bin: bool,
     /// Also folders with rules of their own
     pub sure: bool,
-    /// Out of the recycle bin: only what was there at that time, in milliseconds since 1970. 0: everything
+    /// Out of the recycle bin: only what was there at that time, in milliseconds since 1970. Else 0
     pub seen: u64,
 }
 
@@ -429,13 +429,32 @@ struct Asked {
     id: String,
     who: String,
     sure: bool,
-    seen: u64,
+    seen: String,
+}
+
+/// When a list is read, for `now`: milliseconds since 1970, and how long before that this program has begun by the same clock. If the
+/// second one is another number later, somebody has set the clock, and no time on the disk can be compared with the list any more
+fn list_time(clock: SystemTime) -> (u64, u64) {
+    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    let runs = BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let now = clock.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    (now, now.saturating_sub(runs))
+}
+
+/// The time of the list that somebody has chosen from. Without one nothing goes for good
+fn seen_at(text: &str, clock: SystemTime) -> Res<u64> {
+    let (now, began) = list_time(clock);
+    text.split_once('-')
+        .and_then(|(at, then)| Some((at.parse::<u64>().ok()?, then.parse::<u64>().ok()?)))
+        .filter(|(at, then)| *at > 0 && *at <= now && then.abs_diff(began) <= 100)
+        .map(|(at, _)| at)
+        .ok_or("Nothing was deleted, because this list is not the newest one. Look at the new list.".into())
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
         word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), who: String::new(),
-        sure: false, seen: 0,
+        sure: false, seen: String::new(),
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -452,7 +471,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "id" => a.id = text(v).filter(|i| good_id(i))?,
             "who" => a.who = text(v)?,
             "sure" => a.sure = v == b"1",
-            "seen" => a.seen = text(v)?.parse().ok()?,
+            "seen" => a.seen = text(v)?,
             _ => return None,
         }
     }
@@ -555,7 +574,7 @@ impl App {
                 if a.things.is_empty() {
                     return Err(OLD_PAGE.into());
                 }
-                job(Work::Gone { moves: a.things, sure: a.sure, seen: a.seen })
+                job(Work::Gone { moves: a.things, sure: a.sure, seen: seen_at(&a.seen, SystemTime::now())? })
             }
             "bin" => job(Work::Bin { who: a.who }),
             "get" => {
@@ -756,7 +775,7 @@ impl App {
             Work::Bin { who } => {
                 let (mut newest, mut n, mut wrong, mut stopped) = (vec![], 0u64, None, false);
                 // Before the first thing is read: what comes while this goes on may not be in the list
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                let now = list_time(SystemTime::now());
                 for share in store.shares(me) {
                     let r = store.deleted(me, &share, &mut |e| {
                         if let Some(e) = e.filter(|e| who.is_empty() || e.who.as_ref() == Some(&who)) {
@@ -783,7 +802,7 @@ impl App {
                     line(&e, &mut s);
                     o.write_all(s.as_bytes())?;
                 }
-                writeln!(o, "{{\"all\":{n},\"now\":{now}}}")?;
+                writeln!(o, "{{\"all\":{n},\"now\":\"{}-{}\"}}", now.0, now.1)?;
                 o.write_all(said(wrong.map_or(Ok(()), Err)).as_bytes())
             }
             Work::Gone { moves, sure, seen } => {
@@ -936,6 +955,22 @@ fn disposition(name: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_as_old_as_it_says() {
+        let t = SystemTime::now();
+        let say = |(at, began): (u64, u64)| format!("{at}-{began}");
+        let (list, hour) = (say(list_time(t)), Duration::from_secs(3600));
+        assert_eq!(seen_at(&list, t).unwrap(), list_time(t).0);
+        // Somebody has set the clock since then
+        assert!(seen_at(&list, t - hour).is_err() && seen_at(&list, t + hour).is_err());
+        // Set back an hour, and that hour has passed: only the second number tells
+        let (at, began) = list_time(t);
+        assert!(seen_at(&say((at, began + 3_600_000)), t).is_err());
+        for none in ["", "0", "0-0", &at.to_string(), &format!("0-{began}"), "x-y"] {
+            assert!(seen_at(none, t).unwrap_err().contains("Look at the new list"), "{none}");
+        }
+    }
 
     #[test]
     fn paths_only_lead_down() {

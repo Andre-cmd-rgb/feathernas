@@ -1591,6 +1591,8 @@ async function loadFiles(select, was = F.pick) {
     const names = new Set(got.map(r => r[1])), mine = !select || F.pick !== was, next = (mine ? [...F.pick] : select).filter(n => names.has(n));
     const at = framed();
     F.rows = got;
+    // The time belongs to these rows. While the next list is on its way, the old ones can still be deleted
+    F.seen = F.head.now || '';
     if (!mine || next.length < F.pick.size) F.pick = new Set(next);
     sortFiles(at);
     if (mine || !next.length) return;
@@ -1945,7 +1947,7 @@ function removeRows(all) {
     return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
       apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
   }
-  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = out && F.head.now || 0;
+  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = F.seen;
   const go = async how => {
     const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];

@@ -113,7 +113,9 @@ impl Nas {
     }
 
     fn delete(&self, share: &str, path: &str, names: &[&str], bin: bool) -> Answer {
-        self.ask(&Ask { flag: bin as u8, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, share, path) })
+        // As from a list that is read right now
+        let number = if path.starts_with("Recycle bin") { u64::MAX } else { 0 };
+        self.ask(&Ask { flag: bin as u8, number, names: names.iter().map(|n| n.as_bytes().to_vec()).collect(), ..ask(Word::Delete, share, path) })
     }
 
     fn with_name(&self, word: Word, share: &str, path: &str, name: &str) -> Result<String, String> {
@@ -671,7 +673,47 @@ fn only_what_was_in_the_list_goes() {
     assert!(!bin("Same").exists(), "nothing has happened to this one");
     // The new list has all of it
     wait();
+    // Nothing goes without the time of a list
+    assert!(n.ask(&Ask { names: vec![b"Trip".to_vec()], ..ask(Word::Delete, "Photos", "Recycle bin") }).1.unwrap_err().contains("since this list was read"));
+    assert!(bin("Trip/new").exists());
     assert_eq!(gone(&["Trip", "Whole", "Deep", "file"], now()), 0);
+    // The disk writes down the time of the last tick, which may be before the list
+    for i in 0..30 {
+        let seen = now();
+        fs::write(bin("tick"), "x").unwrap();
+        assert_eq!(gone(&["tick"], seen), 1, "{i}");
+        fs::remove_file(bin("tick")).unwrap();
+    }
+    // `A/b` is in the list. Then `A` goes back and is deleted again as a whole, so nothing in it has a new time. Also if something else in
+    // it is deleted after that: then the note tells
+    let from_a = |f: &str, seen| n.ask(&Ask { number: seen, names: vec![f.as_bytes().to_vec()], ..ask(Word::Delete, "Photos", "Recycle bin/A") }).1;
+    for noted in [false, true] {
+        fs::create_dir_all(bin("A")).unwrap();
+        ["a", "b", "c"].iter().for_each(|f| fs::write(bin(&format!("A/{f}")), "x").unwrap());
+        wait();
+        let seen = now();
+        wait();
+        fs::rename(bin("A"), n.at("Photos/A")).unwrap();
+        if noted {
+            if !is_root() {
+                break;
+            }
+            n.delete("Photos", "", &["A"], true).1.unwrap();
+            fs::remove_file(bin("A/c")).unwrap();
+        } else {
+            fs::rename(n.at("Photos/A"), bin("A")).unwrap();
+        }
+        assert!(from_a("a", seen).is_err() && bin("A/a").exists(), "noted: {noted}");
+        // One after the other from the same list, while the new one is on its way. The note has whole seconds, and in the one in which `A`
+        // was deleted it is unsure what came first
+        std::thread::sleep(Duration::from_millis(if noted { 1100 } else { 50 }));
+        let seen = now();
+        wait();
+        from_a("a", seen).unwrap();
+        from_a("b", seen).unwrap();
+        assert!(!bin("A/a").exists() && !bin("A/b").exists());
+        let _ = fs::remove_dir_all(bin("A"));
+    }
     assert_eq!(n.tree("Photos/Recycle bin"), [""; 0]);
 }
 
