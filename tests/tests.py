@@ -211,7 +211,7 @@ def built_in_key(s):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
     n.key = other
     n.ssh("true")
-    check(n.code == 255, "another key was accepted")
+    check(n.code == 255 and "Permission denied" in n.err, f"another key was accepted, or SSH did not work at all: {n.code} {n.err}")
     n.key = s.key
     r = subprocess.run(["ssh", "-p", str(n.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "PubkeyAuthentication=no",
                         "-o", "PreferredAuthentications=password,keyboard-interactive,none", "-v", "-o", "BatchMode=yes", "root@127.0.0.1", "true"], capture_output=True, text=True)
@@ -572,6 +572,16 @@ def browser_setup(s, n, disks, by_button):
     return b, text
 
 
+def exists(n, path):
+    """Is there such a file or folder on the NAS? An empty answer of n.ssh() can also mean that SSH did not work, and is no "no\""""
+    return n.sh(f"[ -e '{path}' ] && echo yes || echo no") == "yes"
+
+
+def refused(n):
+    """Did the last command of n.ssh() run, and say no? 255 comes from SSH itself: then nobody knows"""
+    return n.code not in (0, 255)
+
+
 def port_open(port):
     with socket.socket() as c:
         c.settimeout(3)
@@ -781,7 +791,7 @@ def many_files(s):
     n.sh(f"mkdir '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | xargs mkdir && chown -R feather-files:feather-files .", seconds=1800)
     r = ask(f"do=count&path={q('Our photos')}/wide")
     check(r.get("ok") is False and "too many folders" in r["text"], f"more folders than the helper can keep in mind: {r}")
-    check(helper()[0] == pid and n.ssh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", "the file helper does not live on")
+    check(helper()[0] == pid and n.sh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", "the file helper does not live on")
     check(ask(f"do=list&path={q('Our photos')}").get("ok") is True, "a list afterwards")
 
 
@@ -830,7 +840,7 @@ def extra_disk(s):
     names_ = [x["name"] for x in d["disks"]]
     check(names_[:2] == ["sda", "sdb"] and "sdd" not in names_, f"{d}")
     n.ssh("/usr/lib/feather/disks setup single sdd")
-    check(n.code != 0, "the USB disk was accepted")
+    check(refused(n), f"the USB disk was accepted: {n.code} {n.err}")
     n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "mirror")
     n.ssh("poweroff")
@@ -935,7 +945,7 @@ def setup(s):
     check(n.sh("cat /proc/sys/kernel/randomize_va_space") == "2", "address randomization")
     check(n.sh("readlink -f /etc/resolv.conf; ls /tmp | grep -c resolv || true") == "/run/feather/resolv.conf\n0", "resolv.conf: " + n.sh("ls -l /etc/resolv.conf"))
     check(n.sh("/usr/lib/feather/boot-ctl state").startswith("default=a next=a trial=0"), "boot state")
-    check(n.ssh("/usr/lib/feather/disks setup single sdb") == "" and n.code != 0, "a second setup must be refused")
+    check(n.ssh("/usr/lib/feather/disks setup single sdb") == "" and refused(n), f"a second setup must be refused: {n.code} {n.err}")
 
 
 @test("SMB3 write and read: signing, plain, encryption, versions, no guests")
@@ -948,7 +958,7 @@ def smb(s):
     check(f"smb3 encryption = {'auto' if safe else 'disabled'}" in n.sh("cat /etc/ksmbd/ksmbd.conf"), "encryption setting")
     if not safe:
         out = n.smb("put src.bin secret.bin; get secret.bin back.bin", protection="encrypt")
-        check(n.code != 0 and n.ssh("ls /srv/data/Files/secret.bin") == "", f"encryption was not refused: {out}")
+        check(n.code != 0 and not exists(n, "/srv/data/Files/secret.bin"), f"encryption was not refused: {out}")
     note("SMB3 encryption", "works" if safe else "refused, as it must be with this kernel")
     for prot in ("sign", "off", "encrypt") if safe else ("sign", "off"):
         for version in ("SMB3_11", "SMB3_00"):
@@ -977,8 +987,8 @@ def smb(s):
 def folder_rules(s):
     n = s.mirror()
     ctl = "/usr/lib/feather/feather-ctl "
-    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
-        check("no rules for single folders" in n.ssh(ctl + "folder access Family Private anna=write 2>&1; true"), "offered without a kernel for it")
+    if not exists(n, "/sys/module/ksmbd/parameters/folder_rules"):
+        check("no rules for single folders" in n.sh(ctl + "folder access Family Private anna=write 2>&1; true"), "offered without a kernel for it")
         note("Rules of single folders", "this kernel does not know them")
         return
     for p in ("anna", "marc"):
@@ -1010,7 +1020,7 @@ def folder_rules(s):
     works("anna", "cd Private; get a.bin back.bin; put src.bin n.bin; del n.bin; cd in; get b.bin back.bin", "goes on")
     check(sha(os.path.join(n.work, "back.bin")) == want, "content")
     # Deleted files, also when the page changes the rules later
-    check(n.ssh("ls '/srv/data/Family/Recycle bin/Private/n.bin'"), "not in the bin: " + n.ssh("find /srv/data/Family"))
+    check(exists(n, "/srv/data/Family/Recycle bin/Private/n.bin"), "not in the bin: " + n.ssh("find /srv/data/Family"))
     fails("marc", 'cd "Recycle bin"; cd Private; get n.bin back.bin', "reads a deleted file")
     # Only open
     n.sh(ctl + "folder access Family Private anna=write marc=read")
@@ -1037,7 +1047,7 @@ def folder_rules(s):
     check(n.sh(f"sha256sum '{kept}'").startswith(want), "emptying the bin has deleted a closed folder")
     works("anna", 'rename "Recycle bin/Around" Around; rename Around/Private Private; rmdir Around', "takes it back")
     n.smb("hardlink Private/a.bin b.bin", **who["anna"])
-    check(n.ssh("ls /srv/data/Family/b.bin") == "", "a hard link was made")
+    check(not exists(n, "/srv/data/Family/b.bin"), "a hard link was made")
     # Somebody else with the same name
     number = n.sh("grep '^marc ' /etc/feather/people")
     n.sh(ctl + "folder access Family Private marc=write")
@@ -1101,7 +1111,7 @@ def folder_rules(s):
 @test("Power cuts while the rules of folders change: the old or the new ones, and the recycle bin is never more open")
 def rules_cut(s):
     n = s.mirror()
-    if not n.ssh("ls /sys/module/ksmbd/parameters/folder_rules"):
+    if not exists(n, "/sys/module/ksmbd/parameters/folder_rules"):
         note("Power cuts while rules change", "this kernel does not know them")
         return
     ctl, top = "/usr/lib/feather/feather-ctl ", "/srv/data/Rules"
@@ -1161,7 +1171,7 @@ def rules_cut(s):
         check(said == [str(i % len(steps)) for i in range(done)] and done < rounds * len(steps), f"cut {c}: {said[:10]} {said[-10:]} {p.returncode}")
         s.again([s.a, s.b])
         check(s.status()["state"] == "ok", f"cut {c}: {s.status()}")
-        check("EXT4-fs error" not in n.ssh("dmesg"), f"cut {c}: file system")
+        check("EXT4-fs error" not in n.sh("dmesg"), f"cut {c}: file system")
         got = {}
         for d in levels:
             for q in people:
@@ -1200,7 +1210,7 @@ def rules_cut(s):
         said = p.stdout.read()
         p.wait()
         s.again([s.a, s.b])
-        there = [int(n.ssh(f"grep -c {x}")) for x in ("'^kim:' /etc/ksmbd/ksmbdpwd.db", "'^kim ' /etc/feather/people", "'users.*kim' /etc/ksmbd/ksmbd.conf", "'^p-kim:' /etc/group")]
+        there = [int(n.sh(f"grep -c {x} || true")) for x in ("'^kim:' /etc/ksmbd/ksmbdpwd.db", "'^kim ' /etc/feather/people", "'users.*kim' /etc/ksmbd/ksmbd.conf", "'^p-kim:' /etc/group")]
         check(there in ([1, 1, 1, 1], [0, 0, 0, 0]), f"removed halfway: {there}")
         check(there[0] == 0 or "done" not in said, "kim is back")
         gone += not there[0]
@@ -1512,7 +1522,7 @@ def power_cut(s):
         t = s.again([s.a, s.b])
         check(s.status()["state"] == "ok", f"cut {i}: {s.status()}")
         check(n.sh("sha256sum /srv/data/Files/safe.bin").startswith(want), f"cut {i}: an old file is damaged")
-        check(n.ssh("ls /run/feather/alerts") == "", "alerts: " + n.ssh("cat /run/feather/alerts/*"))
+        check(n.sh("ls /run/feather/alerts") == "", "alerts: " + n.ssh("cat /run/feather/alerts/*"))
     note("Start after a power cut", f"{t} s, emulator")
     s.synced()
     n.sh("/usr/lib/feather/disks check")
@@ -1759,6 +1769,7 @@ def update_server(s):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     n.reboot()
     s.again([s.a, s.b], neighbour=False, host=True)
+    n.sh("sv stop time")  # this NAS may reach a time server, and then it would not stay noon
     at_noon(n)
     server = lambda path: n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/{path}' > /etc/feather/update.conf")
     not_ours = "not from featherNAS"
@@ -1788,6 +1799,7 @@ def update_server(s):
     before = kept()
     for _ in range(3):
         n.ssh("/usr/lib/feather/update check")
+        check(n.code == 1, f"a check that did not work: {n.code} {n.err}")
     server("f.img")
     n.sh("/usr/lib/feather/update check")
     check(kept() == before, f"stored more than once a day: {before} -> {kept()} {n.sh('dmesg | grep settings: || true')}")
@@ -1861,7 +1873,7 @@ def foreign_settings(s):
         check(n.wait(lambda: "another featherNAS" in n.ssh("cat /run/feather/alerts/foreign-*"), 60, 2), f"{what}: no message: {n.ssh('cat /run/feather/foreign; dmesg | tail -20')}")
         got = n.sh(NAME)
         check(got.startswith("ours\nloaded\nforeign-sd"), f"{what}: {got}")
-        check(n.ssh("ls /run/evil") == "", f"{what}: something from the foreign disk was run")
+        check(not exists(n, "/run/evil"), f"{what}: something from the foreign disk was run")
         n.sh("echo hello > /etc/feather/some-setting; " + KEEP)
         n.sh("/usr/lib/feather/settings judge; /usr/lib/feather/boot-ctl good")
         check(ours.settings()[-1][0] >= 6 and ours.settings()[-1][1] == mark() and "etc/feather/some-setting" in ours.settings()[-1][2], f"{what}: our settings were not stored")
@@ -2061,7 +2073,8 @@ def from_four(s, finished):
     s.up()
     n.sh("/usr/lib/feather/boot-ctl good first; " + KEEP)
     key = n.sh(host)
-    code = n.ssh("cat /etc/feather/setup-code")
+    setup_code = lambda: n.sh("cat /etc/feather/setup-code 2> /dev/null || true")
+    code = setup_code()
     first = now(old, "a", disks, name, False)
     trail[-1] = f"{'after' if finished else 'before'} the setup: " + trail[-1]
     n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub; cat > /tmp/u.img", data=open(raw + ".fth", "rb").read())
@@ -2073,7 +2086,7 @@ def from_four(s, finished):
         """The page and the files, as the owner sees them"""
         check(page_look(n) == look, f"{version(image)}: the look is {page_look(n)}, not {look}")
         if not finished:
-            check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and n.ssh("cat /etc/feather/setup-code") == code, "the setup page")
+            check(Browser(n).ask("/api/hello")[1]["phase"] == "claim" and setup_code() == code, "the setup page")
             return
         b = Browser(n)
         c, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
@@ -2281,7 +2294,7 @@ def notes(n):
 def owner(n):
     """The page, signed in. The first time with the setup code"""
     b = Browser(n)
-    if n.ssh("ls /etc/feather/admin"):
+    if exists(n, "/etc/feather/admin"):
         code, j = b.ask("/api/login", [("name", "robin"), ("password", PW)])
     else:
         m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("/usr/lib/feather/feather-ctl admin code"))
@@ -3112,6 +3125,7 @@ def crash_report(s):
     def again(what, seconds=300):
         """What happens, and then the next start in the same QEMU"""
         old = boot()
+        check(old, "SSH does not work, so a new start could not be told from the old one")
         n.ssh(what)
         time.sleep(5)
         check(n.wait(lambda: n.reachable(5) and boot() not in ("", old), seconds, 3), f"no new start: {n.console()[-600:]}")
@@ -3151,6 +3165,7 @@ def supervise(s):
         if p == "featherd" and not n.sh("pidof featherd || true"):
             continue
         n.ssh(f"for p in /proc/[0-9]*; do case \"$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)\" in *{p}*) [ $$ = ${{p#/proc/}} ] || kill -9 ${{p#/proc/}} ;; esac; done" if p != "dropbear" else "kill -9 $(cat /etc/sv/ssh/supervise/pid)")
+        check(p == "dropbear" or n.code != 255, f"{p} was not stopped: {n.err}")  # with dropbear, the connection may go as well
         check(n.wait(lambda: n.ssh(f"ps | grep -v grep | grep -c {p}") not in ("", "0"), 40, 2), f"{p} did not come back")
     check(n.wait(lambda: n.smb("ls") and n.code == 0, 60, 3), "file sharing did not recover")
 
@@ -3181,6 +3196,34 @@ def sleep(s):
     note("Idle for 5 minutes", "no read and no write on either disk")
     n.smb("ls")
     check(n.code == 0, "no access after waking up")
+
+
+@test("The work at 04:10 does not wake the disks if there is nothing new")
+def nightly(s):
+    n = s.mirror()
+    s.synced()
+    at_noon(n)
+    # Nobody can be asked for updates here. That is stored once, and the next time nothing has turned
+    n.sh("/usr/lib/feather/update check")
+    kept = lambda: n.sh("cat /etc/feather/update-state; stat -c %Y /etc/feather/update-state")
+    before = kept()
+    check(before.split()[1] != "0", f"the look for updates should have failed: {before}")
+    n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; /usr/lib/feather/settings save; sv restart board")
+    asleep = lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == 2
+    check(n.wait(asleep, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
+    # The night after the next one: "update" stores nothing twice within 20 hours, and that must not be the reason
+    n.sh("date -s \"@$(($(date +%s) / 86400 * 86400 + 2 * 86400 + 4 * 3600 + 8 * 60 + 30))\"")
+    time.sleep(5)
+    was, since = n.disk_access(), int(n.sh("date +%s"))
+    check(len(was) == 2 and all(r > 0 for r, w in was), f"counting does not work: {was}")
+    looked = lambda: json.loads(n.sh("cat /run/feather/update.json"))["checked"] >= since
+    check(n.wait(looked, 240, 5), f"nobody has looked for updates at 04:10: {n.sh('date; cat /run/feather/update.json')}")
+    time.sleep(30)  # the jobs after it, and what is still on its way
+    now = n.disk_access()
+    check(was == now and kept() == before, f"(reads, writes) {was} -> {now}, {before} -> {kept()}; {n.sh('dmesg | tail -20')}")
+    check(asleep(), "awake: " + n.sh("cat /run/feather/board.json"))
+    note("The work at 04:10", "has looked for updates, no read and no write on either disk")
+    n.is_mirror = False
 
 
 @test("SMART values")
@@ -3599,8 +3642,8 @@ def fixed_taken(s):
          "(sleep 1; /usr/lib/feather/network apply) > /dev/null 2>&1 < /dev/null &")
     check(n.wait(lambda: "fixed address 10.0.2.15" in n.ssh("dmesg"), 40) and n.reachable(60), "the fixed address is not used")
     n.sh("/usr/lib/feather/network confirm")
-    alerts = lambda: n.ssh("cat /run/feather/alerts/* 2> /dev/null", seconds=30)
-    check(alerts() == "", f"before: {alerts()}")
+    alerts = lambda: n.ssh("cat /run/feather/alerts/* 2> /dev/null; echo end", seconds=30)  # without the "end", SSH did not work
+    check(alerts() == "end", f"before: {alerts()}")
     replug(n, [], qemu=True)
     gap = longest_gap(near, *me, 20)
     check(gap < 5, f"cable out for a moment: away for {gap:.0f} s")
@@ -3617,7 +3660,7 @@ def fixed_taken(s):
     check(gap < 5, f"the NAS has given up its fixed address, away for {gap:.0f} s")
     check(red and len(said) == 1 and me[0] in said[0], f"another device has the address, and the page says: {said}")
     note("Another device takes the fixed address", f"on the page after {took:.0f} s: {said[0]}")
-    check(n.wait(lambda: alerts() == "", 150, 3), "the other device is gone, the message is not")
+    check(n.wait(lambda: alerts() == "end", 150, 3), "the other device is gone, the message is not")
     check(near.who_has(*me) and not_found(near, *me) == [], "not found any more")
 
 
