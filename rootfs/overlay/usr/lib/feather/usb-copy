@@ -5,6 +5,7 @@
 #   usb-copy          all that are plugged in, and everything on them is compared with the NAS
 #   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing. Files with the same size and
 #                     time are not compared, unless the stick cannot be told from others
+#   usb-copy refused  feather-ctl cannot let them be copied, and has said why: the long beep, and no other try until they are plugged in again
 # Progress and result for the web page: /run/feather/usb.json. The sticks are only read and can be pulled out as soon as the light
 # at the USB port stops blinking. /run/feather/usb-seen: a line "DISK NUMBER" for each one that is done, see "usb-plugged".
 set -u
@@ -12,7 +13,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin TZ=$(cat /etc/TZ 2> /dev/null || echo 
 exec > /dev/kmsg 2>&1
 lib=/usr/lib/feather run=/run/feather only=${1:-} seen=/run/feather/usb-seen
 exec 9> $run/usb.lock
-if [ "$only" = new ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
+if [ -n "$only" ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
 pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; } # nothing is said any more when the NAS stops
 stop() { # message
 	printf '{"state":"failed","message":"%s"}\n' "$1" > $run/usb.json.new
@@ -47,6 +48,7 @@ done
 # Also when it does not work: nobody wants to hear the same every ten seconds
 done_with() { printf %s "$names" >> $seen; }
 
+[ "$only" != refused ] || { done_with; pic usb-off beep-long; exit 0; }
 mountpoint -q /srv/data || stop "The disks are not set up yet, so nothing was copied. Do not empty the stick yet."
 [ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
@@ -97,6 +99,9 @@ for p in $sticks; do
 	[ -z "$only" ] || twins "$d" || how=new
 	set -- "$@" "$at" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
 done
+# The kernel says nothing when it leaves out a partition, because the list of them is damaged
+echo "$names" | while read -r d _; do [ -z "$d" ] || $lib/feather-tool parts "/dev/$d" "/sys/block/$d" || echo "$d"; done > $run/usb-parts
+while read -r d; do set -- "$@" - parts new "$(sed 's/ *$//' "/sys/block/$d/device/model")"; done < $run/usb-parts
 rc=1
 case " $* " in
 *" $in/"*) $lib/feather-tool copy $run/usb.json "/srv/data/$to" "$@" && rc=0 ;;

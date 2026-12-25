@@ -244,7 +244,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
     older one
   - two copies of one card in a reader with one place that calls itself something else, if a file has the same size and time but another content.
     The button finds that as well
-  - a damaged file system on which neither the disk nor the kernel finds a mistake, such as a folder on FAT that somebody has cut off
+  - a damaged folder on FAT or exFAT, if neither the disk nor the kernel finds a mistake. These two do not check their folders. In a review, 22 sticks of
+    each kind were damaged at one place by chance: 9 (FAT32) and 13 (exFAT) ended as `done` although files were missing or wrong, with ext4 and NTFS none
   - a stick that says that all is well and gives wrong data
 - **Space:** first everything is counted. If it does not fit, nothing is copied. The number of files counts as well: the data area has room for one per 256 KB. 2 % of the disk, at most 4 GB, always stay free.
 - **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). Linux alone would only warn, and FAT freed a
@@ -252,6 +253,15 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   Links and devices are skipped, and the page says how many. So are the folders at its top that Windows and macOS keep for themselves, and an empty
   `lost+found`. At most 32 file systems at once, the rest is named. A partition that cannot be read is named, unless it is empty or of a kind that systems make for
   themselves (`feather-tool idle`: Microsoft reserved, EFI, Apple boot, swap and the like).
+- **Partitions that are missing:** the kernel leaves out what it does not find in the table, and only a line in its log could tell, if there is one. Partitions
+  inside another one are a chain, so everything behind a damaged link is gone. `feather-tool parts` reads the table, the chain or the GPT itself, and each
+  entry has to be in `/sys` with its start and its size. If not, the rest is copied, and the state is `doubt`: "A part of KINGSTON cannot be found".
+- **NTFS, files without their content:** Windows can keep a file in the cloud only (OneDrive). It has its name, size and time, and Linux reads zeros. Such a
+  file is not copied, and the message names it: "is only in the cloud, not on the stick". What the NAS has under this name stays. The sign is a mark of Windows
+  (reparse point) on a file that has not all of its blocks. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
+  "only Windows can read it".
+- **No folder for the copies:** if "USB copies" cannot be made (64 folders, or one with this name), the page says why, with the long beep, and nobody
+  tries again until the stick is plugged in again or the button is pressed (`usb-copy refused`).
 - **Time zone:** FAT stores the local time of the camera without saying which. It counts as UTC, so that nothing looks changed when the clocks change.
   The times of these copies are therefore off by the time zone when a PC shows them.
 - **Card readers:** the kernel learns the size of a card only when somebody opens the disk. `usb-sticks` does that once for each new `diskseq`.
@@ -260,7 +270,7 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
 
 Progress in `/run/feather/usb.json`:
 `{"state":"copying","stick":"KINGSTON","files":12,"changed":3,"same":80,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
-`counting`, `copying`, `done`, `doubt` (`message` says for which stick, and what may be missing) or `failed` (the NAS itself has a problem, and `message`
+`counting`, `copying`, `checking` (it looks at everything once more), `done`, `doubt` (`message` says for which stick, and what may be missing) or `failed` (the NAS itself has a problem, and `message`
 says which). Whoever reads it: only `done` is good. `files` are new ones. `failed` counts what could not be copied, and `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
 
 ## Status files

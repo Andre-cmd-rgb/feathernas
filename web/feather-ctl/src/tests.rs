@@ -1661,10 +1661,37 @@ mod with_programs {
         assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
         push().unwrap();
         assert_eq!(t.conf().matches("[USB copies]").count(), 1);
+        // After the copy it looks at everything once more, and nobody knows how long that takes
+        t.tool("/usr/lib/feather/usb-copy", &format!("{}; sleep 1; cp $R/run/feather/job.json $R/job1; {}; sleep 2; cp $R/run/feather/job.json $R/job2; {}", status("copying"), status("checking"), status("done")));
+        ops::button(&t.0).unwrap();
+        let job = |n: u32| Json::parse(&t.read(&format!("/job{n}"))).unwrap();
+        assert_eq!(job(1).get("percent").as_u64(), Some(50));
+        assert_eq!((job(2).get("percent"), job(2).get("text").as_str()), (&Json::Null, Some("Checking that everything on the USB stick was copied")));
         // The folder may get another name, the copies still belong into it
         t.run("share|rename|USB copies|Sticks", "").unwrap();
         push().unwrap();
         assert_eq!(t.conf().matches("path = /srv/data/USB copies\n").count(), 1);
+    }
+
+    /// Without the folder there is no copy. That must not end in silence, and not in a try every ten seconds either
+    #[test]
+    fn usb_without_a_folder() {
+        let t = Tree::new("nofolder");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.tool("/usr/lib/feather/usb-copy", "echo \"copy $1\" >> $R/calls");
+        ops::button(&t.0).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        t.run("setup|finish", "").unwrap();
+        t.run("share|add|usb copies", "").unwrap();
+        for alone in [true, false] {
+            let _ = fs::remove_file(t.0.path("/calls"));
+            let _ = fs::remove_file(t.0.path("/run/feather/usb-last.json"));
+            let said = if alone { ops::plugged(&t.0) } else { ops::button(&t.0) }.unwrap_err();
+            assert!(said.contains("There is already a folder with that name.") && said.ends_with("Do not empty the stick yet."), "{said}");
+            let last = t.json("usb-last");
+            assert_eq!((last.get("ok").as_bool(), last.get("text").as_str()), (Some(false), Some(&*said)));
+            assert_eq!(t.calls().iter().filter(|c| c.starts_with("copy")).collect::<Vec<_>>(), ["copy refused"]);
+        }
     }
 
     /// A web server that was taken over could otherwise change the update after its signature was checked
