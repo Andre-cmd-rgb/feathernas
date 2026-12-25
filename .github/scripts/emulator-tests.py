@@ -99,6 +99,8 @@ TESTS = {
     "quiet_log": (420, "shares watch"),
     "others_keep_copying": (300, "shares settings web files watch"),
     "hanging_request": (120, "shares settings web files watch"),
+    "standing_still": (400, "shares settings"),
+    "whose_file": (120, "shares settings"),
     "people": (200, "shares settings web files"),
     "setup": (142, "disks settings shares web"),
     "smb": (40, "shares"),

@@ -59,7 +59,7 @@ them. The network driver ones are off because no emulator behaves like the real 
 These matter more than speed. 0007, 0008 and 0013 are still open in the tree for Linux 7.5 (checked
 24 Dec 2026). 0004 is solved there by a rewrite of the send path that is too large to take over.
 
-- **0004** A client that does not read for five seconds got the start of one response followed by the next
+- **0004** (`shares/0022` makes the five seconds longer, if nobody waits) A client that does not read for five seconds got the start of one response followed by the next
   one. Without signing, a copied file could be silently wrong.
 - **0007** `flush_kernel_vmap_range()` flushed only the first 4 KiB on this CPU. XFS relies on it for its
   metadata. The crypto series works around the same bug.
