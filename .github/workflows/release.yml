@@ -45,7 +45,6 @@ jobs:
     needs: check
     permissions:
       contents: read
-      statuses: write # each red test at once
     uses: ./.github/workflows/ci.yml
     with:
       kernel: false
