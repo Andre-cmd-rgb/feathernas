@@ -7,6 +7,7 @@
 Every number in the report is from an emulated 2002 ARM board and says nothing about the speed of the NAS.
 """
 import argparse
+import concurrent.futures
 import copy
 import gzip
 import hashlib
@@ -1305,6 +1306,65 @@ def reload_logins(s):
     check(n.code == 0, "the accounts are back, but the first question gets no answer")
     n.sh("sed -i 's/, eva, tom//' /etc/ksmbd/ksmbd.conf; sed -i '/^eva:/d' /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing; rm -f /tmp/reloads /tmp/good /tmp/db")
     check(login("nas")[1] and not login("eva")[1], "at the end only nas can log in")
+
+
+@test("Nobody in the network, and no wrong file, pushes a line about a failing disk out of the kernel's log")
+def quiet_log(s):
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    n.sh(f"echo {PW}-eva | {ctl} user add eva; {ctl} share add Private eva=write", seconds=120)
+    # As the kernel writes it. There is no md9, so nothing else happens
+    line = "EXT4-fs warning (device md9): ext4_end_bio:343: I/O error 10 writing to inode 4711"
+    ours = lambda: int(n.sh("dmesg | grep -cE 'ksmbd' || true"))
+    lines = lambda: int(n.sh("dmesg | wc -l"))
+    still = lambda: "inode 4711" in n.sh("dmesg")
+
+    def mark():
+        n.sh(f"dmesg -c > /dev/null; echo '{line}' > /dev/kmsg")
+        check(still(), "the line does not get into the log at all")
+
+    def many(count, user, commands, wants):
+        def one(_):
+            r = subprocess.run(["smbclient", "//127.0.0.1/Files", "-p", str(n.ports[445]), "-U", user, "-m", "SMB3", "-c", commands], capture_output=True, text=True, timeout=300 * emu.SLOW)
+            return (r.stdout + r.stderr).count(wants)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            return sum(pool.map(one, range(count)))
+    mark()
+    got = many(4, f"nas%{PW}", "tcon Private; " * 100 + "tcon Nowhere; " * 100, "NT_STATUS")
+    check(got >= 600, f"only {got} connections were refused: this proves nothing")
+    note("Lines after refused connections to folders", f"{got} refused, {ours()} lines of the file server, {lines()} in all")
+    check(still(), "refused connections have pushed the line out of the log")
+    got = many(300, "nobody-here%wrong", "ls", "LOGON_FAILURE") + many(12, "eva%wrong", "ls", "LOGON_FAILURE")
+    check(got >= 300, f"only {got} logins were refused: this proves nothing")
+    note("Lines after wrong logins", f"{got} refused, {ours()} lines of the file server, {lines()} in all")
+    check(still(), "wrong logins have pushed the line out of the log")
+    check(ours() < 20, f"the file server writes for single requests: {n.sh('dmesg | grep ksmbd | tail -5')}")
+    # The accounts cannot be opened: then each request makes it try again
+    n.sh("mv /etc/ksmbd/ksmbdpwd.db /tmp/db; ln -s ksmbdpwd.db /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload")
+    many(30, "nobody-here%wrong", "ls", "")
+    n.sh("rm /etc/ksmbd/ksmbdpwd.db; mv /tmp/db /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing")
+    log = n.sh("dmesg | grep 'accounts stay as they were'")
+    check(len(log.splitlines()) == 1, f"one file that cannot be opened, but in the log: {log}")
+    # A wrong line and a new start: it gives up again and again
+    mark()
+    n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/good; echo 'this line is wrong' >> /etc/ksmbd/ksmbd.conf")
+    n.ssh("sv force-restart ksmbd", seconds=60)
+    time.sleep(60)
+    note("Lines after a minute with a file server that cannot start", f"{ours()} of the file server, {lines()} in all")
+    check("this line is wrong" in n.sh("dmesg"), "the log does not say why the file server does not start")
+    check(still() and ours() < 60, f"a file server that cannot start fills the log: {n.sh('dmesg | tail -20')}")
+    n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
+    check(n.wait(lambda: n.ssh("/usr/lib/feather/sharing; echo $?") == "0", 60, 2), "the file is right again, but the file server does not come back")
+    time.sleep(10)
+    n.sh("ksmbd.control --reload; /usr/lib/feather/sharing")
+    check("Reloaded config" in n.sh("dmesg"), "after such a loop the file server says nothing any more")
+    # A program that begins to answer and then hangs, or ends badly, is not a healthy one
+    head = "printf '%28s    %s\\n' Name Comment"
+    for what, script, want in (("hangs after the headline", f"{head}; exec sleep 60", False), ("fails after the headline", f"{head}; exit 1", False), ("has no headline", "echo Listed mountd shares", False), ("answers", head, True)):
+        n.sh("mkdir -p /tmp/fake; cat > /tmp/fake/ksmbd.control; chmod 755 /tmp/fake/ksmbd.control", data=f"#!/bin/sh\n{script}\n".encode())
+        n.ssh("PATH=/tmp/fake:$PATH /usr/lib/feather/sharing", seconds=60)
+        check(n.code == 0 if want else refused(n), f"ksmbd.control {what}, and \"sharing\" ends with {n.code} {n.err}")
+    n.sh(f"rm -rf /tmp/fake /tmp/good; {ctl} share remove Private; {ctl} user remove eva; rm -rf /srv/data/Private", seconds=120)
 
 
 @test("Many small files")
