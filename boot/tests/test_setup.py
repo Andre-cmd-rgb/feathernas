@@ -185,6 +185,9 @@ def walk():
         if name == "env":
             check("  only U-Boot's settings are new", (n.flash()[:F.ENV] == OLD[:F.ENV], n.flash()[F.ENV:F.ENV + BLOCK] == F.make_env(STOCK)[0], n.flash()[F.ENV + BLOCK:] == OLD[F.ENV + BLOCK:]), (True,) * 3)
         check("  then starts", n.boot(), then)
+        if name == "copy2":
+            n.put("lib/settings", n.read("lib/settings") + f"echo x >> {n.t}/saves\n".encode(), 0o755)
+            check("  U-Boot is remembered with the confirmation, and ten minutes later nothing is stored", (b"uboot=" in n.read("stored"), n.ctl("spare"), n.read("saves")), (True, 0, b""))
     check("complete", (n.step(), "take the disks out" in n.out, n.tool("copies"), n.out), ("", True, 0, "1 2026.12.1 good running first\n2 2026.12.1 good"))
     check("U-Boot and QNAP's settings are as they were", (n.flash()[:F.ENV] == OLD[:F.ENV], n.flash()[0xC0000:0x200000] == OLD[0xC0000:0x200000]), (True, True))
     check("without disks", (n.ctl("spare"), n.read("run/feather/copies").decode()), (0, "1 good\n2 good\nsda good\nsdb good\n"))

@@ -651,6 +651,8 @@ good() {
 	fi
 	[ "$(kept trial)" != "$h" ] || keep trial ""
 	[ "$RUN" != 1 ] || keep setup "" # the last step of the installation
+	# Here and not in "spare": something is stored now anyway, and ten minutes later that would look at sleeping disks
+	[ -n "$(kept uboot)" ] || uboot_state > /dev/null
 	[ "$WRITE" = 1 ] || return 0
 	$BB touch /run/feather/confirmed
 	[ "${SPARE_WAIT:-600}" = never ] ||
