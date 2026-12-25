@@ -36,8 +36,8 @@ NAS looked at it.
 
 | Patch | Better |
 |---|---|
-| 29 | FAT does not take a folder that cannot be read for a deleted one, and frees nothing on a file system that is only read |
-| 30 | a write to a device that `blockdev --setro` has set read-only is refused. Linux only gives a warning |
+| 33 | FAT does not take a folder that cannot be read for a deleted one, and frees nothing on a file system that is only read |
+| 34 | a write to a device that `blockdev --setro` has set read-only is refused. Linux only gives a warning |
 
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 
