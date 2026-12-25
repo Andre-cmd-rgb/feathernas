@@ -4,7 +4,7 @@
 CONTROL is a JSON file that may change at any time: {"silent": true} = no request gets an answer until it is gone
 again, or an error after 31 s: Linux has given up after 30 s and does not listen any more, but QEMU would stand still
 until there is one. {"delay": seconds} for each request, {"fail": true} = every request ends with an error, {"bad_read": [[sector, count]]} and
-{"bad_write": [[sector, count]]} = only requests that touch these places.
+{"bad_write": [[sector, count]]} = only requests that touch these places. {"torn": true}: of such a write, everything else is stored.
 While there is a file CONTROL.record, every write and flush that was done is added to it: kind (1 write, 3 flush), offset, length, data.
 {"cache": true} from the start on: a write cache. {"cut": number} later: the power fails. Of what was written since the last flush, each piece of
 4 KB is lost or not, by chance, and from then on nothing is taken any more. The file CONTROL.cut then says how many were lost."""
@@ -123,6 +123,10 @@ def serve(c):
         out, error = b"", 0
         if given_up or fault().get("fail") or hit(fault().get({0: "bad_read", 1: "bad_write"}.get(kind)), offset, n):
             error = 5
+            if kind == 1 and fault().get("torn"):
+                for i in range(0, n, 512):
+                    if not hit(fault().get("bad_write"), offset + i, 512):
+                        os.pwrite(disk, data[i:i + 512], offset + i)
         elif kind == 0:
             out = os.pread(disk, n, offset)
         elif cache["on"] and kind in (1, 3):

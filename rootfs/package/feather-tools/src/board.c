@@ -457,8 +457,9 @@ static bool check_disks(void) // true when a disk was used recently
 		}
 		time_t idle = now() - d->changed;
 		if (idle < RECENT_IO) recent = true;
-		// Not a dying disk with files that somebody still has to copy: it may never start again
-		if (!d->tried && !d->sleeper && conf.spindown_min > 0 && idle >= conf.spindown_min * 60 && !exists(RUN_DIR "/only-read-md0")) sleep_disk(d);
+		// Not a dying disk with files that somebody still has to copy: it may never start again. md1: the second one of two separate disks
+		bool dying = exists(RUN_DIR "/only-read-md0") || exists(RUN_DIR "/only-read-md1");
+		if (!d->tried && !d->sleeper && conf.spindown_min > 0 && idle >= conf.spindown_min * 60 && !dying) sleep_disk(d);
 	}
 	if (dir) closedir(dir);
 	for (int i = 0; i < MAX_DISKS; i++)
