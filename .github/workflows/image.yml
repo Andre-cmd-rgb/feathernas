@@ -187,8 +187,20 @@ jobs:
           path: /root/feathernas/dl
           key: downloads-${{ steps.keys.outputs.packages }}
           restore-keys: downloads-
-      - name: Compiled kernel files from last time
+      # A kernel with other patches than the ones that are finished: what has not changed comes from the last build of the same work
+      # (try/raid2 after try/raid), otherwise from main. ccache looks at the content of each file itself
+      - name: Compiled kernel files of the same work
+        id: work
         if: ${{ !inputs.clean && steps.shared.outputs.kernels != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          name=ccache-$(sed 's/[0-9]*$//; s/[^A-Za-z0-9._-]/-/g' <<< "$BRANCH")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/shared.sh get "$name" | tee -a "$GITHUB_OUTPUT"
+      - name: Compiled kernel files from last time
+        if: ${{ !inputs.clean && steps.shared.outputs.kernels != 'true' && steps.work.outputs.ccache != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/ccache
@@ -235,7 +247,7 @@ jobs:
       - name: Put aside what was new
         if: ${{ !inputs.clean && !(steps.shared.outputs.packages == 'true' && steps.shared.outputs.kernels == 'true' && steps.shared.outputs.web == 'true') }}
         env:
-          NEW: ${{ steps.shared.outputs.packages != 'true' && 'packages' || '' }} ${{ steps.shared.outputs.kernels != 'true' && 'kernels' || '' }} ${{ steps.shared.outputs.web != 'true' && 'web' || '' }}
+          NEW: ${{ steps.shared.outputs.packages != 'true' && 'packages' || '' }} ${{ steps.shared.outputs.kernels != 'true' && 'kernels ccache' || '' }} ${{ steps.shared.outputs.web != 'true' && 'web' || '' }}
         run: xargs bash .github/scripts/shared.sh put aside <<< "$NEW"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !inputs.clean && steps.shared.outputs.packages != 'true' }}
@@ -261,6 +273,14 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.clean && steps.shared.outputs.kernels != 'true' && github.ref != 'refs/heads/main' }}
+        with:
+          name: ${{ steps.work.outputs.name }}
+          path: aside/ccache.tar.zst
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
       - name: Keep the packages
         if: ${{ !inputs.clean && steps.packages.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

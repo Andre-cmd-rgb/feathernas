@@ -64,7 +64,7 @@ settings, the container and the exact version of every compiler in it. A new inp
 |---|---|---|
 | packages and their compiler | `buildroot.sh keys` | `rootfs/`, but not of what is only added to them: `overlay`, `users.txt`, `post-build.sh` |
 | `feather-tools/src` | a list of checksums in `rootfs/build.sh` | itself, 2 s |
-| the kernels | `kernels.sh key` | `kernel/`, the kernel's version |
+| the kernels | `kernels.sh key` | `kernel/`, the kernel's version. `ccache` then has the files that are still the same |
 | web programs | `web.sh key` | `web/`, but not of `web/tests` |
 
 **The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
