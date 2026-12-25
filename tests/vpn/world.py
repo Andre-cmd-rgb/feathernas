@@ -119,6 +119,9 @@ def boxes():
         sh(f"ip -n {name} link add wg0 type wireguard && ip netns exec {name} wg set wg0 private-key {key} listen-port 51820 && ip -n {name} addr add {GATE}/10 dev wg0 && "
            f"ip -n {name} link set wg0 mtu 1380 up")
         nat(name, "wg0", others_see)
+        # As at a real provider, nobody can call a customer first. Else this box would take such packets for its own, and the port of a
+        # connection that was cut off would never be free again: its partner goes on sending, and nobody tells it that this is over
+        sh(f"ip netns exec {name} nft 'table ip closed {{ chain in {{ type filter hook prerouting priority -150; iifname wan ip daddr {others_see} ct state new drop; }}; }}'")
         # Who has wanted to reach a private address through the tunnel
         sh(f"ip netns exec {name} nft 'table ip inner {{ set home {{ type ipv4_addr; flags dynamic; }}; chain in {{ type filter hook prerouting priority -200; "
            f"iifname wg0 ip daddr {{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }} ip daddr != {GATE} add @home {{ ip daddr }}; }}; }}'")
