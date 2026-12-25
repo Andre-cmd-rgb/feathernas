@@ -41,9 +41,11 @@ const NEWS: Duration = Duration::from_millis(200);
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
-/// Of more names than this nobody keeps track. They need 9 MB, for a moment half as much again
-const MANY: usize = 450_000;
-/// What all questions together may keep in mind about trees of folders. Everything else that they need is small and has a
+/// Of more names than this nobody keeps track. A table for so many has 131,072 places of 9 bytes, 1.2 MB, and while it grows the
+/// one of half the size is there as well. With all threads at once that is 28 MB. Together with `TREES` and 2 MB of stacks, 18 of the
+/// 64 MB are left
+const MANY: usize = 114_000;
+/// What all questions together may keep in mind about trees of folders. Everything else that they need has a
 /// limit of its own, so with this the program stays well below `MEMORY` and never has to end because of it
 const TREES: usize = 16 << 20;
 const MEMORY: u32 = 64 << 20;
@@ -361,8 +363,13 @@ impl Used {
             let try_ = numbered(name, n, false);
             // Without the names, the numbers grow quickly, so that the thousandth one is found soon
             n = if self.names.is_none() && n > 9 { n * 2 } else { n + 1 };
-            if self.names.as_mut().is_some_and(|all| !all.insert(number_of(&try_))) {
-                continue;
+            if let Some(all) = &mut self.names {
+                if !all.insert(number_of(&try_)) {
+                    continue;
+                }
+                if all.len() > MANY {
+                    self.names = None;
+                }
             }
             match take(&try_) {
                 Err(e) if is(&e, libc::EEXIST) => {}
@@ -933,7 +940,7 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
     if let Some(d) = go()? {
         return Ok((d, there));
     }
-    // The disk is full or the path would get too long. As in the kernel, the bin itself is good enough then, if
+    // The disk is full or the path would get too long. As in the kernel, the bin itself is good enough for single files then, if
     // nobody can see more there. That asks for the rights of every folder on the way, also of those that were not looked at yet
     for end in ends(path).into_iter().skip(all.len()) {
         all.push(root.dir(&path[..end])?.access()?);
@@ -1030,6 +1037,7 @@ impl Mover<'_> {
 
 fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>> {
     let (to, there) = place_in_bin(root, path)?;
+    let itself = !path.is_empty() && there == BIN.as_bytes();
     let (from, mut used) = (root.dir(path)?, Used::new(&to, false)?);
     let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false };
     for n in names {
@@ -1037,7 +1045,12 @@ fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>
         if m.t.is_stopped() {
             return Err(Fail::Stopped);
         }
-        let r = m.all((&from, path), n, (&to, &there), n, &mut used).map(drop);
+        // In the bin itself, nothing tells any more where a folder has come from. With the next one of the same name both would become one
+        let r = if itself && from.stat(n).is_ok_and(|s| s.is_dir()) {
+            Err(NO_SPACE.into())
+        } else {
+            m.all((&from, path), n, (&to, &there), n, &mut used).map(drop)
+        };
         left(m.t, &mut false, n, r)?;
     }
     // First the page hears what was moved. A disk that is silent can take longer than it waits, and it could not offer Undo
