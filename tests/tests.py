@@ -2350,12 +2350,34 @@ def people(s):
             # The owner may always look on the page, but changes only what the rules allow
             check(head["can"] == max("read", should(f, place, "robin")), f"seed {seed}, state {states}, {f}/{place}: the page lets the owner {head['can']}")
     # A clock that is wrong by years: nobody is thrown out, and the page and the file server go on
+    b.do("share", "access", folders[0], "robin=write")
+    b.do("share", "bin", folders[0], "on")
+    asked[folders[0]][""] = dict.fromkeys(who, "none") | {"robin": "write"}
+    where = "/srv/data/" + folders[0]
+
+    def files(what, path="/api/files", **head):
+        q = urllib.request.Request(b.base + path, data=what, headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token, **{k.replace("_", "-"): v for k, v in head.items()}})
+        return [json.loads(x) for x in urllib.request.urlopen(q, timeout=60).read().decode().splitlines()]
+
     for day in ("2000-01-01", "2039-06-01"):
         n.sh(f"date -u -s '{day} 12:00:00'")
         said = [b.ask("/api/" + x)[0] for x in ("state", "live")] + [Browser(n).ask("/api/login", [("name", "robin"), ("password", PW)])[0]]
         b.do("user", "passwd", "anna", secret=PW)
         out = n.smb("ls", user=f"robin%{PW}", share=next(f for f in folders if asked[f][""]["robin"] != "none"))
         check(said == [200] * 3 and n.code == 0, f"on {day}: page {said}, {out}")
+        # Whatever asks for the time while files change their places
+        n.sh(f"cd '{where}' && echo old > doc && echo x > gone && chown feather-files:feather-files doc gone")
+        there = urllib.parse.quote(folders[0])
+        said = [files(b"new", "/api/put", X_Feather_File=f"path={there}/doc&how=replace&time=1700000000")[-1], files(f"do=del&path={there}&name=gone&how=bin".encode())[-1]]
+        rows = files(b"do=bin")
+        said += [rows[-1], files(f"do=back&thing={there}/gone".encode())[-1]]
+        time.sleep(0.1)
+        seen = next(x["now"] for x in files(b"do=bin") if isinstance(x, dict) and "now" in x)
+        said.append(files(f"do=gone&seen={seen}&thing={there}/doc".encode())[-1])
+        names = [x[1] for x in rows if isinstance(x, list)]
+        left = n.sh(f"cd '{where}' && cat doc; echo; for f in gone 'Recycle bin/doc' 'Recycle bin/gone'; do [ -e \"$f\" ] && echo $f; done; find . -name '.feather-*'").split("\n")
+        check(all(x["ok"] for x in said) and f"{folders[0]}/doc" in names and f"{folders[0]}/gone" in names and left == ["new", "gone"],
+              f"on {day}: replace, delete, list, put back, delete for good: {said} {left} {names}")
     n.sh(f"date -u -s @{int(time.time())}")
     note("Random rules, compared on the page and with smbclient", f"{states} states, {compared} times person and place, no difference (seed {seed})")
     for f in folders:

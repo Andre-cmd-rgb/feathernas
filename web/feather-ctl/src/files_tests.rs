@@ -414,7 +414,7 @@ fn what_was_deleted() {
         v
     };
     let short = |v: Vec<(bool, String, u64, i64)>| v.into_iter().map(|x| (x.0, x.1, x.2)).collect::<Vec<_>>();
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now = || feather_common::util::now() as i64;
     let old = |p: &str| {
         let t = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         fs::File::open(n.at(p)).unwrap().set_modified(t).unwrap();
@@ -653,7 +653,7 @@ fn only_what_was_in_the_list_goes() {
         r.unwrap();
         all.iter().filter(|s| matches!(s, Say::Left(_, why) if why.contains("since this list was read"))).count()
     };
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = || feather_common::util::now_nanos() / 1_000_000;
     let wait = || std::thread::sleep(Duration::from_millis(50));
     ["Trip/a", "Whole/a", "Deep/in/a", "file", "Same/in/a"].iter().for_each(|f| bin_it(f));
     wait();
