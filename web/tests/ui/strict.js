@@ -139,6 +139,13 @@ async function test() {
 		nas.hello.token = 'fourth'; nas.slow = 1500; upload([{ dir: F.path, name: 'a.mp4', file: new File(['x'], 'a.mp4') }]).catch(() => {}); await wait(2300); const b = by('Cancel', $('#toasts')); b?.click(); await wait(2500); nas.slow = 0; await wait(1700);
 		ok(b && tokens.length === 1 && /Stopped/.test(said()), 'Cancel counts, also while the page asks for a new token', [!!b, tokens, said()]); window.XMLHttpRequest = real; await change(['look', 'sunset']);
 	});
+	await one('cancel, no answer', async () => {
+		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest, fetch0 = window.fetch, names = []; let answer;
+		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader(k, v) { if (k === 'X-Feather-Token') this.token = v; if (k === 'X-Feather-File') this.file = v; } abort() {} send() { setTimeout(() => { const good = this.token === nas.hello.token; if (good) names.push(this.file.match(/(\w+)\.mp4/)[1]); this.status = good ? 200 : 403; this.responseText = JSON.stringify(good ? { ok: true, name: 'x' } : { ok: false, text: 'This page is out of date.' }); this.onload(); }, 50); } };
+		const send = n => upload([{ dir: F.path, name: n + '.mp4', file: new File(['x'], n + '.mp4') }]).catch(() => {}); nas.hello.token = 'sixth'; window.fetch = (u, o) => u === '/api/hello' && !answer ? new Promise(done => { answer = () => done(fetch0(u, o)); }) : fetch0(u, o);
+		send('first'); await until(() => answer && by('Cancel', $('#toasts')), 5); by('Cancel', $('#toasts')).click(); await wait(300); ok(/Stopped/.test(said()) && !$('.toast.work'), 'Cancel ends an upload at once that waits for a new token', said());
+		await change(['look', 'sunset']); send('second'); answer(); await wait(1500); ok(names.join() === 'second', 'and a late answer does not send that file after all, also not beside the next upload', names); window.XMLHttpRequest = real; window.fetch = fetch0;
+	});
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
 	});
