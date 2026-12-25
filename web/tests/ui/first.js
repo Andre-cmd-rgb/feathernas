@@ -21,14 +21,19 @@ async function test() {
 	window.fetch = async (url, o) => {
 		const json = j => ({ status: 200, ok: true, json: async () => j });
 		if (url === '/api/button') return owned ? json({ ok: false, text: 'This NAS already has an owner. Sign in.' }) : json({ ok: true, id: 'me', button });
+		// An answer that is slow says what was so when it was asked
+		if (url === '/api/hello' && nas.claiming) { const then = { ...nas.hello }; await wait(nas.slow); return json(then); }
 		if (url !== '/api/claim') return real(url, o);
 		const f = Object.fromEntries(new URLSearchParams(o.body));
 		claims.push(f);
+		// As the real one: the owner is known at once, and the answer comes when the settings are stored
+		if (nas.claiming) { owned = true; Object.assign(nas.hello, { phase: 'setup' }); await wait(nas.claiming); Object.assign(nas.hello, { user: 'robin', token: 't' }); return json({ ...nas.hello }); }
 		if (f.code) return json({ ok: false, text: 'That setup code is not right.' });
 		Object.assign(nas.hello, { phase: 'setup', user: 'robin', token: 't' });
 		return json({ ...nas.hello });
 	};
-	const first = async () => { Object.assign(nas.hello, { phase: 'claim', user: null, token: null }); Object.assign(conf, { ready: false, shares: [], users: ['robin'] }); nas.state.scan.data = 'none'; button = 'waiting'; owned = false; claims.length = 0; draft.reach = 0; await start(); await wait(100); };
+	// A page has this step only once. Here the one before has to stop listening first
+	const first = async () => { step = 9; await wait(2100); Object.assign(nas.hello, { phase: 'claim', user: null, token: null }); Object.assign(conf, { ready: false, shares: [], users: ['robin'] }); nas.state.scan.data = 'none'; button = 'waiting'; owned = false; claims.length = 0; draft.reach = 0; await start(); await wait(100); };
 	const login = async (name, secret) => { type(input('Name'), name); type(input('Password'), secret); by('Next').click(); await wait(100); };
 
 	await one('names', async () => {
@@ -46,6 +51,15 @@ async function test() {
 		await first(); await login('robin', 'long-enough'); ok(h1() === 'Press the button on the NAS', 'then the button', h1());
 		by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
 		button = 'yours'; await wait(2600); ok(h1() === 'Name your NAS' && claims.at(-1).code === '', 'the button counts, whatever stands in the field for the code', [h1(), claims]);
+	});
+	await one('slow claim', async () => {
+		// Also if a question was on its way already when the claim began, or its answer comes after that of the claim
+		for (const [takes, before, slow] of [[4700, 0, 0], [1950, 0, 300], [700, 1850, 400]]) {
+			await first(); await login('robin', 'long-enough'); by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs');
+			await wait(before); nas.claiming = takes; nas.slow = slow; let strange = 0;
+			by('Go on').click(); for (let i = 0; i < (takes + 1500) / 50; i++) { await wait(50); strange += /has an owner now/.test($('main').innerText); }
+			nas.claiming = nas.slow = 0; ok(!strange && h1() === 'Name your NAS', 'whoever has just become the owner is not told that somebody else was faster (' + takes + ' ms)', [strange, h1()]);
+		}
 	});
 	await one('two', async () => {
 		await first(); await login('robin', 'long-enough'); owned = true; Object.assign(nas.hello, { phase: 'setup' }); await wait(2600);
@@ -65,8 +79,12 @@ async function test() {
 		ok(!all('.person').length && by('Access for anna: Can change') && by('Access for robin: Can change'), 'who is added already stands in the list', $('main').innerText);
 		by('Back').click(); await wait(100); by('Next').click(); await wait(100); ok(by('Access for anna: Can change'), 'also after going back', $('main').innerText);
 		await start(); await wait(200); ok(by('Access for anna: Can change'), 'and after the page was loaded again', $('main').innerText);
+		// Pressed while the NAS still works: this one is being added, the next one must not vanish for it
+		await person('carl', 'carls-password'); await person('dora', 'doras-password'); type(input('Folder name'), 'con'); nas.slow = 300; by('Finish').click(); await wait(100);
+		all('.person button').find(b => b.textContent === 'Leave out').click(); by('Add another person').click(); await wait(2500); nas.slow = 0;
+		ok(made.carl && made.dora && !all('.person').length && by('Access for carl: Can change') && by('Access for dora: Can change'), 'Leave out while the NAS adds people loses nobody', [made, $('main').innerText]);
 		await person('ben', 'bens-password'); type(input('Folder name'), 'Family'); await finish();
-		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
+		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"write","dora":"write","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
 	});
 
 	await one('people', async () => {
