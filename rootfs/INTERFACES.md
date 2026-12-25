@@ -76,8 +76,11 @@ up. If another device has it too, `/run/feather/alerts/address` says so, until t
 
 With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable comes in, the NAS first asks the router
 that has given the address (`network plugged`). If that one is silent for 2 s, it asks everybody, and also for the address that it has. It
-keeps that as long as the lease runs and nobody else has it, also if no router answers. Then it has 169.254.100.100 as well, and tells
-that address to a PC which looks for the NAS by its name and has such an address itself.
+keeps that as long as the lease runs and nobody else has it, also if no router answers. Then it has 169.254.100.100 as well.
+
+With both addresses, the name service (`mdnsd`) says both after each start, the normal one first, until somebody on the network asks a
+question. From then on whoever asked last decides: after a PC with an address in 169.254.x.x both, 169.254.100.100 first; after any
+other only the normal one.
 
 ## Disks and first setup
 At the first start there may be no disk, blank disks, or disks with other people's data. The page must
