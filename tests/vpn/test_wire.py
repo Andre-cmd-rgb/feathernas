@@ -92,6 +92,15 @@ class Judge(unittest.TestCase):
             kinds, bad = c.new()
             self.assertEqual((sum(kinds.values()), sum(bad.values())), (3, 2), (kinds, bad))
             self.assertEqual(sum(c.new()[0].values()), 0)
+            wire.MARKS.append(b"\xe1\x28\xa1\xff")  # the number of a torrent is no text
+            try:
+                c.add(p + "2")
+                with open(p, "rb") as a, open(p + "2", "wb") as b:
+                    f = other + mac + b"\x08\0" + udp(RELAY, 5, 51820, data(16) + wire.MARKS[-1] + bytes(12))
+                    b.write(a.read(24) + struct.pack("<IIII", 1, 0, len(f), len(f)) + f)
+                self.assertEqual(list(c.new()[1]), ["the tunnel, with 'e128a1ff' in it"])
+            finally:
+                wire.MARKS.pop()
 
 
 if __name__ == "__main__":
