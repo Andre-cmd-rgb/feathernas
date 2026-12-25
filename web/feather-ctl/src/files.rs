@@ -1460,7 +1460,7 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
     // A download that is called like the recycle bin gets a number, as if there was one
     let top = path.is_empty();
     let free = |n: &[u8]| if top && changeable(n).is_err() { Err(io::Error::from_raw_os_error(libc::EEXIST)) } else { Ok(()) };
-    let mut used = Used::new(&into)?;
+    let mut used = Used::new(&into, true)?;
     let mut p = Placer { t, news: News(Instant::now()), sum: Sum::default(), copy };
     let done = if s.is_dir() {
         let part = format!(".feather-{}", &id[..16]).into_bytes();

@@ -85,7 +85,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|prepare|enter, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -123,9 +123,9 @@ fn main() -> ExitCode {
         ["people", "apply"] => ops::start_people(&env),
         ["torrents", "publish"] => torrents::publish(&env).map(|()| String::new()),
         #[cfg(target_os = "linux")]
-        ["torrents", "prepare"] => torrents::prepare(&env),
+        ["torrents", "prepare", way] => torrents::prepare(&env, way),
         #[cfg(target_os = "linux")]
-        ["torrents", "enter"] => torrents::enter(&env),
+        ["torrents", "enter", way] => torrents::enter(&env, way),
         ["admin", "code"] => ops::admin_code(&env),
         ["admin", "reset"] => ops::admin_reset(&env),
         ["button", "copy"] => button(&env),

@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 HOME = "203.0.113.5"
 CHECK, TRACKER, PARTNER, TIME = "198.51.100.70", "198.51.100.50", "198.51.100.60", "198.51.100.123"
@@ -292,7 +293,8 @@ class Web(http.server.BaseHTTPRequestHandler):
             status, r = 200, dict(ip=ip, country="Testland" if theirs.get(ip) != "r3" else "Otherland", city="Northtown", mullvad_exit_ip=ip in theirs, longitude=1.5, latitude=2.5)
         else:
             status, r = 200, self.tracker()
-        note(site, by=self.client_address[0], what=f"{self.command} {self.path.split('?')[0]}", status=status, home=len(ONLY_HOME))
+        who = urllib.parse.parse_qs(self.path.partition("?")[2], encoding="latin1").get("peer_id", [""])[0].encode("latin1").hex()
+        note(site, by=self.client_address[0], what=f"{self.command} {self.path.split('?')[0]}", status=status, home=len(ONLY_HOME), id=who)
         data = r if isinstance(r, bytes) else b"" if r is None else json.dumps(r).encode()
         self.send_response(status)
         if status != 204:
@@ -357,7 +359,7 @@ def udp_tracker():
 
     def serve():
         m, a = s.recvfrom(1500)
-        note("tracker", by=a[0], what="UDP", status=0, home=len(ONLY_HOME))
+        note("tracker", by=a[0], what="UDP", status=0, home=len(ONLY_HOME), id=m[36:56].hex() if len(m) >= 98 and m[8:12] == b"\0\0\0\1" else "")
         if len(m) >= 16 and m[8:12] == bytes(4):
             s.sendto(bytes(4) + m[12:16] + os.urandom(8), a)
         elif len(m) >= 98 and m[8:12] == b"\0\0\0\1":

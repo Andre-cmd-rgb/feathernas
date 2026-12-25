@@ -191,8 +191,8 @@ A part of the system that not everybody needs, so it is not in the image. It is 
 | Parts | `/usr/lib/feather/part get\|put\|open\|close NAME`. Stored in `/srv/data/.feather/parts/NAME-VERSION.part`, the newest two. Unpacked into a RAM disk `/run/feather/part/NAME`, only while it is used. Loaded from the folder where the updates come from, as `feathernas-NAME.part`. A part has the header of an update with another first line, `FEATHERNAS-PART 1 torrents-1`. The number at the end goes up when a part needs a newer system. Without a part, or with a damaged one, everything else works |
 | Service | `torrents`, script `/usr/lib/feather/torrents`. Sleeps while it is switched off. `torrents names`: the name server has changed. `torrents clean`: before the data area is stopped. The settings of Transmission are written by itself, with its own rights, in its world (`feather-ctl torrents enter`) |
 | Settings | `/etc/feather/torrents.conf`: `on`, `share` and `path` (where new ones go), `speed` and `up` (KB per second, 0 = no limit), `after` (`none`, `fair`, `long`). Changed with `feather-ctl torrents on\|off\|set` |
-| Which way | `/etc/feather/torrents.network`: one word, `vpn` or `open`. Anything but exactly `open` is the VPN, and without the file nothing starts |
-| Everything that was loaded | `/srv/data/.feather/torrents/vpn` and `.../open`, for each way: `state` (Transmission's own), `files/ID`, `list` (ours, only for root). No PC sees `.feather` |
+| Which way | `/etc/feather/torrents.network`: one word, `vpn` or `open`. Anything but exactly `open` is the VPN, and without the file nothing starts. It can be changed only while Downloads is off: the service holds `/run/feather/torrents.lock` from before it reads the word until Transmission has ended, and `feather-ctl vpn way` needs that lock. The service reads the word once, gives it to `torrents prepare WAY` and `torrents enter WAY`, and both refuse if the file has another one |
+| Everything that was loaded | `/srv/data/.feather/torrents/vpn` and `.../open`, for each way: `state` (Transmission's own), `files/ID`, `list` (ours, only for root), `way` (whose folder this is; nothing starts in the folder of the other way), `identity` (behind which key and server its numbers were seen). No PC sees `.feather` |
 | For the page | `/run/feather/downloads.json` (settings and list, from `feather-ctl`), `/run/feather/torrents.json` (`{"state":"off\|getting\|failed\|nodisk\|waiting\|starting","text":""}`, from the service) |
 | Control | the unix socket `/run/feather/part/torrents/world/run/rpc.sock`, only for `featherd`. No port |
 
@@ -313,14 +313,15 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | What | Where |
 |---|---|
 | `vpn` | runs `/usr/lib/feather/feather-ctl vpn run` as root. Makes the room, finds a server, stays with it. May be restarted at any time: room and tunnel are in the kernel and stay |
-| How torrents go out | `/etc/feather/torrents.network` (a setting): `vpn` or `open`. Missing: nothing chosen, nothing starts. Anything but exactly `open` counts as `vpn`. Changed only with `feather-ctl vpn way`, and only while no torrent program runs |
+| How torrents go out | `/etc/feather/torrents.network` (a setting): `vpn` or `open`. Missing: nothing chosen, nothing starts. Anything but exactly `open` counts as `vpn`. Changed only with `feather-ctl vpn way`, and only while Downloads is off |
 | Settings and keys | `/etc/feather/vpn.conf` (0600, a setting) |
 | The room | `/run/feather/vpn/net`, a network namespace as a file. In it are `lo` and `wg0` and nothing else. It is there before the tunnel is, and stays the same when server or key change |
 | Name servers for the torrent program | `/run/feather/vpn/resolv.conf`, there before the room |
 | `/run/feather/vpn/identity` | changes with key, account and provider. The torrents then throw away their number in the DHT |
+| `/run/feather/vpn/server` | through which server the torrent program has been seen. Before the tunnel leads to another one, the service ends that program and removes this file, and the next start has new numbers |
 | `/run/feather/vpn/tunnel-of` | the same for the tunnel that is in the room now. If they differ, the service takes the old tunnel away before anything else |
 | How it is | `/run/feather/vpn.json`: `state` (`off`, `clock` = waits for the right time, `connecting`, `up`, `down`), `text`, `provider` (`mullvad`, `other`), `server`, `servers` (how many the file has), `country`, `city` and `address` (what others see), `checked` (when that was asked), `since`, `handshake`, `device` (what the provider calls this key), `made` (when the file came). Everything but `state` and `text` may be missing or null |
-| The one door | `world::enter()`: whoever starts the torrent program calls it as root, right before `chroot` and the change of the user. It puts the thread into the room, or loads the firewall rules for the way without VPN, or refuses |
+| The one door | `world::enter()`: whoever starts the torrent program calls it as root with the way that was read, right before `chroot` and the change of the user. It puts the thread into the room, or loads the firewall rules for the way without VPN, or refuses |
 | Files in the torrents part | `/run/feather/part/torrents/ask/`: `ask` (TLS), `roots.crt` |
 | Users | `feather-torrents` (902): the torrent program and nobody else. `feather-vpn` (903): `ask` |
 | Firewall | set `tunnel` in `table ip feather`: server, its port, our port. Set `partners`: the port for callers from outside, only without VPN. `table ip torrents`: only without VPN |

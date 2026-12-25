@@ -1,6 +1,49 @@
 The counter-check of the leak test: this feather-ctl accepts a second way out of the room, and lets programs outside of it live. If there is
-/run/no-door, its door is only painted on the wall. For tests/vpn/run.sh only. It must never get into an image.
+/run/no-door, its door is only painted on the wall. With /run/no-lock the way can be changed at any time, with /run/no-numbers another
+server changes nothing for the torrent program. For tests/vpn/run.sh only. It must never get into an image.
 
+--- a/web/feather-ctl/src/torrents.rs
++++ b/web/feather-ctl/src/torrents.rs
+@@ -431,7 +431,7 @@
+     let home = format!("{HOME}/{}", way.name());
+     let which = |p: String| fs::metadata(env.path(&p)).map(|m| (m.dev(), m.ino())).ok();
+     let same = |d: &str| which(format!("{home}/{d}")).is_some_and(|m| which(format!("{}/{d}", torrents::WORLD)) == Some(m));
+-    if env.read(&format!("{home}/way")).as_deref() == Some(way.name()) && same("state") && same("files") {
++    if env.has("/run/no-lock") || env.read(&format!("{home}/way")).as_deref() == Some(way.name()) && same("state") && same("files") {
+         return Ok(());
+     }
+     Err("The folders of the downloads do not belong to the way that was chosen.".into())
+--- a/web/feather-ctl/src/vpn/mod.rs
++++ b/web/feather-ctl/src/vpn/mod.rs
+@@ -158,6 +158,9 @@
+ /// is the lock of that service, so that none begins before the change is over.
+ fn off(env: &Env) -> Res<Option<std::fs::File>> {
+     let lock = env.try_lock("torrents")?;
++    if env.has("/run/no-lock") {
++        return Ok(None);
++    }
+     if lock.is_none() || crate::torrents::set(env).on || !watch::programs(env).is_empty() {
+         return Err("Switch Downloads off first.".into());
+     }
+@@ -166,6 +169,9 @@
+ 
+ /// What the torrent program could be known by belongs to this key and this server. `None`: nobody has seen it yet
+ pub fn seen_as(env: &Env, way: Way) -> Option<String> {
++    if env.has("/run/no-numbers") {
++        return Some("the same".into());
++    }
+     let id = env.read(IDENTITY).unwrap_or_default();
+     let server = if way == Way::Vpn { env.read(SERVER)? } else { String::new() };
+     Some(format!("{} {}", id.trim(), server.trim()))
+@@ -173,7 +179,7 @@
+ 
+ /// For the service of the torrents: it reads the way once, and each later step says with which one it has begun.
+ pub fn same(env: &Env, begun: &str) -> Res<Way> {
+-    way(env).filter(|w| w.name() == begun).ok_or("The way out is another one now, so torrents begin anew.".into())
++    way(env).filter(|w| w.name() == begun || env.has("/run/no-lock")).ok_or("The way out is another one now, so torrents begin anew.".into())
+ }
+ 
+ fn set_way(env: &Env, open: bool) -> Res<String> {
 --- a/web/feather-ctl/src/vpn/room.rs
 +++ b/web/feather-ctl/src/vpn/room.rs
 @@ -87,7 +87,7 @@
@@ -14,7 +57,7 @@ The counter-check of the leak test: this feather-ctl accepts a second way out of
          Some(i) => Err(odd(&format!("{} does not belong into the room", i.name))),
 --- a/web/feather-ctl/src/vpn/watch.rs
 +++ b/web/feather-ctl/src/vpn/watch.rs
-@@ -128,7 +128,7 @@
+@@ -132,7 +132,7 @@
  
  /// Nobody but the door puts the program anywhere, so this never finds anything. If it does, that program ends at once.
  fn guard(env: &Env, room: &Room) {
@@ -23,23 +66,24 @@ The counter-check of the leak test: this feather-ctl accepts a second way out of
          stop(env, p, "A torrent program was found outside of the VPN and was stopped at once.");
      }
  }
+@@ -257,7 +257,7 @@
+     /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
+     fn leave(&self, to: &Key) -> bool {
+         let env = self.env;
+-        if env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
++        if env.has("/run/no-numbers") || env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
+             return false;
+         }
+         let running = !programs(env).is_empty();
 --- a/web/feather-ctl/src/vpn/world.rs
 +++ b/web/feather-ctl/src/vpn/world.rs
-@@ -11,7 +11,9 @@
+@@ -10,6 +10,9 @@
+ 
  /// Afterwards this thread is where the torrent program may be. Start it from this thread, and only after `Ok`.
- pub fn enter(env: &Env) -> Res<Way> {
-     match way(env) {
-+        None if env.has("/run/no-door") => Ok(Way::Vpn),
-         None => Err("Choose first how torrents go out: through a VPN or through your normal network.".into()),
-+        Some(Way::Vpn) if env.has("/run/no-door") => Ok(Way::Vpn),
-         Some(Way::Vpn) => {
+ pub fn enter(env: &Env, way: Way) -> Res<()> {
++    if env.has("/run/no-door") {
++        return Ok(());
++    }
+     match way {
+         Way::Vpn => {
              room::go_in(&env.root).map_err(|e| {
-                 feather_common::log!("feather-ctl: the room: {e}");
-@@ -19,6 +21,7 @@
-             })?;
-             Ok(Way::Vpn)
-         }
-+        Some(Way::Open) if env.has("/run/no-door") => Ok(Way::Open),
-         Some(Way::Open) => {
-             wall::open(env, &super::names_outside(env))?;
-             Ok(Way::Open)
