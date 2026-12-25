@@ -862,6 +862,12 @@ fn the_bin_for_a_long_path() {
         assert_eq!((r.is_err(), here.join("f").exists(), n.has("Photos/Recycle bin/f")), (stays, stays, !stays), "{mode:o}: {r:?}");
         fs::remove_file(n.at("Photos/Recycle bin/f")).ok();
     }
+    // A folder stays where it is, a file goes
+    at.mkdir(b"d", 0o775).unwrap();
+    fs::write(here.join("g"), "g").unwrap();
+    let a = n.delete("Photos", &path, &["d", "g"], true);
+    assert_eq!(left(&a), [("d".to_string(), "There is not enough space on the disk.".to_string())]);
+    assert!(here.join("d").exists() && !n.has("Photos/Recycle bin/d") && n.text("Photos/Recycle bin/g") == "g");
     drop(at);
 }
 
@@ -885,6 +891,12 @@ fn the_bin_on_a_full_disk() {
             n.put(&format!("Photos/{d}/deleted"), d);
             n.put(&format!("Photos/{d}/replaced"), d);
         }
+        for (f, text) in [("open/2019/1.jpg", "2019"), ("open/2020/1.jpg", "2020"), ("open/2020/2.jpg", "2020"), ("open/2020/RAW/a", "a"), ("top/a", "a")] {
+            n.put(&format!("Photos/{f}"), text);
+        }
+        for d in ["2019", "2020", "2020/RAW"] {
+            fs::set_permissions(n.at("Photos/open").join(d), fs::Permissions::from_mode(0o775)).unwrap();
+        }
         let mut f = fs::File::create(n.at("filler")).unwrap();
         for size in [65536, 4096, 1] {
             while f.write_all(&vec![1; size]).is_ok() {}
@@ -901,6 +913,17 @@ fn the_bin_on_a_full_disk() {
         n.upload("Photos", "open/more/replaced", b"", how::REPLACE).unwrap();
         assert_eq!(n.tree("Photos/Recycle bin"), ["deleted", "replaced"]);
         assert_eq!((n.text("Photos/Recycle bin/replaced").as_str(), n.text("Photos/open/more/replaced").as_str()), ("open/more", ""));
+        // Files with the same name stay two files, and a folder stays where it is
+        n.delete("Photos", "open/2019", &["1.jpg"], true).1.unwrap();
+        let a = n.delete("Photos", "open/2020", &["1.jpg", "RAW", "2.jpg"], true);
+        a.1.as_ref().unwrap();
+        assert_eq!(left(&a), [("RAW".to_string(), "There is not enough space on the disk.".to_string())]);
+        assert_eq!(n.tree("Photos/Recycle bin"), ["1 (2).jpg", "1.jpg", "2.jpg", "deleted", "replaced"]);
+        assert_eq!((n.text("Photos/Recycle bin/1.jpg").as_str(), n.text("Photos/Recycle bin/1 (2).jpg").as_str()), ("2019", "2020"));
+        assert_eq!(n.tree("Photos/open/2020"), ["RAW/", "RAW/a"]);
+        // In the first level of the share, a folder needs no other one in the bin
+        n.delete("Photos", "", &["top"], true).1.unwrap();
+        assert!(n.has("Photos/Recycle bin/top/a"));
     }));
     assert!(run(&["umount"], n.at("")));
     tried.unwrap();

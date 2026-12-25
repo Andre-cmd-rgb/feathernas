@@ -1029,6 +1029,13 @@ def full_page(s):
     for d in ("open/more", "open/closed"):
         for x in ("deleted", "replaced"):
             check(put(f"{d}/{x}", d.encode()).get("ok"), f"{d}/{x}")
+    for d in ("2019", "2019/RAW", "2020", "2020/RAW"):
+        up, name = (top + "/" + d).rsplit("/", 1)
+        check(send("/api/files", f"do=new&path={q(up)}&name={name}".encode()).get("ok"), f"new folder {d}")
+        for x in (1, 2):
+            check(put(f"{d}/{x}.jpg", d.encode()).get("ok"), f"{d}/{x}.jpg")
+    # 40 days go by
+    n.sh(f"date -u -s @{int(time.time()) + 40 * 86400}")
     n.ssh("dd if=/dev/zero of=/srv/data/fill bs=1M; dd if=/dev/zero of=/srv/data/fill2 bs=4k; dd if=/dev/zero of=/srv/data/fill3 bs=1; sync", seconds=900)
     check(n.ssh("df -k /srv/data | awk 'NR == 2{print $4}'") == "0", "the disk is not full")
     for what, r in (("delete", delete("open/closed", "deleted")), ("replace", put("open/closed/replaced", b"", "replace"))):
@@ -1040,10 +1047,35 @@ def full_page(s):
     for what, r in (("delete", delete("open/more", "deleted")), ("replace", put("open/more/replaced", b"", "replace"))):
         check(r.get("ok") is True, f"{what} in the open folder: {r}")
     check(read("Recycle bin/deleted") == read("Recycle bin/replaced") == "open/more" and read("open/more/replaced") == "", "from the open folder: " + n.sh(f"find '/srv/data/{top}'"))
+    # Two files with one name stay two, also for Undo of the first after the second. Folders stay in their places, or two with
+    # one name would become one in the bin
+    ids = ["19" * 16, "20" * 16]
+    for year, i in zip(("2019", "2020"), ids):
+        r = send("/api/files", f"do=del&path={q(top)}/{year}&name=1.jpg&name=RAW&how=bin&id={i}".encode())
+        check(r.get("undo") == i and r.get("left") == ["RAW"] and "RAW" in r["text"] and "space" in r["text"], f"a file and a folder: {r}")
+    tree = lambda: n.sh(f"cd '/srv/data/{top}' && find 2019 2020 'Recycle bin' -type f | sort").splitlines()
+    raw = [f"{y}/RAW/{x}.jpg" for y in ("2019", "2020") for x in (1, 2)]
+    check(sorted(tree()) == sorted([*raw, "2019/2.jpg", "2020/2.jpg", *(f"Recycle bin/{x}" for x in ("1 (2).jpg", "1.jpg", "deleted", "replaced"))]), f"{tree()}")
+    r = send("/api/files", f"do=undo&id={ids[0]}".encode())
+    check(r.get("ok") is True and read("2019/1.jpg") == "2019" and read("Recycle bin/1 (2).jpg") == "2020", f"Undo of the first: {r} {tree()}")
+    n.sh(f"date -u -s @{int(time.time()) + 41 * 86400}; /usr/lib/feather/feather-ctl tidy")
+    check(set(tree()) >= {*raw, "2019/1.jpg", "Recycle bin/1 (2).jpg"}, f"a day later: {tree()}")
     n.sh("rm /srv/data/fill*")
     check(delete("open/closed", "deleted").get("ok") is True and read("Recycle bin/open/closed/deleted") == "open/closed", "with room again")
     out = n.smb('get "Recycle bin/open/closed/deleted" back', **marc)
     check("NT_STATUS_ACCESS_DENIED" in out, f"the place in the bin has other rights than the folder: {out}")
+    # The same for paths that would get longer than 3900 bytes in the bin
+    deep = "/".join(["d" * 200] * 19)
+    for i in range(19):
+        up = "/".join([top, *["d" * 200] * i])
+        check(send("/api/files", f"do=new&path={q(up)}&name={'d' * 200}".encode()).get("ok"), f"level {i}")
+    for x in "ef":
+        at = f"{deep}/{x * 71}"
+        check(send("/api/files", f"do=new&path={q(top + '/' + deep)}&name={x * 71}".encode()).get("ok") and send("/api/files", f"do=new&path={q(top + '/' + at)}&name=R".encode()).get("ok"), f"folders in {x}")
+        check(put(f"{at}/g", x.encode()).get("ok") and put(f"{at}/R/a", x.encode()).get("ok"), f"files in {x}")
+        r = send("/api/files", f"do=del&path={q(top + '/' + at)}&name=g&name=R&how=bin".encode())
+        check(r.get("left") == ["R"] and read(f"{at}/R/a") == x, f"a long path: {r}")
+    check((read("Recycle bin/g"), read("Recycle bin/g (2)")) == ("e", "f"), "two files with one name from long paths")
 
 
 @test("Setup in the browser with two disks that carry QNAP partitions, started from them")
