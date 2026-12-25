@@ -1045,6 +1045,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .file .dots { display: inline-flex; grid-area: 1 / 3 / 3 / 4; }
   .heads { display: none; }
 }
+/* All five steps of the setup in one line */
+@media (max-width: 389px) { .stages button { padding: 0 .35rem; } }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { transition: none !important; animation: none !important; }
   /* Nothing moves, but what is at work can be told from what is finished */
