@@ -1,0 +1,35 @@
+# Only for a trial, not for main: the same version built in four ways must give the same bytes
+name: Trial
+on:
+  push:
+    branches: ['try/build-trial']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  old:
+    uses: ./.github/workflows/trial-old.yml
+    with: {version: 2026.12.20, clean: false, tag: old}
+  clean:
+    uses: ./.github/workflows/trial-new.yml
+    with: {version: 2026.12.20, clean: true, tag: clean}
+  first:
+    uses: ./.github/workflows/trial-new.yml
+    with: {version: 2026.12.20, clean: false, tag: first}
+  second:
+    needs: first
+    uses: ./.github/workflows/trial-new.yml
+    with: {version: 2026.12.20, clean: false, tag: second}
+  compare:
+    needs: [old, clean, first, second]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+      - run: |
+          sha256sum built-*/*.uimg
+          for f in sizes.txt packages.json; do sha256sum built-*/$f; done
+          diff built-first/sizes.txt built-second/sizes.txt; diff built-old/sizes.txt built-second/sizes.txt || true
+          [ "$(sha256sum built-*/*.uimg | cut -d' ' -f1 | sort -u | wc -l)" = 1 ]
