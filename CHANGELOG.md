@@ -33,10 +33,12 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   Explorer, and Home has the same list.
 - If the NAS gets an answer about updates but finds no published version, the page says that, and not that the NAS needs internet.
 - **A USB stick is copied as soon as it is plugged in**, and only what is new on it. Each stick has one folder in "USB copies". What was changed or
-  deleted on the stick is kept, and every file is read back and compared. The page only says that all is well if that is certain. Otherwise it says what
+  deleted on the stick is kept, and every file is read back and compared. The page only says that all is well if nothing speaks against it. Otherwise it says what
   may be missing, and not to empty the stick yet: a bad spot, a stick that was not removed safely, pulled out too early. Only the owner can open the
   copies until they are given to others. In the Settings: by itself, or only with the button on the front. The button compares every file completely.
   Older copies, in folders with a date, stay as they are.
+- **A damaged USB stick stays as it is.** On a stick with FAT, a folder that could not be read was lost for good when the NAS had looked at it, although
+  the stick was only to be read.
 - The folder "USB copies" is still shared after a restart, and one file that cannot be read no longer looks as if nothing was copied.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
 - **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
