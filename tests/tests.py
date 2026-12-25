@@ -6034,6 +6034,43 @@ def between_the_notes(s, slow):
     check(s.b.read(place, 8) == good, "disk 2 was written")
 
 
+@test("Somebody restarts the NAS while the copying to disk 2 waits for a bad place at the end of a piece: that place is not forgotten")
+def weak_source_restart(s):
+    """kernel/patches/fixes/0031. md has a mark for each 64 MB. It asks for the next piece already while it waits for the end of this one, and took the mark of this one away"""
+    n = s.mirror()
+    s.synced()
+    n.sh("dd if=/dev/zero of=/srv/data/Files/wide.bin bs=1M count=76 conv=fsync 2> /dev/null", seconds=300)
+    n.reboot()
+    fs = AREA_END + struct.unpack("<Q", s.a.read(AREA_END + 8, 1)[128:136])[0]
+    first = (fs_block(s.a, fs, "bmap /Files/wide.bin 0") - fs) // 8
+    piece = (64 << 20) // 4096
+    block = (first // piece + 1) * piece - 64 - first  # 256 KB before the end of its piece
+    place = fs_block(s.a, fs, f"bmap /Files/wide.bin {block}")
+    check(((place - fs) // 8) % piece == piece - 64, f"not at the end of a piece, this test proves nothing: {place - fs}")
+    n.is_mirror = False
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    time.sleep(30)
+    n.sh(f"echo none > /run/feather/source-read; echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/wide.bin bs=4k count=1 seek={block} conv=notrunc,fsync 2> /dev/null")
+    n.fault(0, slow_read=[[place, 8, 4]])
+    n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
+    n.sh("flock /run/feather/disks.lock sh -c 'seq 0 99 > /run/feather/source-read'; dmesg -c > /dev/null")
+    n.sh(RESCAN)
+    check(n.wait(lambda: "md: recovery of RAID array md0" in n.sh("dmesg"), 60, 0.3), f"it does not catch up: {alerts(n)}")
+    time.sleep(2)
+    check("catching up ends here" not in n.sh("dmesg"), "too late, this test proves nothing")
+    n.reboot()
+    s.boot([s.a, s.b], odd={0: {"bad_read": [[place, 8]]}, 1: {}})
+    s.up()
+    n.wait(lambda: s.status()["missing"] == 0 or "being brought up to date" in alerts(n), 120, 3)
+    old = hashlib.sha256(bytes(4096)).hexdigest()
+    for _ in range(4):
+        got = n.ssh(f"echo 3 > /proc/sys/vm/drop_caches; dd if=/srv/data/Files/wide.bin bs=4k skip={block} count=1 2> /dev/null | sha256sum | cut -c1-64")
+        check(got != old, f"old content is given out for something that was saved later: {s.status()} {alerts(n)}")
+    held(s, "after the restart")
+    n.reboot()
+
+
 @test("Disk 2 has to be kept, and a new disk takes its place: it is still kept when it comes back, and Set up does not erase it either")
 def weak_source_third(s):
     place, good, weak = ended_by_md(s)

@@ -23,7 +23,14 @@ have waited for has failed. That is done at two places: here and in
 bitmap_cond_end_sync(), every 5 seconds. A real disk tries for seconds
 before it gives up on a sector, so the second one is the usual one.
 
-Found in the review, by reading.
+The same for the marks in the bitmap. When a recovery ends,
+bitmap_close_sync() ends all of them, also after an interruption. Only
+the one of the chunk that was asked for last was kept. If the place that
+has failed is at the end of the chunk before that, its mark was gone,
+and after a restart nothing was copied there. Keep all marks from
+curr_resync_completed on.
+
+Found in the review, by reading and with recorded writes.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
@@ -59,7 +66,25 @@ diff --git a/drivers/md/md.c b/drivers/md/md.c
 diff --git a/drivers/md/md-bitmap.c b/drivers/md/md-bitmap.c
 --- a/drivers/md/md-bitmap.c
 +++ b/drivers/md/md-bitmap.c
-@@ -1898,6 +1898,12 @@
+@@ -1873,8 +1873,16 @@
+ 	if (!bitmap)
+ 		return;
+ 
++	/* After an interruption only what is before curr_resync_completed is
++	 * done. The place that has failed can be in a chunk before the one that
++	 * was asked for last. Its mark has to stay, or nobody copies it later.
++	 */
+ 	while (sector < bitmap->mddev->resync_max_sectors) {
+-		__bitmap_end_sync(bitmap, sector, &blocks, false);
++		__bitmap_end_sync(bitmap, sector, &blocks,
++				  test_bit(MD_RECOVERY_INTR,
++					   &bitmap->mddev->recovery) &&
++				  sector + (1ULL << bitmap->counts.chunkshift) >
++				  bitmap->mddev->curr_resync_completed);
+ 		sector += blocks;
+ 	}
+ }
+@@ -1898,6 +1906,12 @@
  	wait_event(bitmap->mddev->recovery_wait,
  		   atomic_read(&bitmap->mddev->recovery_active) == 0);
  

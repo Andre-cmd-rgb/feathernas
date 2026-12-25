@@ -169,6 +169,7 @@ TESTS = {
     "weak_source_ended": (450, "boot disks watch settings shares"),
     "weak_source_notes": (500, "boot disks watch settings shares"),
     "weak_source_notes_slow": (550, "boot disks watch settings shares"),
+    "weak_source_restart": (500, "boot disks watch settings shares"),
     "weak_source_third": (900, "boot disks watch settings shares"),
     "swapped": (400, "disks web"),
     "not_read_at_once": (900, "boot disks watch"),
