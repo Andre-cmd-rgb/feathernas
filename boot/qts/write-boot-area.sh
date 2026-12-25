@@ -49,6 +49,24 @@ $BB dd if=/dev/zero of="$T/zero" bs=512 count=$SLOT_a 2> /dev/null
 $BB dd if=/dev/zero of="$T/head1" bs=512 count=1 2> /dev/null && $BB dd if="$T/headtext" of="$T/head1" conv=notrunc 2> /dev/null
 $BB dd if=/dev/zero of="$T/info1" bs=512 count=1 2> /dev/null && $BB dd if="$T/info" of="$T/info1" conv=notrunc 2> /dev/null
 
+# An older version in b keeps "boot-ctl spare" from storing its second copy there. So b is emptied in the end, but only if every
+# disk says that a was the last one that worked. In doubt b stays, also when this runs again after a power cut
+CLEAR= KEEP=
+for d in $DISKS; do
+	area_is_ours $d || continue
+	case "$(flag_get $d a) $(flag_get $d b) $(disk_get $d $INFO_a 1 | $BB tr '\000\n' '  ')" in
+	FN1?" off confirmed=1 fails=0 "* | FN1?" FN2"?" confirmed=1 fails=0 "*) CLEAR="$CLEAR $d" ;;
+	*) KEEP=1 ;;
+	esac
+done
+if [ -n "$KEEP" ]; then
+	CLEAR=
+	for d in $DISKS; do
+		[ "$(disk_get $d $SLOT_b 1 | $BB dd bs=4 count=1 2> /dev/null | hex)" != 27051956 ] || { say "image b stays, it may be the last one that has worked"; break; }
+	done
+fi
+clear_b() { for d in $CLEAR; do disk_put $d $SLOT_b 1 "$(flag_file off)" "zeros: image b is gone"; done; }
+
 for d in $DISKS; do
 	if area_is_ours $d; then
 		# keep saved settings, but make sure nothing can start while the image is being replaced
@@ -63,13 +81,18 @@ for d in $DISKS; do
 	disk_put $d $INFO_b 1 "$T/info1" "note: image b is not confirmed yet"
 	disk_put $d $HEAD 1 "$T/head1" "name of the area"
 done
-[ "$WRITE" = 1 ] || { say "DRY RUN finished"; exit 0; }
+[ "$WRITE" = 1 ] || { clear_b; say "DRY RUN finished"; exit 0; }
 
 fresh
 want=$(file_md5 "$IMAGE")
 for d in $DISKS; do
 	[ "$(disk_get $d $SLOT_a "$IMG_SECTORS" | md5)" = "$want" ] || die "$d: the image reads back differently. Do NOT go on"
 	area_is_ours $d || die "$d: the name of the area did not stick. Do NOT go on"
-	[ "$(flag_get $d a) $(flag_get $d b)" = "off off" ] || die "$d: the markers are not off. Do NOT go on"
+	[ "$(flag_get $d a) $(flag_get $d b) $(flag_get $d keep)" = "off off off" ] || die "$d: the markers are not off. Do NOT go on"
+done
+clear_b
+fresh
+for d in $CLEAR; do
+	[ "$(disk_get $d $SLOT_b 1 | md5)" = "$(file_md5 "$(flag_file off)")" ] || die "$d: image b is still there. Do NOT go on"
 done
 say "BOOT AREA VERIFIED on:$DISKS"

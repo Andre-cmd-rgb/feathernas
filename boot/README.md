@@ -1,5 +1,8 @@
 # boot/: how the NAS starts, the installer, the way back
 
+**To install, read the [installation guide](../docs/install.md)** and run nothing from here by itself: the order of the scripts matters, and one
+of them writes to the flash memory. This page is for people who change something here.
+
 | Read | About |
 |---|---|
 | [Installation](../docs/install.md) | step by step, and back to a plain QNAP |

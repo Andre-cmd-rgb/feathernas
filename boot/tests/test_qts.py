@@ -369,6 +369,54 @@ def other_settings(nas):
     check("pause says when the version on the disks is too old for the marker", nas.sh("arm.sh pause --write") == 0 and "Update featherNAS" in nas.out, nas.out)
 
 
+def second_image(nas):
+    """write-boot-area.sh over an older installation: what happens to image b, and what the script says about it."""
+    cmd = "write-boot-area.sh /tmp/f/img /tmp/f/old"
+    header = IMG[:512]
+    note = lambda ok, fails=0: ("confirmed=%d\nfails=%d\n" % (ok, fails)).encode().ljust(512, b"\0")
+
+    def older(a, b, info_a, keep=b"FNK+", image=header):
+        installed(nas, NEW)
+        for n in ("sda", "sdb"):
+            d = FileDisk(nas.loops[n])
+            for at, data in (("FLAG_a", a * 128 if a else bytes(512)), ("FLAG_b", b * 128 if b else bytes(512)), ("INFO_a", info_a),
+                             ("INFO_b", note(1)), ("FLAG_keep", keep * 128), ("SLOT_b", image)):
+                d.write(A + int(L[at]), data)
+    first = lambda: [FileDisk(nas.loops[n]).read(A + int(L["SLOT_b"]), 1) for n in ("sda", "sdb")]
+    said = lambda: ("stays" if "image b stays" in nas.out else "") + ("gone" if "image b is gone" in nas.out else "")
+    for what, state, want in (("a worked last, b is the version before", (b"FN1+", b"FN2+", note(1)), "gone"),
+                              ("the same after QNAP's system was asked for", (b"FN1-", b"FN2-", note(1)), "gone"),
+                              ("a worked last, b was an update that failed", (b"FN1+", None, note(1)), "gone"),
+                              ("b is the running version, as after an update", (b"FN2+", b"FN1+", note(1)), "stays"),
+                              ("b worked last, as second choice after a failed start of a", (b"FN1+", b"FN2+", note(1, 1)), "stays"),
+                              ("nobody has confirmed a", (b"FN1+", b"FN2+", note(0)), "stays"),
+                              ("all markers are off, as after a power cut in the script", (None, None, note(1)), "stays")):
+        older(*state)
+        check("image b, %s: %s" % (what, want), nas.sh(cmd) == 0 and said() == want and not nas.log and first() == [header] * 2, nas.out)
+        rc = nas.sh(cmd + " --write")
+        check("  written", rc == 0 and "BOOT AREA VERIFIED on: sdb sda" in nas.out and said() == want and
+              first() == [bytes(512) if want == "gone" else header] * 2, nas.out)
+        check("  and a second time it says %s" % ("nothing, there is no image b any more" if want == "gone" else "the same"), nas.sh(cmd + " --write") == 0 and
+              said() == ("" if want == "gone" else "stays"), nas.out)
+    older(b"FN1+", b"FN2+", note(1))
+    FileDisk(nas.loops["sdb"]).write(A + int(L["INFO_a"]), note(1, 1))
+    check("the disks do not agree: b stays on both", nas.sh(cmd + " --write") == 0 and said() == "stays" and first() == [header] * 2, nas.out)
+    nas.reset()
+    for n in ("sda", "sdb"):
+        FileDisk(nas.loops[n]).write(A + int(L["SLOT_b"]), bytes(512))  # reset() leaves what the cases above have put there
+    check("a first installation: not a word about image b", nas.sh(cmd + " --write") == 0 and said() == "" and nas.sh(cmd + " --write") == 0 and said() == "", nas.out)
+    # The image is written and read back before b goes. A disk that does not keep it: b is still there
+    for i in range(1, 60):
+        older(b"FN1+", b"FN2+", note(1))
+        nas.sh(cmd + " --write", cut=(i, "none"))
+        if not nas.cut:
+            break
+        there = [FileDisk(nas.loops[n]).read(A + int(L["SLOT_a"]), len(IMG) // 512) == IMG for n in ("sda", "sdb")]
+        if first() != [header] * 2 and not all(there):
+            check("power cut at write %d: b is gone before a is complete" % i, False)
+    check("power cuts at %d writes: b only goes after a is complete on every disk" % (i - 1), 10 < i < 59, i)
+
+
 def refusals(nas):
     def refuse(name, cmds, change):
         nas.reset()
@@ -409,7 +457,14 @@ def refusals(nas):
     nas.reset()
     nas.sh(both[0])
     nas.sh("arm.sh on --write")
-    check("refuses: new settings while an image is armed", nas.sh(both[1]) == 1 and nas.flash() == OLD and not nas.log, nas.out)
+    check("refuses: new settings while an image is armed", nas.sh(both[1]) == 1 and nas.flash() == OLD and not nas.log and "arm.sh probe" in nas.out, nas.out)
+    # The backup came back into the flash while the disks were out. The markers still say that a version of ours was confirmed
+    for keep in (b"FNK+", b"FNK-"):
+        installed(nas, OLD)
+        FileDisk(nas.loops["sda"]).write(A + int(L["FLAG_keep"]), bytes(512))
+        FileDisk(nas.loops["sdb"]).write(A + int(L["FLAG_keep"]), keep * 128)
+        check("  on an installed NAS it says pause, also if only one disk knows it (%s)" % keep.decode(), nas.sh(both[1]) == 1 and not nas.log and
+              "arm.sh pause" in nas.out and "arm.sh probe" not in nas.out, nas.out)
     for layout, word in (("foreign", "no usable disk"),):
         nas.reset(layout=layout)
         check("refuses: disks with unknown partitions", nas.sh(both[0]) == 1 and not nas.log, nas.out)
@@ -597,6 +652,7 @@ if __name__ == "__main__":
         if not NATIVE:
             shells(nas)
         other_settings(nas)
+        second_image(nas)
         refusals(nas)
         flash_faults(nas)
         cuts(nas, quick)
