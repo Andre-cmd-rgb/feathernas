@@ -153,6 +153,8 @@ TESTS = {
     "dying_disk": (700, "boot disks watch settings shares"),
     "unreadable_alone": (1050, "boot disks watch settings shares"),
     "refused_once": (500, "boot disks watch settings shares"),
+    "only_on_partner": (1500, "boot disks watch settings shares"),
+    "only_on_partner_cut": (1250, "boot disks watch settings shares"),
     "both_refuse": (1250, "boot disks watch settings shares"),
     "torn_on_both": (1900, "boot disks watch settings shares"),
     "cut_one_missing": (400, "boot disks settings shares"),

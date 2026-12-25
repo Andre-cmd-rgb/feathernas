@@ -104,6 +104,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 - **After a power cut** the two disks of a mirror could hold different content at the place that was just being written, if one of them was missing
   at the next start or was just being filled. Now it is copied again.
+- **A file that only the other disk has stays readable.** If a disk could not store a place, was then used alone, and the other one came back, the
+  good content was lost on both. Now the other one is left as it is, and the page says what to do.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
