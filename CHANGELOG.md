@@ -51,7 +51,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **No repair over places that cannot be read.** If only one disk was in use and could not be read at an important place, the check at the start
   could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
-  to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
+  to replace it. An open page shows it by itself. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
   same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.

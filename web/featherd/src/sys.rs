@@ -444,6 +444,10 @@ mod tests {
         assert_eq!(s.live(2).get("rev"), &before);
         put("sys/block/sdc/size", "0\n");
         assert_ne!(s.live(3).get("rev"), &before);
+        // A new list of what is on the disks: an open page has to load everything again
+        let before = s.live(4).get("rev").clone();
+        put("run/feather/disks.json", "{\"disks\":[]}");
+        assert_ne!(s.live(5).get("rev"), &before);
         // A half-written or broken file is no reason to fail
         put("run/feather/state.json", "{\"owner\":");
         assert_eq!(s.state().get("conf"), &Json::Null);

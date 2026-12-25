@@ -4641,12 +4641,21 @@ def failed_disk(s):
     s.boot([s.a, s.b], odd=True)
     s.up()
 
-    # It stops working, but is still there
+    # It stops working, but is still there. Meanwhile the page is open: it asks for the numbers, and for everything else only if "rev" is a new one
+    page, shown = owner(n), {}
+
+    def look():
+        rev = page.ask("/api/live")[1]["rev"]
+        if rev != shown.get("rev"):
+            shown.update(rev=rev, scan=page.ask("/api/state")[1]["scan"]["disks"])
+        return [bool(d["failed"]) for d in sorted(shown["scan"], key=lambda d: d["dev"])]
+    check(look() == [False, False], f"{shown}")
     n.fault(1, fail=True)
     n.sh(fill + " 2> /dev/null", seconds=300)
     words = "failed-sdb: " + re.escape(disk_names(n)[1]) + r" stopped working on \d+ \w+\. Replace it, or try it again\."
     check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
     note("A disk stops working", alerts(n))
+    check(n.wait(lambda: look() == [False, True], 120, 2), f"an open page does not show it: {shown} {n.sh('cat /run/feather/disks.json; dmesg | grep -v Child | tail -20')}")
     # The guide's commands for a new beginning would make the NAS forget that. The disk gives only errors, so it does not look like one of ours
     out = n.ssh(new_beginning(), seconds=150)
     check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && echo there") == "there", f"a new beginning with a failed disk: {out}")
@@ -5012,7 +5021,7 @@ line 120.5 I/O $((S + 77)) $W > $seen/log; is "writing" no try 1
 mkdir -p /tmp/wl/md/dev-sda2 /tmp/wl/md/dev-sdb2 /tmp/wl/lib; echo in_sync > /tmp/wl/md/dev-sda2/state
 printf '#!/bin/sh\necho "$1$2"\n' > /tmp/wl/lib/disk-name; printf '#!/bin/sh\n' > /tmp/wl/lib/settings; chmod 755 /tmp/wl/lib/*
 { sed -n '/^thrown_out()/,/^}/p' /usr/lib/feather/watch
-	sed -n '/^gave_up()/,/^}/p; /^note_failed()/,/^}/p; /^stamp()/,/^}/p; /^alert()/p' /usr/lib/feather/disks; } |
+	sed -n '/^gave_up()/,/^}/p; /^note_failed()/,/^}/p; /^thrown()/,/^}/p; /^stamp()/,/^}/p; /^alert()/p' /usr/lib/feather/disks; } |
 	sed 's|/sys/block/md0/md|/tmp/wl/md|; s|/usr/lib/feather/disks faulty|echo asked >> /tmp/wl/asked|' > /tmp/wl/out.sh
 for state in "no faulty,in_sync,blocked,write_error" "no faulty,blocked,spare,write_error" "yes faulty,blocked,write_error" "yes faulty"; do
 	echo "${state#* }" > /tmp/wl/md/dev-sdb2/state; rm -f /tmp/wl/asked /tmp/wl/failed
@@ -5024,8 +5033,10 @@ for state in "no faulty,in_sync,blocked,write_error" "no faulty,blocked,spare,wr
 		thrown_out; thrown_out; thrown_out; wait
 		note_failed > /dev/null
 	)
+	. /tmp/wl/out.sh
 	is "watch, a disk with the state ${state#* } is out" ${state%% *} [ -e /tmp/wl/asked ]
 	is "disks, a disk with the state ${state#* } has stopped working" ${state%% *} [ -e /tmp/wl/failed ]
+	is "the list for the page, a disk with the state ${state#* } is out" ${state%% *} thrown sdb
 done
 # All looks one after the other, as the loop does it, in a shell of its own. The file server stops answering for a while: what the page
 # says then must not be mixed up with what the other looks keep in mind

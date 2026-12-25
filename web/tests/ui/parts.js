@@ -64,6 +64,16 @@ async function test() {
 	ok(sent.filter(s => s !== 'disks scan').join() === 'disks retry' && !$('dialog'), 'and it is tried', sent);
 	nas.live.arrays[0].working = 2; nas.live.arrays[0].disks = ['sda', 'sdb']; nas.state.scan.disks[1].failed = null; nas.live.rev = '3b'; await say([], []); await wait(1500);
 
+	// The same while the page Disks is open: first the mirror goes on without it, and the list of what is on the disks comes a moment later
+	const bay2 = () => all('.tray').find(t => t.textContent.includes('Stopped working'));
+	ok(/^#disks/.test(location.hash) && !bay2() && !/What to do now/.test($('main').innerText), 'both disks work', $('main').innerText.slice(0, 300));
+	nas.live.arrays[0].working = 1; nas.live.arrays[0].failed = ['sdb']; nas.live.rev = '3c'; await wait(2500);
+	ok(bay2(), 'a disk that md has just thrown out is red', $('main').innerText.slice(0, 300));
+	nas.live.arrays[0].failed = []; nas.live.arrays[0].disks = ['sda']; nas.live.rev = '3d'; nas.state.scan.disks[1].failed = 1798100000; await wait(2500);
+	ok(bay2() && /What to do now/.test($('main').innerText) && /Pull out disk 2/.test($('main').innerText), 'and then the open page says what to do', $('main').innerText.slice(0, 300));
+	nas.live.arrays[0].working = 2; nas.live.arrays[0].disks = ['sda', 'sdb']; nas.state.scan.disks[1].failed = null; nas.live.rev = '3e'; await wait(2500);
+	ok(!bay2(), 'and it is over when the disk is back');
+
 	// Looking for updates without internet
 	const looked = async update => { nas.state.update = { version: '', checked: nas.state.now, ...update }; nas.live.rev += 'u'; await wait(2500); return $('main').innerText; };
 	await go('settings');
