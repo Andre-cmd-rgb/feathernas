@@ -815,7 +815,7 @@ def without_vpn(l):
     T.note("what the kernel let it do without VPN", [re.sub(r"\s+", " ", x) for x in out.splitlines() if x.endswith("WORKED")])
     time.sleep(3)
     kinds, bad = l.cable.new()
-    home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)|asks (?!192\.168\.77\.1 )|protocol|piece|Ethernet", k)}
+    home = {k: v for k, v in bad.items() if wire.at_home(k)}
     if home:
         raise Leak(f"reached somebody at home: {home}")
     T.check(not l.world.notes("caught"), l.world.notes("caught")[:5])
@@ -838,7 +838,7 @@ def without_vpn(l):
     r = l.n.smb("put x; get x y")
     T.check(l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x")), f"file sharing: {r}")
     kinds, bad = l.cable.new()
-    home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)", k)}
+    home = {k: v for k, v in bad.items() if wire.at_home(k)}
     T.check(not home, f"the torrent program reached somebody at home: {home}")
     # Partners may call from the internet, nobody at home
     T.check(l.world.sh(f"ip netns exec pc timeout 5 python3 -c \"import socket; s = socket.create_connection(({at!r}, 51413), 4)\" 2>&1 | tail -n 1; true").strip() != "", "the PC at home reached the program")
