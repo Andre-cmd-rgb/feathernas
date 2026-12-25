@@ -178,8 +178,16 @@ impl NasLoads {
 
     fn ask_all(&self) -> Option<Vec<Json>> {
         let fields = Json::Arr(FIELDS.iter().map(|f| Json::str(*f)).collect());
-        let all = self.rpc("torrent_get", obj! { "fields": fields }).ok()?;
-        Some(all.get("torrents").items().to_vec())
+        let all = self.rpc("torrent_get", obj! { "fields": fields }).ok()?.get("torrents").items().to_vec();
+        (!all.is_empty() || !self.still_reads()).then_some(all)
+    }
+
+    /// Transmission answers already before it has read its own list, and then it has nothing. That counts as no answer, or the page
+    /// would say that the downloads are lost. After a minute it is the truth
+    fn still_reads(&self) -> bool {
+        let seconds = |f: &str| read_small(&self.root.join(f), 100).ok().and_then(|t| t.split(['.', ' ', '\n']).next()?.parse::<u64>().ok());
+        let young = seconds("proc/uptime").zip(seconds(WENT)).is_some_and(|(now, start)| now.saturating_sub(start) < 60);
+        young && self.list().iter().any(|e| e.stage != Stage::Ready && !e.can_wait())
     }
 
     fn for_one(&self, method: &str, id: &str) -> Res<()> {
@@ -725,19 +733,17 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A made-up Transmission: what arrives before the check would be loaded twice, so the start comes last
-    #[test]
+    /// A made-up Transmission. It gives these answers to "torrent_get", the last one again and again, and writes down what it is asked
     #[cfg(target_os = "linux")]
-    fn the_check_comes_before_the_start() {
-        let id = "0123456789abcdef0123456789abcdef01234567";
-        let root = std::env::temp_dir().join(format!("featherd-order-{}", std::process::id()));
+    fn made_up(root: &Path, answers: &[&str]) -> Arc<Mutex<Vec<String>>> {
         let at = root.join(WORLD.trim_start_matches('/')).join(SOCKET);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         let door = std::os::unix::net::UnixListener::bind(&at).unwrap();
-        let heard = std::thread::spawn(move || {
-            let mut all = vec![];
-            while all.last().is_none_or(|m| m != "torrent_start") {
-                let (mut s, _) = door.accept().unwrap();
+        let mut answers: Vec<String> = answers.iter().rev().map(|a| a.to_string()).collect();
+        let heard = Arc::new(Mutex::new(vec![]));
+        let all = heard.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = door.accept() {
                 let (mut b, mut one) = (vec![], [0; 2048]);
                 // The question ends with the bracket around everything
                 while !b.ends_with(b"}}") {
@@ -746,18 +752,63 @@ mod tests {
                     b.extend_from_slice(&one[..n]);
                 }
                 let t = String::from_utf8(b).unwrap();
-                all.push(Json::parse(t.split("\r\n\r\n").nth(1).unwrap()).unwrap().get("method").as_str().unwrap().to_string());
-                s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{}}").unwrap();
+                let method = Json::parse(t.split("\r\n\r\n").nth(1).unwrap()).unwrap().get("method").as_str().unwrap().to_string();
+                let list = if method != "torrent_get" { "" } else if answers.len() > 1 { &answers.pop().unwrap() } else { &answers[0] };
+                lock(&all).push(method);
+                s.write_all(format!("HTTP/1.1 200 OK\r\n\r\n{{\"result\":{{\"torrents\":[{list}]}}}}").as_bytes()).unwrap();
             }
-            all
         });
+        heard
+    }
+
+    /// What arrives before the check would be loaded twice, so the start comes last
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_check_comes_before_the_start() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!("featherd-order-{}", std::process::id()));
+        let heard = made_up(&root, &[""]);
         let set = feather_common::settings::Settings::default;
         let app = App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set());
         let me = &app.system().unwrap().loads;
         me.settle(&obj! { "size_when_done": Json::num(9) }, id).unwrap();
-        assert_eq!(heard.join().unwrap(), ["torrent_set_location", "torrent_verify", "torrent_start"]);
+        assert_eq!(*lock(&heard), ["torrent_set_location", "torrent_verify", "torrent_start"]);
         // The next look does not ask for the same check again
         assert_eq!(me.this_start().asked, [id]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// From the start after a power cut to the check, look by look: never "problem", "paused" or "ready"
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_words_after_a_power_cut() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!("featherd-words-{}", std::process::id()));
+        let t = |status: u32, dir: &str| format!(r#"{{"hash_string":"{id}","status":{status},"size_when_done":9,"left_until_done":4,"download_dir":"/files/{dir}"}}"#);
+        // Its door is open, and it has not read its list. Then it has lost its note. Then the check waits, runs, and is over
+        let heard = made_up(&root, &["", &t(0, "new"), &t(1, id), &t(2, id), &t(4, id)]);
+        for (f, text) in [
+            ("proc/uptime", "103.50 90.00\n"),
+            (WENT, "100.00\n"),
+            ("run/feather/torrents.json", r#"{"state":"starting","text":""}"#),
+            ("run/feather/downloads.json", &format!(r#"{{"on":true,"network":"open","set":{{}},"list":[{{"id":"{id}","share":"Films","path":"","stage":"loading","check":true}}]}}"#)),
+        ] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), text).unwrap();
+        }
+        let set = feather_common::settings::Settings::default;
+        let app = Arc::new(App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set()));
+        let me = &app.system().unwrap().loads;
+        for (look, want) in ["waiting", "checking", "checking", "checking", "checking"].iter().enumerate() {
+            me.round(&app);
+            let j = me.moment().json().unwrap();
+            let l = &j.get("list").items()[0];
+            assert_eq!((l.get("state").as_str(), l.get("error").as_str()), (Some(*want), Some("")), "look {look}");
+        }
+        assert_eq!(lock(&heard).iter().filter(|m| *m == "torrent_verify").count(), 1);
+        // A minute later an empty answer is the truth
+        std::fs::write(root.join("proc/uptime"), "161.00 90.00\n").unwrap();
+        assert!(!me.still_reads());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
