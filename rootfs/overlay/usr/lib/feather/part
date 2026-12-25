@@ -74,7 +74,7 @@ open)
 	$tool part $key "$kind" "$found" packed > /dev/null || fail "The part for this is missing or damaged."
 	# Somebody may still work with the other one. Then it stays until the next time
 	! mountpoint -q "$dir" || umount "$dir" 2> /dev/null || exit 0
-	mkdir -p "$dir"
+	(umask 022 && mkdir -p "$dir") # the web page has to get through to the program
 	mount -t tmpfs -o "nosuid,size=$room,mode=755" part "$dir" || fail "The NAS has no memory left for this."
 	(umask 022 && unxz -c packed | tar -x -C "$dir") && [ -d "$dir/world" ] && { echo "$best" > "$dir/VERSION"; exit 0; }
 	umount "$dir"
