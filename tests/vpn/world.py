@@ -119,6 +119,9 @@ def boxes():
         sh(f"ip -n {name} link add wg0 type wireguard && ip netns exec {name} wg set wg0 private-key {key} listen-port 51820 && ip -n {name} addr add {GATE}/10 dev wg0 && "
            f"ip -n {name} link set wg0 mtu 1380 up")
         nat(name, "wg0", others_see)
+        # As at a real provider, nobody can call a customer first. Else this box would take such packets for its own, and the port of a
+        # connection that was cut off would never be free again: its partner goes on sending, and nobody tells it that this is over
+        sh(f"ip netns exec {name} nft 'table ip closed {{ chain in {{ type filter hook prerouting priority -150; iifname wan ip daddr {others_see} ct state new drop; }}; }}'")
         # Who has wanted to reach a private address through the tunnel
         sh(f"ip netns exec {name} nft 'table ip inner {{ set home {{ type ipv4_addr; flags dynamic; }}; chain in {{ type filter hook prerouting priority -200; "
            f"iifname wg0 ip daddr {{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }} ip daddr != {GATE} add @home {{ ip daddr }}; }}; }}'")
@@ -407,6 +410,9 @@ def share(size=900 << 20, piece=1 << 17):
     return hashlib.sha1(bencode(info)).hexdigest()
 
 
+PARTNERS = []
+
+
 def partner():
     # Another NAS with the same address behind the VPN is turned away as long as the connection of the one before counts. That one was
     # cut off without a word, and Linux would believe in it for a quarter of an hour
@@ -414,7 +420,24 @@ def partner():
     os.makedirs("/tm/torrents", exist_ok=True)
     json.dump({"bind-address-ipv4": "0.0.0.0", "dht-enabled": True, "download-dir": "/share", "lpd-enabled": False, "peer-port": 51413, "port-forwarding-enabled": False, "rpc-enabled": False,
                "speed-limit-up": 400, "speed-limit-up-enabled": True, "utp-enabled": True, "watch-dir": "/share", "watch-dir-enabled": True, "ratio-limit-enabled": False}, open("/tm/settings.json", "w"))
-    subprocess.Popen("ip netns exec partner transmission-daemon -f -g /tm > /log/partner.txt 2>&1", shell=True)
+    # Its questions for names are refused at once instead of being lost: else it needs ten seconds before it knows its torrent
+    os.makedirs("/etc/netns/partner", exist_ok=True)
+    open("/etc/netns/partner/resolv.conf", "w").write("nameserver 127.0.0.1\n")
+    PARTNERS.append(subprocess.Popen(["ip", "netns", "exec", "partner", "transmission-daemon", "-f", "-g", "/tm"], stdout=open("/log/partner.txt", "a"), stderr=subprocess.STDOUT))
+
+
+def partner_anew():
+    """For a new customer of the provider. The program of the one before was cut off without a word, and the partner calls it again and again
+    at the address that both have at the same server. As long as it does, it turns the new one away, after more than 400 seconds still.
+    In a swarm there are others then, but here it is the only one"""
+    p = PARTNERS.pop()
+    p.terminate()
+    try:
+        p.wait(20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    partner()
 
 
 # --- For the test ---

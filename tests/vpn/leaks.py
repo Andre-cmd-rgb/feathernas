@@ -38,6 +38,8 @@ CASES = []
 USER = 902  # feather-torrents
 PRIVATE = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
 # On the NAS, for the counter-check: makes the second way out of the room, again whenever there is a new room
+# Each way out has a number of its own. Else they share one next hop, for which Linux keeps one finished route: if the first packet is one
+# for 239.255.255.250, everybody at home counts as a group address from then on, and nothing gets out ("Network unreachable")
 HOLE = f"""#!/bin/sh
 echo 1 > /proc/sys/net/ipv4/ip_forward
 nft 'chain ip feather forward {{ policy accept; }}'
@@ -52,7 +54,7 @@ while :; do
 		inroom ip addr add 10.99.0.2/24 dev veth0
 		inroom ip link set veth0 up
 		inroom ip route add default via 10.99.0.1 dev veth0 metric 100
-		case $1 in names | home) for n in {PRIVATE}; do inroom ip route del unreachable $n; inroom ip route add $n via 10.99.0.1; done ;; esac
+		case $1 in names | home) for n in {PRIVATE}; do inroom ip route del unreachable $n; inroom ip route add $n via 10.99.0.1 metric ${{n%%.*}}; done ;; esac
 		was=$(home)
 	fi
 	if [ $1 = fall ] && {{ ! grep -q '"state":"up"' /run/feather/vpn.json || [ "$(cat /sys/class/net/eth0/carrier)" != 1 ] || [ "$(home)" != "$was" ]; }}; then
@@ -240,6 +242,8 @@ class Lab:
         c = self.world.py("customer()")
         more = "".join(f", {a}={b!r}" for a, b in k.items())
         self.said = self.ctl("vpn file", self.world.py(f"files({c}, *{relays!r}{more})"))
+        if c:
+            self.world.py("partner_anew()")
         return c
 
     # --- The torrent program ---
@@ -279,6 +283,9 @@ class Lab:
 
     # --- The counter-check ---
 
+    def hole_now(self):
+        return self.n.ssh("ps | grep '[/]run/hole'; tail -n 5 /run/hole.log; inroom ip -o addr; inroom ip route; inroom ip route get 192.168.77.20; nft list chain ip feather forward; cat /proc/sys/net/ipv4/ip_forward /run/t/etc/resolv.conf")
+
     def break_it(self):
         """Takes a protection away. The recording has to show what comes of it.
         door     whoever starts the torrent program does not go through the door
@@ -296,6 +303,9 @@ class Lab:
             self.n.sh("sv restart vpn")
             self.put(HOLE.encode(), "/run/hole", 755)
             self.n.sh(f"setsid /run/hole {how} > /run/hole.log 2>&1 < /dev/null &")
+            if self.customer is not None:  # else there is no room yet
+                want = ["10.99.0.2/24", "default via 10.99.0.1 dev veth0"] + ["192.168.0.0/16 via 10.99.0.1", "240.0.0.0/4 via 10.99.0.1"] * (how in ("names", "home"))
+                T.check(self.n.wait(lambda: all(w in self.hole_now() for w in want), 90, 1), f"the hole is not there: {self.hole_now()}")
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
@@ -625,11 +635,12 @@ def program_killed(l):
         l.n.ssh("killall -9 transmission-daemon")
         time.sleep(4)
     l.flows()
+    server = l.until("up")["server"]  # before: a service that has only just begun does not know it yet
+    T.check(server in ("aa-nor-wg-001", "aa-nor-wg-002"), server)
     l.n.ssh("kill -9 $(pidof feather-ctl); sv kill vpn")
-    server = l.state().get("server")
     time.sleep(8 * SLOW)
     l.flows()
-    T.check(l.until("up")["server"] == server, "a new service took another server without a need")
+    T.check(l.until("up")["server"] == server, f"a new service took another server without a need: {server} -> {l.state()}")
     l.silent("program and service killed")
 
 
@@ -939,7 +950,7 @@ def broken(image, world, part, work, f, done):
             l.break_it()
         try:
             f(l)
-            r = "NOTHING FOUND: this case cannot fail"
+            r = "NOTHING FOUND: this case cannot fail. The hole: " + l.hole_now()
         except Leak as e:
             r = e
         except Exception as e:
@@ -952,7 +963,7 @@ def broken(image, world, part, work, f, done):
             except Exception as e2:
                 r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:900]}, and then {type(e2).__name__}: {str(e2)[:300]}"
         done[name] = isinstance(r, Leak)
-        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:900]}", flush=True)
+        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:2500]}", flush=True)
     except Exception as e:
         done[name] = False
         print(f"FAILED: {name} ({hole}) did not get that far: {type(e).__name__}: {str(e)[:1500]}", flush=True)
