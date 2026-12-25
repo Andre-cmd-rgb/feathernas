@@ -1,0 +1,68 @@
+user: a name may be typed with capital letters to log in
+
+The page takes Anna and anna for the same person, as Windows and Samba do, and the keyboard of a phone begins a name with
+a capital letter by itself. ksmbd.mountd told them apart, and the login was refused.
+
+Only the two questions of a login look for small letters as well. The kernel asks both with the name as it was typed: first
+for the account, then for its groups, which decide about folders with rules of their own. It goes on with the stored name that
+comes back. The lists of a share and ksmbd.adduser name an account exactly, as the web page does.
+
+The answer to the password does not change: both sides turn the name into capital letters before they calculate it.
+
+--- a/include/management/user.h
++++ b/include/management/user.h
+@@ -46,6 +46,7 @@
+ void put_ksmbd_user(struct ksmbd_user *user);
+ 
+ struct ksmbd_user *usm_lookup_user(char *name);
++struct ksmbd_user *usm_lookup_login(char *name);
+ 
+ void usm_update_user_password(struct ksmbd_user *user, char *pass);
+ 
+--- a/mountd/worker.c
++++ b/mountd/worker.c
+@@ -71,7 +71,7 @@
+ 	/* Once: the accounts can be exchanged at any moment */
+ 	if (VALID_IPC_MSG(msg, struct ksmbd_login_request) &&
+ 	    req->account[0] != '\0')
+-		user = usm_lookup_user(req->account);
++		user = usm_lookup_login(req->account);
+ 	if (user)
+ 		payload_sz = sizeof(gid_t) * user->ngroups;
+ 
+--- a/tools/management/user.c
++++ b/tools/management/user.c
+@@ -236,6 +236,24 @@
+ 	return user;
+ }
+ 
++/*
++ * For a name that somebody has typed to log in.  Everything else, such as the
++ * lists of a share, has to name an account exactly
++ */
++struct ksmbd_user *usm_lookup_login(char *name)
++{
++	struct ksmbd_user *user = usm_lookup_user(name);
++	char *lower;
++
++	if (user || !name)
++		return user;
++
++	lower = g_ascii_strdown(name, -1);
++	user = usm_lookup_user(lower);
++	g_free(lower);
++	return user;
++}
++
+ int usm_user_name(char *name, char *p)
+ {
+ 	int is_name;
+@@ -441,7 +459,7 @@
+ 		null_session = 1;
+ 
+ 	if (!null_session)
+-		user = usm_lookup_user(req->account);
++		user = usm_lookup_login(req->account);
+ 	/* The guest account and a login without a name are guests as well */
+ 	if (global_conf.map_to_guest == KSMBD_CONF_MAP_TO_GUEST_NEVER &&
+ 	    user && test_user_flag(user, KSMBD_USER_FLAG_GUEST_ACCOUNT)) {
