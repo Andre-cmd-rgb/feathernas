@@ -411,6 +411,20 @@ mod steady_clock {
         }
     }
 
+    /// The NAS was off, and the chip says such a year at the next start. The network does not correct it
+    #[test]
+    fn the_chip_says_a_year_that_cannot_be_true() {
+        for (name, wrong) in [("chip2039", 2_177_452_800), ("chip2080", 3_471_292_800)] {
+            let t = Tree::new(name);
+            t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={}\n", BEGIN - 5 * DAY));
+            start(&t, 1, BEGIN);
+            runs(&t, 10, 5 * DAY, BEGIN);
+            start(&t, 2, wrong);
+            runs(&t, 10, 2 * 3600, wrong);
+            assert_eq!(at(&t, 2 * 3600, wrong), None, "{name}");
+        }
+    }
+
     #[test]
     fn many_small_steps_are_a_jump() {
         let t = Tree::new("steady3");
