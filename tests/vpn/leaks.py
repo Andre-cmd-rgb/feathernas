@@ -452,6 +452,12 @@ class Service(Lab):
         if not door:
             Lab.add(self)
             return super().program(door=False)
+        if self.hole == "door" and self.n.ssh("cat /etc/feather/torrents.network") == "":
+            # The door is not the only one that asks for the choice: the switch, the service and the last step before the start do as well.
+            # This hole goes past all of them, as if nobody had to choose
+            self.n.sh("echo vpn > /etc/feather/torrents.network; /usr/lib/feather/feather-ctl torrents on")
+            T.check(self.n.wait(self.running, 120, 1), "the program does not start in spite of the hole")
+            return self.add()
         self.n.ssh("rm -f /run/feather/torrents.starts")
         self.n.ssh("/usr/lib/feather/feather-ctl torrents on")
         if self.n.code:
