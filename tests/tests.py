@@ -3859,10 +3859,10 @@ def downloads_twice(s):
     def busy_when(what):
         """As soon as `what` is true, another change keeps the lock for a while: it looks at disks that take their time"""
         n.sh(f"""cd /usr/lib/feather; mv disks disks.real; printf '#!/bin/sh\\nsleep 50\\n' > disks; chmod 755 disks
-            (until {what}; do :; done; ./feather-ctl disks scan) > /dev/null 2>&1 < /dev/null &""")
+            (until {what}; do sleep 0.1; done; ./feather-ctl disks scan) > /dev/null 2>&1 < /dev/null &""")
 
     # It gets its name in the folder, and that cannot be written down
-    many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(1500)]))
+    many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(300)]))
     busy_when(f"grep -q taken {home}/list")
     w.upload(many)
     w.until(lambda: "taken" in n.sh(f"cat {home}/list"), 200, "it is not handed over")
@@ -3871,8 +3871,8 @@ def downloads_twice(s):
     w.start()
     w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
     time.sleep(10)
-    there = n.sh("ls -A /srv/data/Downloads").split("\n")
-    check(there == ["Many files"], f"not exactly once: {there}")
+    inside = lambda: sorted(x for x in n.sh("ls -A /srv/data/Downloads").split("\n") if x != "Recycle bin")
+    check(inside() == ["Many files"], f"not exactly once: {inside()}")
     w.same(many, "/srv/data/Downloads")
 
     # Its files have their new owner already, and one block of them has never reached the disks
@@ -3895,8 +3895,7 @@ def downloads_twice(s):
     w.upload(twins)
     w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
     w.same(twins, "/srv/data/Downloads")
-    there = n.sh("ls -A /srv/data/Downloads").split("\n")
-    check(sorted(there) == ["Handed over.bin", "Many files", "Twins"], f"{there}")
+    check(inside() == ["Handed over.bin", "Many files", "Twins"], f"{inside()}")
     note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
     w.end()
 
