@@ -226,6 +226,8 @@ class Lab:
         return json.loads(t) if t.startswith("{") else {}
 
     def until(self, state, seconds=240):
+        if self.hole:
+            seconds = min(seconds, 240)
         s = self.n.wait(lambda: (lambda j: j if j.get("state") == state else None)(self.state()), seconds, 2)
         T.check(s, f"the tunnel does not become {state!r}: {self.state()} {self.n.ssh('dmesg | grep -i feather-ctl | tail -15')}")
         return s
@@ -306,6 +308,8 @@ class Lab:
         return int(self.n.ssh(f"du -k {DISK}/out | tail -n 1 | cut -f1") or 0)
 
     def flows(self, seconds=300):
+        if self.hole:
+            seconds = 60  # in the counter-check the recording counts, and often nothing can arrive any more
         a = self.have()
         T.check(self.n.wait(lambda: self.have() > a + 600, seconds, 3), f"nothing is being loaded: {self.state()} {self.n.ssh('tail -20 /run/t.log')}")
 
