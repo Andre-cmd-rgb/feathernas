@@ -15,11 +15,12 @@ RELEASE='' # a name like v0.7, only in published versions
 fail() { echo "$*" >&2; exit 1; }
 slot() { sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline; }
 other() { case $(slot) in a) echo b ;; b) echo a ;; esac; }
-# Whoever sits between us and the server talks to this program, so it has no rights. Never more than $2 bytes
-get() { chpst -u feather-net timeout "$1" wget -q -T 60 -O - "$url" 2> $run/update.said | head -c "$2"; }
+# Whoever sits between us and the server talks to this program, so it has no rights. Never more than $2 bytes.
+# The output of the download is limited: 4096 bytes of messages, in $said
+get() { { chpst -u feather-net timeout "$1" wget -q -T 60 -O - "$url" 2>&1 >&3 3>&- | head -c 4096 > $said 3>&-; } 3>&1 | head -c "$2"; }
 # Somebody has answered that there is no such file. That can be GitHub without a release, but also a router without internet: wget
 # does not check who answers. So it is good for a sentence, and for nothing else. For everything else the check has failed
-not_found() { grep -qE 'server returned error: HTTP/[0-9.]+ 404' $run/update.said; }
+not_found() { grep -qE 'server returned error: HTTP/[0-9.]+ 404' $said; }
 newer() { [ "$1" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$1" "$VERSION" | sort -V | tail -n 1)" = "$1" ]; }
 
 # When did a check reach the server for the last time, and since when does it fail (0 = it works)? The page warns after two
@@ -62,6 +63,7 @@ check)
 	[ -n "$url" ] || fail "This version does not know where to look for updates."
 	# The first 512 bytes of a version say what it is, and they are signed. The download ends after them
 	version='' bytes=0 notes='' release='' online=false wrong='' none='' cause=''
+	said=$run/update.said
 	get 100 512 > $run/update.head
 	if [ -s $run/update.head ]; then
 		online=true
@@ -96,7 +98,7 @@ install)
 	file=${2:-}
 	if [ -z "$file" ]; then
 		[ -n "$url" ] || fail "There is no update server."
-		file=$run/update.d/download
+		file=$run/update.d/download said=$run/update.d/said # a check may run at the same time
 		# One byte more than the largest version: a slot of 14 MB and the header
 		get 3000 14680577 > $file
 		[ -s $file ] || ! not_found || fail "No published version was found."

@@ -2853,6 +2853,21 @@ def update_server(s):
     n.sh(stored)
     got = json.loads(n.sh("/usr/lib/feather/update check"))
     check(got["online"] is False and "none" not in got and got["failing"] == since, f"answer 500: {got}")
+    # The output of the download is limited
+    n.sh("mkdir -p /tmp/bin; cat > /tmp/bin/wget; chmod 755 /tmp/bin /tmp/bin/wget", data=b"#!/bin/sh\necho 'wget: server returned error: HTTP/1.1 404 Not Found' >&2\nexec dd if=/dev/zero bs=64k count=160 >&2\n")
+    used = lambda: int(n.sh("df -k /run | awk 'NR == 2{print $3}'"))
+    for what in ("check", "install"):
+        before = used()
+        n.sh(f"(PATH=/tmp/bin:$PATH /usr/lib/feather/update {what} > /tmp/said.log 2>&1; echo code $? >> /tmp/said.log) > /dev/null 2>&1 &")
+        most = 0
+        while "code" not in (out := n.sh("cat /tmp/said.log 2> /dev/null || true")):
+            most = max(most, used())
+        most = max(most, used())
+        check(most - before < 200, f"{what}: the output of the download is not limited, {most - before} KB more in /run")
+        check('"none":true' in out if what == "check" else "No published version" in out, f"{what} with many messages: {out}")
+        n.sh("rm /tmp/said.log")
+    check(int(n.sh("stat -c %s /run/feather/update.said")) == 4096, "not limited, or this wget was not used at all")
+    n.sh("rm -r /tmp/bin")
     server("page")
     # A restart remembers it. It is stored when it turns, but not twice within a day
     n.sh("rm -f /run/feather/update.json /run/feather/update-state; /usr/lib/feather/update start")
