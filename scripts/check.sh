@@ -5,7 +5,7 @@
 #   check.sh PART...     only these:
 #      files    every program names its licence, boot/boot-ctl fits its sources, links in the documents work
 #      shell    shellcheck finds nothing to warn about
-#      python   pyflakes finds no mistakes
+#      python   pyflakes finds no mistakes, and the judge of the leak test misses nothing
 #      boot     boot/tests, as far as they need no files from a NAS of your own
 #      tool     the C programs of the image: compiler warnings, tests/test_tool.py
 #      web      the tests of the web page and its helper
@@ -61,6 +61,7 @@ check_python() {
 	local out
 	out=$(tracked '*.py' | xargs python3 -m pyflakes 2>&1 | grep -v 'import \*\|from star imports')
 	[ -z "$out" ] || { echo "$out"; bad "pyflakes"; }
+	python3 tests/vpn/test_wire.py || bad "tests/vpn/test_wire.py"
 }
 
 check_boot() {
@@ -100,6 +101,7 @@ check_web() {
 	(cd web && cargo test --locked --workspace -- --test-threads=1) 2>&1 | tee "$log" || bad "cargo test"
 	grep -q '^test result: ok. [1-9]' "$log" || bad "cargo test has run no test"
 	rm -f "$log"
+	if command -v node > /dev/null; then python3 tests/vpn/test_page.py || bad "tests/vpn/test_page.py"; else not_tested "VPN files in the page, node is missing"; fi
 }
 
 [ $# -gt 0 ] || set -- files shell python boot tool web
