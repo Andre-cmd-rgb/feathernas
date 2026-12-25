@@ -8,6 +8,7 @@ import struct
 
 RELAYS = {"198.51.100.11", "198.51.100.12", "198.51.100.13"}
 PORT = 51820
+MTU = 1380  # inside of the tunnel, see conf.rs
 ROUTER = "192.168.77.1"
 TIME = "198.51.100.123"
 SYSTEM_NAMES = re.compile(r"\d\.pool\.ntp\.org|github\.com|.*\.githubusercontent\.com")
@@ -48,8 +49,17 @@ def asked(m):
 
 
 def is_wireguard(m):
-    """Handshake (148 and 92 bytes), cookie (64) or data, and nothing else"""
-    return len(m) >= 32 and m[1:4] == bytes(3) and ((m[0], len(m)) in ((1, 148), (2, 92), (3, 64)) or (m[0] == 4 and len(m) % 16 == 0))
+    """Handshake (148 and 92 bytes), cookie (64) or data, and nothing else. Data is filled up to 16 bytes, but never beyond the size of
+    packets in the tunnel, so the largest ones have an odd length"""
+    return len(m) >= 32 and m[1:4] == bytes(3) and ((m[0], len(m)) in ((1, 148), (2, 92), (3, 64)) or (m[0] == 4 and (len(m) % 16 == 0 or len(m) == MTU + 32)))
+
+
+def closed_port(to, body):
+    """The kernel tells a VPN server that nobody is at the port of a tunnel that is gone. It quotes the server's own packet, which has to
+    be one of the tunnel: so nothing is in it that this server and everybody on the way have not seen already"""
+    q = body[8:]
+    return to in RELAYS and body[:2] == b"\3\3" and len(q) >= 28 + 16 and q[0] == 0x45 and q[9] == 17 and dotted(q[12:16]) == to and q[20:22] == struct.pack(">H", PORT) and \
+        q[28] in (1, 2, 3, 4) and q[29:32] == bytes(3)
 
 
 def judge(ip, names=SYSTEM_NAMES):
@@ -61,6 +71,8 @@ def judge(ip, names=SYSTEM_NAMES):
     if proto == 2:
         return "IGMP", True
     if proto == 1:
+        if closed_port(to, body):
+            return "ICMP to a VPN server: the tunnel is closed", True
         # Only answers: to a ping, or that nobody is at a port. Not to the internet
         return f"ICMP {body[0]} to {to}", body[0] in (0, 3) and to.startswith("192.168.77.")
     if proto not in (6, 17) or len(body) < 8:
