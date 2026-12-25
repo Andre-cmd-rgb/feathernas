@@ -153,7 +153,8 @@ impl DemoLoads {
 impl Loads for DemoLoads {
     fn loading(&self) -> Option<u64> {
         let i = self.lock();
-        i.set.on.then(|| i.all.iter().filter(|o| o.e.stage == Stage::Loading && matches!(o.status, 3 | 4)).count() as u64)
+        let still = i.dead() || i.kind == "full" || i.since.is_some_and(|s| s.elapsed().as_secs() < 6);
+        i.set.on.then(|| i.all.iter().filter(|o| !still && o.e.stage == Stage::Loading && o.status == 4 && o.size > 0 && o.partners > 0).count() as u64)
     }
 
     fn view(&self, app: &App) -> Option<Json> {

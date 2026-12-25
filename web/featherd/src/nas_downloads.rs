@@ -597,9 +597,8 @@ impl NasLoads {
 impl Loads for NasLoads {
     fn loading(&self) -> Option<u64> {
         // What was heard last. Nobody is asked for this, `live` comes every two seconds
-        let m = lock(&self.mind);
-        let all = m.torrents.as_ref()?;
-        Some(all.iter().filter(|t| matches!(number(t, "status"), 3 | 4)).count() as u64)
+        lock(&self.mind).torrents.as_ref()?;
+        self.moment().loading()
     }
 
     fn view(&self, _: &App) -> Option<Json> {
