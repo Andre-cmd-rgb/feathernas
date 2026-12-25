@@ -13,13 +13,21 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   emulator.
 - The copy button with USB sticks, the control of the fan, and the sleep of real disks: the same.
 
+**Good to know**
+- Wait a minute after a copy before you delete the original or cut the power. A file from the last minute before a power cut can be missing or empty, although
+  Windows showed no error.
+- If a disk does not answer any more, copies can stand still for some minutes. Do not unplug the NAS then.
+- A mirror is no backup, and the NAS does not belong on the internet: open no port for it in your router.
+- How to use it every day: the [guide](docs/guide.md).
+
 **Not in it**
 - Encryption for the web page, a way in from outside your home, messages by e-mail or on the phone, copies to a backup disk, IPv6, apps.
 - An installer to click. It takes a Linux window and an hour and a half, and it erases the disks.
 - A new password for somebody who has forgotten the login of the page, and a way to begin from nothing, without SSH.
 
-**What is new.** It has everything that stands under v0.7 below, and since then:
+**What is new** since v0.7 below, sorted by what you notice.
 
+### Files, folders and people
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
@@ -27,63 +35,77 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   the new list. Nothing else can get the name "Recycle bin" beside it. What
   was deleted before this version, or by an older one, waits its 30 days from the first night on. If you have set up a shared folder by
   hand outside of the data disks, nothing changes there: its recycle bin is a folder in Windows.
+- **The recycle bins wait for a clock that can be trusted.** Files go after 30 days, but only once the clock has run evenly for 30 days.
+  So nothing is deleted in the first 30 days after this update, or after the clock was set. With an empty battery in the NAS, files stay
+  until updates come: what was deleted more than 30 days before the installed version was built then goes. After a clock
+  that was behind, updates do not shorten the 30 days.
+- **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
+  is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
+  everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
+- **Removing a person no longer breaks off the copies of the others.** Only the connections of that person end. The same happens now to
+  whoever gets a new password or can do less in a folder: until now they could go on until they connected again.
+- Somebody who is removed on the page People is out at once, also with folders that are still open on their PC.
+- Nobody with the right password is refused any more in the moment in which an account or a shared folder is changed.
+- **Names with a capital letter** work over the network as well: `Anna` is `anna`, as on the page. Phones begin a name that way by themselves.
+- **Safer files:** what the page calls done is still there after a power cut in the same second, and half an upload never has the name
+  of a whole file. Files whose names only differ in capitals no longer replace each other in one upload. On a disk that is full to
+  the last byte, single files can be deleted on the page.
+- **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
+  do not exist are not counted.
+
+### The page
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
   can be changed in the Settings at any time, for all devices at once.
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
-- The page only speaks up when there is something to say. No "Everything is fine" any more.
-- **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
-  folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays
-  where it is.
-- A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
-  after signing in again in another tab, and says which file an upload has stopped at.
 - **New pages People, Disks and Settings.** People is one table: who may open or change which folder. A choice counts at once and can be
   taken back for some seconds. Disks shows the front of the NAS, says what to do with a disk that is missing, new or broken, and how
   warm each disk was.
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
   opens its curve.
-- **Rules for single folders:** any folder in a shared folder can have its own list of who can change it, who can open it, and for whom it
-  is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
-  everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
-- Nobody with the right password is refused any more in the moment in which an account or a shared folder is changed.
-- **Removing a person no longer breaks off the copies of the others.** Only the connections of that person end. The same happens now to
-  whoever gets a new password or can do less in a folder: until now they could go on until they connected again.
+- **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
+  folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays
+  where it is.
+- A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
+  after signing in again in another tab, and says which file an upload has stopped at.
+- The page only speaks up when there is something to say. No "Everything is fine" any more.
+- **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
+  was started again. They come without the red light. A few stay until you have read them.
+- The page also works while the clock of the NAS is wrong by many years. After January 2038 it ended at every request.
+- Changes do not take longer and longer with many people and folders.
+- If the NAS is busy and cannot do something right now, it says with what.
+
+### Disks
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
   to replace it. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
-- **Notes on the page** about things that are over: why the NAS has restarted by itself (crash, stopped working, no power), and what
-  was started again. They come without the red light. A few stay until you have read them.
-- **Safer files:** what the page calls done is still there after a power cut in the same second, and half an upload never has the name
-  of a whole file. Files whose names only differ in capitals no longer replace each other in one upload. On a disk that is full to
-  the last byte, single files can be deleted on the page.
-- **Names with a capital letter** work over the network as well: `Anna` is `anna`, as on the page. Phones begin a name that way by themselves.
+- The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
+- Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
+- If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
+
+### Installation, start and updates
+- A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
+  longer needed for it.
+- An [installation guide](docs/install.md), from the backup of the flash memory to the first file in a shared folder, also for a Windows PC,
+  and for a NAS that has had featherNAS before.
 - **The setup finds mistakes earlier:** a name that is reserved, or a password that is too long, is refused before you walk to the NAS. A
   long password was cut off after 64 characters without a word. People who were added before a mistake in the name of the folder stay in the
   list, and whoever is second at the setup is asked to sign in.
-- The page also works while the clock of the NAS is wrong by many years. After January 2038 it ended at every request.
-- Changes do not take longer and longer with many people and folders.
-- File sharing, the page and the list of files are started again when they hang.
+- If another device got the first login during the setup, press the copy button five times quickly. The login is deleted, and you
+  can choose yours. Accounts, access to the folders and the settings are then as they were before that login. No file is touched.
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
   for it, when you pull out both disks, or when the start program cannot read a disk because it is dying. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
   [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas). A minute after the first confirmation the NAS
   also stores a second copy of its system.
-- Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
-- Copies to the NAS lose far fewer network packets at their beginning.
-- Somebody who is removed on the page People is out at once, also with folders that are still open on their PC.
 - The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
 - Updates have a name, such as v1.0.0. The page shows it with the day it was built.
-- **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
-  do not exist are not counted.
-- **The recycle bins wait for a clock that can be trusted.** Files go after 30 days, but only once the clock has run evenly for 30 days.
-  So nothing is deleted in the first 30 days after this update, or after the clock was set. With an empty battery in the NAS, files stay
-  until updates come: what was deleted more than 30 days before the installed version was built then goes. After a clock
-  that was behind, updates do not shorten the 30 days.
-- If another device got the first login during the setup, press the copy button five times quickly. The login is deleted, and you
-  can choose yours. Accounts, access to the folders and the settings are then as they were before that login. No file is touched.
-- If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
+- The page warns if the NAS has not been able to look for updates for two weeks.
+- File sharing, the page and the list of files are started again when they hang.
+
+### Network and clock
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
 - Taken from a router straight to a PC, the NAS is found by its name there too.
@@ -92,18 +114,16 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - If another device has the fixed address of the NAS as well, the page says so.
 - A router that gives an impossible address no longer makes the NAS unreachable.
 - The clock is right within about a minute after the internet is there, also if that takes long.
-- The log of the NAS keeps what matters: without a router, the search for one no longer pushes everything else out within an hour.
-- The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
-- The page warns if the NAS has not been able to look for updates for two weeks.
-- If the NAS is busy and cannot do something right now, it says with what.
-- A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
-  longer needed for it.
+
+### Speed and the file server
 - **Every file transfer is signed now.** Windows 11 did that already, older clients that did not are slower than before.
 - **The file server** has twelve corrections from newer Linux. It is steadier when many connect at once: a connection without a login
   ends after 20 seconds, or earlier if somebody else needs the place. A PC that takes back many lock requests, as Office does, keeps
   its connection. There are no guest logins at all any more, also not by the name `nobody`.
-- An [installation guide](docs/install.md) from the backup of the flash memory to the first file in a shared folder, also for a Windows PC,
-  and for a NAS that has had featherNAS before.
+- Copies to the NAS lose far fewer network packets at their beginning.
+- The log of the NAS keeps what matters: without a router, the search for one no longer pushes everything else out within an hour.
+
+### For people who build it
 - One command each to check, build and test: `make check`, `make image`, `make test`.
 - The kernel scripts build in `~/.cache/feathernas`, like everything else.
 
