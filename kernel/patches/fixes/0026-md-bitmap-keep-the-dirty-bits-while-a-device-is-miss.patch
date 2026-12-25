@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 04:00:00 +0100
+Subject: [PATCH] md/bitmap: keep the dirty bits while a device is missing
+
+The power fails while something is being written to a mirror, and one
+device has it already, the other one not yet. The bitmap has a dirty bit
+for the place, so a start with both devices evens it out.
+
+If only one device is there at the next start, that is forgotten.
+raid1_run() sets resync_offset to MaxSector, because there is nobody to
+be synced with. bitmap_load() then takes the bits as clean if
+events_cleared equals events, which means that both devices were there
+until the end. When the other device is added again, the place is not
+copied, and the two hold different content without a word. Which one is
+read can change from one time to the next.
+
+So keep all dirty bits while a device is missing. All they cost is that
+their places are copied again when it is back.
+
+Found in the review, by cutting the power in the emulator.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/md-bitmap.c b/drivers/md/md-bitmap.c
+--- a/drivers/md/md-bitmap.c
++++ b/drivers/md/md-bitmap.c
+@@ -2232,10 +2232,12 @@
+ 	}
+ 	bitmap_close_sync(mddev);
+ 
+-	if (mddev->degraded == 0
+-	    || bitmap->events_cleared == mddev->events)
+-		/* no need to keep dirty bits to optimise a
+-		 * re-add of a missing device */
++	/* While a device is missing, keep all dirty bits, also if it was there
++	 * until the end: after a power cut it may not have what was just being
++	 * written. raid1 has set resync_offset to MaxSector by now, so nobody
++	 * else knows that any more when the device is added again.
++	 */
++	if (mddev->degraded == 0)
+ 		start = mddev->resync_offset;
+ 
+ 	mutex_lock(&mddev->bitmap_info.mutex);

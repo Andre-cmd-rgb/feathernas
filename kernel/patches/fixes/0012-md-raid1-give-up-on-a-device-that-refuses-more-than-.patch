@@ -12,7 +12,7 @@ and each one can take it half a minute with all the tries. In a test the
 array stood still for 400 seconds, although the other disk was fine. The
 loop even went on after the device had been thrown out.
 
-Stop when the device is out already, or when it was the last one and the
+Stop when the device is out already, or when it was being filled and the
 array does not take writes any more: everything that waits in line would
 begin the same again. And stop after 16 refused blocks, or after the
 second one if that has taken more than 15 seconds. The caller then
@@ -54,19 +54,21 @@ diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
  	sector = r1_bio->sector;
  	sectors = ((sector + block_sectors)
  		   & ~(sector_t)(block_sectors - 1))
-@@ -2494,6 +2500,19 @@
+@@ -2494,6 +2500,21 @@
  
  	while (sect_to_write) {
  		struct bio *wbio;
 +
 +		/* Nothing else is written to the array meanwhile. So do not
-+		 * go on if it does not matter any more: the device is out,
-+		 * or it was the last one. And a device that refuses many
-+		 * blocks, or a second one while each takes seconds, has more
-+		 * than a bad spot. A single one is never a reason.
++		 * go on if it does not matter any more: the device is out, or
++		 * it was being filled and the array takes no more writes. And
++		 * a device that refuses many blocks, or a second one while
++		 * each takes seconds, has more than a bad spot. A single one
++		 * is never a reason.
 +		 */
 +		if (test_bit(Faulty, &rdev->flags) ||
-+		    test_bit(MD_BROKEN, &mddev->flags) ||
++		    (test_bit(MD_BROKEN, &mddev->flags) &&
++		     !test_bit(In_sync, &rdev->flags)) ||
 +		    refused >= 16 ||
 +		    (refused > 1 && time_after(jiffies, begun + 15 * HZ)))
 +			return false;
@@ -74,7 +76,7 @@ diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
  		if (sectors > sect_to_write)
  			sectors = sect_to_write;
  		/* Write at 'sector' for 'sectors'*/
-@@ -2514,11 +2533,13 @@
+@@ -2514,11 +2535,13 @@
  		bio_trim(wbio, sector - r1_bio->sector, sectors);
  		wbio->bi_iter.bi_sector += rdev->data_offset;
  
