@@ -356,6 +356,8 @@ def run(p, job, image, work, out):
     from_mirror = [n for n in names if n not in FROM_SCRATCH and n not in APART and "mirror" in ast_attributes(uses[n][0])]
     ready = threading.Event()
     lock = threading.Lock()
+    if p.get("everything") == "release":
+        os.environ["REAL_WAITS"] = "1"  # every NAS waits as long as a real one, see tests/emu.py
 
     def say(text):
         with lock:
