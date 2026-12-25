@@ -5970,6 +5970,8 @@ def usb_many(s):
     want = rnd_file(src, 40 << 20, 3)
     n.sh("rm -f /run/feather/usb-last.json")
     began = time.time()
+    # Others write into the kernel's log as well, which holds 16 KB. This fills it every ten seconds, also while the stick is only counted
+    n.sh("(while [ ! -e /run/quiet ]; do echo \"somebody else: $(head -c 300 /dev/zero | tr '\\0' x)\" > /dev/kmsg; sleep 0.2; done > /dev/null 2>&1 &)")
     at = n.plug_stick(p)
     hold_at(n, 0.05)
     copied = 0
@@ -5983,17 +5985,17 @@ def usb_many(s):
     check(n.wait(lambda: usb_told(n), 2000, 5), f"it does not end: {usb_state(n)}")
     j, told = usb_state(n), usb_told(n)
     note("USB stick with 100,000 files", f"{time.time() - began:.0f} s, emulator")
-    check(j["files"] == count and told["ok"], f"{j} {told}")
-    check(n.sh(f"find '{COPIES}/MANY/Files' -type f | wc -l", seconds=300) == str(count), "files are missing")
-    some = random.Random(5).sample(range(count), 200)
-    names = "\n".join(f"{i // 10000}/{i // 500}/{i}.txt" for i in some)
-    got = n.sh(f"cd '{COPIES}/MANY/Files' && xargs cat | sha256sum", data=names.encode(), seconds=120)
-    check(got.startswith(hashlib.sha256("".join(f"{i}\n" * (i % 9) for i in some).encode()).hexdigest()), "contents differ")
+    why = n.sh("dmesg | grep 'usb:' || true")
+    # Each file with its content, whatever the page says
+    missing = usb_honest(n, "MANY", d, told, "all of them")
+    check(j["files"] == count and told["ok"] and not missing, f"{missing} files are missing. {j} {told} {why}")
+    check(j["bytes"] == j["total"], f"the progress ended somewhere else: {j}")
     n.pull_stick(at)
     began = time.time()
     _, j, told = usb_after(n, lambda: n.plug_stick(p), 1500)
     note("... again, with nothing new", f"{time.time() - began:.0f} s, emulator")
     check(j["same"] == count and told["text"] == "Nothing new on MANY.", f"{j} {told}")
+    n.sh("touch /run/quiet")
 
 
 @test("The same first start with the real 15 minutes")
