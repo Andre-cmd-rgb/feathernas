@@ -26,6 +26,7 @@ pub fn answer(r: &Request, look: Option<&str>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feather_common::names;
 
     /// Contrast of two colours as WCAG 2 defines it
     fn contrast(a: &str, b: &str) -> f64 {
@@ -82,6 +83,12 @@ mod tests {
             let body = js.split_once(place).unwrap().1.split("\n}\n").next().unwrap();
             assert!(body.contains("QNAP_PAGE"), "missing in {place}");
         }
+    }
+
+    #[test]
+    fn refuses_the_same_names_as_the_nas() {
+        let list = names::USER_RESERVED.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+        assert!(include_str!("../ui/app.js").contains(&format!("const RESERVED = [{list}];")));
     }
 
     #[test]

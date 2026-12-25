@@ -18,7 +18,7 @@ const SHARE_RESERVED: &[&str] = &[
     "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-const USER_RESERVED: &[&str] = &[
+pub const USER_RESERVED: &[&str] = &[
     "root", "nobody", "nogroup", "guest", "anonymous", "feather", "feather-files", "daemon", "none",
 ];
 

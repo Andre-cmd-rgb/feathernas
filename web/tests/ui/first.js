@@ -1,0 +1,82 @@
+// The first setup and the people, with everything that somebody at home gets wrong. A NAS that keeps accounts and folders like the real one
+async function test() {
+	const one = async (name, go) => { try { await go(); } catch (e) { log.push('FAILED   ' + name + ': ' + e.stack); } };
+	const wrong = () => all('.error').map(e => e.innerText).filter(Boolean).join(' / ');
+	const h1 = () => ($('dialog h2') || $('h1')).textContent, clear = () => all('#toasts .toast').forEach(t => t.remove());
+	const input = (label, n = -1) => all('.field').filter(f => f.querySelector('label').textContent === label).at(n).querySelector('input');
+	const conf = nas.state.conf, claims = [];
+	let button = 'waiting', owned = false;
+	const made = {};   // name: password
+	nas.says = a => {
+		const [, what, name, ...rest] = a.split(' '), secret = sent.at(-1).split(' | ')[1];
+		if (a.startsWith('user add')) {
+			if (conf.users.includes(name)) return { ok: false, text: 'There is already a person with that name.' };
+			conf.users.push(name); made[name] = secret;
+		}
+		if (a.startsWith('share add') && name === 'con') return { ok: false, text: 'That name is reserved. Choose another folder name.' };
+		if (a.startsWith('share add')) conf.shares.push({ name, editable: true, access: Object.fromEntries(rest.map(x => x.split('='))) });
+		return { ok: true, text: '' };
+	};
+	const real = window.fetch;
+	window.fetch = async (url, o) => {
+		const json = j => ({ status: 200, ok: true, json: async () => j });
+		if (url === '/api/button') return owned ? json({ ok: false, text: 'This NAS already has an owner. Sign in.' }) : json({ ok: true, id: 'me', button });
+		if (url !== '/api/claim') return real(url, o);
+		const f = Object.fromEntries(new URLSearchParams(o.body));
+		claims.push(f);
+		if (f.code) return json({ ok: false, text: 'That setup code is not right.' });
+		Object.assign(nas.hello, { phase: 'setup', user: 'robin', token: 't' });
+		return json({ ...nas.hello });
+	};
+	const first = async () => { Object.assign(nas.hello, { phase: 'claim', user: null, token: null }); Object.assign(conf, { ready: false, shares: [], users: ['robin'] }); nas.state.scan.data = 'none'; button = 'waiting'; owned = false; claims.length = 0; draft.reach = 0; await start(); await wait(100); };
+	const login = async (name, secret) => { type(input('Name'), name); type(input('Password'), secret); by('Next').click(); await wait(100); };
+
+	await one('names', async () => {
+		await first();
+		for (const n of ['', 'Robin', '1a', 'ro bin', 'röbin', 'root', 'guest', 'feather-files']) {
+			await login(n, 'long-enough');
+			ok(h1() === 'Create your login' && wrong(), 'the name "' + n + '" is refused before anybody walks to the NAS', [h1(), wrong()]);
+		}
+		await login('robin', 'пароль-пароль-пароль-пароль-пароль-'); ok(/Too long/.test(wrong()), 'a password that the NAS cannot store is refused here', wrong());
+		const long = 'x'.repeat(80), pw = input('Password'); ok(!pw.hasAttribute('maxlength'), 'the browser cuts nothing off without a word');
+		await login('robin', long); ok(/Too long/.test(wrong()) && input('Password').value === long, 'a very long one as well', wrong());
+		await login('robin', '😀😀😀😀😀'); ok(/Too short/.test(wrong()), 'five signs are not ten', wrong());
+	});
+	await one('button', async () => {
+		await first(); await login('robin', 'long-enough'); ok(h1() === 'Press the button on the NAS', 'then the button', h1());
+		by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
+		button = 'yours'; await wait(2600); ok(h1() === 'Name your NAS' && claims.at(-1).code === '', 'the button counts, whatever stands in the field for the code', [h1(), claims]);
+	});
+	await one('two', async () => {
+		await first(); await login('robin', 'long-enough'); owned = true; Object.assign(nas.hello, { phase: 'setup' }); await wait(2600);
+		ok(/This NAS has an owner now/.test($('main').innerText) && by('Sign in'), 'somebody else was faster: the page says so and asks for the login', $('main').innerText);
+	});
+
+	await one('folder', async () => {
+		Object.assign(nas.hello, { phase: 'setup', user: 'robin', token: 't' }); Object.assign(conf, { ready: false, shares: [], users: ['robin'] }); nas.state.scan.data = 'ok';
+		await start(); await wait(200); ok(h1() === 'Make your first folder', 'the first folder', h1());
+		const person = async (n, p) => { by('Add another person').click(); type(input('Name'), n); type(input('Password'), p); await wait(20); };
+		const finish = async () => { by('Finish').click(); await wait(250); };
+		await person('robin', 'robins-second'); await finish(); ok(/robin is there twice/.test(wrong()) && !made.robin, 'the owner a second time', wrong());
+		type(input('Name'), 'anna'); await person('anna', 'annas-second'); await finish(); ok(/anna is there twice/.test(wrong()) && !made.anna, 'the same person twice', wrong());
+		by('Leave out').click(); await wait(20); type(input('Password'), 'annas-password'); type(input('Folder name'), 'con'); await finish();
+		ok(/reserved/.test(wrong()) && made.anna === 'annas-password', 'a folder that is refused', [wrong(), made]);
+		// A password that is typed now would change nothing. So there is no field for it any more
+		ok(!all('.person').length && by('Access for anna: Can change') && by('Access for robin: Can change'), 'who is added already stands in the list', $('main').innerText);
+		by('Back').click(); await wait(100); by('Next').click(); await wait(100); ok(by('Access for anna: Can change'), 'also after going back', $('main').innerText);
+		await start(); await wait(200); ok(by('Access for anna: Can change'), 'and after the page was loaded again', $('main').innerText);
+		await person('ben', 'bens-password'); type(input('Folder name'), 'Family'); await finish();
+		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
+	});
+
+	await one('people', async () => {
+		Object.assign(nas.hello, { phase: 'ready' }); conf.ready = true; draft.reach = 0; await start(); await go('people'); await wait(300);
+		by('Add a person').click(); await wait(100); type(input('Name'), 'clara'); type(input('Password'), 'y'.repeat(70)); by('Add').click(); await wait(200);
+		ok(/Too long/.test(wrong()) && !made.clara, 'a password from a password manager that is too long', wrong()); key('Escape'); await wait(50);
+		// The session has ended, and nobody has noticed yet
+		clear(); nas.out = true; allow('Family', 'anna', 'read'); await wait(400);
+		ok($('input[type=password]') && !/does not answer/.test($('#toasts').textContent), 'a choice after the session has ended does not say that the NAS is silent', $('#toasts').textContent);
+	});
+}
+test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
+}
