@@ -26,10 +26,14 @@ page() { # test, style of the result
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 bad=0
+# Newer browsers count a frame that nobody sees as part of the window. The page has to have the size that is written here
+echo '<pre id="o"></pre><script>o.textContent = "frame " + (1280 - innerWidth) + " " + (800 - innerHeight) + " end"</script>' > "$t/frame.html"
+dump "$t/frame.html" "$t/dom" 1000 --user-data-dir="$(win "$t/profile-frame")" --window-size=1280,800 || { echo "FAILED: the browser does not start"; exit 1; }
+read -r _ across down _ < <(grep -o 'frame [0-9]* [0-9]* end' "$t/dom")
 for test in ${TEST:-parts files careful restart looks past bars pages}; do
 	page "$test" hidden > "$t/$test.html"
 	for size in 1280,800 500,740 2560,1440; do
-		dump "$t/$test.html" "$t/dom" 180000 --user-data-dir="$(win "$t/profile-$size")" --window-size=$size || { echo "FAILED: the browser does not start"; exit 1; }
+		dump "$t/$test.html" "$t/dom" 180000 --user-data-dir="$(win "$t/profile-$size")" --window-size="$((${size%,*} + across)),$((${size#*,} + down))" || { echo "FAILED: the browser does not start"; exit 1; }
 		sed -n '/<pre id="log"/,/^END/p' "$t/dom" | sed 's/<[^>]*>//g' > "$t/log"
 		echo "--- $test, window of ${size/,/ x }"
 		grep -E '^(ok|FAILED|    at) ' "$t/log" || true

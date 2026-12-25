@@ -13,6 +13,9 @@ find_browser() {
 
 win() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 
+# As with a mouse. A computer without one would show the page of a phone, with scroll bars of the browser
+mouse=--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4
+
 # With a home of its own: Chrome ends at once if it cannot write there, for example because root was there before.
 # A browser that does not start is no mistake of the page, so it gets a second try, and then says why
 dump() {
@@ -21,7 +24,7 @@ dump() {
 	shift 3
 	mkdir -p "$t/home"
 	for try in 1 2; do
-		HOME=$t/home "$browser" --headless --disable-gpu --no-first-run --no-sandbox "$@" \
+		HOME=$t/home "$browser" --headless --disable-gpu --no-first-run --no-sandbox "$mouse" "$@" \
 			--virtual-time-budget="$ms" --dump-dom "file:///${url#/}" 2> "$t/says" | tr -d '\r' > "$out"
 		[ ! -s "$out" ] || return 0
 		echo "The browser did not start, try $try of 2. It says:"

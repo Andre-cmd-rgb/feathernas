@@ -10,7 +10,7 @@ async function test() {
 
 	await one('frame', async () => {
 		const you = $('.you'); you.focus(); you.click(); await wait(50); const items = () => all('.menu [role=menuitem]').map(e => e.textContent); ok(items().join() === 'Change password,Sign out' && document.activeElement.textContent === 'Change password', 'the menu of the person', items());
-		key('ArrowDown'); ok(document.activeElement.textContent === 'Sign out', 'arrows move in it'); key('Escape'); await wait(80); ok(!$('.menu') && document.activeElement === you && !you.hasAttribute('aria-expanded'), 'Escape closes it and the keyboard is where it was', document.activeElement.className);
+		key('ArrowDown'); ok(document.activeElement.textContent === 'Sign out', 'arrows move in it'); key('Escape'); await wait(80); ok(!$('.menu') && document.activeElement === you && you.getAttribute('aria-expanded') !== 'true', 'Escape closes it and the keyboard is where it was', document.activeElement.className);
 		you.click(); await wait(50); by('Change password').click(); await wait(80); ok(/Change your password/.test($('dialog')?.textContent), 'and it does what it says'); key('Escape'); await wait(80);
 		ok(all('nav a').filter(a => a.getAttribute('aria-current')).map(a => a.textContent).join() === 'Home', 'one page is marked in the menu');
 	});

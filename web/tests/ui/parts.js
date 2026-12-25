@@ -92,7 +92,6 @@ async function test() {
 	document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
 	ok(document.activeElement === last, 'and back');
 	// A slow computer may still be moving things after a fixed time
-	const still = () => Promise.all(all('dialog').flatMap(x => x.getAnimations()).map(a => a.finished));
 	await still(); const dad = by('dad, Photos: Can open'), top = d.getBoundingClientRect().top;
 	dad.focus(); key('ArrowDown'); await wait(300); await still();
 	const menu = $('.menu'), at = () => document.activeElement.querySelector('span')?.firstChild.textContent;
@@ -173,7 +172,7 @@ async function test() {
 		p.style.cssText = 'position:fixed;width:9rem;' + css;
 		document.body.append(p);
 		p.click(); await wait(50);
-		await Promise.all($('.menu').getAnimations().map(a => a.finished));
+		await still();
 		if (!inWindow($('.menu')) || $('.menu').getBoundingClientRect().height < 100) cut.push(css);
 		key('Escape'); p.remove();
 	}

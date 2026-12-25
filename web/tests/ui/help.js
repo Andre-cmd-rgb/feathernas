@@ -11,6 +11,12 @@ const go = async p => { location.hash = p; await wait(100); };
 const near = (a, b) => Math.abs(a - b) < 1;
 const inWindow = el => { const r = el.getBoundingClientRect(); return r.left > -1 && r.top > -1 && r.right < innerWidth + 1 && r.bottom < innerHeight + 1; };
 const phone = innerWidth < 700;
+// What is still fading in would be measured in a colour and at a place that nobody sees for long. So every movement goes to its end, only what turns
+// for ever does not. To wait is not enough: with Chromium's artificial clock hardly anything moves
+async function still(W = window) {
+	for (const a of W.document.getAnimations()) if (a.effect.getComputedTiming().endTime !== Infinity) a.finish();
+	await wait(0);
+}
 
 // The page once more in a frame, in a window of its own size, with zoom, light or dark. Its pages change without the address, which a
 // frame does not have. `run` is for code of the page, `open` goes to a page
