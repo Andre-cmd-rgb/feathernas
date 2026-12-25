@@ -53,6 +53,14 @@ if [ -e "$WORK/br/target/etc/feather-release" ] && [ ! -d "$WORK/br/installed" ]
 	echo "$WORK/br is from an older version of this script. Everything is built again."
 	rm -rf "$WORK/br"
 fi
+# The packages that are made from files here, see made_from below. A patch for any other one can change more than that package:
+# others may have parts of it in them. So then everything is built again
+others=$WORK/br/other-patches ours="busybox dropbear mdadm ksmbd-tools-feather wsdd2 feather-tools"
+other_patches() { (cd "$tree/patches" && find . -type f | grep -vE "^\./(${ours// /|})/" | LC_ALL=C sort | xargs -r -d '\n' sha256sum) || true; }
+if { [ -e "$others" ] || [ -d "$WORK/br/installed" ]; } && ! cmp -s <(other_patches) "$others"; then
+	echo "A patch for a package has changed. Everything is built again."
+	rm -rf "$WORK/br"
+fi
 export BR2_DL_DIR=${BR2_DL_DIR:-$WORK/dl}
 [ "$(id -u)" -ne 0 ] || export FORCE_UNSAFE_CONFIGURE=1
 mk() { env -u CC -u CFLAGS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin make -C "$br" O="$WORK/br" BR2_EXTERNAL="$tree" BR2_JLEVEL="${JOBS:-$(nproc)}" "$@"; }
@@ -67,19 +75,22 @@ ls "$WORK"/br/build/toolchain-buildroot/.stamp_installed > /dev/null 2>&1 || ech
 made_from() {
 	local from
 	case $1 in
-	busybox) from="busybox.config patches/busybox" ;;
+	busybox) from=busybox.config ;;
 	dropbear) from=dropbear-options.h ;;
-	mdadm) from=patches/mdadm ;;
+	mdadm) from= ;;
 	ksmbd-tools-feather) from="package/ksmbd-tools-feather patches-ksmbd-tools" ;;
 	*) from=package/$1 ;;
 	esac
+	[ ! -d "$tree/patches/$1" ] || from="$from patches/$1"
+	[ "$from" ] || from=versions.sh # without a file, find would take all
 	cat "$WORK/br/.config"
 	# shellcheck disable=SC2086 # a list
 	(cd "$tree" && find $from -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
 }
 stamps=$WORK/br/made-from new=$WORK/made-from again=
 rm -rf "$new" && mkdir "$new"
-for p in busybox dropbear mdadm ksmbd-tools-feather wsdd2 feather-tools; do
+other_patches > "$others" # before anything is built, so it is also right after a build that fails
+for p in $ours; do
 	made_from "$p" > "$new/$p"
 	cmp -s "$new/$p" "$stamps/$p" || again="$again $p"
 done
@@ -95,9 +106,11 @@ if [ -n "$again" ] || [ ! -d "$installed" ]; then
 		find "$WORK/br/build" -mindepth 2 -maxdepth 2 -name .files-list.txt -exec cat {} + |
 			awk -F, -v again="$again " '{f = substr($0, length($1) + 2); all[f]; if (!index(again, " " $1 " ")) keep[f]} END {for (f in all) if (!(f in keep)) print f}' |
 			(cd "$WORK/br/target" && xargs -r -d '\n' rm -f --)
+		start_from "$WORK/br/target" "$installed" # now: the lists are gone if the build fails
 	fi
 	for p in $again; do
-		! ls "$WORK/br/build/$p"-[0-9]*/.stamp_built > /dev/null 2>&1 || { echo "$p has changed"; mk "$p-dirclean"; }
+		# Also one that has not been finished: its source has the patches of that time
+		! ls -d "$WORK/br/build/$p"-[0-9]* > /dev/null 2>&1 || { echo "$p has changed"; mk "$p-dirclean"; }
 	done
 	mk host-finalize # all packages, and nothing after them
 	start_from "$WORK/br/target" "$installed"
