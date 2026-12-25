@@ -1,4 +1,4 @@
-From d4d2cf453130424411154e100de845ff4259dde6 Mon Sep 17 00:00:00 2001
+From 80b395defb9bd530a4632044cb8ac022d6ecd821 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 01:43:03 +0000
 Subject: [PATCH 25/27] ksmbd: do not keep a connection on which nobody signs
@@ -28,8 +28,8 @@ Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
 ---
  fs/smb/server/connection.c    | 78 +++++++++++++++++++++++++++++++++++
  fs/smb/server/connection.h    |  4 ++
- fs/smb/server/transport_tcp.c | 30 +++++++++-----
- 3 files changed, 101 insertions(+), 11 deletions(-)
+ fs/smb/server/transport_tcp.c | 35 +++++++++++-----
+ 3 files changed, 106 insertions(+), 11 deletions(-)
 
 diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
 index e8739b482b..edbd36f6df 100644
@@ -157,7 +157,7 @@ index d6c116875b..8ae2bd90df 100644
  int ksmbd_conn_wait_idle_sess(struct ksmbd_conn *curr_conn,
  			      struct ksmbd_session *sess);
 diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
-index 83ccf9224d..3f5b58aa76 100644
+index 83ccf9224d..e90db3ba21 100644
 --- a/fs/smb/server/transport_tcp.c
 +++ b/fs/smb/server/transport_tcp.c
 @@ -85,13 +85,14 @@ static struct tcp_transport *alloc_transport(struct socket *client_sk)
@@ -179,7 +179,7 @@ index 83ccf9224d..3f5b58aa76 100644
  	return t;
  }
  
-@@ -222,8 +223,8 @@ static int ksmbd_kthread_fn(void *p)
+@@ -222,8 +223,9 @@ static int ksmbd_kthread_fn(void *p)
  	struct socket *client_sk = NULL;
  	struct interface *iface = (struct interface *)p;
  	struct ksmbd_conn *conn;
@@ -187,10 +187,19 @@ index 83ccf9224d..3f5b58aa76 100644
 -	unsigned int max_ip_conns;
 +	int ret;
 +	unsigned int max_ip_conns, active, inet_hash;
++	bool room;
  
  	while (!kthread_should_stop()) {
  		if (!iface->ksmbd_socket) {
-@@ -267,22 +268,29 @@ static int ksmbd_kthread_fn(void *p)
+@@ -235,6 +237,7 @@ static int ksmbd_kthread_fn(void *p)
+ 		if (ret)
+ 			continue;
+ 
++		room = false;
+ 		if (!server_conf.max_ip_connections)
+ 			goto skip_max_ip_conns_limit;
+ 
+@@ -267,22 +270,32 @@ static int ksmbd_kthread_fn(void *p)
  				max_ip_conns++;
  #endif
  			if (server_conf.max_ip_connections <= max_ip_conns) {
@@ -202,7 +211,9 @@ index 83ccf9224d..3f5b58aa76 100644
  		}
  		up_read(&conn_list_lock);
 -		if (ret == -EAGAIN) {
-+		if (ret == -EAGAIN && !ksmbd_conn_make_room(&inet_hash)) {
++		if (ret == -EAGAIN)
++			room = ksmbd_conn_make_room(&inet_hash);
++		if (ret == -EAGAIN && !room) {
 +			pr_info_ratelimited("Maximum IP connections exceeded (%u/%u)\n",
 +					    max_ip_conns, server_conf.max_ip_connections);
  			/* Per-IP limit hit: release the just-accepted socket. */
@@ -216,12 +227,13 @@ index 83ccf9224d..3f5b58aa76 100644
 +		/*
 +		 * If all places are taken, somebody who is not signed in has to
 +		 * go.  That takes a moment, so there may be more for a short time.
++		 * One is enough for a new connection, also if its address was full.
 +		 */
 +		active = server_conf.max_connections ?
 +			atomic_inc_return(&active_num_conn) : 0;
 +		if (active > server_conf.max_connections &&
 +		    (active > 2 * server_conf.max_connections ||
-+		     !ksmbd_conn_make_room(NULL))) {
++		     (!room && !ksmbd_conn_make_room(NULL)))) {
  			pr_info_ratelimited("Limit the maximum number of connections(%u)\n",
  					    atomic_read(&active_num_conn));
  			atomic_dec(&active_num_conn);

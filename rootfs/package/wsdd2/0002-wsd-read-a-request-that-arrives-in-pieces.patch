@@ -4,10 +4,11 @@ The reader of the HTTP header took it for granted that the first line is complet
 went on at the old place, although the rest had been moved to the start of the buffer. Both ended the program.
 
 Now the whole header is fetched before anybody looks at it, wherever it was cut, and then the body. The program does one
-thing at a time, so a request that is not there after about 2 seconds is given up.
+thing at a time, so a request that is not there after about 2 seconds is given up. A client that connects and says nothing no
+longer makes the program open all its sockets again.
 
 --- a/wsd.c
-+++ c/wsd.c
++++ b/wsd.c
 @@ -885,12 +885,33 @@
  }
  
@@ -109,7 +110,18 @@ thing at a time, so a request that is not there after about 2 seconds is given u
  
  	if (ep->type == SOCK_STREAM) {
  		struct timeval to = { .tv_sec = 1, .tv_usec = 0};
-@@ -1068,6 +1089,17 @@
+@@ -1061,13 +1082,27 @@
+ 	}
+ 
+ 	if (len <= 0) {
+-		if (ep->sock != fd)
++		if (ep->sock != fd) {
++			/* Only this client: it has said nothing, or is gone */
+ 			close(fd);
++			return 0;
++		}
+ 		return len;
+ 	}
  
  	buf[len] = '\0';
  
@@ -127,7 +139,7 @@ thing at a time, so a request that is not there after about 2 seconds is given u
  	{
  		char ip[_ADDRSTRLEN];
  		inet_ntop(sa.ss.ss_family, _SIN_ADDR(&sa), ip, sizeof ip);
-@@ -1075,7 +1107,7 @@
+@@ -1075,7 +1110,7 @@
  	}
  
  	if (ep->type == SOCK_STREAM && strncmp(buf, "POST ", 5) == 0) {

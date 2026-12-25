@@ -1301,6 +1301,18 @@ def names(s):
              '</soap:Header><soap:Body><wsd:Probe><wsd:Types>wsdp:Device</wsd:Types></wsd:Probe></soap:Body></soap:Envelope>').encode()
     a = near.ask_udp("10.0.2.77", 50124, "239.255.255.250", 3702, probe, b"ProbeMatches")
     check(a, "no answer to a WS-Discovery probe")
+    # Somebody connects and says nothing: only that connection ends, the socket for all others stays open
+    lines = lambda: (x.split() for x in n.sh("cat /proc/net/tcp").splitlines()[1:])
+    sockets = lambda: sorted(x[9] for x in lines() if x[1].endswith(":0E76") and x[3] == "0A")  # port 3702
+    before = sockets()
+    check(len(before) == 1, f"port 3702: {before}")
+    # QEMU's own network sees these connections too, does not know them and would end them
+    n.sh("nft insert rule ip feather input ip saddr 10.0.2.77 'tcp flags & rst != 0' drop")
+    opened = len(near.open)
+    near.connect_silently("10.0.2.15", "10.0.2.77", 3702, 1)
+    check(len(near.open) == opened + 1, "no connection to port 3702: this check proves nothing")
+    near.keep_open = False
+    check(sockets() == before, "a silent connection has made wsdd2 open its sockets again")
 
 
 @test("Broken or hostile devices: silent connections, floods, bad packets")
@@ -1370,6 +1382,8 @@ def server_limits(s):
     check(r == {"has": 0, "wait": [0x103, 0x103], "cancelled": 0xc0000120, "unlock": 0, "next": 0}, f"a cancelled lock that somebody waits behind: {r}")
     r = raw("cancels")
     check(r == {"cancelled": 40, "without_credits": 0, "others": [], "after": 0}, f"40 cancelled locks on one connection: {r}")
+    r = raw("refused")
+    check(r == {"refused": [0xc0000022], "after": 0}, f"700 refused requests on one connection, then a right one: {r}")
     r = raw("sessions")
     check(r["sessions"] == 64, f"logins on one connection: {r}")
     # Connections that say nothing, from more addresses than there are places
