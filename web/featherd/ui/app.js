@@ -710,22 +710,25 @@ function show(...kids) {
   fill(app, kids);
 }
 
-// The table of people is made new after each choice, and when something has changed elsewhere. The same folder and the same person have to
-// stay under the finger, also if there is one more before them by now
+// The table of people is made new after each choice, and when something has changed elsewhere. The first folder and the first person that
+// can be seen stay where they are, or the next ones that are still there. So what comes or goes before them moves nothing under the
+// finger. What comes between those that can be seen does move the ones after it
 function keepTable() {
-  const parts = box => [[...box.querySelectorAll('tbody tr')], [...box.querySelectorAll('tbody tr:first-child td')]];
   const box = main.querySelector('.table');
   if (!box) return null;
-  const { scrollTop: top, scrollLeft: left } = box, [rows, cells] = parts(box);
-  // The first ones that are not hidden below the names
-  const row = rows.find(r => r.offsetTop + r.offsetHeight > top + box.querySelector('thead').offsetHeight), cell = cells.find(c => c.offsetLeft + c.offsetWidth > left + box.querySelector('th').offsetWidth);
-  const down = row?.offsetTop - top, across = cell?.offsetLeft - left;
+  // Whoever is signed in always stands first, so everybody new comes after that column, and it says nothing about the others
+  const parts = box => [[...box.querySelectorAll('tbody tr')], [...box.querySelectorAll('tbody tr:first-child td')].filter(c => c.dataset.name !== me.user)];
+  const { scrollTop: top, scrollLeft: left } = box, [rows, cells] = parts(box), high = box.querySelector('thead').offsetHeight, wide = box.querySelector('th').offsetWidth;
+  // [name, where it stands], without those that are hidden below the names
+  const down = rows.filter(r => r.offsetTop + r.offsetHeight > top + high).map(r => [r.dataset.name, r.offsetTop - top]);
+  const across = cells.filter(c => c.offsetLeft + c.offsetWidth > left + wide).map(c => [c.dataset.name, c.offsetLeft - left]);
+  const place = (list, seen, at, or) => { for (const [name, was] of seen) { const e = list.find(x => x.dataset.name === name); if (e) return e[at] - was; } return or; };
   return () => {
     const box = main.querySelector('.table');
     if (!box) return;
-    const [rows, cells] = parts(box), r = rows.find(x => x.dataset.name === row?.dataset.name), c = cells.find(x => x.dataset.name === cell?.dataset.name);
-    box.scrollTop = r ? r.offsetTop - down : top;
-    box.scrollLeft = c ? c.offsetLeft - across : left;
+    const [rows, cells] = parts(box);
+    box.scrollTop = place(rows, down, 'offsetTop', top);
+    box.scrollLeft = place(cells, across, 'offsetLeft', left);
   };
 }
 
