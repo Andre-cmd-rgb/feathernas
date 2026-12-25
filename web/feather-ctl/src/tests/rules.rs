@@ -483,3 +483,29 @@ fn a_yes_is_only_for_what_was_asked() {
     assert_eq!(t.run("bin|empty|sure|Films|Docs", "").unwrap(), "2 files deleted from the recycle bin.");
     assert!(!at("Films/Private").exists() && !at("Docs/Secret").exists());
 }
+
+/// Without a clock that has run evenly for 30 days nothing goes. But what nobody has noted gets its note at once, so its days begin
+#[test]
+fn notes_are_written_before_the_clock_can_be_trusted() {
+    use crate::{clock, marks};
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    let t = Tree::new("notes");
+    t.put("/etc/passwd", "feather-files:x:0:0::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:0:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write", "").unwrap();
+    t.put("/srv/data/A/Recycle bin/old", "x");
+    t.put("/srv/data/A/Recycle bin/Trip/old", "x");
+    let noted = |d: &str| marks::get(&fs::File::open(t.0.path("/srv/data/A/Recycle bin").join(d)).unwrap(), b"old");
+    assert!(noted("").is_none() && noted("Trip").is_none());
+    crate::ops::tidy_bins(&t.0);
+    assert!(clock::limit(&t.0, crate::env::now()).is_none(), "the test is about this case");
+    let (a, b) = (noted("").unwrap(), noted("Trip").unwrap());
+    assert!(a.who == 0 && b.who == 0 && a.at > 0 && b.at > 0);
+    crate::ops::tidy_bins(&t.0);
+    assert_eq!((noted(""), noted("Trip")), (Some(a), Some(b)), "only once");
+}
