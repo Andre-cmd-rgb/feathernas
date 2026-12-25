@@ -3427,32 +3427,40 @@ def copy_flicker(s):
     whole = 160 << 20
     want = rnd_file(src, whole, 21)
     before = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
-    size = lambda: int(n.ssh("stat -c %s /srv/data/Files/long.bin 2> /dev/null") or 0)
+    # The NAS itself writes down whether the cable is in, and how much has arrived: a question from here comes after the cut, and may be too late
+    size = "$(stat -c %s /srv/data/Files/long.bin 2> /dev/null || echo 0)"
+    n.sh(f"(while sleep 0.1; do read -r in < /sys/class/net/eth0/carrier; echo $in {size}; done >> /tmp/seen) > /dev/null 2>&1 < /dev/null &")
     pc = copy.copy(n)  # with a "code" of its own, we ask the NAS other things meanwhile
     # How fast a copy is depends on the computer. So as many as it takes until each of these cuts was in the middle of one
     outs, cuts, copies, end = [3, 6, 0.3, 1], [], 0, time.time() + 480 * emu.SLOW
     while outs and time.time() < end:
         got = []
-        going = threading.Thread(target=lambda: got.append((pc.smb("put long.bin", seconds=900), pc.code)))
+        # Begins a moment later, so that somebody at the NAS is watching when the file begins to grow
+        going = threading.Thread(target=lambda: time.sleep(2) or got.append((pc.smb("put long.bin", seconds=900), pc.code)))
         going.start()
         at = 0
-        while outs and going.is_alive():
-            if not n.wait(lambda: not going.is_alive() or size() > at, 60, 0.1) or not going.is_alive():
+        while outs:
+            n.ssh(f"i=0; while [ {size} -le {at} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done")
+            if not going.is_alive():
                 break
             n.link("nic", False)
             time.sleep(outs[0])
             n.link("nic", True)
-            at = n.wait(size, 60, 0.1) or whole
-            if at < whole:  # not all of it had arrived before the cut
-                cuts.append(outs.pop(0))
+            seen = n.wait(lambda: n.ssh("cat /tmp/seen && : > /tmp/seen"), 60, 0.2) or ""
+            there = [int(x.split()[1]) for x in seen.splitlines() if x.startswith("0 ")]
+            if not there or not 0 < there[-1] < whole:
+                break  # all of it had arrived before the cut. The next copy
+            at = there[-1]
+            cuts.append(outs.pop(0))
         going.join()
         copies += 1
         check(got[0][1] == 0, f"copy {copies} broke off, cable out for {cuts} s so far: {got[0][0]}")
-        check(n.sh("sha256sum /srv/data/Files/long.bin; rm /srv/data/Files/long.bin", seconds=200).startswith(want), f"copy {copies} is not the same, cable out for {cuts} s so far")
+        check(n.sh("sha256sum /srv/data/Files/long.bin; rm /srv/data/Files/long.bin; : > /tmp/seen", seconds=200).startswith(want), f"copy {copies} is not the same, cable out for {cuts} s so far")
     check(len(cuts) >= 2, f"only {len(cuts)} cuts in the middle of {copies} copies, this test proves nothing")
     after = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
     check(before == after, f"address: {before}, then {after}")
     note("Cable out during a copy", f"{len(cuts)} times in {copies} copies, for {', '.join(map(str, cuts))} s. Each copy went on and is the same")
+    n.is_mirror = False  # somebody is still writing things down there
 
 
 @test("Into the network of another router, straight to a PC, and back: found each time, by its name as well")
