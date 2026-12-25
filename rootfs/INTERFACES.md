@@ -352,7 +352,7 @@ during a filling (`filling` in that file) and the new disk is not there, the one
 A half that knows that it was alone (not `AA`) is always started alone, and its partner is taken back afterwards, by the bitmap. Both can have the same number of `Events`, if
 one was lost a moment before the other: md would take both for complete then, and what is missing on one would stay missing.
 **After a power cut** one disk can have what was just being written, and the other one not. Both there: md evens it out, by the bitmap. One missing at the next start: our patch
-`fixes/0026` keeps the marks in the bitmap until it is back. A new disk was being filled: if md's papers do not say `clean`, the filling begins at the front again. The source is always
+`fixes/0028` keeps the marks in the bitmap until it is back. A new disk was being filled: if md's papers do not say `clean`, the filling begins at the front again. The source is always
 the complete one. A normal restart goes on where the filling was.
 **One gap is known:** versions up to v17 do not write these notes. Whoever goes back to one of them and replaces a disk there has two disks that still name each other,
 although they have parted. If the disk in use then fails, the old one is used alone and the failed one comes back, it is filled from the old one, and what was saved on it
