@@ -129,6 +129,24 @@ pub fn list(c: &Conf, users: &[String]) -> Vec<Share> {
         .collect()
 }
 
+/// Who can do less now in any folder. One that only has another name is still the same.
+///
+/// Groups in lists that somebody has written by hand are not known here. If such a list is gone, it may have been anybody's
+pub fn lost(before: &[Share], after: &[Share]) -> Vec<String> {
+    let mut who: Vec<String> = vec![];
+    for b in before {
+        let a = after.iter().find(|a| a.name == b.name).or(after.iter().find(|a| a.path == b.path));
+        for (u, had) in &b.access {
+            let has = a.and_then(|a| a.access.iter().find(|(n, _)| n == u)).map_or(Level::None, |(_, l)| *l);
+            let by_group = b.custom && !a.is_some_and(|a| a.custom);
+            if (has < *had || by_group) && !who.contains(u) {
+                who.push(u.clone());
+            }
+        }
+    }
+    who
+}
+
 const LISTS: [&str; 5] = ["valid users", "write list", "read list", "admin users", "invalid users"];
 
 /// The settings that give exactly this access: `(valid users, write list)`.
@@ -410,5 +428,34 @@ mod tests {
     fn reads_the_user_list() {
         assert_eq!(users("marc:AAAA==\nanna:BBBB==\n\nbad name:x\nnobody:y\n"), ["anna", "marc"]);
         assert!(users("").is_empty());
+    }
+
+    #[test]
+    fn who_loses_something() {
+        let users = ["anna".to_string(), "marc".to_string()];
+        let of = |text: &str| list(&Conf::parse(text), &users);
+        let before = of("[A]\npath = /srv/data/A\nvalid users = anna marc\nwrite list = anna\n[B]\npath = /srv/data/B\n");
+        assert!(lost(&before, &before).is_empty());
+        for (after, who) in [
+            // B has another name, and anna only gets something
+            ("[A]\npath = /srv/data/A\nvalid users = anna marc\nwrite list = anna\n[C]\npath = /srv/data/B\nwrite list = anna\n", &[][..]),
+            ("[A]\npath = /srv/data/A\nvalid users = anna marc\n[B]\npath = /srv/data/B\n", &["anna"]),
+            ("[A]\npath = /srv/data/A\nvalid users = anna\nwrite list = anna\n[B]\npath = /srv/data/B\n", &["marc"]),
+            ("[A]\npath = /srv/data/A\nvalid users = anna marc\nwrite list = anna\n", &["anna", "marc"]),
+            ("", &["anna", "marc"]),
+        ] {
+            assert_eq!(lost(&before, &of(after)), who, "{after}");
+        }
+        // By hand: nobody here knows who is in the group. Only if its folder changes
+        let group = "[A]\npath = /srv/data/A\nvalid users = @family\nwrite list = @family\n";
+        let before = of(&format!("{group}[B]\npath = /srv/data/B\nvalid users = anna\n"));
+        for (after, who) in [
+            ("[A]\npath = /srv/data/A\nvalid users = anna\nwrite list = anna\n[B]\npath = /srv/data/B\nvalid users = anna\n", &["anna", "marc"][..]),
+            ("[B]\npath = /srv/data/B\nvalid users = anna\n", &["anna", "marc"]),
+            (&format!("{group}[C]\npath = /srv/data/B\nvalid users = anna\n"), &[]),
+            (&format!("{group}[B]\npath = /srv/data/B\nvalid users = marc\n"), &["anna"]),
+        ] {
+            assert_eq!(lost(&before, &of(after)), who, "{after}");
+        }
     }
 }

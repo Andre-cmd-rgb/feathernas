@@ -42,6 +42,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   is closed. They hold in Windows as well as on the page, and at once. If you go back to an older version, these folders are closed for
   everybody until you update again. Programs on a PC cannot make hard links in shared folders any more.
 - Nobody with the right password is refused any more in the moment in which an account or a shared folder is changed.
+- **Removing a person no longer breaks off the copies of the others.** Only the connections of that person end. The same happens now to
+  whoever gets a new password or can do less in a folder: until now they could go on until they connected again.
 - **Nothing is lost quietly.** If the last working disk no longer takes what the NAS writes, every copy fails at once and Windows says so.
   Red light, one long beep, and after the restart the page says from when on files may be missing.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or

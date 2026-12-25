@@ -302,9 +302,25 @@ What is done against the two attackers we planned for:
   word ERASE, and after the setup with the password.
 
 Known limits: file sharing passwords are stored as NT hashes, because SMB needs them that way (readable by root
-only). The first login is also a file sharing login with the same password. Changed access to a whole shared folder counts from
-the next time a person connects, because ksmbd does not end open connections. Rules of a folder inside count at once. If a person
-is removed, the file server restarts, which ends all connections.
+only). The first login is also a file sharing login with the same password.
+
+## When changes count for people who are connected
+ksmbd asks for an account and its rights only when somebody connects. So `feather-ctl` ends the connections of those who lose
+something, and only theirs (`disconnect` in `feather-ctl/src/ops.rs`):
+
+| On the page | Whose connections end |
+|---|---|
+| Add a person, add or rename a folder | nobody's |
+| Remove a person, new password (also the owner's, and a new setup after `admin reset`) | theirs |
+| Rules of a shared folder, or of a folder in it | of everybody who can do less now. Whoever can do more notices it the next time they connect, in a folder with rules of its own at once |
+| Remove a shared folder | of everybody who could open it |
+| Replace or remove a list with a group (`@family`) that somebody has written by hand | everybody's: nobody here knows who is in the group |
+
+All connections of that person end, so also their copies in other folders. When the page says that it is done, nothing of them is under way
+any more. The order: the change is written, ksmbd.mountd has read it (`sharing` asks it), then
+[the kernel](../kernel/patches/shares/README.md#end-the-sessions-of-one-person) ends the sessions and waits for their last request.
+**If one of these steps fails, the whole file server restarts**, which ends all connections. A copy on a PC that was
+finished before stays there.
 
 ## What ksmbd does differently from what one expects
 - An empty list of users means everybody. So a folder that nobody may open gets `valid users = .no-one`, a name

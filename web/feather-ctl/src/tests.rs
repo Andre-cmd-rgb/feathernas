@@ -368,6 +368,124 @@ mod with_programs {
         assert!(t.run("share|remove|B", "").unwrap().contains("restart the NAS"));
     }
 
+    /// A file server that writes down what happens to it. The kernel's part is a file: the last name stays in it
+    fn serving(t: &Tree) {
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.tool("/usr/sbin/ksmbd.control", "echo reload >> $R/calls");
+        t.tool("/usr/lib/feather/sharing", "echo knows >> $R/calls");
+        t.tool("/usr/bin/sv", "echo \"$@\" >> $R/calls");
+        t.put("/run/ksmbd.lock", "1");
+        t.put(END, "");
+        t.put(CONF, "[global]\n[A]\npath = /srv/data/A\nvalid users = anna marc\nwrite list = anna marc\n");
+    }
+    const END: &str = "/sys/class/ksmbd-control/end_sessions";
+
+    /// What the command did: the calls, and who was disconnected last
+    fn did(t: &Tree, args: &str, stdin: &str) -> (String, String) {
+        let _ = fs::remove_file(t.0.path("/calls"));
+        t.put(END, "");
+        t.run(args, stdin).unwrap();
+        (t.calls().join(" "), t.read(END))
+    }
+
+    #[test]
+    fn only_those_who_lose_something_are_disconnected() {
+        let t = Tree::new("lose");
+        serving(&t);
+        let is = |args: &str, stdin: &str, end: &str| {
+            let (calls, who) = did(&t, args, stdin);
+            assert_eq!(who, end, "{args}");
+            assert!(!calls.contains("restart"), "{args}: {calls}");
+            assert!(end.is_empty() || calls.ends_with("reload knows"), "{args}: signed in again with the old rights? {calls}");
+        };
+        is("share|rename|A|B", "", "");
+        is("share|access|B|anna=write|marc=read", "", "marc");
+        is("share|access|B|anna=write|marc=write", "", "");
+        is("share|access|B|anna=write|marc=none", "", "marc");
+        is("share|add|C|anna=read", "", "");
+        is("share|remove|C", "", "anna");
+        is("user|access|anna|B=read", "", "anna");
+        is("user|passwd|marc", "12345678\n", "marc");
+        is("user|add|tom|B=write", "12345678\n", "");
+        is("user|remove|tom", "", "tom");
+        // Nobody listens: nothing to end
+        fs::remove_file(t.0.path("/run/ksmbd.lock")).unwrap();
+        is("user|passwd|marc", "12345678\n", "");
+    }
+
+    /// The owner is one of the people. A new password of theirs counts for the folders as well, also after "admin reset"
+    #[test]
+    fn a_new_password_of_the_owner_counts_at_once() {
+        let t = Tree::new("ownerpw");
+        serving(&t);
+        ops::button(&t.0).unwrap();
+        assert_eq!(did(&t, "admin|setup|robin", "button\n1234567890\n").1, "robin");
+        assert_eq!(did(&t, "admin|passwd", "1234567890\n0987654321\n").1, "robin");
+        t.tool("/usr/lib/feather/settings", "exit 0");
+        ops::admin_reset(&t.0).unwrap();
+        ops::button(&t.0).unwrap();
+        let (calls, who) = did(&t, "admin|setup|robin", "button\n1111111111\n");
+        assert_eq!(who, "robin");
+        assert!(calls.contains("reload knows") && !calls.contains("restart"), "{calls}");
+    }
+
+    #[test]
+    fn nobody_waits_for_somebody_else() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let who: Vec<String> = ["anna", "marc", "tom"].map(String::from).into();
+        let begun = AtomicUsize::new(0);
+        // Each one ends only when all have begun
+        let all_there = |_: &String| {
+            begun.fetch_add(1, SeqCst);
+            (0..500).any(|_| begun.load(SeqCst) == 3 || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
+        };
+        assert!(ops::at_once(&who, all_there), "one after the other");
+        let asked = AtomicUsize::new(0);
+        assert!(!ops::at_once(&who, |n| { asked.fetch_add(1, SeqCst); n != "anna" }));
+        assert_eq!(asked.load(SeqCst), 3, "a failure of the first keeps the others connected");
+        assert!(ops::at_once(&[], |_| false));
+    }
+
+    #[test]
+    fn a_failed_change_is_not_called_saved() {
+        let (yes, no) = (|| Ok("said".to_string()), || Err("The change has failed.".into()));
+        let ended = || Err("The change is saved, but marc may still be connected.".into());
+        assert_eq!(ops::both(yes(), Ok(())).unwrap(), "said");
+        assert!(ops::both(yes(), ended()).unwrap_err().contains("is saved"));
+        assert!(ops::both(no(), ended()).unwrap_err().contains("has failed"));
+        assert!(ops::both(no(), Ok(())).unwrap_err().contains("has failed"));
+    }
+
+    #[test]
+    fn in_doubt_the_file_server_starts_again() {
+        let t = Tree::new("doubt");
+        serving(&t);
+        let restarted = |why: &str| {
+            let (calls, _) = did(&t, "user|passwd|marc", "12345678\n");
+            assert!(calls.contains("restart ksmbd"), "{why}: {calls}");
+        };
+        t.tool("/usr/lib/feather/sharing", "exit 1");
+        restarted("it does not say that it knows the new accounts");
+        fs::remove_file(t.0.path("/usr/lib/feather/sharing")).unwrap();
+        restarted("nobody can ask it");
+        t.tool("/usr/lib/feather/sharing", "exit 0");
+        t.tool("/usr/sbin/ksmbd.control", "exit 1");
+        restarted("it was not told");
+        t.tool("/usr/sbin/ksmbd.control", "exit 0");
+        assert!(!did(&t, "user|passwd|marc", "12345678\n").0.contains("restart"));
+        // Another kernel, or a session that does not end
+        fs::remove_file(t.0.path(END)).unwrap();
+        let _ = fs::remove_file(t.0.path("/calls"));
+        t.run("user|passwd|marc", "12345678\n").unwrap();
+        assert_eq!(t.calls(), ["-w 45 restart ksmbd"]);
+        fs::create_dir(t.0.path(END)).unwrap();
+        t.run("share|access|A|anna=write", "").unwrap();
+        assert_eq!(t.calls(), ["-w 45 restart ksmbd", "-w 45 restart ksmbd"]);
+        t.tool("/usr/bin/sv", "exit 1");
+        let e = t.run("user|passwd|marc", "12345678\n").unwrap_err();
+        assert!(e.contains("saved") && e.contains("marc may still be connected"), "{e}");
+    }
+
     #[test]
     fn a_link_is_not_a_folder() {
         let t = Tree::new("link");
