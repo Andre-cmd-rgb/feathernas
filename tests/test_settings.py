@@ -931,8 +931,9 @@ def ended():
         for change in False, True:
             n = ready("qts", 2)
             n.run("save")
-            s = n.text("usr/lib/feather/settings") + "\n"
-            n.write("usr/lib/feather/settings", s.replace('\t\t\tif limited $number "$p"', '\t\t\t[ "${turns:-0}" -lt %d ] || kill -9 $$\n\t\t\tif limited $number "$p"' % turns, 1))
+            s, at = n.text("usr/lib/feather/settings") + "\n", '\t\t\tlimited $number "$p"'
+            assert s.count(at) == 1
+            n.write("usr/lib/feather/settings", s.replace(at, '\t\t\t[ "${turns:-0}" -lt %d ] || kill -9 $$\n' % turns + at, 1))
             check(f"forget is ended after {turns} blocks", n.run("forget"), "off")
             n.write("usr/lib/feather/settings", s)
             if change:

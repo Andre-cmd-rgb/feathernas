@@ -4557,7 +4557,8 @@ def filling_stopped(s):
     check(n.wait(lambda: only_part(n), 60, 3), f"nobody says what to do: {alerts(n)}")
     n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 900, 5), f"the new disk is not filled: {s.status()} {alerts(n)} {n.sh('dmesg | grep -v Child | tail -20')}")
-    n.sh("echo check > /sys/block/md0/md/sync_action")
+    # The NAS wants a comparison here as well, and "watch" may have begun with it at this moment. Then the kernel says "busy", and it is running already
+    n.sh("echo check > /sys/block/md0/md/sync_action 2> /dev/null || grep -qx check /sys/block/md0/md/sync_action")
     time.sleep(3)
     s.synced()
     check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and "mirror:" not in alerts(n), f"the halves differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
@@ -5133,7 +5134,10 @@ def single_to_mirror(s):
             check(st["mode"] == "single" or st["state"] == "degraded", f"{what}: ok with one disk: {st}")
             if st["mode"] == "single" or st["action"] != "recover":
                 n.sh("/usr/lib/feather/disks replace " + ("sdb" if order == 1 else "sda"), seconds=300)
-            check(n.wait(lambda: s.status()["action"] == "recover" and s.status()["mode"] == "mirror", 60, 2), f"{what}: no way out: {s.status()} {alerts(n)}")
+            # On a quick computer it may be filled before "replace" has ended. Then the kernel has to say so: "ok" alone proves nothing here
+            filled = lambda: s.status()["missing"] == 0 and "md0: recover done" in n.sh("dmesg")
+            check(n.wait(lambda: s.status()["mode"] == "mirror" and (s.status()["action"] == "recover" or filled()), 60, 2),
+                  f"{what}: no way out: {s.status()} {alerts(n)} {n.sh('dmesg | grep md0 | tail; cat /proc/mdstat')}")
             n.kill()
     for d in disks:
         os.replace(d.path + ".before", d.path)
@@ -5748,7 +5752,7 @@ def ended_by_md(s, record=False, newer=False):
     if record:
         record_writes(n, s.a, s.b)
     n.sh(RESCAN)
-    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)}")
+    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)} {n.sh('ps w | grep -v Child | tail -40; ls /sys/block; cat /proc/mdstat; dmesg | tail -40')}")
     if record:
         time.sleep(3)  # its next superblock is there as well
     n.kill()

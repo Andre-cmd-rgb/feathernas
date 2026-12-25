@@ -25,7 +25,7 @@ tmp=$run/settings.tmp.d
 . $lib/layout.conf
 
 say() { (umask 022; echo "$2" > "$run/$1"); }
-number_of() { echo "$1 $(cat "/sys/block/$1/diskseq" 2> /dev/null)"; } # a disk that is put in again gets a new one
+number_of() { seq=''; { read -r seq < "/sys/block/$1/diskseq"; } 2> /dev/null; echo "$1 $seq"; } # a disk that is put in again gets a new one
 
 # --- Places ---
 
@@ -63,7 +63,7 @@ chosen() { case $1 in disk:*) grep -qx "$(number_of "${1#disk:}")" $run/settings
 readable() { # place: could both blocks be read once in this start? A block that gives an error is not an empty one: it may be the newest
 	case $1 in disk:*) place_id=$(number_of "${1#disk:}") ;; *) place_id=$1 ;; esac
 	! grep -qx "$place_id" $run/settings.read 2> /dev/null && ! chosen "$1" || return 0
-	read_slot "$1" 0 > /dev/null && read_slot "$1" 1 > /dev/null || return 1
+	fetch "$1" 0 && fetch "$1" 1 || return 1
 	echo "$place_id" >> $run/settings.read
 }
 names() { sed -n 's/^uuid2\{0,1\}=\([0-9a-z:]\{1,\}\)$/\1/p' "$1" 2> /dev/null; } # data.conf -> the data areas in it
@@ -101,13 +101,30 @@ has_area() { # disk. 0 = yes, 1 = no, 2 = it cannot be read, nobody knows
 }
 mtd_seek() { echo $(($(cat "/sys/class/mtd/mtd$1/size") / 2 / 65536 * $2)); }
 disk_seek() { [ "$1" = 0 ] && echo $((AREA_LBA + SETTINGS_0)) || echo $((AREA_LBA + SETTINGS_1)); }
-read_slot() { # place slot > file. Past the cache, so that "save" checks what is on the disk or in the chip (mtd, not mtdblock)
+# Each block is asked for many times in one run, and a dying disk takes long for each answer. So it is read once, and kept until somebody writes there.
+# An error is not kept
+kept_as() { as=$tmp/slot-${1%%:*}-${1#*:}-$2; } # place slot -> sets as
+forget_slot() { # place slot: it has to be read again
+	kept_as "$1" "$2"
+	[ ! -e "$as" ] || rm -f "$as" "$as.is" "$as.head"
+}
+fetch() { # place slot: into the file "as"
+	kept_as "$1" "$2"
+	[ -e "$as" ] || { read_place "$1" "$2" > "$as.new" && mv "$as.new" "$as"; }
+}
+read_slot() { fetch "$1" "$2" && cat "$as"; } # place slot > file
+read_place() { # place slot > file. Past the cache, so that "save" checks what is on the disk or in the chip (mtd, not mtdblock)
 	case $1 in
 	disk:*) dd if="/dev/${1#disk:}" bs=512 skip="$(disk_seek "$2")" count=$SETTINGS_SECTORS iflag=direct 2> /dev/null ;;
 	mtd:*) dd if="/dev/mtd${1#mtd:}" bs=64k skip="$(mtd_seek "${1#mtd:}" "$2")" count=1 2> /dev/null ;;
 	esac
 }
-header() { read_slot "$1" "$2" | head -n 1 | tr -d '\0' | head -c 200; } # place slot
+header() { # place slot
+	fetch "$1" "$2" || return 0
+	[ -e "$as.head" ] || { head -c 200 "$as" | tr -d '\0' | head -n 1; echo; } > "$as.head" # never without an end, for "read"
+	read -r line_ < "$as.head"
+	[ -z "$line_" ] || echo "$line_"
+}
 # A name such as sdb can belong to another disk a moment later, and that one is somebody's. As long as a disk is open, the kernel gives its name to nobody
 # else. So whoever may write opens all of them first, and only then looks whose they are
 hold() {
@@ -120,6 +137,7 @@ hold() {
 }
 # And once more for each write: open it, then it has to be the one that "judge" has seen in this run, and only what was opened is written
 write_slot() { # place slot < file
+	forget_slot "$1" "$2"
 	case $1 in
 	disk:*)
 		(
@@ -146,8 +164,12 @@ check() {
 blocks() { # places... -> "NUMBER MARK PLACE SLOT" for each complete block, the newest last
 	for p; do
 		for s in 0 1; do
-			read_slot "$p" $s > $tmp/block
-			! b=$(check $tmp/block) || echo "$b $p $s"
+			b=''
+			if fetch "$p" $s; then
+				[ -e "$as.is" ] || { check "$as" || echo; } > "$as.is"
+				read -r b < "$as.is"
+			fi
+			[ -z "$b" ] || echo "$b $p $s"
 		done
 	done | sort -n
 }
@@ -278,7 +300,10 @@ lose() {
 #   this NUMBER            the number of this block. Another one: an older version has stored it, and has only carried the list along
 #   life SERIAL NUMBER     "forget": what this disk had up to here is settled. Not what another one has that was not there
 #   bare NUMBER            an older version has stored the block with this number. Lower ones without a list of their own are only older
-id() { cut -d' ' -f2,4 | cut -c1-32; } # first line of a block ->
+id() { # first line of a block ->
+	read -r _ of_number _ of_sum _
+	[ -z "$of_sum" ] || printf '%.32s\n' "$of_number $of_sum"
+}
 last_life() { sed -n 's/^life [^ ]* //p' $run/settings.known 2> /dev/null | sort -n | tail -n 1; } # the number of the last "forget", or nothing
 forgotten_on() { # place slot: was this disk there at "forget", and is the block from before?
 	life=$(sed -n "s/^life $(disk_of "$1") //p" $run/settings.known 2> /dev/null | tail -n 1)
@@ -316,7 +341,7 @@ load() {
 	# one may have newer settings. If only the flash has them so far, a disk may have newer ones: it is written first
 	i=0
 	while :; do
-		rm -f /run/feather/foreign
+		rm -f /run/feather/foreign /run/feather/settings.tmp.d/slot-*
 		who
 		! blocks $(areas) | grep -q "^[0-9]* ${me:-none} " || touch $run/settings.marked
 		judge
@@ -686,7 +711,10 @@ forget() {
 		for p in $(echo "$all" | grep '^mtd:') $(echo "$all" | grep '^disk:'); do
 			case " $bad " in *" $p "*) continue ;; esac # once is enough
 			s=$(older "$p")
-			if limited $number "$p" $((turn ? 1 - s : s)); then
+			limited $number "$p" $((turn ? 1 - s : s))
+			code=$?
+			forget_slot "$p" $((turn ? 1 - s : s)) # it was written behind our back
+			if [ $code = 0 ]; then
 				# From the first one on, nothing here may store the old settings again
 				good=1
 				echo $number > $run/settings.number

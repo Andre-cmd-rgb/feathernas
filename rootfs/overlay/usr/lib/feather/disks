@@ -1223,7 +1223,7 @@ setup | adopt | replace)
 	done
 	if [ $c != adopt ] && [ -z "$erase" ]; then
 		for a_; do
-			! echo "$bays" | grep -qx "$a_" || in_use "$a_" || ! has_files "$a_" ||
+			! echo "$bays" | grep -qx "$a_" || in_use "$a_" || kept_on "$a_" || ! has_files "$a_" || # a kept one is refused below, with another word
 				fail "$($lib/disk-name "$a_") has files of a featherNAS that are not in use now, or cannot be read. Nothing was erased. Open them first, or type ERASE MY FILES."
 		done
 	fi
