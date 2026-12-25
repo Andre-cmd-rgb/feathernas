@@ -2780,8 +2780,9 @@ def downloads(s):
         n.ssh("cat > /tmp/x.part; /usr/lib/feather/part put torrents /tmp/x.part", data=open(os.path.join(s.work, "x.part"), "rb").read())
         check((n.code == 0) == (v == own), f"part {v} for system {own}: {n.code} {n.err}")
     n.sh("cp '/srv/data/.feather/parts/torrents-2027.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
-    until(lambda: view()["state"] == "on", 90, "with two parts")
-    check(n.sh("cat /run/feather/part/torrents/VERSION") == own, "the wrong one of two parts")
+    # While it is unpacked there is none
+    until(lambda: n.ssh("cat /run/feather/part/torrents/VERSION") == own, 90, "the wrong one of two parts")
+    until(lambda: n.ssh("pidof transmission-daemon") and view()["state"] == "on", 90, "with two parts")
     note("Torrents that were loaded", f"6, {world.sent / 1e6:.0f} MB, from a file, from a magnet link, through a power cut; all bytes right")
     w.end()
     n.sh(f"rm /etc/feather/update.conf /etc/feather/torrents.network; {CTL} torrents off; {KEEP}")
