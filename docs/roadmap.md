@@ -7,7 +7,7 @@ A simple file server for one home:
 - shared folders for Windows, with a list of people for each, and rules for single folders
 - a mirror of two disks, or one large area, or two separate ones
 - one page for everything: files, people, disks, settings, and one recycle bin for 30 days
-- copies of USB sticks with the button on the front
+- a USB stick is copied when it is plugged in, only what is new on it
 - signed updates after a click, and a way back to the version before
 
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
