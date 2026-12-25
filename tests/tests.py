@@ -2681,6 +2681,32 @@ def whose_file(s):
         times.sort()
         check(times[0][2] and (times[1][0] >= times[0][1] - 0.5), f"both have the file for themselves at the same time: {times}")
         note("Two who wait for one file", f"the second one gets it {times[1][0] - times[0][0]:.0f} s after the first")
+    def somebody_looks(keeps, lookers):
+        """A has the file for itself. Others only look at its attributes and stay. B may still not get it before A was asked"""
+        name, a, b = f"looks-{keeps}.bin", Writer("marc"), Writer("anna")
+        a.begin(name, keeps)
+        check(a.write(0, b"A") == 0, "A cannot write")
+        others = [Writer("anna") for _ in range(lookers)]
+        for x in others:
+            x.begin(name, access=0x100080)
+        with ThreadPoolExecutor(1) as aside:
+            opens, i = aside.submit(b.begin, name, keeps), 1
+            end = time.monotonic() + 10 * emu.SLOW
+            while not a.asked and time.monotonic() < end:
+                check(a.write(i, b"A") == 0, "A cannot write")
+                i += 1
+                time.sleep(0.2)
+            check(a.asked and not opens.done(), f"{keeps}, and {lookers} only look: B has the file, and A was not asked")
+            a.gives_back()
+            opens.result()
+        check(b.write(0, b"B") == 0, "B cannot write")
+        for x in (a, b, *others):
+            x.c.close_session()
+        note("Two and one file, and others look", f"{keeps}, {lookers} of them: A is asked before B gets it")
+    with ThreadPoolExecutor(2) as pool:
+        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))]:
+            x.result()
+
     n.sh("dd if=/dev/zero of=/srv/data/Family/large.bin bs=1M count=28 2> /dev/null; chown feather-files:feather-files /srv/data/Family/large.bin")
     with ThreadPoolExecutor(3) as pool:
         for x in [pool.submit(f) for f in (much_to_write, much_to_read, two_wait)]:

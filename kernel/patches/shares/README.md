@@ -3,9 +3,9 @@
 What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
 21 to 23 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-23 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. The first 21 also apply together with
-`dataplane` and `crypto`, every order gives the same source. Patches 22 and 23 need `dataplane` before them. ksmbd-tools stays as it is.
-Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 23 are newer
+24 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. The first 21 also apply together with
+`dataplane` and `crypto`, every order gives the same source. Patches 22 to 24 need `dataplane` before them. ksmbd-tools stays as it is.
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 24 are newer
 and have not seen a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
