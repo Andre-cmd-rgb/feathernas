@@ -6,7 +6,7 @@
 //! thrown away unread. Only then everything is put back and compared. Before the end, nobody is told that it worked.
 
 use crate::env::{failed, Env};
-use crate::{folders, job, ops};
+use crate::{folders, job, ops, torrents, vpn};
 use feather_common::json::Json;
 use feather_common::{obj, Res};
 use std::fs;
@@ -25,7 +25,11 @@ const NOTE: &str = "/etc/feather/notes/start-over";
 const UNKNOWN: &str = "The first login was deleted, but accounts and access to the folders were not put back, because nothing is known from before it. Please look at both.";
 const NOT_DONE: &str = "The login was deleted, but not everything that was made with it could be taken back. Restart the NAS, then choose your login: it tries once more.";
 /// What is put back. The network comes last, see `put_back`
-const KEPT: [&str; 7] = [ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, ops::WANTED, ops::NET];
+const KEPT: [&str; 10] =
+    [ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, SWITCH, WAY, vpn::CONF, ops::WANTED, ops::NET];
+/// Downloads: whether they are on, which way they go, and the file of the VPN. They change only while their service has ended
+const SWITCH: &str = feather_common::torrents::CONF;
+const WAY: &str = feather_common::torrents::NETWORK;
 /// So long the login counts as new, in seconds that the NAS has run
 const HOUR: u64 = 3600;
 /// So often it is written down how much of it is over. A restart loses no more than that, and the hour gets longer by it
@@ -288,6 +292,11 @@ pub fn finish(env: &Env) -> Res<()> {
 fn put_back(env: &Env, before: &Json) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut changed = vec![];
+    let same = |f: &str| before.get(f).as_str() == env.read(f).as_deref();
+    let downloads = env.has("/etc/sv/torrents") && ![SWITCH, WAY, vpn::CONF].into_iter().all(same);
+    if downloads {
+        stop(env, "torrents")?;
+    }
     for f in KEPT {
         let (old, now) = (before.get(f).as_str(), env.read(f));
         if old == now.as_deref() {
@@ -297,12 +306,18 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
         match old {
             Some(text) => {
                 let mode = fs::metadata(env.path(f)).map_or(0o600, |m| m.permissions().mode() & 0o777);
-                env.write(f, text, if f == ops::USERS { 0o600 } else { mode.max(0o644) }, None)?;
+                env.write(f, text, if [ops::USERS, vpn::CONF].contains(&f) { 0o600 } else { mode.max(0o644) }, None)?;
             }
             // The script for the network needs a file
             None if f == ops::NET => env.write(f, "mode = auto\n", 0o644, None)?,
             None => fs::remove_file(env.path(f)).map_err(|e| failed(f, &e))?,
         }
+    }
+    if downloads {
+        // The tunnel of that login goes with it. It is over before anything of the torrents can start again
+        env.run("sv", &["-w", "7", "force-restart", "vpn"], SHORT);
+        let _ = torrents::publish(env);
+        env.run("sv", &["start", "torrents"], SHORT);
     }
     ops::apply_people(env)?;
     if changed.contains(&ops::HOST) {
