@@ -433,6 +433,14 @@ mod with_programs {
         ops::read_versions(&t.0);
         ops::publish(&t.0).unwrap();
         assert_eq!(t.json("state").get("update_state").as_str(), Some("rolled-back"));
+        // QNAP's system can only be started while it is still there
+        t.tool("/usr/lib/feather/rescue-once", "exit 0");
+        for (slot, there) in [("a", true), ("2", false)] {
+            t.tool("/usr/lib/feather/update", &format!("echo '{{\"slot\":\"{slot}\",\"state\":\"good\"}}'"));
+            ops::read_versions(&t.0);
+            ops::publish(&t.0).unwrap();
+            assert_eq!(t.json("state").get("can_rescue").as_bool(), Some(there), "{slot}");
+        }
         // The name of a release, empty for a test version
         assert_eq!((t.json("state").get("version"), t.json("state").get("release").as_str()), (&Json::Null, Some("")));
         t.put("/etc/feather-release", "VERSION=2026.12.24.7\nBUILT=1798110000\n");

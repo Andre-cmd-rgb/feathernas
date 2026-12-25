@@ -2330,6 +2330,8 @@ function settings() {
       c.other_version && line(pic('before'), 'Version before', c.other_version, opener('undo', 'Go back', () =>
         sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
 
+    live?.copies && section('Copies of the system', line(pic('check'), kept(), '')),
+
     section('Power',
       line(pic('power'), on, '',
         opener('restart', 'Restart', () => sure('Restart the NAS?', 'Copies that are running will stop.', 'Restart', () => power(['power', 'restart'], true))),
@@ -2341,6 +2343,13 @@ function settings() {
     ['On for', () => live && span(live.up)], ['Network cable', cable], ['Sent', () => live?.net && space(live.net.tx)], ['Received', () => live?.net && space(live.net.rx)],
     ['Temperature', () => live?.chip && live.chip + ' °C'], ['Version', () => c.release || c.version]]))))];
 }
+
+// Where the system is, if it lives in the flash memory. What is damaged is among the notes
+const kept = () => {
+  const good = live.copies.filter(c => c.endsWith(' good')), flash = good.filter(c => /^\d/.test(c)).length, disks = good.length - flash;
+  const times = n => ['nowhere', 'once', 'twice'][n] || n + ' times';
+  return 'Stored ' + times(good.length) + ': ' + and([flash && times(flash) + ' in the flash memory', disks && (disks > 1 ? 'on both disks' : 'on one disk')].filter(Boolean)) + '.';
+};
 
 const changePassword = () => dialog('Change your password', shut => {
   const a = password('Current password', 'current-password'), b = password('New password', 'new-password', 10);

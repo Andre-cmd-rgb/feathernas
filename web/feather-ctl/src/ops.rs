@@ -1011,7 +1011,8 @@ pub fn publish(env: &Env) -> Res<()> {
         "network": net.map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
         "sharing": Json::Bool(env.tool("ksmbd.adduser").is_some()),
         "bad_line": Json::opt(c.bad_line()),
-        "can_rescue": Json::Bool(env.tool("rescue-once").is_some()),
+        // Our system in the flash memory (copy 1 or 2) lies where QNAP's was
+        "can_rescue": Json::Bool(env.tool("rescue-once").is_some() && !matches!(update.get("slot").as_str(), Some("1" | "2"))),
         "can_update": Json::Bool(env.tool("update").is_some()),
         "can_bin": Json::Bool(has_bin(env)),
         "can_rules": Json::Bool(folders::known(env)),
