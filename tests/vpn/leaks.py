@@ -187,6 +187,10 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
+        # The image of the workflow has neither our helper nor our key. What `run.sh image` makes has both
+        if self.n.ssh("ls /usr/bin/inroom") == "":
+            self.put(os.path.join(self.part, "inroom"), "/usr/bin/inroom", 755)
+            self.put(os.path.join(self.part, "sign.pub"), "/etc/feather-update.pub", 644)
         # Its own daily question for updates would be a packet that nobody here has sent
         self.n.sh(": > /etc/feather-update.url")
         self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
