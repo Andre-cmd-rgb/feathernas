@@ -1,0 +1,83 @@
+From 418c6ed2c437300f46758c60fba4c91de3784fcf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 01:42:06 +0000
+Subject: [PATCH 17/25] ksmbd: wake a waiting request that is cancelled by its
+ MessageId
+
+A client can cancel a waiting request by its AsyncId or, before it knows
+that, by its MessageId. With the second one, the request was marked as
+cancelled but went on waiting, for a lock until its owner gave it back. So
+the client got no answer, and closing the connection had to wait as well.
+
+Call its callback, as for the AsyncId. A request that does not wait is not
+marked any more: nothing would look at that. The callback is set and
+cleared under the lock now, because a request can be found by its MessageId
+all the time.
+
+This is the part about CANCEL of upstream commit d12168084c ("ksmbd:
+safely drain sessions during logoff").
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
+---
+ fs/smb/server/smb2pdu.c | 25 +++++++++++++++----------
+ 1 file changed, 15 insertions(+), 10 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index c9e10ebde5..5f31109a6d 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -697,14 +697,13 @@ int setup_async_work(struct ksmbd_work *work, void (*fn)(void **), void **arg)
+ 		    "Send interim Response to inform async request id : %d\n",
+ 		    work->async_id);
+ 
+-	work->cancel_fn = fn;
++	/* smb2_cancel() can find the work by its MessageId at any time */
++	spin_lock(&conn->request_lock);
+ 	work->cancel_argv = arg;
+-
+-	if (list_empty(&work->async_request_entry)) {
+-		spin_lock(&conn->request_lock);
++	work->cancel_fn = fn;
++	if (list_empty(&work->async_request_entry))
+ 		list_add_tail(&work->async_request_entry, &conn->async_requests);
+-		spin_unlock(&conn->request_lock);
+-	}
++	spin_unlock(&conn->request_lock);
+ 
+ 	return 0;
+ }
+@@ -712,15 +711,17 @@ int setup_async_work(struct ksmbd_work *work, void (*fn)(void **), void **arg)
+ void release_async_work(struct ksmbd_work *work)
+ {
+ 	struct ksmbd_conn *conn = work->conn;
++	void **argv;
+ 
+ 	spin_lock(&conn->request_lock);
+ 	list_del_init(&work->async_request_entry);
++	work->cancel_fn = NULL;
++	argv = work->cancel_argv;
++	work->cancel_argv = NULL;
+ 	spin_unlock(&conn->request_lock);
+ 
+ 	work->asynchronous = 0;
+-	work->cancel_fn = NULL;
+-	kfree(work->cancel_argv);
+-	work->cancel_argv = NULL;
++	kfree(argv);
+ 	/*
+ 	 * The id is also in the final response, so ksmbd_free_work_struct()
+ 	 * releases it.
+@@ -7789,7 +7790,11 @@ int smb2_cancel(struct ksmbd_work *work)
+ 				    "smb2 with mid %llu cancelled command = 0x%x\n",
+ 				    le64_to_cpu(hdr->MessageId),
+ 				    le16_to_cpu(chdr->Command));
+-			iter->state = KSMBD_WORK_CANCELLED;
++			/* Whoever does not wait gets done by itself */
++			if (iter->state == KSMBD_WORK_ACTIVE && iter->cancel_fn) {
++				iter->state = KSMBD_WORK_CANCELLED;
++				iter->cancel_fn(iter->cancel_argv);
++			}
+ 			break;
+ 		}
+ 		spin_unlock(&conn->request_lock);

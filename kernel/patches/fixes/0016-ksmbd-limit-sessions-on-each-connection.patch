@@ -1,0 +1,74 @@
+From c3548dd382bda8d85aa7b282590e841f2a76f6f0 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Sat, 17 Oct 2026 00:18:02 +0900
+Subject: [PATCH 16/25] ksmbd: limit sessions on each connection
+
+commit dc6aa1ba8b7fff8800ad9bf143f17d308e02ec68 upstream.
+
+A connection may have 64 sessions. One more is answered with
+STATUS_INSUFFICIENT_RESOURCES. Together with "max connections" this limits
+the memory that sessions can use.
+
+[feathernas: only the limit, written anew for 6.18: there the sessions of
+a connection are in one list, which is walked at each new session anyway.
+Without the setting for ksmbd-tools]
+
+Fixes: d7fd1f98607f ("ksmbd: follow SMB2 session expiration semantics")
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/mgmt/user_session.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/fs/smb/server/mgmt/user_session.c b/fs/smb/server/mgmt/user_session.c
+index 3e94ed531d..36eae848f3 100644
+--- a/fs/smb/server/mgmt/user_session.c
++++ b/fs/smb/server/mgmt/user_session.c
+@@ -18,6 +18,9 @@
+ 
+ static DEFINE_IDA(session_ida);
+ 
++/* A PC has one for each account that it uses. As many as mainline allows */
++#define KSMBD_MAX_SESSIONS_PER_CONNECTION	64
++
+ #define SESSION_HASH_BITS		12
+ static DEFINE_HASHTABLE(sessions_table, SESSION_HASH_BITS);
+ static DECLARE_RWSEM(sessions_table_lock);
+@@ -187,8 +190,10 @@ struct ksmbd_session *__session_lookup(unsigned long long id)
+ 	return NULL;
+ }
+ 
+-static void ksmbd_expire_session(struct ksmbd_conn *conn)
++/* Returns how many sessions are left on this connection */
++static unsigned int ksmbd_expire_session(struct ksmbd_conn *conn)
+ {
++	unsigned int count = 0;
+ 	unsigned long id;
+ 	struct ksmbd_session *sess;
+ 
+@@ -202,9 +207,11 @@ static void ksmbd_expire_session(struct ksmbd_conn *conn)
+ 			ksmbd_session_destroy(sess);
+ 			continue;
+ 		}
++		count++;
+ 	}
+ 	up_write(&conn->session_lock);
+ 	up_write(&sessions_table_lock);
++	return count;
+ }
+ 
+ int ksmbd_session_register(struct ksmbd_conn *conn,
+@@ -214,9 +221,11 @@ int ksmbd_session_register(struct ksmbd_conn *conn,
+ 
+ 	sess->dialect = conn->dialect;
+ 	memcpy(sess->ClientGUID, conn->ClientGUID, SMB2_CLIENT_GUID_SIZE);
+-	ksmbd_expire_session(conn);
+-	ret = xa_err(xa_store(&conn->sessions, sess->id, sess,
+-			      KSMBD_DEFAULT_GFP));
++	if (ksmbd_expire_session(conn) >= KSMBD_MAX_SESSIONS_PER_CONNECTION)
++		ret = -ENOMEM;
++	else
++		ret = xa_err(xa_store(&conn->sessions, sess->id, sess,
++				      KSMBD_DEFAULT_GFP));
+ 	if (ret) {
+ 		down_write(&sessions_table_lock);
+ 		hash_del(&sess->hlist);

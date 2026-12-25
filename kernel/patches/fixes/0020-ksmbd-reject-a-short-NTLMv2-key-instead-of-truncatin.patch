@@ -1,0 +1,50 @@
+From 5443cec29a021513b71f1f46f75198026b89be00 Mon Sep 17 00:00:00 2001
+From: Hang Nan <nanx95726@gmail.com>
+Date: Tue, 1 Dec 2026 13:26:47 +0800
+Subject: [PATCH 20/25] ksmbd: reject a short NTLMv2 key instead of truncating
+ it
+
+commit 7b1a5b0913fe9e529da3152fc9e6c902ccfd6c5f upstream.
+
+A key that is too short is refused, so such an account cannot log in.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Reviewed-by: Ian Bridges <icb@fastmail.org>
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/auth.c             | 4 ++++
+ fs/smb/server/mgmt/user_config.h | 5 +++++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/fs/smb/server/auth.c b/fs/smb/server/auth.c
+index 63a4bbed0e..e9a55aed4d 100644
+--- a/fs/smb/server/auth.c
++++ b/fs/smb/server/auth.c
+@@ -79,6 +79,10 @@ static int calc_ntlmv2_hash(struct ksmbd_conn *conn, struct ksmbd_session *sess,
+ 	__le16 *uniname = NULL;
+ 	struct hmac_md5_ctx ctx;
+ 
++	/* a short key would be zero padded by HMAC into a guessable one */
++	if (user_passkey_sz(sess->user) < CIFS_ENCPWD_SIZE)
++		return -EINVAL;
++
+ 	hmac_md5_init_usingrawkey(&ctx, user_passkey(sess->user),
+ 				  CIFS_ENCPWD_SIZE);
+ 
+diff --git a/fs/smb/server/mgmt/user_config.h b/fs/smb/server/mgmt/user_config.h
+index 46a1419ba5..3d9b13e278 100644
+--- a/fs/smb/server/mgmt/user_config.h
++++ b/fs/smb/server/mgmt/user_config.h
+@@ -46,6 +46,11 @@ static inline char *user_passkey(struct ksmbd_user *user)
+ 	return user->passkey;
+ }
+ 
++static inline size_t user_passkey_sz(struct ksmbd_user *user)
++{
++	return user->passkey_sz;
++}
++
+ static inline char *user_name(struct ksmbd_user *user)
+ {
+ 	return user->name;

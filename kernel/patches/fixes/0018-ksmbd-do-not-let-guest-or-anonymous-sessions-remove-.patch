@@ -1,0 +1,64 @@
+From 0a0eb29f1dd6b39289482416b8f8d63f0511a9c5 Mon Sep 17 00:00:00 2001
+From: Michail Andreas Michalopoulos <mike.michalo@gmail.com>
+Date: Wed, 2 Dec 2026 18:26:17 +0100
+Subject: [PATCH 18/25] ksmbd: do not let guest or anonymous sessions remove
+ other sessions
+
+commit 5bb02246fbb52fd9084c781f80980e65b9b3a9dd upstream.
+
+A new login can name an earlier session that it replaces. This only makes
+sense for somebody with an account.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Michail Andreas Michalopoulos <mike.michalo@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/mgmt/user_config.h  |  6 ++++++
+ fs/smb/server/mgmt/user_session.c | 11 ++++++++++-
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/mgmt/user_config.h b/fs/smb/server/mgmt/user_config.h
+index 8c227b8d49..46a1419ba5 100644
+--- a/fs/smb/server/mgmt/user_config.h
++++ b/fs/smb/server/mgmt/user_config.h
+@@ -66,5 +66,11 @@ struct ksmbd_user *ksmbd_alloc_user(struct ksmbd_login_response *resp,
+ 		struct ksmbd_login_response_ext *resp_ext);
+ void ksmbd_free_user(struct ksmbd_user *user);
+ int ksmbd_anonymous_user(struct ksmbd_user *user);
++
++static inline bool ksmbd_user_authenticated(struct ksmbd_user *user)
++{
++	return user && !user_guest(user) && !ksmbd_anonymous_user(user);
++}
++
+ bool ksmbd_compare_user(struct ksmbd_user *u1, struct ksmbd_user *u2);
+ #endif /* __USER_CONFIG_MANAGEMENT_H__ */
+diff --git a/fs/smb/server/mgmt/user_session.c b/fs/smb/server/mgmt/user_session.c
+index 36eae848f3..e852135d2b 100644
+--- a/fs/smb/server/mgmt/user_session.c
++++ b/fs/smb/server/mgmt/user_session.c
+@@ -407,6 +407,15 @@ void destroy_previous_session(struct ksmbd_conn *conn,
+ 	struct ksmbd_user *prev_user;
+ 	int err;
+ 
++	/*
++	 * Every guest session gets the guest account and every anonymous
++	 * session an empty user, so the comparison below would treat any two
++	 * of them as the same user.  Only let an authenticated user remove
++	 * its own previous session.
++	 */
++	if (!ksmbd_user_authenticated(user))
++		return;
++
+ 	down_write(&sessions_table_lock);
+ 	down_write(&conn->session_lock);
+ 	prev_sess = __session_lookup(id);
+@@ -414,7 +423,7 @@ void destroy_previous_session(struct ksmbd_conn *conn,
+ 		goto out;
+ 
+ 	prev_user = prev_sess->user;
+-	if (!prev_user ||
++	if (!ksmbd_user_authenticated(prev_user) ||
+ 	    strcmp(user->name, prev_user->name) ||
+ 	    user->passkey_sz != prev_user->passkey_sz ||
+ 	    memcmp(user->passkey, prev_user->passkey, user->passkey_sz))
