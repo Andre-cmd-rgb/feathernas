@@ -3,6 +3,9 @@ mdnsd: who asks from 169.254.x.x also gets our address there
 mdnsd knows one address of a port, and prefers any other to 169.254.x.x. When the NAS was taken from a router to a PC, it has
 both for as long as the lease runs. The PC has no way to the address of the router, and there the NAS was not found by its name.
 
+It also gets it if it already knows the address of the router and says so, and in the first seconds after the start, while mdnsd
+only announces itself.
+
 Everybody else gets the same answers as before. The answers still leave from the main address, or mdnsd would take them for
 those of another device with its name.
 
@@ -17,10 +20,10 @@ those of another device with its name.
  	struct in6_addr addr_v6;
  
  	mdnsd_record_received_callback received_callback;
-@@ -630,6 +632,19 @@
+@@ -629,6 +631,39 @@
+ 		message_rdata_name(m, a->rdname);
  }
  
- /* Copy a published record into an outgoing message */
 +/*
 + * Who asks from 169.254.x.x may not have a way to our other address. So
 + * the one that it can reach goes first, in the same packet.
@@ -34,10 +37,30 @@ those of another device with its name.
 +	message_rdata_ipv4(m, d->addr_ll);
 +}
 +
++/*
++ * It names the answers that it has, so that nobody repeats them. If only
++ * our other address is among them, it still has to hear of this one.
++ */
++static bool _ll_missing(mdns_daemon_t *d, struct message *m, mdns_record_t *r)
++{
++	int i;
++
++	if (!d->ask_ll || !d->addr_ll.s_addr || r->rr.type != QTYPE_A)
++		return false;
++
++	for (i = 0; m->an && i < m->ancount; i++) {
++		if (m->an[i].type == QTYPE_A && m->an[i].name && !strcmp(m->an[i].name, r->rr.name) &&
++		    !memcmp(&m->an[i].known.a.ip, &d->addr_ll, 4))
++			return false;
++	}
++
++	return true;
++}
++
+ /* Copy a published record into an outgoing message */
  static int _r_out(mdns_daemon_t *d, struct message *m, mdns_record_t **list)
  {
- 	mdns_record_t *r;
-@@ -653,6 +668,7 @@
+@@ -653,6 +688,7 @@
  		INFO("Appending name: %s, type %d to outbound message ...", r->rr.name, r->rr.type);
  		ret++;
  
@@ -45,7 +68,7 @@ those of another device with its name.
  		if (r->unique)
  			message_an(m, r->rr.name, r->rr.type, d->class + 32768, r->rr.ttl);
  		else
-@@ -724,6 +740,11 @@
+@@ -724,6 +760,11 @@
  	d->addr = addr;
  }
  
@@ -57,7 +80,16 @@ those of another device with its name.
  struct in_addr mdnsd_get_address(mdns_daemon_t *d)
  {
  	return d->addr;
-@@ -1004,6 +1025,7 @@
+@@ -933,7 +974,7 @@
+ 				}
+ 
+ 				INFO("Should we send answer? j: %d, m->ancount: %d", j, m->ancount);
+-				if (j == m->ancount) {
++				if (j == m->ancount || _ll_missing(d, m, r)) {
+ 					INFO("Yes we should, enquing %s for outbound", r->rr.name);
+ 					_r_send(d, r);
+ 				}
+@@ -1004,6 +1045,7 @@
  		*ip = u->to;
  		m->id = u->id;
  		message_qd(m, u->r->rr.name, u->r->rr.type, d->class);
@@ -65,7 +97,15 @@ those of another device with its name.
  		message_an(m, u->r->rr.name, u->r->rr.type, d->class, u->r->rr.ttl);
  		u->r->last_sent = d->now;
  		_a_copy(m, &u->r->rr);
-@@ -1480,6 +1502,8 @@
+@@ -1035,6 +1077,7 @@
+ 			ret++;
+ 			cur->tries++;
+ 
++			_ll_out(d, m, cur, cur->unique ? d->class + 32768 : d->class);
+ 			if (cur->unique)
+ 				message_an(m, cur->rr.name, cur->rr.type, d->class + 32768, cur->rr.ttl);
+ 			else
+@@ -1480,6 +1523,8 @@
  		rc = message_parse(&m, buf);
  		if (rc)
  			continue;
@@ -74,7 +114,7 @@ those of another device with its name.
  		rc = mdnsd_in(d, &m, from.sin_addr, ntohs(from.sin_port));
  		if (rc)
  			continue;
-@@ -1526,6 +1550,8 @@
+@@ -1526,6 +1571,8 @@
  		rc = process_in(d, sd);
  	if (!rc && out)
  		rc = process_out(d, sd);
