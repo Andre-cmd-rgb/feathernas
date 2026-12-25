@@ -1,0 +1,17 @@
+mdnsd: send from the address that it knows as its own
+
+mdnsd takes its own packets for those of another device if they do not come from the one address that it knows. With
+169.254.100.100 next to another address, the kernel sent from that one, whatever the routes say: for 224.0.0.x it takes the first
+address of the port. So the NAS gave itself one new name after the other, and nobody found it by the right one.
+
+--- a/src/mcsock.c
++++ b/src/mcsock.c
+@@ -133,6 +133,8 @@
+ 		/* Set interface for outbound multicast */
+ #ifdef HAVE_STRUCT_IP_MREQN_IMR_IFINDEX
+ 		imr.imr_ifindex   = iface->ifindex;
++		/* With several addresses the kernel would take any of them */
++		imr.imr_address   = iface->inaddr;
+ 		if (setsockopt(sd, IPPROTO_IP, IP_MULTICAST_IF, &imr, sizeof(imr)))
+ 			WARN("Failed setting IP_MULTICAST_IF to %d: %s", iface->ifindex, strerror(errno));
+ #else

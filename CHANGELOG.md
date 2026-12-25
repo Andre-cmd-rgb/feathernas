@@ -29,6 +29,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
 - Taken from a router straight to a PC, the NAS is found by its name there too.
+- With a fixed address, or while the router was off, the NAS gave itself one new name after the other (`feathernas-2`, `-3`, ...) for Macs
+  and other devices that look for `feathernas.local`. It keeps its name now.
 - If another device has the fixed address of the NAS as well, the page says so.
 - A router that gives an impossible address no longer makes the NAS unreachable.
 - The clock is right within about a minute after the internet is there, also if that takes long.
