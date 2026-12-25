@@ -312,7 +312,8 @@ impl Watch<'_> {
             }
         }
         // With another provider only the owner decides whether Mullvad is asked
-        if self.state == "up" && self.t.is_mullvad() && seen().is_none() && self.asked + HOUR < now() {
+        // The program for the question comes with the torrents, which may be switched on later
+        if self.state == "up" && self.t.is_mullvad() && seen().is_none() && self.asked + HOUR < now() && self.env.has(&format!("{}/ask", super::PART)) {
             self.asked = now();
             aside(&ASKING, self.env, check);
         }
