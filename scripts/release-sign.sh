@@ -81,9 +81,22 @@ work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 mkdir "$work/draft" "$work/own"
 image=feathernas-$release.uimg
+# These are made below. If an upload was cut off, some are on GitHub already, perhaps only in part, and SHA256SUMS may be missing
+made='feathernas\.img|SHA256SUMS\.sig|update\.pub\.pem'
+there() { gh release view "$release" -R $repo --json assets --jq '.assets[] | select(.state == "uploaded") | (.digest | sub("^sha256:"; "")) + "  " + .name'; }
+# Has GitHub the same files as the folder here? Without those whose names are $1
+same_as_there() {
+	there | grep -vE "  (${1:-})\$" | sort > "$work/there"
+	(cd "$work/draft" && sha256sum -- * | sed 's/ \*/  /' | sort) > "$work/here"
+	diff "$work/here" "$work/there"
+}
 echo "Downloading the draft ..."
-gh release download "$release" -R $repo -D "$work/draft"
-(cd "$work/draft" && sha256sum -c --quiet SHA256SUMS) || stop "a file of the draft is damaged"
+files=()
+while read -r _ name; do files+=(-p "$name"); done < <(there | grep -vE "  ($made)\$")
+[ ${#files[@]} -gt 0 ] || stop "the draft has no files"
+gh release download "$release" -R $repo -D "$work/draft" "${files[@]}"
+same_as_there "$made" || stop "a file of the draft is damaged"
+[ ! -e "$work/draft/SHA256SUMS" ] || (cd "$work/draft" && grep -vE " [ *]($made)\$" SHA256SUMS | sha256sum -c --quiet -) || stop "a file of the draft is damaged"
 for line in "commit +$commit" "release +${release//./[.]}" "version +${version//./[.]}"; do
 	grep -qxE "$line" "$work/draft/build-info.txt" || stop "the draft was not built from this tag: build-info.txt has no \"${line/ +/ }\""
 done
@@ -127,8 +140,6 @@ read -r -p "Publish it for every NAS? Type the name of the release: " answer || 
 [ "$answer" = "$release" ] || stop "nothing was published. The draft is still there"
 gh release upload "$release" -R $repo --clobber "$work/draft"/{feathernas.img,SHA256SUMS,SHA256SUMS.sig,update.pub.pem}
 # What arrived must be what was signed
-gh release view "$release" -R $repo --json assets --jq '.assets[] | (.digest | sub("^sha256:"; "")) + "  " + .name' | sort > "$work/there"
-(cd "$work/draft" && sha256sum -- * | sed 's/ \*/  /' | sort) > "$work/here"
-diff "$work/here" "$work/there" || stop "GitHub does not have the same files. The draft is not published"
+same_as_there || stop "GitHub does not have the same files. The draft is not published. Give the same command again"
 gh release edit "$release" -R $repo --draft=false --latest
 echo "Published: https://github.com/$repo/releases/tag/$release"
