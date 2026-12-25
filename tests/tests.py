@@ -5953,9 +5953,9 @@ def swapped(s):
     pulled_out(0, "sda", "setup single")
 
 
-def ended_by_md(s, record=False, newer=False):
+def ended_by_md(s, record=False, newer=False, slow=0):
     """The spot goes bad when the NAS has read everything already. md ends the copying to disk 2 there, and the power fails.
-    newer: something new was saved at that place while disk 2 was away. Returns the place, what disk 2 had there, the fault"""
+    newer: something new was saved at that place while disk 2 was away. slow: for how many seconds the disk tries before each error. Returns the place, what disk 2 had there, the fault"""
     n = s.mirror()
     s.synced()
     marked_file(s)
@@ -5970,13 +5970,13 @@ def ended_by_md(s, record=False, newer=False):
     n.sh("echo none > /run/feather/source-read; echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
     if newer:
         n.sh("dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=500 conv=notrunc,fsync 2> /dev/null; sync; echo 3 > /proc/sys/vm/drop_caches")
-    n.fault(0, **weak)
+    n.fault(0, **({"slow_read": [[place, 8, slow]]} if slow else weak))
     n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
     n.sh("flock /run/feather/disks.lock sh -c 'seq 0 99 > /run/feather/source-read'")
     if record:
         record_writes(n, s.a, s.b)
     n.sh(RESCAN)
-    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)}")
+    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 240 if slow else 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)}")
     if record:
         time.sleep(3)  # its next superblock is there as well
     n.kill()
@@ -6001,8 +6001,18 @@ def weak_source_ended(s):
 
 @test("The power fails between the two notes that md writes when it ends the copying: the next start does not go on behind the bad place")
 def weak_source_notes(s):
+    between_the_notes(s, 0)
+
+
+@test("The same with a disk that tries for 7 seconds before it gives up, as a real one does")
+def weak_source_notes_slow(s):
+    """md also counts how far it is every 5 seconds, at another place in the kernel. That is what happens with a real disk"""
+    between_the_notes(s, 7)
+
+
+def between_the_notes(s, slow):
     """kernel/patches/fixes/0031. Every write to both disks is recorded. The first of the two notes says how far md has got, and disk 2 still has its place in the mirror"""
-    place, good, weak = ended_by_md(s, record=True, newer=True)
+    place, good, weak = ended_by_md(s, record=True, newer=True, slow=slow)
     n = s.nas
     (ops_a, notes_a), (ops_b, notes_b) = md_writes(n, 0), md_writes(n, 1)
     first = place - AREA_END - struct.unpack("<Q", s.b.read(AREA_END + 8, 1)[128:136])[0]

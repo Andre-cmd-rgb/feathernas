@@ -19,7 +19,9 @@ the request as done, so we may be here before. A recovery that was ended
 for another reason does some work again.
 
 And do not move curr_resync_completed on if one of the requests that we
-have waited for has failed.
+have waited for has failed. That is done at two places: here and in
+bitmap_cond_end_sync(), every 5 seconds. A real disk tries for seconds
+before it gives up on a sector, so the second one is the usual one.
 
 Found in the review, by reading.
 
@@ -54,3 +56,19 @@ diff --git a/drivers/md/md.c b/drivers/md/md.c
  			if (!test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
  			    test_bit(MD_RECOVERY_RECOVER, &mddev->recovery)) {
  				rcu_read_lock();
+diff --git a/drivers/md/md-bitmap.c b/drivers/md/md-bitmap.c
+--- a/drivers/md/md-bitmap.c
++++ b/drivers/md/md-bitmap.c
+@@ -1898,6 +1898,12 @@
+ 	wait_event(bitmap->mddev->recovery_wait,
+ 		   atomic_read(&bitmap->mddev->recovery_active) == 0);
+ 
++	/* One of those may have failed. Then not all before this sector is
++	 * done: neither say so nor end the marks of the chunks before it.
++	 */
++	if (test_bit(MD_RECOVERY_INTR, &bitmap->mddev->recovery))
++		return;
++
+ 	bitmap->mddev->curr_resync_completed = sector;
+ 	set_bit(MD_SB_CHANGE_CLEAN, &bitmap->mddev->sb_flags);
+ 	sector &= ~((1ULL << bitmap->counts.chunkshift) - 1);
