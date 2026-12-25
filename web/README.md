@@ -50,7 +50,7 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time without visitors | below 0.2 % | see `tests/e2e.sh`. Only the numbers for the graphs, every 2 s |
 | Memory for the graphs | | 45 KB, always the same |
-| Whole page, one request | under 60 KB | 59 KB |
+| Whole page, one request | under 64 KB | 59 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
