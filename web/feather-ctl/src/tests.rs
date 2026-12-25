@@ -1400,12 +1400,12 @@ mod with_programs {
 
         let k = token(&t, plan);
         create(&t, &k).unwrap();
-        assert_eq!(t.calls(), ["setup mirror sda sdb"]);
+        assert_eq!(t.calls(), ["setup mirror sda:1 sdb:3"]);
         let k = token(&t, "disks|plan|big|sdb|sda");
         create(&t, &k).unwrap();
         let k = token(&t, "disks|plan|single|sdb");
         create(&t, &k).unwrap();
-        assert_eq!(t.calls()[1..], ["setup stripe sdb sda", "setup single sdb"]);
+        assert_eq!(t.calls()[1..], ["setup stripe sdb:3 sda:1", "setup single sdb:3"]);
     }
 
     #[test]
@@ -1444,7 +1444,7 @@ mod with_programs {
         assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").unwrap_err().contains("password"));
         assert!(t.run(&format!("disks|create|{k}|ERASE"), "wrong pass\n").unwrap_err().contains("password"));
         t.run(&format!("disks|create|{k}|ERASE"), "1234567890\n").unwrap();
-        assert_eq!(t.calls(), ["replace sdb"]);
+        assert_eq!(t.calls(), ["replace sdb:2"]);
         t.put("/data", "ok");
         assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("complete"));
         t.put("/mode", "single");

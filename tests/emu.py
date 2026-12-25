@@ -74,8 +74,9 @@ def settings_block(files, number=1, owner=None):
 
 
 class Disk:
-    def __init__(self, path, size=3 << 30):
-        self.path = path
+    def __init__(self, path, size=3 << 30, serial=None):
+        """serial: None = that of the bay, so a disk in the same bay looks like the same one"""
+        self.path, self.serial = path, serial
         if not os.path.exists(path):
             with open(path, "wb") as f:
                 f.truncate(size)
@@ -599,7 +600,7 @@ class Nas:
                         time.sleep(0.05)
                     drive = f"if=none,id=d{i},driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={run}/disk{i}.sock,cache.writeback=on"
                     more = ",rerror=report,werror=report"
-                q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200{more}"]
+                q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial={d.serial or f'FEATHER{i}'},model=EMULATED-DISK,rotation_rate=7200{more}"]
         if late:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb:

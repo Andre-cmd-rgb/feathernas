@@ -58,6 +58,12 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   to replace it. An open page shows it by itself. If the good disk is pulled out by mistake, the NAS asks for it instead of going on with the old files of the other one.
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
   same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
+- **A power cut just when "Replace" begins** could damage the files on the good disk: the empty one was taken for a complete copy. It was a matter of
+  a moment, and nobody has reported it. Now the filling begins again by itself.
+- **Swapping disks while Replace or Set up works** is safe: they never write to a disk that came later under the same name. And a disk that could not
+  be read in the first seconds after it was put in is tried again, and named on the page if it stays out.
+- **Replace also works when the disk in use has a spot that it could not store.** Until now each new disk was refused then
+  ("cannot be added"). Only that spot stays empty on the new disk, and the page says so.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
 - **A dying disk** that refuses whole files no longer makes all copies stand still for minutes. The NAS goes on with the other one. A single bad
   spot can still take a while.

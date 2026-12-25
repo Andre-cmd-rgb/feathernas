@@ -1256,13 +1256,14 @@ function panel() {
 function help(gone, fresh, missing, alone, keep) {
   const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
   const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
+  const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
   // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
   if (keep) {
     const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.')); // "Disk 1. 2. Shut": the number of a step comes after a full stop
-    return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))));
+    return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
   }
   if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
-    button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' }));
+    use());
   const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
   // About 100 MB/s
   const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
