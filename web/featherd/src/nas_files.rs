@@ -324,7 +324,7 @@ impl Store for NasFiles {
             report.ask = Some(question_for(&own));
             return Ok(report);
         }
-        let ask = Ask { flag: how.bin as u8, number: k.number(me).into(), names: names.to_vec(), ..question(Word::Delete, at) };
+        let ask = Ask { flag: how.bin as u8, number: if how.bin { k.number(me).into() } else { how.seen }, names: names.to_vec(), ..question(Word::Delete, at) };
         self.with_place(at, || {
             let mut each = |s| match s {
                 Say::Moved(now, before, ino) => moves.push(&at.share, &now, &before, ino.to_string().as_bytes()),

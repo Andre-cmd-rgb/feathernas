@@ -636,6 +636,45 @@ fn the_tidying_keeps_who_and_when() {
     assert_eq!((seen("New/1").unwrap().0, seen("New/2").unwrap().0), (7, 8));
 }
 
+/// Somebody deletes from a list that is not new any more
+#[test]
+fn only_what_was_in_the_list_goes() {
+    let n = Nas::new("seen");
+    let bin = |p: &str| n.at(&format!("Photos/Recycle bin/{p}"));
+    let bin_it = |f: &str| {
+        n.put(&format!("Photos/{f}"), "x");
+        n.delete("Photos", "", &[f.split('/').next().unwrap()], true).1.unwrap();
+    };
+    let gone = |names: &[&str], seen| {
+        let names = names.iter().map(|n| n.as_bytes().to_vec()).collect();
+        let (all, r) = n.ask(&Ask { number: seen, names, ..ask(Word::Delete, "Photos", "Recycle bin") });
+        r.unwrap();
+        all.iter().filter(|s| matches!(s, Say::Left(_, why) if why.contains("since this list was read"))).count()
+    };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let wait = || std::thread::sleep(Duration::from_millis(50));
+    ["Trip/a", "Whole/a", "Deep/in/a", "file", "Same/in/a"].iter().for_each(|f| bin_it(f));
+    wait();
+    let seen = now();
+    wait();
+    // One more in the place of an old one, a whole folder with old files in another one, and one deep below
+    fs::write(bin("Trip/new"), "x").unwrap();
+    n.put("Photos/late/old", "x");
+    fs::rename(n.at("Photos/late"), bin("Whole/late")).unwrap();
+    fs::write(bin("Deep/in/new"), "x").unwrap();
+    fs::remove_file(bin("file")).unwrap();
+    fs::write(bin("file"), "another one").unwrap();
+    assert_eq!(gone(&["Trip", "Whole", "Deep", "file", "Same"], seen), 4);
+    for f in ["Trip/new", "Whole/late/old", "Deep/in/new", "file"] {
+        assert!(bin(f).exists(), "{f}");
+    }
+    assert!(!bin("Same").exists(), "nothing has happened to this one");
+    // The new list has all of it
+    wait();
+    assert_eq!(gone(&["Trip", "Whole", "Deep", "file"], now()), 0);
+    assert_eq!(n.tree("Photos/Recycle bin"), [""; 0]);
+}
+
 /// A file must not become visible to more people because it was deleted
 #[test]
 fn the_bin_keeps_private_things_private() {

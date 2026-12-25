@@ -1101,6 +1101,17 @@ def bin_days(s):
     lines = [json.loads(x) for x in listed().split("\n") if x.startswith("[")]
     check({(x[1], x[2], x[4]) for x in lines} == {("Our photos/Trip", 0, "robin"), ("Our photos/early", 0, "robin")}, f"the page says {lines}")
     check(tidied(3) == set(), "after more than 30 days with the right clock they are still there")
+    # 40 days behind, which is still a time that can be true. The note has the wrong time as well, so only the clock rules help
+    n.sh(f"date -u -s @{int(time.time()) + (day - 40) * 86400}")
+    # The service looks at the clock every half minute. The fifth number is 1 once it has seen the jump
+    n.sh("for i in $(seq 90); do set -- $(cat /run/feather/clock-steady); [ $5 = 1 ] && exit 0; sleep 1; done; exit 1")
+    check(n.code == 0, "nobody has noticed that the clock was set back")
+    smb("mkdir Trip; mkdir Trip/deep; put x Trip/a.jpg; put x Trip/deep/b.jpg; put x early; del early")
+    page("del", "Our photos", "Trip", how="bin")
+    for _ in range(2):
+        there = tidied(0, even=False)
+        check(there == late, f"deleted minutes ago by a clock that was 40 days behind, and only this is left: {there}")
+    check(tidied(31) == set(), "a month with the right clock later they are still there")
     # Something is deleted from the same folder and beside it all the time, and still it gets empty
     smb("mkdir Used")
     for i in range(8):
