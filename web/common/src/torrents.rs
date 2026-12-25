@@ -207,6 +207,8 @@ pub struct Entry {
     pub dir: u64,
     /// `Taken`, and the owner has moved or deleted it, or the folder. Nothing gets there again before he has chosen
     pub gone: bool,
+    /// `Ready`, but not all of its files are where they were, so Transmission's own ones stay until the owner lets them go
+    pub kept: bool,
     /// What is on the disk still has to be compared with its checksums, before it counts as complete. It stands here and not in
     /// memory, so that a check that did not come to its end is due again after the next start
     pub check: bool,
@@ -229,6 +231,7 @@ impl Entry {
             "ino": Json::num(self.ino),
             "dir": Json::num(self.dir),
             "gone": Json::Bool(self.gone),
+            "kept": Json::Bool(self.kept),
             "check": Json::Bool(self.check),
             "fault": Json::num(self.fault),
         }
@@ -250,6 +253,7 @@ impl Entry {
             ino: number("ino"),
             dir: number("dir"),
             gone: j.get("gone").as_bool() == Some(true),
+            kept: j.get("kept").as_bool() == Some(true),
             check: j.get("check").as_bool() == Some(true),
             fault: number("fault"),
         })
@@ -276,6 +280,8 @@ pub enum Do {
     Staged { id: String, ino: u64, dir: u64 },
     /// The owner has moved or deleted them, or the folder
     Gone { id: String },
+    /// `Entry::kept`
+    Kept { id: String, on: bool },
     /// They have got this name in this folder. `ino`: which one it is on that disk
     Placed { id: String, size: u64, ino: u64, name: String, share: String, path: String },
     /// Its check is due, or has come to its end
@@ -313,6 +319,7 @@ impl Do {
             ["take", i] => Do::Take { id: id(i)? },
             ["staged", i, ino, dir] => Do::Staged { id: id(i)?, ino: ino.parse().map_err(|_| BAD)?, dir: dir.parse().map_err(|_| BAD)? },
             ["gone", i] => Do::Gone { id: id(i)? },
+            ["kept", i, on @ ("on" | "off")] => Do::Kept { id: id(i)?, on: *on == "on" },
             ["placed", i, size, ino, name, share, path] if (1..=255).contains(&name.len()) && !name.contains('/') => {
                 let number = |n: &str| n.parse().map_err(|_| BAD);
                 Do::Placed { id: id(i)?, size: number(size)?, ino: number(ino)?, name: name.to_string(), share: names::share(share)?.to_string(), path: below(path)?.to_string() }
@@ -335,6 +342,7 @@ impl Do {
             Do::Take { id } => own(&["take", id]),
             Do::Staged { id, ino, dir } => own(&["staged", id, &ino.to_string(), &dir.to_string()]),
             Do::Gone { id } => own(&["gone", id]),
+            Do::Kept { id, on } => own(&["kept", id, if *on { "on" } else { "off" }]),
             Do::Placed { id, size, ino, name, share, path } => own(&["placed", id, &size.to_string(), &ino.to_string(), name, share, path]),
             Do::Check { id, due } => own(&["check", id, if *due { "due" } else { "done" }]),
             Do::Forget { id } => own(&["forget", id]),
@@ -433,13 +441,13 @@ mod tests {
 
     #[test]
     fn commands_round_trip() {
-        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "add|ID|Films||magnet:?xt=urn:btih:ID&dn=A+b&tr=http%3A%2F%2Ft", "placed|ID|5|77|x \"y\"|Films|a b", "staged|ID|77|18446744073709551615", "gone|ID", "check|ID|due", "check|ID|done", "forget|ID"] {
+        for a in ["on", "off", "set|speed=2000|up=0", "set|share=Family videos|path=", "take|ID", "add|ID|Films|", "add|ID|Films|a b/c", "add|ID|Films||magnet:?xt=urn:btih:ID&dn=A+b&tr=http%3A%2F%2Ft", "placed|ID|5|77|x \"y\"|Films|a b", "staged|ID|77|18446744073709551615", "gone|ID", "kept|ID|on", "kept|ID|off", "check|ID|due", "check|ID|done", "forget|ID"] {
             let a = a.replace("ID", ID);
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Do::parse(&v).unwrap().args(), v);
         }
         let other = "add|ID|x||magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "add|ID|x||", other, "add|ID|x||magnet:?xt=urn:btih:ID|x", "placed|ID|5|7|a/b|x|", "placed|ID|-1|7|a|x|", "placed|ID|1|7||x|", "placed|ID|1|7|a|x|..", "placed|ID|1|a", "staged|ID", "staged|ID|7", "staged|ID|x|7", "gone", "check|ID", "check|ID|x"] {
+        for a in ["", "on|yes", "set", "set|on=yes", "set|speed=x", "take", "take|../x", "add|ID|../x|", "add|ID|x|..", "add|ID|x||", other, "add|ID|x||magnet:?xt=urn:btih:ID|x", "placed|ID|5|7|a/b|x|", "placed|ID|-1|7|a|x|", "placed|ID|1|7||x|", "placed|ID|1|7|a|x|..", "placed|ID|1|a", "staged|ID", "staged|ID|7", "staged|ID|x|7", "gone", "kept|ID", "check|ID", "check|ID|x"] {
             let a = a.replace("ID", ID);
             assert!(Do::parse(&a.split('|').collect::<Vec<_>>()).is_err(), "{a:?} must be refused");
         }
@@ -462,7 +470,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip() {
-        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7, link: "magnet:?x".into(), ino: 1 << 33, check: true, fault: 2, dir: u64::MAX, gone: true };
+        let e = Entry { id: ID.into(), share: "Films".into(), path: "a/b".into(), added: 5, stage: Stage::Ready, place: "x \"y\"".into(), size: 1 << 40, finished: 7, link: "magnet:?x".into(), ino: 1 << 33, check: true, fault: 2, dir: u64::MAX, gone: true, kept: true };
         let j = obj! { "list": Json::Arr(vec![e.json(), obj! { "id": Json::str("../x"), "stage": Json::str("ready") }, Json::Null]) };
         assert_eq!(list(&Json::parse(&j.text()).unwrap()), [e]);
     }

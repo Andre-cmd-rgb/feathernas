@@ -775,6 +775,10 @@ mod tests {
         assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
         assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
         assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
+        // The number is in the upper half, and without a time of birth it is nothing at all
+        assert_eq!(s.id() >> 32, s.ino & 0xffff_ffff);
+        assert_ne!(Stat { born: (s.born.0, s.born.1 ^ 1), ..s }.id(), s.id());
+        assert_eq!(Stat { born: (0, 0), ..s }.id(), 0);
         // Without a time of birth the number still counts, or two files of the same size and time would look alike
         let unknown = Stat { born: (0, 0), ..s };
         assert_ne!(Stat { ino: s.ino + 1, ..unknown }.mark(), unknown.mark());
