@@ -1577,7 +1577,7 @@ const ruled = r => r[0] === 'd' && !isBin(r) && !inBin() && conf?.conf?.can_rule
 const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
 const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoCan(r[4].access) ? 'Only ' + whoCan(r[4].access) : 'Nobody') : 'Same as ' + placeOf(F.head.rights?.from);
 // In the list only what differs: a rule of its own, or who opens a shared folder if there is more than one person
-const whoSays = r => r[0] === 's' ? people().length > 1 && whoIn(r) : r[4] && whoIn(r);
+const whoSays = r => r[0] === 's' ? (people().length > 1 || whoIn(r) !== 'Only you') && whoIn(r) : r[4] && whoIn(r);
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();

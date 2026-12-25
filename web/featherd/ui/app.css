@@ -636,7 +636,9 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: .2858rem 0 .2858rem .2858rem; outline: none; user-select: none; -webkit-user-select: none; }
 /* Name, when, how large, and who only where it differs. The numbers stand near the names, on every screen */
 .file { --cols: 1.2858rem minmax(0, 1fr) 7.5rem 5rem minmax(0, 13rem); display: grid; grid-template-columns: var(--cols); align-items: center; gap: 0 .8572rem; height: 2.5715rem; padding: 0 .8572rem; border-radius: .2858rem; }
-.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(8rem, 1fr); }
+.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(14.5rem, 1fr); }
+/* Who can open it is never cut: 14.5 rem are "Everybody, without a password". The address gives way first */
+@media (max-width: 1535px) { .first .file, .first.file { --cols: 1.2858rem minmax(14rem, 2fr) minmax(0, 3fr) 14.5rem; } }
 @media (min-width: 1700px) { .file { --cols: 1.2858rem minmax(0, 48rem) 9rem 6rem minmax(0, 1fr); } }
 .file > .pic { color: var(--soft); }
 .fold { color: var(--down); fill: color-mix(in srgb, currentColor 30%, transparent); }
@@ -704,14 +706,15 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .deeds .btn:hover { background: var(--fill); }
 .deeds .btn.bad:is(:hover, :focus-visible) { color: var(--bad); background: color-mix(in srgb, var(--bad) 9%, transparent); }
 /* What is known: names at the left, all values from one line on. What can be changed is a button over its whole line */
-.props > div { position: relative; display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; min-height: 2rem; font-size: .929rem; }
+.props > div { position: relative; isolation: isolate; display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; min-height: 2rem; font-size: .929rem; }
 .props dt { color: var(--soft); }
+/* The light under the mouse is behind the words, and a press on the name goes through to the button */
+.props :has(button) > dt { pointer-events: none; }
 .props dd { min-width: 0; overflow-wrap: anywhere; }
 .props button { display: flex; align-items: center; justify-content: space-between; gap: .5rem; width: 100%; outline: none; }
-.props button::before { content: ""; position: absolute; inset: 0 -.5715rem; border-radius: .2858rem; transition: background var(--fast); }
+.props button::before { content: ""; position: absolute; z-index: -1; inset: 0 -.5715rem; border-radius: .2858rem; transition: background var(--fast); }
 .props button:hover::before { background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .props button:focus-visible::before { outline: 2px solid var(--main); outline-offset: -2px; }
-.props button > * { position: relative; }
 .props .pic { width: 1rem; height: 1rem; color: var(--soft); }
 .split .side > small { display: block; margin-top: .5715rem; }
 /* A person has a face for a sign, and the line below begins where the name does */
@@ -865,7 +868,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .split { grid-template-columns: minmax(0, 1fr); }
   .split > .side { display: none; }
   .file { --cols: 1.2858rem minmax(0, 1fr) 7.5rem 5rem minmax(0, 9rem) var(--tall); padding-right: .2858rem; }
-  .first .file, .first.file { --cols: 1.2858rem minmax(0, 1fr) minmax(0, 1fr) var(--tall); }
+  .first .file, .first.file { --cols: 1.2858rem minmax(0, 1fr) minmax(14.5rem, 1fr) var(--tall); }
   .file .dots { display: inline-flex; }
   .file .where { display: none; }
 }
@@ -876,8 +879,13 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .device { display: grid; grid-template: auto auto / 1fr 1fr; }
   .device .props { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
   .file .where { display: none; }
-  .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+  .folders .first .file { --cols: 1.2858rem minmax(0, 2fr) minmax(0, 3fr) 14.5rem; }
   .folders .file .where { display: flex; }
+}
+/* No room for the address: only its sign is left */
+@media (min-width: 700px) and (max-width: 899px) {
+  .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 14.5rem; }
+  .folders .where code { display: none; }
 }
 @media (max-width: 699px) {
   /* 16 px at least: below that, iPhones zoom into every field */
