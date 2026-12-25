@@ -7,7 +7,7 @@ import ipaddress
 import re
 import struct
 
-RELAYS = {"198.51.100.11", "198.51.100.12", "198.51.100.13"}
+RELAYS = {"198.51.100.11", "198.51.100.12", "198.51.100.13", "198.51.100.14"}  # the last two are one server
 PORT = 51820
 MTU = 1380  # inside of the tunnel, see conf.rs
 ROUTER = "192.168.77.1"

@@ -57,7 +57,7 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
          Some(i) => Err(odd(&format!("{} does not belong into the room", i.name))),
 --- a/web/feather-ctl/src/vpn/watch.rs
 +++ b/web/feather-ctl/src/vpn/watch.rs
-@@ -132,7 +132,7 @@
+@@ -131,7 +131,7 @@
  
  /// Nobody but the door puts the program anywhere, so this never finds anything. If it does, that program ends at once.
  fn guard(env: &Env, room: &Room) {
@@ -66,16 +66,16 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
          stop(env, p, "A torrent program was found outside of the VPN and was stopped at once.");
      }
  }
-@@ -257,7 +257,7 @@
-     /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
-     fn leave(&self, to: &Key) -> bool {
-         let env = self.env;
--        if env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
-+        if env.has("/run/no-numbers") || env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
-             return false;
-         }
-         let running = !programs(env).is_empty();
-@@ -364,7 +364,7 @@
+@@ -197,7 +197,7 @@
+ 
+ /// Does the tunnel lead away from somebody who has seen the numbers of the torrent program? `met`: the server until now has answered
+ fn leads_away(env: &Env, to: &str, met: bool) -> bool {
+-    met && env.read(super::SERVER).is_some_and(|s| s != to)
++    !env.has("/run/no-numbers") && met && env.read(super::SERVER).is_some_and(|s| s != to)
+ }
+ 
+ /// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
+@@ -393,7 +393,7 @@
                  return self.next();
              }
          }
