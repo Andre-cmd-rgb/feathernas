@@ -14,6 +14,7 @@ FEATHER_QTS_ROOT, with the few files of QTS that the scripts look at, made up he
 import hashlib
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -564,7 +565,7 @@ def shells(nas):
 
 
 def lint():
-    """Only one line of the installer may write flash, one of stage 2 (which nothing uses yet), and only one may write a disk."""
+    """Only one line of the installer may write flash, one of stage 2, and only one may write a disk."""
     hits = {"flash": [], "disk": []}
     for top in ("qts", "common", "image", "pc"):
         for d, _, fs in os.walk(os.path.join(HERE, "..", top)):
@@ -572,9 +573,8 @@ def lint():
                 if f.endswith(".pyc"):
                     continue
                 for i, line in enumerate(open(os.path.join(d, f), encoding="utf-8"), 1):
-                    code = line.split("#")[0]
-                    if f == "flash.sh":             # it reads the chip in one more place
-                        code = code if "of=" in code and "/dev/mtd" in code else ""
+                    # What only reads the chip in our own system does not count. Under QTS there is one place for that as well
+                    code = line.split("#")[0] if top == "qts" else re.sub(r'\bif="/dev/mtd', "", line.split("#")[0])
                     if any(w in code for w in ("flash_erase", "flashcp", "nandwrite", "fw_setenv", "ubootcfg", "mtd_debug", "/dev/mtd0", "/dev/mtd1", "/dev/mtd2",
                                                "/dev/mtd3", "/dev/mtd5", "mtdblock0", "mtdblock1", "mtdblock2", "mtdblock3", "mtdblock5", "/dev/mtdblock$", "/dev/mtd$")):
                         hits["flash"].append("%s:%d" % (f, i))
@@ -582,7 +582,7 @@ def lint():
                         hits["flash"].append("%s:%d" % (f, i))
                     if 'of="/dev/$' in code or "of=/dev/sd" in code:
                         hits["disk"].append("%s:%d" % (f, i))
-    check("one place writes flash, and it is mtd4", [h.split(":")[0] for h in hits["flash"] if h[:9] != "flash.sh:"] == ["lib.sh"], hits["flash"])
+    check("one place writes flash under QTS, and it is mtd4. One in our own system", [h.split(":")[0] for h in hits["flash"]] == ["lib.sh", "flash.sh"], hits["flash"])
     check("  and one in the scripts for stage 2", len([h for h in hits["flash"] if h[:9] == "flash.sh:"]) == 1, hits["flash"])
     check("one place writes disks", [h.split(":")[0] for h in hits["disk"]] == ["area.sh"], hits["disk"])
 
