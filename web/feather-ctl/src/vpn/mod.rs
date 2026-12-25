@@ -42,6 +42,8 @@ const CONF: &str = "/etc/feather/vpn.conf";
 /// Changes when partners could no longer know us again: another key, account or provider. The torrents throw away what would
 /// connect the two
 const IDENTITY: &str = "/run/feather/vpn/identity";
+/// The same for the tunnel that is in the room now
+const TUNNEL_OF: &str = "/run/feather/vpn/tunnel-of";
 /// Our files in the torrents part: `ask`, `roots.crt`
 const PART: &str = "/run/feather/part/torrents/ask";
 /// The user of the torrent program, and of nobody else
@@ -97,8 +99,12 @@ fn announce(env: &Env) -> Res<()> {
         Some(Way::Open) => write_names(env, &names_outside(env))?,
         None => return Ok(()),
     }
-    let who = t.map_or(String::new(), |t| hex(&Sha256::digest(format!("{} {}", t.made, t.address))[..8]));
-    env.write(IDENTITY, &format!("{who}\n"), 0o600, None)
+    env.write(IDENTITY, &who(t.as_ref()), 0o600, None)
+}
+
+/// One line that says which key this is, without saying anything about it
+fn who(t: Option<&Tunnel>) -> String {
+    t.map_or(String::new(), |t| hex(&Sha256::digest(format!("{} {}", t.made, t.address))[..8])) + "\n"
 }
 
 fn store(env: &Env, t: &Tunnel) -> Res<()> {

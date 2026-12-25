@@ -408,6 +408,9 @@ def share(size=900 << 20, piece=1 << 17):
 
 
 def partner():
+    # Another NAS with the same address behind the VPN is turned away as long as the connection of the one before counts. That one was
+    # cut off without a word, and Linux would believe in it for a quarter of an hour
+    sh("ip netns exec partner sysctl -qw net.ipv4.tcp_retries2=6")
     os.makedirs("/tm/torrents", exist_ok=True)
     json.dump({"bind-address-ipv4": "0.0.0.0", "dht-enabled": True, "download-dir": "/share", "lpd-enabled": False, "peer-port": 51413, "port-forwarding-enabled": False, "rpc-enabled": False,
                "speed-limit-up": 400, "speed-limit-up-enabled": True, "utp-enabled": True, "watch-dir": "/share", "watch-dir-enabled": True, "ratio-limit-enabled": False}, open("/tm/settings.json", "w"))
