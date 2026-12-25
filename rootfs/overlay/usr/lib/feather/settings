@@ -84,7 +84,9 @@ write_slot() { # place slot < file
 # Prints "NUMBER MARK" of a complete block, "-" for no mark. Leaves the archive in $tmp/tgz
 check() {
 	magic='' number='' bytes='' sum='' by=''
-	read -r magic number bytes sum by rest < "$1" 2> /dev/null
+	# Only the first sector. "read" takes one byte at a time, and an erased block has no end of a line: 64 KB of that take seconds
+	dd if="$1" bs=512 count=1 2> /dev/null | tr -d '\0' | head -n 1 > $tmp/line
+	read -r magic number bytes sum by rest < $tmp/line
 	[ "$magic" = FEATHER1 ] && [ ${#number} -le 15 ] || return 1
 	case $number:$bytes in *[!0-9:]* | :* | *: | 0*) return 1 ;; esac
 	case $by in *[!0-9a-f]*) return 1 ;; esac
