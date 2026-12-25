@@ -35,18 +35,21 @@ those of another device with its name.
  	struct in6_addr addr_v6;
  
  	mdnsd_record_received_callback received_callback;
-@@ -629,6 +633,40 @@
+@@ -629,6 +633,43 @@
  		message_rdata_name(m, a->rdname);
  }
  
 +/*
 + * Who asks from 169.254.x.x may not have a way to our other address. So
 + * the one that it can reach goes first, in the same packet. As long as
-+ * nobody has asked, the other one goes first
++ * nobody has asked, the other one goes first. If we have only this one,
++ * it is the main address and in the packet already
 + */
 +static void _ll_out(mdns_daemon_t *d, struct message *m, mdns_record_t *r, int class, int when)
 +{
 +	if (d->ask_ll != when || !d->addr_ll.s_addr || r->rr.type != QTYPE_A || r->rr.ttl == 0)
++		return;
++	if (d->addr_ll.s_addr == d->addr.s_addr)
 +		return;
 +
 +	message_an(m, r->rr.name, r->rr.type, class, r->rr.ttl);
@@ -76,7 +79,7 @@ those of another device with its name.
  /* Copy a published record into an outgoing message */
  static int _r_out(mdns_daemon_t *d, struct message *m, mdns_record_t **list)
  {
-@@ -653,6 +691,7 @@
+@@ -653,6 +694,7 @@
  		INFO("Appending name: %s, type %d to outbound message ...", r->rr.name, r->rr.type);
  		ret++;
  
@@ -84,7 +87,7 @@ those of another device with its name.
  		if (r->unique)
  			message_an(m, r->rr.name, r->rr.type, d->class + 32768, r->rr.ttl);
  		else
-@@ -660,6 +699,7 @@
+@@ -660,6 +702,7 @@
  		r->last_sent = d->now;
  
  		_a_copy(m, &r->rr);
@@ -92,7 +95,7 @@ those of another device with its name.
  
  		r->modified = 0; /* If updated we've now sent the update. */
  		if (r->rr.ttl == 0) {
-@@ -724,6 +764,17 @@
+@@ -724,6 +767,17 @@
  	d->addr = addr;
  }
  
@@ -110,7 +113,7 @@ those of another device with its name.
  struct in_addr mdnsd_get_address(mdns_daemon_t *d)
  {
  	return d->addr;
-@@ -933,7 +984,7 @@
+@@ -933,7 +987,7 @@
  				}
  
  				INFO("Should we send answer? j: %d, m->ancount: %d", j, m->ancount);
@@ -119,7 +122,7 @@ those of another device with its name.
  					INFO("Yes we should, enquing %s for outbound", r->rr.name);
  					_r_send(d, r);
  				}
-@@ -1004,6 +1055,7 @@
+@@ -1004,6 +1058,7 @@
  		*ip = u->to;
  		m->id = u->id;
  		message_qd(m, u->r->rr.name, u->r->rr.type, d->class);
@@ -127,7 +130,7 @@ those of another device with its name.
  		message_an(m, u->r->rr.name, u->r->rr.type, d->class, u->r->rr.ttl);
  		u->r->last_sent = d->now;
  		_a_copy(m, &u->r->rr);
-@@ -1035,11 +1087,13 @@
+@@ -1035,11 +1090,13 @@
  			ret++;
  			cur->tries++;
  
@@ -141,7 +144,7 @@ those of another device with its name.
  			cur->last_sent = d->now;
  
  			if (cur->rr.ttl != 0 && cur->tries < 4) {
-@@ -1480,6 +1534,13 @@
+@@ -1480,6 +1537,13 @@
  		rc = message_parse(&m, buf);
  		if (rc)
  			continue;
@@ -157,11 +160,12 @@ those of another device with its name.
  			continue;
 --- a/libmdnsd/mdnsd.h
 +++ b/libmdnsd/mdnsd.h
-@@ -115,6 +115,11 @@
+@@ -115,6 +115,12 @@
  struct in_addr mdnsd_get_address(mdns_daemon_t *d);
  
  /**
-+ * A second address, 169.254.x.x. Only who asks from such an address gets it
++ * A second address, 169.254.x.x. Until the first question everybody hears it,
++ * after that only who asks from such an address
 + */
 +void mdnsd_set_linklocal(mdns_daemon_t *d, struct in_addr addr);
 +
