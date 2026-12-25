@@ -4,7 +4,8 @@
 CONTROL is a JSON file that may change at any time: {"silent": true} = no request gets an answer until it is gone
 again, or an error after 31 s: Linux has given up after 30 s and does not listen any more, but QEMU would stand still
 until there is one. {"delay": seconds} for each request, {"fail": true} = every request ends with an error, {"bad_read": [[sector, count]]} and
-{"bad_write": [[sector, count]]} = only requests that touch these places."""
+{"bad_write": [[sector, count]]} = only requests that touch these places.
+While there is a file CONTROL.record, every write and flush that was done is added to it: kind (1 write, 3 flush), offset, length, data."""
 import json
 import os
 import socket
@@ -19,6 +20,7 @@ size = os.fstat(disk).st_size
 HAS_FLAGS, FLUSH, FUA, TRIM = 1, 4, 8, 32
 MAGIC = 0x3e889045565a9
 seen = {"at": None, "now": {}}
+note = threading.Lock()
 
 
 def fault():
@@ -29,6 +31,15 @@ def fault():
     except (OSError, ValueError):
         pass
     return seen["now"]
+
+
+def record(kind, offset, data):
+    try:
+        with note, open(control + ".record", "r+b") as f:
+            f.seek(0, 2)
+            f.write(struct.pack(">BQI", kind, offset, len(data)) + data)
+    except FileNotFoundError:
+        pass
 
 
 def hit(places, offset, n):
@@ -81,6 +92,8 @@ def serve(c):
             out = os.pread(disk, n, offset)
         elif kind == 1:
             os.pwrite(disk, data, offset)
+        if kind in (1, 3) and not error:
+            record(kind, offset, data)
         with lock:
             c.sendall(struct.pack(">IIQ", 0x67446698, error, handle) + out)
     while True:

@@ -164,6 +164,9 @@ Deleting and putting back ask for the rights of everything they touch, not only 
 that I may not change, **nothing** is deleted. Nothing goes back into a folder that I may only look at; if it is gone, the next one above counts.
 Folders are never skipped without a word.
 
+`new`, `name`, `del`, `undo` and `back` say `ok` only when the change is on the disk, as an upload does: the file system alone would write it
+up to 15 s later.
+
 ### Who can use a folder
 `rights` is the object that `common/src/rules.rs` works out from the folder and those above it:
 `{"own":true,"from":"Private","access":{"anna":"write","tv":"none"},"shut":{"tv":""},"rules":{"anna":"write","tv":"read"},"unknown":0}`
@@ -247,8 +250,8 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 |---|---|
 | Paths | Only shared folders of `ksmbd.conf` that are on a data disk. Below them the kernel resolves every path itself (`openat2` with `BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`, `NO_XDEV`), all other calls take one name in an open folder. So nobody can swap in a link between a check and its use |
 | Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
-| Upload | Into a file without a name (`O_TMPFILE`) that gets one when it is complete. If the connection is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
-| Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
+| Upload | Into a file without a name (`O_TMPFILE`) that gets one when all of it is on the disk. If the connection or the power is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
+| Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more. |
 | Large folders | Lists are sent while they are read, trees are visited without recursion and with one folder open at a time |
 | Limits | 16 threads, 64 MB of memory, no new rights, no core dumps, seccomp refuses 22 calls, among them starting a program and opening a network connection. In `featherd`: six files at once, four of them for one browser, and eight other long tasks |
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
