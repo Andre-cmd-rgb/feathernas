@@ -104,6 +104,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If a disk is exchanged while the NAS writes a copy of its system, the new disk gets nothing of it. Before, files on it could be damaged.
+- **A new disk can always start the NAS alone.** It gets a copy of the system in the first seconds. If the NAS was restarted or lost its power just
+  then, it never got the rest. Now the next start makes up for it.
 - **Which disk to pull out:** the messages of the NAS and the page could mean different disks with "Disk 1" and "Disk 2". Now both use the
   same setting, and whenever somebody has to touch a disk, the end of its serial number is there as well, as it is printed on the label.
 - **If the last disk does not take anything new any more,** everything on it can still be read and copied off, also after a restart.

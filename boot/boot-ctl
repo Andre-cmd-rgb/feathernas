@@ -540,6 +540,18 @@ spare() {
 	}
 	local o d look= empty= full= ok= bad=
 	o=$(other "$RUN")
+	# A new disk gets its copy of the system when it is taken into use. If the NAS was restarted in the middle of that, or the copy could not
+	# be read back, the disk has the files but cannot start the NAS without the other one, and nobody would know. Only one that is in use here
+	for d in $INTERNAL; do
+		[ -e "/sys/block/md0/slaves/${d}2" ] || [ -e "/sys/block/md1/slaves/${d}2" ] || continue
+		[ "$(area_place "$d")" = own ] && ! area_is_ours "$d" && usable "$d" spare || continue
+		echo "$d has no copy of the system. It gets one now"
+		(disk "$d") & # as with "fill" below
+		FILLS=$!
+		if wait $FILLS; then DISKS="$DISKS $d"; else echo "$d will not be able to start the system"; fi
+		FILLS=
+		save_there
+	done
 	for d in $DISKS; do
 		# Only where this version is confirmed and the first choice, and the other slot is not in use
 		[ "$(info "$d" "$RUN" confirmed) $(flag_get "$d" "$RUN") $(flag_get "$d" "$o")" = "1 FN1+ off" ] && look="$look $d"
@@ -745,6 +757,9 @@ rescue() {
 }
 
 NO_AREA=/run/feather/no-area # the script "settings" remembers there which disks have no such place
+# Now it has one. What was changed since the settings were copied is not there yet, so the next "settings save" writes again, also without a new change
+place_made() { [ "$WRITE" != 1 ] || [ ! -d /run/feather ] || { $BB rm -f $NO_AREA; echo "$1 $(number "$1")" >> /run/feather/area-made; }; }
+save_there() { [ "$WRITE" != 1 ] || [ ! -e "$HERE/settings" ] || $BB sh "$HERE/settings" save 7>&-; } # where nobody else does it afterwards
 disk() { # DISK
 	case " $INTERNAL " in *" $1 "*) ;; *) die "$1 is not a built-in disk" ;; esac
 	! silent "$1" || die "$1 does not answer"
@@ -761,7 +776,7 @@ disk() { # DISK
 			# No other disk to copy from: an empty area, which can at least hold settings and updates
 			echo "$AREA_MAGIC" | $BB dd of="$T/zero" conv=notrunc 2> /dev/null
 			disk_put "$1" "$HEAD" "$SLOT_a" "$T/zero" "name of the area"
-			[ "$WRITE" != 1 ] || $BB rm -f $NO_AREA
+			place_made "$1"
 			return
 		fi
 		disk_get "$FROM" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) > "$T/set"
@@ -771,7 +786,7 @@ disk() { # DISK
 	for s in a b; do copy_slot "$FROM" "$1" $s; done
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
-	[ "$WRITE" != 1 ] || $BB rm -f $NO_AREA
+	place_made "$1"
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }
@@ -811,6 +826,8 @@ esac
 # What was written after the last marker. "spare" ends with one
 [ "$WRITE" != 1 ] || case $1 in
 good | write | try | follow | rescue) fresh $DISKS ;;
-disk) fresh $DISKS "$2" ;;
+disk)
+	fresh $DISKS "$2"
+	[ -z "${DISK_SEQ:-}" ] || save_there ;;
 esac
 exit 0

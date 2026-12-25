@@ -4734,6 +4734,32 @@ def old_mark(s):
     check(has() == [True, True], f"disk 1 has lost files: {n.sh('ls -la /srv/data/Files')}")
 
 
+@test("The NAS is restarted while a new disk gets its copy of the system: it gets it afterwards, with the newest settings, and can start the NAS alone")
+def copy_broken_off(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    new = s.disk("new.img")
+    s.boot([s.a, new])
+    s.up()
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    s.synced()
+    # As it is before the last steps: the system is there, but not the name of the area and not the markers. See boot/layout.conf
+    n.sh("dd if=/dev/zero of=/dev/sdb bs=512 seek=1966080 count=64 conv=notrunc,fsync 2> /dev/null")
+    n.reboot()
+    s.boot([s.a, new])
+    s.up()
+    n.sh("echo newest > /etc/feather/some-setting; " + KEEP)
+    check("sdb" not in n.sh("/usr/lib/feather/boot-ctl armed"), "the new disk can start the NAS already, so this shows nothing")
+    check(n.wait(lambda: "sdb" in n.sh("/usr/lib/feather/boot-ctl armed"), 240, 3), f"the new disk never gets the system: {n.sh('dmesg | tail -20')}")
+    time.sleep(10)
+    n.kill()
+    check(n.start(disks=[None, new]) != "QTS", "the new disk cannot start the NAS")
+    s.up()
+    check(n.sh("cat /etc/feather/some-setting") == "newest", "the new disk has older settings")
+
+
 @test("Newer settings wait for a restart: no data area is made or taken until then")
 def late_area(s):
     n = s.fresh("latearea")
