@@ -609,7 +609,7 @@ def browser_claim(n, by_button):
     return b
 
 
-def browser_disks(n, b, disks, way="safe"):
+def browser_disks(n, b, disks, way="safe", word="ERASE"):
     """And the rest: name, look, disks, the first folder"""
     b.do("name", "wohnzimmer")
     if page_look(n):
@@ -621,7 +621,11 @@ def browser_disks(n, b, disks, way="safe"):
     check(token, f"plan: {j}")
     code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", token.group(1)), ("a", "erase"), ("s", "")])
     check(not j.get("ok"), "the wrong word was accepted")
-    b.do("disks", "create", token.group(1), "ERASE", secret="")
+    if word != "ERASE":  # the old files are still there: one word is not enough
+        code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", token.group(1)), ("a", "ERASE"), ("s", "")])
+        check(word in json.dumps(j) and not j.get("ok"), f"erased with one word: {code} {j}")
+        token = re.search(r'token\W+([0-9a-f]{8,})', json.dumps(b.do("disks", "plan", way, *disks)))
+    b.do("disks", "create", token.group(1), word, secret="")
     check(n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 300, 3), f"no data area: {b.ask('/api/live')} {n.ssh('dmesg | tail -20')}")
     check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 120, 2), f"{b.ask('/api/live')}")
     b.do("share", "add", "Our photos", "robin=write")
@@ -3012,8 +3016,11 @@ def install_again(s):
     check("image b stays" in out and "image b is gone" not in out, f"after an update: {out}")
 
     # Everything new, with the commands of the guide
-    clean = new_beginning()
-    # Not with two separate disks: the page would find the files of the first one only, and offer to erase the other one
+    text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
+    clean = re.search(r"```sh\n([^`]*?settings forget[^`]*)```", text)
+    check(clean, "the guide has no commands for a new beginning")
+    clean = clean.group(1).strip()
+    # Not with two separate disks: "Keep my files" opens both again, but nobody has tried that on a real NAS
     for mode in ("separate", "stripe"):
         n.sh(f"cp /etc/feather/data.conf /run/data.conf; sed -i 's/^mode=.*/mode={mode}/' /etc/feather/data.conf")
         out = n.ssh(clean)
@@ -3038,7 +3045,7 @@ def install_again(s):
     check(d["data"] == "none" and [x["state"] for x in d["disks"]] == ["feather", "feather"], f"the page would not ask about the old files: {d}")
     b = browser_claim(n, by_button=True)
     check("Our photos" not in json.dumps(b.ask("/api/state")[1]), "the old folder is still shared")
-    browser_disks(n, b, ["sda", "sdb"])
+    browser_disks(n, b, ["sda", "sdb"], word="ERASE MY FILES")
     n.smb("get first.bin back.bin", user=f"robin%{PW}", share="Our photos")
     check(n.code != 0, "the old file is still there")
     first_file(n)
