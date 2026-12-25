@@ -35,6 +35,7 @@ wait)
 	ccache -s
 	;;
 pack)
+	[ "$KERNEL_SRC" = "$WORK/${KERNEL_SRC##*/}" ] && [ "$KERNEL_BUILD" = "$WORK/${KERNEL_BUILD##*/}" ] && [ "$KERNEL_QEMU" = "$WORK/${KERNEL_QEMU##*/}" ] || failed "Kernels" "their folders are not directly in $WORK"
 	# Of the source only what make, Kconfig and the scripts read themselves, and what the build has used: the .cmd files have the
 	# names. That is a tenth. tar keeps the times, so make finds everything finished. If a file were missing here, make
 	# would stop or compile again, never leave something out. Some names in them lead through a link to a folder. tar cannot
@@ -47,7 +48,6 @@ pack)
 		find include scripts usr init certs arch/arm -type f ! -name '*.dts*'
 		find "$KERNEL_BUILD" "$KERNEL_QEMU" -name '.*.cmd' -exec cat {} + | grep -oE "$KERNEL_SRC/[^ )\\:;\"']+" | sort -u | xargs realpath -mq --relative-to=. | while IFS= read -r f; do [ ! -f "$f" ] || echo "$f"; done
 	) | sed 's|^\./||' | sort -u | sed "s|^|${KERNEL_SRC##*/}/|" > "$list"
-	[ "$KERNEL_SRC" = "$WORK/${KERNEL_SRC##*/}" ] && [ "$KERNEL_BUILD" = "$WORK/${KERNEL_BUILD##*/}" ] && [ "$KERNEL_QEMU" = "$WORK/${KERNEL_QEMU##*/}" ]
 	tar -C "$WORK" -I 'zstd -3 -T0' -cf "$2" --files-from="$list" "${KERNEL_BUILD##*/}" "${KERNEL_QEMU##*/}"
 	echo "$(wc -l < "$list") files of the source, $(($(stat -c %s "$2") / 1000000)) MB" >&2
 	rm "$list"
