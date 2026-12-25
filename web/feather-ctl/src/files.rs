@@ -1193,7 +1193,7 @@ impl Mover<'_> {
                 }
             }
         }
-        self.told(join(to.1, &now), join(from.1, name), s.ino)?;
+        self.told(join(to.1, &now), join(from.1, name), s.id())?;
         Ok((now, false))
     }
 
@@ -1307,7 +1307,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
     for p in all.chunks(3) {
         let new = if p[1].is_empty() { &p[0] } else { &p[1] };
         // Something else may have this name by now
-        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.ino.to_string().as_bytes() == p[2]);
+        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.id().to_string().as_bytes() == p[2]);
         let r = if same { m.all((&from, path), &p[0], (&into, home), new, &mut used).map(drop) } else { Err(GONE.into()) };
         left(m.t, &mut asked, &p[0], r)?;
     }
