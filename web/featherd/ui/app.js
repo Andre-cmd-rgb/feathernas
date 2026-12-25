@@ -2144,6 +2144,7 @@ async function upload(items, at = begin()) {
   for (const x of items) if (x.how !== 'skip') {
     x.key = [...x.dir, x.name].join('/').toLowerCase();
     if (up.mine.get(x.key) >= began) x.how = 'both';
+    x.before = up.mine.get(x.key);
     up.mine.set(x.key, Infinity);
     up.list.push(x);
   }
@@ -2164,7 +2165,8 @@ async function upload(items, at = begin()) {
     if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
   const rest = up.list.length;
-  for (const x of up.list) up.mine.delete(x.key);
+  // They were not sent. But another one with the same name may have been, before
+  for (const x of up.list.reverse()) if (up.mine.get(x.key) === Infinity) { if (x.before === undefined) up.mine.delete(x.key); else up.mine.set(x.key, x.before); }
   up.list = [];
   up.xhr = null;
   b.end();
