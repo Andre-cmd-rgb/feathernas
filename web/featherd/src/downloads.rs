@@ -247,6 +247,7 @@ pub fn is_complete(t: &Json) -> bool {
     number(t, "size_when_done") > 0 && number(t, "left_until_done") == 0 && !matches!(number(t, "status"), 1 | 2)
 }
 
+const MOVED: &str = "It was moved or deleted. The NAS still has all that it has loaded: choose a folder, and it gets there once more. Or remove it.";
 const REFUSED: &str = "The disk did not take it. Look at the page Disks.";
 
 /// Why Transmission has stopped one, for the log. It says "Couldn't get 'NAME': REASON (NUMBER)" or only REASON, and names of
@@ -339,6 +340,9 @@ impl Moment {
         // It is checked, and what is missing is loaded again. Until the disk has taken all of it, that is the thing to know
         if error.is_empty() && e.fault > 0 && !ready {
             error = format!("{REFUSED} The NAS checks what is there, and loads the rest again.");
+        }
+        if e.gone && !ready {
+            error = MOVED.into();
         }
         // With a link, the NAS adds it again by itself
         if t.is_none() && !ready && !e.can_wait() && self.torrents.is_some() && error.is_empty() {
@@ -582,6 +586,8 @@ mod tests {
     /// Until the disk has taken all of it, the page says so, whatever goes on
     #[test]
     fn a_disk_that_did_not_take_it() {
+        let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"taken","gone":true}}]"#), &format!(r#"[{{"hash_string":"{A}","status":0,"size_when_done":10}}]"#));
+        assert!(matches!(&states(&m)[0], (s, e) if s == "problem" && e.starts_with("It was moved or deleted.")));
         for (stage, status, left, fault, want) in [("loading", 2, 0, 1, "problem"), ("loading", 4, 5, 1, "problem"), ("taking", 6, 0, 1, "problem"), ("taking", 6, 0, 0, "moving"), ("ready", 6, 0, 0, "shared")] {
             let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"{stage}","check":{},"fault":{fault}}}]"#, status == 2), &format!(r#"[{{"hash_string":"{A}","status":{status},"size_when_done":10,"left_until_done":{left}}}]"#));
             let (state, error) = states(&m).remove(0);

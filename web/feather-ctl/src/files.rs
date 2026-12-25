@@ -452,7 +452,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::Look => {
             let s = if path.is_empty() { stat_open(&root)? } else { root.dir(up)?.stat(name)? };
             t.say(&Say::Entry(entry(name, &s).ok_or(GONE)?), None)?;
-            Ok(s.ino.to_be_bytes().to_vec())
+            Ok(s.id().to_be_bytes().to_vec())
         }
         Word::List => list(&root.dir(path)?, path.is_empty(), t).and(nothing),
         Word::Count => {
@@ -1000,7 +1000,7 @@ impl Mover<'_> {
                 },
             }
         };
-        self.told(join(to.1, &now), join(from.1, name), s.ino)?;
+        self.told(join(to.1, &now), join(from.1, name), s.id())?;
         Ok((now, false))
     }
 
@@ -1103,7 +1103,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
     for p in all.chunks(3) {
         let new = if p[1].is_empty() { &p[0] } else { &p[1] };
         // Something else may have this name by now
-        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.ino.to_string().as_bytes() == p[2]);
+        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.id().to_string().as_bytes() == p[2]);
         let r = if same { m.all((&from, path), &p[0], (&into, home), new, &mut used).map(drop) } else { Err(GONE.into()) };
         left(m.t, &mut asked, &p[0], r)?;
     }
@@ -1186,84 +1186,196 @@ impl Placer<'_> {
     }
 }
 
-/// The bytes of all files in it, and whether one of them has a second name somewhere
+/// The bytes of all files in it, and whether each of them has a second name somewhere
 fn weight(d: &Dir, name: &[u8], depth: usize) -> io::Result<(u64, bool)> {
     let s = d.stat(name)?;
     if !s.is_dir() || depth > 60 {
         return Ok(if s.is_file() { (s.size, s.links > 1) } else { (0, false) });
     }
-    let (below, mut inside, mut sum) = (d.dir(name)?, vec![], (0, false));
-    names(&below, |_, n| {
-        inside.push(n.to_vec());
-        true
-    })?;
-    for n in inside {
-        let (size, given) = weight(&below, &n, depth + 1)?;
-        sum = (sum.0 + size, sum.1 | given);
-    }
-    Ok(sum)
+    let below = d.dir(name)?;
+    all_names(&below)?.iter().try_fold((0, true), |sum, n| {
+        let (size, given) = weight(&below, n, depth + 1)?;
+        Ok((sum.0 + size, sum.1 && given))
+    })
 }
 
-/// What has this number in a folder
-fn by_number(d: &Dir, ino: u64) -> io::Result<Option<Name>> {
-    let mut buf = vec![0; PORTION];
-    d.rewind()?;
-    while let Some(v) = d.next(&mut buf)? {
-        if let Some((_, _, n)) = v.iter().find(|i| i.0 == ino) {
-            return Ok(Some(n.to_vec()));
+fn all_names(d: &Dir) -> io::Result<Vec<Name>> {
+    let mut all = vec![];
+    names(d, |_, n| {
+        all.push(n.to_vec());
+        true
+    })?;
+    Ok(all)
+}
+
+/// Whether every file of `a` is in `b` as well, with the same name and as long
+fn has_all(a: &Dir, name: &[u8], b: &Dir, other: &[u8], depth: usize) -> io::Result<bool> {
+    let (s, o) = (a.stat(name)?, match b.stat(other) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        o => o?,
+    });
+    if !s.is_dir() || depth > 60 {
+        return Ok(s.is_file() && o.is_file() && s.size == o.size);
+    }
+    if !o.is_dir() {
+        return Ok(false);
+    }
+    let (a, b) = (a.dir(name)?, b.dir(other)?);
+    for n in all_names(&a)? {
+        if !has_all(&a, &n, &b, &n, depth + 1)? {
+            return Ok(false);
         }
     }
-    Ok(None)
+    Ok(true)
+}
+
+/// Looks for exactly this file or folder (`Stat::id`), whatever its name is now
+struct Seeker(u64, Option<Name>);
+
+impl Seeker {
+    /// In one folder. The upper half is what the folder itself says about each, so hardly any has to be asked
+    fn here(&self, d: &Dir, mut below: Option<&mut Below>) -> Do<Option<Name>> {
+        let mut buf = vec![0; PORTION];
+        d.rewind()?;
+        while let Some(v) = d.next(&mut buf)? {
+            for (ino, kind, n) in v {
+                if self.0 != 0 && ino as u32 == (self.0 >> 32) as u32 && d.stat(n).is_ok_and(|s| s.id() == self.0) {
+                    return Ok(Some(n.to_vec()));
+                }
+                if let Some(b) = below.as_mut().filter(|_| is_folder(d, kind, n)) {
+                    b.push(n)?;
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Visitor for Seeker {
+    fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
+        self.1 = self.here(d, Some(below))?.map(|n| join(path, &n));
+        // Nothing else is of interest then
+        if self.1.is_some() { Err(Fail::Stopped) } else { Ok(()) }
+    }
+}
+
+/// The same in the whole shared folder. Only for what is not where it was
+fn seek(root: &Dir, id: u64) -> Do<Option<Name>> {
+    let mut s = Seeker(id, None);
+    if id == 0 {
+        return Ok(None);
+    }
+    match tour(root, &mut s) {
+        Err(e) if s.1.is_none() => Err(e),
+        _ => Ok(s.1),
+    }
 }
 
 /// `a`: the number of a torrent whose files belong to us now, and a `step`. A folder gets its real name only when everything is in it, so
 /// nobody ever sees half of one, also not after a power cut
 fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
-    let path = &a.path[..];
-    if in_bin(path) {
+    let mut path = a.path.clone();
+    if in_bin(&path) {
         return Err("Nothing can be loaded into the recycle bin.".into());
     }
-    let id = a.names.first().and_then(|i| std::str::from_utf8(i).ok()).filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
+    let text = |i: usize| a.names.get(i).and_then(|n| std::str::from_utf8(n).ok());
+    let id = text(0).filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
+    let which: u64 = text(1).and_then(|n| n.parse().ok()).unwrap_or(0);
     let way = crate::torrents::way(env).ok_or(DAMAGED)?;
-    let answer = |ino: u64, name: &[u8]| Ok([&ino.to_be_bytes()[..], name].concat());
-    // We may go through the folder above, but not look into it
-    let from = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes())?;
-    let into = root.dir(path)?;
     let part = format!(".feather-{}", &id[..16]).into_bytes();
-    let clean = |t: &mut Talk| match into.stat(&part) {
-        Ok(_) => Cleaner { t, sum: Sum::default(), news: News(Instant::now()) }.gone(&into, &part),
-        Err(_) => Ok(()),
+    let answer = |what: u64, dir: u64, path: &[u8], name: &[u8]| Ok([&what.to_be_bytes()[..], &dir.to_be_bytes(), path, b"\0", name].concat());
+
+    // The folder, also with another name or in another place
+    let other = |e: &io::Error| !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP));
+    let same = |d: &Dir| stat_open(d).is_ok_and(|s| s.id() == which);
+    let mut into = match root.dir(&path) {
+        Ok(d) if which == 0 || same(&d) => Some(d),
+        Err(e) if which == 0 || other(&e) => return Err(e.into()),
+        _ => match seek(root, which)? {
+            Some(p) => {
+                path = p;
+                Some(root.dir(&path)?).filter(same)
+            }
+            None => None,
+        },
     };
-    if a.flag == step::UNDO {
-        let there = if a.number == 0 { None } else { by_number(&into, a.number)? };
-        if there.is_some_and(|n| n != part) {
-            return answer(a.number, b"");
+    if a.flag == step::WHERE {
+        let dir = into.as_ref().map_or(Ok(0), |d| stat_open(d).map(|s| s.id()))?;
+        // Without the time of birth nobody could find it again
+        return if dir == 0 { Err(DAMAGED.into()) } else { answer(0, dir, &path, b"") };
+    }
+    let clean = |into: &Dir, t: &mut Talk| -> Do<()> {
+        if into.stat(&part).is_ok() {
+            Cleaner { t, sum: Sum::default(), news: News(Instant::now()) }.gone(into, &part)?;
+            into.sync()?;
         }
-        clean(t)?;
-        into.sync()?;
-        return answer(0, b"");
+        Ok(())
+    };
+    // The owner has thrown the folder away, and what lies hidden in it is ours
+    if let Some(d) = into.take_if(|_| in_bin(&path)) {
+        clean(&d, t)?;
+        path = a.path.clone();
     }
+    // What `MAKE` has made: in the folder, or wherever somebody has put it since
+    let found = match &into {
+        Some(d) if a.number != 0 => Seeker(a.number, None).here(d, None)?,
+        _ => None,
+    };
+    let moved = if a.number != 0 && found.is_none() { seek(root, a.number)? } else { None };
+    if a.flag == step::UNDO {
+        if moved.is_some() || found.is_some_and(|n| n != part) {
+            return answer(a.number, which, &path, b"");
+        }
+        if let Some(d) = &into {
+            clean(d, t)?;
+        }
+        return answer(0, which, &path, b"");
+    }
+
+    // We may go through the folder above, but not look into it
+    let from = match Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes()) {
+        // It is gone already
+        Err(e) if a.flag == step::CHECK && !other(&e) => return answer(1, which, &path, b""),
+        d => d?,
+    };
     // A torrent is one file, or one folder with everything in it
-    let mut name = None;
-    names(&from, |_, n| name.replace(n.to_vec()).is_none())?;
-    let name = name.ok_or(GONE)?;
-    if a.flag == step::NAME {
-        let done = match by_number(&into, a.number)? {
-            // A download that is called like the recycle bin gets a number, as if there was one
-            Some(n) if n == part => Used::new(&into, true)?.free(&name, |n| {
-                if path.is_empty() && changeable(n).is_err() {
-                    return Err(io::Error::from_raw_os_error(libc::EEXIST));
-                }
-                into.rename(&part, &into, n)
-            })?,
-            Some(n) => n,
-            // It had its name already, and somebody has moved it since
-            None if weight(&from, &name, 0)?.1 => return answer(a.number, &name),
-            None => return answer(0, b""),
+    let name = all_names(&from)?.pop().ok_or(GONE)?;
+    let given = || weight(&from, &name, 0).map(|w| w.1);
+    if a.flag == step::CHECK {
+        let all = given()? || match (&moved, found.zip(into)) {
+            (Some(p), _) => has_all(&from, &name, &root.dir(split(p).0)?, split(p).1, 0)?,
+            (_, Some((n, d))) => has_all(&from, &name, &d, &n, 0)?,
+            _ => return answer(0, which, &path, b""),
         };
-        into.sync()?;
-        return answer(a.number, &done);
+        return answer(if all { 1 } else { 2 }, which, &path, b"");
     }
+    if a.flag == step::NAME {
+        let done = match (found.zip(into), moved) {
+            (Some((n, d)), _) if n == part => {
+                // A download that is called like the recycle bin gets a number, as if there was one
+                let n = Used::new(&d, true)?.free(&name, |n| {
+                    if path.is_empty() && changeable(n).is_err() {
+                        return Err(io::Error::from_raw_os_error(libc::EEXIST));
+                    }
+                    d.rename(&part, &d, n)
+                })?;
+                d.sync()?;
+                n
+            }
+            (Some((n, _)), _) => n,
+            // In the recycle bin it is where the owner wants it
+            (_, Some(p)) if !in_bin(&p) => {
+                path = split(&p).0.to_vec();
+                split(&p).1.to_vec()
+            }
+            (_, Some(_)) => name,
+            // On this disk every file of it still has a second name, but not in this shared folder
+            _ if given()? => name,
+            _ => return answer(0, 0, b"", b""),
+        };
+        return answer(a.number, which, &path, &done);
+    }
+    let Some(into) = into else { return answer(0, 0, b"", b"") };
     let copy = stat_open(&from)?.dev != stat_open(&into)?.dev;
     if copy && t.is_stopped() {
         return Err(Fail::Stopped);
@@ -1274,7 +1386,7 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         return Err(NO_SPACE.into());
     }
     // From a time when the power failed
-    clean(t)?;
+    clean(&into, t)?;
     let mut p = Placer { t, news: News(Instant::now()), sum: Sum::default(), copy };
     let r = if s.is_dir() {
         into.mkdir(&part, NEW_FOLDER)?;
@@ -1285,11 +1397,11 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Err(DAMAGED.into())
     };
     if let Err(e) = r {
-        let _ = clean(p.t);
+        let _ = clean(&into, p.t);
         return Err(e);
     }
     into.sync()?;
-    answer(into.stat(&part)?.ino, b"")
+    answer(into.stat(&part)?.id(), which, &path, b"")
 }
 
 // --- Uploads ----------------------------------------------------------------------------------
