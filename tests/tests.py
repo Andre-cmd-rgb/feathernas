@@ -4545,13 +4545,6 @@ def torn_on_both(s):
         wish = lambda: n.ssh("ls /etc/feather/compare 2> /dev/null") != ""
         if not what.startswith("a power cut"):
             check(wish(), f"{what}: nobody wants to compare them: {notes(n)}")
-        if what == "a normal restart":  # and one more in the middle of the comparison: it begins again
-            n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min")
-            check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
-            n.reboot()
-            s.boot([s.a, s.b])
-            s.up()
-            check(wish(), f"{what}: forgotten in the middle")
         if not what.startswith("a power cut"):
             check(n.wait(lambda: not wish() and s.status()["action"] == "idle", 600, 3), f"{what}: it does not come to its end: {s.status()} {alerts(n)}")
         # What the comparison finds is evened out and compared again
@@ -4559,6 +4552,19 @@ def torn_on_both(s):
         n.reboot()
         now = parts()
         check(now[0] == now[1], f"{what}: the two disks hold different content, and nobody says so")
+        if what == "a normal restart":  # a restart in the middle of such a comparison: it begins again
+            s.boot([s.a, s.b])
+            s.up()
+            s.synced()
+            n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min; : > /etc/feather/compare")
+            check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
+            time.sleep(25)
+            check(s.status()["action"] == "check" and wish(), f"{what}: taken back before the end: {s.status()}")
+            n.reboot()
+            s.boot([s.a, s.b])
+            s.up()
+            check(n.wait(lambda: not wish(), 600, 3) and n.sh("cat /sys/block/md0/md/last_sync_action") == "check", f"{what}: forgotten in the middle: {s.status()}")
+            n.reboot()
         # For the next round, the text to look for
         s.boot([s.a, s.b])
         s.up()
@@ -4599,7 +4605,7 @@ def large_file(s):
 
 @test("The power fails while something reaches only one of the two disks, and the other one is missing at the next start: later both have the same")
 def cut_one_missing(s):
-    """md forgets at a start with one disk what was just being written. kernel/patches/fixes/0026"""
+    """md forgets at a start with one disk what was just being written. kernel/patches/fixes/0028"""
     n = s.mirror()
     s.synced()
     large_file(s)
@@ -4672,9 +4678,9 @@ def single_to_mirror(s):
     s.up()
     check(s.status()["mode"] == "single", f"{s.status()}")
     # The power fails a moment earlier: the new one has its note, but the mirror does not count two yet
-    n.sh("cp /usr/sbin/mdadm /run/real-mdadm; printf '#!/bin/sh\\n[ \"$1\" != --grow ] || exec sleep 600\\nexec /run/real-mdadm \"$@\"\\n' > /run/held-mdadm; chmod 755 /run/held-mdadm; "
+    n.sh("cp $(which mdadm) /run/real-mdadm; printf '#!/bin/sh\\n[ \"$1\" != --grow ] || exec sleep 600\\nexec /run/real-mdadm \"$@\"\\n' > /run/held-mdadm; chmod 755 /run/held-mdadm; "
          "mount --bind /run/held-mdadm $(readlink -f $(which mdadm)); /usr/lib/feather/disks replace sdb > /dev/null 2>&1 &")
-    check(n.wait(lambda: belong(*disks) and "--grow" in n.sh("ps"), 120, 1), f"{s.status()} {n.sh('ps | grep mdadm; cat /proc/mdstat')}")
+    check(n.wait(lambda: belong(*disks) and "sleep 600" in n.sh("ps"), 120, 1), f"{s.status()} {n.sh('ps | grep mdadm; cat /proc/mdstat')}")
     n.sh("sync -f /srv/data")
     n.kill()
     n.start(image=s.image, settings="flash", disks=disks)
