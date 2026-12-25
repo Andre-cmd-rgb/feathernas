@@ -44,7 +44,8 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 7. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
    page is there, anybody in your network can erase the disks **without a password**. So install featherNAS with a
    cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear
-   during the installation, when no disk with featherNAS is in the NAS, and when you ask for it.
+   during the installation, when you ask for it, when no disk with featherNAS is in the NAS, and when the start program cannot
+   read one, for example because it is dying. Then it comes back at every start: pull out the dying disk.
 8. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
    it, it takes the featherNAS disk for a new one and erases it without asking.
    [Wipe the old disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).

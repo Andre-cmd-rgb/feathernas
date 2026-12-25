@@ -2054,9 +2054,15 @@ def install_again(s):
 
     # Everything new, with the commands of the guide
     text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
-    clean = re.search(r"```sh\n(rm -rf /etc/feather/.*?)```", text, re.S)
+    clean = re.search(r"```sh\n([^`]*?rm -rf /etc/feather/[^`]*)```", text)
     check(clean, "the guide has no commands for a new beginning")
-    n.ssh(clean.group(1).strip())
+    clean = clean.group(1).strip()
+    # Not with two separate disks: the page would find the files of the first one only, and offer to erase the other one
+    for mode in ("separate", "stripe"):
+        n.sh(f"cp /etc/feather/data.conf /run/data.conf; sed -i 's/^mode=.*/mode={mode}/' /etc/feather/data.conf")
+        out = n.ssh(clean)
+        check(out == "" and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l; mv /run/data.conf /etc/feather/data.conf") == "2", f"{mode}: something was done: {out}")
+    n.ssh(clean)
     check(n.ended() == "reset", "no restart")
     s.again(disks)
     check(n.sh("cat /etc/hostname; ls /etc/ksmbd/ksmbdpwd.db 2> /dev/null || true") == "feathernas", "the old name or the old people are still there")

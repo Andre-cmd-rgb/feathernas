@@ -49,7 +49,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   was started again. They come without the red light. A few stay until you have read them.
 - File sharing, the page and the list of files are started again when they hang.
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
-  for it, or when you pull out both disks. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
+  for it, when you pull out both disks, or when the start program cannot read a disk because it is dying. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
   [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas). A minute after the first confirmation the NAS
   also stores a second copy of its system.
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
