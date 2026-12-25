@@ -403,7 +403,7 @@ dialog form { display: flex; flex-direction: column; min-height: 0; }
 .menu { margin: 0; inset: auto; width: max-content; min-width: 12rem; max-width: calc(100vw - 1rem); padding: .2858rem; border-radius: .5715rem; }
 .menu[open] { animation: grow var(--fast) var(--ease); }
 dialog.menu::backdrop { background: none; }
-.menu > b { display: none; }
+.menu > b { display: none; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 [role=listbox] { overflow: auto; overscroll-behavior: contain; }
 .menu [role=option] { display: flex; align-items: flex-start; gap: .75rem; padding: .4286rem .8572rem .4286rem .7143rem; border-radius: .2858rem; outline: none; }
 .menu [role=option]:focus, .menu button:focus { background: var(--fill); }
@@ -637,7 +637,10 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: .2858rem 0 .2858rem .2858rem; outline: none; user-select: none; -webkit-user-select: none; }
 /* Name, when, how large, and who only where it differs. The numbers stand near the names, on every screen */
-.file { --cols: 1.2858rem minmax(0, 1fr) 7.5rem 5rem minmax(0, 13rem); display: grid; grid-template-columns: var(--cols); align-items: center; gap: 0 .8572rem; height: 2.5715rem; padding: 0 .8572rem; border-radius: .2858rem; }
+.file { --cols: 1.2858rem minmax(0, 1fr) 8rem 5rem minmax(0, 13rem); display: grid; grid-template-columns: var(--cols); align-items: center; gap: 0 .8572rem; height: 2.5715rem; padding: 0 .8572rem; border-radius: .2858rem; }
+/* No folder with rules of its own here: the names get that room */
+.same .file, .same.file { --cols: 1.2858rem minmax(0, 48rem) 8rem 5rem; }
+.same .who { display: none; }
 .first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(14.5rem, 1fr); }
 /* Who can open it is never cut: 14.5 rem are "Everybody, without a password". The address gives way first */
 @media (max-width: 1535px) { .first .file, .first.file { --cols: 1.2858rem minmax(14rem, 2fr) minmax(0, 3fr) 14.5rem; } }
@@ -650,6 +653,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .file .size { text-align: right; }
 .file .size + .who { margin-left: 1.5rem; }
 .file .where { display: flex; align-items: center; gap: .2858rem; }
+.file .who .pic { display: none; }
 .list .file:hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .list .file[aria-selected=true] { background: color-mix(in srgb, var(--pick) 82%, var(--card)); }
 .file[aria-selected=true] small { color: var(--text); }
@@ -873,12 +877,16 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   /* No side part for what is selected: the menu of a row has it */
   .split { grid-template-columns: minmax(0, 1fr); }
   .split > .side { display: none; }
-  .file { --cols: 1.2858rem minmax(0, 1fr) 7.5rem 5rem minmax(0, 9rem) var(--tall); padding-right: .2858rem; }
+  .file { --cols: 1.2858rem minmax(0, 1fr) 8rem 5rem minmax(0, 9rem) var(--tall); padding-right: .2858rem; }
+  .same .file, .same.file { --cols: 1.2858rem minmax(0, 1fr) 8rem 5rem var(--tall); }
   .first .file, .first.file { --cols: 1.2858rem minmax(0, 1fr) minmax(14.5rem, 1fr) var(--tall); }
   .file .dots { display: inline-flex; }
   .file .where { display: none; }
 }
 @media (min-width: 700px) and (max-width: 1199px) {
+  /* There is no panel that shows the whole name */
+  .menu.about { max-width: 24rem; }
+  .menu.about > b { display: block; padding: .4286rem .7143rem; }
   .shell { --rail: 12rem; gap: 0 1.25rem; padding: 0 1.25rem; }
   .two:not(.people) { grid-auto-rows: max-content; }
   .two > :last-child:not(:first-child), .home .storage { border-left: 0; border-top: 1px solid var(--hair); }
@@ -888,8 +896,13 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .folders .first .file { --cols: 1.2858rem minmax(0, 2fr) minmax(0, 3fr) 14.5rem; }
   .folders .file .where { display: flex; }
 }
-/* No room for the address: only its sign is left */
+/* No room for the address: only its sign is left. The same for who can use a folder inside, so that one can read the names */
 @media (min-width: 700px) and (max-width: 899px) {
+  .file { --cols: 1.2858rem minmax(0, 1fr) 8rem 4.2rem 1.2858rem var(--tall); gap: 0 .5715rem; }
+  .same .file, .same.file { --cols: 1.2858rem minmax(0, 1fr) 8rem 4.2rem var(--tall); }
+  .files :not(.first) > div > .file .who { display: flex; margin: 0; text-overflow: clip; }
+  .files :not(.first) > div > .file .who .pic { display: block; }
+  .files .heads:not(.first) .who { visibility: hidden; }
   .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 14.5rem; }
   .folders .where code { display: none; }
 }

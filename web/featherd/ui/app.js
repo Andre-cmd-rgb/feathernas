@@ -510,7 +510,7 @@ function pick(title, options, value) {
 // A menu: `list` is [text, what it does, key, sign]. `from` has the focus afterwards, `at` is where it opens
 function menu(title, list, from, at) {
   const items = list.map(([t, go, key, sign]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, sign && pic(sign), t, key && h('small', {}, key)));
-  const d = h('dialog', { class: 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
+  const d = h('dialog', { class: at.about ? 'menu about' : 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
     const k = items.indexOf(document.activeElement), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: -1 }[e.key];
     if (to === undefined) return;
     e.preventDefault();
@@ -1599,6 +1599,7 @@ function drawFiles() {
   } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
   heads.classList.toggle('first', top);
   listBox.classList.toggle('first', top);
+  for (const x of [heads, listBox]) x.classList.toggle('same', !top && !rows.some(whoSays));
   fill(heads, h('span'), col(1, 'Name'), top ? h('small', { class: 'where' }, 'Address') : [col(2, 'Changed', 'when'), col(3, 'Size', 'size')], h('small', { class: 'who' }, rows.some(whoSays) && 'Who can use it'), h('span', { class: 'dots' }));
   const dirs = rows.filter(r => r[0] !== 'f').length, files = rows.length - dirs, free = freeHere();
   // The empty list stays: it may have the focus while a folder is read
@@ -1623,7 +1624,7 @@ function drawRows() {
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(r[1])),
     r[0] === 's' ? h('small', { class: 'where' }, h('code', {}, address(r[1])), copySign(address(r[1]))) : [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, r[0] === 'f' && bytes(r[3]))],
-    h('small', { class: 'who' }, whoSays(r)),
+    h('small', { class: 'who' }, whoSays(r) && [pic('people'), whoSays(r)]),
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(r[1]) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
   const real = rowsBox.firstChild?.getBoundingClientRect().height;
@@ -1766,7 +1767,7 @@ function rowMenu(i, at) {
   if (!list.length || !at) return;
   const x = at.clientX ?? at.left + 40, y = at.clientY ?? at.bottom;
   listBox.focus();
-  menu(all.length === 1 ? safe(all[0][1]) : all.length ? all.length + ' selected' : 'Folder', list, listBox, { left: x, right: x, top: y, bottom: y, width: 0 });
+  menu(all.length === 1 ? safe(all[0][1]) : all.length ? all.length + ' selected' : 'Folder', list, listBox, { left: x, right: x, top: y, bottom: y, width: 0, about: all.length });
 }
 
 function chooseFiles() {
