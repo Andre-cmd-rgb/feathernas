@@ -243,7 +243,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   - a damaged file system on which neither the disk nor the kernel finds a mistake, such as a folder on FAT that somebody has cut off
   - a stick that says that all is well and gives wrong data
 - **Space:** first everything is counted. If it does not fit, nothing is copied. The number of files counts as well: the data area has room for one per 256 KB. 2 % of the disk, at most 4 GB, always stay free.
-- **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). FAT, exFAT, NTFS, ext4, and each partition.
+- **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). Linux alone would only warn, and FAT freed a
+  folder that it could not read, so this needs [two patches](../kernel/patches/README.md#usb-sticks-are-only-read). FAT, exFAT, NTFS, ext4, and each partition.
   Links and devices are skipped, and the page says how many. So are the folders at its top that Windows and macOS keep for themselves, and an empty
   `lost+found`. At most 32 file systems at once, the rest is named. A partition that cannot be read is named, unless it is empty or of a kind that systems make for
   themselves (`feather-tool idle`: Microsoft reserved, EFI, Apple boot, swap and the like).
