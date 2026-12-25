@@ -22,9 +22,16 @@ pub fn set(env: &Env) -> Set {
     Set::parse(&env.read(CONF).unwrap_or_default())
 }
 
-/// Which way torrents go now, if the owner has chosen one
+/// Whether the page shows downloads before the owner has chosen a way. Only as long as every case of `tests/vpn/leaks.py` passes
+pub const CHOICE: bool = false;
+
+/// Which way torrents go now, if the owner has chosen one. A file that is damaged never opens the way without a VPN
 pub fn way(env: &Env) -> Option<Way> {
-    Way::parse(env.read(NETWORK).as_deref())
+    match fs::read(env.path(NETWORK)) {
+        Ok(t) => Way::parse(Some(&String::from_utf8_lossy(&t))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(Way::Vpn),
+    }
 }
 
 /// The folder of this way, and nothing without one
@@ -55,7 +62,7 @@ fn text(all: &[Entry]) -> Json {
 }
 
 pub fn publish(env: &Env) -> Res<()> {
-    if !crate::world::CHOICE && way(env).is_none() {
+    if !CHOICE && way(env).is_none() {
         // For the page this is a system without downloads
         return env.publish(PUBLIC, "null");
     }
@@ -423,7 +430,7 @@ pub fn enter(env: &Env) -> Res<String> {
     // If the NAS runs out of memory, this one goes first
     let _ = fs::write("/proc/self/oom_score_adj", "800");
     // The network that belongs to the choice of the owner, or nothing starts
-    crate::world::enter(env)?;
+    crate::vpn::world::enter(env)?;
     let settings = settings(&set(env), way(env).ok_or("Choose first how torrents should go out.")?);
     let own = [("/state/settings.json", &settings[..])];
     let world = World { root: env.path(torrents::WORLD), uid, gid, files: 512, memory: 160 << 20, own: &own };

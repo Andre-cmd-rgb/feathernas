@@ -1171,7 +1171,7 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
         return Err("Nothing can be loaded into the recycle bin.".into());
     }
     let id = std::str::from_utf8(id).ok().filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
-    let way = torrents::Way::parse(env.read(torrents::NETWORK).as_deref()).ok_or(DAMAGED)?;
+    let way = crate::torrents::way(env).ok_or(DAMAGED)?;
     // We may go through the folder above, but not look into it
     let from = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes())?;
     let into = root.dir(path)?;

@@ -2,4 +2,4 @@ config BR2_PACKAGE_FEATHER_ASK
 	bool "feather-ask"
 	depends on BR2_PACKAGE_MBEDTLS
 	help
-	  One question over TLS, for signing in at Mullvad.
+	  One question over TLS, to ask through the tunnel which address others see.

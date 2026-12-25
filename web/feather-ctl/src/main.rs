@@ -18,7 +18,6 @@ mod serve;
 #[cfg(test)]
 mod tests;
 mod torrents;
-mod world;
 #[cfg(target_os = "linux")]
 mod vpn;
 

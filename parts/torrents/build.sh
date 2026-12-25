@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds transmission-daemon for the part "torrents": one static program. Without root.
-#   parts/torrents/build.sh [mbedtls|openssl] [Os|O2] [pie]     makes $OUT/transmission-daemon
+#   parts/torrents/build.sh [mbedtls|openssl] [Os|O2] [pie]     makes $OUT/transmission-daemon, and $OUT/ask/ for the VPN
+#   (with mbedtls only)
 # Env: VERSION, WORK, OUT, JOBS, BR2_DL_DIR as for rootfs/build.sh. It has a compiler of its own, because the one of the image has no C++
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,9 +34,9 @@ mk -s torrents_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/torrents_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$o/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 # Buildroot does not notice such changes
-now="$tls $speed $(cat "$tree"/package/*/* "$tree"/patches/*/* | sha256sum | cut -c1-12)"
+now="$tls $speed $(cat "$tree"/package/*/* "$tree"/patches/*/* "$tree"/ask/* | sha256sum | cut -c1-12)"
 if [ -d "$o/build" ] && [ "$(cat "$o/.made" 2> /dev/null || true)" != "$now" ]; then
-	for p in mbedtls libopenssl zlib libcurl transmission-feather; do mk -s $p-dirclean; done
+	for p in mbedtls libopenssl zlib libcurl transmission-feather feather-ask; do mk -s $p-dirclean; done
 fi
 echo "$now" > "$o/.made"
 echo "$tls" > "$o/.tls"
@@ -46,4 +47,8 @@ pem=$BR2_DL_DIR/cacert-$CACERT.pem
 echo "$CACERT_SHA256  $pem" | sha256sum -c --quiet
 grep -v "^#" "$pem" > "$OUT/cacert.pem"
 cp "$o/target/usr/bin/transmission-daemon" "$OUT/transmission-daemon"
+if [ "$tls" = mbedtls ]; then
+	install -D -m 755 "$o/target/usr/bin/ask" "$OUT/ask/ask"
+	install -D -m 644 "$here/ask/roots.crt" "$OUT/ask/roots.crt"
+fi
 mk -s show-info > "$OUT/packages.json" # names, versions and licences, for the archive with the sources
