@@ -680,13 +680,13 @@ class Nas:
     def plug(self):
         self.command("device_add", driver="scsi-hd", bus="late.0", drive="late0", id="latedisk", vendor="ATA", product="LATE-DISK", serial="LATE", rotation_rate=7200)
 
-    def plug_stick(self, path, serial="STICK", bad=None):
-        """A USB stick, while it runs. bad: a sector (512 bytes) that cannot be read. -> what pull_stick() needs"""
+    def plug_stick(self, path, serial="STICK", bad=None, once=False):
+        """A USB stick, while it runs. bad: a sector (512 bytes) that cannot be read, or only not the first time (once). -> what pull_stick() needs"""
         self.sticks += 1
         name = f"stick{self.sticks}"
         file = {"driver": "file", "filename": path}
         if bad is not None:
-            file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": False}]}
+            file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": once}]}
         self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": file})
         self.command("device_add", driver="usb-storage", bus="usb.0", drive=name, id="usb-" + name, serial=serial, removable=True)
         return name
