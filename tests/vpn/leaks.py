@@ -240,6 +240,8 @@ class Lab:
         c = self.world.py("customer()")
         more = "".join(f", {a}={b!r}" for a, b in k.items())
         self.said = self.ctl("vpn file", self.world.py(f"files({c}, *{relays!r}{more})"))
+        if c:
+            self.world.py("partner_anew()")
         return c
 
     # --- The torrent program ---
