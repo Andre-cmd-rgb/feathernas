@@ -160,8 +160,8 @@ async function change(args, ...secrets) {
   try {
     return await ask('do', [...args.map(a => ['a', a]), ...secrets.map(x => ['s', x])]);
   } catch {
-    // Who was signed out just now sees the login already, and the NAS does answer
-    return { ok: false, text: me.user ? SILENT : SIGN_IN };
+    // Who was signed out just now sees the login already, and the NAS does answer. `lost`: it may have done it all the same
+    return { ok: false, lost: true, text: me.user ? SILENT : SIGN_IN };
   }
 }
 
@@ -2581,17 +2581,18 @@ const stepForm = (kids, back, next, go) => form(kids, foot(back, next), go);
 function stepYou() {
   const name = keep(field('Name', { value: draft.name || '', name: 'username', autocomplete: 'username', maxlength: 31, required: true }, 'Small letters and numbers', loginName), 'name');
   const pw = password('Password', 'new-password', 10);
-  let id = '', code = null, pressed = 'waiting', sent = false, claiming = false, timer2 = 0, waiting = null;
+  let id = '', code = null, pressed = 'waiting', claiming = false, lost = false, timer2 = 0, waiting = null;
 
   // `typed`: the setup code. Without one, the button counts, whatever stands in the field for the code
   const claim = async (typed = '') => {
     // The NAS knows its new owner some seconds before it answers. Whoever asks it then takes themselves for somebody else
     claiming = true;
     let r;
-    try { r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed }); } finally { claiming = false; }
+    try { r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed }); lost = false; } catch (e) { lost = true; throw e; } finally { claiming = false; }
     if (!r.ok) return r.text;
     clearTimeout(timer2);
     draft.name = name.text();
+    draft.may = {};
     await start(r);
   };
   const listen = async () => {
@@ -2604,10 +2605,10 @@ function stepYou() {
       if (now && !claiming && !me.user && step === 0) {
         me = now;
         if (me.phase === 'starting') return start(me);
-        if (me.phase !== 'claim') return login('This NAS has an owner now. Sign in with the name and the password that were chosen for it.');
+        if (me.phase !== 'claim') return login(lost ? 'The NAS did not answer for a moment, but it has an owner now. Sign in with the name and the password that you have just chosen.' : 'This NAS has an owner now. Sign in with the name and the password that were chosen for it.');
       }
       if (r.ok) { id = r.id; pressed = r.button; }
-      if (claiming || me.user) { /* the answer to that says how it goes on */ } else if (waiting && pressed === 'yours' && !sent) { sent = true; const t = await claim(); if (t) { sent = false; waiting(t); } }
+      if (claiming || me.user) { /* the answer to that says how it goes on */ } else if (waiting && pressed === 'yours') { const t = await claim(); if (t) waiting(t); }
       else if (waiting) waiting(pressed === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
     } catch { waiting?.('The NAS does not answer. Wait with the button.'); }
     timer2 = setTimeout(listen, 2000);
@@ -2766,8 +2767,14 @@ function stepFolder() {
   const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
   // Whoever the NAS knows already has a row: also those who were added here before the folder was refused, or the page was loaded again
   const may = {}, rows = h('div'), added = h('div'), extra = [];
-  const known = (u, level) => { rows.append(h('div', { class: 'row slim fact' }, h('b', {}, u), may[u] = pick('Access for ' + u, LEVELS, level))); };
-  folks().forEach(u => known(u, 'write'));
+  // What was chosen for them stays when going back or loading again. If nobody knows it, they get nothing: it must never be more than was chosen
+  const known = (u, level = draft.may?.[u] ?? (u === me.user ? 'write' : 'none')) => {
+    const store = () => { draft.may = { ...draft.may, [u]: may[u].value }; };
+    rows.append(h('div', { class: 'row slim fact' }, h('b', {}, u), may[u] = pick('Access for ' + u, LEVELS, level)));
+    may[u].addEventListener('input', store);
+    store();
+  };
+  folks().forEach(u => known(u));
   const more = button('Add another person', () => {
     const n = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers', loginName), p = password('Password', 'new-password', 8), l = pick('Access', LEVELS, 'write');
     const x = { n, p, l };
@@ -2785,7 +2792,14 @@ function stepFolder() {
     still(true);
     try {
       for (const x of [...extra]) {
-        const n = x.n.text(), r = await change(['user', 'add', n], x.p.input.value);
+        const n = x.n.text();
+        let r = await change(['user', 'add', n], x.p.input.value);
+        // The answer to the try before got lost, but the NAS had added this person. The password may be another one by now
+        if (!r.ok && !r.lost && x.lost === n) {
+          await refresh();
+          if (people().includes(n)) r = await change(['user', 'passwd', n], x.p.input.value);
+        }
+        if (r.lost) x.lost = n;
         if (!r.ok) return n + ': ' + r.text;
         extra.splice(extra.indexOf(x), 1);
         x.box.remove();
@@ -2793,6 +2807,8 @@ function stepFolder() {
       }
     } finally { still(false); }
     await refresh();
+    // Added without an answer, and then left out or given another name
+    folks().filter(u => !may[u]).forEach(u => known(u, 'none'));
     const r = await change(['share', 'add', name.text(), ...words(may)]);
     if (!r.ok) return r.text;
     return finish(name.text());

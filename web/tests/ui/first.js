@@ -13,6 +13,7 @@ async function test() {
 			if (conf.users.includes(name)) return { ok: false, text: 'There is already a person with that name.' };
 			conf.users.push(name); made[name] = secret;
 		}
+		if (a.startsWith('user passwd')) made[name] = secret;
 		if (a.startsWith('share add') && name === 'con') return { ok: false, text: 'That name is reserved. Choose another folder name.' };
 		if (a.startsWith('share add')) conf.shares.push({ name, editable: true, access: Object.fromEntries(rest.map(x => x.split('='))) });
 		return { ok: true, text: '' };
@@ -23,9 +24,16 @@ async function test() {
 		if (url === '/api/button') return owned ? json({ ok: false, text: 'This NAS already has an owner. Sign in.' }) : json({ ok: true, id: 'me', button });
 		// An answer that is slow says what was so when it was asked
 		if (url === '/api/hello' && nas.claiming) { const then = { ...nas.hello }; await wait(nas.slow); return json(then); }
-		if (url !== '/api/claim') return real(url, o);
+		if (url !== '/api/claim') {
+			const a = await real(url, o);
+			// The NAS has done it, but nobody hears of it
+			if (nas.lose && url === '/api/do') { const j = await a.json(); if (sent.at(-1).startsWith(nas.lose)) { nas.lose = ''; throw new TypeError('Failed to fetch'); } return json(j); }
+			return a;
+		}
 		const f = Object.fromEntries(new URLSearchParams(o.body));
 		claims.push(f);
+		if (nas.lose === 'claim') { nas.lose = ''; throw new TypeError('Failed to fetch'); }
+		if (nas.lose === 'answer') { nas.lose = ''; owned = true; Object.assign(nas.hello, { phase: 'setup' }); throw new TypeError('Failed to fetch'); }
 		// As the real one: the owner is known at once, and the answer comes when the settings are stored
 		if (nas.claiming) { owned = true; Object.assign(nas.hello, { phase: 'setup' }); await wait(nas.claiming); Object.assign(nas.hello, { user: 'robin', token: 't' }); return json({ ...nas.hello }); }
 		if (f.code) return json({ ok: false, text: 'That setup code is not right.' });
@@ -51,6 +59,12 @@ async function test() {
 		await first(); await login('robin', 'long-enough'); ok(h1() === 'Press the button on the NAS', 'then the button', h1());
 		by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
 		button = 'yours'; await wait(2600); ok(h1() === 'Name your NAS' && claims.at(-1).code === '', 'the button counts, whatever stands in the field for the code', [h1(), claims]);
+	});
+	await one('lost claim', async () => {
+		await first(); await login('robin', 'long-enough'); nas.lose = 'claim'; button = 'yours'; await wait(5200);
+		ok(h1() === 'Name your NAS' && claims.length === 2, 'a claim that got lost is tried again', [h1(), claims.length, wrong()]);
+		await first(); await login('robin', 'long-enough'); nas.lose = 'answer'; button = 'yours'; await wait(5200);
+		ok(/you have just chosen/.test($('main').innerText) && by('Sign in'), 'if only the answer got lost, the page says what to do', $('main').innerText);
 	});
 	await one('slow claim', async () => {
 		// Also if a question was on its way already when the claim began, or its answer comes after that of the claim
@@ -83,8 +97,18 @@ async function test() {
 		await person('carl', 'carls-password'); await person('dora', 'doras-password'); type(input('Folder name'), 'con'); nas.slow = 300; by('Finish').click(); await wait(100);
 		all('.person button').find(b => b.textContent === 'Leave out').click(); by('Add another person').click(); await wait(2500); nas.slow = 0;
 		ok(made.carl && made.dora && !all('.person').length && by('Access for carl: Can change') && by('Access for dora: Can change'), 'Leave out while the NAS adds people loses nobody', [made, $('main').innerText]);
+		// Never more than was chosen
+		await person('kid', 'kids-password'); all('.person .pick').at(-1).set('none'); await finish(); ok(by('Access for kid: No access'), 'somebody without access, and a folder that is refused', $('main').innerText);
+		by('Back').click(); await wait(100); by('Next').click(); await wait(100); ok(by('Access for kid: No access') && by('Access for anna: Can change'), 'No access stays after going back', $('main').innerText);
+		await start(); await wait(200); ok(by('Access for kid: No access') && by('Access for anna: Can change'), 'and after the page was loaded again', $('main').innerText);
+		by('Access for carl: Can change').click(); await wait(50); all('[role=option]').find(x => /Can open/.test(x.textContent)).click(); await wait(50); await start(); await wait(200); ok(by('Access for carl: Can open'), 'also what was chosen in the list', $('main').innerText);
+		const before = draft.may; draft.may = {}; await start(); await wait(200); ok(by('Access for robin: Can change') && by('Access for kid: No access') && by('Access for anna: No access'), 'if nobody knows what was chosen, only the owner gets something', $('main').innerText); draft.may = before; await start(); await wait(200);
+		// The answer of the NAS gets lost
+		await person('emil', 'emils-first'); nas.lose = 'user add emil'; type(input('Folder name'), 'con'); await finish(); ok(/does not answer/.test(wrong()) && all('.person').length === 1, 'no answer to a new person', wrong());
+		type(input('Password'), 'emils-second'); await finish(); ok(made.emil === 'emils-second' && by('Access for emil: Can change') && /reserved/.test(wrong()), 'the next Finish goes on, with the password that is there now', [made.emil, wrong()]);
+		await person('fritz', 'fritz-password'); nas.lose = 'user add fritz'; await finish(); by('Leave out').click(); await finish(); ok(by('Access for fritz: No access'), 'who is left out after a lost answer is in the list, without access', $('main').innerText);
 		await person('ben', 'bens-password'); type(input('Folder name'), 'Family'); await finish();
-		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"write","dora":"write","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
+		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"read","dora":"write","kid":"none","emil":"write","fritz":"none","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
 	});
 
 	await one('people', async () => {
