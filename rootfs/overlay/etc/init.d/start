@@ -16,6 +16,7 @@ mount -t tmpfs -o nosuid,nodev,noexec,size=1M shm /dev/shm
 mount -t tmpfs -o mode=1777,nosuid,nodev,size=16M tmp /tmp # room for one update by hand, the largest has 14 MB
 $lib/start-guard & # restarts a start that never gets confirmed, whatever else is broken
 sysctl -q -p /etc/sysctl.conf
+echo 2000 > /sys/module/block/parameters/events_dfl_poll_msecs # a card in a USB card reader is noticed. Asks only disks with a door
 
 # Compressed swap in RAM: half of the memory, at most 256 MB
 modprobe -q zram

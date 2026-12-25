@@ -11,7 +11,7 @@ FEATHER_TOOLS_SRC = $(BR2_EXTERNAL_FEATHER_PATH)/package/feather-tools/src
 define FEATHER_TOOLS_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wno-format-truncation -std=gnu11 -o $(@D)/feather-board $(FEATHER_TOOLS_SRC)/board.c $(TARGET_LDFLAGS)
 	$(TARGET_CC) $(TARGET_CFLAGS) -Wall -Wno-format-truncation -std=gnu11 -I$(@D)/src -I$(@D)/src/optional -o $(@D)/feather-tool \
-		$(FEATHER_TOOLS_SRC)/tool.c $(@D)/src/monocypher.c $(@D)/src/optional/monocypher-ed25519.c $(TARGET_LDFLAGS)
+		$(FEATHER_TOOLS_SRC)/tool.c $(FEATHER_TOOLS_SRC)/usb.c $(@D)/src/monocypher.c $(@D)/src/optional/monocypher-ed25519.c $(TARGET_LDFLAGS)
 endef
 
 define FEATHER_TOOLS_INSTALL_TARGET_CMDS

@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# usb-sticks          the USB disks that are plugged in, one name per line. A card reader without a card is none
+# usb-sticks new      only those that "usb-copy" was not at yet. The kernel gives every disk a new number when it appears
+for d in /sys/block/sd*; do
+	case $(readlink -f "$d/device") in */usb*) ;; *) continue ;; esac
+	[ "$(cat "$d/size" 2> /dev/null || echo 0)" != 0 ] || continue
+	[ "${1:-}" != new ] || ! grep -qxF "${d##*/} $(cat "$d/diskseq")" /run/feather/usb-seen 2> /dev/null || continue
+	echo "${d##*/}"
+done
