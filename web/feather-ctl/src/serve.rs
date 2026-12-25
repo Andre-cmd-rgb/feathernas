@@ -13,6 +13,8 @@ use std::time::Duration;
 const SOCKET: &str = "/run/feather/ctl.sock";
 /// Only for root. A press must not wait behind everything that the page wants
 const BUTTON: &str = "/run/feather/button.sock";
+/// A USB stick has come. Only for root as well, and not for the web page
+pub const PLUGGED: &str = "plugged";
 
 pub fn run(env: &Env) -> Res<String> {
     job::use_background();
@@ -142,6 +144,9 @@ fn answer(env: &Env, web: Option<u32>, mut s: UnixStream) {
         Err(e) => return feather_common::log!("feather-ctl: bad request: {e}"),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if args == [PLUGGED] && uid != web {
+        return say(s, &ops::plugged(env));
+    }
     let res = Cmd::parse(&args).and_then(|c| {
         if uid == web && !env.has(ops::ADMIN) && !without_owner(&c) {
             return Err("This NAS has no owner yet.".into());
@@ -168,6 +173,15 @@ pub fn ask_button(env: &Env) -> Option<Res<String>> {
         Ok((false, text)) => Err(text.into()),
         Err(e) => Err(format!("The service does not answer: {e}").into()),
     })
+}
+
+/// Passes the news of a USB stick on to the running service. `None` if there is none
+pub fn tell_plugged(env: &Env) -> Option<Res<String>> {
+    let mut s = UnixStream::connect(env.path(SOCKET)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+    wire::send_request(&mut s, &[PLUGGED.to_string()], "").ok()?;
+    let (ok, text) = wire::read_answer(&mut s).ok()?;
+    Some(if ok { Ok(text) } else { Err(text.into()) })
 }
 
 /// Empties old files from the recycle bins once a day, but only in an hour in which the disks are awake anyway. And
