@@ -75,6 +75,7 @@ static struct {
 	const char *status;
 	unsigned long long total, bytes, maybe;
 	unsigned files, changed, same, skipped, failed, entries;
+	unsigned long long more;   // files and folders that will be new on the NAS
 	time_t bad_since;          // nothing could be read since then, by the clock that nobody sets. 0: the last file was good
 	bool counting;             // the first round only counts
 	bool stop, gone;           // no point in going on: at all, with this stick
@@ -516,6 +517,7 @@ static void one_file(int from, int to, const char *name, const char *path, const
 		// Holes need no space. Whether a file of the same size has changed is only known later
 		unsigned long long much = (unsigned long long)st->st_blocks * 512 < (unsigned long long)st->st_size ? (unsigned long long)st->st_blocks * 512 : (unsigned long long)st->st_size;
 		usb.total += much + PER_FILE;
+		usb.more++;
 		if (like) usb.maybe += much + PER_FILE;
 		return;
 	}
@@ -579,7 +581,7 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 			}
 			if (usb.counting) {
 				if (to >= 0) out = open_dir(to, n);
-				if (out < 0) usb.total += PER_FILE;
+				if (out < 0) usb.total += PER_FILE, usb.more++;
 			} else {
 				// A file has become a folder
 				bool ok = fstatat(to, n, &old, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(old.st_mode) || put_aside(to, n, path);
@@ -703,6 +705,12 @@ int usb_copy(int argc, char **argv)
 		usb.stop = true;
 		snprintf(usb.error, sizeof usb.error, "The NAS has not enough space: %s would be new, and there is room for %s. Nothing was copied. Make room, then plug the stick in again.",
 			size_of(need, a, sizeof a), size_of(have, b, sizeof b));
+	}
+	// The file system of the NAS is made for large files: one for each 256 KB
+	struct statvfs v;
+	if (!usb.stop && fstatvfs(usb.out, &v) == 0 && v.f_files && usb.more + v.f_files / 50 > v.f_favail) {
+		usb.stop = true;
+		snprintf(usb.error, sizeof usb.error, "The NAS cannot hold so many more files: %llu would be new. Nothing was copied. Delete some, or pack those on the stick into an archive.", usb.more);
 	}
 	for (int i = 0; i < count && !usb.stop; i++)
 		if (make_home(&sticks[i])) all_of(&sticks[i], false);

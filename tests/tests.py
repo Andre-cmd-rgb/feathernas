@@ -4695,14 +4695,14 @@ def exfat_put(image, files):
         f.write(bits)
 
 
-def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None):
+def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None, inodes=None):
     """A stick of this kind with these files (a folder of this computer)"""
     p = os.path.join(n.work, name + ".usb")
     with open(p, "wb") as f:
         f.truncate(mb << 20)
     label, quiet = label or name.upper(), dict(check=True, capture_output=True)
     if kind == "ext4":
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), "-d", files, p], **quiet)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), *(["-N", str(inodes)] if inodes else []), "-d", files, p], **quiet)
     if kind == "vfat":
         subprocess.run(["mkfs.vfat", "-F", "32", "-n", label, *(["-i", uuid] if uuid else []), p], **quiet)
         subprocess.run(["mcopy", "-s", "-m", "-i", p, *(os.path.join(files, f) for f in sorted(os.listdir(files))), "::"], env=dict(os.environ, LC_ALL="C.UTF-8", TZ="UTC0"), **quiet)
@@ -4942,6 +4942,14 @@ def usb_trouble(s):
     check(not told["ok"] and "not enough space" in told["text"] and "Nothing was copied" in told["text"] and n.ssh(f"ls '{COPIES}/LARGE'") == "", f"too large: {j} {told}")
     n.sh("rm /srv/data/fill")
     n.pull_stick(at)
+    # Too many files, although they need no space
+    crowd = os.path.join(n.work, "crowd")
+    os.makedirs(crowd)
+    for i in range(9000):
+        open(f"{crowd}/{i}", "w").close()
+    at, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "crowd", crowd, inodes=10000)))
+    check(not told["ok"] and "cannot hold so many more files" in told["text"] and "CROWD" not in n.sh(f"ls '{COPIES}'"), f"too many files: {j} {told}")
+    n.pull_stick(at)
     # The disks can only be read. Afterwards it goes on by itself
     n.sh("mkdir -p /run/feather/alerts; echo test > /run/feather/alerts/readonly; rm -f /run/feather/usb-last.json; sv force-stop watch")
     small = os.path.join(n.work, "small")
@@ -5015,7 +5023,15 @@ def usb_trouble(s):
 
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")
 def usb_many(s):
-    n = usb_nas(s)
+    n = s.fresh("usbmany")
+    n.seed_flash(s.seed())
+    n.usb_ports = True
+    # The NAS makes one inode for each 256 KB. The images stay small, empty space is not stored
+    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=40 << 30) for d in ("a.img", "b.img")])
+    check(n.reachable(), "SSH")
+    browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 40 GB of nothing need not be copied to the other disk
+    who = dict(user=f"robin%{PW}", share="Our photos")
     d = os.path.join(n.work, "stick")
     count = 100000
     for i in range(count):
@@ -5023,7 +5039,7 @@ def usb_many(s):
             os.makedirs(f"{d}/{i // 10000}/{i // 500}")
         with open(f"{d}/{i // 10000}/{i // 500}/{i}.txt", "w") as f:
             f.write(f"{i}\n" * (i % 9))
-    p = stick_image(n, "many", d, mb=700)
+    p = stick_image(n, "many", d, mb=700, inodes=110000)
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 40 << 20, 3)
     n.sh("rm -f /run/feather/usb-last.json")
@@ -5033,7 +5049,7 @@ def usb_many(s):
     copied = 0
     for i in range(3):
         t = time.time()
-        out = n.smb(f"put src.bin {i}.bin; get {i}.bin back.bin", seconds=600)
+        out = n.smb(f"put src.bin {i}.bin; get {i}.bin back.bin", seconds=600, **who)
         check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"the copy over the network: {out}")
         copied += usb_told(n) is None
         note(f"40 MB to the NAS and back while a USB stick is copied, {i + 1}", f"{time.time() - t:.0f} s, emulator")
