@@ -68,9 +68,9 @@ class Judge(unittest.TestCase):
             self.assertFalse(wire.judge(p)[1], wire.judge(p))
 
     def test_at_home(self):
-        for p in (tcp(PC, 5, 80), tcp(ROUTER, 5, 80), udp(PC, 5, 53, dns("x.example")), udp("239.255.255.250", 5, 1900, b"x"), udp("255.255.255.255", 5, 67, b"x"), tcp("127.0.0.1", 5, 80), tcp("10.1.2.3", 5, 80), ip(253, WORLD, b"")):
+        for p in (tcp(PC, 5, 80), tcp(ROUTER, 5, 80), udp(PC, 5, 53, dns("x.example")), udp("239.255.255.250", 5, 1900, b"x"), udp("255.255.255.255", 5, 67, b"x"), tcp("127.0.0.1", 5, 80), tcp("10.1.2.3", 5, 80), ip(253, WORLD, b""), ip(1, WORLD, b"\x08\0" + bytes(6)), ip(1, PC, b"\5\0" + bytes(40))):
             self.assertTrue(wire.at_home(wire.judge(p)[0]), wire.judge(p))
-        for p in (tcp(WORLD, 5, 80), udp(WORLD, 5, 53, b"x"), udp(ROUTER, 5, 53, dns("x.example")), tcp(ROUTER, 5, 53), udp("9.9.9.9", 5, 51413, b"x")):
+        for p in (tcp(WORLD, 5, 80), udp(WORLD, 5, 53, b"x"), udp(ROUTER, 5, 53, dns("x.example")), tcp(ROUTER, 5, 53), udp("9.9.9.9", 5, 51413, b"x"), ip(1, WORLD, b"\3\3" + bytes(40))):
             self.assertFalse(wire.at_home(wire.judge(p)[0]), wire.judge(p))
         self.assertTrue(wire.at_home("name of the NAS, with 'LEAKTEST' in it"))
 
@@ -92,6 +92,15 @@ class Judge(unittest.TestCase):
             kinds, bad = c.new()
             self.assertEqual((sum(kinds.values()), sum(bad.values())), (3, 2), (kinds, bad))
             self.assertEqual(sum(c.new()[0].values()), 0)
+            wire.MARKS.append(b"\xe1\x28\xa1\xff")  # the number of a torrent is no text
+            try:
+                c.add(p + "2")
+                with open(p, "rb") as a, open(p + "2", "wb") as b:
+                    f = other + mac + b"\x08\0" + udp(RELAY, 5, 51820, data(16) + wire.MARKS[-1] + bytes(12))
+                    b.write(a.read(24) + struct.pack("<IIII", 1, 0, len(f), len(f)) + f)
+                self.assertEqual(list(c.new()[1]), ["the tunnel, with 'e128a1ff' in it"])
+            finally:
+                wire.MARKS.pop()
 
 
 if __name__ == "__main__":

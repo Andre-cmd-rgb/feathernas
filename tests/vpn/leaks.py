@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -226,6 +227,8 @@ class Lab:
         return json.loads(t) if t.startswith("{") else {}
 
     def until(self, state, seconds=240):
+        if self.hole:
+            seconds = min(seconds, 240)
         s = self.n.wait(lambda: (lambda j: j if j.get("state") == state else None)(self.state()), seconds, 2)
         T.check(s, f"the tunnel does not become {state!r}: {self.state()} {self.n.ssh('dmesg | grep -i feather-ctl | tail -15')}")
         return s
@@ -306,6 +309,8 @@ class Lab:
         return int(self.n.ssh(f"du -k {DISK}/out | tail -n 1 | cut -f1") or 0)
 
     def flows(self, seconds=300):
+        if self.hole:
+            seconds = 60  # in the counter-check the recording counts, and often nothing can arrive any more
         a = self.have()
         T.check(self.n.wait(lambda: self.have() > a + 600, seconds, 3), f"nothing is being loaded: {self.state()} {self.n.ssh('tail -20 /run/t.log')}")
 
@@ -708,7 +713,7 @@ def update_and_back(l):
             l.n.sh("/usr/lib/feather/update rollback")
 
 
-@case("room")
+@case("home")
 def wrong_clock(l):
     """The NAS starts in the year 2001, and the time server answers late"""
     l.ready()
@@ -747,7 +752,7 @@ def off_in_the_middle(l):
     l.flows()
 
 
-@case("room")
+@case("home")
 def another_file(l):
     """A new file while torrents load: another key, without a gap. Then the NAS forgets it, and torrents stay silent"""
     l.ready()
@@ -876,6 +881,8 @@ def work_on(l, take, done):
             except Exception as e:
                 done[f.__name__] = False
                 lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
+                if not isinstance(e, T.Failed):
+                    lines.append(traceback.format_exc()[-1500:])
                 try:
                     lines.append(l.n.ssh(f"dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la {DISK}/in", seconds=60))
                     # The next case shall not suffer from it
