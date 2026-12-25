@@ -13,8 +13,7 @@ A simple file server for one home:
 
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
 
-**In 1.0, but not for use yet:** the system in the flash memory, so that the NAS starts without a disk. No real NAS has done it. An installation by the guide never does it, and nothing
-on the page offers it.
+**In 1.0, but not for use yet:** the [last step](#the-last-step-into-the-flash-memory) of the installation. No real NAS has done it.
 
 ## Next: prove what is there
 1. Try on the real NAS what only the emulator has seen so far: the copy button with USB sticks, the fan, disks that sleep, a disk that is
@@ -22,6 +21,36 @@ on the page offers it.
 2. Try other devices: a Mac, phones, and several computers at once.
 3. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
 4. Weeks of normal use without a surprise.
+
+## The last step: into the flash memory
+featherNAS is a full replacement for QNAP's system. Today it starts from the disks, and QNAP's system is still in the flash memory: the installation begins
+there, and it is the emergency way back. The last step of the [installation](install.md#14-into-the-flash-memory) puts featherNAS into its place, twice.
+
+**What it brings:** the NAS starts without any disk, a disk that hangs cannot stop the start, and QNAP's system, which lets anybody in the network erase
+the disks, is gone. It does not get faster.
+
+**Where it stands:** the software is finished since December 2026 and tested in an emulator with the real U-Boot, also with power cuts at every step.
+**No real NAS has done it yet.** It writes nothing by itself and only one step at a time. U-Boot, the start program, is not changed, only its settings.
+
+**These tests on a real NAS come first:**
+1. some time with featherNAS on the disks without a problem. The tool asks for three days without a restart by itself, weeks are better
+2. three tests that write nothing: read the flash memory, press the reset button while the PC refuses the file, and see whether the
+   memory survives a restart by the watchdog
+3. one new setting, with which the reset button starts our system **from the PC, without writing the flash**. So the emergency way is tried before it is
+   needed
+4. one block that nobody uses, written by our kernel with the same content
+
+**If the reset button does not work, the last step is not done.**
+
+**The risks:**
+- It goes one way. Afterwards QNAP's system only comes back from the owner's own backup.
+- If both copies are damaged and no disk has one, only the reset button helps. It makes U-Boot fetch a file from a PC and write it to
+  the flash. U-Boot erases first and does not check the file, not even whether there is anything in it. The power must not fail during
+  the few minutes that it takes, or you have to do it again.
+- While it is done, and on the way back, a disk with a copy that works has to be in the NAS. Without one, a power cut can leave nothing that starts.
+- A wrong value in U-Boot's settings can make the NAS dead for everybody without a serial cable.
+
+[What you would do and see](flash-memory.md), and [how it works inside](../boot/docs/stage2-flash.md).
 
 ## After 1.0
 Small things that are known and were left for later. The [guide](guide.md) says how it is today.
@@ -43,37 +72,6 @@ Small things that are known and were left for later. The [guide](guide.md) says 
 ## Later, if it stays small
 - Warnings by e-mail or on the phone
 - Copies to a backup disk, at fixed times
-
-## Stage 2: running from the flash memory
-Today the system lies on the disks and QNAP's system in the flash memory. Stage 2 would put featherNAS into the flash.
-
-**What it would bring:** the NAS starts without any disk, and a disk that hangs cannot stop the start. Nothing else. It would not be
-faster, and the disks can sleep already today.
-
-**What it would cost:** QNAP's system is gone, and with it the way back that works today.
-
-**How:** two copies of the system in the flash. If one is damaged or hangs, the NAS starts the other one, then the copy on the disks.
-U-Boot itself is not changed, only its settings. This works in an emulator with the real U-Boot, also with power cuts at every step.
-
-**The risks:**
-- **Nothing of it has been tried on a real NAS**: not the button, and not whether our kernel can write this flash memory.
-- If both copies are damaged and no disk has one, only the reset button helps. It makes U-Boot fetch a file from a PC and write it to
-  the flash. U-Boot erases first and does not check the file, not even whether there is anything in it. The power must not fail during
-  the few minutes that it takes, or you have to do it again.
-- The installation and the way back need a disk with a copy that works. Without one, a power cut can leave nothing that starts.
-- A wrong value in U-Boot's settings can make the NAS dead for everybody without a serial cable.
-
-**So these come first:**
-1. weeks with the present system without a problem
-2. three tests that write nothing: read the flash memory, press the reset button while the PC refuses the file, and see whether the
-   memory survives a restart by the watchdog
-3. one new setting, with which the reset button starts our system **from the PC, without writing the flash**. Then the way back is
-   tried before it is needed, and QNAP's system is still there
-4. a test that our kernel can write one block that nobody uses, with the same content
-
-If the button does not work, stage 2 will not be done. The software is there since December 2026, tested on files and in the
-emulator only. It writes nothing by itself and only one step at a time. [What you would do and see](flash-memory.md), and
-[how it works inside](../boot/docs/stage2-flash.md).
 
 ## Not planned
 - Other models

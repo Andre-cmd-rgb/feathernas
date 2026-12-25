@@ -11,22 +11,27 @@ be tested. A system for one model is also small.
 emulator and estimates say what they are.
 
 ## Installing and starting
-**QTS stays in the flash memory.** It is the way back when everything else fails, and it needs no serial cable. The price
-is that both disks give up a little space, and that the NAS does not start featherNAS without a disk. Moving into the
-flash memory is [a later step](roadmap.md#stage-2-running-from-the-flash-memory).
+**featherNAS replaces QNAP's system, all of it.** The owner of the project decided this on 25 December 2026. It is a system of its own and not something
+beside QTS, so it has to work always: stable, fast, reliable and efficient come before new features. At the end of the installation it lies in the flash
+memory, twice, and QTS is gone. The gain: the NAS starts without a disk, and no old system without a password is left on it. The price: QTS only comes
+back from the owner's own backup.
+
+**First the disks, then the flash memory.** The installation begins in QTS and puts featherNAS onto the disks. So everything can be tried while QTS is
+still the way back, without a serial cable. The flash memory comes [last](roadmap.md#the-last-step-into-the-flash-memory). No real NAS has done that yet.
+
+**U-Boot stays.** Only its settings change. A damaged start program could not be repaired without a serial cable.
 
 **One try per start.** Without a serial cable nobody can see why a system does not start. So a start that is not
 confirmed is never repeated by itself: the other version comes first.
 
-**QTS does not come by itself on a NAS that has worked.** As a rescue system it asks for no password before it erases disks. So
+**As long as QTS is there, it does not come by itself on a NAS that has worked.** It asks for no password before it erases disks. So
 once a version of ours was confirmed, crashes and power cuts only lead from one version to the other. Whoever stands next to the
 NAS gets QTS by pulling out both disks. The price: if both versions are broken, somebody has to do that.
 
 **The same system on both disks.** The NAS starts with either of them.
 
 ## The system
-**One image instead of a normal Linux.** It has a place of 14 MB on the disk, and could move into the flash memory one day if
-it stays below 11 MB. That rules out Debian and its relatives. One read-only file is also easier to test, to sign and to undo than a list of packages.
+**One image instead of a normal Linux.** It has to fit into the flash memory twice, so it may have 6.5 MB. That rules out Debian and its relatives. One read-only file is also easier to test, to sign and to undo than a list of packages.
 
 **Everything runs from memory.** So the disks hold only your files and can sleep.
 

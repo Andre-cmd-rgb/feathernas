@@ -7,29 +7,33 @@ An overview, for people who want to know what is inside. How to use the NAS is i
 |---|---|
 | Chip | Marvell 88F6282: one ARMv5 core at 1.6 GHz, no floating point, with an engine for encryption |
 | Memory | 512 MB |
-| Flash memory | 16 MB. Holds the start program (U-Boot), its settings, and QNAP's system |
+| Flash memory | 16 MB. Holds the start program (U-Boot) and its settings. The rest is for two copies of featherNAS. Until the last step of the installation QNAP's system is there |
 | Disks | two bays. Also USB and eSATA ports |
 | Network | one port, 1 Gbit/s |
 | Board controller | a small chip of its own for the fan, the lights, the buzzer and the power button |
 
 Two names come up often: **U-Boot** is the program in the flash memory that starts the system. **QTS** is QNAP's
-own system.
+system, which featherNAS replaces.
 
 ## Starting
-QTS stays in the flash memory, unchanged. Our system lies in a small area of 64 MB on **both** disks, and U-Boot's
-settings tell it to look there first.
+featherNAS lies in a small area of 64 MB on **both** disks, and U-Boot's settings tell it to look there first.
 
 1. U-Boot looks for a start marker on the disks: "this system may be started".
 2. It loads that system into memory, checks it, and **uses the marker up** before it starts anything.
 3. It switches on the chip's watchdog. If the system hangs, the box restarts after about 20 seconds.
 4. Our system starts. When the network, the web page and the file server have worked for 30 seconds in a row, it
    renews the marker.
-5. If all markers are used up, U-Boot renews them and begins again with our systems. QTS starts instead if no system of ours
-   was ever confirmed on this NAS, if somebody has asked for it on the page, or if there is none that can be loaded.
+5. If all markers are used up, U-Boot renews them and begins again with our systems.
 
-So a system that does not work gets one try, and then the other version starts. Crashes and power cuts alone never lead to QTS.
-If both versions are broken, pull out both disks: then U-Boot has only QTS left. (One day featherNAS may live
-[in the flash memory](../boot/docs/stage2-flash.md) itself. Then it starts without disks, and QTS is gone.)
+So a system that does not work gets one try, and then the other version starts.
+
+**The last step of the [installation](install.md#14-into-the-flash-memory)** puts featherNAS into the flash memory, twice, and removes QTS. Then U-Boot
+takes one of these two copies first and the disks after them, so the NAS starts without a disk too. No real NAS has done this yet.
+[How it works](../boot/docs/stage2-flash.md).
+
+**Until then QTS is the emergency way in.** It starts if no system of ours was ever confirmed on this NAS, if somebody has asked for it on the page, or
+if there is none that can be loaded. Crashes and power cuts alone never lead to it. If both versions are broken, pull out both disks: then U-Boot has only
+QTS left.
 
 The first start after an [installation](install.md) is special: a person has to confirm it within 15 minutes, by opening the
 page and pressing the button on the front of the NAS, or over SSH.

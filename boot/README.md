@@ -1,15 +1,15 @@
-# boot/: how the NAS starts, the installer, the way back
+# boot/: how the NAS starts, the installer, restoring the backup
 
 **To install, read the [installation guide](../docs/install.md)** and run nothing from here by itself: the order of the scripts matters, and one
 of them writes to the flash memory. This page is for people who change something here.
 
 | Read | About |
 |---|---|
-| [Installation](../docs/install.md) | step by step, and back to a plain QNAP |
+| [Installation](../docs/install.md) | step by step, and restoring the backup |
 | [boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
 | [watchdogs.md](docs/watchdogs.md) | what restarts a system that hangs, kernel messages without a serial console |
-| [qts.md](docs/qts.md) | QTS as the rescue system, what it does to disks that it does not know |
-| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory, twice: its risks, the installation, the way back. No real NAS has done it yet |
+| [qts.md](docs/qts.md) | QTS, QNAP's system: how it behaves while it is still there, what it does to disks that it does not know |
+| [stage2-flash.md](docs/stage2-flash.md) | **stage 2, the last step of the installation**: featherNAS in the flash memory, twice, in the place of QTS. No real NAS has done it yet |
 
 | File | Runs on | Does |
 |---|---|---|
@@ -30,7 +30,7 @@ of them writes to the flash memory. This page is for people who change something
 | `qts/uninstall.sh` | QTS | puts the original settings back |
 | `boot-ctl` | featherNAS | confirms a start, updates, rescue, a second copy of the only version. Never change it by hand, see `pc/join.sh` |
 | `flash-ctl` | featherNAS | stage 2: the same as `boot-ctl` for the two copies in the flash memory, their installation and the way back |
-| `image/rescue-once` | featherNAS | the next start is QNAP's system, once |
+| `image/rescue-once` | featherNAS | the next start is QTS, once. Refused after stage 2 |
 | `image/start-guard` | featherNAS | last safety net: restarts a start that is not confirmed after 25 minutes, whatever else has failed |
 
 Under QTS only `flash_put` in `qts/lib.sh` writes to the flash memory, with mtd4 fixed in the command itself, and only a complete

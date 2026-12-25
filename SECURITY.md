@@ -23,10 +23,11 @@ How the web page defends itself is in [web/README.md](web/README.md#security).
 ## Known limits
 You do not need to report these:
 
-- **While QNAP's rescue system runs, anybody in the same network can erase the disks, without a password.** It is an old
-  system with QNAP's default login, and its setup page asks for nothing. It runs if you start it yourself, if no disk
+- **While QNAP's system runs, anybody in the same network can erase the disks, without a password.** It is an old
+  system with QNAP's default login, and its setup page asks for nothing. The [last step of the installation](docs/install.md#14-into-the-flash-memory)
+  removes it, but no real NAS has done that yet. Until then it runs if you start it yourself, if no disk
   with featherNAS is there, if the start program cannot read one (a dying disk: pull it out, or the system comes back at every start), and after a start that nobody confirms on a NAS where featherNAS has never been confirmed. With start settings
-  from before v1.0.0 it can also come up after failed starts or a power cut in the middle of a start. So use it, and install featherNAS, only with a
+  from before v1.0.0 it can also come up after failed starts or a power cut in the middle of a start. So install and repair featherNAS only with a
   cable straight from the PC to the NAS or in a network where you trust everybody. **If a QNAP page appears and you did
   not ask for it, pull the plug** and plug the NAS in again.
 - **A disk with a QNAP system next to a featherNAS disk is dangerous.** If QNAP's system starts from it, it erases the
