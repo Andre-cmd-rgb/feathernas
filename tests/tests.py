@@ -3489,6 +3489,11 @@ class Loads:
     def one(self, t):
         return next((x for x in self.view()["list"] if x["id"] == t.id), {"state": "not there"})
 
+    def loaded(self, t):
+        """So many percent. While something is checked, also when it is new, the page says how far the check is: that does not count"""
+        x = self.one(t)
+        return x["percent"] if x["state"] == "loading" else 0
+
     def until(self, what, seconds, why):
         got = self.n.wait(what, seconds, 2)
         check(got, f"{why}: {self.view()} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i -E \"torrent|transmission\"; ls -laR /run/feather/part | head -50')}")
@@ -3650,7 +3655,7 @@ def downloads(s):
     until(lambda: one(slow)["state"] == "loading", 60, "it goes on")
     gone = world.add(Torrent("Never mind.bin", 2_000_000))
     upload(gone)
-    until(lambda: one(gone)["percent"] > 1, 120, "another slow one")
+    until(lambda: w.loaded(gone) > 1, 120, "another slow one")
     ok(do="remove", id=gone.id, files="yes")
     check(one(gone)["state"] == "not there" and gone.id not in n.sh("find /srv/data -name '*" + gone.id[:16] + "*'"), "something is left of a removed one")
     check("Slow one" not in n.sh("ls /srv/data/Files /srv/data/Downloads"), "half a file in a shared folder")
@@ -3737,15 +3742,14 @@ def downloads_cut(s):
 
     # Its first note about a download may be empty after a power cut. What was loaded before is still there
     note_ = world.add(Torrent("Empty note.bin", 30_000_000))
-    world.speed = 2_000_000
+    world.speed, world.limit = 2_000_000, 21_000_000
     w.upload(note_)
-    w.until(lambda: w.one(note_)["percent"] > 50, 200, "it does not load")
-    world.speed = 1
+    w.until(lambda: w.loaded(note_) > 50, 200, "it does not load")
     off()
     there = world.sent / len(note_.data)
-    check(there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
+    check(0.5 <= there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
     n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
-    before, world.speed = world.sent, 0
+    before, world.speed, world.limit = world.sent, 0, None
     w.ok(do="on")
     # As on a slow computer: Transmission runs for a while before featherd looks at it. Nothing may be loaded in that time
     n.sh("kill -STOP $(pidof featherd)")
@@ -3762,12 +3766,11 @@ def downloads_cut(s):
 
     # A check that does not come to its end is still due after the next start, however clean the end in between was
     t = world.add(Torrent("Long check.bin", 200_000_000))
-    world.speed = 8_000_000
+    world.speed, world.limit = 8_000_000, world.sent + 140_000_000
     w.upload(t)
-    w.until(lambda: w.one(t)["percent"] > 60, 400, "it does not load")
+    w.until(lambda: w.loaded(t) > 60, 400, "it does not load")
     n.sh("sync")
     n.kill()
-    world.speed = 1
     w.start()
     check(n.wait(lambda: w.one(t)["state"] == "checking", 120, 0.3), f"no check after the power cut: {w.one(t)}")
     off()
@@ -3782,7 +3785,7 @@ def downloads_cut(s):
     n.reboot()
     w.start()
     w.ok(do="on")
-    world.speed = 0
+    world.speed, world.limit = 0, None
     w.until(lambda: w.one(t)["state"] == "shared", 600, "it does not end after a check that was interrupted")
     w.same(t, "/srv/data/Downloads")
     note("A damaged block, and a restart in the middle of the check", "found and loaded again")
