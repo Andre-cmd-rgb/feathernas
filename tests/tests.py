@@ -5870,6 +5870,12 @@ def usb_trouble(s):
     at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
     check((j["files"], j["changed"]) == (1, 0) and {"TWIN", "TWIN 2"} <= set(n.sh(f"ls '{COPIES}'").splitlines()), f"{j} {n.sh(f'find {COPIES!r} | head -30')}")
     n.pull_stick(at)
+    # On a full NAS, a stick without anything new is no problem
+    n.sh("dd if=/dev/zero of=/srv/data/fill bs=1M 2> /dev/null; sync; true", seconds=600)
+    at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
+    check(told == {**told, "ok": True, "text": "Nothing new on TWIN."}, f"full: {j} {told}")
+    n.sh("rm /srv/data/fill")
+    n.pull_stick(at)
     # Several partitions: FAT, ext4, one that nobody can read, and an empty one
     rnd_file(f"{small}/y", 700, 3)
     parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", os.path.join(n.work, "stick"), "exfat")]
