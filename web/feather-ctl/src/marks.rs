@@ -27,7 +27,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const NAME: &CStr = c"trusted.feather";
 /// On a folder in the bin whose name got a number there. `Own (2)` without it is for things from a folder that really has this name
@@ -73,7 +73,7 @@ impl Mark {
 }
 
 pub fn seconds() -> u32 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs().try_into().unwrap_or(0))
+    feather_common::util::now().try_into().unwrap_or(0)
 }
 
 /// Something that has happened to a whole folder in the bin, and so to all that was in it at that time
@@ -350,9 +350,9 @@ pub fn of(d: &Dir, names: &[&[u8]]) -> Vec<Option<Mark>> {
     if names.is_empty() { vec![] } else { ask(d, GET, Mark::default(), names) }
 }
 
-/// For the file helper: notes that this person deletes it now. If that does not work, nothing says who it was
-pub fn put(d: &Dir, name: &[u8], who: u32) {
-    ask(d, SET, Mark::now(who), &[name]);
+/// For the file helper: notes that somebody deletes it now, with `Mark::now`. If that does not work, nothing says who it was
+pub fn put(d: &Dir, name: &[u8], m: Mark) {
+    ask(d, SET, m, &[name]);
 }
 
 /// For the file helper: it was not deleted, or is back

@@ -36,13 +36,13 @@ use feather_common::json::{quote_name, Json};
 pub use feather_common::rules::{good_name, Rights};
 use feather_common::rules::good_path;
 use feather_common::shares::{Level, BIN};
-use feather_common::util::{hex, random};
+use feather_common::util::{hex, now_nanos, random};
 use feather_common::{log, obj, Res};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub type Name = Vec<u8>;
 const MAX_NAMES: usize = 4096;
@@ -447,17 +447,17 @@ struct Asked {
     seen: String,
 }
 
-/// When a list is read, for `now`: milliseconds since 1970, and how long before that this program has begun by the same clock. If the
+/// `clock`: `now_nanos()`. When a list is read, for `now`: milliseconds since 1970, and how long before that this program has begun by the same clock. If the
 /// second one is another number later, somebody has set the clock, and no time on the disk can be compared with the list any more
-fn list_time(clock: SystemTime) -> (u64, u64) {
+fn list_time(clock: u64) -> (u64, u64) {
     static BEGAN: OnceLock<Instant> = OnceLock::new();
     let runs = BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64;
-    let now = clock.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let now = clock / 1_000_000;
     (now, now.saturating_sub(runs))
 }
 
 /// The time of the list that somebody has chosen from. Without one nothing goes for good
-fn seen_at(text: &str, clock: SystemTime) -> Res<u64> {
+fn seen_at(text: &str, clock: u64) -> Res<u64> {
     let (now, began) = list_time(clock);
     text.split_once('-')
         .and_then(|(at, then)| Some((at.parse::<u64>().ok()?, then.parse::<u64>().ok()?)))
@@ -589,7 +589,7 @@ impl App {
                 if a.things.is_empty() {
                     return Err(OLD_PAGE.into());
                 }
-                job(Work::Gone { moves: a.things, sure: a.sure, seen: seen_at(&a.seen, SystemTime::now())? })
+                job(Work::Gone { moves: a.things, sure: a.sure, seen: seen_at(&a.seen, now_nanos())? })
             }
             "bin" => job(Work::Bin { who: a.who }),
             "get" => {
@@ -790,7 +790,7 @@ impl App {
             Work::Bin { who } => {
                 let (mut newest, mut n, mut wrong, mut stopped) = (vec![], 0u64, None, false);
                 // Before the first thing is read: what comes while this goes on may not be in the list
-                let now = list_time(SystemTime::now());
+                let now = list_time(now_nanos());
                 for share in store.shares(me) {
                     let r = store.deleted(me, &share, &mut |e| {
                         if let Some(e) = e.filter(|e| who.is_empty() || e.who.as_ref() == Some(&who)) {
@@ -977,9 +977,9 @@ mod tests {
 
     #[test]
     fn a_list_is_as_old_as_it_says() {
-        let t = SystemTime::now();
+        let t = now_nanos();
         let say = |(at, began): (u64, u64)| format!("{at}-{began}");
-        let (list, hour) = (say(list_time(t)), Duration::from_secs(3600));
+        let (list, hour) = (say(list_time(t)), 3_600_000_000_000);
         assert_eq!(seen_at(&list, t).unwrap(), list_time(t).0);
         // Somebody has set the clock since then
         assert!(seen_at(&list, t - hour).is_err() && seen_at(&list, t + hour).is_err());

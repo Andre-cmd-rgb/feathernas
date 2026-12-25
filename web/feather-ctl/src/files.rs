@@ -1269,7 +1269,7 @@ impl Mover<'_> {
         // Before the move, so that nothing in the bin has a mark from another time. With a second name somewhere else, that one would
         // say who has deleted this one
         let mark = || match self.who {
-            Some(who) if s.is_dir() || s.links == 1 => marks::put(from.0, name, who),
+            Some(who) if s.is_dir() || s.links == 1 => marks::put(from.0, name, marks::Mark::now(who)),
             Some(_) => marks::clear(from.0, name),
             None => {}
         };
@@ -1525,6 +1525,8 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
     let part = format!(".feather-{}", hex(&b)).into_bytes();
     d.name(f, &part)?;
     let who = a.names.get(1).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()).unwrap_or(0);
+    // Before anything changes its place: whatever goes wrong here must not leave the old one under the name of `part`
+    let mark = marks::Mark::now(who);
     // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
     // and what we have then is exactly what was there, whatever somebody has saved a moment before
     let go = || -> Do<()> {
@@ -1536,7 +1538,7 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
             _ if !d.stat(&part)?.is_file() => Err(NO_FILE.into()),
             Some(to) => {
                 if d.stat(&part)?.links == 1 {
-                    marks::put(d, &part, who);
+                    marks::put(d, &part, mark);
                 } else {
                     marks::clear(d, &part);
                 }

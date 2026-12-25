@@ -632,7 +632,7 @@ const ASKED: &str = "/run/feather/bin-asked";
 
 /// The clock in nanoseconds, and when the NAS started by that clock, in seconds. If the second one has changed, somebody has set the clock
 fn times(env: &Env) -> (u64, u64) {
-    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
+    let wall = feather_common::util::now_nanos();
     (wall, (wall / 1_000_000_000).saturating_sub(env.uptime()))
 }
 
