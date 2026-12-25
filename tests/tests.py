@@ -1964,6 +1964,8 @@ def people(s):
                 level = asked[f][at][p]
         return level
 
+    said = {}
+
     def really(p, f):
         """What smbclient can do in each place"""
         words = []
@@ -1973,6 +1975,7 @@ def people(s):
                 words += [c, "pwd"]
         out = subprocess.run(["stdbuf", "-o0", "-e0", "smbclient", f"//127.0.0.1/{f}", "-p", str(n.ports[445]), "-U", f"{p}%{PW}", "-m", "SMB3", "-c", "; ".join(words)],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=n.work, timeout=200).stdout
+        said[p] = out.strip()[-200:]
         if "tree connect failed: NT_STATUS_ACCESS_DENIED" in out:
             return dict.fromkeys(places, "none")
         did = ["NT_STATUS" not in x for x in out.split("Current directory is ")[:-1]]
@@ -1991,7 +1994,8 @@ def people(s):
             asked[f][""] = {p: r.choice(levels) for p in who}
             b.do("share", "access", f, *(f"{p}={l}" for p, l in asked[f][""].items()))
         else:
-            p, some = r.choice(who), {x: r.choice(levels) for x in {f, *r.sample(folders, 3)}}
+            # Not a set: its order is another one each time, also with the same seed
+            p, some = r.choice(who), {x: r.choice(levels) for x in dict.fromkeys([f, *r.sample(folders, 3)])}
             b.do("user", "access", p, *(f"{x}={l}" for x, l in some.items()))
             for x, l in some.items():
                 asked[x][""] = {**asked[x][""], p: l}
@@ -2004,6 +2008,7 @@ def people(s):
                 b.do("folder", "access", f, d, *(f"{p}={l}" for p, l in asked[f][d].items()))
         shares = {x["name"]: x["access"] for x in b.ask("/api/state")[1]["conf"]["shares"]}
         smb = {p: really(p, f) for p in who}
+        first = dict(said)
         for place in places:
             path = "/".join(urllib.parse.quote(x) for x in [f, *filter(None, place.split("/"))])
             q = urllib.request.Request(b.base + "/api/files", data=f"do=list&path={path}".encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
@@ -2011,7 +2016,12 @@ def people(s):
             for p in who:
                 want = should(f, place, p)
                 got = {"smbclient": smb[p][place], "file list": head["rights"]["access"][p]} | ({} if place else {"table": shares[f][p]})
-                check(set(got.values()) == {want}, f"seed {seed}, state {states}, {p} in {f}/{place}: should be {want}, but {got}")
+                if set(got.values()) != {want}:
+                    # Is it still so? What the file server says tells an account that it did not find from one that the rules shut out
+                    log = n.sh(r"dmesg | grep 'treecon\|not found\|Reload\|feather-ctl\|settings:' | tail -14; date; cat /proc/uptime; grep -A5 -F '[" + f + "]' /etc/ksmbd/ksmbd.conf")
+                    now = [really(p, f)[place], time.sleep(5), really(p, f)[place]]
+                    raise Failed(f"seed {seed}, state {states}, {p} in {f}/{place}: should be {want}, but {got}. smbclient: {first[p]!r}. Afterwards {now[0]}, 5 s later {now[2]}. "
+                                 f"The others: {({x: y[place] for x, y in smb.items()})}. Log: {log}")
                 compared += 1
             # The owner may always look on the page, but changes only what the rules allow
             check(head["can"] == max("read", should(f, place, "robin")), f"seed {seed}, state {states}, {f}/{place}: the page lets the owner {head['can']}")
