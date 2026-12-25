@@ -345,10 +345,10 @@ Idea for later: "Replace" as the way out. Copy what can be read to a new disk, a
 `partner MIRROR OWN OTHER TIME CHECKSUM`, one line, then zeros. `MIRROR` and `OWN`/`OTHER` are md's `Array UUID` and `Device UUID`, `OTHER` is `-` if it belongs to
 nobody any more, `TIME` is unix time, `CHECKSUM` the first 16 digits of the SHA-256 of the five words before it with a line feed. "Replace" writes `-` to the disk in use
 before anything else, then adds the new disk, then both names. If the disk in use refuses something while a new one is being filled, both get `-` at once, but never two complete ones, and never because ext4 has stopped by itself
-(then `/etc/feather/disks-refused` has a second line, `itself`). If two complete
+(then `/etc/feather/disks-refused` has a second line, `itself`) or because both disks were only gone for a moment (`gone`). If two complete
 halves were running together until the end (`AA`, `Events` at most one apart), missing or old notes are written afresh, for example after an update. In all other cases the
-other disk is left as it is, the page says so, and only "Replace" erases it. If the start leaves out a disk that the one in use names, or something was refused before, the one
-in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
+other disk is left as it is, the page says so, and only "Replace" erases it. If the start leaves out a disk that the one in use names, or something was refused
+during a filling (`filling` in that file) and the new disk is not there, the one in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
 A half that knows that it was alone (not `AA`) is always started alone, and its partner is taken back afterwards, by the bitmap. Both can have the same number of `Events`, if
 one was lost a moment before the other: md would take both for complete then, and what is missing on one would stay missing.
 **After a power cut** one disk can have what was just being written, and the other one not. Both there: md evens it out, by the bitmap. One missing at the next start: our patch

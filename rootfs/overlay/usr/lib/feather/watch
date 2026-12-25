@@ -229,7 +229,7 @@ stored() {
 	if [ ! -e $run/disks-refused ]; then
 		{
 			date +%s
-			! by_itself || echo itself
+			if by_itself; then echo itself; elif cat /sys/block/md0/md/dev-*/state 2> /dev/null | sed 's/.*/,&,/' | grep -v ,in_sync, | grep -q ,spare,; then echo filling; fi
 		} | tee $run/disks-refused > /etc/feather/disks-refused
 		later parted /usr/lib/feather/disks parted # a new disk that is just being filled may have what the other one refused
 		rm -f /run/feather/watch/mark-stored
