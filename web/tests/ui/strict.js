@@ -91,6 +91,11 @@ async function test() {
 		clear(); answers.push(yes(0), [401, { ok: false, text: 'Sign in first.' }]); await upload(files(4)); await wait(300); ok($('input[type=password]') && /film1\.mp4/.test(said()) && /2 more files/.test(said()), 'a login that has ended in the middle of it: the sign-in comes, and what is missing stays on the screen', [document.body.innerText]);
 		window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
 	});
+	await one('power cut', async () => {
+		nas.files = () => [head(), ...similar(2), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest;
+		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} abort() {} send() { setTimeout(() => this.onerror(), 900); } }; nas.away = true; upload([{ dir: F.path, name: 'a.mp4', file: new File(['x'], 'a.mp4') }]).catch(() => {}); await wait(5000); nas.away = false; nas.silent = true; await wait(16000); ok(/Trying again/.test(said()), 'without power the page says so', said());
+		await nas.restart(100); nas.silent = false; await wait(20000); ok($('input[type=password]') && !/Trying again/.test(said()) && !document.body.matches('.away'), 'after it the sign-in does not say that the NAS does not answer', [said(), document.body.className]); window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
+	});
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
 	});
