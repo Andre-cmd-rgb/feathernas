@@ -159,6 +159,7 @@ TESTS = {
     "cut_filling": (600, "boot disks settings shares"),
     "single_to_mirror": (500, "disks watch settings"),
     "vanished": (98, "disks watch shares"),
+    "vanished_apart": (250, "disks watch settings shares"),
     "failed_disk": (664, "disks watch web installer"),
     "begin_bad_disk": (369, "disks watch installer"),
     "bay_names": (420, "disks watch web settings"),

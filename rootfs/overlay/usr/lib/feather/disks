@@ -150,9 +150,10 @@ forget_failed() { # disk
 half_filled() { # half: has it not got all the files (yet)? If the complete one refuses, the kernel ends the filling, and the new one is only a spare
 	[ "$(examine "/dev/$1" 'Device Role')" != Active ] || [ -n "$(examine "/dev/$1" 'Recovery Offset')" ]
 }
-refused_something() { # the mark of "watch" for the message after the restart: "itself" in it says that no disk had refused anything
-	[ -e /etc/feather/disks-refused ] && ! grep -qx itself /etc/feather/disks-refused
-}
+# The mark for the message after the restart: its time, and maybe a word. "itself": ext4 has stopped by itself. "gone": the disks were only gone for a
+# moment. In both cases no disk has refused anything. "filling": one has, while a new disk was being filled
+refused_something() { [ -e /etc/feather/disks-refused ] && ! grep -qx -e itself -e gone /etc/feather/disks-refused; }
+refused_filling() { refused_something && grep -qx filling /etc/feather/disks-refused; }
 rested() { # halves: was nothing being written when they were used last? If something was, one of them may have it and the other one not
 	for h; do [ "$(examine "/dev/$h" State)" = clean ] || return 1; done
 }
@@ -242,7 +243,7 @@ start_array() { # device uuid
 			only=$($lib/disk-name "${members%%[0-9]*}")
 			return 1
 		fi
-		[ -z "$better" ] || members=$better
+		[ -z "$better" ] || members=$(echo $better) # without the space at its front: it becomes a part of names
 	fi
 	# Two that do not belong together are never merged. Take the complete one, or the one that was used most, and leave the other untouched
 	other='' back=''
@@ -264,11 +265,12 @@ start_array() { # device uuid
 		fi
 	fi
 	# It goes on without the other one, for good: also when its numbers have caught up. If nobody takes that, there must not be any new file. Not if
-	# the other one is only marked as failed: "Try again" shall work. And not if the partner is a third disk that is only out for a moment
+	# the other one is only marked as failed: "Try again" shall work. And not if the partner is a third disk that is only out for a moment. If only one is
+	# there: only if it had refused something while the other one was being filled. That may be on the other one. Two complete ones stay together
 	unsure=''
-	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ] && { [ -n "$other" ] || { [ "$present" = 1 ] && refused_something; }; }; then
+	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 1 ] && { [ -n "$other" ] || { [ "$present" = 1 ] && refused_filling; }; }; then
 		mate=$(note_of "$members") mate=${mate%% *}
-		[ "$mate" = - ] || ! refused_something || mate=''
+		[ "$mate" = - ] || ! refused_filling || mate=''
 		case $mate in '' | '?' | "$(own_name "$other")") note "$members" - "$(last_used "$members")" || note "${other:-$members}" - "$(date +%s)" || unsure=1 ;; esac
 	fi
 	assemble "$1" "$2"
@@ -338,7 +340,7 @@ only_read() { # device directory [unread|damaged]
 	# Without the uppermost folder nothing can be found. BusyBox shows nothing then, without an error. There is always "lost+found"
 	[ -n "$(ls -A "$2")" ] || { umount "$2"; return 1; }
 	# For the note, as soon as it is opened in the normal way again
-	[ $why != refused ] || [ ! -e /etc/feather/disks-refused ] || sed -i /itself/d /etc/feather/disks-refused
+	[ $why != refused ] || [ ! -e /etc/feather/disks-refused ] || sed -i -e /itself/d -e /gone/d /etc/feather/disks-refused
 	[ $why != refused ] || [ -e /etc/feather/disks-refused ] || { date +%s > /etc/feather/disks-refused; $lib/settings save & }
 }
 
@@ -440,7 +442,7 @@ let_go() {
 	for m in md0 md1; do ! vanished $m || gone="$gone $m"; done
 	[ -n "$gone" ] || return 0
 	echo "all disks of$gone were gone for a moment, it is started again"
-	date +%s > /etc/feather/disks-refused # what was written since is lost, "say_repaired" tells it
+	{ date +%s; echo gone; } > /etc/feather/disks-refused # what was written since is lost, "say_repaired" tells it
 	sv -w 10 force-stop ksmbd > /dev/null # it holds every folder that it offers
 	stop $gone
 	if vanished md0 || vanished md1; then
