@@ -5,13 +5,12 @@
 
 use super::ask::https;
 use super::conf::{out_there, Tunnel};
-use super::key::Key;
 use super::netlink::{Peer, Status};
 use super::room::Room;
 use super::{names, wall, Way, DIR, STATE, USER};
 use crate::env::{now, Env};
 use feather_common::json::Json;
-use feather_common::util::{hex, random};
+use feather_common::util::{hex, random, wipe};
 use feather_common::{log, obj, Res};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -182,9 +181,23 @@ fn plain_state(state: &str, text: &str) -> Json {
     obj! { "state": Json::str(state), "text": Json::str(text) }
 }
 
-/// One line that stands for our key at this server
-fn mark(t: &Tunnel, server: &Key) -> String {
-    hex(&Sha256::digest(super::who(Some(t)) + &server.text())[..8])
+/// One line for what others can see of the way out: our key, and the server with its key and address
+fn mark(t: &Tunnel, to: &Peer) -> String {
+    let text = format!("{} {} {}", t.private.text(), to.public.text(), to.at);
+    let line = hex(&Sha256::digest(&text)[..8]);
+    wipe(text);
+    line
+}
+
+/// The lock of the service of the torrents, if there is no program of it and none that is about to start: that one has chosen its numbers
+/// already. As long as it is held, none begins
+fn quiet(env: &Env) -> Option<fs::File> {
+    env.try_lock("torrents").ok().flatten().filter(|_| programs(env).is_empty())
+}
+
+/// Does the tunnel lead away from somebody who has seen the numbers of the torrent program? `met`: the server until now has answered
+fn leads_away(env: &Env, to: &str, met: bool) -> bool {
+    met && env.read(super::SERVER).is_some_and(|s| s != to)
 }
 
 /// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
@@ -233,44 +246,56 @@ impl Watch<'_> {
     }
 
     /// Leads the tunnel to this server. First the firewall, then the kernel starts to call.
+    ///
+    /// What others in a torrent know of the program must not come to them from a second address. So it ends before, and gets new numbers with
+    /// its next start (`torrents prepare`). But not while one server after the other is only tried and nobody answers
     fn call(&mut self, peer: Peer, name: String) -> Res<()> {
+        let env = self.env;
         let odd = |e: std::io::Error| {
             log!("feather-ctl: the tunnel: {e}");
             "The tunnel could not be changed."
         };
-        let port = self.room.status().map_err(odd)?.port;
-        let ended = self.leave(&peer.public);
-        let r = wall::answers(self.env, Some((peer.at, port))).and_then(|()| Ok(self.room.set_peer(Some(&peer)).map_err(odd)?));
+        // From here on the server until now cannot answer any more, so what the kernel says about it stays true
+        wall::answers(env, None)?;
+        let s = self.room.status().map_err(odd)?;
+        let met = !matches!(&s.peers[..], [p] if p.handshake == 0);
+        let to = mark(&self.t, &peer);
+        let away = leads_away(env, &to, met);
+        let mut none = quiet(env);
+        let ended = away && none.is_none();
+        let r = (|| -> Res<()> {
+            if ended {
+                again(env, "down");
+                let end = Instant::now() + Duration::from_secs(10);
+                while none.is_none() {
+                    for p in programs(env) {
+                        // SAFETY: no pointers.
+                        unsafe { libc::kill(p as i32, libc::SIGKILL) };
+                    }
+                    if Instant::now() > end {
+                        return Err("The torrents do not end, so the tunnel stays closed.".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                    none = quiet(env);
+                }
+            }
+            // Before the first packet can go there
+            env.write(super::SERVER, &to, 0o600, None)?;
+            wall::answers(env, Some((peer.at, s.port)))?;
+            self.room.set_peer(Some(&peer)).map_err(odd)?;
+            Ok(())
+        })();
+        drop(none);
         if ended {
-            again(self.env, "up");
+            again(env, "up");
         }
         r?;
-        step_back(self.env);
+        step_back(env);
         let now = Instant::now();
         SERVER.fetch_add(1, Relaxed);
         *seen() = None;
         self.at = Some(At { peer, name, since: now, up: None, handshake: 0, fresh: now, received: 0, heard: now, known: false });
         Ok(())
-    }
-
-    /// What others in a torrent know of the program must not come to them from a second address. So it ends before the tunnel leads to
-    /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
-    fn leave(&self, to: &Key) -> bool {
-        let env = self.env;
-        if env.read(super::SERVER).is_none_or(|s| s == mark(&self.t, to)) {
-            return false;
-        }
-        // Also one that is only about to start: it has chosen its numbers already
-        let running = !programs(env).is_empty() || !matches!(env.try_lock("torrents"), Ok(Some(_)));
-        if running {
-            again(env, "down");
-            for p in programs(env) {
-                // SAFETY: no pointers.
-                unsafe { libc::kill(p as i32, libc::SIGKILL) };
-            }
-        }
-        let _ = fs::remove_file(env.path(super::SERVER));
-        running
     }
 
     fn next(&mut self) -> Res<()> {
@@ -323,6 +348,10 @@ impl Watch<'_> {
         }
         let t = Instant::now();
         let peer = Peer { public: p.public.clone(), shared: x.shared.clone(), at };
+        // Always there already, or something odd has happened. Then the program gets new numbers
+        if self.env.read(super::SERVER).as_deref() != Some(&mark(&self.t, &peer)) {
+            return false;
+        }
         self.at = Some(At { peer, name: x.name.clone(), since: t, up: None, handshake: 0, fresh: t, received: 0, heard: t, known: true });
         self.tried = vec![i];
         true
@@ -343,7 +372,6 @@ impl Watch<'_> {
         let alive = at.handshake != 0 && at.fresh.elapsed() < DEAD;
         if alive && at.up.is_none() {
             at.up = Some(now());
-            let _ = self.env.write(super::SERVER, &mark(&self.t, &at.peer.public), 0o600, None);
             self.anew |= !at.known && !programs(self.env).is_empty();
             self.fails = 0;
             let this = self.tried.pop();
@@ -427,10 +455,12 @@ pub fn run(env: &Env) -> Res<String> {
     crate::job::use_background();
     let way = super::way(env);
     // `vpn way` has done it already, except after a crash in between
-    let nobody = || programs(env).is_empty() && matches!(env.try_lock("torrents"), Ok(Some(_)));
-    if way != Some(Way::Open) && nobody() {
-        if let Err(e) = wall::close(env) {
-            log!("feather-ctl: {e}");
+    if way != Some(Way::Open) {
+        // Held until the rules are gone
+        if let Some(_none) = quiet(env) {
+            if let Err(e) = wall::close(env) {
+                log!("feather-ctl: {e}");
+            }
         }
     }
     let r = match way {
@@ -542,4 +572,45 @@ fn vpn(env: &Env) -> Res<()> {
         std::thread::sleep(Duration::from_secs(if w.state == "up" { 4 } else { 2 }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{conf, key::Key, SERVER};
+    use super::*;
+
+    /// Another server, another address of the same one, another key of ours: each time others would see the old numbers behind a new address
+    #[test]
+    fn who_has_seen_the_numbers() {
+        let env = Env { root: std::env::temp_dir().join(format!("feather-watch-{}", std::process::id())) };
+        fs::create_dir_all(env.path("/run/feather/vpn")).unwrap();
+        fs::create_dir_all(env.path("/proc")).unwrap();
+        let tunnel = |k: u8| {
+            let text = format!(
+                "[Interface]\nPrivateKey={}\nAddress=10.66.1.2/32\nDNS=10.64.0.1\n[Peer]\nPublicKey={}\nAllowedIPs=0.0.0.0/0\nEndpoint=193.32.127.66:51820\n",
+                Key([k; 32]).text(),
+                Key([9; 32]).text()
+            );
+            conf::read(&text, 100).unwrap().0
+        };
+        let peer = |k: u8, at: &str| Peer { public: Key([k; 32]), shared: None, at: at.parse().unwrap() };
+        let (mine, here) = (tunnel(1), peer(9, "193.32.127.66:51820"));
+        let now = mark(&mine, &here);
+        assert!(!leads_away(&env, &now, true), "nobody has seen anything yet");
+        env.write(SERVER, &now, 0o600, None).unwrap();
+        assert!(!leads_away(&env, &mark(&mine, &here), true), "the same one again");
+        for (t, p) in [(&mine, peer(8, "193.32.127.66:51820")), (&mine, peer(9, "193.32.127.67:51820")), (&tunnel(2), peer(9, "193.32.127.66:51820"))] {
+            assert!(leads_away(&env, &mark(t, &p), true));
+            assert!(!leads_away(&env, &mark(t, &p), false), "the one until now has never answered, so there is nothing to hide");
+        }
+        // A start between its preparation and the program holds the lock, and there is no process of its user yet
+        assert!(quiet(&env).is_some());
+        let begun = env.try_lock("torrents").unwrap().unwrap();
+        assert!(quiet(&env).is_none());
+        drop(begun);
+        fs::create_dir(env.path("/proc/77")).unwrap();
+        fs::write(env.path("/proc/77/status"), "Name:\ttransmission\nUid:\t902\t902\t902\t902\n").unwrap();
+        assert!(quiet(&env).is_none());
+        fs::remove_dir_all(&env.root).unwrap();
+    }
 }

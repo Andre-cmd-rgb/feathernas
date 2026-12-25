@@ -46,8 +46,8 @@ const CONF: &str = "/etc/feather/vpn.conf";
 const IDENTITY: &str = "/run/feather/vpn/identity";
 /// The same for the tunnel that is in the room now
 const TUNNEL_OF: &str = "/run/feather/vpn/tunnel-of";
-/// Through which server the torrent program has been seen since it began. Not there: through none. Before the tunnel leads to another
-/// one, that program ends, and the next one has new numbers
+/// Behind which key and server the numbers of the torrent program can be seen, see `mark` in watch.rs. Written before the tunnel leads
+/// there. Before that, a program that somebody else has seen ends, and the next one has new numbers
 const SERVER: &str = "/run/feather/vpn/server";
 /// Our files in the torrents part: `ask`, `roots.crt`
 const PART: &str = "/run/feather/part/torrents/ask";
