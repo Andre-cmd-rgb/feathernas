@@ -796,7 +796,7 @@ mod with_programs {
         assert!(t.json("state").get("shares").items().iter().any(|s| s.get("name").as_str() == Some("USB copies")), "the page must know the folder");
         let answer = |state: &str, n: [u32; 4], message: &str| {
             let [new, changed, same, failed] = n;
-            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"KINGSTON","files":{new},"changed":{changed},"same":{same},"skipped":4,"failed":{failed},"bytes":1,"total":1,"message":"{message}"}}"#));
+            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"KINGSTON","files":{new},"changed":{changed},"same":{same},"skipped":0,"failed":{failed},"bytes":1,"total":1,"message":"{message}"}}"#));
         };
         let good = |s: &str| Some((Some(true), s.to_string()));
         for (n, text) in [([12, 3, 7, 0], "Copied from KINGSTON: 12 files new, 3 changed."), ([1, 0, 7, 0], "Copied from KINGSTON: 1 file new."), ([0, 2, 0, 0], "Copied from KINGSTON: 2 files changed.")] {
@@ -811,9 +811,11 @@ mod with_programs {
         assert_eq!(t.calls().last().map(String::as_str), Some("save"));
         // Some files could not be read, or all of it went wrong
         t.put("/bad", "");
-        answer("done", [5, 0, 0, 1], "Could not be copied: a.jpg.");
-        let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Plug it in again to try once more.";
+        answer("doubt", [5, 0, 0, 1], "Could not be copied: a.jpg. Do not empty the stick yet.");
+        let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Do not empty the stick yet.";
         assert_eq!((ops::plugged(&t.0).unwrap_err().as_ref(), last()), (text, Some((Some(false), text.into()))));
+        answer("doubt", [0, 0, 0, 0], "KINGSTON was not removed safely.");
+        assert_eq!(ops::plugged(&t.0).unwrap_err(), "KINGSTON was not removed safely.");
         answer("failed", [5, 0, 0, 0], "The stick was pulled out too early.");
         assert_eq!(ops::plugged(&t.0).unwrap_err(), "The stick was pulled out too early.");
         // Killed in the middle
@@ -821,7 +823,7 @@ mod with_programs {
         assert!(ops::plugged(&t.0).unwrap_err().contains("could not be copied"));
         // Only the button
         let was = copies();
-        for when in ["button", "never"] {
+        for when in ["button"] {
             t.run(&format!("usb|when|{when}"), "").unwrap();
             assert_eq!(t.json("state").get("usb").as_str(), Some(when));
             ops::plugged(&t.0).unwrap();
@@ -829,6 +831,25 @@ mod with_programs {
         assert_eq!(copies(), was);
         let _ = ops::button(&t.0);
         assert_eq!(copies(), was + 1);
+    }
+
+    #[test]
+    fn usb_never_says_done_without_reason() {
+        let t = Tree::new("doubt");
+        t.tool("/usr/lib/feather/usb-copy", "cp $R/answer $R/run/feather/usb.json");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        ops::button(&t.0).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        // Whatever the script returns: only this one word is good
+        for state in ["doubt", "failed", "copying", "counting", "", "something new"] {
+            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"K","files":5,"changed":0,"same":0,"skipped":0,"failed":0,"message":""}}"#));
+            let said = ops::button(&t.0).unwrap_err();
+            assert!(!said.contains("take it out") && t.json("usb-last").get("ok").as_bool() == Some(false), "{state}: {said}");
+        }
+        for (n, text) in [(1, "Copied from K: 5 files new. One link was left out."), (3, "Copied from K: 5 files new. 3 links were left out.")] {
+            t.put("/answer", &format!(r#"{{"state":"done","stick":"K","files":5,"changed":0,"same":0,"skipped":{n},"failed":0,"message":""}}"#));
+            assert_eq!(ops::button(&t.0).unwrap(), format!("{text} You can take it out."));
+        }
     }
 
     #[test]

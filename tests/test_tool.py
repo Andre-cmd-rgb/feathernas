@@ -21,14 +21,26 @@ os.environ["PATH"] += ":/usr/sbin:/sbin"
 
 MARK = "user.feather-usb"
 # Reading goes wrong as the variables say. FLIP=N: the Nth time that something is read back from the NAS, one bit is different.
-# SLOW=1: files called "bad..." answer after a second, with an error
+# SLOW=1: files called "bad..." answer after a second, with an error. HIDE=2,3: the second and third time that a folder is listed, the
+# file "shy" is not in the list, and nobody says so: this is how FAT shows a block that it cannot read
 BAD_DISK = r"""
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+struct dirent *__real_readdir(DIR *dir);
+struct dirent *__wrap_readdir(DIR *dir)
+{
+	static int met;
+	char want[12];
+	struct dirent *e = __real_readdir(dir);
+	if (!e || !getenv("HIDE") || strcmp(e->d_name, "shy")) return e;
+	snprintf(want, sizeof want, ",%d,", ++met);
+	return strstr(getenv("HIDE"), want) ? __real_readdir(dir) : e;
+}
 ssize_t __real_pread(int fd, void *p, size_t n, off_t at);
 ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
 {
@@ -56,7 +68,7 @@ def build(tar):
     bad = os.path.join(work, "bad.c")
     with open(bad, "w") as f:
         f.write(BAD_DISK)
-    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread"])):
+    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread,--wrap=readdir"])):
         subprocess.run(["gcc", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Wno-format-truncation", "-Werror", "-std=gnu11", uid, *more, f"-I{m}", f"-I{m}/optional", "-o", out,
                         f"{SRC}/tool.c", f"{SRC}/usb.c", *wrap, f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
 
@@ -178,13 +190,14 @@ class Sticks:
         os.makedirs(f"{self.dir}/{name}", exist_ok=True)
         return f"{self.dir}/{name}"
 
-    def copy(self, *sticks, program=None, **env):
+    def copy(self, *sticks, program=None, how="new", **env):
         """sticks: (folder, identity, name). -> what the page gets"""
-        args = [x for s in sticks for x in s]
+        args = [x for folder, identity, name in sticks for x in (folder, identity, how, name)]
         x = run(program or tool, "copy", self.status, self.nas, *args, env=dict(os.environ, TZ="UTC0", **env))
         assert "Sanitizer" not in x.stderr and "runtime error" not in x.stderr, x.stderr
         j = json.load(open(self.status, encoding="utf-8"))
-        assert (x.returncode == 0) == (j["state"] == "done" and not j["failed"]), (x, j)
+        assert (x.returncode == 0) == (j["state"] == "done") and (j["state"] != "done" or not (j["failed"] or j["message"])), (x, j)
+        assert j["state"] in ("done", "failed") or j["message"].endswith("Do not empty the stick yet."), j
         return j
 
     def older(self, stick):
@@ -301,7 +314,13 @@ def whose_stick():
     before = os.listdir(s.nas)
     assert counts(s.copy((s.stick("c"), "c", "EMPTY"))) == (0,) * 5 and before == os.listdir(s.nas)
     j = s.copy((a, "id a", "A"), ("-", "", "partition 2"))
-    assert j["state"] == "done" and j["failed"] == 1 and j["message"] == "Could not be copied: partition 2.", j
+    assert j["state"] == "doubt" and j["failed"] == 1 and j["message"] == "Could not be copied: partition 2. Do not empty the stick yet.", j
+    # More than it can look after at once: the rest is named
+    many = [(s.stick(f"m{i}"), f"many {i}", f"M{i}") for i in range(34)]
+    for folder, _, name in many:
+        put(f"{folder}/x", name.encode())
+    j = s.copy(*many)
+    assert j["state"] == "doubt" and j["files"] == 32 and "Could not be copied: M32, M33." in j["message"], j
 
 
 def hostile():
@@ -328,7 +347,7 @@ def hostile():
     deep = f"{a}/" + "/".join(["n"] * 70)
     put(f"{deep}/x", b"x")
     j = s.copy(one)
-    assert j["failed"] == 1 and j["state"] == "done" and "Could not be copied: n." in j["message"], j
+    assert j["failed"] == 1 and j["state"] == "doubt" and "Could not be copied: n." in j["message"], j
     shutil.rmtree(f"{a}/n")
     # Sparse files stay sparse, and their holes are neither read nor counted
     with open(f"{a}/huge", "wb") as f:
@@ -360,8 +379,123 @@ def hostile():
         os.utime(f"{a}/f", (5, 5))
         put(f"{a}/zz", b"after them")
         j = s.copy(one)
-        assert j["state"] == "done" and j["failed"] == 8 and "ä" in j["message"] and j["message"].endswith(" and 3 more."), j
+        assert j["state"] == "doubt" and j["failed"] == 8 and "ä" in j["message"] and " and 3 more. " in j["message"], j
         assert open(f"{s.nas}/H/Files/f").read() == "f" and open(f"{s.nas}/H/Files/zz").read() == "after them"
+
+
+def not_new_but_different():
+    s = Sticks("clock")
+    a = s.stick("a")
+    one = (a, "c", "CAMERA")
+    never, future = 315_532_800, int(time.time()) + 90000  # 1980-01-01, and a clock that is ahead
+    for name, t in (("REC001.WAV", never), ("ahead", future), ("container", 1_700_000_000)):
+        put(f"{a}/{name}", b"first " + bytes(3 << 20), t)
+    assert counts(s.copy(one)) == (3, 0, 0, 0, 0)
+    ino = os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino
+    j = s.copy(one)
+    assert counts(j) == (0, 0, 3, 0, 0) and j["state"] == "done" and ino == os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino, j
+    # The next recording has the same name, size and time
+    for name, t in (("REC001.WAV", never), ("ahead", future), ("container", 1_700_000_000)):
+        put(f"{a}/{name}", b"other " + bytes(3 << 20), t)
+    j = s.copy(one)
+    assert counts(j) == (0, 2, 1, 0, 0) and j["state"] == "done", j
+    assert sorted(n for n, _ in s.older("CAMERA")) == ["REC001.WAV", "ahead"] and all(c.startswith(b"first") for _, c in s.older("CAMERA"))
+    # A container that keeps its time is only found when everything is compared: with the button
+    j = s.copy(one, how="all")
+    assert counts(j) == (0, 1, 2, 0, 0) and open(f"{s.nas}/CAMERA/Files/container", "rb").read(6) == b"other ", j
+    assert counts(s.copy(one, how="all")) == (0, 0, 3, 0, 0)
+    # Rescued files after a repair are files. An empty lost+found is nothing
+    os.makedirs(f"{a}/lost+found")
+    s.copy(one)
+    assert "lost+found" not in os.listdir(f"{s.nas}/CAMERA/Files")
+    put(f"{a}/lost+found/#123", b"rescued")
+    assert s.copy(one)["files"] == 1 and open(f"{s.nas}/CAMERA/Files/lost+found/#123").read() == "rescued"
+
+
+def not_complete():
+    """A folder that looks shorter than it is, now and then or from some time on, without any error. If it is shorter each time, only the
+    disk and the kernel know: see usb_fat in tests.py"""
+    for hide, state, there in ((",1,", "done", True), (",2,", "done", True), (",2,3,", "done", True),
+                               (",2,4,", "done", True), ("," + ",".join(map(str, range(2, 40))) + ",", "doubt", False)):
+        s = Sticks("shy" + hide.replace(",", "-")[:9] + str(len(hide)))
+        a = s.stick("a")
+        for i in range(5):
+            put(f"{a}/d/{i}", b"%d" % i)
+        put(f"{a}/d/shy", b"shy")
+        j = s.copy((a, "s", "SHY"), program=tool + "-bad", HIDE=hide)
+        has = os.path.exists(f"{s.nas}/SHY/Files/d/shy")
+        assert has or j["state"] == "doubt", f"hidden at {hide}: a file is missing and it says {j}"
+        assert (j["state"], has) == (state, there), (hide, j)
+        assert j["state"] != "doubt" or "files may be missing on the NAS" in j["message"], (hide, j)
+
+
+def unclean():
+    def image(name, *command, mb=64):
+        p = f"{work}/{name}.img"
+        with open(p, "wb") as f:
+            f.truncate(mb << 20)
+        run(*command, p, check=True)
+        return p
+
+    def says(p):
+        x = run(tool, "unclean", p)
+        assert not x.stderr, x.stderr
+        return x.returncode
+
+    def patch(p, at, value):
+        with open(p, "r+b") as f:
+            f.seek(at)
+            old = f.read(len(value))
+            f.seek(at)
+            f.write(value)
+        return old
+
+    def flag(p, at, value, want):
+        assert says(p) == 0, p
+        old = patch(p, at, value)
+        assert says(p) == want, (p, at, says(p))
+        patch(p, at, old)
+        assert says(p) == 0, p
+    word = lambda p, at, n=2: int.from_bytes(open(p, "rb").read()[at:at + n], "little")
+    if shutil.which("mkfs.vfat"):
+        p = image("fat32", "mkfs.vfat", "-F", "32")
+        table = word(p, 14) * word(p, 11)
+        flag(p, 65, b"\1", 1)
+        flag(p, table + 4, (word(p, table + 4, 4) & ~(1 << 27)).to_bytes(4, "little"), 1)
+        p = image("fat16", "mkfs.vfat", "-F", "16")
+        flag(p, 37, b"\1", 1)
+        flag(p, word(p, 14) * word(p, 11) + 2, b"\xff\x7f", 1)
+        assert says(image("fat12", "mkfs.vfat", "-F", "12", mb=2)) == 0
+    if shutil.which("mkfs.exfat"):
+        flag(image("exfat", "mkfs.exfat"), 106, b"\2", 1)
+    p = image("ext4", "mke2fs", "-q", "-F", "-t", "ext4")
+    flag(p, 1024 + 96, (word(p, 1024 + 96, 4) | 4).to_bytes(4, "little"), 2)
+    flag(p, 1024 + 58, b"\3\0", 1)
+    if shutil.which("mkntfs"):
+        p = image("ntfs", "mkntfs", "-q", "-F")
+        raw = open(p, "rb").read()
+        cluster = word(p, 11) * raw[13]
+        mft = word(p, 48, 8) * cluster
+        attribute = lambda n, kind: next(i for i in range(mft + n * 1024 + word(p, mft + n * 1024 + 20), mft + n * 1024 + 1000, 8) if raw[i:i + 4] == kind.to_bytes(4, "little"))
+        v = attribute(3, 0x70)
+        flag(p, v + word(p, v + 20) + 10, b"\1\0", 1)
+        a = attribute(2, 0x80)
+        run_at = a + word(p, a + 32)
+        few, much = raw[run_at] & 15, raw[run_at] >> 4
+        log = int.from_bytes(raw[run_at + 1 + few:run_at + 1 + few + much], "little") * cluster
+        page = lambda lsn, used, flags: b"RSTR" + bytes(20) + (48).to_bytes(2, "little") + bytes(22) + lsn.to_bytes(8, "little") + bytes(4) + used.to_bytes(2, "little") + flags.to_bytes(2, "little")
+        for first, second, want in (((5, 0, 0), None, 1), ((5, 0, 2), None, 0), ((5, 0xffff, 0), None, 0), ((5, 0, 0), (9, 0xffff, 0), 0), ((9, 0, 0), (5, 0, 2), 1), ((5, 0, 2), (9, 0, 0), 1)):
+            old = patch(p, log, page(*first)), patch(p, log + 4096, page(*second) if second else b"\xff" * 64)
+            assert says(p) == want, (first, second, says(p))
+            patch(p, log, old[0]), patch(p, log + 4096, old[1])
+        # Damaged in any place: no crash, and never "refused"
+        r = random.Random(4)
+        for _ in range(150):
+            at = mft + 2048 + r.randrange(2048) if r.random() < .8 else r.randrange(90)
+            old = patch(p, at, bytes([r.randrange(256)]))
+            x = run(tool, "unclean", p)
+            assert x.returncode in (0, 1) and not x.stderr, (at, x)
+            patch(p, at, old)
 
 
 def many():
@@ -420,7 +554,7 @@ def goes_wrong():
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, not_complete, unclean, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()
