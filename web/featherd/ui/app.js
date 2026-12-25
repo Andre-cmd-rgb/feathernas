@@ -2399,7 +2399,7 @@ function card(u, shut) {
     const pw = password('Password', 'new-password', 8);
     return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
   }, 'input'); };
-  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'Copies that are running stop for a moment, also those of other people.'], 'Remove', close =>
+  const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'If ' + u + ' is copying something right now, that stops.'], 'Remove', close =>
     apply(() => { close(); shut?.(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
   return [!shut && h('div', { class: 'named' }, face(u), h('h2', {}, u)), h('p', { class: 'soft' }, self ? 'You. Opens this page and your folders' : 'Opens folders'),
     h('div', { class: 'deeds' }, button('New password', self ? () => { changePassword(); } : secret, '', { id: 'new-password' }), !self && button('Remove', remove, 'quiet bad', { id: 'remove' })),
