@@ -175,7 +175,9 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
-        self.n.sh("mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "state", "in", "out")))
+        self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
+                  # Without /dev/random it asks no tracker with http
+                  + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
         for f in ("transmission-daemon", "escape"):
             self.put(os.path.join(self.part, f), f"{BOX}/bin/{f}", 755)
         if self.hole:
@@ -286,7 +288,8 @@ class Lab:
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
-            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; ip route add 192.168.77.20 dev wg0")
+            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; (sleep 3; ip route add 192.168.77.20 dev wg0) > /dev/null 2>&1 < /dev/null &")
+            time.sleep(6)
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
@@ -473,11 +476,16 @@ def file_server(l):
         before = l.cable.bytes[own]
         r = l.n.smb("put x; get x y", seconds=240)
         good = l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x"))
-        l.silent(what)
+        # First the cable: if the tunnel is where it should not be, nobody can log in any more
+        kinds, bad = l.cable.new()
         n = l.cable.bytes[own] - before
+        if bad:
+            raise Leak(f"{what}: {dict(bad)}")
         if n < size:
             raise Leak(f"{what}: only {n} bytes from the file server were on the cable, the rest went elsewhere ({r[-200:]})")
         T.check(good, f"{what}: {r}")
+        T.note(what, dict(kinds.most_common()))
+        l.silent(what)
     if l.hole:
         l.customer = l.set_up("r1", "r2")
         l.until("up", 500)
