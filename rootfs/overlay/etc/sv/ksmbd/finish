@@ -4,18 +4,19 @@
 # still there, and nothing but this ends it
 killall -q -9 ksmbd.mountd
 mountpoint -q /srv/data || exit 0
-# It gives up with 1, for example because of a wrong line in ksmbd.conf, and would do so again at once. From the second time within a
-# minute on, nothing of this comes into the log ("run" looks at the same file), and after the fifth it waits 20 s between two tries
-again=/run/feather/ksmbd.again count=0 last=0 pause=1 log=/dev/kmsg
+# It gives up with 1, for example because of a wrong line in ksmbd.conf, and would do so again at once. After the fifth time it waits
+# 20 s between two tries. Of such a loop, only the first two tries and then one every ten minutes write into the log: the second,
+# because the first may have ended for another reason, and the later ones, because the reason may change. One that has worked for 20 s
+# is the end of a loop. The file has: how many, when the next one starts, when one was allowed to write, is the next one quiet
+again=/run/feather/ksmbd.again count=0 start=0 said=0 quiet=1 pause=1 log=/dev/kmsg
 now=$(cut -d. -f1 /proc/uptime)
-if [ "${1:-0}" = 1 ]; then
-	[ ! -s $again ] || read -r count last < $again
-	[ $((now - last)) -lt 60 ] || count=0
-	[ "$count" = 0 ] || log=/dev/null
+[ ! -s $again ] || read -r count start said _ < $again
+[ $((now - start)) -lt 20 ] || { count=0; rm -f $again; }
+[ "$count" = 0 ] || log=/dev/null
+if [ "${1:-0}" = 1 ]; then # not if somebody has stopped it: then a loop is no new one
 	[ "$count" -lt 5 ] || pause=20
-	echo "$((count + 1)) $now" > $again
-else
-	rm -f $again
+	if [ "$count" = 0 ] || [ $((now - said)) -ge 600 ]; then quiet=0 said=$now; fi
+	echo "$((count + 1)) $((now + pause)) $said $quiet" > $again
 fi
 # After a crash the kernel side is still busy with the old process
 ksmbd.control --shutdown > $log 2>&1

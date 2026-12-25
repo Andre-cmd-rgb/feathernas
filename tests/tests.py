@@ -1639,6 +1639,28 @@ def quiet_log(s):
     time.sleep(10)
     n.sh("ksmbd.control --reload; /usr/lib/feather/sharing")
     check("Reloaded config" in n.sh("dmesg"), "after such a loop the file server says nothing any more")
+    # A crash first, and only then the wrong line: the log must not stop at the crash
+    time.sleep(20)  # one that has worked for less is still part of the loop above
+    worker = "for p in $(pidof ksmbd.mountd); do for q in $(pidof ksmbd.mountd); do grep -q \"^PPid:[[:space:]]*$q$\" /proc/$p/status && echo $p; done; done; true"
+    n.sh(f"dmesg -c > /dev/null; echo 'wrong after a crash' >> /etc/ksmbd/ksmbd.conf; kill -9 $({worker})")
+    check(n.wait(lambda: "wrong after a crash" in n.sh("dmesg"), 30, 2), f"the log says only that it has crashed: {n.sh('dmesg | grep ksmbd | tail -20')}")
+    # Another wrong line. The ten minutes are over sooner here
+    n.sh("sed 's/after a crash/in another way/' /etc/ksmbd/ksmbd.conf > /tmp/other; cat /tmp/other > /etc/ksmbd/ksmbd.conf")
+    time.sleep(10)
+    n.sh("read -r count last said quiet < /run/feather/ksmbd.again; echo \"$count $last -600 $quiet\" > /run/feather/ksmbd.again")
+    check(n.wait(lambda: "wrong in another way" in n.sh("dmesg"), 90, 3), f"the log does not have the new reason: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
+    n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
+    check(n.wait(lambda: n.sh("/usr/lib/feather/sharing; echo $?") == "0", 90, 2), "it does not come back after the second loop")
+    # Its worker crashes again and again, and it waits longer. It must end all the same when it is told to
+    for i in range(6):
+        check(n.wait(lambda: n.sh(worker), 15, 0.5), f"no worker after {i} crashes")
+        n.sh(f"kill -ABRT $({worker})")
+    time.sleep(3)
+    check(n.sh("pidof ksmbd.mountd | wc -w") == "1" and n.sh(worker) == "", "it does not wait: this proves nothing")
+    n.ssh("sv -w 10 stop ksmbd", seconds=60)
+    check(n.code == 0 and n.sh("pidof ksmbd.mountd || true") == "", f"it does not end while it waits: {n.code} {n.err}")
+    n.sh("sv start ksmbd")
+    check(n.wait(lambda: n.sh("/usr/lib/feather/sharing; echo $?") == "0", 60, 2), "it does not start again")
     # A program that begins to answer and then hangs, or ends badly, is not a healthy one
     head = "printf '%28s    %s\\n' Name Comment"
     for what, script, want in (("hangs after the headline", f"{head}; exec sleep 60", False), ("fails after the headline", f"{head}; exit 1", False), ("has no headline", "echo Listed mountd shares", False), ("answers", head, True)):
