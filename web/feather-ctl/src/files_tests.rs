@@ -1156,8 +1156,13 @@ fn a_download_is_handed_over_once() {
             gone("Photos/In/Album/cover/2.jpg");
             assert_eq!(go(step::CHECK, what, dir).0, 2);
         }
+        // They are gone already. Transmission leaves the empty folder
         fs::remove_dir_all(n.at(&from)).unwrap();
-        assert_eq!(go(step::CHECK, what, dir).0, 1, "they are gone already");
+        fs::create_dir(n.at(&from)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(go(step::CHECK, what, dir).0, 1);
+            let _ = fs::remove_dir(n.at(&from));
+        }
     }
 }
 

@@ -1364,7 +1364,11 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         d => d?,
     };
     // A torrent is one file, or one folder with everything in it
-    let name = all_names(&from)?.pop().ok_or(GONE)?;
+    let name = match all_names(&from)?.pop() {
+        // Transmission deletes the files, and leaves this folder
+        None if a.flag == step::CHECK => return answer(1, which, &path, b""),
+        n => n.ok_or(GONE)?,
+    };
     let given = || weight(&from, &name, 0).map(|w| w.1);
     if a.flag == step::CHECK {
         let all = given()? || match (&moved, found.zip(into)) {
