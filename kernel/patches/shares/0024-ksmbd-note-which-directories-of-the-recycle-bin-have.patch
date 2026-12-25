@@ -36,7 +36,7 @@ index 704b19c1f..56d997c7f 100644
    like the lock file of a word processor, and is really deleted, unless it has
    been renamed.
 diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
-index aa3180f62..da8e0bbf4 100644
+index aa3180f62..3cc557ca5 100644
 --- a/fs/smb/server/recycle.c
 +++ b/fs/smb/server/recycle.c
 @@ -40,6 +40,9 @@
@@ -49,10 +49,10 @@ index aa3180f62..da8e0bbf4 100644
  /* What follows the last dot is kept as the extension up to this length */
  #define RECYCLE_EXT_MAX		16
  
-@@ -677,10 +680,31 @@ static int recycle_copy_access(struct recycle_ctx *ctx, struct dentry *to,
-  * Make the directory @new in the locked directory @dir, with the permissions
-  * of @like.  Nobody else can use it until they are set.
-  */
+@@ -673,14 +676,35 @@ static int recycle_copy_access(struct recycle_ctx *ctx, struct dentry *to,
+ 	return len < 0 ? len : 0;
+ }
+ 
 +/*
 + * "Docs (2)" in the bin is either for files from a directory "Docs (2)", or for
 + * those from "Docs", because the first "Docs" in the bin has other access
@@ -72,7 +72,11 @@ index aa3180f62..da8e0bbf4 100644
 +	return numbered ? len >= 0 : len == -ENODATA;
 +}
 +
-+/* Called with kernel credentials */
+ /*
+  * Make the directory @new in the locked directory @dir, with the permissions
+  * of @like.  Nobody else can use it until they are set.
++ * @numbered: note that its name got a number.  Called with kernel credentials.
+  */
  static struct dentry *recycle_mkdir(struct recycle_ctx *ctx, struct dentry *dir,
 -				    struct dentry *new, struct dentry *like)
 +				    struct dentry *new, struct dentry *like,
