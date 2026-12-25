@@ -222,7 +222,7 @@ pub trait Store {
     fn open(&self, at: &Spot) -> Res<Opened>;
     /// Returns what could not be read, and why
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>>;
-    fn create<'a>(&'a self, at: &Spot, size: u64) -> Res<Box<dyn Arriving + 'a>>;
+    fn create<'a>(&'a self, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>>;
 }
 
 /// Work whose result is sent while it is done
@@ -588,7 +588,7 @@ impl App {
             if store.room(&into).is_some_and(|f| f < r.length) {
                 return Err("There is not enough space on the disk.".into());
             }
-            let mut file = store.create(&at, r.length)?;
+            let mut file = store.create(&at, r.length, how)?;
             let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
                 // A film can take longer than a session lives without a request
