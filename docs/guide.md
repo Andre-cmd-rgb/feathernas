@@ -162,7 +162,8 @@ Files and settings stay.
 
 - If the new version does not work, the NAS goes back to the old one by itself after about 10 minutes.
 - If it works but you do not like it: Settings, "Version before", "Go back". There is one version before, not more.
-- The NAS only takes versions with our signature. If it could not ask for two weeks, the page says so.
+- The NAS only takes versions with our signature. If it could not ask for two weeks, the page says so. "No published version was found" means that GitHub has answered, but
+  there is none right now, or a router has answered in its place.
 - There are corrections only for the newest version, so do not stay behind.
 
 ## Settings
