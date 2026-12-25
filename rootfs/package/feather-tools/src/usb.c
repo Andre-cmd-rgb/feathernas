@@ -409,9 +409,9 @@ static void flush(void)
 		free(s->name);
 		free(s->path);
 	}
+	if (usb.waiting) space(); // without anything new, a full NAS is no reason to complain
 	usb.waiting = 0;
 	usb.used = 0;
-	if (!usb.counting) space();
 }
 
 static void copy_small(int in, int dir, const char *name, const char *path, const struct stat *st, bool changed)
