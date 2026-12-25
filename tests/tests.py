@@ -1250,6 +1250,63 @@ def accounts(s):
     note("A change while the file server reads the one before", "counts for the very next login, 3 of 3 times")
 
 
+@test("Accounts and folders are read again and again: nobody with the right password is refused, and who is removed is out")
+def reload_logins(s):
+    n = s.mirror()
+    for u in ("eva", "tom"):
+        n.sh(f"sed -i 's/valid users = nas.*/&, {u}/' /etc/ksmbd/ksmbd.conf; ksmbd.adduser --add --password={PW} {u}")
+    n.sh("ksmbd.control --reload; /usr/lib/feather/sharing")
+    login = lambda u: (n.smb("ls", user=f"{u}%{PW}"), n.code == 0)
+    check(login("eva")[1] and login("tom")[1], "eva or tom cannot log in at all")
+    # smb() keeps its result in n, so each PC has its own words
+    tries, refused, stop = [], [], threading.Event()
+
+    def knock(user):
+        while not stop.is_set():
+            r = subprocess.run(["smbclient", "//127.0.0.1/Files", "-p", str(n.ports[445]), "-U", f"{user}%{PW}", "-m", "SMB3", "-c", "ls"], capture_output=True, text=True, timeout=60 * emu.SLOW)
+            tries.append(user)
+            if r.returncode:
+                refused.append(re.sub(r"\s+", " ", r.stdout + r.stderr)[-90:].strip())
+    n.sh("touch /tmp/again; (while [ -e /tmp/again ]; do ksmbd.control --reload; echo >> /tmp/reloads; sleep 0.1; done) > /dev/null 2>&1 &")
+    pcs = [threading.Thread(target=knock, args=(u,)) for u in ("nas", "eva", "tom")]
+    for t in pcs:
+        t.start()
+    time.sleep(75)
+    stop.set()
+    for t in pcs:
+        t.join()
+    n.sh("rm /tmp/again")
+    reloads = int(n.sh("wc -l < /tmp/reloads"))
+    note("Logins while accounts and folders are read again", f"{len(tries)}, refused {len(refused)}, read {reloads} times, emulator")
+    check(len(tries) >= 60 and reloads >= 60, f"only {len(tries)} logins and {reloads} times read: this proves little")
+    check(not refused, f"{len(refused)} of {len(tries)} logins were refused: {sorted(set(refused))}")
+    # Damaged folders: the old ones stay in use. Whoever is not in the accounts any more is out all the same
+    n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/good; echo 'this line is wrong' >> /etc/ksmbd/ksmbd.conf; "
+         "sed '/^tom:/d' /etc/ksmbd/ksmbdpwd.db > /tmp/db; cat /tmp/db > /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing")
+    got = {u: login(u) for u in ("nas", "eva", "tom")}
+    check([ok for _, ok in got.values()] == [True, True, False], f"with damaged settings, tom removed: {got}")
+    log = n.sh("dmesg | grep mountd || true")
+    check("the shares stay as they were" in log and "Reloaded config" in log, f"the log does not say that the settings are damaged: {log[-600:]}")
+    check("Listed config" not in log, "the log is full of lines about each look at the file server")
+    # A damaged account stays as it was, and only that one
+    n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf; sed -i 's/^eva:.*/eva:?/' /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing")
+    got = {u: login(u) for u in ("nas", "eva", "tom")}
+    check([ok for _, ok in got.values()] == [True, True, False], f"with a damaged account: {got}")
+    # After a new start there is nothing to keep: then only this account is out
+    n.sh("sv -w 30 force-restart ksmbd; i=0; until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 30 ] || exit 1; sleep 1; done", seconds=120)
+    got = {u: login(u) for u in ("nas", "eva")}
+    check([ok for _, ok in got.values()] == [True, False], f"started with a damaged account: {got}")
+    # Accounts that cannot be opened: nobody says that they were read. When they are back, the first question is answered
+    n.sh("mv /etc/ksmbd/ksmbdpwd.db /tmp/db; ln -s ksmbdpwd.db /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload")
+    n.ssh("/usr/lib/feather/sharing")
+    check(n.code != 0 and login("nas")[1], "accounts that cannot be opened: said to be read, or the old ones are gone")
+    n.sh("rm /etc/ksmbd/ksmbdpwd.db; mv /tmp/db /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload")
+    n.ssh("/usr/lib/feather/sharing")
+    check(n.code == 0, "the accounts are back, but the first question gets no answer")
+    n.sh("sed -i 's/, eva, tom//' /etc/ksmbd/ksmbd.conf; sed -i '/^eva:/d' /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing; rm -f /tmp/reloads /tmp/good /tmp/db")
+    check(login("nas")[1] and not login("eva")[1], "at the end only nas can log in")
+
+
 @test("Many small files")
 def small_files(s):
     n = s.mirror()

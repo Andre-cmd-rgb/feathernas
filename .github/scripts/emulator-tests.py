@@ -85,6 +85,7 @@ TESTS = {
     "folder_rules": (252, "shares settings web files usb"),
     "rules_cut": (446, "shares settings web files"),
     "accounts": (156, "shares settings web files"),
+    "reload_logins": (100, "shares"),
     "setup": (142, "disks settings shares web"),
     "smb": (40, "shares"),
     "small_files": (9, "shares"),
