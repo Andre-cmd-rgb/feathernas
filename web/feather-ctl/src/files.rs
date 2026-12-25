@@ -1143,7 +1143,8 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
     }
     let id = std::str::from_utf8(id).ok().filter(|i| torrents::good_id(i)).ok_or(DAMAGED)?;
     let way = torrents::Way::parse(env.read(torrents::NETWORK).as_deref()).ok_or(DAMAGED)?;
-    let from = Dir::top(&env.path(torrents::HOME))?.dir(format!("{}/files/{id}", way.name()).as_bytes())?;
+    // We may go through the folder above, but not look into it
+    let from = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes())?;
     let into = root.dir(path)?;
     let copy = stat_open(&from)?.dev != stat_open(&into)?.dev;
     if copy && t.is_stopped() {
