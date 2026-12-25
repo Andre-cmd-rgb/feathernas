@@ -207,7 +207,9 @@ body > .sr { top: 0; }
 /* --- Frame: the pages at the left with the person below, on every page a main part and a side part --- */
 /* The empty end of a page. It gives way before a scroll bar comes, see "snug" */
 #app > * { --below: var(--end, 24px); }
-.shell { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 0 2rem; max-width: calc(var(--rail) + var(--max) + 5rem); min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 0 1.5rem; }
+/* The menu is at the left edge on every page, so it stays where it is from one to the next */
+/* Beside it a page has its largest width. Only the files take the whole window */
+.shell { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 0 2rem; min-height: 100vh; min-height: 100dvh; padding: 0 1.5rem; }
 .rail { position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding: 1.5rem 0; }
 .brand { display: flex; align-items: center; gap: .7rem; padding: 0 .75rem; min-height: 2.4rem; min-width: 0; color: inherit; text-decoration: none; font: 600 1.133rem/1.2 var(--display); }
 .brand > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -226,7 +228,7 @@ body > .sr { top: 0; }
 .you .pic { margin-left: auto; color: var(--soft); width: 1rem; height: 1rem; }
 .face { display: grid; place-items: center; flex: none; width: 2.1rem; height: 2.1rem; border-radius: 50%; font: 600 .9rem/1 var(--display); text-transform: uppercase; background: color-mix(in oklab, var(--tint, var(--g1)) 34%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint, var(--g1)) 55%, transparent); }
 main { display: flex; flex-direction: column; min-width: 0; transition: opacity .2s; }
-.shell > main { padding: 1.5rem 0 var(--below); }
+.shell > main { max-width: var(--max); padding: 1.5rem 0 var(--below); }
 .away main { opacity: .55; }
 /* The first line is as tall on every page, so nothing moves when one goes from page to page */
 .top { display: flex; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; min-height: 3.4rem; margin: -.2rem 0 1.2rem; }
@@ -422,7 +424,7 @@ dialog.menu::backdrop { background: none; }
 
 /* --- Messages and progress --- */
 /* At the lower right, below the side part and as wide as it is */
-#toasts { position: fixed; z-index: 3; inset: auto 0 1.5rem; width: auto; max-width: calc(var(--rail) + var(--max) + 5rem); height: auto; margin: 0 auto; padding: 0 1.5rem; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; pointer-events: none; }
+#toasts { position: fixed; z-index: 3; inset: auto 0 1.5rem; width: auto; max-width: calc(var(--rail) + var(--max) + 5rem); height: auto; margin: 0; padding: 0 1.5rem; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: .75rem; width: min(var(--side), 100%); padding: .65rem .6rem .65rem 1.1rem; min-height: 3.3rem; overflow-wrap: anywhere; background: var(--card); border-radius: 1.2rem; box-shadow: var(--float); animation: rise var(--slow) var(--ease); }
 .toast > div { flex: 1; min-width: 0; padding-right: .5rem; }
 /* It never changes its height, else "Cancel" would move away from under the finger */
@@ -521,7 +523,7 @@ summary .pic { width: 1rem; height: 1rem; transition: transform .15s; }
 details[open] > summary .pic { transform: rotate(180deg); }
 
 /* --- Home. The numbers are what one reads, the curves only go with them. Nothing grows with the window --- */
-/* The sentence one opens the page for */
+/* A warning takes the place of the title. Nothing is said when nothing is wrong */
 .at-home .top { min-height: 4.2rem; margin: -.3rem 0 1.3rem .3rem; }
 .at-home .top > div { gap: 1.25rem; }
 .at-home h1 { font-size: 2.15rem; letter-spacing: -.022em; }
@@ -634,11 +636,12 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .plot .halo { opacity: .22; }
 .tip { position: absolute; z-index: 1; top: .5rem; left: 0; padding: .55rem .8rem; border-radius: var(--r); background: var(--card); box-shadow: var(--float); font-size: .867rem; white-space: nowrap; pointer-events: none; }
 
-/* --- Folders. The list ends where the files end. Only if there are more than fit, it scrolls inside its card, never the page --- */
+/* --- Folders. The list fills the window, as in the Explorer. If there are more files than fit, it scrolls inside its card, never the page --- */
 .shell:has(.files) { height: 100vh; height: 100dvh; min-height: 0; }
-.shell:has(.files) > main { min-height: 0; }
+.shell:has(.files) > main { max-width: none; min-height: 0; }
+body:has(.files) #toasts { max-width: none; }
 .files { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.files .two { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.files .two { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
 .files .col { height: 100%; min-height: 0; }
 .path { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .3rem; min-width: 0; font: 600 1.6rem/1.2 var(--display); letter-spacing: -.015em; }
 .path a { padding: .15rem .55rem; margin-left: -.55rem; border-radius: .7rem; color: var(--soft); text-decoration: none; transition: background var(--fast), color var(--fast); }
@@ -646,9 +649,9 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .path .pic { color: var(--soft); width: 1.1rem; height: 1.1rem; margin-left: -.35rem; }
 .path h1 { padding-left: .15rem; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .path h1:first-child { padding: 0; }
-.pane { display: flex; flex-direction: column; min-height: 8.5rem; padding: .35rem 0 0; overflow: hidden; }
-.list { flex: 0 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: 0 0 .45rem .45rem; outline: none; user-select: none; -webkit-user-select: none; }
-.file { --cols: 1.4rem minmax(0, 1fr) 11rem 5.6rem 5rem; display: grid; grid-template-columns: var(--cols); align-items: center; gap: 1rem; height: 2.8rem; padding: 0 .85rem; border-radius: .85rem; }
+.pane { flex: 1; display: flex; flex-direction: column; min-height: 8.5rem; padding: .35rem 0 0; overflow: hidden; }
+.list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: 0 0 .45rem .45rem; outline: none; user-select: none; -webkit-user-select: none; }
+.file { --cols: 1.4rem minmax(0, 1fr) 11rem 5.6rem 5rem; display: grid; grid-template-columns: var(--cols); align-items: center; gap: 1rem; height: 2.65rem; padding: 0 .85rem; border-radius: .8rem; }
 .file > .pic { color: var(--soft); }
 .fold { color: var(--down); fill: color-mix(in srgb, currentColor 30%, transparent); }
 .file > .fold { color: var(--down); }
@@ -664,17 +667,22 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .list:focus-visible .file[data-at] { box-shadow: inset 0 0 0 2px var(--main); }
 .files.drop .list .file[data-at] { box-shadow: none; }
 .dots { display: none; }
-.first .file, .first.file { --cols: 2.3rem minmax(0, 1fr) minmax(0, .9fr) minmax(0, .8fr) 2.4rem; }
-.first .file { height: 3.9rem; border-radius: 1rem; }
+.first .file, .first.file { --cols: 1.4rem minmax(0, 1fr) minmax(0, .9fr) minmax(0, .8fr) 2.4rem; }
+/* With a lot of room, who and when still stand near the name */
+@media (min-width: 1700px) {
+  .file { --cols: 1.4rem minmax(0, 46rem) 16rem 9rem 6rem; }
+  .first .file, .first.file { --cols: 1.4rem minmax(0, 32rem) minmax(0, 22rem) minmax(0, 23rem) 2.4rem; }
+}
 .dir { display: grid; place-items: center; flex: none; width: 2.3rem; height: 2.3rem; border-radius: .7rem; background: color-mix(in oklab, var(--g1) 17%, var(--card)); }
 .dir .pic:not(.fold) { color: var(--soft); }
 .file .who { display: flex; align-items: center; gap: .7rem; }
 .who > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .faces { display: flex; flex: none; }
-.faces .face { width: 1.7rem; height: 1.7rem; font-size: .76rem; color: var(--text); box-shadow: 0 0 0 2px var(--card); }
+.faces .face { width: 1.55rem; height: 1.55rem; font-size: .72rem; color: var(--text); box-shadow: 0 0 0 2px var(--card); }
 .file[aria-selected=true] .face { box-shadow: 0 0 0 2px var(--pick); }
 .faces .face + .face { margin-left: -.45rem; }
 .first .file b { font-weight: 600; }
+.first .file .who { gap: .55rem; }
 @media (min-width: 700px) {
   .first .file .who { font-size: 1rem; }
   /* As high in every step, so the NAS and "Next" stay where they are */
@@ -693,13 +701,16 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .nothing .pic { width: 2.5rem; height: 2.5rem; margin-bottom: .4rem; stroke-width: 1.1; }
 .nothing b { color: var(--text); font: 600 1.2rem/1.4 var(--display); }
 .sum { flex: none; display: flex; justify-content: space-between; gap: 1rem; padding: .7rem 1.3rem; border-top: 1px solid var(--hair); color: var(--soft); font-size: .867rem; }
-.zone { flex: none; display: flex; align-items: center; justify-content: center; gap: .6rem; margin: .35rem .85rem .85rem; min-height: 4.2rem; border: 1.5px dashed color-mix(in srgb, var(--edge) 55%, transparent); border-radius: 1rem; color: var(--soft); }
+/* What is left below a few files is the place to drop more */
+.pane:has(.zone:not([hidden])) .list { flex-grow: 0; }
+.zone { flex: 1; display: flex; align-items: center; justify-content: center; gap: .6rem; margin: .35rem .85rem .85rem; min-height: 4.2rem; border: 1.5px dashed color-mix(in srgb, var(--edge) 38%, transparent); border-radius: 1rem; color: var(--soft); }
 .zone .pic { width: 1.1rem; height: 1.1rem; }
 .drop .pane { min-height: 14rem; }
 .drop .pane::after { content: "Drop to upload"; position: absolute; inset: .5rem; display: grid; place-items: center; border: 2px dashed var(--main); border-radius: 1.1rem; background: color-mix(in srgb, var(--card) 88%, transparent); font: 600 1.3rem/1.4 var(--display); color: var(--main); pointer-events: none; }
 /* How one gets there from a PC or a Mac */
 .how { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1.25rem 2rem; }
 .how .addr { margin: .7rem 0 .6rem; }
+.how > div { max-width: 36rem; }
 .how p { font-size: .867rem; }
 @media (max-height: 600px) { .how, .zone { display: none; } }
 .addr { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.6rem; padding: 0 .3rem 0 .95rem; border-radius: var(--r); background: color-mix(in srgb, var(--fill) 60%, transparent); text-align: left; }
@@ -711,8 +722,12 @@ details[open] > summary .pic { transform: rotate(180deg); }
 /* What is selected, or who */
 .side { max-height: 100%; overflow-y: auto; overscroll-behavior: contain; text-align: center; padding-top: 1.7rem; }
 .body.side { padding-top: .6rem; }
-.side > .dir { width: 4.4rem; height: 4.4rem; margin: 0 auto .8rem; border-radius: 1.3rem; }
-.side > .dir .pic { width: 2.2rem; height: 2.2rem; stroke-width: 1.1; }
+.files .side { padding-top: var(--pad); }
+/* What it is about: its sign, its name and its kind */
+.named { display: flex; align-items: center; gap: .8rem; text-align: left; }
+.named .pic { width: 1.5rem; height: 1.5rem; }
+.named > div { min-width: 0; }
+.named h2 { font: 600 1.133rem/1.3 var(--display); overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .side > .face { width: 4.4rem; height: 4.4rem; margin: 0 auto .8rem; font-size: 1.7rem; }
 .side > h2 { margin: 0; font: 600 1.3rem/1.3 var(--display); overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .side > .facts { margin: 1.2rem 0 1rem; padding-top: 1.1rem; border-top: 1px solid var(--hair); }
@@ -815,7 +830,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   /* No side part for what is selected: the menu of a row has it */
   .files .side { display: none; }
   .file { --cols: 1.4rem minmax(0, 1fr) 10rem 5.6rem 5rem 2.4rem; padding-right: .4rem; }
-  .first .file, .first.file { --cols: 2.3rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem; }
+  .first .file, .first.file { --cols: 1.4rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem; }
   .file .dots { display: inline-flex; }
   .file :is(.sign, code) { display: none; }
 }
@@ -925,10 +940,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .pane { flex: 1; margin: 0 -.9rem; border-radius: 0; background: none; box-shadow: none; padding: 0; }
   .list { padding: 0 .4rem; }
   .file { --cols: 1.6rem minmax(0, 1fr) auto; grid-template-rows: auto auto; align-content: center; gap: 0 .9rem; height: 3.8rem; padding: 0 0 0 .8rem; }
-  .first .file { --cols: 2.6rem minmax(0, 1fr) auto; height: 4.2rem; }
-  .file > .pic, .file > .dir { grid-row: 1 / 3; }
+  .first .file { --cols: 1.6rem minmax(0, 1fr) auto; }
+  .file > .pic { grid-row: 1 / 3; }
   .file > .pic { width: 1.6rem; height: 1.6rem; }
-  .file > .dir { width: 2.6rem; height: 2.6rem; }
+
   .file b { grid-column: 2; }
   .file .who { display: none; }
   .first .file .who { display: flex; grid-area: 2 / 2; }

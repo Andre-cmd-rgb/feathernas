@@ -5,7 +5,9 @@ async function test() {
 	ok(memory().includes('62 MB programs') && memory().includes('390 MB speeds up files'), 'memory shows programs and files', memory());
 	const copying = () => $('.storage').innerText.replace(/\s+/g, ' ');
 	ok(/First copy of your disks 31 % 2 hours left\. After that, one disk can fail\./.test(copying()) && !$('.safe').checkVisibility(), 'the first copy is shown with the time it needs', copying());
-	ok($('h1').textContent === 'Everything is fine', 'and nothing is wrong');
+	// Nothing is wrong: no sign, no card, and no praise either. A screen reader hears it
+	const calm = () => $('h1').textContent === 'Home' && !$('.top svg') && !$('main').matches('.at-home') && !all('.alarm:not(.is-info)').length && $('main p.sr')?.textContent === 'Nothing needs your attention';
+	ok(calm() && !all('.alarm').length && !/fine|has been on/i.test($('main').innerText), 'and nothing is wrong, so nothing is said', $('main').innerText.slice(0, 200));
 	const node = $('.ring'), before = asked.length;
 	await wait(5000);
 	ok($('.ring') === node, 'the page is not drawn again while only numbers change');
@@ -30,7 +32,7 @@ async function test() {
 	const say = (alerts, notes) => { Object.assign(nas.live, { alerts: [...alerts, ...notes], notes }); return wait(1500); };
 	const okFor = text => all('main button').find(b => /^OK/.test(b.getAttribute('aria-label')) && (!b.closest('.alarm') || b.closest('.alarm').innerText.includes(text)));
 	await say([], [crash]);
-	ok($('h1').textContent === 'Everything is fine' && $('main').innerText.split(crash).length === 2 && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note, shown once', $('.top').innerText);
+	ok(calm() && all('.alarm.is-info').length === 1 && $('main').innerText.split(crash.slice(0, -1)).length === 2 && !$('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a restart that is over is a calm note, shown once', $('.top').innerText);
 	await say(['The fan is slow. Clean it.'], [crash, power]);
 	ok($('h1').textContent === 'One thing needs your attention' && all('.alarm').length === 3 && all('.alarm.is-info').length === 2, 'notes do not count as worries', $('h1').textContent);
 	sent.length = 0; nas.slow = 300; okFor('crashed').click(); await wait(100);
@@ -42,7 +44,7 @@ async function test() {
 	ok($('main').innerText.includes('lost its power') && /It did not work/.test($('#toasts').textContent), 'it comes back if the NAS could not delete it');
 	nas.says = () => ({ ok: true, text: '' }); all('#toasts button').forEach(b => b.click());
 	okFor('').click(); await say([], []);
-	ok($('h1').textContent === 'Everything is fine' && /has been on for/.test($('main').innerText), 'and then nothing is left');
+	ok(calm() && !all('.alarm').length, 'and then nothing is left');
 
 	await say(['The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS.', 'Another one.'], []);
 	ok(all('.alarm, .alarm *').length > 5 && all('.alarm, .alarm *').every(w => w.getBoundingClientRect().right <= innerWidth), 'a long message stays on the screen');
@@ -68,7 +70,7 @@ async function test() {
 	ok(/Could not look for updates\. Last time it worked: 19 December 2026/.test(day1) && !/Nothing newer/.test(day1), 'without internet it does not say that nothing is newer', day1);
 	ok(/It has never worked so far: the NAS needs internet for this/.test(await looked({ online: false, worked: 0 })), 'never so far');
 	await go('home');
-	ok($('h1').textContent === 'Everything is fine', 'no worry in the first two weeks');
+	ok(calm(), 'no worry in the first two weeks', $('h1').textContent);
 	await looked({ online: false, worked: nas.state.now - 15 * 86400 });
 	ok($('h1').textContent === 'Could not look for updates' && $('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a warning after that', $('h1').textContent);
 	await looked({});
@@ -204,7 +206,13 @@ async function test() {
 	// Nothing grows with the window: the graph is small on every screen, and a large one shows more background
 	await go('home'); const rem = parseFloat(getComputedStyle(W).fontSize), plot = $('#net').clientHeight, whole = $('main').getBoundingClientRect(), left = $('.rail').getBoundingClientRect().left;
 	ok(plot > 9 * rem && plot < 13 * rem && near($('.ring').getBoundingClientRect().height, 5.1 * rem), 'the graph and the rings have their size on every screen', [plot / rem, $('.ring').getBoundingClientRect().height / rem]);
-	if (innerWidth >= 1700) ok(W.scrollHeight <= innerHeight && whole.width <= 83 * rem + 1 && Math.abs(left + whole.right - innerWidth) < 20 && all('main p, main small').every(e => e.getBoundingClientRect().width < 1000), 'a large screen has the page in its middle', [whole.width / rem, left, innerWidth - whole.right]);
+	if (innerWidth >= 1700) ok(W.scrollHeight <= innerHeight && whole.width <= 83 * rem + 1 && all('main p, main small').every(e => e.getBoundingClientRect().width < 1000), 'on a large screen the page keeps its size', [whole.width / rem, left]);
+	// But the files get all of it, down to the lower edge, and the menu stays where it is on every page
+	if (!phone) {
+		const menu = []; for (const p of Object.keys(PAGES)) { await go(p); menu.push($('.rail').getBoundingClientRect().left); } ok(new Set(menu).size === 1 && menu[0] < 2 * rem, 'the menu is at the left edge on every page', menu);
+		nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: {}, shut: {}, rules: null, unknown: 0 } }, ['d', 'Old', 1798106400, 0], ['f', 'a.jpg', 1798106400, 5], { ok: true }];
+		for (const p of ['folders', 'folders/Photos']) { await go(p); await wait(300); const card = (p === 'folders' ? $('.how') : $('.pane')).getBoundingClientRect(), end = $('.files').getBoundingClientRect().right, row = $('.file[role=option]'), size = row.querySelector('.size') || row.querySelector('.who'); ok(innerWidth - end < 45 && innerHeight - card.bottom < 45 && W.scrollHeight <= innerHeight, p + ' fills the window and does not scroll', [innerWidth - end, innerHeight - card.bottom, W.scrollHeight]); ok(size.getBoundingClientRect().left - row.querySelector('b').getBoundingClientRect().left < 80 * rem, p + ': what belongs together stands together', size.getBoundingClientRect().left); }
+	}
 
 	// The setup: the very first start of a NAS says how long there is for the button, any other one does not
 	for (const first of [true, false]) {

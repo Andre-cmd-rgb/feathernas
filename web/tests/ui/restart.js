@@ -23,7 +23,7 @@ async function test() {
 		nas.each = () => { nas.live.net.tx += 1e6; nas.live.net.rx += 1e6; };
 		nas.restart(2500); await wait(2200); ok(/does not answer/.test(said()) && document.body.classList.contains('away'), 'the page says that the NAS does not answer');
 		await signIn(); await wait(4500);
-		ok(/^Everything is fine|copy/i.test(main()) && !document.body.classList.contains('away') && !/does not answer/.test(said()), 'signed in again, everything is as usual', main().slice(0, 80));
+		ok(/^Home/.test(main()) && !document.querySelector('.alarm') && !document.body.classList.contains('away') && !/does not answer/.test(said()), 'signed in again, everything is as usual', main().slice(0, 80));
 		ok(straight(), 'no line leaves the box after a restart', lines().map(l => l.map(p => p.map(Math.round).join())));
 		ok(points() >= 2 && points() <= 8, 'the graph begins again with the NAS', points()); ok(top() < 80, 'and so does its scale', top());
 	});
