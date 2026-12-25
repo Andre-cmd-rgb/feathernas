@@ -521,6 +521,27 @@ fn undo_knows_what_it_was() {
     assert_eq!(left(&back(ino(&one))), [("a".to_string(), GONE.to_string())]);
     assert!(!n.has("Photos/a"));
     assert_eq!((left(&back(ino(&two))), n.text("Photos/a").as_str()), (vec![], "two"));
+
+    // As soon as nobody has it open any more, the next new thing gets its number on the disk. That one is not what was moved
+    for (folder, x) in [(false, "x"), (true, "y")] {
+        let (here, bin) = (format!("Photos/{x}"), format!("Photos/Recycle bin/{x}"));
+        let make = |p: &str| if folder { fs::create_dir(n.at(p)).unwrap() } else { fs::write(n.at(p), "of somebody else").unwrap() };
+        let number = |p: &str| fs::metadata(n.at(p)).unwrap().ino();
+        make(&here);
+        let (old, moved) = (number(&here), ino(&n.delete("Photos", "", &[x], true)));
+        if folder { fs::remove_dir(n.at(&bin)) } else { fs::remove_file(n.at(&bin)) }.unwrap();
+        let Some(new) = (0..300).map(|i| format!("Photos/new {folder} {i}")).find(|p| {
+            make(p);
+            number(p) == old
+        }) else {
+            eprintln!("this file system does not give a number to somebody else so soon");
+            continue;
+        };
+        fs::rename(n.at(&new), n.at(&bin)).unwrap();
+        let r = n.ask(&Ask { names: vec![vec![], x.into(), vec![], moved], ..ask(Word::Restore, "Photos", "Recycle bin") });
+        assert_eq!(left(&r), [(x.to_string(), GONE.to_string())], "folder {folder}");
+        assert!(n.has(&bin) && !n.has(&here));
+    }
 }
 
 /// Cancel in the middle: everything that was moved until then is told, so that it can be undone
