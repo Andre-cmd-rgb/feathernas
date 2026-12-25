@@ -2,7 +2,7 @@
 # The page in a real browser. Its own code and style run against a made-up NAS (tests/ui/nas.js), in a wide window,
 # as on a phone and on a large screen. Nothing is shown and nothing leaves this computer: the page is a local file.
 #   tests/ui_parts.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
-#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason), pages (the frame, Settings, Disks)
+#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason), pages (the frame, Settings, Disks), strict (small tablets and phones, long names, People with many folders), silent (the NAS does not answer, two tabs, uploads that stop)
 #   PAGE=FILE TEST=files tests/ui_parts.sh     only writes the test page. Open it in any browser, the result is at the bottom
 set -eu
 cd "$(dirname "$0")/.."
