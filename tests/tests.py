@@ -4774,7 +4774,19 @@ def quiet_network(s):
     replug(n, [])
     quiet("no router", 180, 75)
     replug(n, [emu.Router("0.0.0.0", "192.168.77.1")])
-    quiet("a router that gives 0.0.0.0", 90, 60)
+    quiet("a router that gives 0.0.0.0", 60, 60)
+    # The same while the lease of another router still runs. Its address stays
+    arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1")]))
+    replug(n, [emu.Router("0.0.0.0", "192.168.77.2")])
+    quiet("0.0.0.0 while a lease still runs", 90, 40)
+    check(longest_gap(near, *me, 25) < 3, "the address with the running lease was away")
+    # Good again without a touch of the cable, and then gone: now there is something to write
+    near.mine.add("192.168.77.1")
+    near.routers = [emu.Router(me[0], "192.168.77.1", seconds=30)]
+    good = time.time() + ahead
+    check(longest_gap(near, *me, 40) < 3, "the address was away when the router was good again")
+    near.routers = []
+    check(n.wait(lambda: not near.who_has(*me, 1), 90), "the lease is over, and the address is still there")
     replug(n, [], qemu=True)
     check(n.reachable(90), "not reachable any more")
     log = [(float(x[1:].split("]")[0]), x) for x in n.sh("dmesg").splitlines() if re.match(r"\[ *\d+\.\d+\] .", x)]
@@ -4784,7 +4796,10 @@ def quiet_network(s):
     text = "\n".join(x for _, x in log)
     for want in ("lease of 192.168.77.20 obtained", "network: address 169.254.100.100", "the router gives the address 0.0.0.0", "lease of 10.0.2.15 obtained"):
         check(want in text, f"not in the log: {want}")
-    note("Lines in the log in 3 minutes without a router, 90 s with one that talks nonsense, 70 s of short leases", "none")
+    after = "\n".join(x for at, x in log if at > good)
+    for want in ("lease of 192.168.77.20 obtained from 192.168.77.1", "lease lost"):
+        check(want in after, f"good again after the nonsense, but not in the log: {want}")
+    note("Lines in the log in 3 minutes without a router, 150 s with one that talks nonsense, 70 s of short leases", "none")
 
 
 @test("The internet comes long after the router: then the clock is set soon")

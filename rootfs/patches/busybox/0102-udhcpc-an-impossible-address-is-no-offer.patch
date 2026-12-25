@@ -1,0 +1,60 @@
+udhcpc: an impossible address is no offer
+
+A router that gives 0.0.0.0, its own address or one like 224.0.0.5 was believed, and udhcpc was content for half of the lease. Now such a
+packet is ignored, and the search goes on: a second router with a good address is taken in the same round, and an address whose lease
+still runs is not touched. It is written once, until a good address comes.
+
+--- a/networking/udhcp/dhcpc.c
++++ b/networking/udhcp/dhcpc.c
+@@ -714,8 +714,34 @@
+ 	smallint steps;
+ 	uint32_t select_ip, select_server;
+ 	uint32_t ip, server; /* of the lease */
++	smallint odd;
++	uint32_t odd_ip;
+ } told;
+ 
++/* Some routers give 0.0.0.0, their own address or others that no computer can
++ * have. That is no offer. If we took it, we would be content with it until half
++ * of the lease is over
++ */
++static int unusable(struct dhcp_packet *packet)
++{
++	uint32_t server = 0;
++	uint8_t *temp = udhcp_get_option32(packet, DHCP_SERVER_ID);
++	unsigned first = ntohl(packet->yiaddr) >> 24;
++	struct in_addr addr;
++
++	if (temp)
++		move_from_unaligned32(server, temp);
++	if (first != 0 && first != 127 && first < 224 && packet->yiaddr != server)
++		return 0;
++	if (!told.odd || told.odd_ip != packet->yiaddr) {
++		addr.s_addr = packet->yiaddr;
++		bb_info_msg("the router gives the address %s, which cannot be used", inet_ntoa(addr));
++	}
++	told.odd = 1;
++	told.odd_ip = packet->yiaddr;
++	return 1;
++}
++
+ /* Broadcast a DHCP discover packet to the network, with an optionally requested IP */
+ /* NOINLINE: limit stack usage in caller */
+ static NOINLINE int send_discover(uint32_t requested)
+@@ -1668,6 +1694,8 @@
+ 			log1("no message type option%s", ", ignoring packet");
+ 			continue;
+ 		}
++		if ((*message == DHCPOFFER || *message == DHCPACK) && unusable(&packet))
++			continue;
+ 
+ 		switch (client_data.state) {
+ 		case INIT_SELECTING:
+@@ -1750,6 +1778,7 @@
+ 						temp ? "" : " (default)"
+ 					);
+ 					told.steps = 0;
++					told.odd = 0;
+ 					told.ip = packet.yiaddr;
+ 					told.server = server_id;
+ 				}
