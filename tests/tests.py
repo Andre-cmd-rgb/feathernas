@@ -2470,6 +2470,7 @@ def refusing_disk(s):
     check("lost its power" not in notes(n) and "by itself" not in notes(n), f"the disks were the reason, nothing else: {notes(n)!r}")
     check(re.search(want_note, notes(n)), f"what may be missing: {notes(n)!r} {n.sh('dmesg | grep -i \"fsck\\|data:\\|with errors\" | tail')}")
     check(("lost+found" in notes(n)) == (n.sh("ls -A /srv/data/lost+found") != ""), f"lost+found: {notes(n)}")
+    check("other settings" not in notes(n), f"Disk 1 only had an earlier state of the same settings: {notes(n)!r}")
     note("After the restart", notes(n).replace("\n", "; "))
     out = n.smb("put src.bin new.bin")
     check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
