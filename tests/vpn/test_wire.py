@@ -67,6 +67,13 @@ class Judge(unittest.TestCase):
         for p in LEAKS:
             self.assertFalse(wire.judge(p)[1], wire.judge(p))
 
+    def test_at_home(self):
+        for p in (tcp(PC, 5, 80), tcp(ROUTER, 5, 80), udp(PC, 5, 53, dns("x.example")), udp("239.255.255.250", 5, 1900, b"x"), udp("255.255.255.255", 5, 67, b"x"), tcp("127.0.0.1", 5, 80), tcp("10.1.2.3", 5, 80), ip(253, WORLD, b"")):
+            self.assertTrue(wire.at_home(wire.judge(p)[0]), wire.judge(p))
+        for p in (tcp(WORLD, 5, 80), udp(WORLD, 5, 53, b"x"), udp(ROUTER, 5, 53, dns("x.example")), tcp(ROUTER, 5, 53), udp("9.9.9.9", 5, 51413, b"x")):
+            self.assertFalse(wire.at_home(wire.judge(p)[0]), wire.judge(p))
+        self.assertTrue(wire.at_home("name of the NAS, with 'LEAKTEST' in it"))
+
     def test_files(self):
         """Whole recordings: IPv6, foreign frames, marks inside of something good, and what is there twice counts once"""
         import os
