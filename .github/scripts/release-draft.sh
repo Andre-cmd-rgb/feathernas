@@ -9,6 +9,9 @@ tmp=$(mktemp -d)
 # Inside, everything has the version. The files carry the name that people see
 mv "$dir/feathernas-$version.uimg" "$tmp/feathernas-$release.uimg"
 mv "$dir/feathernas-$version-sources.tar" "$tmp/feathernas-$release-sources.tar"
+for f in torrents.tar.xz torrents-sources.tar; do [ -s "$dir/$f" ] || failed "Draft" "$f is missing"; done
+mv "$dir/torrents.tar.xz" "$tmp/feathernas-torrents-$release.tar.xz"
+mv "$dir/torrents-sources.tar" "$tmp/feathernas-torrents-$release-sources.tar"
 for f in report.md sizes.txt packages.json build-info.txt; do
 	[ -s "$dir/$f" ] || failed "Draft" "$f is missing"
 	mv "$dir/$f" "$tmp/"
@@ -27,6 +30,8 @@ text=$(mktemp)
 		| \`feathernas.img\` | the update, signed. The NAS finds it by itself |
 		| \`feathernas-$release.uimg\` | the same system without signature, for a first [installation](https://github.com/$GITHUB_REPOSITORY/blob/$release/docs/install.md) |
 		| \`feathernas-$release-sources.tar\` | source and licences of everything in it |
+		| \`feathernas-torrents.part\` | the program for Downloads, signed. The NAS loads it when somebody switches Downloads on |
+		| \`feathernas-torrents-$release.tar.xz\`, \`feathernas-torrents-$release-sources.tar\` | the same without signature, and source and licences of everything in it |
 		| \`report.md\` | results of the emulator tests. No numbers in it are from a real NAS |
 		| \`SHA256SUMS\`, \`SHA256SUMS.sig\`, \`update.pub.pem\` | to [check the files](https://github.com/$GITHUB_REPOSITORY/blob/$release/docs/releases.md#what-a-release-contains) by hand |
 		| \`build-info.txt\`, \`packages.json\`, \`sizes.txt\` | what is inside and what it was built with |
