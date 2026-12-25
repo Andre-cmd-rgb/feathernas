@@ -126,8 +126,19 @@ let live = null, last = null, conf = null;
 class Gone extends Error {}
 const SILENT = 'The NAS does not answer. Try again.';
 
-async function ask(path, data) {
-  const o = { cache: 'no-store', credentials: 'same-origin' };
+// Somebody has signed in again in another tab: the cookie of the browser is a new one, and the token of this page counts no more
+async function renew(used) {
+  try {
+    const now = await (await fetch('/api/hello', { cache: 'no-store', credentials: 'same-origin' })).json();
+    if (me.user && now.user === me.user) me.token = now.token;
+  } catch { /* then it stays as it is */ }
+  return me.token !== used;
+}
+
+async function ask(path, data, again) {
+  const used = me.token, o = { cache: 'no-store', credentials: 'same-origin' };
+  // A NAS without power or network does not even say no. Nobody should look at old numbers for minutes
+  if (!data) o.signal = AbortSignal.timeout(12000);
   if (data) {
     o.method = 'POST';
     o.body = new URLSearchParams(data);
@@ -827,7 +838,7 @@ function offline(on) {
   lost?.remove();
   lost = on ? say('The NAS does not answer. Trying again…', 'bad') : null;
   // A list that did not come because of that
-  if (!on && page === 'folders' && F.wrong) loadFiles();
+  if (!on && page === 'folders' && (F.wrong || F.wait)) loadFiles();
 }
 
 // --- Home ----------------------------------------------------------------------------------------------------
