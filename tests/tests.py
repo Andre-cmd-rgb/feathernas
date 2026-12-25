@@ -3398,7 +3398,10 @@ def moving(s):
     check(not near.who_has(*other), "the address of the second network is still there")
     check(n.reachable(60), "no login after all the moves")
     # In the other network the way out led through its router. QEMU's own router names none, so nothing of the old one may be left
-    check(n.sh("sort -u /tmp/way") == "default via 192.168.77.1 dev eth0 nameserver 192.168.77.1", "in the other network: " + n.sh("sort -u /tmp/way"))
+    # The script sets the route anew with each lease. A look in just that moment finds none, two in a row must not
+    way = n.sh("cat /tmp/way").splitlines()
+    good = ["default via 192.168.77.1 dev eth0 nameserver 192.168.77.1" == x for x in way]
+    check(len(way) > 20 and all(a or b for a, b in zip(good, good[1:])), f"in the other network, second by second: {way}")
     # Right after its start the name service announces itself. The NAS starts it anew just when it takes the address for a PC. The first
     # announcement may come before the first question, the answer to that must have both
     start = len(near.udp)
