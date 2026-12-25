@@ -1367,6 +1367,237 @@ def quiet_log(s):
     n.sh(f"rm -rf /tmp/fake /tmp/good; {ctl} share remove Private; {ctl} user remove eva; rm -rf /srv/data/Private", seconds=120)
 
 
+class Copy:
+    """A copy with smbclient that we feed through a pipe, 1 MB per second, until finish(). So it is certainly under way when something
+    happens, and it never stands still: smbclient gives up after 20 s without progress, and the file server after 5 s, whatever else happens"""
+    PIECE = 512 << 10
+
+    def __init__(self, n, user, password, share, data, put=None, get=None):
+        self.put, self.data, self.done, self.broken, self.fast = put, data, 0, False, threading.Event()
+        self.name = f"{user}'s copy {'to' if put else 'from'} the NAS"
+        self.log = os.path.join(n.work, f"{user}-{'put' if put else 'get'}-{time.monotonic_ns()}.txt")
+        self.p = subprocess.Popen(["smbclient", f"//127.0.0.1/{share}", "-p", str(n.ports[445]), "-U", f"{user}%{password}", "-m", "SMB3", "-c",
+                                   f"put - {put}" if put else f"get {get} -"], cwd=n.work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.log, "wb"))
+        self.thread = threading.Thread(target=self.flow, daemon=True)
+        self.thread.start()
+
+    def flow(self):
+        while self.done < len(self.data):
+            piece = self.data[self.done:self.done + self.PIECE]
+            try:
+                if self.put:
+                    self.p.stdin.write(piece)
+                    self.p.stdin.flush()
+                elif self.p.stdout.read(len(piece)) != piece:
+                    raise BrokenPipeError
+            except (BrokenPipeError, ValueError):
+                self.broken = True
+                return
+            self.done += len(piece)
+            self.fast.wait(0.5)
+
+    def said(self):
+        with open(self.log, encoding="utf-8", errors="replace") as f:
+            return f"after {self.done >> 20} MB: {f.read().strip()[-300:]}"
+
+    def moves(self, seconds=60):
+        """Does it still get on? From now on, not some time before"""
+        start, end = self.done, time.monotonic() + seconds
+        while time.monotonic() < end and not self.broken and self.done < min(start + (4 << 20), len(self.data)):
+            time.sleep(0.1)
+        return self.done > start and not self.broken
+
+    def finish(self, seconds=120):
+        """The rest as fast as it goes. True if all of it has gone through"""
+        self.fast.set()
+        self.thread.join(seconds)
+        check(not self.thread.is_alive(), f"{self.name} hangs {self.said()}")
+        try:
+            self.p.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            return self.p.wait(seconds) == 0 and not self.broken
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            raise Failed(f"{self.name} does not end {self.said()}") from None
+
+
+@test("Somebody is removed, has a new password or fewer rights: their copies stop at once, those of the others go on")
+def others_keep_copying(s):
+    n = s.mirror()
+    check(n.ssh("ls /sys/class/ksmbd-control/end_sessions"), "this kernel cannot end the connections of one person: is kernel/patches/shares/0018 missing?")
+    ctl = "/usr/lib/feather/feather-ctl "
+    pw = {p: f"{PW}-{p}" for p in ("anna", "marc")}
+    for p in pw:
+        n.sh(f"echo {pw[p]} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write", seconds=120)
+    big = random.Random(7).randbytes(96 << 20)
+    want = hashlib.sha256(big).hexdigest()
+    n.ssh("cat > /srv/data/Family/big.bin; mkdir /srv/data/Family/Private; chown feather-files:feather-files /srv/data/Family/*", data=big, seconds=300, check=True)
+    server = n.sh("pidof ksmbd.mountd")
+    size = lambda f: int(n.ssh(f"stat -c %s /srv/data/Family/{f}") or 0)
+    connected = lambda: int(n.ssh("netstat -tn | grep ':445 ' | grep -c ESTABLISHED") or 0)
+    took = []
+
+    def opens(p, what="ls"):
+        return n.smb(what, user=f"{p}%{pw[p]}", share="Family"), n.code == 0
+
+    def copies(p, to):
+        return [Copy(n, p, pw[p], "Family", big, get="big.bin"), Copy(n, p, pw[p], "Family", big, put=to)]
+
+    def change(what, command, folder="", stops=True):
+        """Both copy in both directions while the command runs. anna's copies always arrive whole, marc's only if nothing was taken away"""
+        anna, marc = copies("anna", "anna.bin"), copies("marc", folder + "marc.bin")
+        for c in anna + marc:
+            check(c.moves(), f"{what}: {c.name} does not even begin, {c.said()}")
+        check(n.wait(lambda: size(folder + "marc.bin") > 0 and size("anna.bin") > 0, 30, 0.3), f"{what}: nothing of the copies is on the NAS")
+        check(n.wait(lambda: connected() == 4, 20, 0.3), f"{what}: {connected()} connections instead of one for each of the four copies")
+        t = time.monotonic()
+        n.sh(command, seconds=120)
+        took.append(time.monotonic() - t)
+        left, after = connected(), size(folder + "marc.bin")
+        for c in anna + ([] if stops else marc):
+            check(c.done < len(big), f"{what}: {c.name} was over before the change was, so this proves nothing")
+        check(left == (2 if stops else 4), f"{what}: {left} connections are left after it")
+        for c in anna + ([] if stops else marc):
+            check(c.moves(), f"{what}: {c.name} has stopped {c.said()}")
+        for c in marc if stops else []:
+            # smbclient may still hand on what it had received before
+            check(not c.finish() and c.done < len(big), f"{what}: {c.name} went on until its end")
+        if stops:
+            check(size(folder + "marc.bin") == after, f"{what}: marc has written {size(folder + 'marc.bin') - after} bytes after it")
+        for c in anna + ([] if stops else marc):
+            check(c.finish(), f"{what}: {c.name} did not arrive {c.said()}")
+        for f in ["anna.bin"] + ([] if stops else [folder + "marc.bin"]):
+            check(n.sh(f"sha256sum /srv/data/Family/{f}", seconds=120).split()[0] == want, f"{what}: {f} on the NAS has other content")
+        check(n.sh("pidof ksmbd.mountd") == server, f"{what}: the file server was started again")
+        n.sh(f"rm -f /srv/data/Family/anna.bin /srv/data/Family/{folder}marc.bin")
+
+    change("Something that takes nothing from anybody", f"{ctl} share add Other anna=write && echo {PW}-tom | {ctl} user add tom Family=read && "
+           f"{ctl} share access Other anna=write marc=read && {ctl} share rename Other Else && {ctl} user remove tom", stops=False)
+    change("New password", f"echo {PW}-new | {ctl} user passwd marc")
+    check(not opens("marc")[1], "the old password still opens the folder")
+    pw["marc"] = PW + "-new"
+    check(opens("marc")[1], "the new password does not open the folder")
+
+    change("Only open", ctl + "share access Family anna=write marc=read")
+    rnd_file(os.path.join(n.work, "no.bin"), 1000, 3)
+    out, _ = opens("marc", "put no.bin")
+    check("ACCESS_DENIED" in out and not n.ssh("ls /srv/data/Family/no.bin"), f"marc may still write: {out}")
+    check(opens("marc")[1], "marc cannot open the folder any more")
+    n.sh(ctl + "share access Family anna=write marc=write")
+
+    change("Shut out of a folder inside", ctl + "folder access Family Private anna=write marc=none", folder="Private/")
+    out, _ = opens("marc", "ls Private/*")
+    check("ACCESS_DENIED" in out, f"marc sees the closed folder: {out}")
+    check(opens("marc")[1], "marc cannot open the rest any more")
+
+    change("Shut out of the shared folder", ctl + "share access Family anna=write marc=none")
+    check(not opens("marc")[1], "marc can still open the folder")
+    n.sh(ctl + "share access Family anna=write marc=write")
+
+    change("Removed", ctl + "user remove marc")
+    check(not opens("marc")[1], "marc can still sign in")
+    out = n.sh("dmesg | grep -iE 'BUG|WARNING|Oops|kill command|still connected' || true")
+    check(not out, f"in the kernel's log: {out}")
+    note("Connections of one person ended while others copy", f"{len(took) - 1} changes, each took at most {max(took[1:]):.1f} s with SSH, emulator")
+
+    # A shared folder that is not there any more is closed for everybody
+    last = Copy(n, "anna", pw["anna"], "Family", big, get="big.bin")
+    check(last.moves(), f"{last.name} does not begin, {last.said()}")
+    n.sh(ctl + "share remove Family", seconds=120)
+    check(not last.finish() and last.done < len(big), "a copy from a folder that is not shared any more went on until its end")
+    n.sh(f"rm -rf /srv/data/Family; {ctl} share remove Else; rm -rf /srv/data/Other; {ctl} user remove anna", seconds=120)
+
+
+@test("People lose rights or are removed while a request hangs: the change counts within 10 seconds for all of them")
+def hanging_request(s):
+    from impacket import smb3, smb3structs  # only here: no normal client does this
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    for p in ("anna", "marc", "tom"):
+        n.sh(f"echo {PW}-{p} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write tom=write", seconds=120)
+
+    class Client:
+        def __init__(self, user, before=0):
+            """before: a session that this one takes the place of"""
+            self.c = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=n.ports[445], timeout=60, preferredDialect=smb3structs.SMB2_DIALECT_302)
+            first = smb3.SMB2SessionSetup
+
+            def setup():
+                x = first()
+                x["PreviousSessionId"] = before
+                return x
+            smb3.SMB2SessionSetup = setup
+            try:
+                self.c.login(user, f"{PW}-{user}")
+            finally:
+                smb3.SMB2SessionSetup = first
+            self.c._Connection["SupportsDirectoryLeasing"] = False  # impacket fails with it if a file is not in a folder
+            self.tree = self.c.connectTree("Family")
+
+        def open(self, name, oplock=smb3structs.SMB2_OPLOCK_LEVEL_NONE):
+            return self.c.create(self.tree, name, 0x12019f, 7, 0x40, 3, 0x80, oplockLevel=oplock)
+
+    def aside(f):
+        """In the background. Nobody needs the answer, it may also never come"""
+        def run():
+            try:
+                f()
+            except Exception as e:  # noqa: impacket has many, and each means that the connection is over
+                over.append(str(e))
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+    over, ls = [], lambda p: (n.smb("ls", user=f"{p}%{PW}-{p}", share="Family"), n.code == 0)[1]
+
+    def change(what, holder, waiter, command, limit, again=False):
+        """marc writes, and a request of the waiter hangs. Then the change. How long marc has gone on, and how long all of it took"""
+        wrote, client = [], Client("marc")
+        file = client.open("grows.bin")
+
+        def write():
+            at = 0
+            while True:
+                client.c.write(client.tree, file, b"x" * 60000, at)
+                at += 60000
+                wrote.append(time.monotonic())
+        writing = aside(write)
+        # The first keeps the file for itself and does not answer when it is asked to share it. So the second waits
+        first, second = Client(holder), Client(waiter)
+        first.open("held.bin", smb3structs.SMB2_OPLOCK_LEVEL_BATCH)
+        waiting = aside(lambda: second.open("held.bin"))
+        time.sleep(2)
+        if again:  # a new login takes the place of the one that waits, and has to wait for that itself
+            aside(lambda: Client(waiter, second.c._Session["SessionID"]))
+            time.sleep(2)
+        check(waiting.is_alive() and writing.is_alive() and wrote and time.monotonic() - wrote[-1] < 2, f"{what}: nothing hangs, or nothing is written, so this proves nothing. {over}")
+        size = lambda: n.sh("stat -c %s /srv/data/Family/grows.bin")
+        start = time.monotonic()
+        said = n.ssh(command + " 2>&1", seconds=120)
+        took, code, count, after = time.monotonic() - start, n.code, len(wrote), size()
+        writing.join(5)
+        check(not writing.is_alive() and len(wrote) == count and size() == after, f"{what}: marc still writes after it")
+        last = max(wrote[-1] - start, 0)
+        check(last < limit * emu.SLOW, f"{what}: marc has written for {last:.1f} s more")
+        check(code == 0 and took < 70 * emu.SLOW, f"{what}: it took {took:.1f} s: {said}")
+        check(n.wait(lambda: ls("tom"), 60, 1), f"{what}: the others cannot sign in again")
+        slow = re.findall(r"(\w+) is still connected", said)
+        check(slow == [waiter], f"{what}: a request of {waiter} hangs, and nobody waits for the others, but the log names {slow}")
+        note(what, f"last write after {last:.1f} s, all of it took {took:.1f} s, emulator")
+
+    # anna comes before marc, and the kernel waits 6 s for the request of anna. Whoever had to wait for that would be over this limit
+    change("Two people lose a right, and a request of the first one hangs", "tom", "anna", ctl + "share access Family anna=read marc=read tom=write", 6)
+    out = n.smb("mkdir no", user=f"marc%{PW}-marc", share="Family")
+    check("ACCESS_DENIED" in out and ls("marc"), f"marc may only open the folder now: {out}")
+    n.sh(ctl + "share access Family anna=write marc=write tom=write", seconds=120)
+    change("Somebody is removed, and a request of theirs hangs", "marc", "marc", ctl + "user remove marc", 10, again=True)
+    check(not ls("marc"), "marc can still sign in")
+    n.sh(f"{ctl} share remove Family; rm -rf /srv/data/Family; {ctl} user remove anna; {ctl} user remove tom", seconds=120)
+
+
 @test("Many small files")
 def small_files(s):
     n = s.mirror()
