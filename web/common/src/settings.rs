@@ -2,7 +2,7 @@
 //! `feather.conf` describes the machine: `/usr/share/feather/feather.conf` comes with the image, and
 //! `/etc/feather/feather.conf` can change single lines of it. `/etc/feather/network` belongs to the
 //! web page.
-//! `/etc/feather/look` is a single word: the look of the page, see `look`.
+//! `/etc/feather/look` is a single word: the look of the page, see `look`. The same with `/etc/feather/usb`, see `usb`.
 
 use crate::Res;
 use std::net::Ipv4Addr;
@@ -16,6 +16,13 @@ pub const LOOKS: [&str; 2] = ["sunset", "midnight"];
 /// Nothing stored, or a look that only another version knows: the standard.
 pub fn look(stored: Option<&str>) -> &'static str {
     LOOKS.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&LOOK)
+}
+
+/// When a USB stick is copied. The button on the front always works. The first one is the standard
+pub const USB: [&str; 3] = ["plugged", "button", "never"];
+
+pub fn usb(stored: Option<&str>) -> &'static str {
+    USB.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&USB[0])
 }
 
 fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
@@ -145,6 +152,11 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_sticks() {
+        assert_eq!((usb(None), usb(Some("never\n")), usb(Some("x"))), ("plugged", "never", "plugged"));
+    }
 
     #[test]
     fn looks() {

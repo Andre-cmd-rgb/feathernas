@@ -1276,11 +1276,15 @@ function storage() {
   });
   return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
 }
-// The button on the front does the same as the one here
+// When a stick is copied: [what the NAS stores, in the settings, what it means]. The button on the front always works, as the one here
+const USB = [['plugged', 'As soon as it is plugged in', 'By itself, also when it was plugged in while the NAS was off.'], ['button', 'With the button on the front', 'Press the copy button next to the USB port.'], ['never', 'Never', 'Nothing happens by itself. The button still works if somebody presses it.']];
+const usbNow = () => USB.find(u => u[0] === conf?.conf?.usb) || USB[0];
 function sticks() {
-  const all = (conf?.disks || []).filter(d => d.usb);
+  const all = (conf?.disks || []).filter(d => d.usb && d.bytes), last = conf?.usb, self = usbNow()[0] === 'plugged';
+  const when = last && new Date(last.at * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
-    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick and press the copy button below it: everything on it is copied to the NAS.'),
+    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick' + (self ? ': ' : ' and press the copy button next to it: ') + 'what is new on it is copied to the NAS.'),
+    last && h('p', { class: 'last' }, !last.ok && icon('warn', '1rem'), ' ', when + ': ' + last.text),
     all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
 }
 // A button that starts a job shows that it works until the job is over
@@ -2413,6 +2417,9 @@ function settings() {
       entry('tag', 'name', 'Name of the NAS', '', host(), changeName),
       c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress)),
 
+    section('USB sticks',
+      entry('usb', 'usb-when', 'Copy a stick to the NAS', 'Only what is new on it', usbNow()[1], changeUsb)),
+
     section('Updates',
       u.version && line(pic('newer'), h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
         sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')),
@@ -2437,6 +2444,13 @@ const changePassword = () => dialog('Change your password', shut => {
   const a = password('Current password', 'current-password'), b = password('New password', 'new-password', 10);
   return form(h('div', { class: 'body' }, owner(me.user), a, b), windowFoot(shut, submit('Change')), () => apply(shut, 'Password changed.', [['admin', 'passwd'], a.input.value, b.input.value]));
 }, 'input');
+
+const changeUsb = () => dialog('Copy a USB stick', shut => {
+  let when = usbNow()[0];
+  return form(h('div', { class: 'body' }, choices('usb-when', 'When a stick is copied', USB.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), when, v => { when = v; }),
+    h('p', { class: 'soft gap' }, 'The copies are in the folder “USB copies”. Only you can open it until you give it to others. What was changed or deleted on the stick stays on the NAS.')),
+  windowFoot(shut, submit('Save')), () => apply(shut, '', [['usb', 'when', when]]));
+}, 'input:checked');
 
 const changeName = () => dialog('Change the name', shut => {
   const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'The page is at a new address afterwards. Copies that are running stop.');
