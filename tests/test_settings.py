@@ -544,6 +544,18 @@ def settled():
         n.run("save")
         check(f"settled at {settled}", DEAD.strip() in n.text("etc/feather/failed-disks"), bool(want))
         n.close()
+    # The note about a pairing alone is not worth a write, it goes with the next change
+    n = ready("qts", 2)
+    n.run("save")
+    w = n.writes()
+    n.write("etc/feather/failures-settled", "SERIAL9 1798140000\n")
+    check("the pairing alone: nothing is written", (n.run("save"), n.writes() - w), (0, 0))
+    n.set("two")
+    check("  it goes with the next change", (n.restart(), n.text("etc/feather/failures-settled")), ("loaded", "SERIAL9 1798140000"))
+    n.close()
+    n = ready("qts", 2)
+    check("a block without a list: no error in the log", "open" in n.out, False)
+    n.close()
     # Folders and people that only the other disk has are named
     n = ready("qts", 2)
     conf = "[global]\n\tx = y\n[Files]\n\tpath = %s/srv/data/Files\n[Deep]\n\tpath = %s/srv/data/Work/deep/\n" % (n.t, n.t)

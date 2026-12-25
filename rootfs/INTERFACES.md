@@ -57,7 +57,8 @@ runs has to remove that file, as `boot-ctl disk` does.
 - **Four facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
   the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`, and the
   unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
-  `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. `mirror-check` is not taken over, the halves have changed since.
+  `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. A change in this file alone
+  is not stored, it goes with the next one: every store wears the flash memory. `mirror-check` is not taken over, the halves have changed since.
 - `save` always writes the older of the two blocks of each disk, never its newest. So a power cut loses neither settings nor facts.
 - A disk that comes after the start and has a **higher** number, unknown to this start, is not written: alert `settings-late`. Until the restart the other
   places still get changes, with numbers below that one, and `disks setup`, `adopt` and `replace` are refused: the newer settings would know nothing of it.

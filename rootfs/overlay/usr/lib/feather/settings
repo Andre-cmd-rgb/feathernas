@@ -161,7 +161,8 @@ judge() {
 
 present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
 # Changes with the files and with the disks. Does not read the disks, so "save" without a change wakes nobody
-files_now() { (cd / && find $(present) -type f | sort | xargs sha256sum) | sha256sum; }
+# "failures-settled" alone is no reason to write: "disks" notes the pairing of a mirror there at each start, from what is on the disks
+files_now() { (cd / && find $(present) -type f ! -name failures-settled | sort | xargs sha256sum) | sha256sum; }
 fingerprint() { { files_now; cat $run/foreign 2> /dev/null; } | sha256sum; }
 
 one() { tar -xOf $tmp/tar "./$1" "$1" 2> /dev/null | head -c 65536; } # content only: no links, no rights, no other files
@@ -273,7 +274,7 @@ load() {
 				(umask 022; mkdir -p "/$(dirname "$f")")
 				if [ -d "$tmp/files/$f" ]; then cp -a "$tmp/files/$f/." "/$f/"; else cp -a "$tmp/files/$f" "/$f"; fi
 			done
-			remember < $tmp/files/etc/feather/stored-before 2> /dev/null
+			[ ! -f $tmp/files/etc/feather/stored-before ] || remember < $tmp/files/etc/feather/stored-before
 			if grep -qx "this $number" $tmp/files/etc/feather/stored-before 2> /dev/null; then
 				sn=$(header "$3" "$4" | id)
 				sed -n "s/^to \(.*\)/on \1 $sn/p" $tmp/files/etc/feather/stored-before | remember
