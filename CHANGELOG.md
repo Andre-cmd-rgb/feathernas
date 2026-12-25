@@ -89,6 +89,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - The clock is right within about a minute after the internet is there, also if that takes long.
 - The log of the NAS keeps what matters: without a router, the search for one no longer pushes everything else out within an hour.
 - The second copy of the system on the disks is now also made if the disks are set up right after the first start was confirmed.
+- If a disk is exchanged while the NAS writes a copy of its system, the new disk gets nothing of it. Before, files on it could be damaged.
 - The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
 - The page warns if the NAS has not been able to look for updates for two weeks.
 - If the NAS is busy and cannot do something right now, it says with what.

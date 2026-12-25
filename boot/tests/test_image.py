@@ -748,7 +748,7 @@ def spare_cases(b):
         out = []
         for p in filter(str.isdigit, os.listdir("/proc")):
             try:
-                if os.readlink("/proc/%s/root" % p) == os.path.realpath(R) and b"boot-ctl spare" in open("/proc/%s/cmdline" % p, "rb").read():
+                if os.readlink("/proc/%s/root" % p) == os.path.realpath(R) and b"boot-ctl spare" in open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" "):
                     out.append(int(p))
             except OSError:
                 pass
@@ -763,6 +763,41 @@ def spare_cases(b):
           flags("one") == flags("two") == ("FN1+", "") and not any(slot(n, "b").startswith(big[:4]) for n in ("one", "two")), b.out)
     check("  the copy begins again by itself, and is complete", until(whole, 90), (flags("one"), flags("two")))
     until(lambda: not ways())
+    # Somebody else writes for longer than "boot-ctl disk" waits. It comes back by itself, but only to the same disk
+    for other in (False, True):
+        fresh(big)
+        b.power_on(), b.ctl("good")
+        b.wipe("three")
+        b.bay(1, "three")
+        holds = subprocess.Popen(["flock", R + "/run/feather/boot-ctl.lock", "sleep", "5"])
+        time.sleep(0.3)
+        rc = b.ctl("disk sda", env={"DISK_LOCK": "1", "DISK_WAIT": "2"})
+        if other:
+            b.wipe("two")
+            b.bay(1, "two")
+        now = b.bays[1]
+        theirs = area(now)
+        said = rc == 0 and "gets its copy of the system later" in b.out
+        holds.wait()
+        if other:
+            time.sleep(8)
+            check("  but not to another disk with its name", said and area(now) == theirs, b.out)
+        else:
+            check("boot-ctl disk does not get the lock: it comes back by itself", said and until(lambda: flags("three") == flags("one") and same("three", "a", big), 40), (b.out, flags("three")))
+            time.sleep(2)
+    # Somebody pulls the second disk while the first one is filled, and puts in one with files. It gets the same name here
+    for late in (False, True):
+        fresh(big)
+        b.wipe("three")
+        b.power_on(), b.ctl("good", env=slow)
+        until(lambda: copying() and (not late or slot("two", "b", 4 << 20)[1 << 20:] == (big + bytes(4 << 20))[1 << 20:4 << 20]))
+        theirs = area("three")
+        b.foreign = {"three"}
+        b.bay(1, "three")
+        ended = until(lambda: not ways(), 120)
+        check("a disk is exchanged while %s one is filled: the other disk gets nothing" % ("the second" if late else "the first"), area("three") == theirs and flags("one") == ("FN1+", "FN2+") and
+              same("one", "b", big), (area("three") == theirs, flags("one"), "ended" if ended else ways(), same("one", "b", big)))
+        b.foreign = set()
     fresh(big)
     b.power_on(), b.ctl("good", env=dict(slow, SPARE_PAUSE="25"))
     until(copying), time.sleep(3)

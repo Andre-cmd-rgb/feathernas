@@ -542,6 +542,35 @@ def second_copy(s):
     check(status()["slot"] == "b", f"{status()}")
 
 
+@test("A disk is exchanged while the second copy is written: the other disk gets nothing of it")
+def exchanged_disk(s):
+    n = s.fresh("exchanged")
+    a, b, theirs = s.disk("a.img"), s.disk("b.img"), s.disk("theirs.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    for i in range(64):  # something everywhere in the place where our disks have the copy
+        theirs.write(emu.L["AREA_LBA"] + i * 2048, random.Random(i).randbytes(1 << 20))
+    before = theirs.digest()
+    n.start(disks=[a, b], late=theirs)
+    s.up()
+    # Only the first disk is set up. The second one has a boot area of ours as well, and is the one that is taken out
+    n.sh("SPARE_WAIT=never /usr/lib/feather/boot-ctl good first; SPARE_WAIT=1 SPARE_PAUSE=5 /usr/lib/feather/disks setup single sda", seconds=400)
+    check(n.wait(lambda: n.ssh("ps | grep '[b]usybox sleep 5$'"), 120, 0.5), "the copy does not begin to write: this proves nothing")
+    # The first disk is being filled. The second one goes, and one with files comes
+    n.sh("echo 1 > /sys/block/sdb/device/delete")
+    n.plug()
+    check(n.wait(lambda: "LATE-DISK" in n.ssh("cat /sys/block/sd*/device/model"), 30), "the other disk was not seen")
+    check(n.ssh("ps | grep '[b]oot-ctl spare'"), "the copy has ended before the other disk was there: this proves nothing")
+    name = n.sh("grep -l LATE-DISK /sys/block/sd*/device/model").split("/")[3]
+    check(n.wait(lambda: not n.ssh("ps | grep '[b]oot-ctl spare'"), 200, 2), "the copy does not end")
+    said = n.sh("dmesg | grep -E 'disk_put|copy of this version'")
+    n.sh("sync; blockdev --flushbufs /dev/" + name)
+    n.kill()
+    check(theirs.digest() == before, f"the other disk ({name}) was written to: {said}")
+    check(a.flag("b") == "FN2+", f"the disk that stayed has no copy: {a.flag('b')!r} {said}")
+    note("Another disk in the place of the second one, in the middle of the copy", f"it is called {name} and stays as it is; {said.splitlines()[0].split('] ')[-1]}")
+
+
 @test("The disks are set up while the first version is just being copied: the copy is made all the same")
 def copy_and_setup(s):
     n = s.fresh("copysetup")
