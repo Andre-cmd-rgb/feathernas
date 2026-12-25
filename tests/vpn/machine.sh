@@ -17,7 +17,7 @@ step() { echo "$(date +%T) $*"; }
 
 if [ ! -s "$here/local/base.image" ]; then
 	new=$(mktemp -d)
-	gh run download "${BASE:-51748436688}" -R andre-cmd-rgb/feathernas -n for-tests -D "$new"
+	gh run download "${BASE:-51765478924}" -R andre-cmd-rgb/feathernas -n for-tests -D "$new"
 	mv "$new/emulator.uimg" "$here/local/base.image"
 fi
 step "packages"
