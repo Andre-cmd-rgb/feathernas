@@ -2,9 +2,9 @@
 # release-build.sh RELEASE OUT [FOLDER]     builds the image of a release the way GitHub does: the same steps in
 # the same folders, everything from the sources. Two such builds must be equal byte for byte.
 #   RELEASE   a tag such as v1.0.0-beta.1. Or VERSION=COMMIT to build anything else: "2026.12.24=HEAD"
-#   OUT       gets feathernas-VERSION.uimg and build-info.txt
-#   FOLDER    where to build, needs about 15 GB; emptied first (default /root/feathernas-release)
-# Debian 13, as root. On the owner's PC: WSL "nas-build". Installs missing packages with apt. Takes about an hour.
+#   OUT       gets feathernas-VERSION.uimg, feathernas-torrents-VERSION.tar.xz (the part for downloads) and build-info.txt
+#   FOLDER    where to build, needs about 25 GB; emptied first (default /root/feathernas-release)
+# Debian 13, as root. On the owner's PC: WSL "nas-build". Installs missing packages with apt. Takes about an hour and a half.
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 if [ "${1:-}" != inside ]; then
@@ -54,7 +54,11 @@ bash $s/kernel.sh config "$KERNEL_SRC"
 bash $s/kernel.sh build "$KERNEL_SRC"
 bash $s/image.sh board
 bash $s/build-info.sh > "$OUT/build-info.txt"
+if [ -s parts/torrents/kind ]; then # older releases have none
+	bash $s/parts.sh build "$OUT/part" "$VERSION"
+	cp "$OUT/part/torrents.tar.xz" "$out/feathernas-torrents-$VERSION.tar.xz"
+fi
 cp "$OUT/feathernas-$VERSION.uimg" "$OUT/build-info.txt" "$out/"
-(cd "$out" && sha256sum "feathernas-$VERSION.uimg")
+(cd "$out" && sha256sum feathernas-*"$VERSION".*)
 exit
 }
