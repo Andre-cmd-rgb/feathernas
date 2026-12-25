@@ -111,7 +111,7 @@ class Lab:
         self.cable.add(cap)
         cable = ["-netdev", f"stream,id=wire,server=off,addr.type=unix,addr.path={self.world.cable},reconnect-ms=1000", "-netdev", "hubport,id=hub3,hubid=0,netdev=wire",
                  "-object", f"filter-dump,id=dump,netdev=nic,file={cap}"]
-        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, more=[*cable, *more], **k)
+        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, qemu=[*cable, *more], **k)
         self.n.ports = {g: self.world.ports[p] for g, p in ((22, 2022), (80, 2080), (445, 2445))}
 
     def up(self):
