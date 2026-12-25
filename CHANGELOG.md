@@ -152,6 +152,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   its connection. There are no guest logins at all any more, also not by the name `nobody`.
 - Copies to the NAS lose far fewer network packets at their beginning.
 - The log of the NAS keeps what matters: without a router, the search for one no longer pushes everything else out within an hour.
+- **A copy goes on after a short break**, for example when the wireless was gone for some seconds or the PC was busy. The NAS waits up to
+  half a minute now. Until now it could give up after 5 seconds.
+- **Two people and one file:** if a PC had a file open, was away for more than half a minute and somebody else changed the file meanwhile,
+  that PC can no longer write over it. It gets an error.
 
 ### For people who build it
 - One command each to check, build and test: `make check`, `make image`, `make test`.
