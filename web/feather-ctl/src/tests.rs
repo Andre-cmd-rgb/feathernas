@@ -64,10 +64,15 @@ impl Tree {
     }
 
     #[cfg(unix)]
+    /// Another process writes it. If this one did, a test that starts a program at that moment would hand it the open file, and until
+    /// that has ended the kernel does not start ours ("Text file busy")
     fn tool(&self, p: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        self.put(p, &format!("#!/bin/sh\nR='{}'\n{script}\n", self.0.root.display()));
-        fs::set_permissions(self.0.path(p), fs::Permissions::from_mode(0o755)).unwrap();
+        use std::io::Write;
+        let path = self.0.path(p);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut sh = std::process::Command::new("sh").args(["-c", "rm -f \"$0\"; cat > \"$0\" && chmod 755 \"$0\""]).arg(&path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        write!(sh.stdin.take().unwrap(), "#!/bin/sh\nR='{}'\n{script}\n", self.0.root.display()).unwrap();
+        assert!(sh.wait().unwrap().success());
     }
 
     #[cfg(unix)]
@@ -625,6 +630,21 @@ mod steady_clock {
         assert!(at(&t, 100, BEGIN + 32 * DAY).is_some());
     }
 
+    /// The network corrects the chip by some hours right after the first look, forward or back. That is no jump
+    #[test]
+    fn a_small_correction_at_the_beginning() {
+        for chip in [BEGIN + 12 * 3600, BEGIN - 12 * 3600] {
+            let t = Tree::new("steady12");
+            t.tool("/usr/lib/feather/settings", "echo $1 >> $R/calls");
+            start(&t, 1, chip);
+            begin(&t.0, chip).unwrap();
+            runs(&t, 10, 40, chip);
+            runs(&t, 70, 3600, BEGIN);
+            assert_eq!(at(&t, 31 * DAY, BEGIN), Some(BEGIN + 31 * DAY - IN_BIN));
+            assert!(!t.0.has("/calls"), "stored although nothing has jumped");
+        }
+    }
+
     /// Every store writes to the disks. "settings save" stands for that here
     #[cfg(unix)]
     #[test]
@@ -766,12 +786,13 @@ mod with_programs {
         assert!(t.run("user|passwd|robin", "12345678\n").unwrap_err().contains("your own"));
     }
 
-    /// `sv stop` takes a moment, as with a real program. `$R/stubborn`: this service does not end
+    /// `sv stop` takes a moment, as with a real program. `$R/stubborn`: this service does not end. `$R/broken`: it does not start
     const FAKE_SV: &str = r#"
         echo "sv $*" >> $R/calls
         for s in "$@"; do :; done
         case "$*" in
           *force-stop*) grep -qx "$s" $R/stubborn 2> /dev/null || : > $R/down-$s;;
+          *restart*) ! grep -qx "$s" $R/broken 2> /dev/null;;
           status*) [ -e $R/down-$s ] && echo "down: $s: 1s" || echo "run: $s: (pid 7) 1s";;
           *start*) rm -f $R/down-$s;;
         esac"#;
@@ -925,6 +946,39 @@ mod with_programs {
         assert!(t.read("/etc/feather/notes/start-over").contains("not put back"));
         assert!(t.calls().iter().any(|c| c == "settings save"), "after a power cut the login would be back");
         assert!(!t.0.has("/run/feather/alerts/start-over"));
+    }
+
+    /// And what could not be done is finished with the next login
+    #[test]
+    fn the_presses_are_stored_at_once() {
+        for fails in ["broken", "stubborn"] {
+            let t = prepared(&format!("stored-{fails}"));
+            t.tool("/usr/lib/feather/settings", "echo settings $1 >> $R/calls; rm -rf $R/stored; mkdir $R/stored; cp -a $R/etc/feather $R/etc/ksmbd $R/stored/");
+            let before = everything(&t);
+            claim(&t, 1000);
+            t.run("user|add|eva|A=write", "12345678\n").unwrap();
+            let _ = fs::remove_file(t.0.path("/calls"));
+            t.put(&format!("/{fails}"), if fails == "broken" { "ksmbd\n" } else { "web\n" });
+            press(&t, 1100, 1, 4);
+            t.put("/proc/uptime", "1104.0 1.0\n");
+            assert!(ops::button(&t.0, 1104, &|| ()).is_err(), "{fails}");
+            assert!(t.0.has("/run/feather/alerts/start-over"));
+            let calls = t.calls();
+            let at = |what: &str| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
+            assert!(at("settings save") < at("force-stop web"), "{calls:?}");
+            // The power goes: only what was stored is there again
+            for d in ["feather", "ksmbd"] {
+                fs::remove_dir_all(t.0.path(&format!("/etc/{d}"))).unwrap();
+                fs::rename(t.0.path(&format!("/stored/{d}")), t.0.path(&format!("/etc/{d}"))).unwrap();
+            }
+            restart(&t, 2);
+            fs::remove_file(t.0.path(&format!("/{fails}"))).unwrap();
+            assert!(!t.0.has(ops::ADMIN), "{fails}");
+            claim(&t, 60);
+            assert!(!t.read(USERS).contains("eva"), "{fails}");
+            assert!(!press(&t, 100, 1, 5));
+            assert_eq!(everything(&t), before, "{fails}");
+        }
     }
 
     /// While a new address is on trial nothing is stored

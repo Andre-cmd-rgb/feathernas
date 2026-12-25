@@ -176,6 +176,10 @@ fn give_back(env: &Env, drop_waiting: &dyn Fn()) -> Res<()> {
             _ => Ok(()),
         });
     }
+    // The presses are stored at once. What cannot be done now is finished with the next login
+    if let Err(e) = store(env) {
+        feather_common::log!("feather-ctl: {e}");
+    }
     // An upload, or deleting files, ends with these two
     for service in PAGE {
         r = r.and(stop(env, service));
@@ -185,18 +189,21 @@ fn give_back(env: &Env, drop_waiting: &dyn Fn()) -> Res<()> {
     let l = Login::read(env);
     if r.is_err() {
         // As much as possible now. It stays open, so the next login does it once more
-        let _ = l.map_or_else(|| end_trial(env), |l| put_back(env, &l.before));
-        ops::keep(env);
-        return r;
+        let _ = l.map_or(Ok(()), |l| put_back(env, &l.before));
+        return r.and(store(env));
     }
     if l.is_some() {
         return finish(env);
     }
     // A login from an older version
-    end_trial(env)?;
     let dir = env.path(NOTE);
     fs::create_dir_all(dir.parent().unwrap_or(&dir)).map_err(|e| failed(NOTE, &e))?;
     env.write(NOTE, &format!("{UNKNOWN}\n"), 0o644, None)?;
+    store(env)
+}
+
+fn store(env: &Env) -> Res<()> {
+    end_trial(env)?;
     if ops::keep(env) { Ok(()) } else { Err("The NAS could not store its settings.".into()) }
 }
 
@@ -264,11 +271,15 @@ pub fn finish(env: &Env) -> Res<()> {
     if env.read(OVER).is_some_and(|t| t.starts_with("failed")) {
         return Err("The NAS has to be restarted first.".into());
     }
-    put_back(env, &l.before)?;
+    if let Err(e) = put_back(env, &l.before) {
+        // It stays open, see `give_back`
+        let _ = store(env);
+        return Err(e);
+    }
     fs::remove_file(env.path(CLAIMED)).map_err(|e| failed(CLAIMED, &e))?;
-    if !ops::keep(env) {
+    if let Err(e) = store(env) {
         l.write(env)?;
-        return Err("The NAS could not store its settings.".into());
+        return Err(e);
     }
     let _ = fs::remove_file(env.path(ALERT));
     Ok(())
