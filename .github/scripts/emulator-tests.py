@@ -158,8 +158,8 @@ def lanes():
         return LANES
 
 
-AIM = 660  # so long each lane should take
-MOST = 14  # computers
+AIM = 420  # so long each lane should take. Less makes no run faster as long as single tests take longer
+MOST = 20  # computers. The account may have 40 at the same time, for all runs together
 LIMIT = 50  # minutes for one test, and for idle also its waiting. A test that takes longer hangs, and says where
 
 
