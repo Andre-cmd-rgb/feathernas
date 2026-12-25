@@ -94,6 +94,7 @@ class Settings(unittest.TestCase):
     def test_area_numbers(self):
         n = {k: int(v) for k, v in mkenv.L.items() if v.isdigit()}
         places = [(n["HEAD"], 1), (n["FLAG_a"], 1), (n["INFO_a"], 1), (n["FLAG_b"], 1), (n["INFO_b"], 1), (n["FLAG_keep"], 1),
+                  (n["PROBE"], 8), (n["PARTNER"], 8),
                   (n["SETTINGS_0"], n["SETTINGS_SECTORS"]), (n["SETTINGS_1"], n["SETTINGS_SECTORS"]),
                   (n["SLOT_a"], n["SLOT_SECTORS"]), (n["SLOT_b"], n["SLOT_SECTORS"])]
         end = 0

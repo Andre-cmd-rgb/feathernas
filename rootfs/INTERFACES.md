@@ -285,7 +285,7 @@ says which). Whoever reads it: only `done` is good. `files` are new ones. `faile
 |---|---|
 | `/run/feather/board.json` | `{"temp_board":38,"temp_cpu":55,"temp_disk":34,"fan":"low","fan_ok":true,"light":"status-green","disks":{"sda":"awake","sdb":"asleep"}}`, -1 = unknown |
 | `/run/feather/smart.json` | `{"updated":<unix time>,"disks":[...]}` with the field names of `smartctl --json`: `device.name`, `model_name`, `serial_number`, `user_capacity.bytes`, `smart_status.passed`, `temperature.current`, `power_on_time.hours`, `ata_smart_attributes.table[]` (`id`, `value`, `worst`, `thresh`, `raw.value`). Refreshed every 30 min, only while a disk is awake. There is no `smartctl` |
-| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red, and each new one is one long beep. The service `watch` looks every 20 s and makes and removes `readonly`, `spots`, `mismatch`, `sharing` (asked with the script `sharing`) `page` (the web page does not answer: then only the light can say it) and `watch` (one of its own looks hangs for more than 3 minutes) |
+| `/run/feather/alerts/<name>` | one line of plain English per problem; any file turns the light red, and each new one is one long beep. The service `watch` looks every 20 s and makes and removes `readonly` (`readonly2` for the second one of two separate disks), `spots`, `mismatch`, `sharing` (asked with the script `sharing`) `page` (the web page does not answer: then only the light can say it) and `watch` (one of its own looks hangs for more than 3 minutes) |
 | `/run/feather/notes/<name>` | like an alert, but without the red light: good to know, nothing is wrong now. `last-end`: "The NAS restarted by itself on 24 December at 11:23, because the system had crashed." Gone after the next normal restart |
 | `/etc/feather/notes/<name>` | the same, but a setting: it stays, also over restarts, until somebody has read it (`feather-ctl note read TEXT`). `repaired`: files may be missing after a repair of the data area |
 | `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
@@ -321,12 +321,16 @@ gets an answer from the disk (our patch `fixes/0012` ends that after 16 refused 
 warning (`spots`), and saving goes on. After a restart it works again, until something is lost again; then the disk has to be replaced.
 
 **If the last disk still refuses everything at the next start,** `disks` opens the data area for reading only: md with `--readonly`, ext4 with `ro,noload`. Everything
-that was there can be read, every other request gets "write protected", and `/run/feather/only-read-md0` is there. What decides is a write to a sector that belongs
+that was there can be read, every other request gets "write protected", and `/run/feather/only-read-md0` is there (`only-read-md1` for the second one of two separate disks). What decides is a write to a sector that belongs
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
-of the mirror is never taken or filled by itself. Until somebody has copied the files off, the disk does not go to sleep: it may never start again.
+of the mirror is never taken or filled by itself. Until somebody has copied the files off, no disk goes to sleep: it may never start again.
+The message names the disk, with the end of its serial number. **With two separate disks** it has other steps, because somebody could touch the healthy one: a single new
+disk cannot be set up beside it yet (`setup` refuses that, and the page does not offer it), and files are only shared while the first disk is there.
 
 **What the last disk refuses is not noted as bad.** md notes a refused place in `bad_blocks` and never reads it again. That is right if the other disk has taken the write. If
-nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). Otherwise the
+nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). That also holds for two disks that both refuse the same write: none is
+thrown out, both are in use after the restart. Each may have taken another part. So the setting
+`/etc/feather/compare` is made, `watch` compares the two as soon as the mirror is complete, and takes it back when a comparison has come to its end. Otherwise the
 superblock was always lost, because ext4 writes into it when it stops, and nothing could be opened any more, also with a disk that was well again. Entries from the time with two
 disks stay, that content is outdated.
 
@@ -340,12 +344,16 @@ Idea for later: "Replace" as the way out. Copy what can be read to a new disk, a
 **Which disk is taken back by itself:** only one that belongs to the disk in use, and that is what both disks say themselves, in 4 KB at `PARTNER` in the boot area:
 `partner MIRROR OWN OTHER TIME CHECKSUM`, one line, then zeros. `MIRROR` and `OWN`/`OTHER` are md's `Array UUID` and `Device UUID`, `OTHER` is `-` if it belongs to
 nobody any more, `TIME` is unix time, `CHECKSUM` the first 16 digits of the SHA-256 of the five words before it with a line feed. "Replace" writes `-` to the disk in use
-before anything else, then adds the new disk, then both names. If the disk in use refuses something while a new one is being filled, both get `-` at once. If two complete
+before anything else, then adds the new disk, then both names. If the disk in use refuses something while a new one is being filled, both get `-` at once, but never two complete ones, and never because ext4 has stopped by itself
+(then `/etc/feather/disks-refused` has a second line, `itself`). If two complete
 halves were running together until the end (`AA`, `Events` at most one apart), missing or old notes are written afresh, for example after an update. In all other cases the
 other disk is left as it is, the page says so, and only "Replace" erases it. If the start leaves out a disk that the one in use names, or something was refused before, the one
 in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
 A half that knows that it was alone (not `AA`) is always started alone, and its partner is taken back afterwards, by the bitmap. Both can have the same number of `Events`, if
 one was lost a moment before the other: md would take both for complete then, and what is missing on one would stay missing.
+**After a power cut** one disk can have what was just being written, and the other one not. Both there: md evens it out, by the bitmap. One missing at the next start: our patch
+`fixes/0026` keeps the marks in the bitmap until it is back. A new disk was being filled: if md's papers do not say `clean`, the filling begins at the front again. The source is always
+the complete one. A normal restart goes on where the filling was.
 **One gap is known:** versions up to v17 do not write these notes. Whoever goes back to one of them and replaces a disk there has two disks that still name each other,
 although they have parted. If the disk in use then fails, the old one is used alone and the failed one comes back, it is filled from the old one, and what was saved on it
 since the replacement is lost. v17 itself does the same. md knows better: a table in its superblock (`dev_roles` at 256, own number `dev_number` at 160) says who was there
