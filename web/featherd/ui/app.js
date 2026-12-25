@@ -629,7 +629,7 @@ function worries() {
   // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
   for (const t of live.alerts) {
     if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
-    bad.push(STOPPED.test(t) ? [t + ' ' + ONE_COPY, 'retry'] : [t]);
+    bad.push(STOPPED.test(t) ? [t + ' ' + ONE_COPY, 'disks'] : [t]);
   }
   return [...bad.map(t => ['bad', ...t]), ...warn.map(t => ['warn', ...t])];
 }
@@ -1000,8 +1000,7 @@ function home() {
       say(r.text, 'warn');
       run();
     }, '', { 'aria-label': 'OK, do not show this again' })
-      : p === 'retry' ? button('Try again', () => { retry(inside().find(gaveUp)); }, '', { id: 'retry' })
-        : p && h('a', { class: 'btn', href: '#' + p }, PAGES[p][0]);
+      : p && h('a', { class: 'btn', href: '#' + p }, PAGES[p][0]);
     // Without a warning this is a page like the others. One warning is the title, more get a card each, and so does what is only good to know
     const alone = n === 1 && w.length === 1, sign = n > 0 && icon(w[0][0], '1.5715rem');
     list.hidden = alone || !w.length;
