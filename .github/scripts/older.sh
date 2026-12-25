@@ -64,7 +64,7 @@ keys)
 	for s in $series; do if [ "$s" = all ]; then patches=kernel/patches; else patches="$patches kernel/patches/$s"; fi; done
 	# shellcheck disable=SC2086 # a list
 	from=$(git -C "$repo" ls-files -s kernel/qemu-armv5.config $patches scripts/build-kernel-qemu.sh tests/qemu-extra.config boot/pc/mkimage.py \
-		rootfs/{versions,kernel-tree,image}.sh .github/build.env .github/scripts/{deps,image,kernel-source,older}.sh .github/scripts/system-of.py | grep -vE '\.md$|/tests/')
+		rootfs/{versions,kernel-tree,image}.sh .github/build.env .github/scripts/{deps,image,kernel-source,older}.sh .github/scripts/system-of.py rootfs/update.pub | grep -vE '\.md$|/tests/')
 	with=$(bash "$repo/.github/scripts/deps.sh" image versions)
 	[ -n "$with" ] || failed "Older version" "apt does not say which compiler there is"
 	echo "image=$(echo "$name $commit $release $series ${BUILD_CONTAINER:-} $from $with" | sha256sum | cut -c 1-20)"

@@ -306,6 +306,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read # also to ask for the last published release
+      actions: read # for what other runs have made
     strategy:
       fail-fast: false
       matrix:
