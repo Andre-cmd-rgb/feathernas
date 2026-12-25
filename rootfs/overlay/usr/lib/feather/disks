@@ -145,7 +145,22 @@ differs() { # half that is not in use
 	if used_more "$p"; then alert mirror "$this was used longer than $that and has files that ${that%% (*} does not have. Restart the NAS, then it uses ${this%% (*}. Do not erase it."
 	else alert mirror "$this was used alone for a while and has files that $that, the disk in use, does not have. To see them, shut the NAS down, take ${that%% (*} out and start it again. If you need nothing from ${this%% (*} any more, add it again as a new disk, which erases it."; fi
 }
+settle() { # disk time: what was noted before that about its failures is over
+	sn=$($lib/disk-name serial "$1") settled=/etc/feather/failures-settled
+	[ -n "$sn" ] && [ "$(sed -n "s/^$sn \([0-9]*\)\$/\1/p" $settled 2> /dev/null | tail -n 1)" -lt "$2" ] 2> /dev/null || { [ -n "$sn" ] && ! grep -q "^$sn " $settled 2> /dev/null; } || return 0
+	{ grep -v "^$sn " $settled 2> /dev/null | tail -n 19; echo "$sn $2"; } > $run/settled.new
+	cat $run/settled.new > $settled
+}
+whole() { # both halves are in use: a failure from before they came together says nothing any more. It is stored with the next change
+	for p in $(halves "$uuid"); do
+		set -- "$p" $(note_of "$p")
+		case ${2:-} in '' | '?' | -) continue ;; esac
+		[ ! -e "/sys/block/md0/slaves/$p" ] || [ -n "$(gave_up "${p%%[0-9]*}")" ] || settle "${p%%[0-9]*}" "${3:-0}"
+	done
+}
 forget_failed() { # disk
+	# Also if there is no mark here: the settings on a disk that was away may still have one, and "settings" shall not take it over
+	settle "$1" "$(date +%s)"
 	[ -n "$(gave_up "$1")" ] || return 0
 	sed -i "/^$($lib/disk-name serial "$1") /d" $failed
 	[ -s $failed ] || rm -f /etc/feather/failed-disks
@@ -445,7 +460,13 @@ start_array() { # device uuid
 	if [ "$mode" = mirror ]; then
 		better=''
 		for p in $members; do
-			[ -n "$(gave_up "${p%%[0-9]*}")" ] && [ "$(examine "/dev/$p" 'Array State')" = AA ] || better="$better $p"
+			worse=''
+			if [ -n "$(gave_up "${p%%[0-9]*}")" ] && [ "$(examine "/dev/$p" 'Array State')" = AA ]; then
+				# Never if it has more than another one: then the mark is from an earlier time, and the newest files may be only here
+				worse=1
+				for h in $members; do [ "$h" = "$p" ] || ! newer "$p" "$h" || worse=''; done
+			fi
+			[ -n "$worse" ] || better="$better $p"
 		done
 		# Only the failed one is there, and the NAS is running: somebody has pulled out the good one by mistake. The failed
 		# one has old files, and what is saved there now could not be put together with the others any more
@@ -719,7 +740,7 @@ readd() {
 	note_failed
 	mdadm --manage /dev/md0 --remove detached 2> /dev/null
 	# Complete: nothing of what was noted about the time before counts any more. "say_kept" does the same for "kept-disks"
-	degraded md0 || { rm -f /run/feather/alerts/mirror /run/feather/source-read /run/feather/source-bad; all_caught_up; return 0; }
+	degraded md0 || { rm -f /run/feather/alerts/mirror /run/feather/source-read /run/feather/source-bad; all_caught_up; whole; return 0; }
 	there=''
 	for p in $(halves "$uuid"); do
 		[ ! -e "/sys/block/md0/slaves/$p" ] || continue
@@ -1002,8 +1023,9 @@ replace() {
 	running md0 || fail "The data area is not running."
 	[ ! -e $run/only-read-md0 ] || fail "The disk with your files is opened for reading only, so no other one can be filled from it. Copy your files to another computer first."
 	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
-	# Not the one that has more. After a restart it is in use, and then the other one can be erased
-	for p in $(own_files "$1"); do
+	# Not the one that has more, whatever it says about having been alone. After a restart it is in use, and then the other one can be erased
+	for p in $(halves "$uuid"); do
+		[ "${p%%[0-9]*}" = "$1" ] && ! half_filled "$p" || continue
 		name=$($lib/disk-name "$1")
 		! used_more "$p" || fail "$name was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses ${name%% (*}."
 	done
@@ -1035,6 +1057,12 @@ replace() {
 }
 
 retry() {
+	# Not over a half that has more than the one in use. Before anything is written or forgotten
+	for p in $(halves "$uuid"); do
+		[ ! -e "/sys/block/md0/slaves/$p" ] && ! half_filled "$p" && used_more "$p" || continue
+		name=$($lib/disk-name "${p%%[0-9]*}")
+		fail "$name was used longer than the disk in use and has files that are nowhere else. Nothing was changed. Restart the NAS, then it uses ${name%% (*}."
+	done
 	for d in $bays; do forget_failed "$d"; done
 	rm -f /run/feather/source-read /run/feather/source-bad # maybe it can be read now
 	$lib/settings save
@@ -1069,6 +1097,8 @@ setup | adopt | replace)
 		for d; do same_disk "$d"; done
 		set -- $(for d; do echo "${d%%:*}"; done)
 	}
+	# After the restart the newer settings are in use, and they know nothing of what is made now
+	[ ! -e $alerts/settings-late ] || fail "A disk with newer settings of this NAS was put in. Restart the NAS first. Nothing was changed."
 	$c "$@" ;;
 retry) flock 8; (retry); code=$?; say_kept; exit $code ;;
 faulty) flock -n 8 || exit 0; note_failed; exec 8>&-; tell_page ;;
@@ -1077,7 +1107,7 @@ again) flock -n 8 || exit 0; again "${1:-1}"; say_kept; exec 8>&-; tell_page ;;
 whole) flock 8; readd; say_kept ;; # "watch" has seen that the mirror is complete again
 ended) flock 8; ended; readd; say_kept; exec 8>&-; tell_page ;;
 parted) parted ;; # not after somebody who may be waiting for that disk
-start) flock 8; start; readd; say_kept ;;
+start) flock 8; start; readd; say_kept; [ ! -e $run/settings.merged ] || { $lib/settings folders; $lib/settings save; } ;;
 changed) flock 8; let_go; start; readd; say_kept ;;
 stop) stop md0 md1 ;;
 check)

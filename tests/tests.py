@@ -3221,6 +3221,95 @@ def late_settings(s):
     check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
 
 
+@test("An old mark \"has stopped working\" on a disk from the shelf: the newest files stay in use and are not overwritten")
+def old_mark(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 16 << 20, 1)
+    n.reboot()
+    n.is_mirror = False
+    # Disk 1 stops working. Only disk 2 can store that, and then it goes onto the shelf
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.fault(0, fail=True)
+    n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync 2> /dev/null", seconds=300)
+    check(n.wait(lambda: n.sh("cat /etc/feather/failed-disks 2> /dev/null || true") != "" and s.status()["missing"] == 1, 150, 3), f"not marked: {s.status()} {alerts(n)}")
+    n.sh(KEEP)
+    n.kill()
+    # Disk 1 works again, is used alone, and a new disk is filled from it
+    new = s.disk("new.img")
+    s.boot([s.a, new])
+    s.up()
+    check(n.sh("cat /etc/feather/failed-disks 2> /dev/null || true") == "", "disk 1 knows about its failure, so this shows nothing")
+    n.smb("put src.bin weeks.bin")
+    n.sh("mkdir '/srv/data/Not shared'")
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    s.synced()
+    n.smb("put src.bin later.bin")
+    n.sh("sync; for i in 1 2 3 4 5 6; do echo $i > /etc/feather/some-setting; " + KEEP + "; echo x > /srv/data/Files/x$i; sync; sleep 1; done", seconds=200)
+    n.reboot()
+    # The new one is out, and the one from the shelf is back
+    has = lambda: [n.ssh(f"sha256sum /srv/data/Files/{f}.bin 2> /dev/null", seconds=200).startswith(want) for f in ("weeks", "later")]
+    s.boot([s.a, s.b])
+    s.up()
+    check(has() == [True, True] and n.sh("cat /etc/feather/some-setting") == "6", f"the old files are in use: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+    check("failed-sda" not in alerts(n), f"what was settled is back: {alerts(n)}")
+    check(n.wait(lambda: "nobody shares now: Not shared. They are still there" in notes(n), 60, 3), f"the note does not name the folder: {notes(n)!r}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=200)
+    check(has() == [True, True], "gone after \"Try again\"")
+    n.reboot()
+    # Also if the mark is there all the same, for example because a clock was wrong: the disk with more is never the one that is left out or erased
+    s.boot([s.a, s.b])
+    s.up()
+    n.sh("echo \"$(/usr/lib/feather/disk-name serial sda) $(date +%s)\" > /etc/feather/failed-disks; " + KEEP)
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(has() == [True, True], f"left out because of its mark: {s.status()} {alerts(n)}")
+    n.reboot()
+    # The old one is in use, and the one with more is put in
+    s.boot([None, s.b], late=s.a)
+    s.up()
+    n.plug()
+    dev = n.wait(lambda: next((d["name"] for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"] if d["state"] == "feather"), None), 90, 2)
+    check(dev, f"the disk that was put in is not in the list: {n.sh('/usr/lib/feather/disks list')}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=300)
+    check(n.code != 0 and "used longer" in n.err and "Nothing was changed" in n.err, f"retry: {n.code} {n.err}")
+    n.sh("rm -f /run/feather/alerts/settings-late")  # that alone would refuse it already
+    n.ssh(f"/usr/lib/feather/disks replace {dev}", seconds=300)
+    check(n.code != 0 and ("used longer" in n.err or "newer settings" in n.err), f"the disk with the newest files was erased: {n.code} {n.err}")
+    n.reboot()
+    s.boot([s.a, None])
+    s.up()
+    check(has() == [True, True], f"disk 1 has lost files: {n.sh('ls -la /srv/data/Files')}")
+
+
+@test("Newer settings wait for a restart: no data area is made or taken until then")
+def late_area(s):
+    n = s.fresh("latearea")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    now = int(time.time())
+    a.make_area(s.image, "a", settings_block(pack(s, "older", etc__feather__admin="robin:x"), now - 1000, mark()), confirmed=True)
+    b.make_area(s.image, "a", settings_block(pack(s, "newer", etc__feather__admin="robin:x"), now + 1000, mark()), confirmed=True)
+    n.start(disks=[a, None], late=b)
+    s.up()
+    check(n.sh("cat /etc/hostname") == "older", n.sh(NAME))
+    n.plug()
+    check(n.wait(lambda: "Restart the NAS" in n.ssh("cat /run/feather/alerts/settings-late"), 60, 2), "no message")
+    before = a.digest(AREA_END), b.digest(AREA_END)
+    for what in ("setup single sda", "setup single sdb", "adopt 0:0:0:0", "replace sdb"):
+        n.ssh("/usr/lib/feather/disks " + what, seconds=300)
+        check(n.code == 1 and "Restart the NAS first" in n.err, f"{what}: {n.code} {n.err}")
+    n.reboot()
+    check(before == (a.digest(AREA_END), b.digest(AREA_END)), "a disk was changed")
+    s.boot([a, b])
+    s.up()
+    check(n.sh("cat /etc/hostname") == "newer" and "settings-late" not in alerts(n), n.sh(NAME))
+    n.sh("/usr/lib/feather/disks setup single sda", seconds=400)
+    check(s.status()["state"] == "ok", f"{s.status()}")
+
+
 @test("Settings on the disks and in the flash memory: never a new NAS by mistake")
 def settings_everywhere(s):
     n = s.mirror()
