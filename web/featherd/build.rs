@@ -57,6 +57,7 @@ fn colour<'a>(css: &'a str, look: &str, dark: usize, name: &str) -> &'a str {
 
 fn main() {
     let css = tight(&slim(&read("app.css"), "/*"));
+    assert!(!css.contains("*/"), "each line of a comment in app.css begins with /*, or the rule after it is lost");
     let js = slim(&read("app.js"), "//");
     assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
     let html = slim(&read("index.html"), "<!--");
