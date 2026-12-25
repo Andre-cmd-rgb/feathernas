@@ -114,6 +114,23 @@ usable() { # DISK COMMAND
 	esac
 }
 
+# Somebody may pull a disk while we work, and put in another one, with his only copy of something. It must never get what was
+# meant for the first one. So each disk stays open until we end: as long as it is, the kernel gives its name to no other disk. And
+# before each write we look whether it still has the number from the beginning, and nobody has found out that it is a foreign one
+SEQS= n=3 # 3 to 6 are the disks, 7 is the lock
+number() { $BB cat "/sys/block/$1/diskseq" 2> /dev/null; }
+same_disk() {
+	case "$SEQS " in *" $1:$(number "$1") "*) ;; *) return 1 ;; esac
+	[ "$(judged "$1")" != foreign ]
+}
+for d in $INTERNAL; do
+	if [ $n -le 6 ] && ! silent "$d" && (: < "/dev/$d") 2> /dev/null; then
+		eval "exec $n< /dev/$d"
+		n=$((n + 1))
+	fi
+	SEQS="$SEQS $d:$(number "$d")"
+done
+
 # Disks with a boot area of ours, and the one this system was started from
 DISKS= FROM=
 for d in $INTERNAL; do
@@ -149,7 +166,7 @@ STOPPED= FILLS= # only for "spare": somebody has stopped it, and the process tha
 ended() {
 	$BB rm -rf "$T"
 	# Not where the signal is handled: in the middle of a command the words would go wherever its output goes
-	[ -z "$STOPPED" ] || echo "the second copy of this version is stopped: another boot-ctl has to write"
+	[ -z "$STOPPED" ] || echo "the second copy of this version is stopped: another boot-ctl has to write" >&8
 	# Not in a trial: "good" has not been there then. And "spare" itself looks whether there is something to do
 	[ -z "$AGAIN" ] || [ ! -e /run/feather/confirmed ] || spare_later
 }
@@ -182,7 +199,7 @@ last_chance() {
 	$BB touch /run/feather/first-start
 	$BB setsid $BB sh -c "$BB sleep ${FIRST_WAIT:-900} && [ ! -e /run/feather/confirmed ] || exit
 		echo 'nobody confirmed this start: back to QTS' > /dev/kmsg
-		/sbin/reboot; $BB sleep 90; echo b > /proc/sysrq-trigger" < /dev/null > /dev/null 2>&1 7>&- &
+		/sbin/reboot; $BB sleep 90; echo b > /proc/sysrq-trigger" < /dev/null > /dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- &
 }
 
 settle() { # DISK: brings one disk to the state that "good" has decided on
@@ -256,7 +273,7 @@ spare_later() { # [HOW OFTEN IT HAS FOUND THE LOCK TAKEN]: in the background, no
 	[ -z "$pid" ] || ! kill -0 "$pid" 2> /dev/null || return 0
 	[ ! -c /dev/kmsg ] || log=/dev/kmsg
 	$BB setsid $BB sh -c "echo \$\$ > $LATER; $BB sleep ${SPARE_WAIT:-60}; $BB rm -f $LATER
-		export SPARE_TRY=${1:-0}; exec $BB sh $HERE/boot-ctl spare" < /dev/null > $log 2>&1 7>&- 8>&- 9>&- & # nor may it keep a lock of whoever called us
+		export SPARE_TRY=${1:-0}; exec $BB sh $HERE/boot-ctl spare" < /dev/null > $log 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- & # nor may it keep the disks, or a lock of whoever called us
 }
 
 NOTE=/run/feather/notes/spare # the page shows it, without the red light
@@ -305,6 +322,7 @@ spare() {
 			return 0
 		fi
 		echo $$ > $LOCK
+		exec 8>&1 # the log, wherever a command sends its output when the signal comes
 		trap 'STOPPED=1; [ -z "$FILLS" ] || kill "$FILLS" 2> /dev/null; exit 1' 15
 	}
 	local o d look= empty= full= ok= bad=
@@ -321,6 +339,7 @@ spare() {
 		empty) empty="$empty $d" ;;
 		copy) full="$full $d" ;; # a power cut came before the marker, or it failed to start and still is the same
 		damaged)
+			same_disk "$d" || continue # just taken out
 			bad="$bad $d"
 			echo "$d: slot $o holds a damaged version. It is left alone" ;;
 		esac
@@ -455,10 +474,25 @@ disk() { # DISK
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 }
 
+# Without its copy a disk cannot start the system, and nobody would ask again. So this asks by itself, every 20 s for ten minutes, but
+# only for the same disk: by then its name may belong to another one
+disk_later() { # DISK
+	local log=/dev/null
+	[ "${DISK_TRY:-0}" -lt 30 ] || die "another boot-ctl does not end: $1 has no copy of the system"
+	[ ! -c /dev/kmsg ] || log=/dev/kmsg
+	$BB setsid $BB sh -c "$BB sleep ${DISK_WAIT:-20}; export DISK_TRY=$((${DISK_TRY:-0} + 1)) DISK_SEQ=$(number "$1")
+		exec $BB sh $HERE/boot-ctl disk $1" < /dev/null > $log 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+	[ "${DISK_TRY:-0}" -gt 0 ] || echo "another boot-ctl still writes: $1 gets its copy of the system later"
+}
 if [ "$WRITE" = 1 ]; then
 	case $1 in
 	good | rescue) lock 30 || echo "WARNING: another boot-ctl still writes" >&2 ;;
-	write | try | disk) lock 30 || die "another boot-ctl still writes" ;;
+	write | try) lock 30 || die "another boot-ctl still writes" ;;
+	disk)
+		[ $# = 2 ] && case " $INTERNAL " in *" $2 "*) ;; *) false ;; esac || die "$2 is not a built-in disk"
+		[ -z "${DISK_SEQ:-}" ] || [ "$DISK_SEQ" = "$(number "$2")" ] || die "$2 is another disk now"
+		lock "${DISK_LOCK:-30}" || { disk_later "$2"; exit 0; }
+		;;
 	esac
 fi
 case "$1 $#" in

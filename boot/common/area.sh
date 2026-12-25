@@ -51,11 +51,13 @@ disk_get() { # DISK START COUNT: sectors of the boot area to stdout
 file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
 
 # --- writing: the only place that touches a disk --------------------------------------------------
+same_disk() { :; } # DISK: is it still the one that we have looked at? boot-ctl has its own, QTS cannot tell
 disk_put() { # DISK START COUNT FILE WHAT
 	case " $INTERNAL " in *" $1 "*) ;; *) die "disk_put: $1 is not a built-in disk" ;; esac
 	[ "$2" -ge 0 ] && [ "$3" -gt 0 ] && [ $(($2 + $3)) -le "$AREA_SECTORS" ] || die "disk_put: $2+$3 is outside the boot area"
 	[ -b "/dev/$1" ] && [ -f "$4" ] || die "disk_put: /dev/$1 or $4 is missing"
 	[ "$(bytes "$4")" -le $(($3 * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
+	same_disk "$1" || die "disk_put: $1 was taken out, or it is another disk now"
 	if [ "$WRITE" != 1 ]; then
 		say "would write  /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
 		return 0

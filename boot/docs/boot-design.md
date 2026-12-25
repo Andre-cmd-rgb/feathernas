@@ -57,6 +57,8 @@ gets a copy of the running version, as the second choice.
 - `boot-ctl state` does not call the copy another version, so the page does not offer to go back to it.
 - Before each of these steps the disk has stored the step before, also past its own cache. `boot-ctl` asks only the disks that
   it uses for this. A plain `sync` would wait for every disk of the NAS, also for one that is there but answers nothing.
+- If a disk is taken out while `boot-ctl` works, and another one is put in, that one gets nothing: `boot-ctl` keeps its disks open, so the kernel
+  gives their names to no other disk, and before each write it compares the number that the kernel gives to every disk that comes (`diskseq`).
 - Only one `boot-ctl` writes at a time. One that has to wait for a copy stops it first, and starts it again a minute after it has ended.
   A copy that finds another one writing tries again every minute, for half an hour. After `boot-ctl disk` there is always a new look,
   because a copy that began while the disks got their partitions has not found them. None of this happens in a trial: it needs
