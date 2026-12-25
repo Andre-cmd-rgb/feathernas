@@ -143,7 +143,7 @@ TESTS = {
     "hung_server": (185, "watch shares board web"),
     "dead_services": (456, "watch shares board web files"),
     "vanished": (98, "disks watch shares"),
-    "failed_disk": (664, "disks watch web"),
+    "failed_disk": (664, "disks watch web installer"),
     "good_disk_pulled": (486, "disks watch web shares"),
     "failed_alone": (463, "disks watch web shares"),
     "separate_pulled": (127, "disks watch shares"),
