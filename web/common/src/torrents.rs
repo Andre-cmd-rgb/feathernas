@@ -89,7 +89,7 @@ pub enum Way {
 impl Way {
     /// Anything but exactly `open` means the VPN. `None`: the owner has not chosen yet
     pub fn parse(text: Option<&str>) -> Option<Way> {
-        text.map(|t| if t.trim_end() == "open" { Way::Open } else { Way::Vpn })
+        text.map(|t| if matches!(t, "open" | "open\n") { Way::Open } else { Way::Vpn })
     }
 
     pub fn name(self) -> &'static str {
