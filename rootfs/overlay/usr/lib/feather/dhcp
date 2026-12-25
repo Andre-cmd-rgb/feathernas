@@ -15,8 +15,7 @@ free() { arping -D -q -c 2 -w 2 -I "$if" "$1"; } # does nobody else have this ad
 use() { # address/bits
 	ip addr flush dev "$if"
 	ip addr add "$1" broadcast + dev "$if"
-	# Name discovery also without a router. With "src", or the kernel would send it from 169.254... as soon as that is there as
-	# well. mdnsd then takes its own words for those of another NAS and gives itself one new name after the other
+	# Name discovery also without a router, and from this address if 169.254... is there as well
 	ip route add 224.0.0.0/4 dev "$if" src "${1%/*}"
 	echo "network: address $1"
 }
@@ -71,7 +70,10 @@ bound | renew)
 	ip route del default 2> /dev/null
 	for r in $router; do ip route add default via "$r" dev "$if" && break; done
 	for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
-	[ -z "${changed:-}" ] || sv restart mdns discover time > /dev/null
+	[ -z "${changed:-}" ] || {
+		sv restart mdns discover
+		sv kill time # ntpd does not hear a "stop" while it waits for DNS. It has nothing to lose, and comes back by itself
+	} > /dev/null
 	;;
 leasefail | nak)
 	[ "$1" != nak ] || rm -f /run/feather/lease # the router says that this address is not ours
