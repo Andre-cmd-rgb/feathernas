@@ -466,12 +466,13 @@ class Neighbour(threading.Thread):
 _next_port = itertools.count(os.getpid() * 101)
 
 
-def give_buttons():
+def give_buttons(event):
     """A program for the emulated NAS. The keyboard of the emulator has no keys for the two buttons on the case, and only the program that asks
-    the kernel for it can change that: F12 is the copy button afterwards, F11 the reset button. No compiler is needed for so little"""
+    the kernel for it can change that: F12 is the copy button afterwards, F11 the reset button. No compiler is needed for so little.
+    The keyboard is /dev/input/event0 or event1. The mouse is the other one: there nothing is changed, and it ends with an error"""
     words = [0xe28f0000, 0xe3a01002, 0xe3a07005, 0xef000000, 0xe1a04000]  # r4 = open(path, O_RDWR)
     pairs = [(0x07, 133), (0x78, 408)]  # scan code, KEY_COPY and KEY_RESTART
-    path = b"/dev/input/event0\0".ljust(20, b"\0")
+    path = f"/dev/input/event{event}".encode().ljust(20, b"\0")
     size = 4 * (5 + 6 * len(pairs) + 3)
     at = lambda: 4 * len(words) + 8  # what "pc" is there
     for i in range(len(pairs)):  # r5 |= ioctl(r4, EVIOCSKEYCODE, pair)
@@ -588,8 +589,8 @@ class Nas:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb or self.usb_ports:
             q += ["-device", "usb-ehci,id=usb"]
-        for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does
-            q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i},id=first{i}"]
+        for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does. The first is the one of plug_stick()
+            q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i or ''},id=first{i}"]
         if nic:
             q += ["-device", f"virtio-net-pci,netdev=nic,mac={mac}", "-netdev", "hubport,id=nic,hubid=0"]
         if dhcp:

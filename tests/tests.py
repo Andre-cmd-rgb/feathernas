@@ -3596,8 +3596,17 @@ def board(s):
 @test("Buttons on the case: reset does nothing, the copy button copies a USB stick")
 def buttons(s):
     n = usb_nas(s, "never")
-    n.sh("cat > /tmp/buttons; chmod 755 /tmp/buttons; /tmp/buttons; sv restart board", data=emu.give_buttons())
+    done = []
+    for i in (0, 1):  # which one is the keyboard is not the same at every start
+        n.ssh(f"cat > /tmp/buttons{i}; chmod 755 /tmp/buttons{i}; /tmp/buttons{i}", data=emu.give_buttons(i))
+        done.append(n.code == 0)
+    check(done.count(True) == 1, f"the keyboard of the emulator: {done}")
+    # It beeps once when the NAS is ready, and again when it is started again
+    check(n.wait(lambda: "beep-short" in n.pic.since(n.began), 30), "no beep that says ready")
+    began = time.time()
+    n.sh("sv restart board")
     check(n.wait(lambda: "1 button device(s)" in n.sh("dmesg | grep 'started on' | tail -n 1"), 20), "the emulator has no buttons")
+    check(n.wait(lambda: "beep-short" in n.pic.since(began), 30), "no beep after it was started again")
     began = time.time()
     n.press("f11")
     check(n.wait(lambda: "reset button pressed, nothing to do" in n.ssh("dmesg"), 20), "the reset button was not seen")
@@ -5314,19 +5323,63 @@ def usb_nas(s, when="plugged", **k):
     return n
 
 
-def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None):
+def exfat_put(image, files):
+    """Puts files into the top folder of a fresh exFAT image. There is no program for that which needs no root. Each file lies in one piece"""
+    with open(image, "r+b") as f:
+        def at(pos, fmt):
+            f.seek(pos)
+            return struct.unpack(fmt, f.read(struct.calcsize(fmt)))
+        heap, root, sector, per = at(88, "<I")[0], at(96, "<I")[0], 1 << at(108, "B")[0], 1 << at(109, "B")[0]
+        size, place = sector * per, lambda c: heap * sector + (c - 2) * sector * per
+        f.seek(place(root))
+        old = f.read(size)
+        used = next(i for i in range(0, size, 32) if old[i] == 0)
+        bitmap = next(struct.unpack_from("<I", old, i + 20)[0] for i in range(0, used, 32) if old[i] == 0x81)
+        f.seek(place(bitmap))
+        bits = bytearray(f.read(size))
+        free = next(i for i in range(size * 8) if not any(bits[i // 8 + k] for k in range(1, 64)) and i % 8 == 0) + 8
+        new = b""
+        for name in sorted(os.listdir(files)):
+            data, wide = open(os.path.join(files, name), "rb").read(), name.encode("utf-16-le")
+            much = -(-len(data) // size)
+            f.seek(place(free + 2))
+            f.write(data)
+            for i in range(free, free + much):
+                bits[i // 8] |= 1 << i % 8
+            h = 0
+            for b in "".join(c.upper() if len(c.upper()) == 1 else c for c in name).encode("utf-16-le"):
+                h = ((h << 15 | h >> 1) + b) & 0xffff
+            when = (2026 - 1980) << 25 | 12 << 21 | 24 << 16 | 12 << 11
+            parts = [wide[i:i + 30].ljust(30, b"\0") for i in range(0, len(wide), 30)]
+            e = struct.pack("<BBHHHIIIBBBBB7x", 0x85, 1 + len(parts), 0, 0x20, 0, when, when, when, 0, 0, 0x80, 0x80, 0x80)
+            e += struct.pack("<BBBBHHQIIQ", 0xc0, 3, 0, len(name), h, 0, len(data), 0, free + 2, len(data))
+            e += b"".join(b"\xc1\0" + x for x in parts)
+            c = 0
+            for i, b in enumerate(e):
+                if i not in (2, 3):
+                    c = ((c << 15 | c >> 1) + b) & 0xffff
+            new += e[:2] + struct.pack("<H", c) + e[4:]
+            free += much
+        f.seek(place(root) + used)
+        f.write(new)
+        f.seek(place(bitmap))
+        f.write(bits)
+
+
+def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None, inodes=None):
     """A stick of this kind with these files (a folder of this computer)"""
     p = os.path.join(n.work, name + ".usb")
     with open(p, "wb") as f:
         f.truncate(mb << 20)
     label, quiet = label or name.upper(), dict(check=True, capture_output=True)
     if kind == "ext4":
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), "-d", files, p], **quiet)
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), *(["-N", str(inodes)] if inodes else []), "-d", files, p], **quiet)
     if kind == "vfat":
         subprocess.run(["mkfs.vfat", "-F", "32", "-n", label, *(["-i", uuid] if uuid else []), p], **quiet)
         subprocess.run(["mcopy", "-s", "-m", "-i", p, *(os.path.join(files, f) for f in sorted(os.listdir(files))), "::"], env=dict(os.environ, LC_ALL="C.UTF-8", TZ="UTC0"), **quiet)
-    if kind == "exfat":  # nothing on this computer can put a file on it without root
+    if kind == "exfat":
         subprocess.run(["mkfs.exfat", "-L", label, p], **quiet)
+        exfat_put(p, files)
     if kind == "ntfs":
         subprocess.run(["mkntfs", "-q", "-F", "-L", label, p], **quiet)
         for f in os.listdir(files):
@@ -5372,7 +5425,8 @@ def usb(s):
     rnd_file(f"{d}/notiz.txt", 1234, 8)
     flat = os.path.join(n.work, "flat")
     os.makedirs(flat)
-    note_sum = rnd_file(f"{flat}/notiz.txt", 1234, 8)
+    rnd_file(f"{flat}/notiz.txt", 1234, 8)
+    rnd_file(f"{flat}/Größe und ein langer Name.bin", 2 << 20, 11)
     os.symlink("/etc/shadow", f"{d}/link")
     ext4 = stick_image(n, "ext4", d)
     os.unlink(f"{d}/link")
@@ -5382,13 +5436,8 @@ def usb(s):
         at, j, told = usb_after(n, lambda p=path: n.plug_stick(p))
         check(j["state"] == "done" and told["ok"] and j["stick"] == name, f"{name}: {j} {told}")
         check("usb-8hz" in n.lit and "beep-short" in n.lit and "beep-long" not in n.lit, f"{name}: light and beep {n.lit}")
-        if name in ("EXT4", "VFAT"):
-            check(j["files"] == 2 and told["text"] == f"Copied from {name}: 2 files new.", f"{name}: {j} {told}")
-            usb_same(n, name, d)
-        elif name == "NTFS":
-            check(n.sh(f"sha256sum '{COPIES}/NTFS/Files/notiz.txt'").startswith(note_sum), "ntfs: content differs")
-        else:
-            check(told["text"] == "There are no files on the USB stick.", f"{told}")
+        check(j["files"] == 2 and told["text"] == f"Copied from {name}: 2 files new.", f"{name}: {j} {told}")
+        usb_same(n, name, d if name in ("EXT4", "VFAT") else flat)
         n.pull_stick(at)
         # The same one again
         at, j, told = usb_after(n, lambda p=path: n.plug_stick(p))
@@ -5397,7 +5446,8 @@ def usb(s):
         check(sha(path) == before[name], f"{name}: something was written to the stick")
     check("link" not in n.sh(f"find '{COPIES}/EXT4'"), "the link was copied")
     check(n.sh(f"ls '{COPIES}/EXT4'") == "Files", "older versions without a reason")
-    check(n.sh(f"stat -c '%U %a' '{COPIES}' '{COPIES}/VFAT' '{COPIES}/VFAT/Files/Fotos'") == "\n".join(["feather-files 2770"] * 3), "owner and rights")
+    rights = n.sh(f"stat -c '%U %a' '{COPIES}' '{COPIES}/VFAT' '{COPIES}/VFAT/Files/Fotos' '{COPIES}/VFAT/Files/notiz.txt'").splitlines()
+    check(rights == ["feather-files 770", "feather-files 2770", "feather-files 2770", "feather-files 660"], f"owner and rights: {rights}")  # the first as each shared folder
     # Changed, new, and gone
     old = sha(f"{d}/notiz.txt")
     rnd_file(f"{d}/notiz.txt", 99, 9)
@@ -5563,6 +5613,14 @@ def usb_trouble(s):
     check(not told["ok"] and "not enough space" in told["text"] and "Nothing was copied" in told["text"] and n.ssh(f"ls '{COPIES}/LARGE'") == "", f"too large: {j} {told}")
     n.sh("rm /srv/data/fill")
     n.pull_stick(at)
+    # Too many files, although they need no space
+    crowd = os.path.join(n.work, "crowd")
+    os.makedirs(crowd)
+    for i in range(9000):
+        open(f"{crowd}/{i}", "w").close()
+    at, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "crowd", crowd, inodes=10000)))
+    check(not told["ok"] and "cannot hold so many more files" in told["text"] and "CROWD" not in n.sh(f"ls '{COPIES}'"), f"too many files: {j} {told}")
+    n.pull_stick(at)
     # The disks can only be read. Afterwards it goes on by itself
     n.sh("mkdir -p /run/feather/alerts; echo test > /run/feather/alerts/readonly; rm -f /run/feather/usb-last.json; sv force-stop watch")
     small = os.path.join(n.work, "small")
@@ -5582,9 +5640,17 @@ def usb_trouble(s):
     at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
     check((j["files"], j["changed"]) == (1, 0) and {"TWIN", "TWIN 2"} <= set(n.sh(f"ls '{COPIES}'").splitlines()), f"{j} {n.sh(f'find {COPIES!r} | head -30')}")
     n.pull_stick(at)
+    # On a full NAS, a stick without anything new is no problem
+    n.sh("dd if=/dev/zero of=/srv/data/fill bs=1M 2> /dev/null; sync; true", seconds=600)
+    at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
+    check(told == {**told, "ok": True, "text": "Nothing new on TWIN."}, f"full: {j} {told}")
+    n.sh("rm /srv/data/fill")
+    n.pull_stick(at)
     # Several partitions: FAT, ext4, one that nobody can read, and an empty one
     rnd_file(f"{small}/y", 700, 3)
-    parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", os.path.join(n.work, "stick"), "exfat")]
+    nothing = os.path.join(n.work, "nothing")
+    os.makedirs(nothing)
+    parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", nothing, "exfat")]
     many = os.path.join(n.work, "parts.usb")
     with open(many, "wb") as f:
         f.truncate(700 << 20)
@@ -5624,11 +5690,38 @@ def usb_trouble(s):
     found = n.sh(f"find '{COPIES}' -type l -o -type b -o -type p | wc -l")
     check(found == "0" and j["skipped"] >= 5 and n.sh("ls -d /etc/passwd") and not n.ssh("dmesg | grep -i 'oops\\|BUG:'"), f"traps: {found} {j} {told}")
     n.pull_stick(at)
+    # A damaged file system, whatever it says itself about what to do then: the NAS goes on, and the other files are copied
+    hurt = os.path.join(n.work, "hurt")
+    os.makedirs(f"{hurt}/broken")
+    for i in range(20):
+        rnd_file(f"{hurt}/{i}", 3000, i)
+        rnd_file(f"{hurt}/broken/{i}", 3000, i)
+    h = stick_image(n, "hurt", hurt)
+    subprocess.run(["tune2fs", "-e", "panic", h], check=True, capture_output=True)
+    block = int(subprocess.run(["debugfs", "-R", "blocks /broken", h], capture_output=True, text=True, check=True).stdout.split()[0])
+    size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", h], capture_output=True, text=True, check=True).stdout).group(1))
+    with open(h, "r+b") as f:
+        f.seek(block * size)
+        f.write(b"\xff" * size)
+    was = n.sh("cat /proc/sys/kernel/random/boot_id")
+    at, j, told = usb_after(n, lambda: n.plug_stick(h, serial="HURT"))
+    check(n.sh("cat /proc/sys/kernel/random/boot_id") == was, "a damaged stick has restarted the NAS")
+    check("EXT4-fs error" in n.sh("dmesg"), "the damage was not noticed, so this shows nothing")
+    check(j["files"] == 20 and j["failed"] == 1 and "broken" in told["text"], f"damaged: {j} {told}")
+    n.pull_stick(at)
 
 
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")
 def usb_many(s):
-    n = usb_nas(s)
+    n = s.fresh("usbmany")
+    n.seed_flash(s.seed())
+    n.usb_ports = True
+    # The NAS makes one inode for each 256 KB. The images stay small, empty space is not stored
+    n.start(image=s.image, settings="flash", disks=[s.disk(d, size=40 << 30) for d in ("a.img", "b.img")])
+    check(n.reachable(), "SSH")
+    browser_setup(s, n, ["sda", "sdb"], by_button=True)
+    n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 40 GB of nothing need not be copied to the other disk
+    who = dict(user=f"robin%{PW}", share="Our photos")
     d = os.path.join(n.work, "stick")
     count = 100000
     for i in range(count):
@@ -5636,7 +5729,7 @@ def usb_many(s):
             os.makedirs(f"{d}/{i // 10000}/{i // 500}")
         with open(f"{d}/{i // 10000}/{i // 500}/{i}.txt", "w") as f:
             f.write(f"{i}\n" * (i % 9))
-    p = stick_image(n, "many", d, mb=700)
+    p = stick_image(n, "many", d, mb=700, inodes=110000)
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 40 << 20, 3)
     n.sh("rm -f /run/feather/usb-last.json")
@@ -5646,7 +5739,7 @@ def usb_many(s):
     copied = 0
     for i in range(3):
         t = time.time()
-        out = n.smb(f"put src.bin {i}.bin; get {i}.bin back.bin", seconds=600)
+        out = n.smb(f"put src.bin {i}.bin; get {i}.bin back.bin", seconds=600, **who)
         check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"the copy over the network: {out}")
         copied += usb_told(n) is None
         note(f"40 MB to the NAS and back while a USB stick is copied, {i + 1}", f"{time.time() - t:.0f} s, emulator")
