@@ -430,6 +430,7 @@ follow_one() { # DISK FILE
 	o=$(other $x) was=$(flag_get "$1" "$(other $x)")
 	info_put "$1" $x 1 0
 	mark "$1" $x FN1+
+	mark "$1" keep FNK+
 	case $was in FN1*) if [ "$(info "$1" "$o" confirmed)" = 1 ]; then mark "$1" "$o" FN2+; else mark "$1" "$o" off; fi ;; esac
 }
 

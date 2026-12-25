@@ -163,6 +163,21 @@ The first five steps of the table [above](#options-and-risk) are not in the tool
 - If neither copy starts and a disk does, there is a red light, and no update is taken: the next start asks the flash memory first. Then
   `flash-ctl check` says what to do.
 
+## With the system in the flash memory: what is different
+| | Today | From step `copy2` on |
+|---|---|---|
+| **Pull out both disks** | QTS starts | **our system starts from the flash memory.** QTS is not there any more |
+| Both versions on the disks are broken | pull out the disks: QTS | it does not matter, the flash memory comes first |
+| Both copies in the flash memory are damaged | | a disk starts. Without a disk nothing does, then only the [reset button](#the-reset-button) helps |
+| "QNAP system" on the page, `rescue-once` | QTS once | not offered, and refused |
+| The marker `keep` on the disks, `FNK+` | after all tries on the disks: from the beginning, not QTS | the same, but the copies in the flash memory come in between |
+| `FNK-`, somebody has asked for QTS | QTS once | our system from the flash memory |
+
+Step `env` alone changes none of this: as long as nothing of ours is in the flash memory, the order is the one of
+[boot-design.md](boot-design.md). It writes all our variables in one block, those for the disks and those for the flash, whatever version of ours was there
+before. So the order with `keep` needs no write of its own then. Under QTS, `uninstall.sh` puts the backup back also from there, and `write-uboot-env.sh` refuses
+and changes nothing.
+
 ## The mark in the memory
 16 bytes at `0x3f00000`. The device tree keeps the whole megabyte around them away from Linux, without a mapping, so that nothing is left in
 a cache. With only 4 KB the kernel hangs before its first message; seen in the emulator. `/dev/mem` reaches the place although

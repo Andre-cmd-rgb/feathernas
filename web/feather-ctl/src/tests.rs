@@ -441,6 +441,11 @@ mod with_programs {
             ops::publish(&t.0).unwrap();
             assert_eq!(t.json("state").get("can_rescue").as_bool(), Some(there), "{slot}");
         }
+        t.tool("/usr/lib/feather/update", "echo '{\"slot\":\"a\",\"state\":\"good\"}'");
+        t.put("/run/feather/alerts/flash", "Started from a disk.\n");
+        ops::read_versions(&t.0);
+        ops::publish(&t.0).unwrap();
+        assert_eq!(t.json("state").get("can_rescue").as_bool(), Some(false), "a disk has started, but QNAP's system is gone");
         // The name of a release, empty for a test version
         assert_eq!((t.json("state").get("version"), t.json("state").get("release").as_str()), (&Json::Null, Some("")));
         t.put("/etc/feather-release", "VERSION=2026.12.24.7\nBUILT=1798110000\n");

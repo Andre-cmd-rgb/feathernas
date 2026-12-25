@@ -117,6 +117,9 @@ def functions():
     n.put("a", want)
     check("  and out of itself", (n.sh(f"env_make {n.t}/a {n.t}/b"), n.read("b") == want), (0, True))
     pairs = mkenv.parse(mkenv.make(STOCK)[0])[0]
+    older = [(k, v.replace("run fn_pk;", "").replace("run fn_kp;run $(fn_k) fn_l1 fn_all;run $(fn_k) fn_l2 fn_all;", "")) for k, v in pairs if k not in ("fn_pk", "fn_lk", "fn_yes", "fn_nay", "fn_kp")]
+    n.put("a", mkenv.build(older)[0])
+    check("  and out of our older settings without \"keep\", all of ours in one write", (len(older) < len(pairs), n.sh(f"env_make {n.t}/a {n.t}/b"), n.read("b") == want), (True, 0, True))
     wrong = bytearray(mkenv.make(STOCK)[0])
     wrong[600] ^= 1
     for name, block in (("QNAP's own", STOCK), ("one wrong bit", bytes(wrong)), ("erased", b"\xff" * BLOCK),

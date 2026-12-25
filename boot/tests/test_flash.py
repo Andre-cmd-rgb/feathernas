@@ -224,6 +224,12 @@ def named(stock):
             w, mark, _r = start(chip, mark, [disk])
             got.append(w)
         check("12 crashes in a row, %s: always a version of ours" % name, (got[:len(first)], [w for w in got if w in never], set(got)), (first, [], set(first)))
+    half = with_env(flash[:0x200000] + QTS[0x200000:0x400000] + flash[0x400000:], two)
+    broken = damage(damage(flash, 1, "data", random.Random(1)), 2, "data", random.Random(2))
+    check("both disks pulled out: QTS as long as it is there, then our system, and nothing if both copies are damaged",
+          [what(with_env(QTS, two)), what(half), what(flash), what(broken)], ["qts", "copy 2", "copy 1", "nothing"])
+    asked = lambda: [armed_disk("FN1-", "FNK-")]
+    check("somebody has asked for QTS: it comes as long as it is there, then our system", [what(with_env(QTS, two), b"", asked()), what(half, b"", asked()), what(flash, b"", asked())], ["qts", "copy 2", "copy 1"])
     w, mark, _r = start(flash, F.TRIAL)
     check("a trial of the other copy, and it hangs", (w, start(flash, mark)[0]), ("copy 2", "copy 1"))
     for name, env in (("erased", b"\xff" * F.BLOCK), ("half written", two[:1700] + b"\xff" * (F.BLOCK - 1700)), ("random", random.Random(4).randbytes(F.BLOCK))):
