@@ -81,10 +81,36 @@ Encryption and the thread that hands the packets over have the lowest priority, 
 "Untraceable" would be a promise that nobody can keep.
 
 ## Tests
-`tests/vpn/leaks.py`: the emulated NAS hangs on one cable, and at its other end is a second emulated computer that plays router, a PC at
-home, the internet, a VPN provider with three servers, a tracker and a partner. QEMU records every frame on the cable, outside of the NAS.
-`wire.py` has a short list of what may leave the NAS; everything else is a leak. One case starts the program past the door on purpose, and
-the test fails if the recording does not show it.
+```sh
+tests/vpn/run.sh build            # once, on Ubuntu 24.04 or Debian 13. What it needs stands in its head
+tests/vpn/run.sh test             # every case. run.sh test server_dies restart: only these
+tests/vpn/run.sh broken           # the counter-check
+tests/vpn/run.sh cost             # what the tunnel takes away from file copies
+```
+
+`leaks.py`: the emulated NAS hangs on one cable, and at its other end is a second emulated computer (`world.py`) that plays router, a PC at
+home, the internet, a VPN provider with three servers, a tracker and a partner. Four things have to agree that nothing has leaked:
+1. **The cable.** QEMU records every frame on it, outside of the NAS. `wire.py` has a short list of what may leave the NAS; everything else
+   is a leak, also what nobody has thought of. Its own test is `test_wire.py`.
+2. **A counter in the firewall** of the normal network, for every packet of the torrent user.
+3. **The world:** neither the tracker nor the partner nor the PC has ever got anything from the address of the home.
+4. **The far end of the tunnel:** nobody there was asked for a private address.
+
+**The counter-check.** A test that cannot fail proves nothing. `run.sh broken` takes away what each case is about, and the case has to find
+the leak in the recording:
+
+| Taken away | Cases |
+|---|---|
+| the door: the program starts in the normal network | nothing chosen, a torrent, every way out, the way without VPN |
+| the door, from the second start on | program and service killed |
+| the only way out: the room gets a second one, a cable into the normal network | room or tunnel deleted, wrong clock, another file or none |
+| the same, and the route of the tunnel goes away as soon as it is not up. So behaves a VPN program without a kill switch | server gone, key refused, cable and address, restart and power cut, update and back, another server, files of others |
+| the same, with the router's name server | a silent name server |
+| the same, with a way into the home | partners at home |
+| the unreachable private addresses | private addresses in the tunnel |
+| the tunnel is not in the room but in the normal network | the file server |
+| a kernel without IPv6 | IPv6 |
+
 `tests/vpn/escape.c` is a torrent program that was taken over: it tries every way out that we could think of.
 `parts/torrents/ask/test_ask.py`: good and bad certificates. `tests/test_tool.py`: the seal of the page. `tests/vpn/test_page.py`: files and zips in
 the page.
