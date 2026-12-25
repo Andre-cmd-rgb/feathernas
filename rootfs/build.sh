@@ -49,18 +49,22 @@ tree=$WORK/tree
 rsync -rlpgoD --checksum --delete --exclude old --chmod=D755,F644 "$here/" "$tree/"
 grep -rlE '^#!' "$tree/overlay" "$tree/post-build.sh" 2> /dev/null | xargs -r chmod 755
 
+# In one step, so that no half of it is left if somebody ends this
+away() { rm -rf "$WORK/br.old" && mv "$WORK/br" "$WORK/br.old" && rm -rf "$WORK/br.old"; }
 if [ -e "$WORK/br/target/etc/feather-release" ] && [ ! -d "$WORK/br/installed" ]; then
 	echo "$WORK/br is from an older version of this script. Everything is built again."
-	rm -rf "$WORK/br"
+	away
 fi
 # The packages that are made from files here, see made_from below. A patch for any other one can change more than that package:
-# others may have parts of it in them. So then everything is built again
-others=$WORK/br/other-patches ours="busybox dropbear mdadm ksmbd-tools-feather wsdd2 feather-tools"
+# others may have parts of it in them. So then everything is built again, also the compiler, unless that package was not built yet
+others=$WORK/br/other-patches ours="busybox dropbear mdadm mdnsd ksmbd-tools-feather wsdd2 feather-tools"
 other_patches() { (cd "$tree/patches" && find . -type f | grep -vE "^\./(${ours// /|})/" | LC_ALL=C sort | xargs -r -d '\n' sha256sum) || true; }
-if { [ -e "$others" ] || [ -d "$WORK/br/installed" ]; } && ! cmp -s <(other_patches) "$others"; then
-	echo "A patch for a package has changed. Everything is built again."
-	rm -rf "$WORK/br"
-fi
+for p in $(diff <(other_patches) <(cat "$others" 2> /dev/null) | sed -n 's|^[<>] [0-9a-f]*  \./\([^/]*\)/.*|\1|p' | sort -u); do
+	compgen -G "$WORK/br/build/$p-*" > /dev/null || compgen -G "$WORK/br/build/host-$p-*" > /dev/null || continue
+	echo "A patch for $p has changed. Everything is built again."
+	away
+	break
+done
 export BR2_DL_DIR=${BR2_DL_DIR:-$WORK/dl}
 [ "$(id -u)" -ne 0 ] || export FORCE_UNSAFE_CONFIGURE=1
 # SIZES: the build of gcc has a variable with this name too
@@ -68,6 +72,7 @@ mk() { env -u CC -u CFLAGS -u SIZES PATH=/usr/local/sbin:/usr/local/bin:/usr/sbi
 mk -s feathernas_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
+other_patches > "$others" # before anything is built, so it is also right after a build that fails
 [ "${1:-}" != toolchain ] || { mk toolchain; exit; }
 ls "$WORK"/br/build/toolchain-buildroot/.stamp_installed > /dev/null 2>&1 || echo "The first build makes the compiler as well. That takes much longer than all the rest."
 
@@ -78,7 +83,7 @@ made_from() {
 	case $1 in
 	busybox) from=busybox.config ;;
 	dropbear) from=dropbear-options.h ;;
-	mdadm) from= ;;
+	mdadm | mdnsd) from= ;;
 	ksmbd-tools-feather) from="package/ksmbd-tools-feather patches-ksmbd-tools" ;;
 	*) from=package/$1 ;;
 	esac
@@ -90,7 +95,6 @@ made_from() {
 }
 stamps=$WORK/br/made-from new=$WORK/made-from again=
 rm -rf "$new" && mkdir "$new"
-other_patches > "$others" # before anything is built, so it is also right after a build that fails
 for p in $ours; do
 	made_from "$p" > "$new/$p"
 	cmp -s "$new/$p" "$stamps/$p" || again="$again $p"
@@ -101,14 +105,15 @@ installed=$WORK/br/installed
 start_from() { rm -rf "$2.part" "$2" && cp -a "$1" "$2.part" && mv "$2.part" "$2"; }
 if [ -n "$again" ] || [ ! -d "$installed" ]; then
 	rm -rf "$stamps"
-	if [ -d "$installed" ]; then
-		start_from "$installed" "$WORK/br/target"
-		# What only these packages have installed goes first: the new one may no longer have all of it. Lines: package,./file
+	[ ! -d "$installed" ] || start_from "$installed" "$WORK/br/target"
+	# What only these packages have installed goes first, also after a first build that has failed: the new one may no longer
+	# have all of it. Lines: package,./file
+	if [ -d "$WORK/br/build" ] && [ -d "$WORK/br/target" ]; then
 		find "$WORK/br/build" -mindepth 2 -maxdepth 2 -name .files-list.txt -exec cat {} + |
 			awk -F, -v again="$again " '{f = substr($0, length($1) + 2); all[f]; if (!index(again, " " $1 " ")) keep[f]} END {for (f in all) if (!(f in keep)) print f}' |
 			(cd "$WORK/br/target" && xargs -r -d '\n' rm -f --)
-		start_from "$WORK/br/target" "$installed" # now: the lists are gone if the build fails
 	fi
+	[ ! -d "$installed" ] || start_from "$WORK/br/target" "$installed" # now: the lists are gone if the build fails
 	for p in $again; do
 		# Also one that has not been finished: its source has the patches of that time
 		! ls -d "$WORK/br/build/$p"-[0-9]* > /dev/null 2>&1 || { echo "$p has changed"; mk "$p-dirclean"; }
