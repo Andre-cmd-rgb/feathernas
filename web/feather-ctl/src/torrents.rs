@@ -9,8 +9,9 @@ use feather_common::json::Json;
 use feather_common::shares::{self, Level, DATA};
 use feather_common::torrents::{self, Do, Entry, Set, Stage, Way, CONF, HOME, MOST, NETWORK, STANDARD};
 use feather_common::{log, obj, Res};
-#[cfg(target_os = "linux")]
 use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// For `featherd`
@@ -19,6 +20,83 @@ const TAKING: &str = "torrents-take";
 const GONE: &str = "This download is not on the list any more.";
 const DAMAGED: &str = "The list of the downloads cannot be read, so nothing is changed. Look at the page Disks.";
 const NO_DISK: &str = "The disks are not ready yet.";
+
+/// The kernel tells about a lost write only once to whoever opens a file afterwards, and that can be anybody. So the service keeps one
+/// file on the disk open from before Transmission starts until it has ended, which hears of all of them
+struct Eye {
+    root: PathBuf,
+    disk: fs::File,
+    /// Something was lost, and that is not in the list yet
+    lost: bool,
+}
+
+static EYES: Mutex<Vec<Eye>> = Mutex::new(vec![]);
+
+fn eyes() -> MutexGuard<'static, Vec<Eye>> {
+    EYES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn begin(env: &Env) -> Res<String> {
+    let mut all = eyes();
+    if !all.iter().any(|e| e.root == env.root) {
+        let disk = fs::File::open(env.path(DATA[0])).map_err(|e| failed(DATA[0], &e))?;
+        all.push(Eye { root: env.root.clone(), disk, lost: false });
+    }
+    Ok(String::new())
+}
+
+/// Whether the disk has lost something since `begin`. If nobody has looked all the time, because this service is a new one, nobody
+/// can know that, and it counts as lost
+fn lost(env: &Env) -> bool {
+    let mut all = eyes();
+    if let Some(e) = all.iter_mut().find(|e| e.root == env.root) {
+        #[cfg(target_os = "linux")]
+        if let Err(why) = feather_common::kernel::sync_disk(&e.disk) {
+            log!("feather-ctl: the disk has lost something since the downloads began: {why}");
+            e.lost = true;
+        }
+        return e.lost;
+    }
+    drop(all);
+    if begin(env).is_ok() {
+        eyes().iter_mut().filter(|e| e.root == env.root).for_each(|e| e.lost = true);
+    }
+    true
+}
+
+/// Transmission has ended. If this works, what it has written down can be believed at the next start
+pub fn end(env: &Env) -> Res<String> {
+    let _all = env.lock()?;
+    let r = if lost(env) { doubt(env, "") } else { Ok(()) };
+    // Nothing of ours keeps the disk busy any more
+    eyes().retain(|e| e.root != env.root);
+    r.map(|()| String::new())
+}
+
+/// The disk has not taken `id`, or has lost something of nobody knows whom. What is on it is compared with its checksums before
+/// anybody calls it complete: read from the disk, and not from the memory, where it still looks good
+fn doubt(env: &Env, id: &str) -> Res<()> {
+    let all_of_them = eyes().iter().any(|e| e.root == env.root && e.lost);
+    let mut all = list(env)?;
+    for e in all.iter_mut().filter(|e| matches!(e.stage, Stage::Loading | Stage::Taking) && (all_of_them || e.id == id)) {
+        fresh(env, &e.id);
+        (e.stage, e.check) = (Stage::Loading, true);
+        e.fault += u64::from(e.id == id);
+    }
+    store(env, &all)?;
+    eyes().iter_mut().filter(|e| e.root == env.root).for_each(|e| e.lost = false);
+    Ok(())
+}
+
+/// The files of one that is to be checked: out of the memory, and Transmission can write to them again
+fn fresh(env: &Env, id: &str) {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = home(env).and_then(|h| hand::give_back(env, &h, id).map_err(|e| failed("a download that is to be checked", &e))) {
+        log!("feather-ctl: {e}");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (env, id);
+}
 
 pub fn set(env: &Env) -> Set {
     Set::parse(&env.read(CONF).unwrap_or_default())
@@ -124,7 +202,7 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             let full = all.len() >= MOST;
             match all.iter_mut().find(|e| e.id == *id) {
                 // Another folder for something that is not in one yet
-                Some(e) if e.stage != Stage::Ready => (e.share, e.path) = (share.clone(), path.clone()),
+                Some(e) if e.stage != Stage::Ready => (e.share, e.path, e.ino) = (share.clone(), path.clone(), 0),
                 Some(_) => return Err("This is in its folder already.".into()),
                 None if full => return Err(format!("There are {MOST} downloads on the list. Clear those that are ready first.").into()),
                 None => all.push(Entry { id: id.clone(), share: share.clone(), path: path.clone(), added: now(), link: link.clone(), ..Default::default() }),
@@ -132,6 +210,11 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             store(env, &all)?;
         }
         Do::Take { id } => take(env, id)?,
+        Do::Staged { id, ino } => change(env, id, |e| {
+            if e.stage == Stage::Taken {
+                e.ino = *ino;
+            }
+        })?,
         // Where it really is, also if somebody has chosen another folder in the meantime
         Do::Placed { id, size, ino, name, share, path } => change(env, id, |e| {
             (e.stage, e.place, e.size, e.finished) = (Stage::Ready, name.clone(), *size, now());
@@ -187,12 +270,18 @@ fn on(env: &Env) -> Res<String> {
 fn take(env: &Env, id: &str) -> Res<()> {
     let all = list(env)?;
     let e = all.iter().find(|e| e.id == id).ok_or(GONE)?;
-    if e.stage != Stage::Loading || e.check {
+    if !matches!(e.stage, Stage::Loading | Stage::Taking) || e.check {
         return Ok(());
     }
     // Somebody else is first. It is asked for again
     let Some(turn) = env.try_lock(TAKING)? else { return Ok(()) };
+    if e.stage == Stage::Taking {
+        // The last try has broken off, and could not even say so
+        return doubt(env, id);
+    }
     let owner = ops::owner(env)?;
+    // First of all, on the disk. Only a good end takes this word away again
+    change(env, id, |e| e.stage = Stage::Taking)?;
     let work = {
         let (env, id, home) = (env.clone(), id.to_string(), home(env)?);
         move || {
@@ -200,9 +289,17 @@ fn take(env: &Env, id: &str) -> Res<()> {
             let r = hand::take(&env, &home, &id, owner).map_err(|e| failed("a finished download", &e));
             #[cfg(not(target_os = "linux"))]
             let r: Res<()> = { let _ = (owner, home); Err("not here".into()) };
-            let r = r.and_then(|()| {
-                let _all = if job::in_service() { Some(env.lock()?) } else { None };
-                change(&env, &id, |e| e.stage = Stage::Taken)
+            // Also if the kernel has told somebody else about it
+            let r = if lost(&env) { r.and(Err("The disk has lost something.".into())) } else { r };
+            // While others change something for longer than that, the word in the list says enough
+            let all = if job::in_service() { env.lock().map(Some) } else { Ok(None) };
+            let r = all.and_then(|_all| match r {
+                Ok(()) => change(&env, &id, |e| {
+                    if e.stage == Stage::Taking {
+                        (e.stage, e.fault) = (Stage::Taken, 0);
+                    }
+                }),
+                Err(why) => doubt(&env, &id).and(Err(why)),
             });
             if let Err(e) = r {
                 log!("feather-ctl: a download was not taken: {e}");
@@ -222,7 +319,7 @@ fn take(env: &Env, id: &str) -> Res<()> {
 mod hand {
     use super::Env;
     use feather_common::kernel::{self, stat_open, Dir};
-    use feather_common::log;
+    use feather_common::{log, torrents};
     use std::io;
     use std::os::unix::fs::{fchown, PermissionsExt};
 
@@ -279,6 +376,43 @@ mod hand {
             }
             // Before anybody is told that it is ready
             f.sync_all()?;
+        }
+        Ok(())
+    }
+
+    /// The opposite of `take`, before a check: what is missing can be loaded again. And what is read next comes from the disk. A file
+    /// that has a second name already belongs to somebody
+    pub fn give_back(env: &Env, home: &str, id: &str) -> io::Result<()> {
+        let d = match folder(env, home, id) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            d => d?,
+        };
+        let user = env.id("/etc/passwd", torrents::USER).ok_or_else(|| io::Error::other("its account is missing"))?;
+        let group = stat_open(&d)?.gid;
+        back(&d, (user, group), 0)
+    }
+
+    fn back(d: &Dir, owner: (u32, u32), depth: u32) -> io::Result<()> {
+        for n in inside(d)? {
+            let s = d.stat(&n)?;
+            if s.is_dir() && depth < DEEP {
+                back(&d.dir(&n)?, owner, depth + 1)?;
+            }
+            if !s.is_file() {
+                continue;
+            }
+            let f = d.file(&n)?;
+            let s = stat_open(&f)?;
+            if !s.is_file() || s.links != 1 {
+                continue;
+            }
+            // What is not written yet cannot be read from the disk. Its error is no news
+            let _ = f.sync_all();
+            kernel::forget(&f);
+            f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+            if s.uid != owner.0 {
+                fchown(&f, Some(owner.0), Some(owner.1))?;
+            }
         }
         Ok(())
     }
@@ -340,7 +474,7 @@ mod hand {
 /// For the service, right before Transmission starts. If this does not work, it must not start
 #[cfg(target_os = "linux")]
 pub fn prepare(env: &Env, begun: &str) -> Res<String> {
-    let _all = env.lock()?;
+    let turn = env.lock()?;
     if !env.is_mounted(DATA[0]) {
         return Err(NO_DISK.into());
     }
@@ -358,10 +492,18 @@ pub fn prepare(env: &Env, begun: &str) -> Res<String> {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
     let mut all = list(env)?;
-    if !clean {
-        all.iter_mut().filter(|e| e.stage == Stage::Loading).for_each(|e| e.check = true);
+    let before = all.clone();
+    for e in &mut all {
+        if e.stage == Stage::Taking || !clean && e.stage == Stage::Loading {
+            (e.stage, e.check) = (Stage::Loading, true);
+        }
+        // After a start, a check that has to wait for a while begins at once
+        e.fault = e.fault.min(1);
+    }
+    if all != before {
         store(env, &all)?;
     }
+    all.iter().filter(|e| e.stage == Stage::Loading && e.check).for_each(|e| fresh(env, &e.id));
     let bad = |what: &'static str| move |e: std::io::Error| failed(what, &e);
     // Another key or server: nothing of what others could know us by goes on
     let (now, known) = (vpn::seen_as(env, way), format!("{home}/identity"));
@@ -372,7 +514,11 @@ pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     // What has not got a folder of its own yet has nothing in it that counts
     hand::empty(env, &home, "files/new").map_err(bad("the folder for new downloads"))?;
     env.write(&running, "yes\n", 0o600, None)?;
-    publish(env).map(|()| String::new())
+    publish(env)?;
+    drop(turn);
+    // Without an answer, `lost` says that nobody has looked, and everything is checked once more
+    let _ = crate::serve::ask(env, crate::serve::BEGIN);
+    Ok(String::new())
 }
 
 /// The settings of Transmission, which it finds in its world
@@ -402,7 +548,8 @@ fn settings(s: &Set, way: Way) -> String {
         "preallocation": Json::num(1),
         "preferred_transports": Json::Arr(vec![Json::str("tcp")]),
         "ratio_limit_enabled": no(),
-        "rename_partial_files": yes(),
+        // Nobody sees a half one here. A torrent with "x" and "x.part" in it would lose one of them
+        "rename_partial_files": no(),
         "reqq": Json::num(100),
         "rpc_authentication_required": no(),
         "rpc_bind_address": Json::str("unix:/run/rpc.sock"),

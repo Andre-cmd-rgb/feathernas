@@ -102,6 +102,7 @@ fn hand_over() {
     t.put(&format!("{dir}/Songs/a/1.mp3"), "one");
     t.put(&format!("{dir}/Songs/2.mp3"), "two");
     fs::set_permissions(t.0.path(&format!("{dir}/Songs/2.mp3")), fs::Permissions::from_mode(0o6600)).unwrap();
+    crate::torrents::begin(&t.0).unwrap();
     t.run(&format!("torrents|add|{A}|Films|"), "").unwrap();
     t.run(&format!("torrents|take|{A}"), "").unwrap();
     assert_eq!(list(&t)[0].3, Stage::Taken);
@@ -162,6 +163,60 @@ fn a_check_stays_due() {
     fs::create_dir(t.0.path(&format!("{home}/running"))).unwrap();
     assert!(prepare(&t.0, "open").is_err());
     assert_eq!(due(), [true, false]);
+}
+
+/// What was not taken, whatever the reason was, is not complete before a check. That stands on the disk first
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_did_not_take_it() {
+    use crate::torrents::{begin, end, prepare};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let t = tree("tor-refused", "open");
+    let home = format!("{HOME}/open");
+    let file = |id: &str| format!("{home}/files/{id}/x");
+    let mode = |id: &str| fs::metadata(t.0.path(&file(id))).unwrap().permissions().mode() & 0o777;
+    let all = || torrents::list(&t.json("downloads")).iter().map(|e| (e.stage, e.check, e.fault)).collect::<Vec<_>>();
+    for id in [A, B] {
+        t.put(&file(id), "x");
+        t.run(&format!("torrents|add|{id}|Films|"), "").unwrap();
+    }
+    t.put("/etc/passwd", &format!("{}\nfeather-torrents:x:{}:0::/:/bin/false\n", t.read("/etc/passwd").trim(), fs::metadata(&t.0.root).unwrap().uid()));
+    let take = |id: &str| t.run(&format!("torrents|take|{id}"), "").unwrap();
+    let checked = |id: &str| t.run(&format!("torrents|check|{id}|done"), "").unwrap();
+    // Nobody has looked at the disk since the start, so nobody can say that it has lost nothing. Not of the others either
+    take(A);
+    assert_eq!(all(), [(Stage::Loading, true, 1), (Stage::Loading, true, 0)]);
+    assert_eq!(mode(A), 0o644, "Transmission can load again what is missing");
+    take(A);
+    assert_eq!(all()[0], (Stage::Loading, true, 1), "not again before the check");
+    // From here on somebody looks
+    checked(A);
+    checked(B);
+    take(A);
+    assert_eq!((all(), mode(A)), (vec![(Stage::Taken, false, 0), (Stage::Loading, false, 0)], 0o664));
+    // Broken off in the middle, and not even noted: by the next try, and by the next start after a clean end
+    let text = t.read(&format!("{home}/list")).replacen("loading", "taking", 1);
+    t.put(&format!("{home}/list"), &text);
+    take(B);
+    assert_eq!(all()[1], (Stage::Loading, true, 1));
+    end(&t.0).unwrap();
+    t.put(&format!("{home}/list"), &text);
+    t.put(&format!("{home}/running"), "no\n");
+    fs::set_permissions(t.0.path(&file(B)), fs::Permissions::from_mode(0o664)).unwrap();
+    prepare(&t.0).unwrap();
+    assert_eq!((all()[1], mode(B), mode(A)), ((Stage::Loading, true, 0), 0o644, 0o664));
+    // What has a second name belongs to somebody
+    fs::hard_link(t.0.path(&file(B)), t.0.path(&format!("{home}/files/y"))).unwrap();
+    fs::set_permissions(t.0.path(&file(B)), fs::Permissions::from_mode(0o664)).unwrap();
+    prepare(&t.0).unwrap();
+    assert_eq!(mode(B), 0o664);
+    // An end that everybody can believe, and one of which nobody knows
+    checked(B);
+    begin(&t.0).unwrap();
+    end(&t.0).unwrap();
+    assert!(!all()[1].1);
+    end(&t.0).unwrap();
+    assert!(all()[1].1);
 }
 
 #[cfg(target_os = "linux")]
