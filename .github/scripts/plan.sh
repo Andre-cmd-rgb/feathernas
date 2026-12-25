@@ -37,3 +37,4 @@ export RED_BEFORE
 # shellcheck disable=SC2046 # names without spaces
 python3 .github/scripts/emulator-tests.py plan "$out/plan.json" $(find "$tmp" -name results.json) | tee "$tmp/said"
 note "Emulator tests${EVERYTHING:+, all of them ($EVERYTHING)}" "$(head -n 1 "$tmp/said")"
+python3 .github/scripts/pages.py plan
