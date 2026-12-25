@@ -3901,7 +3901,11 @@ def refusing_disk(s):
     b = owner(n)
     text = next(t for t in b.ask("/api/live")[1]["notes"] if "could not store" in t)
     b.do("note", "read", text)
-    check("could not store" not in json.dumps(b.ask("/api/live")[1]) and "could not store" not in notes(n), "read, but still there")
+    # Only the note: the same words are in the message about the other disk, see below
+    live = b.ask("/api/live")[1]
+    check(not any(re.search(want_note, x) for x in live["notes"] + live["alerts"]) and not re.search(want_note, notes(n)), f"read, but still there: {live['notes']} {live['alerts']} {notes(n)}")
+    # What this disk had refused while there were two is only on the other one. So that one is not taken back by itself, see "only_on_partner"
+    check(re.search("mirror: Disk .* still has files that Disk .*, the disk in use, could not store", alerts(n)) and s.status()["missing"] == 1, f"the other disk: {s.status()} {alerts(n)}")
 
 
 @test("One of two disks: a bad spot is no reason to throw it out, also a slow one. A dying one is out soon, and nothing is missing later")
