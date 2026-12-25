@@ -1,4 +1,4 @@
-//! Puts `ui/index.html`, `app.css`, `app.js`, `seal.js` and `vpnfile.js` into one file for each look, compresses them and writes the content
+//! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
 //! security policy with the hashes of script and style. No other tools are needed.
 
 use sha2::{Digest, Sha256};
@@ -57,7 +57,7 @@ fn colour<'a>(css: &'a str, look: &str, dark: usize, name: &str) -> &'a str {
 
 fn main() {
     let css = tight(&slim(&read("app.css"), "/*"));
-    let js = slim(&(read("app.js") + &read("seal.js") + &read("vpnfile.js")), "//");
+    let js = slim(&read("app.js"), "//");
     assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
     let html = slim(&read("index.html"), "<!--");
     let out = env::var("OUT_DIR").unwrap();
