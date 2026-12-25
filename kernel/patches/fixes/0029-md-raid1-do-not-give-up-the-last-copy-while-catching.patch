@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 11:00:00 +0100
+Subject: [PATCH] md/raid1: do not give up the last copy while catching up
+
+A device was away for a while and catches up by the bitmap. If the
+source cannot be read at a place, raid1 notes it as bad on both devices.
+And then it writes the page all the same, which has no content: zeros,
+or what was in the buffer before.
+
+One bit of the bitmap stands for many megabytes, and most of that has
+not changed. So the device that comes back had the right content there,
+and it was the last copy.
+
+End the recovery at such a place instead, in the way that is there
+already if a bad block cannot be noted (recovery_disabled). Nothing is
+written and nothing is noted on the device that comes back. It is not in
+sync then, because what it has may also be outdated. Places that both
+devices have in their lists are passed over as before, and a new device
+is filled as before: it has nothing to lose.
+
+Found in the review, with a loose disk and one weak sector.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
+--- a/drivers/md/raid1.c
++++ b/drivers/md/raid1.c
+@@ -2093,6 +2093,20 @@
+ 	return 0;
+ }
+ 
++/* A device that was away for a while catches up by the bitmap. One bit stands
++ * for many megabytes, and most of that has not changed. So what it has at a
++ * place that nobody else can read is probably right, and it is the last copy.
++ * Neither write there nor note it as bad. But it may also be outdated, so do
++ * not go on as if it was in sync either. A new device has nothing to lose.
++ */
++static bool catching_up(struct mddev *mddev)
++{
++	struct r1conf *conf = mddev->private;
++
++	return test_bit(MD_RECOVERY_RECOVER, &mddev->recovery) &&
++		!conf->fullsync;
++}
++
+ static int fix_sync_read_error(struct r1bio *r1_bio)
+ {
+ 	/* Try some synchronous reads of other devices to get
+@@ -2156,6 +2170,12 @@
+ 
+ 		if (!success) {
+ 			int abort = 0;
++
++			if (catching_up(mddev)) {
++				pr_crit("md/raid1:%s: block %llu cannot be read, catching up ends here\n",
++					mdname(mddev), (unsigned long long)sect);
++				return 0; /* ends it, see the caller */
++			}
+ 			/* Cannot read from anywhere, this block is lost.
+ 			 * Record a bad block on each device.  If that doesn't
+ 			 * work just disable and interrupt the recovery.
+@@ -2985,6 +3005,18 @@
+ 		for (i = 0 ; i < conf->raid_disks * 2 ; i++)
+ 			if (r1_bio->bios[i]->bi_end_io == end_sync_write) {
+ 				struct md_rdev *rdev = conf->mirrors[i].rdev;
++
++				if (catching_up(mddev)) {
++					sector_t bad, len;
++
++					/* fine if it has the same entry */
++					if (is_badblock(rdev, sector_nr, 1, &bad, &len))
++						min_bad = min_t(sector_t, min_bad,
++								bad + len - sector_nr);
++					else
++						ok = 0;
++					continue;
++				}
+ 				ok = rdev_set_badblocks(rdev, sector_nr,
+ 							min_bad, 0
+ 					) && ok;

@@ -15,8 +15,10 @@ until the end. When the other device is added again, the place is not
 copied, and the two hold different content without a word. Which one is
 read can change from one time to the next.
 
-So keep all dirty bits while a device is missing. All they cost is that
-their places are copied again when it is back.
+So keep all dirty bits while a device is missing. Their places are
+copied again when it is back. That is more than what was being written,
+because one bit stands for many megabytes, and the source has to be
+readable there: see the next patch.
 
 Found in the review, by cutting the power in the emulator.
 
