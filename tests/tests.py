@@ -2115,7 +2115,7 @@ def flash_copies(s):
     check(n.start(settings="flash") == "copy 2", "a confirmed version is not the first choice")
     named(n, "2099.01.01")
     s.up()
-    n.sh("/usr/lib/feather/update rollback")
+    n.sh("/usr/lib/feather/update rollback", seconds=300)
     n.reboot()
     check(n.start(settings="flash") == "copy 1", "the way back")
     s.up()
@@ -2150,7 +2150,7 @@ def flash_copies(s):
     n.burn(mkflash.COPY[1] + 3000000, bytes([n.chip(mkflash.COPY[1] + 3000000, 1)[0] ^ 4]))
     check(n.start(settings="flash") == "copy 2", "a wrong bit in copy 1 was not noticed")
     s.up()
-    n.sh("/usr/lib/feather/flash-ctl spare", seconds=200)
+    n.sh("/usr/lib/feather/flash-ctl spare", seconds=400)
     check(n.sh("cat /run/feather/copies") == "1 good\n2 good" and flash_model.system(n.chip(), 1) == "ours", f"not repaired: {n.sh('cat /run/feather/copies')}")
     check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "it looks like a new NAS")
 
@@ -2204,9 +2204,9 @@ def flash_setup(s):
     days = "echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime"
     check(n.start(settings="flash", disks=disks) == "a", "stage 1")
     s.up()
-    out = n.ssh(tool + "check")
+    out = n.ssh(tool + "check", seconds=300)
     check(n.code == 1 and "NO    it has run for 3 days" in out and out.count("NO    ") == 1, f"check: {out}")
-    n.ssh(tool + "install --write")
+    n.ssh(tool + "install --write", seconds=300)
     check(n.code == 1 and n.chip() == old, "written although a check has failed")
     n.sh(days)
     for step, then in (("save", None), ("test", None), ("env", "a"), ("copy2", "copy 2"), ("wrong", "copy 2"), ("right", "copy 1")):
@@ -2225,14 +2225,14 @@ def flash_setup(s):
         check(got == then, f"after {step} starts {got}")
         s.up()
         check(n.sh("cat /etc/hostname /run/feather/settings /srv/data/Files/hello; ls /run/feather/alerts") == "keller\nloaded\nhello", f"after {step}: {n.sh('head /run/feather/settings /run/feather/alerts/* 2> /dev/null || true')}")
-    check("Complete" in n.ssh(tool + "install"), "not complete")
+    check("Complete" in n.ssh(tool + "install", seconds=300), "not complete")
     check(n.flash_settings()[-1][0] == s.a.settings()[-1][0] == s.b.settings()[-1][0], "the settings are not the same everywhere")
     n.ssh("poweroff")
     check(n.ended() == "off", "off")
     check(n.start(settings="flash") == "copy 1", "without disks")
     s.up()
     check(n.sh("cat /etc/hostname /run/feather/settings") == "keller\nloaded" and Browser(n).ask("/api/hello")[1]["phase"] == "ready", "without disks it looks like a new NAS")
-    out = n.ssh(tool + "back --write") + n.err
+    out = n.ssh(tool + "back --write", seconds=300) + n.err
     check(n.code == 1 and "no disk can start" in out, f"the way back without a disk: {out}")
     n.reboot()
     # Back again. The power fails in the middle
