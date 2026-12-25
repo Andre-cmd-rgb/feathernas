@@ -260,6 +260,8 @@ class Router:
             return None  # it has chosen another server
         wants = socket.inet_ntoa(options.get(50) or m[12:16])
         ip = wants if wants in self.knows else self.gives
+        if self.refuses and kind == 3 and 54 not in options:
+            return None  # a renewal that goes to everybody, not an answer to its offer
         self.silent = self.refuses and kind == 3
         if self.silent or kind == 3 and wants != ip:
             say, ip = 6, "0.0.0.0"  # "that address is not yours"
