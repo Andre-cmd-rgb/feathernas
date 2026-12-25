@@ -207,6 +207,7 @@ struct Link {
 }
 
 static GONE: AtomicBool = AtomicBool::new(false);
+static HELPER: AtomicBool = AtomicBool::new(false);
 
 /// The process has ended, although it works here. Only the start of the file helper can start another one
 pub fn is_gone() -> bool {
@@ -221,6 +222,7 @@ fn is_late(e: &io::Error) -> bool {
 
 /// Starts it. Before the file helper gives its own rights away
 pub fn start(env: &crate::env::Env) -> io::Result<()> {
+    HELPER.store(true, Relaxed);
     let (mine, theirs) = UnixStream::pair()?;
     let mut c = Command::new("/proc/self/exe");
     // The name that a list of processes shows
@@ -312,6 +314,10 @@ impl Link {
 
 fn ask(d: &Dir, word: u8, m: Mark, names: &[&[u8]]) -> Vec<Option<Mark>> {
     let Some(link) = LINK.get() else {
+        // Without the right for it, every folder looks as if it had no note
+        if word == NUMBER && kernel::my_uid() != 0 {
+            return vec![None; names.len()];
+        }
         // A test, or a program that has the right itself
         return names.iter().map(|n| one_name(d, word, m, n)).collect();
     };
@@ -359,8 +365,14 @@ pub fn is_numbered(d: &Dir, name: &[u8]) -> Option<bool> {
     ask(d, NUMBER, Mark::default(), &[name])[0].map(|m| m.who == 1)
 }
 
-pub fn number(d: &Dir, name: &[u8], yes: bool) {
-    ask(d, if yes { SET_NUMBER } else { CLEAR_NUMBER }, Mark::default(), &[name]);
+/// Returns whether it is noted now
+pub fn number(d: &Dir, name: &[u8], yes: bool) -> bool {
+    ask(d, if yes { SET_NUMBER } else { CLEAR_NUMBER }, Mark::default(), &[name])[0].is_some()
+}
+
+/// This is the file helper of the NAS, so if a note cannot be written, root can be asked to do the work
+pub fn is_helper() -> bool {
+    HELPER.load(Relaxed)
 }
 
 #[cfg(test)]

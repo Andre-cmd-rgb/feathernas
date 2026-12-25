@@ -1211,8 +1211,10 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
                     if s.uid != kernel::my_uid() || s.mode & 0o777 != 0o700 || !empty {
                         return Err(DAMAGED.into());
                     }
-                    if numbered {
-                        marks::number(&d, b"", true);
+                    // Without the note, root would not use this folder for what is below it. Then root has to make it
+                    if numbered && !marks::number(&d, b"", true) && marks::is_helper() {
+                        let _ = at.remove(&name, true);
+                        return Err(OWN_RULES.into());
                     }
                     let r = d.set_access(&like).and_then(|()| if root { d.give(&like) } else { Ok(()) });
                     // Somebody may have changed the rules just now
