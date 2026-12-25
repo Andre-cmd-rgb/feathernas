@@ -346,6 +346,7 @@ impl Moment {
             Stage::Loading if t.is_none() => "waiting",
             Stage::Loading => match status {
                 1 | 2 => "checking",
+                _ if is_complete(v) && e.check => "checking",
                 _ if is_complete(v) => "moving",
                 0 => "paused",
                 3 => "waiting",
@@ -514,6 +515,14 @@ mod tests {
         assert!(s[0].1.contains("add it again"));
         let l = m.json().unwrap().get("list").items()[1].clone();
         assert_eq!((l.get("percent"), l.get("size").as_u64(), l.get("name").as_str()), (&Json::Num("100.0".into()), Some(9), Some("Name")));
+    }
+
+    #[test]
+    fn a_check_comes_before_ready() {
+        for (check, want) in [("true", "checking"), ("false", "moving")] {
+            let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"loading","check":{check}}}]"#), &format!(r#"[{{"hash_string":"{A}","status":6,"size_when_done":10,"left_until_done":0}}]"#));
+            assert_eq!(states(&m)[0].0, want);
+        }
     }
 
     #[test]

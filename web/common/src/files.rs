@@ -30,7 +30,7 @@ const PIECE: usize = 16 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Word {
-    /// One entry
+    /// One entry. The answer is its number on the disk, 8 bytes
     #[default]
     Look,
     /// Every entry of a folder
@@ -71,7 +71,8 @@ pub enum Word {
     /// and, also for a folder, all of its size. `Sum` now and then. A folder that is not in the share any more is one thing, of
     /// the others each file. Nothing if there is no recycle bin
     Deleted,
-    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number, the answer its name there
+    /// Puts a finished download into this folder, see `torrents.rs`. The first name is its number there, the answer 8 bytes
+    /// with its number on the disk, and its name
     Place,
 }
 

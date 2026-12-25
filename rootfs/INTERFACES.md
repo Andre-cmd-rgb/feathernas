@@ -189,7 +189,7 @@ A part of the system that not everybody needs, so it is not in the image. It is 
 | What | Where |
 |---|---|
 | Parts | `/usr/lib/feather/part get\|put\|open\|close NAME`. Stored in `/srv/data/.feather/parts/NAME-VERSION.part`, the newest two. Unpacked into a RAM disk `/run/feather/part/NAME`, only while it is used. Loaded from the folder where the updates come from, as `feathernas-NAME.part`. A part has the header of an update with another first line, `FEATHERNAS-PART 1 torrents-1`. The number at the end goes up when a part needs a newer system. Without a part, or with a damaged one, everything else works |
-| Service | `torrents`, script `/usr/lib/feather/torrents`. Sleeps while it is switched off. `torrents names`: the name server has changed. `torrents clean`: before the data area is stopped |
+| Service | `torrents`, script `/usr/lib/feather/torrents`. Sleeps while it is switched off. `torrents names`: the name server has changed. `torrents clean`: before the data area is stopped. The settings of Transmission are written by itself, with its own rights, in its world (`feather-ctl torrents enter`) |
 | Settings | `/etc/feather/torrents.conf`: `on`, `share` and `path` (where new ones go), `speed` and `up` (KB per second, 0 = no limit), `after` (`none`, `fair`, `long`). Changed with `feather-ctl torrents on\|off\|set` |
 | Which way | `/etc/feather/torrents.network`: one word, `vpn` or `open`. Anything but exactly `open` is the VPN, and without the file nothing starts |
 | Everything that was loaded | `/srv/data/.feather/torrents/vpn` and `.../open`, for each way: `state` (Transmission's own), `files/ID`, `list` (ours, only for root). No PC sees `.feather` |
@@ -201,7 +201,11 @@ A part of the system that not everybody needs, so it is not in the image. It is 
 - **When one is complete:** `feather-ctl torrents take` gives its files to `feather-files` and waits until they are on the disk. The file helper gives them a second
   name in the shared folder (a copy, if that is on another disk). So Transmission can go on sharing what it can only read now, and nothing needs
   space twice. When it is no longer shared, the first name goes. Folders with rules of their own work as targets: rules are only on folders.
-- **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts.
+- **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
+  marks each of them in `list` before Transmission starts (`check`), and the mark goes when that check has come to its end. A restart or a pause
+  in the middle of it changes nothing about that. `running` says whether the last end was a clean one, `/run/feather/torrents.went` that it runs now.
+- **What is in a shared folder is known by its number on the disk** (`ino` in `list`), not only by its name. If something else has the name now,
+  "Remove, its files as well" leaves it alone.
 - **Less than 5 GB free:** the speed for loading is 0 until there is room again.
 
 ## Copy button and USB sticks

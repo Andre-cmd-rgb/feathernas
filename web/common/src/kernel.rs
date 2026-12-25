@@ -319,6 +319,33 @@ pub fn send_file(to: &impl AsRawFd, from: &File, at: &mut u64, most: u64) -> io:
     Ok(n as u64)
 }
 
+/// Connects to exactly this socket, and never to what a link with its name leads to
+pub fn connect(path: &Path) -> io::Result<UnixStream> {
+    let name = text(path.as_os_str().as_encoded_bytes())?;
+    // Not with the standard library: with musl, its mask takes O_PATH away.
+    // SAFETY: `name` ends with a zero byte, and nobody else has the new descriptor.
+    let f = unsafe { OwnedFd::from_raw_fd(ret(libc::open(name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).into())? as RawFd) };
+    if stat_open(&f)?.mode & 0o170_000 != 0o140_000 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    UnixStream::connect(format!("/proc/self/fd/{}", f.as_raw_fd()))
+}
+
+/// Whether somebody has this file open for writing. The kernel only gives a lease for reading if nobody has. Works for the owner of
+/// the file and for root
+pub fn is_written(f: &File) -> io::Result<bool> {
+    // SAFETY: no pointers. The signal comes if somebody wants to write in this short moment, and would end us.
+    let lease = |kind: libc::c_int| unsafe {
+        libc::signal(libc::SIGIO, libc::SIG_IGN);
+        ret(libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, kind).into())
+    };
+    match lease(libc::F_RDLCK as libc::c_int) {
+        Ok(_) => lease(libc::F_UNLCK as libc::c_int).map(|_| false),
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// Says that this thread will read a file from here to its end, so the disk can read further ahead.
 pub fn reads_on(f: &File) {
     // SAFETY: no pointers.
@@ -547,7 +574,7 @@ fn filter(calls: &[libc::c_long], refuse: bool, network: bool) -> io::Result<()>
 }
 
 /// Everything that a foreign program gets to see and may do. For Transmission, which speaks with strangers
-pub struct World {
+pub struct World<'a> {
     /// The folder that becomes `/`
     pub root: std::path::PathBuf,
     pub uid: u32,
@@ -555,6 +582,8 @@ pub struct World {
     pub files: u32,
     /// Bytes of addresses. If it wants more, it ends, and nothing else on the NAS has to
     pub memory: u32,
+    /// Files in this world that it writes itself before it becomes the program, with the rights of the program
+    pub own: &'a [(&'a str, &'a str)],
 }
 
 /// The calls that it never needs. Starting programs is not among them, because it is one that has to be started, but in its
@@ -566,7 +595,7 @@ const REFUSED_WORLD: [libc::c_long; 24] = [
     libc::SYS_add_key, libc::SYS_request_key, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_kexec_load, libc::SYS_personality,
 ];
 
-impl World {
+impl World<'_> {
     /// This process becomes the program. Only returns if something does not work, and then nothing has started
     pub fn become_program(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Error {
         match self.go(program, args, vars) {
@@ -600,6 +629,15 @@ impl World {
             }
             libc::umask(0o022);
             c(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+        }
+        for (path, text) in self.own {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let mut f = std::fs::OpenOptions::new();
+            std::os::unix::fs::OpenOptionsExt::mode(f.write(true).create_new(true), 0o600);
+            io::Write::write_all(&mut f.open(path)?, text.as_bytes())?;
         }
         limit(libc::RLIMIT_NPROC, 32)?;
         // Without it, this is the only barrier that is missing. The emulator for single programs has none
@@ -654,6 +692,30 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn connects_to_a_socket_only() {
+        let t = Temp::new("connect");
+        let _s = std::os::unix::net::UnixListener::bind(t.0.join("s")).unwrap();
+        connect(&t.0.join("s")).unwrap();
+        symlink(t.0.join("s"), t.0.join("link")).unwrap();
+        fs::write(t.0.join("file"), "x").unwrap();
+        for n in ["link", "file", "nothing"] {
+            assert!(connect(&t.0.join(n)).is_err(), "{n}");
+        }
+    }
+
+    #[test]
+    fn open_for_writing() {
+        let t = Temp::new("written");
+        fs::write(t.0.join("f"), "x").unwrap();
+        let f = File::open(t.0.join("f")).unwrap();
+        assert!(!is_written(&f).unwrap());
+        let w = fs::OpenOptions::new().append(true).open(t.0.join("f")).unwrap();
+        assert!(is_written(&f).unwrap());
+        drop(w);
+        assert!(!is_written(&f).unwrap());
     }
 
     #[test]

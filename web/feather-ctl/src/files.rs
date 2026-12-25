@@ -464,7 +464,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::Look => {
             let s = if path.is_empty() { stat_open(&root)? } else { root.dir(up)?.stat(name)? };
             t.say(&Say::Entry(entry(name, &s).ok_or(GONE)?), None)?;
-            nothing
+            Ok(s.ino.to_be_bytes().to_vec())
         }
         Word::List => list(&root.dir(path)?, path.is_empty(), t).and(nothing),
         Word::Deleted => deleted(&root, t).and(nothing),
@@ -1364,10 +1364,22 @@ struct Placer<'a> {
 
 impl Placer<'_> {
     fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
-        if !self.copy {
-            return from.link(name, to, new);
-        }
+        // From here on it is this open file, whatever gets its name
         let mut old = from.file(name)?;
+        let s = stat_open(&old)?;
+        if !s.is_file() {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // Only what nobody can write to any more is given on as it is. A copy is the slower way, and always right
+        let finished = s.uid == kernel::my_uid() && s.mode & 0o002 == 0 && !kernel::is_written(&old).unwrap_or(true);
+        if !self.copy {
+            if finished {
+                return to.name(&old, new);
+            }
+            if space(to)?.1 < s.size {
+                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+        }
         let f = to.unnamed(NEW_FILE)?;
         kernel::reads_on(&old);
         io::copy(&mut old, &mut &f)?;
@@ -1404,8 +1416,25 @@ impl Placer<'_> {
     }
 }
 
-/// `id`: the number of a torrent whose files belong to us now. The answer is the name in this folder. A folder gets that name
-/// only when everything is in it, so nobody ever sees half of one, also not after a power cut
+/// The bytes of all files in it
+fn weight(d: &Dir, name: &[u8], depth: usize) -> io::Result<u64> {
+    let s = d.stat(name)?;
+    if !s.is_dir() || depth > 60 {
+        return Ok(if s.is_file() { s.size } else { 0 });
+    }
+    let (below, mut inside, mut sum) = (d.dir(name)?, vec![], 0);
+    names(&below, |_, n| {
+        inside.push(n.to_vec());
+        true
+    })?;
+    for n in inside {
+        sum += weight(&below, &n, depth + 1)?;
+    }
+    Ok(sum)
+}
+
+/// `id`: the number of a torrent whose files belong to us now. The answer is its number on the disk and the name in this folder. A folder
+/// gets that name only when everything is in it, so nobody ever sees half of one, also not after a power cut
 fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<u8>> {
     if in_bin(path) {
         return Err("Nothing can be loaded into the recycle bin.".into());
@@ -1424,6 +1453,13 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
     names(&from, |_, n| name.replace(n.to_vec()).is_none())?;
     let name = name.ok_or(GONE)?;
     let s = from.stat(&name)?;
+    // On its own disk it needs no space twice. On another one, people keep the same reserve as with an upload
+    if copy && space(&into)?.1 < weight(&from, &name, 0)? {
+        return Err(NO_SPACE.into());
+    }
+    // A download that is called like the recycle bin gets a number, as if there was one
+    let top = path.is_empty();
+    let free = |n: &[u8]| if top && changeable(n).is_err() { Err(io::Error::from_raw_os_error(libc::EEXIST)) } else { Ok(()) };
     let mut used = Used::new(&into)?;
     let mut p = Placer { t, news: News(Instant::now()), sum: Sum::default(), copy };
     let done = if s.is_dir() {
@@ -1435,7 +1471,7 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
         }
         into.mkdir(&part, NEW_FOLDER)?;
         let r = into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0));
-        match r.and_then(|()| Ok(used.free(&name, |n| into.rename(&part, &into, n))?)) {
+        match r.and_then(|()| Ok(used.free(&name, |n| free(n).and_then(|()| into.rename(&part, &into, n)))?)) {
             Ok(n) => n,
             Err(e) => {
                 let _ = clean(&mut p);
@@ -1443,12 +1479,12 @@ fn place(env: &Env, root: &Dir, path: &[u8], id: &[u8], t: &mut Talk) -> Do<Vec<
             }
         }
     } else if s.is_file() {
-        used.free(&name, |n| p.file(&from, &name, &into, n))?
+        used.free(&name, |n| free(n).and_then(|()| p.file(&from, &name, &into, n)))?
     } else {
         return Err(DAMAGED.into());
     };
     into.sync()?;
-    Ok(done)
+    Ok([&into.stat(&done)?.ino.to_be_bytes()[..], &done].concat())
 }
 
 // --- Uploads ----------------------------------------------------------------------------------
