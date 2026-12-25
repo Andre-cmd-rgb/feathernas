@@ -32,7 +32,7 @@ async function test() {
 	await one('red light', async () => { nas.live.alerts = ['The fan is slower than it should be. Clean it.']; await wait(2300); ok(lamp(all('.lamps .lamp')[0]) === 'bad', 'the light of the NAS is red with it'); nas.live.alerts = []; nas.live.net.link = 0; await wait(2300); ok(lamp(all('.lamps .lamp')[0]) === 'good' && lamp(all('.lamps .lamp')[1]) === 'off', 'without a cable the second one is off'); nas.live.net.link = 1; });
 	await one('missing', async () => {
 		const both = nas.state.disks; Object.assign(nas.live.arrays[0], { working: 1, disks: ['sda'] }); await news({ disks: [both[0]] }); ok($('h1').textContent === 'One disk is missing' && /No disk 2/.test(says('Right')) && /Push in a new disk 2, at the right/.test(main()), 'a bay that is empty', main());
-		nas.state.scan.disks[1].state = 'blank'; await news({ disks: both }); ok($('h1').textContent === 'Disk 2 is new' && by('Use this disk').matches('.main'), 'a new disk is offered', main().slice(0, 200));
+		nas.state.scan.disks[1].state = 'blank'; await news({ disks: both }); ok($('h1').textContent === 'Disk 2 is not in use' && by('Use this disk').matches('.main'), 'a new disk is offered', main().slice(0, 200));
 		nas.live.arrays[0].disks = ['sda', 'sdb']; nas.live.arrays[0].work = { kind: 'recovery', done: 430, minutes: 118 }; await news(); ok(/Being filled/.test(says('Right')) && /43 %/.test(main()) && /only one copy/.test(main()) && !by('Use this disk') && !/Pull out/.test(main()), 'while it is filled nobody has to do anything', main());
 		nas.state.scan.disks[1].state = 'member'; Object.assign(nas.live.arrays[0], { working: 2, work: null }); await news();
 	});

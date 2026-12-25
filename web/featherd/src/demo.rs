@@ -36,6 +36,8 @@ struct Inner {
     trouble: bool,
     /// Freshly installed: goes back to QNAP's system if nobody presses the button
     first: bool,
+    /// Its settings cannot be read, its files are still on the disks
+    lost: bool,
     /// The second disk stopped working, and the mirror goes on without it
     failed: bool,
     /// The same disk was taken back and gets everything it has missed
@@ -101,7 +103,7 @@ const HOURS: [u64; 24] = [100, 70, 5, 60, 90, 30, 0, 0, 0, 0, 0, 0, 0, 0, 4, 40,
 
 impl Demo {
     pub fn new(kind: &str) -> Demo {
-        let fresh = kind == "setup" || kind == "first";
+        let fresh = matches!(kind, "setup" | "first" | "lost");
         let mut conf = Conf::parse("[global]\n\tforce user = feather-files\n");
         let user = |n: &str, l| (n.to_string(), l);
         if !fresh {
@@ -113,6 +115,7 @@ impl Demo {
         let inner = Arc::new(Mutex::new(Inner {
                 trouble: kind == "trouble",
                 first: kind == "first",
+                lost: kind == "lost",
                 failed: kind == "failed",
                 healing: None,
                 readonly: kind == "readonly",
@@ -173,6 +176,10 @@ impl Demo {
     pub fn first_start(&self) -> bool {
         let i = self.lock();
         i.first && i.login.is_none()
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lock().lost
     }
 
     pub fn stored_login(&self) -> Option<String> {
@@ -300,6 +307,7 @@ impl Demo {
 
     fn scan(i: &Inner) -> Json {
         let state = |bay: u64| match i.mode {
+            "" if i.lost => ("feather", "0123abcd:4567cdef:89ab0123:cdef4567"),
             "" => ("foreign", if bay == 1 { "QNAP system" } else { "ntfs" }),
             "single" if bay == 2 => ("blank", ""),
             _ if i.trouble && bay == 2 => ("blank", ""),
@@ -310,7 +318,7 @@ impl Demo {
             obj! {
                 "dev": Json::str(if bay == 1 { "sda" } else { "sdb" }), "seq": Json::num(bay), "bytes": Json::num(TB),
                 "model": Json::str("ST1000VX000-1CU162"), "serial": Json::str(if bay == 1 { "DEMO0001" } else { "DEMO0002" }),
-                "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1),
+                "bay": Json::num(bay), "state": Json::str(s.0), "detail": Json::str(s.1), "files": Json::Bool(s.0 == "feather"),
                 "failed": if i.failed && bay == 2 { Json::num(1_798_099_200) } else { Json::Null },
             }
         };
@@ -526,9 +534,9 @@ impl Demo {
                 let all = Self::scan(i);
                 let hit = |d: &&Json| disks.iter().any(|x| d.get("dev").as_str() == Some(x));
                 let picked = all.get("disks").items().iter().filter(hit).cloned().collect();
-                Ok(obj! { "token": Json::Str(hex(&t)), "disks": Json::Arr(picked) }.text())
+                Ok(obj! { "token": Json::Str(hex(&t)), "word": Json::str(if i.lost { "ERASE MY FILES" } else { "ERASE" }), "disks": Json::Arr(picked) }.text())
             }
-            Cmd::DisksCreate { token } => {
+            Cmd::DisksCreate { token, .. } => {
                 if i.ready {
                     check(i, secrets[0])?;
                 }
@@ -588,7 +596,8 @@ impl Demo {
                 i.notes.retain(|n| n != text);
                 ok
             }
-            Cmd::DisksAdopt { .. } | Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
+            Cmd::DisksAdopt { .. } => work(i, "disks", "Opening your data", 2, false, "", Json::Null, |i| i.mode = "mirror"),
+            Cmd::NetworkKeep | Cmd::StartKeep | Cmd::BinPrepare { .. } => ok,
         }
     }
 }
@@ -599,7 +608,7 @@ mod tests {
 
     #[test]
     fn everything_is_valid_json() {
-        for kind in ["", "setup", "first", "copy", "trouble", "failed", "readonly"] {
+        for kind in ["", "setup", "first", "lost", "copy", "trouble", "failed", "readonly"] {
             let d = Demo::new(kind);
             for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
                 assert_eq!(Json::parse(&j.text()), Some(j));

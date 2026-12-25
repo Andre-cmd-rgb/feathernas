@@ -153,6 +153,11 @@ impl Sys {
         has("first-start") && !has("confirmed")
     }
 
+    /// No settings could be read at this start, although this NAS had some
+    pub fn lost(&self) -> bool {
+        self.root.join("run/feather/settings.lost").exists()
+    }
+
     pub fn trial(&self) -> bool {
         self.run_file("network.good").exists()
     }
