@@ -12,5 +12,6 @@ xz -dc tests/vpn/local/ask.xz > $v/part/ask && chmod 755 $v/part/ask
 python3 tests/vpn/local/rootfs_of.py tests/vpn/local/base.image $w/base.cpio && ls -l $w/base.cpio
 echo "== world"
 { command -v mmdebstrap && command -v cpio && command -v depmod; } > /dev/null || apt-get -qq install -y --no-install-recommends mmdebstrap cpio kmod > "$OUT/apt.log" 2>&1 || tail "$OUT/apt.log"
-bash tests/vpn/world-image.sh $v/world 2>&1 | tail -15
+bash tests/vpn/world-image.sh $v/world > "$OUT/world.log" 2>&1 || { tail -15 "$OUT/world.log"; exit 1; }
+tail -2 "$OUT/world.log"
 du -sh $v $w; df -h /content | tail -1
