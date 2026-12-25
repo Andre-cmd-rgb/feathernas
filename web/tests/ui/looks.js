@@ -40,34 +40,35 @@ async function test() {
 async function pages(look, dark, [w, h]) {
 	const name = `${look}, ${dark ? 'dark' : 'light'}, ${w} wide: `, wide = [], weak = [], { W, nas: n, run, open, end: close } = await framed([w, h], { look, dark, out: true });
 	let texts = 0, least = 21;
-	const look2 = page => {
+	const look2 = async page => {
+		await still(W);
 		const D = W.document, over = D.documentElement.scrollWidth - D.documentElement.clientWidth;
 		if (over > 0) wide.push([page, over, [...D.querySelectorAll('#app *')].filter(e => e.getBoundingClientRect().right > D.documentElement.clientWidth + 1).slice(0, 3).map(e => e.tagName + '.' + e.className)]);
 		for (const [text, k, colours] of contrasts(W)) { texts++; least = Math.min(least, k); if (k < 4.5) weak.push([page, text.slice(0, 40), +k.toFixed(2), ...colours]); }
 	};
 	const until = async q => { for (let i = 0; i < 100 && !W.document.querySelector(q); i++) await wait(50); await wait(150); };
-	look2('sign-in');
+	await look2('sign-in');
 	ok(!W.document.querySelector('nav') && W.document.documentElement.dataset.look === look, name + 'signing in');
 	const rows = ['Holidays', 'Letters from the insurance about the car'].map(x => ['d', x, 1798106400, 0]).concat([['f', 'beach.jpg', 1798106400, 5e6], ['f', 'A film with a rather long name that somebody has made.mp4', 1798106400, 5e9]]);
 	n.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: true, from: '', access: { dad: 'read', robin: 'write' }, shut: {}, rules: null, unknown: 0 } }, ...rows, { ok: true }];
 	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], job: { name: 'usb', state: 'run', percent: 40, text: 'Copying the USB stick', at: 5 } }); n.live.arrays[0].work = null; n.out = false;
-	run('start()'); await until('nav'); await wait(1200); look2('home at work'); n.live.job = null; await wait(1200);
+	run('start()'); await until('nav'); await wait(1200); await look2('home at work'); n.live.job = null; await wait(1200);
 	const tall = () => W.document.documentElement.scrollHeight;
-	n.live.volumes = [[2e11, 9e11]]; n.live.rev = 'a'; await wait(1200); look2('home');
+	n.live.volumes = [[2e11, 9e11]]; n.live.rev = 'a'; await wait(1200); await look2('home');
 	if (w > 1000) ok(tall() <= h, name + 'Home fits', [tall(), h]);
 	const cut = [...W.document.querySelectorAll('.says *, .num, .store p, .speeds span')].filter(e => e.checkVisibility() && e.scrollWidth > e.clientWidth + 1 && W.getComputedStyle(e).display !== 'inline').map(e => e.textContent); ok(!cut.length, name + 'nothing beside a number is cut off', cut);
-	W.document.querySelector('#ring-mem').click(); await wait(200); look2('a curve'); ok(W.document.querySelector('.peek').getBoundingClientRect().bottom <= h + 1, name + 'the curve of a ring is on the screen'); run('closeAll()');
+	W.document.querySelector('#ring-mem').click(); await wait(200); await look2('a curve'); ok(W.document.querySelector('.peek').getBoundingClientRect().bottom <= h + 1, name + 'the curve of a ring is on the screen'); run('closeAll()');
 
 	// Four things that need attention, and one to know
 	const note = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.';
-	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], fan: false, chip: 85, alerts: ['The fan is slower than it should be. Clean it.', note], notes: [note], rev: 'b' }); n.live.arrays[0].working = 1; await wait(1300); look2('home with warnings');
+	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], fan: false, chip: 85, alerts: ['The fan is slower than it should be. Clean it.', note], notes: [note], rev: 'b' }); n.live.arrays[0].working = 1; await wait(1300); await look2('home with warnings');
 	ok(/^4 things/.test(W.document.querySelector('h1').textContent), name + 'four warnings', W.document.querySelector('h1').textContent);
-	for (const p of ['disks', 'folders', 'people', 'settings']) { await open(p); look2(p); }
-	await open('folders/Photos'); W.document.getElementById('files').dispatchEvent(new W.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); await wait(300); look2('files');
+	for (const p of ['disks', 'folders', 'people', 'settings']) { await open(p); await look2(p); }
+	await open('folders/Photos'); W.document.getElementById('files').dispatchEvent(new W.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); await wait(300); await look2('files');
 	ok(W.document.querySelector('.file[aria-selected=true]'), name + 'a file is selected', W.document.getElementById('files').innerText.slice(0, 200));
-	await open('people'); run("addPerson(['Photos']); say('The NAS could not store that.', 'bad')"); await wait(300); look2('a window'); W.document.querySelector('dialog .pick')?.click(); await wait(200); look2('a list'); run('closeAll()');
-	await open('settings'); run('changePassword()'); await wait(200); W.document.querySelector('dialog .main').click(); await wait(200); ok(W.document.querySelector('dialog .error:not(:empty)'), name + 'a mistake is shown'); look2('a mistake'); run('closeAll()');
-	run("me.phase = 'setup'; stepName()"); await wait(200); look2('setup');
+	await open('people'); run("addPerson(['Photos']); say('The NAS could not store that.', 'bad')"); await wait(300); await look2('a window'); W.document.querySelector('dialog .pick')?.click(); await wait(200); await look2('a list'); run('closeAll()');
+	await open('settings'); run('changePassword()'); await wait(200); W.document.querySelector('dialog .main').click(); await wait(200); ok(W.document.querySelector('dialog .error:not(:empty)'), name + 'a mistake is shown'); await look2('a mistake'); run('closeAll()');
+	run("me.phase = 'setup'; stepName()"); await wait(200); await look2('setup');
 	ok(!wide.length, name + 'nothing is wider than the window', wide); ok(!weak.length && texts > 150, name + `all text can be read (${texts} texts, the weakest ${least.toFixed(1)} to 1)`, weak.slice(0, 6));
 	close(name);
 }

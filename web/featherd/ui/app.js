@@ -708,7 +708,7 @@ function frame() {
     bar.host = host();
     const you = h('button', { type: 'button', class: 'you', 'aria-haspopup': 'menu', 'aria-label': me.user + ', menu', onclick: () => {
       you.setAttribute('aria-expanded', 'true');
-      menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect()).addEventListener('close', () => you.removeAttribute('aria-expanded'));
+      menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect());
     } }, face(me.user), h('b', {}, me.user), pic('both'));
     fill(bar, brand(host(), '#home'), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))), you);
   }
