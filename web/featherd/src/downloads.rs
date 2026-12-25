@@ -247,6 +247,8 @@ pub fn is_complete(t: &Json) -> bool {
     number(t, "size_when_done") > 0 && number(t, "left_until_done") == 0 && !matches!(number(t, "status"), 1 | 2)
 }
 
+const REFUSED: &str = "The disk did not take it. Look at the page Disks.";
+
 /// Why Transmission has stopped one, for the log. It says "Couldn't get 'NAME': REASON (NUMBER)" or only REASON, and names of
 /// torrents never get into the log
 pub fn reason(t: &Json) -> String {
@@ -263,7 +265,7 @@ pub fn fault(t: &Json) -> &'static str {
     if one_of(&["No space", "Quota"]) {
         NO_ROOM
     } else if one_of(&["I/O error", "Input/output", "Read-only"]) {
-        "The disk did not take it. Look at the page Disks."
+        REFUSED
     } else if one_of(&["name too long"]) {
         "One of its files has a name that is too long for the NAS."
     } else if one_of(&["No data", "no data", "No such file"]) {
@@ -334,6 +336,10 @@ impl Moment {
         if error.is_empty() && number(v, "error") == 3 && !ready {
             error = fault(v).into();
         }
+        // It is checked, and what is missing is loaded again. Until the disk has taken all of it, that is the thing to know
+        if error.is_empty() && e.fault > 0 && !ready {
+            error = format!("{REFUSED} The NAS checks what is there, and loads the rest again.");
+        }
         // With a link, the NAS adds it again by itself
         if t.is_none() && !ready && !e.can_wait() && self.torrents.is_some() && error.is_empty() {
             error = "The NAS does not have this download any more. Remove it, and add it again.".into();
@@ -342,7 +348,7 @@ impl Moment {
             Stage::Ready if t.is_some() && status != 0 => "shared",
             Stage::Ready => "ready",
             _ if !error.is_empty() => "problem",
-            Stage::Taken => "moving",
+            Stage::Taking | Stage::Taken => "moving",
             Stage::Loading if t.is_none() => "waiting",
             Stage::Loading => match status {
                 1 | 2 => "checking",
@@ -570,6 +576,16 @@ mod tests {
                 let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"loading","check":{check}}}]"#), &format!(r#"[{{"hash_string":"{A}","status":{status},"size_when_done":{size},"left_until_done":{left}}}]"#));
                 assert_eq!(states(&m), [(want.into(), String::new())], "status {status}, {left} of {size}, check {check}");
             }
+        }
+    }
+
+    /// Until the disk has taken all of it, the page says so, whatever goes on
+    #[test]
+    fn a_disk_that_did_not_take_it() {
+        for (stage, status, left, fault, want) in [("loading", 2, 0, 1, "problem"), ("loading", 4, 5, 1, "problem"), ("taking", 6, 0, 1, "problem"), ("taking", 6, 0, 0, "moving"), ("ready", 6, 0, 0, "shared")] {
+            let m = moment("starting", &format!(r#"[{{"id":"{A}","stage":"{stage}","check":{},"fault":{fault}}}]"#, status == 2), &format!(r#"[{{"hash_string":"{A}","status":{status},"size_when_done":10,"left_until_done":{left}}}]"#));
+            let (state, error) = states(&m).remove(0);
+            assert_eq!((state.as_str(), error.starts_with("The disk did not take it.")), (want, fault > 0), "{stage} {status} {fault}");
         }
     }
 
