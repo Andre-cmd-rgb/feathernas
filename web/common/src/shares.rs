@@ -2,6 +2,7 @@
 
 use crate::conf::Conf;
 use crate::json::Json;
+use crate::rules::good_path;
 use crate::{names, obj, Res};
 
 /// Stands in `valid users` when nobody may use a share. An empty list would let everybody in.
@@ -19,7 +20,9 @@ pub const BIN: &str = "Recycle bin";
 
 /// Only these shares are ours to show and to change. Others were set up by hand somewhere else
 pub fn inside_data(path: &str) -> bool {
-    DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/') && p.trim_end_matches('/') != "")) && !path.contains("/..")
+    let rest = DATA.iter().find_map(|d| path.strip_prefix(d)?.strip_prefix('/'));
+    // The same check as in the file helper, or one of the two would promise what the other one refuses
+    rest.is_some_and(|p| good_path(p.trim_end_matches('/').as_bytes()))
 }
 
 /// Also keeps every message to the helper small.
@@ -315,7 +318,7 @@ mod tests {
     #[test]
     fn ours_or_by_hand() {
         assert!(["/srv/data/A", "/srv/data2/A/b", "/srv/data/A/"].iter().all(|p| inside_data(p)));
-        assert!(["", "/srv/data", "/srv/data/", "/srv/database/A", "/srv/data/../etc", "/mnt/usb", "srv/data/A"].iter().all(|p| !inside_data(p)));
+        assert!(["", "/srv/data", "/srv/data/", "/srv/database/A", "/srv/data/../etc", "/srv/data//Two", "/srv/data/A/./b", "/mnt/usb", "srv/data/A"].iter().all(|p| !inside_data(p)));
     }
 
     fn access(a: &[(&str, Level)]) -> Access {
