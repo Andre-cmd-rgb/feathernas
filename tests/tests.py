@@ -5759,7 +5759,7 @@ def usb_silent(s):
     os.makedirs(f"{d}/DCIM")
     for i in range(300):
         rnd_file(f"{d}/DCIM/a picture with a long name {i:03}.jpg", 700 + i, i)
-    rnd_file(f"{d}/film.bin", 3 << 20, 1000)
+    rnd_file(f"{d}/A film.bin", 3 << 20, 1000)  # before the folder, so that this has its chain in another sector of the table than the top
     flat = os.path.join(n.work, "flat")
     os.makedirs(flat)
     for i in range(150):
@@ -5770,9 +5770,11 @@ def usb_silent(s):
     check(len(index) > 2, f"no folder found on NTFS: {index}")
     del raw
     folder, table = sector_of(fat, "DCIM")
+    start = int.from_bytes(open(fat, "rb").read(16)[14:], "little")  # of the table: with this one it cannot even be opened
+    check(table > start, f"the chain of the folder is in the first sector of the table: {table}")
     first, much = n.folders[exfat]["DCIM"]
     lost = {}
-    for name, image, files, bad in (("VFAT", fat, d, folder), ("VFAT", fat, d, table), ("EXFAT", exfat, d, first + much // 4), ("NTFS", ntfs, flat, index[len(index) // 2])):
+    for name, image, files, bad in (("VFAT", fat, d, folder), ("VFAT", fat, d, table), ("VFAT", fat, d, start), ("EXFAT", exfat, d, first + much // 4), ("NTFS", ntfs, flat, index[len(index) // 2])):
         what = f"{name}, sector {bad} is bad"
         at, j, told = usb_after(n, lambda: n.plug_stick(image, bad=bad), 600)
         missing = usb_honest(n, name, files, told, what)

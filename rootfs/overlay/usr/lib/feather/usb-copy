@@ -86,7 +86,7 @@ done
 rc=1
 case " $* " in
 *" $in/"*) $lib/feather-tool copy $run/usb.json "/srv/data/$to" "$@" && rc=0 ;;
-*) closed; done_with; stop "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work." ;;
+*) closed; done_with; stop "The USB stick cannot be read, so nothing was copied. FAT, exFAT, NTFS and ext4 work. Do not empty the stick yet." ;;
 esac
 closed
 done_with
