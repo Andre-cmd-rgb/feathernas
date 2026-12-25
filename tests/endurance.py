@@ -251,14 +251,18 @@ def renewed(life, r):
     n = life.nas
     name = n.sh(f"/usr/lib/feather/bays | sed -n 's/^{bay} //p'")
     n.wait(lambda: not json.loads(n.sh("/usr/lib/feather/disks list"))["looking"], 120, 3)
-    n.sh(f"/usr/lib/feather/disks replace {name}", seconds=300)
+    n.sh(f"/usr/lib/feather/disks replace {name}", seconds=1800)  # as long as the page waits: the new disk gets the system first
     life.whole_again("with a new disk", 1500)
+    # These disks are so small that they are the same before the new one has its copy of the system. On the NAS that takes hours, not a minute
+    check(n.wait(lambda: name in n.sh("/usr/lib/feather/boot-ctl armed"), 180, 3), f"the new disk cannot start the NAS: {n.sh('/usr/lib/feather/boot-ctl armed; dmesg | tail -20')}")
     both = list(life.disks)
     life.end_somehow(r, "the new disk alone", [d if i == bay else None for i, d in enumerate(both)])
     life.all_there()
     life.end_somehow(r, "both disks again", both)
     life.whole_again("after the new disk was alone")
-    return MISSING
+    # If the plug was pulled while settings were stored, and the old disk was the first to get them, the new one went on without that change
+    # for as long as it was alone. Then the page says so, as it should, and the newest ones are in use
+    return Fine(MISSING.red, MISSING.beep, MISSING.log, [*MISSING.notes, r"had other settings of this NAS, from an earlier time\. The newest ones are in use"])
 
 
 @piece("a disk stops working", ends=True)
@@ -401,7 +405,8 @@ class Page(T.Browser):
         """Another change may take a while, for example storing the settings on a slow disk. Then the page asks to try again in a minute"""
         end = time.time() + 60 * emu.SLOW
         while True:
-            code, j = self.ask("/api/do", [("a", w) for w in words] + ([("s", secret)] if secret is not None else []))
+            # The NAS gives its own tools up to two minutes for the disks. Whoever asks has to wait longer than that, or nobody hears what they say
+            code, j = self.ask("/api/do", [("a", w) for w in words] + ([("s", secret)] if secret is not None else []), seconds=200)
             if code == 200 and j.get("ok"):
                 return j
             if "busy with another change" not in str(j) or time.time() > end:
@@ -448,7 +453,9 @@ class Life:
         self.people, self.gone, self.access, self.rules = {OWNER: PW}, {}, {}, {}
         # Disks that lose what they have not flushed when the power is cut, if the emulator has them
         self.pulled = None   # the bay of a disk that is out
-        self.how, self.cuts, self.by_itself = {"odd": "cache"} if hasattr(emu.Nas, "cut_power") else {}, 0, False
+        # With its usual 1 GB of translated code, QEMU stands still for up to 8 s when much memory gets a new use, and with it the whole NAS
+        calm = ("-accel", "tcg,tb-size=128")
+        self.how, self.cuts, self.by_itself = {"odd": "cache", "args": calm} if hasattr(emu.Nas, "cut_power") else {}, 0, False
         self.disks, self.new_disks = [], 0
         self.made, self.ready = set(), set()   # folders that have places for the lanes, and those that they may use now
         self.dead = self.beside = False
@@ -572,10 +579,11 @@ class Life:
         s.synced(seconds)
 
     def all_there(self):
-        """While the lanes go on: whatever is certain before and after the look"""
+        """While the lanes go on: whatever is certain before and after the look. Some files go away between "find" and "sha256sum", which is no fault.
+        One that is there and cannot be read is found below, because its checksum is missing"""
         with self.files.lock:
             before = {p: self.files.certain(p) for p in self.files.steps}
-        out = self.nas.sh("sync; echo 3 > /proc/sys/vm/drop_caches; cd /srv/data; find . -type f ! -path './lost+found/*' -print0 | xargs -0 -r sha256sum", seconds=300)
+        out = self.nas.sh("sync; echo 3 > /proc/sys/vm/drop_caches; cd /srv/data; find . -type f ! -path './lost+found/*' -print0 | xargs -0 -r sha256sum 2> /dev/null || true", seconds=300)
         there = {x[66:].removeprefix("./"): x[:64] for x in out.splitlines()}
         with self.files.lock:
             for p, h in before.items():
@@ -773,7 +781,7 @@ class Life:
     # --- The lanes ---
     def smb(self, p, f, commands, pw=None):
         try:
-            x = subprocess.run(["smbclient", f"//127.0.0.1/{f}", "-p", str(self.nas.ports[445]), "-U", f"{p}%{pw or self.people.get(p, 'gone')}", "-m", "SMB3", "-c", commands],
+            x = subprocess.run(["smbclient", f"//127.0.0.1/{f}", "-p", str(self.nas.ports[445]), "-U", f"{p}%{pw or self.people.get(p, 'gone')}", "-m", "SMB3", "-t", "60", "-c", commands],
                                capture_output=True, text=True, errors="replace", cwd=self.nas.work, timeout=150 * emu.SLOW)
         except subprocess.TimeoutExpired:
             return False, "no end after 150 s"
