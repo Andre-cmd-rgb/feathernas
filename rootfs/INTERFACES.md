@@ -213,12 +213,15 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   moves theirs to "Older versions".
 - **A file counts as copied** only when it is on the disks, was read back from there, and is the same. Until then it has no name (`O_TMPFILE`), so
   after a power cut or when the stick is pulled out there is no half file.
-- **"Done" has to be proven**, because people empty a card after it. After each round of copying, the stick is counted again. It is done if that round
+- **"Done" has to be proven**, because people empty a card after it. Each file system gets a mark, which only `proven()` in `usb.c` sets, and without that
+  mark on all of them the result is never `done`. What is wrong with one stick does not concern the others: they are copied, and each sentence names its stick.
+  After each round of copying, the stick is counted again. It is done if that round
   found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`, and "I/O error" in the log)
   and is still the same (`diskseq`, and it really reads something). What the kernel says about the **file system** counts from the moment it was opened,
   for all rounds: ext4 tells of damage once, and then leaves things out without a word. `usb-copy` writes "usb: opening sdc1" into the log for that.
   After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Otherwise it copies once more, three times at
-  most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". The reason: FAT skips a block of a folder that
+  most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". What goes wrong while copying counts as well as what
+  goes wrong in the count after it. Files whose size and time prove nothing must all have been compared, or it is doubt. The reason: FAT skips a block of a folder that
   it cannot read, exFAT leaves out a file whose name it cannot read, and with all of them the error can get lost on its way to the program.
 - **Not closed properly**, because the stick was pulled out of a computer that was still writing:
 
@@ -252,8 +255,8 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
 
 Progress in `/run/feather/usb.json`:
 `{"state":"copying","stick":"KINGSTON","files":12,"changed":3,"same":80,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
-`counting`, `copying`, `done`, `doubt` (it came to its end, but `message` says what may be missing) or `failed` (it has ended early, and `message` says
-why). Whoever reads it: only `done` is good. `files` are new ones. `failed` counts what could not be copied, and `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
+`counting`, `copying`, `done`, `doubt` (`message` says for which stick, and what may be missing) or `failed` (the NAS itself has a problem, and `message`
+says which). Whoever reads it: only `done` is good. `files` are new ones. `failed` counts what could not be copied, and `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
 
 ## Status files
 | File | Content |

@@ -45,6 +45,10 @@ struct dirent *__wrap_readdir(DIR *dir)
 int __real_fstatat(int fd, const char *name, struct stat *st, int flags);
 int __wrap_fstatat(int fd, const char *name, struct stat *st, int flags)
 {
+	char link[40], path[4096] = "";
+	snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+	// BROKEN=1: the file system of the NAS is damaged at the file "torn"
+	if (getenv("BROKEN") && !strcmp(name, "torn") && readlink(link, path, sizeof path - 1) > 0 && strstr(path, "/Files")) return errno = EUCLEAN, -1;
 	if (!strncmp(name, "lazy", 4)) sleep(2);
 	return __real_fstatat(fd, name, st, flags);
 }
@@ -71,7 +75,7 @@ def build(tar):
     m = os.path.join(work, "src")
     uid = f"-DFILES_UID={os.getuid()}"
     # Only root may use the attribute of the NAS, and nobody waits half an hour for a bad stick here
-    more = [f"-DIDENTITY=\"{MARK}\"", "-DPATIENCE=2"]
+    more = [f"-DIDENTITY=\"{MARK}\"", "-DPATIENCE=2", "-DFOLDERS=true"]
     bad = os.path.join(work, "bad.c")
     with open(bad, "w") as f:
         f.write(BAD_DISK)
@@ -204,7 +208,7 @@ class Sticks:
         assert "Sanitizer" not in x.stderr and "runtime error" not in x.stderr, x.stderr
         j = json.load(open(self.status, encoding="utf-8"))
         assert (x.returncode == 0) == (j["state"] == "done") and (j["state"] != "done" or not (j["failed"] or j["message"])), (x, j)
-        assert j["state"] in ("done", "failed") or j["message"].endswith("Do not empty the stick yet."), j
+        assert (j["state"] == "done") == (not j["message"]) and (j["state"] == "done" or j["message"].endswith(" Do not empty the stick yet.")), j
         return j
 
     def older(self, stick):
@@ -322,13 +326,13 @@ def whose_stick():
     before = os.listdir(s.nas)
     assert counts(s.copy((s.stick("c"), "c", "EMPTY"))) == (0,) * 5 and before == os.listdir(s.nas)
     j = s.copy((a, "id a", "A"), ("-", "", "partition 2"))
-    assert j["state"] == "doubt" and j["failed"] == 1 and j["message"] == "Could not be copied: partition 2. Do not empty the stick yet.", j
+    assert j["state"] == "doubt" and j["message"] == "partition 2 cannot be read, so nothing was copied from it. Do not empty the stick yet.", j
     # More than it can look after at once: the rest is named
     many = [(s.stick(f"m{i}"), f"many {i}", f"M{i}") for i in range(34)]
     for folder, _, name in many:
         put(f"{folder}/x", name.encode())
     j = s.copy(*many)
-    assert j["state"] == "doubt" and j["files"] == 32 and "Could not be copied: M32, M33." in j["message"], j
+    assert j["state"] == "doubt" and j["files"] == 32 and all(f"M{i} was not copied, because this is too much at once." in j["message"] for i in (32, 33)), j
 
 
 def hostile():
@@ -355,7 +359,7 @@ def hostile():
     deep = f"{a}/" + "/".join(["n"] * 70)
     put(f"{deep}/x", b"x")
     j = s.copy(one)
-    assert j["failed"] == 1 and j["state"] == "doubt" and "Could not be copied: n." in j["message"], j
+    assert j["failed"] == 1 and j["state"] == "doubt" and "Could not be copied from H: n." in j["message"], j
     shutil.rmtree(f"{a}/n")
     # Sparse files stay sparse, and their holes are neither read nor counted
     with open(f"{a}/huge", "wb") as f:
@@ -427,6 +431,33 @@ def not_new_but_different():
     assert "lost+found" not in os.listdir(f"{s.nas}/CAMERA/Files")
     put(f"{a}/lost+found/#123", b"rescued")
     assert s.copy(one)["files"] == 1 and open(f"{s.nas}/CAMERA/Files/lost+found/#123").read() == "rescued"
+
+
+def every_one_is_compared():
+    """With "all", or a clock that was never set: a file that the round of copying has missed was not compared, whatever its size and time say"""
+    for how, t in (("all", 1_700_000_000), ("new", 315_532_800)):
+        for hide, done in ((",2,", True), (",2,4,6,", False), ("", True)):
+            s = Sticks(f"met{how}{len(hide)}")
+            a = s.stick("a")
+            for name in ("a", "b", "shy"):
+                put(f"{a}/{name}", b"first", t)
+            assert s.copy((a, "m", "MET"))["state"] == "done"
+            put(f"{a}/shy", b"other", t)
+            j = s.copy((a, "m", "MET"), program=tool + "-bad", how=how, HIDE=hide)
+            new = open(f"{s.nas}/MET/Files/shy", "rb").read() == b"other"
+            assert (j["state"] == "done", new) == (done, done), (how, hide, new, j)
+    # Times that the NAS cannot store: an empty field on NTFS is 1601. That is no reason for doubt
+    s = Sticks("1601")
+    a = tempfile.mkdtemp(dir="/dev/shm")  # ext4 cannot store them on the stick either
+    os.utime(a, (-11_644_473_600, -11_644_473_600))
+    assert os.stat(a).st_mtime == -11_644_473_600, "this computer cannot show it"
+    put(f"{a}/timeless", b"x")
+    put(f"{a}/other", b"y")
+    os.utime(f"{a}/timeless", (-11_644_473_600, -11_644_473_600))
+    for new in (2, 0):
+        j = s.copy((a, "t", "T"))
+        assert j["state"] == "done" and j["files"] == new, j
+    shutil.rmtree(a)
 
 
 def not_complete():
@@ -578,14 +609,35 @@ def goes_wrong():
     for i in range(9):
         put(f"{a}/bad{i}", b"x")
     j = s.copy(one, program=tool + "-bad", SLOW="1")
-    assert j["state"] == "failed" and "hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    assert j["state"] == "doubt" and "W can hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    # One stick has nothing to do with the other one, in any order
+    for order in (1, -1):
+        two = Sticks(f"two{order}")
+        for i in range(5):
+            put(f"{two.stick('ill')}/bad{i}", b"x")
+            put(f"{two.stick('well')}/{i}", b"%d" % i)
+        j = two.copy(*[(two.stick("ill"), "i", "ILL"), (two.stick("well"), "w", "WELL")][::order], program=tool + "-bad", SLOW="1")
+        assert run("diff", "-r", two.stick("well"), f"{two.nas}/WELL/Files").returncode == 0 and j["files"] == 5, j
+        assert j["state"] == "doubt" and "ILL can hardly be read" in j["message"] and "WELL" not in j["message"], j
+        j = two.copy(*[("-", "", "Partition 1 of X"), (two.stick("well"), "w", "WELL")][::order])
+        assert j["state"] == "doubt" and "WELL" not in j["message"], j
+        assert two.copy((two.stick("well"), "w", "WELL"))["state"] == "done"
+    # The NAS cannot look at its own copy. That is no "nothing new"
+    torn = Sticks("torn")
+    third = (torn.stick("a"), "t", "TORN")
+    put(f"{torn.stick('a')}/torn", b"first")
+    assert torn.copy(third)["state"] == "done"
+    for content, t in ((b"first", 1_700_000_000), (b"other", 1_700_000_100)):
+        put(f"{torn.stick('a')}/torn", content, t)
+        j = torn.copy(third, program=tool + "-bad", BROKEN="1")
+        assert j["state"] == "failed" and "The NAS has a problem with its files" in j["message"], j
     # Or one that needs ever so long for each name
     lazy = Sticks("lazy")
     for i in range(20):
         put(f"{lazy.stick('a')}/lazy{i}", b"x")
     began = time.time()
     j = lazy.copy((lazy.stick("a"), "l", "LAZY"), program=tool + "-bad")
-    assert j["state"] == "failed" and "hardly be read" in j["message"] and "Do not empty" in j["message"] and time.time() - began < 15, j
+    assert j["state"] == "doubt" and "LAZY can hardly be read" in j["message"] and time.time() - began < 15, j
     # Killed at any moment: every file on the NAS is whole, and the next copy brings the rest
     put(f"{a}/large", os.urandom(40 << 20))
     for i in range(400):
@@ -601,14 +653,15 @@ def goes_wrong():
             for f in files:
                 p = os.path.join(d, f)
                 assert open(p, "rb").read() == open(os.path.join(a, os.path.relpath(p, f"{s.nas}/W/Files")), "rb").read(), f"{p} is not whole"
-        assert s.copy(one)["state"] == "done" and run("diff", "-r", a, f"{s.nas}/W/Files").returncode == 0
+        j = s.copy(one)
+        assert j["state"] == "done" and os.listdir(s.nas) == ["W"] and run("diff", "-r", a, f"{s.nas}/W/Files").returncode == 0, (j, os.listdir(s.nas))
         shutil.rmtree(s.nas)
 
 
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, not_complete, unclean, idle, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()

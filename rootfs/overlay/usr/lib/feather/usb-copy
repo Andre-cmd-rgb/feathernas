@@ -47,11 +47,11 @@ done
 # Also when it does not work: nobody wants to hear the same every ten seconds
 done_with() { printf %s "$names" >> $seen; }
 
-mountpoint -q /srv/data || stop "The disks are not set up yet."
-[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied."; }
+mountpoint -q /srv/data || stop "The disks are not set up yet, so nothing was copied. Do not empty the stick yet."
+[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
 to=${to:-USB copies}
-case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid." ;; esac
+case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid, so nothing was copied. Do not empty the stick yet." ;; esac
 
 pic usb-8hz
 usb_id() { # disk -> maker, kind and serial number of the stick itself
@@ -84,8 +84,8 @@ for p in $sticks; do
 	size=$(cat "/sys/class/block/$p/size")
 	if ! is_open "$at"; then
 		echo "usb: $p has no file system that can be read"
-		# Sticks from Windows, a Mac or Linux have parts that hold no files of a person. 1 KB: it only has other partitions inside
-		[ "$size" -le 2 ] || $lib/feather-tool idle "/dev/$d" "${n:-0}" || set -- "$@" - - new "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
+		# Sticks from Windows, a Mac or Linux have parts that hold no files of a person. Their type says so, never their size
+		$lib/feather-tool idle "/dev/$d" "${n:-0}" || set -- "$@" - - new "Partition ${n:-1} of $(sed 's/ *$//' "/sys/block/$d/device/model")"
 		continue
 	fi
 	about=$(blkid "/dev/$p")
