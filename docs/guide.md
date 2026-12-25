@@ -140,16 +140,19 @@ The light turns red, the NAS gives one long beep, and the page Disks says which 
 1. If you have no second copy elsewhere, make one now.
 2. **Compare the end of the serial number** on the page with the label of the disk, before you pull it. Pulling out the good one by mistake is the easiest way to lose files. We do not know yet
    which place in the NAS is disk 1, so do not guess.
-3. Pull out the broken disk. The NAS can stay on.
+3. If the page has other steps, follow those: there may be files that are only on this disk. Otherwise pull out the broken disk. The NAS can stay on.
 4. Push in a new one, at least as large as the other one, until it clicks. **Everything on it will be erased.**
-5. On the page: "Use this disk", type `ERASE` and your password. Copying takes hours, the page says about how many. Until it is over there is only one copy.
+5. On the page: "Use this disk", type `ERASE` and your password. If the power fails now, the filling begins again by itself. Copying takes hours, the page says about how many. Until it is over there is only one copy.
 
 "Try the old disk again" is there for a disk that was only loose. If it fails a second time, replace it.
 
 | Good to know | |
 |---|---|
+| the page says **"Keep disk 1"** or **"Keep both disks"** | that disk may have files that the disk in use does not have, or cannot store or read. The NAS does not take it back by itself, and the page does not erase it. The page has the steps: **copy the files first, throw nothing away** |
+| the page says that a disk **is back** | first the NAS looks whether it can read everything on the other one. That can take some hours. Leave both disks in |
+| the last disk takes nothing new any more | everything on it can still be read, also after a restart. Copy your files to another computer first: a new disk cannot be filled from it |
 | a disk does not answer | copies can stand still for several minutes. Then the NAS goes on with the other one. **Do not unplug it** |
-| a disk was pulled out by mistake | put it back. It gets what it has missed by itself |
+| a disk was pulled out by mistake | put it back. It gets what it has missed by itself, or the page says what to do |
 | both disks were used alone, one after the other | the NAS never mixes them. It uses one and leaves the other one as it is, and the page says so. **That one has files of its own, so look at them before you erase it** |
 | the disks refuse to be written | every copy fails at once with "write protected", and everything can still be read. Copy your files to another computer first, then restart |
 | "Has bad spots" | the disk still works. Look after your second copy and plan for a new disk |
