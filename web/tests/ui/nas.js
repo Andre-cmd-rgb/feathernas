@@ -45,6 +45,8 @@ window.fetch = async (url, o) => {
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
 	if (nas.away) throw new TypeError('Failed to fetch');
+	// A NAS without power says nothing at all, not even that
+	if (nas.silent) await new Promise((_, no) => { o?.signal?.addEventListener('abort', () => no(o.signal.reason)); });
 	const copy = x => JSON.parse(JSON.stringify(x));
 	if (nas.out && !['hello', 'button', 'login'].includes(path)) return { status: 401, ok: false, json: async () => ({ ok: false, text: 'Sign in first.' }) };
 	// Somebody has signed in again in another tab: this page has a cookie that counts, and an old token

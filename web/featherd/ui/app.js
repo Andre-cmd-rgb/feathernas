@@ -2098,7 +2098,7 @@ async function upload(items, at = begin()) {
     const old = new Set(), folders = new Set();
     for (const name of parts(group.map(x => x.name))) {
       const r = await talk('check', group[0].dir, { name });
-      if (!r.ok) return say(r.text, 'bad');
+      if (!r.ok) return say(me.user ? r.text : 'Nothing was uploaded.', 'bad');
       free = r.free ?? free;
       r.taken.forEach(n => old.add(n));
       r.folders?.forEach(n => folders.add(n));
@@ -2130,14 +2130,14 @@ async function upload(items, at = begin()) {
       const whole = all(), at = done + sent, t = (Date.now() - start) / 1000, more = up.list.length;
       b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
     });
-    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!stopped) wrong = r.text;
+    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
   const rest = up.list.length;
   up.list = [];
   up.xhr = null;
   b.end();
   if (stopped) say('Stopped. What was complete is on the NAS.', 'info');
-  else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'file') + ' were not uploaded.' : ''), 'bad');
+  else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'more file') + (rest > 1 ? ' were' : ' was') + ' not uploaded either.' : ''), 'bad');
   else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
   // Whatever folder is open now: is there something new in it, or below it?
   const open = F.path?.join('/');
