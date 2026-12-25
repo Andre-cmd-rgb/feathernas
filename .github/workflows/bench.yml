@@ -1,0 +1,67 @@
+name: Bench
+on:
+  push:
+    branches: ['try/fast-bench']
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64-4-old, os: ubuntu-24.04, lanes: 4, alone: 1 }
+          - { name: x64-4, os: ubuntu-24.04, lanes: 4 }
+          - { name: x64-4-unsafe-tb256, os: ubuntu-24.04, lanes: 4, cache: unsafe, more: '-accel tcg,tb-size=256' }
+          - { name: x64-6, os: ubuntu-24.04, lanes: 6, cache: unsafe, more: '-accel tcg,tb-size=256' }
+          - { name: x64-8, os: ubuntu-24.04, lanes: 8, cache: unsafe, more: '-accel tcg,tb-size=256' }
+          - { name: arm-4, os: ubuntu-24.04-arm, lanes: 4, cache: unsafe, more: '-accel tcg,tb-size=256' }
+          - { name: arm-6, os: ubuntu-24.04-arm, lanes: 6, cache: unsafe, more: '-accel tcg,tb-size=256' }
+          - { name: arm-8, os: ubuntu-24.04-arm, lanes: 8, cache: unsafe, more: '-accel tcg,tb-size=256' }
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      LANES: ${{ matrix.lanes }}
+      SSH_ALONE: ${{ matrix.alone }}
+      QEMU_MORE: ${{ matrix.more }}
+      DISK_CACHE: ${{ matrix.cache || 'writeback' }}
+      NAMES: two_pairs web_blank cut_one_missing crash_report others_keep_copying second_copy folder_rules hanging_request dead_services parted_disk usb_when nightly
+    steps:
+      - run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git procps > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - run: bash .github/scripts/deps.sh test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: for-tests
+          path: for-tests
+          run-id: 51860757276
+          github-token: ${{ github.token }}
+      - name: Tests
+        run: |
+          grep -m1 'model name' /proc/cpuinfo || lscpu | grep -i model || true
+          nproc; free -m | sed -n 2p
+          mkdir -p "$WORK"
+          tar -C "$WORK" -xzf for-tests/work.tar.gz
+          vmstat -t 10 > vmstat.txt &
+          start=$SECONDS
+          python3 .github/scripts/emulator-tests.py some for-tests/emulator.uimg "$WORK/tests" result $NAMES > said.txt 2>&1 || true
+          echo "ALL: $((SECONDS - start)) s"
+          grep -E '^(ok|FAILED) |prepared|^Result' said.txt
+          awk 'NR > 3 && $13 ~ /^[0-9]+$/ {us += $13; sy += $14; id += $15; wa += $16; st += $17; r += $1; n++} END {printf "cpu: user %.0f sys %.0f idle %.0f wait %.0f steal %.0f, waiting to run %.1f\n", us/n, sy/n, id/n, wa/n, st/n, r/n}' vmstat.txt
+          cp vmstat.txt said.txt result/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: bench-${{ matrix.name }}
+          path: result/
+          retention-days: 3

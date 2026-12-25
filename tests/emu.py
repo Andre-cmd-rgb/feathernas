@@ -585,7 +585,7 @@ class Nas:
         self.only_read = {}   # stick -> its image, and when that was written to for the last time
         self.odd = []
         self.console_path = None
-        self.one_connection = True  # see ssh()
+        self.one_connection = not os.environ.get('SSH_ALONE')
 
     def chip(self, at=0, size=mkflash.SIZE):
         with open(self.flash, "rb") as f:
@@ -696,7 +696,7 @@ class Nas:
              "-device", "i6300esb", "-action", "watchdog=reset", "-device", "ich9-ahci,id=ahci"]
         for i, d in enumerate(self.disks):
             if d:
-                drive, more = f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap", ""
+                drive, more = f"if=none,id=d{i},file={d.path},format=raw,cache={os.environ.get('DISK_CACHE', 'writeback')},discard=unmap,detect-zeroes=unmap", ""
                 if odd:
                     self.fault(i, **({"cache": True} if odd == "cache" else {}))
                     self.odd.append(subprocess.Popen([sys.executable, f"{HERE}/odd_disk.py", d.path, f"{run}/disk{i}.sock", f"{self.work}/fault{i}"]))
@@ -729,6 +729,7 @@ class Nas:
             shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
             q += ["-incoming", f"file:{frozen}/memory"]
         q += args
+        q += os.environ.get('QEMU_MORE', '').split()
         self.began = time.time()
         self.events, self.answers = [], []
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
@@ -906,6 +907,7 @@ class Nas:
             self.hang_up()
         # In the folder of this start: the next one is another NAS for ssh. Two minutes without an answer, and the connection is no good any more
         shared = ["-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", f"ControlPath={self.connection()}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"] if self.one_connection else []
+        began = time.time()
         try:
             r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                                 "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", *shared, "root@127.0.0.1", command],
@@ -913,6 +915,8 @@ class Nas:
         except subprocess.TimeoutExpired:
             self.hang_up()  # perhaps it is the connection that hangs, and not the NAS
             raise
+        with open(os.path.join(self.work, "calls.log"), "a") as f:
+            f.write(f"{began - self.began:.2f} {time.time() - began:.2f} {r.returncode} {command[:80]!r}\n")
         out = r.stdout.decode("utf-8", "replace").strip()
         if check and r.returncode:
             raise RuntimeError(f"{command!r} ended with {r.returncode}: {out} {r.stderr.decode('utf-8', 'replace').strip()}")
