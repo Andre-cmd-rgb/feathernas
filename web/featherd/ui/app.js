@@ -711,6 +711,21 @@ function show(...kids) {
   fill(app, kids);
 }
 
+// The table of people is made new after each choice, and when something has changed elsewhere. The same folder and the same person have to
+// stay under the finger, also if there is one more folder above them by now
+function keepTable() {
+  const find = () => { const box = main.querySelector('.table'); return [box, [...box?.querySelectorAll('tbody tr') || []]]; }, [box, rows] = find();
+  if (!box) return null;
+  const { scrollTop: top, scrollLeft: left } = box, head = box.querySelector('thead').offsetHeight;
+  const row = rows.find(r => r.offsetTop + r.offsetHeight > top + head), name = row?.dataset.name, ahead = row && row.offsetTop - top;
+  return () => {
+    const [box, rows] = find(), same = rows.find(r => r.dataset.name === name);
+    if (!box) return;
+    box.scrollTop = top && same ? same.offsetTop - ahead : top;
+    box.scrollLeft = left;
+  };
+}
+
 function frame() {
   // `#folders/Photos/2026` is a place in the page Folders
   const asked = location.hash.slice(1).split('/')[0], now = Object.hasOwn(PAGES, asked) ? asked : 'home';
@@ -733,7 +748,9 @@ function frame() {
   // Only what is inside the page is drawn again, and the focus stays where it was
   const focus = main.contains(document.activeElement) && document.activeElement.id;
   if (fresh) show(h('div', { class: 'shell' }, bar, main));
+  const back = moved ? null : keepTable();
   fill(main, PAGES[page][1]());
+  back?.();
   if (page === 'folders') drawRows();
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   strip();
@@ -2281,7 +2298,7 @@ function persons() {
       frame();
       if (small()) dialog(u, shut => h('div', { class: 'body side' }, card(u, shut)));
     } }, face(u), h('span', {}, u)))))),
-    h('tbody', {}, own.map(f => h('tr', {}, h('th', { scope: 'row' }, h('span', {}, pic('folders', 'fold'), h('b', {}, f.name))), all.map(u => cell(f, u, signs))))));
+    h('tbody', {}, own.map(f => h('tr', { 'data-name': f.name }, h('th', { scope: 'row' }, h('span', {}, pic('folders', 'fold'), h('b', {}, f.name))), all.map(u => cell(f, u, signs))))));
   // One stop for the Tab key, and then the arrows: 8 people and 30 folders would be 240 stops
   const grid = [...table.tBodies[0].rows].map(r => [...r.querySelectorAll('td button')]), flat = grid.flat();
   const stop = b => { flat.forEach(x => { x.tabIndex = x === b ? 0 : -1; }); };
@@ -2293,7 +2310,10 @@ function persons() {
     e.preventDefault();
     e.stopPropagation();
     const to = (at, by, n) => Math.min(n - 1, Math.max(0, at + by));
-    grid[to(y, move[0], grid.length)][to(x, move[1], all.length)].focus();
+    const next = grid[to(y, move[0], grid.length)][to(x, move[1], all.length)];
+    next.focus();
+    // If a part of it can be seen already, the browser leaves it half below the names
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, true);
   const names = own.map(f => f.name);
   return [head('People', '', button([pic('plus'), 'Add a person'], () => { addPerson(names); }, 'main', { id: 'add-person' })),
