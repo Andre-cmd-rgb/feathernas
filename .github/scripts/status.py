@@ -76,19 +76,40 @@ def runs(workflow, count, more=""):
     return (ask(f"/actions/workflows/{workflow}/runs?per_page={count}{more}") or {}).get("workflow_runs", [])
 
 
+def ours(commit):
+    """The long tests that this commit expects from this run. After it was opened again a pull request may wait for another one"""
+    answer = ask(f"/commits/{commit}/status?per_page=100")
+    return None if answer is None else {s["context"][5:] for s in answer["statuses"] if s["context"].startswith("long/") and s["target_url"] == PAGE + RUN}
+
+
+def ended(r):
+    """What a long test says on the commit. One that skips something has not passed"""
+    skipped = [k for k, v in r.get("notes", []) if "SKIPPED" in str(v)]
+    return ("failure", r["why"]) if not r["ok"] else ("error", "not tested: " + skipped[0]) if skipped else ("success", "passed")
+
+
+def result(r):
+    """Of an emulator test, as soon as it ends. If GitHub does not say what the commit expects, only finish() writes it"""
+    name = r["name"]
+    if LONG:
+        if name not in (ours(SHA) or ()):
+            return
+        say(SHA, "long/" + name, *ended(r))
+    if r["ok"]:
+        passed(name)
+    else:
+        red(name, r["why"])
+
+
 def red(name, why):
     why = why or "no reason given"
     say(SHA, "red/" + name, "failure", why)
-    if LONG:
-        say(SHA, "long/" + name, "failure", why)
 
 
 def passed(name):
     """If it was red in an earlier run of the same commit: that stays to be seen, but it is no failure any more"""
     if SHA and name in reds(SHA):
         say(SHA, "red/" + name, "success", "was red in an earlier run of this commit, passed in this one")
-    if LONG:
-        say(SHA, "long/" + name, "success", "passed")
 
 
 def before(branch):
@@ -166,12 +187,12 @@ def finish(folder):
     # Later commits with the same input wait too. Their runs have put aside an artifact "waits"
     others = ask("/actions/artifacts?name=waits&per_page=100")
     unsure = [] if others else ["others that wait for this run"]
-    for commit in {SHA, *(a["workflow_run"]["head_sha"] for a in (others or {"artifacts": []})["artifacts"] if a["created_at"] >= PLAN["time"])}:
-        answer = ask(f"/commits/{commit}/status?per_page=100")
-        # Also what is red: somebody may have run this run again
-        names = {s["context"][5:] for s in (answer or {"statuses": []})["statuses"] if s["context"].startswith("long/") and s["state"] != "success" and s["target_url"] == PAGE + RUN}
-        said = [say(commit, "long/" + n, *(("error", "did not finish") if n not in done else ("success", "passed") if done[n]["ok"] else ("failure", done[n]["why"]))) for n in sorted(names)]
-        if answer is None or not all(said):
+    for commit in {SHA, *(a["workflow_run"]["head_sha"] for a in (others or {"artifacts": []})["artifacts"]
+                          if a["created_at"] >= PLAN["time"] and a["workflow_run"]["head_repository_id"] == a["workflow_run"]["repository_id"])}:
+        names = ours(commit)
+        # Also what has a result already: somebody may have run this run again
+        said = [say(commit, "long/" + n, *(ended(done[n]) if n in done else ("error", "did not finish"))) for n in sorted(names or ())]
+        if names is None or not all(said):
             unsure.append(commit)
     if unsure:
         sys.exit(f"these do not have all results: {' '.join(unsure)}. Run this job again")
