@@ -1511,9 +1511,9 @@ def folder_rules(s):
     n.smb("cd Private; setmode a.bin +r; chmod 777 a.bin", **who["marc"])
     check(n.sh("stat -c '%u %a' /srv/data/Family/Private /srv/data/Family/Private/a.bin").split("\n")[0] == "0 770", "rights changed over SMB")
     # Copies to a closed folder, as the button on the front makes them
-    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /tmp/stick /srv/data/Family/Private/stick /run/feather/usb.json")
+    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /run/feather/usb.json /srv/data/Family/Private /tmp/stick id stick")
     n.sh(ctl + "folder access Family Private anna=write")
-    works("anna", "cd Private; cd stick; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
+    works("anna", "cd Private; cd stick; cd Files; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
     fails("marc", "cd Private; cd stick; ls", "sees the copy")
     # The folder around it goes into the bin as a whole. Nothing empties it without a question
     n.sh(ctl + "folder same Family Private")
@@ -3593,16 +3593,28 @@ def board(s):
     n.is_mirror = True
 
 
-@test("Buttons: reset does nothing, copy button is seen")
+@test("Buttons on the case: reset does nothing, the copy button copies a USB stick")
 def buttons(s):
-    n = s.mirror()
-    names = n.sh("cat /proc/bus/input/devices | grep -i name || true")
-    if "started on /dev/ttyAMA1, 0 button" in n.sh("dmesg"):
-        note("Buttons", f"no emulated input device has these keys ({names}); only the script was tested, with USB sticks")
-        return
-    n.sh("dmesg -c > /dev/null")
-    n.command("send-key", keys=[{"type": "qcode", "data": "copy"}])
-    check(n.wait(lambda: "copy button pressed" in n.ssh("dmesg"), 20), "the copy button was not seen")
+    n = usb_nas(s, "never")
+    n.sh("cat > /tmp/buttons; chmod 755 /tmp/buttons; /tmp/buttons; sv restart board", data=emu.give_buttons())
+    check(n.wait(lambda: "1 button device(s)" in n.sh("dmesg | grep 'started on' | tail -n 1"), 20), "the emulator has no buttons")
+    began = time.time()
+    n.press("f11")
+    check(n.wait(lambda: "reset button pressed, nothing to do" in n.ssh("dmesg"), 20), "the reset button was not seen")
+    d = os.path.join(n.work, "stick")
+    os.makedirs(d)
+    rnd_file(f"{d}/x.bin", 300000, 4)
+    check("beep-short" not in n.pic.since(began), "a beep for a button that does nothing")
+    at = n.plug_stick(stick_image(n, "press", d))
+    check(n.wait(lambda: n.sh(PACK + "usb-sticks"), 30), "the stick is not there")
+    _, j, told = usb_after(n, lambda: n.press("f12"))
+    check("copy button pressed" in n.sh("dmesg") and n.lit.count("beep-short") == 2, f"one beep for the press and one at the end: {n.lit}")
+    check(j["files"] == 1 and told["ok"], f"{j} {told}")
+    usb_same(n, "PRESS", d)
+    n.pull_stick(at)
+    began = time.time()
+    n.press("f12")
+    check(n.wait(lambda: "beep-long" in n.pic.since(began), 30), "no long beep without a stick")
 
 
 @test("Hanging system: the watchdog resets the box")
@@ -5285,62 +5297,374 @@ def fixed_taken(s):
 
 # --- USB ---
 
-@test("USB copy button: FAT, exFAT, NTFS, ext4, links ignored, nothing overwritten")
-def usb(s):
-    n = s.mirror()
-    n.reboot()
-    sticks = {}
-    d = os.path.join(n.work, "stick")
-    os.makedirs(f"{d}/Fotos/2026", exist_ok=True)
-    want = {"Fotos/2026/bild ä.jpg": rnd_file(f"{d}/Fotos/2026/bild ä.jpg", 3 << 20, 7), "notiz.txt": rnd_file(f"{d}/notiz.txt", 1234, 8)}
-    if not os.path.lexists(f"{d}/link"):
-        os.symlink("/etc/shadow", f"{d}/link")
+COPIES = "/srv/data/USB copies"
+PACK = "/usr/lib/feather/"
 
-    def image(name, mb=48):
-        p = os.path.join(n.work, name + ".usb")
-        with open(p, "wb") as f:
-            f.truncate(mb << 20)
-        sticks[name] = p
-        return p
-    have = lambda t: subprocess.run(["sh", "-c", f"command -v {t}"], capture_output=True).returncode == 0
-    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", d, image("ext4")], check=True)
-    if have("mkfs.vfat") and have("mcopy"):
-        subprocess.run(["mkfs.vfat", image("vfat")], check=True, capture_output=True)
-        subprocess.run(["mcopy", "-s", "-i", sticks["vfat"], f"{d}/Fotos", f"{d}/notiz.txt", "::"], check=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
-    if have("mkfs.exfat"):
-        subprocess.run(["mkfs.exfat", image("exfat")], check=True, capture_output=True)
-    if have("mkntfs"):
-        subprocess.run(["mkntfs", "-q", "-F", image("ntfs")], check=True, capture_output=True)
-        if have("ntfscp"):
-            subprocess.run(["ntfscp", sticks["ntfs"], f"{d}/notiz.txt", "notiz.txt"], check=True, capture_output=True)
-    note("USB sticks tested", ", ".join(sticks))
-    for name, path in sticks.items():
-        n.usb = [path]
-        s.again([s.a, s.b])
-        n.sh("/usr/lib/feather/usb-copy", seconds=200)
-        j = json.loads(n.sh("cat /run/feather/usb.json"))
-        check(j["state"] == "done", f"{name}: {j}")
-        folder = n.sh("ls -d '/srv/data/USB copies/'* | tail -n 1")
-        if name in ("ext4", "vfat"):
-            for f, h in want.items():
-                check(n.sh(f"sha256sum '{folder}/{f}'").startswith(h), f"{name}: {f} differs")
-            check(j["files"] == 2, f"{name}: {j}")
-        if name == "ntfs" and j["files"]:
-            check(n.sh(f"sha256sum '{folder}/notiz.txt'").startswith(want["notiz.txt"]), "ntfs: content differs")
-        if name == "ext4":
-            check(j["skipped"] == 1 and "link" not in n.sh(f"ls '{folder}'"), "the link was copied")
-        check(n.pic.last("usb") == "usb-off" and "usb-8hz" in n.pic.since(n.began), "USB light")
-        check("usbstick" not in n.sh("cat /proc/mounts"), "the stick is still mounted")
-        check(n.sh(f"stat -c '%U %a' '{folder}' '/srv/data/USB copies'") == "feather-files 2770\nfeather-files 2770", "owner and rights")
-        n.sh("/usr/lib/feather/usb-copy", seconds=200)
-        check(int(n.sh("ls '/srv/data/USB copies' | wc -l")) >= 2, "the second copy did not get its own folder")
-        n.sh("rm -rf '/srv/data/USB copies'")
+
+def usb_nas(s, when="plugged", **k):
+    """A NAS with an owner, a finished setup, and USB ports"""
+    n = s.mirror()
+    if not n.usb_ports:
+        n.sh(PACK + "button-copy")
+        n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin; {PACK}feather-ctl setup finish; {PACK}feather-ctl usb when {when}", seconds=120)
+        n.usb_ports = True
         n.reboot()
-    n.usb = []
+        s.again([s.a, s.b], **k)
+        check(n.wait(lambda: "healthy" in n.ssh("ls /run/feather"), 120), "not healthy")
+    return n
+
+
+def stick_image(n, name, files, kind="ext4", mb=48, label=None, uuid=None):
+    """A stick of this kind with these files (a folder of this computer)"""
+    p = os.path.join(n.work, name + ".usb")
+    with open(p, "wb") as f:
+        f.truncate(mb << 20)
+    label, quiet = label or name.upper(), dict(check=True, capture_output=True)
+    if kind == "ext4":
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-L", label, *(["-U", uuid] if uuid else []), "-d", files, p], **quiet)
+    if kind == "vfat":
+        subprocess.run(["mkfs.vfat", "-F", "32", "-n", label, *(["-i", uuid] if uuid else []), p], **quiet)
+        subprocess.run(["mcopy", "-s", "-m", "-i", p, *(os.path.join(files, f) for f in sorted(os.listdir(files))), "::"], env=dict(os.environ, LC_ALL="C.UTF-8", TZ="UTC0"), **quiet)
+    if kind == "exfat":  # nothing on this computer can put a file on it without root
+        subprocess.run(["mkfs.exfat", "-L", label, p], **quiet)
+    if kind == "ntfs":
+        subprocess.run(["mkntfs", "-q", "-F", "-L", label, p], **quiet)
+        for f in os.listdir(files):
+            subprocess.run(["ntfscp", p, os.path.join(files, f), f], **quiet)
+    return p
+
+
+def usb_told(n):
+    """What the page knows about the last copy, None before the first"""
+    t = n.ssh("cat /run/feather/usb-last.json 2>/dev/null")
+    return json.loads(t) if t.startswith("{") else None
+
+
+def usb_state(n):
+    t = n.ssh("cat /run/feather/usb.json 2>/dev/null")
+    return json.loads(t) if t.startswith("{") else {}
+
+
+def usb_after(n, do, seconds=300):
+    """Does something, then waits until the copy after it has ended and the light is off. -> its numbers, what the page says"""
+    n.sh("rm -f /run/feather/usb-last.json")
+    began, r = time.time(), do()
+    check(n.wait(lambda: usb_told(n), seconds), f"nothing was copied: {usb_state(n)} {n.ssh('ls /sys/block; cat /run/feather/usb-seen; dmesg | tail -40')}")
+    check(n.wait(lambda: n.pic.last("usb") == "usb-off", 20), "the light still blinks")
+    n.lit = n.pic.since(began)
+    check("usbstick" not in n.sh("cat /proc/mounts"), "the stick is still open")
+    return r, usb_state(n), usb_told(n)
+
+
+def usb_same(n, stick, files, what="Files"):
+    """Does the NAS have exactly these files (folder of this computer)?"""
+    want = sorted(f"{sha(os.path.join(d, f))}  ./{os.path.relpath(os.path.join(d, f), files)}" for d, _, fs in os.walk(files) for f in fs if not os.path.islink(os.path.join(d, f)))
+    got = sorted(n.sh(f"cd '{COPIES}/{stick}/{what}' && find . -type f -exec sha256sum {{}} +", seconds=600).splitlines())
+    check(got == want, f"{stick}: not the same files: {sorted(set(got) ^ set(want))[:6]}")
+
+
+@test("USB sticks by themselves: FAT, exFAT, NTFS and ext4, then only what is new, and nobody writes to them")
+def usb(s):
+    n = usb_nas(s)
+    d = os.path.join(n.work, "stick")
+    os.makedirs(f"{d}/Fotos/2026")
+    first = rnd_file(f"{d}/Fotos/2026/bild ä.jpg", 3 << 20, 7)
+    rnd_file(f"{d}/notiz.txt", 1234, 8)
+    flat = os.path.join(n.work, "flat")
+    os.makedirs(flat)
+    note_sum = rnd_file(f"{flat}/notiz.txt", 1234, 8)
+    os.symlink("/etc/shadow", f"{d}/link")
+    ext4 = stick_image(n, "ext4", d)
+    os.unlink(f"{d}/link")
+    sticks = {"EXT4": ext4, "VFAT": stick_image(n, "vfat", d, "vfat"), "EXFAT": stick_image(n, "exfat", flat, "exfat"), "NTFS": stick_image(n, "ntfs", flat, "ntfs")}
+    before = {k: sha(p) for k, p in sticks.items()}
+    for name, path in sticks.items():
+        at, j, told = usb_after(n, lambda p=path: n.plug_stick(p))
+        check(j["state"] == "done" and told["ok"] and j["stick"] == name, f"{name}: {j} {told}")
+        check("usb-8hz" in n.lit and "beep-short" in n.lit and "beep-long" not in n.lit, f"{name}: light and beep {n.lit}")
+        if name in ("EXT4", "VFAT"):
+            check(j["files"] == 2 and told["text"] == f"Copied from {name}: 2 files new.", f"{name}: {j} {told}")
+            usb_same(n, name, d)
+        elif name == "NTFS":
+            check(n.sh(f"sha256sum '{COPIES}/NTFS/Files/notiz.txt'").startswith(note_sum), "ntfs: content differs")
+        else:
+            check(told["text"] == "There are no files on the USB stick.", f"{told}")
+        n.pull_stick(at)
+        # The same one again
+        at, j, told = usb_after(n, lambda p=path: n.plug_stick(p))
+        check(j["files"] == j["changed"] == 0 and told["ok"], f"{name} again: {j} {told}")
+        n.pull_stick(at)
+        check(sha(path) == before[name], f"{name}: something was written to the stick")
+    check("link" not in n.sh(f"find '{COPIES}/EXT4'"), "the link was copied")
+    check(n.sh(f"ls '{COPIES}/EXT4'") == "Files", "older versions without a reason")
+    check(n.sh(f"stat -c '%U %a' '{COPIES}' '{COPIES}/VFAT' '{COPIES}/VFAT/Files/Fotos'") == "\n".join(["feather-files 2770"] * 3), "owner and rights")
+    # Changed, new, and gone
+    old = sha(f"{d}/notiz.txt")
+    rnd_file(f"{d}/notiz.txt", 99, 9)
+    rnd_file(f"{d}/neu.txt", 5000, 10)
+    env = dict(os.environ, LC_ALL="C.UTF-8", TZ="UTC0")
+    subprocess.run(["mdel", "-i", sticks["VFAT"], "::Fotos/2026/bild ä.jpg"], check=True, env=env)
+    subprocess.run(["mcopy", "-o", "-m", "-i", sticks["VFAT"], f"{d}/notiz.txt", f"{d}/neu.txt", "::"], check=True, env=env)
+    at, j, told = usb_after(n, lambda: n.plug_stick(sticks["VFAT"]))
+    check((j["files"], j["changed"], j["same"]) == (1, 1, 0) and told["text"] == "Copied from VFAT: 1 file new, 1 changed.", f"{j} {told}")
+    usb_same(n, "VFAT", d)  # also what is gone from the stick
+    check(n.sh(f"cat '{COPIES}/VFAT/Older versions/'*/notiz.txt | sha256sum").startswith(old), "the older version is gone")
+    check(n.sh(f"sha256sum '{COPIES}/VFAT/Files/Fotos/2026/'*").startswith(first), "a file that was deleted on the stick is gone")
+    # The owner, and nobody else
+    who = f"robin%{PW}"
+    check("VFAT" in n.smb("ls", user=who, share="USB copies"), "the owner does not see the copies")
+    n.smb("ls", share="USB copies")
+    check(n.code != 0, "somebody else can open the copies")
+    # Another name for the folder, and the setting, survive a restart. The stick is in when it starts, and is not copied again
+    n.smb('rename VFAT "From the camera"', user=who, share="USB copies")
+    n.reboot()
+    n.usb = [sticks["VFAT"]]
     s.again([s.a, s.b])
-    n.ssh("/usr/lib/feather/usb-copy")
-    check("no USB stick" in n.sh("cat /run/feather/usb.json"), "no message without a stick")
-    n.is_mirror = True
+    check(n.wait(lambda: usb_told(n), 120), "a stick that is there at the start is not noticed")
+    check(usb_told(n)["text"] == "Nothing new on VFAT." and "VFAT" not in n.sh(f"ls '{COPIES}'"), f"after a restart: {usb_told(n)}")
+    check("From the camera" in n.smb("ls", user=who, share="USB copies"), "the folder is not shared any more after a restart")
+    n.usb = []
+
+
+@test("USB sticks: only with the button, never, not before the setup is finished, and not again after a crash")
+def usb_when(s):
+    n = s.mirror()
+    d = os.path.join(n.work, "stick")
+    os.makedirs(d)
+    rnd_file(f"{d}/a.bin", 100000, 1)
+    p = stick_image(n, "one", d)
+    n.usb_ports = True
+    n.reboot()
+    s.again([s.a, s.b])
+    quiet = lambda: usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data") and n.pic.last("usb") in (None, "usb-off")
+    # A NAS that has no owner yet, then one whose setup is not finished
+    n.plug_stick(p)
+    check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
+    time.sleep(15)
+    check(quiet(), "copied before there was an owner")
+    n.sh(PACK + "button-copy")
+    n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin", seconds=60)
+    time.sleep(15)
+    check(quiet(), "copied before the setup was finished")
+    # Then the stick that waits is copied
+    _, j, told = usb_after(n, lambda: n.sh(PACK + "feather-ctl setup finish", seconds=60))
+    check(j["files"] == 1 and told["ok"], f"{j} {told}")
+    n.pull_stick("stick1")
+    # Only with the button, and never
+    rnd_file(f"{d}/b.bin", 1000, 2)
+    p = stick_image(n, "two", d)
+    for when in ("button", "never"):
+        n.sh(f"{PACK}feather-ctl usb when {when}; rm -f /run/feather/usb-last.json")
+        at = n.plug_stick(p)
+        check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
+        time.sleep(15)
+        check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when}: copied by itself")
+        _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
+        check(j["files"] == 2 and told["ok"], f"{when}, with the button: {j} {told}")
+        n.pull_stick(at)
+        n.sh(f"rm -rf '{COPIES}/TWO'")
+    _, _, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
+    check(not told["ok"] and "no USB stick" in told["text"], f"the button without a stick: {told}")
+    # A stick must not crash the NAS again and again
+    n.sh(PACK + "feather-ctl usb when plugged")
+    n.sh("sync")
+    n.kill()
+    n.usb = [p]
+    s.again([s.a, s.b], stay=True)
+    check(n.wait(lambda: usb_told(n), 120) and usb_told(n)["ok"], "not copied after a power cut")
+    n.sh(f"rm -rf '{COPIES}/TWO'; sync")
+    started = lambda: len(re.findall(r"Booting Linux", n.console()))
+    was = started()
+    try:
+        n.ssh("echo c > /proc/sysrq-trigger", seconds=10)
+    except subprocess.TimeoutExpired:
+        pass
+    check(n.wait(lambda: started() > was, 90), "it did not start again")
+    s.up()
+    check(n.sh("cat /run/feather/last-end") == "crash", "the NAS does not know that it has crashed")
+    check("not copied by itself" in n.sh("cat /run/feather/notes/usb"), "no word about the stick")
+    time.sleep(15)
+    check("TWO" not in n.sh(f"ls '{COPIES}'"), "copied again after a crash")
+    _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
+    check(j["files"] == 2 and told["ok"] and not n.ssh("ls /run/feather/notes/usb 2>/dev/null"), f"with the button after a crash: {j} {told}")
+    n.usb = []
+
+
+def hold_at(n, share):
+    """Waits until so much (0 to 1) of a stick is copied"""
+    def there():
+        j = usb_state(n)
+        return j.get("state") == "copying" and j["total"] and j["bytes"] / j["total"] >= share
+    check(n.wait(there, 200, 0.2), f"the copy does not get that far: {usb_state(n)}")
+
+
+@test("USB sticks: pulled out, power cut, bad spots, too large, two that look the same, partitions, a file system full of traps")
+def usb_trouble(s):
+    n = usb_nas(s)
+    d = os.path.join(n.work, "stick")
+    os.makedirs(f"{d}/deep")
+    for i in range(12):
+        rnd_file(f"{d}/deep/{i}.bin", 12 << 20, i)
+    for i in range(300):
+        rnd_file(f"{d}/deep/small {i}", 100 + i, 1000 + i)
+    p = stick_image(n, "large", d, mb=200)
+    before = sha(p)
+
+    def whole(what):
+        """No half file, whatever has happened"""
+        for line in n.sh(f"cd '{COPIES}/LARGE/Files/deep' && find . -type f -exec sha256sum {{}} +", seconds=300).splitlines():
+            h, f = line.split("  ./")
+            check(sha(f"{d}/deep/{f}") == h, f"{what}: {f} is not whole")
+    # Pulled out in the middle
+    def pulled():
+        at = n.plug_stick(p)
+        hold_at(n, 0.4)
+        n.pull_stick(at)
+    _, j, told = usb_after(n, pulled)
+    check(not told["ok"] and "pulled out too early" in told["text"] and "beep-long" in n.lit, f"pulled out: {j} {told}")
+    whole("pulled out")
+    # A power cut
+    n.plug_stick(p)
+    hold_at(n, 0.4)
+    n.kill()
+    n.usb = [p]
+    s.again([s.a, s.b])
+    check(n.wait(lambda: usb_told(n), 300), f"not copied after the power cut: {usb_state(n)}")
+    j, told = usb_state(n), usb_told(n)
+    check(told["ok"] and j["same"] > 0, f"after the power cut: {j} {told}")
+    usb_same(n, "LARGE", d)
+    check(n.sh(f"ls '{COPIES}/LARGE'") == "Files", "something was left behind")
+    n.usb = []
+    n.pull_stick("first0")
+    check(sha(p) == before, "something was written to the stick")
+    # A restart in the middle does not wait for the copy
+    n.sh(f"rm -rf '{COPIES}/LARGE'")
+    n.plug_stick(p)
+    hold_at(n, 0.1)
+    check(n.reboot(120) == "reset", "the copy holds up the restart")
+    s.again([s.a, s.b])
+    log = n.sh("dmesg")
+    check("not clean" not in log and "recovering journal" not in log, "the disks were not closed cleanly")
+    whole("restarted")
+    # A spot that cannot be read: only that file is missing, and it is named
+    out = subprocess.run(["debugfs", "-R", "blocks /deep/5.bin", p], capture_output=True, text=True, check=True).stdout.split()
+    size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", p], capture_output=True, text=True, check=True).stdout).group(1))
+    n.sh(f"rm -rf '{COPIES}/LARGE'")
+    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=int(out[len(out) // 2]) * (size // 512)), 600)
+    check((j["state"], j["failed"], j["files"]) == ("done", 1, 311) and not told["ok"] and "Could not be copied: 5.bin." in told["text"], f"bad spot: {j} {told}")
+    check(n.ssh(f"ls '{COPIES}/LARGE/Files/deep/5.bin'") == "", "half a file")
+    whole("bad spot")
+    n.pull_stick(at)
+    # Too large: said before anything is copied, and there is always some space left
+    n.sh(f"rm -rf '{COPIES}/LARGE'; sync")
+    free = int(n.sh("df -m /srv/data | tail -n 1 | awk '{print $4}'"))
+    n.sh(f"dd if=/dev/zero of=/srv/data/fill bs=1M count={free - 120}; sync", seconds=600)
+    at, j, told = usb_after(n, lambda: n.plug_stick(p))
+    check(not told["ok"] and "not enough space" in told["text"] and "Nothing was copied" in told["text"] and n.ssh(f"ls '{COPIES}/LARGE'") == "", f"too large: {j} {told}")
+    n.sh("rm /srv/data/fill")
+    n.pull_stick(at)
+    # The disks can only be read. Afterwards it goes on by itself
+    n.sh("mkdir -p /run/feather/alerts; echo test > /run/feather/alerts/readonly; rm -f /run/feather/usb-last.json; sv force-stop watch")
+    small = os.path.join(n.work, "small")
+    os.makedirs(small)
+    rnd_file(f"{small}/x", 5000, 1)
+    twin = "11111111-2222-4333-8444-555555555555"
+    q = stick_image(n, "a", small, uuid=twin, label="TWIN")
+    at = n.plug_stick(q, serial="A")
+    time.sleep(20)
+    check(usb_told(n) is None, "copied although the disks can only be read")
+    _, j, told = usb_after(n, lambda: n.sh("rm /run/feather/alerts/readonly; sv start watch"))
+    check(j["files"] == 1, f"{j} {told}")
+    n.pull_stick(at)
+    # The same file system and the same name, but another stick
+    rnd_file(f"{small}/x", 5000, 2)
+    q2 = stick_image(n, "b", small, uuid=twin, label="TWIN")
+    at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
+    check((j["files"], j["changed"]) == (1, 0) and {"TWIN", "TWIN 2"} <= set(n.sh(f"ls '{COPIES}'").splitlines()), f"{j} {n.sh(f'find {COPIES!r} | head -30')}")
+    n.pull_stick(at)
+    # Several partitions: FAT, ext4, one that nobody can read, and an empty one
+    rnd_file(f"{small}/y", 700, 3)
+    parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", os.path.join(n.work, "stick"), "exfat")]
+    many = os.path.join(n.work, "parts.usb")
+    with open(many, "wb") as f:
+        f.truncate(700 << 20)
+    sizes, at = [48, 48, 300, 48], 1
+    table = "label: gpt\n" + "".join(f"start={2048 * (1 + sum(sizes[:i]))}, size={2048 * m}\n" for i, m in enumerate(sizes))
+    subprocess.run(["sfdisk", "-q", many], input=table, text=True, check=True)
+    with open(many, "r+b") as f:
+        for i, x in enumerate(parts):
+            f.seek((1 + sum(sizes[:i])) << 20)
+            f.write(open(x, "rb").read() if x else b"no file system")
+    at, j, told = usb_after(n, lambda: n.plug_stick(many, serial="PARTS"))
+    check(j["files"] == 4 and j["failed"] == 1 and "partition 3" in told["text"] and "P4" not in n.sh(f"ls '{COPIES}'"), f"partitions: {j} {told}")
+    usb_same(n, "P1", small)
+    usb_same(n, "P2", small)
+    n.pull_stick(at)
+    # Nothing that can be read
+    with open(q, "r+b") as f:
+        f.write(os.urandom(2 << 20))
+    at, j, told = usb_after(n, lambda: n.plug_stick(q, serial="NOISE"))
+    check(not told["ok"] and "cannot be read" in told["text"], f"noise: {told}")
+    n.pull_stick(at)
+    # Folders with names of the system, links to everywhere, devices, damaged structures
+    traps = os.path.join(n.work, "traps")
+    os.makedirs(f"{traps}/ok")
+    for name, to in (("etc", "/etc"), ("up", "../../../../../etc/shadow"), ("Files", "/srv/data/Files")):
+        os.symlink(to, f"{traps}/{name}")
+    os.mkfifo(f"{traps}/pipe")
+    open(f"{traps}/ok/$(reboot)", "w").write("x")
+    open(f"{traps}/ok/-rf", "w").write("x")
+    open(f"{traps}/ok/new\nline", "w").write("x")
+    t = stick_image(n, "traps", traps, label='";reboot;"')
+    subprocess.run(["debugfs", "-w", "-R", "mknod disk b 8 0", t], check=True, capture_output=True)
+    for name in ("one", "two"):  # both names lead to the same folder, and "round" to the folder around it
+        subprocess.run(["debugfs", "-w", "-R", f"link ok {name}", t], check=True, capture_output=True)
+    subprocess.run(["debugfs", "-w", "-R", "link / ok/round", t], check=True, capture_output=True)
+    at, j, told = usb_after(n, lambda: n.plug_stick(t, serial='x" /; reboot'), 600)
+    found = n.sh(f"find '{COPIES}' -type l -o -type b -o -type p | wc -l")
+    check(found == "0" and j["skipped"] >= 5 and n.sh("ls -d /etc/passwd") and not n.ssh("dmesg | grep -i 'oops\\|BUG:'"), f"traps: {found} {j} {told}")
+    n.pull_stick(at)
+
+
+@test("A USB stick with 100,000 small files, and a copy over the network at the same time")
+def usb_many(s):
+    n = usb_nas(s)
+    d = os.path.join(n.work, "stick")
+    count = 100000
+    for i in range(count):
+        if i % 500 == 0:
+            os.makedirs(f"{d}/{i // 10000}/{i // 500}")
+        with open(f"{d}/{i // 10000}/{i // 500}/{i}.txt", "w") as f:
+            f.write(f"{i}\n" * (i % 9))
+    p = stick_image(n, "many", d, mb=700)
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 40 << 20, 3)
+    n.sh("rm -f /run/feather/usb-last.json")
+    began = time.time()
+    at = n.plug_stick(p)
+    hold_at(n, 0.05)
+    copied = 0
+    for i in range(3):
+        t = time.time()
+        out = n.smb(f"put src.bin {i}.bin; get {i}.bin back.bin", seconds=600)
+        check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"the copy over the network: {out}")
+        copied += usb_told(n) is None
+        note(f"40 MB to the NAS and back while a USB stick is copied, {i + 1}", f"{time.time() - t:.0f} s, emulator")
+    check(copied, "the stick was done too early for this test")
+    check(n.wait(lambda: usb_told(n), 2000, 5), f"it does not end: {usb_state(n)}")
+    j, told = usb_state(n), usb_told(n)
+    note("USB stick with 100,000 files", f"{time.time() - began:.0f} s, emulator")
+    check(j["files"] == count and told["ok"], f"{j} {told}")
+    check(n.sh(f"find '{COPIES}/MANY/Files' -type f | wc -l", seconds=300) == str(count), "files are missing")
+    some = random.Random(5).sample(range(count), 200)
+    names = "\n".join(f"{i // 10000}/{i // 500}/{i}.txt" for i in some)
+    got = n.sh(f"cd '{COPIES}/MANY/Files' && xargs cat | sha256sum", data=names.encode(), seconds=120)
+    check(got.startswith(hashlib.sha256("".join(f"{i}\n" * (i % 9) for i in some).encode()).hexdigest()), "contents differ")
+    n.pull_stick(at)
+    began = time.time()
+    _, j, told = usb_after(n, lambda: n.plug_stick(p), 1500)
+    note("... again, with nothing new", f"{time.time() - began:.0f} s, emulator")
+    check(j["same"] == count and told["text"] == "Nothing new on MANY.", f"{j} {told}")
 
 
 @test("The same first start with the real 15 minutes")
