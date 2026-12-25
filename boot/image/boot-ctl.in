@@ -141,9 +141,16 @@ IN_LINE=/run/feather/boot-ctl.disks
 done
 need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started from a boot area"; }
 
-# Everything that writes holds this lock until it ends. Only "spare" takes long. Whoever has to wait for it, stops it: it
-# starts again after the next start of the NAS. Its number is in the file. A "dd" that still writes holds the lock as well
+# Everything that writes holds this lock until it ends. Only "spare" takes long. Whoever has to wait for it, stops it, and
+# sees to it that it begins again later. Its number is in the file. A "dd" that still writes holds the lock as well
 LOCK=/run/feather/boot-ctl.lock
+AGAIN= # not empty: a copy was stopped, or the disks have changed, so there may be one to make
+ended() {
+	$BB rm -rf "$T"
+	# Not in a trial: "good" has not been there then. And "spare" itself looks whether there is something to do
+	[ -z "$AGAIN" ] || [ ! -e /run/feather/confirmed ] || spare_later
+}
+trap ended 0
 lock() { # SECONDS to wait at most
 	[ -d /run/feather ] && (: >> $LOCK) 2> /dev/null || return 0
 	exec 7<> $LOCK
@@ -157,7 +164,7 @@ lock() { # SECONDS to wait at most
 		esac
 		[ $i -lt "$1" ] || return 1
 		pid=$($BB cat $LOCK)
-		[ -z "$pid" ] || kill "$pid" 2> /dev/null
+		if [ -n "$pid" ] && kill "$pid" 2> /dev/null; then AGAIN=1; fi
 		$BB sleep 1
 		i=$((i + 1))
 	done
@@ -238,11 +245,15 @@ good() { # [first]
 # copy of the confirmed version. It is written without its first sector, read back on every disk, and only then come
 # the first sector, which makes it an image, and after one more comparison the marker. So a power cut leaves an empty
 # slot or a complete copy, and nobody starts either before the marker is there.
-spare_later() { # in the background: nothing waits for it
+LATER=/run/feather/boot-ctl.later # the number of the process that waits until then. One is enough
+spare_later() { # [HOW OFTEN IT HAS FOUND THE LOCK TAKEN]: in the background, nothing waits for it
 	[ "${SPARE_WAIT:-60}" != never ] || return 0
-	local log=/dev/null
+	local log=/dev/null pid
+	pid=$($BB cat $LATER 2> /dev/null)
+	[ -z "$pid" ] || ! kill -0 "$pid" 2> /dev/null || return 0
 	[ ! -c /dev/kmsg ] || log=/dev/kmsg
-	$BB setsid $BB sh -c "$BB sleep ${SPARE_WAIT:-60}; exec $BB sh $HERE/boot-ctl spare" < /dev/null > $log 2>&1 7>&- 8>&- 9>&- & # nor may it keep a lock of whoever called us
+	$BB setsid $BB sh -c "echo \$\$ > $LATER; $BB sleep ${SPARE_WAIT:-60}; $BB rm -f $LATER
+		export SPARE_TRY=${1:-0}; exec $BB sh $HERE/boot-ctl spare" < /dev/null > $log 2>&1 7>&- 8>&- 9>&- & # nor may it keep a lock of whoever called us
 }
 
 NOTE=/run/feather/notes/spare # the page shows it, without the red light
@@ -281,8 +292,17 @@ spare() {
 	need_run
 	[ "$WRITE" != 1 ] || {
 		$BB renice -n 19 -p $$ > /dev/null 2>&1
-		lock 0 || return 0 # somebody else is writing
+		if ! lock 0; then # somebody else is writing. That may take minutes, but not for ever
+			[ -e /run/feather/confirmed ] || return 0
+			case ${SPARE_TRY:-0} in
+			0) echo "the second copy of this version comes later: another boot-ctl is writing" ;;
+			30) echo "the second copy of this version is not made: another boot-ctl does not end"; return 0 ;;
+			esac
+			spare_later $((${SPARE_TRY:-0} + 1))
+			return 0
+		fi
 		echo $$ > $LOCK
+		trap 'echo "the second copy of this version is stopped: another boot-ctl has to write"; exit 1' 15
 	}
 	local o d look= empty= full= ok= bad=
 	o=$(other "$RUN")
@@ -402,6 +422,7 @@ disk() { # DISK
 	! silent "$1" || die "$1 does not answer"
 	[ "$(area_place "$1")" = own ] || die "$1 does not have our partitions"
 	[ "$(judged "$1")" != foreign ] || die "$1 belongs to another NAS. First: settings take $1"
+	AGAIN=1 # a copy that began while this disk had no partitions of ours did not see it, or found no disk at all
 	[ "$1" != "$FROM" ] || return 0
 	local s d
 	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done
