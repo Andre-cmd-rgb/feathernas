@@ -408,6 +408,11 @@ class Neighbour(threading.Thread):
         time.sleep(3)
         return len(self.open)
 
+    def forget_open(self):
+        """A later test may use the same ports on another NAS, and has to begin with an empty list."""
+        self.keep_open = False
+        self.open.clear()
+
     def who_has(self, ip, src, wait=3):
         self.mine.add(src)
         self.arp.pop(ip, None)

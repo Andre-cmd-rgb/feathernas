@@ -225,8 +225,8 @@ struct Waiting {
 }
 
 /// Pressing the button proves that somebody stands at the NAS, but not which browser is theirs. So
-/// the press counts only if exactly one device has had the setup page open during the last minutes. A
-/// stranger who waits too can block the button, but never win.
+/// the press counts only if exactly one device has had the setup page open during the last minutes. If
+/// that was not the owner's, five quick presses take the login back, see `button` in feather-ctl.
 #[derive(Default)]
 pub struct Claim {
     waiting: Vec<Waiting>,

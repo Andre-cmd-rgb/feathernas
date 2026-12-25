@@ -5,7 +5,7 @@ use feather_common::json::Json;
 use feather_common::{obj, Res};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-const FILE: &str = "/run/feather/job.json";
+pub const FILE: &str = "/run/feather/job.json";
 
 pub struct Job {
     env: Env,
@@ -80,6 +80,17 @@ pub fn running(env: &Env) -> String {
     let text = j.as_ref().filter(|j| j.get("state").as_str() == Some("run")).and_then(|j| j.get("text").as_str());
     // Between the end of a job and the moment when it lets go it has no text any more
     text.unwrap_or("something is just ending").to_string()
+}
+
+/// Emptying a bin looks at this again and again
+static STOP: AtomicBool = AtomicBool::new(false);
+
+pub fn ask_to_stop(yes: bool) {
+    STOP.store(yes, Relaxed);
+}
+
+pub fn stopped() -> bool {
+    STOP.load(Relaxed)
 }
 
 pub fn busy(env: &Env) -> bool {

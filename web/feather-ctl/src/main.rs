@@ -2,6 +2,8 @@
 // On other systems it is only built for its tests
 #![cfg_attr(not(unix), allow(dead_code))]
 
+mod again;
+mod clock;
 mod disks;
 mod env;
 #[cfg(target_os = "linux")]
@@ -122,7 +124,8 @@ fn button(env: &Env) -> Res<String> {
     if let Some(r) = serve::ask_button(env) {
         return r;
     }
-    ops::button(env)
+    // Without the service nobody waits at its socket
+    ops::button(env, env.uptime(), &|| ())
 }
 
 fn from_shell(env: &Env, args: &[&str]) -> Res<String> {
