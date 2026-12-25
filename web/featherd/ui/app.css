@@ -1020,8 +1020,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .first .file .who { display: block; grid-area: 2 / 2; margin: 0; }
   .pane:has(.heads)::before { content: none !important; }
   table { width: 100%; }
-  .table { max-height: calc(100dvh - 23.8rem); min-height: 14rem; scroll-padding-left: 8.2rem; }
-  .table:has(tbody:empty) { min-height: 0; }
+  .table { max-height: max(14rem, 100dvh - 23.8rem); scroll-padding-left: 8.2rem; }
   tbody th { width: 100%; max-width: 7.8rem; min-width: 7.8rem; padding-right: .5rem; }
   tbody th > span { gap: .5rem; }
   tbody th b { font-size: .857rem; }
