@@ -104,7 +104,11 @@ def household(life, r):
 
 
 # The disk itself may complain. The mirror (md) and its file system never may: the other disk is there
-LOOSE = [r"I/O error(, dev | on dev | on )sd[a-z]", r"^md/raid1:md\d+: Disk failure on sd", r"^watch: .*[Dd]isk"]
+LOOSE = [r"I/O error(, dev | on dev | on )sd[a-z]", r"^md/raid1:md\d+: Disk failure on sd", r"^watch: .*[Dd]isk", r"^watch: sd\S+ is not in the mirror, try"]
+
+
+# What may be seen while there is only one disk, and at the next start
+MISSING = Fine(red=True, beep=True, log=[*LOOSE, r"not clean -- starting background"], notes=[r"lost its power", r"^The NAS has started with Disk \d only"])
 
 
 def pull(life, bay):
@@ -196,7 +200,7 @@ def cut(life, r):
     def go():
         life.power_cut()
         if r.random() < 0.4:  # and one more while it starts
-            check(life.nas.start(disks=[life.suite.a, life.suite.b], **life.how) != "QTS", "the boot loader fell back to QTS")
+            check(life.nas.start(disks=life.disks, **life.how) != "QTS", "the boot loader fell back to QTS")
             time.sleep(r.uniform(2, 40) * emu.SLOW)
             life.nas.kill()
             life.fine, life.log_from = after_cut, 0.0
@@ -217,6 +221,77 @@ def cut_alone(life, r):
     check(life.nas.wait(lambda: life.suite.status()["missing"] == 0, 150, 3), f"the disk that was out was not taken: {life.suite.status()} {T.alerts(life.nas)}")
     life.suite.synced()
     return Fine(red=True, beep=True, log=[*LOOSE, r"not clean -- starting background"], notes=[r"lost its power"])
+
+
+@piece("one disk only, then both again", ends=True)
+def alone(life, r):
+    """The NAS starts with one of the two disks and is used. The other one still has the state of before, and must never win. Sometimes they are
+    in each other's place afterwards"""
+    life.fine = MISSING
+    both, stays = list(life.disks), r.randrange(2)
+    life.end_somehow(r, "one disk only", [d if i == stays else None for i, d in enumerate(both)])
+    check(life.suite.status()["missing"] == 1, f"with one disk: {life.suite.status()}")
+    time.sleep(r.uniform(10, 40))
+    if r.random() < 0.5:
+        both.reverse()
+        life.say("the disks change places")
+    life.end_somehow(r, "both disks again", both)
+    life.whole_again("after a time with one disk only")
+    return MISSING
+
+
+@piece("a disk is replaced by a new one", ends=True)
+def renewed(life, r):
+    """Then the NAS starts with the new one alone: has it really got everything? And the old one that was not there is caught up"""
+    life.fine, bay = MISSING, r.randrange(2)
+    life.new_disks += 1
+    old, new = life.disks[bay], emu.Disk(os.path.join(life.nas.work, f"new{life.new_disks}.img"))
+    life.end_somehow(r, "a new disk", [new if i == bay else d for i, d in enumerate(life.disks)])
+    os.unlink(old.path)
+    n = life.nas
+    name = n.sh(f"/usr/lib/feather/bays | sed -n 's/^{bay} //p'")
+    n.wait(lambda: not json.loads(n.sh("/usr/lib/feather/disks list"))["looking"], 120, 3)
+    n.sh(f"/usr/lib/feather/disks replace {name}", seconds=300)
+    life.whole_again("with a new disk", 1500)
+    both = list(life.disks)
+    life.end_somehow(r, "the new disk alone", [d if i == bay else None for i, d in enumerate(both)])
+    life.all_there()
+    life.end_somehow(r, "both disks again", both)
+    life.whole_again("after the new disk was alone")
+    return MISSING
+
+
+@piece("a disk stops working", ends=True)
+def broken(life, r):
+    """It is still there, but does nothing any more. The kernel throws it out. It must not come back by itself, not even if it seems to work after a
+    restart. "Try again" on the page takes it back"""
+    if not life.how:
+        life.say("left out: this emulator is asked for disks that can fail only together with their cache")
+        return Fine()
+    life.fine, bay, n = MISSING, r.randrange(2), life.nas
+    n.fault(bay, fail=True)
+    life.pulled = bay
+    check(n.wait(lambda: "stopped working" in T.alerts(n), 300, 3), f"disk {bay + 1} does nothing any more, and nobody says so: {T.alerts(n)!r} {life.suite.status()}")
+    time.sleep(r.uniform(5, 20))
+    n.fault(bay)
+    if r.random() < 0.6:
+        life.end_somehow(r, "a start with a disk that had failed", life.disks)
+    time.sleep(40)
+    check(life.suite.status()["missing"] == 1 and "stopped working" in T.alerts(n), f"a disk that had failed came back by itself: {life.suite.status()} {T.alerts(n)!r}")
+    life.page.do("disks", "retry")
+    life.pulled = None
+    life.whole_again("after Try again")
+    return MISSING
+
+
+@piece("a power cut right after a change", ends=True)
+def cut_after_change(life, r):
+    """As soon as the page says that somebody has other rights, or is gone, that has to be stored. right_people looks at it after the start"""
+    time.sleep(r.uniform(2, 8))
+    for _ in range(3):
+        life.change(r)
+    life.down("cut", lambda: life.power_cut(aim=False))
+    return Fine(log=[r"not clean -- starting background", r"sock_read failed: -108"], notes=[r"lost its power"])
 
 
 # ======== What the NAS has said, and what must be there ========
@@ -374,12 +449,14 @@ class Life:
         # Disks that lose what they have not flushed when the power is cut, if the emulator has them
         self.pulled = None   # the bay of a disk that is out
         self.how, self.cuts, self.by_itself = {"odd": "cache"} if hasattr(emu.Nas, "cut_power") else {}, 0, False
+        self.disks, self.new_disks = [], 0
         self.made, self.ready = set(), set()   # folders that have places for the lanes, and those that they may use now
         self.dead = self.beside = False
         self.lock = threading.RLock()          # for people, access and rules
         self.rough = []                        # [from, to, who or None, why]: then an answer may be an error
         self.up, self.over = threading.Event(), threading.Event()   # over: the piece of life has ended
         self.part, self.told, self.known, self.wrong_tries = "work", collections.Counter(), set(), 0
+        self.before, self.repeated = {}, collections.Counter()
         self.old_passwords = []                # (person, password), the newest last
         self.base, self.log_from, self.samples, self.halves, self.done = None, 0.0, [], 0, collections.Counter()
         self.log = open(os.path.join(work, "story.txt"), "w", encoding="utf-8")
@@ -391,9 +468,16 @@ class Life:
         self.log.write(line + "\n")
         self.log.flush()
 
-    def finding(self, text):
-        """One fault can show itself many times. So each part of a stretch counts once, and the next few are only told"""
+    def finding(self, text, same=None):
+        """One fault can show itself many times. So each part of a stretch counts once, and the next few are only told. What was found in an
+        earlier stretch already does not count again, or a known fault would soon end the run. same: what makes it the same one"""
         self.say("FINDING " + text)
+        same = self.part, re.sub(r"[0-9a-f]{8,}|\d+", "#", same or text)[:160]
+        if self.before.setdefault(same, self.stretch) < self.stretch:
+            self.repeated[same] += 1
+            if self.repeated[same] == 1:
+                print(f"  again in stretch {self.stretch}, from now on only in story.txt: {text[:300]}", flush=True)
+            return
         with self.lock:
             self.told[self.stretch, self.part] += 1
             nth = self.told[self.stretch, self.part]
@@ -418,6 +502,7 @@ class Life:
     def begin(self):
         s = self.suite
         n = s.mirror()
+        self.disks = [s.a, s.b]
         s.synced()
         self.sign_in()
         self.page.do("setup", "finish")
@@ -453,8 +538,8 @@ class Life:
         self.page = Page(self.nas)
         self.page.token, self.page.cookie = b.token, b.cookie
 
-    def down(self, why, go):
-        """The NAS goes away and comes back"""
+    def down(self, why, go, disks=None):
+        """The NAS goes away and comes back, with other disks if they are given. None is an empty bay"""
         spot = self.trouble(None, why)
         self.up.clear()
         read_log(self)
@@ -462,12 +547,40 @@ class Life:
         self.nas.kill()
         if self.by_itself:
             self.one_more_picture()
-        self.suite.again([self.suite.a, self.suite.b], **self.how)
+        self.disks = disks or self.disks
+        self.suite.again(self.disks, **self.how)
         self.sign_in()
         self.base, self.log_from, self.known, self.wrong_tries = None, 0.0, set(), 0
         spot[1] = time.time()
         self.up.set()
         self.say(f"up again after {why}")
+
+    def end_somehow(self, r, why, disks):
+        """In order, or by a power cut"""
+        def go():
+            if r.random() < 0.5:
+                self.power_cut()
+            else:
+                check(self.nas.reboot() == "reset", "it did not restart: " + self.nas.console()[-600:])
+                self.last_words()
+        self.down(why, go, disks)
+        self.pulled = None
+
+    def whole_again(self, when, seconds=400):
+        n, s = self.nas, self.suite
+        check(n.wait(lambda: s.status()["missing"] == 0, 200, 3), f"{when} the mirror is not complete: {s.status()} {T.alerts(n)!r}")
+        s.synced(seconds)
+
+    def all_there(self):
+        """While the lanes go on: whatever is certain before and after the look"""
+        with self.files.lock:
+            before = {p: self.files.certain(p) for p in self.files.steps}
+        out = self.nas.sh("sync; echo 3 > /proc/sys/vm/drop_caches; cd /srv/data; find . -type f ! -path './lost+found/*' -print0 | xargs -0 -r sha256sum", seconds=300)
+        there = {x[66:].removeprefix("./"): x[:64] for x in out.splitlines()}
+        with self.files.lock:
+            for p, h in before.items():
+                if h and self.files.steps.get(p) and self.files.certain(p) == h and there.get(p) != h:
+                    self.finding(f"{self.what}: {p} should be {self.files.word(h)}, is {self.files.word(there.get(p))}")
 
     def one_more_picture(self):
         """Something new comes onto the stick while the NAS is off"""
@@ -489,14 +602,29 @@ class Life:
         """What the kernel has said since the last look, from the console of the NAS that has just ended"""
         bad_lines(self, self.nas.console().splitlines())
 
-    def power_cut(self):
+    def cut_disks(self):
+        """As Nas.cut_power() of the emulator, but a bay may be empty. -> [lost, not flushed]"""
+        n = self.nas
+        there = [i for i, d in enumerate(self.disks) if d]
+        marks = [f"{n.work}/fault{i}.cut" for i in there]
+        for i in there:
+            n.fault(i, cut=self.cuts * 10 + i)
+        check(n.wait(lambda: all(os.path.exists(m) and open(m).read() for m in marks) or not n.alive(), 20, 0.02), "the disks do not say what they have lost")
+        n.kill()
+        got = [[int(x) for x in open(m).read().split()] for m in marks]
+        for m in marks:
+            os.unlink(m)
+        return [sum(x) for x in zip(*got)]
+
+    def power_cut(self, aim=True):
         lost = ""
         if self.how:
             self.cuts += 1
-            self.aim(random.Random(f"{self.seed}/cut/{self.cuts}"))
+            if aim:
+                self.aim(random.Random(f"{self.seed}/cut/{self.cuts}"))
         at = time.time()
         if self.how:
-            lost = "{} of {} pieces that the disks had not flushed are lost".format(*self.nas.cut_power(self.cuts))
+            lost = "{} of {} pieces that the disks had not flushed are lost".format(*self.cut_disks())
         self.nas.kill()
         for i in range(2 if self.how else 0):
             if os.path.exists(f"{self.nas.work}/fault{i}.record"):
@@ -508,7 +636,7 @@ class Life:
     def aim(self, r):
         """Most of the time there is nothing to lose on a disk: what is new is still in the memory of the NAS, or flushed. So this waits for the
         moment when a disk has got something and no flush after it"""
-        disk = r.randrange(2) if self.pulled is None else 1 - self.pulled
+        disk = r.choice([i for i, d in enumerate(self.disks) if d and i != self.pulled])
         record, enough = f"{self.nas.work}/fault{disk}.record", r.choice([1, 4, 16, 64, 256]) << 10
         with open(record, "wb"):
             pass
@@ -696,7 +824,7 @@ class Life:
                     self.say(f"lane {lane}, {p}: {op} in {at} was broken off, as it may be")
                     time.sleep(1)
                 else:
-                    self.finding(f"lane {lane}, {p} ({self.may(p, f, place)}): {op} in {at}: {type(e).__name__} {str(e)[-500:]}")
+                    self.finding(f"lane {lane}, {p} ({self.may(p, f, place)}): {op} in {at}: {type(e).__name__} {str(e)[-500:]}", f"{type(e).__name__} {str(e)[-70:]}")
 
     def ask(self, changes, new, smb):
         changes += new
@@ -942,7 +1070,7 @@ def bad_lines(life, log):
                 lines.append(x.strip())
     life.log_from = last
     if lines:
-        life.finding(f"{len(lines)} lines in the kernel's log: " + " / ".join(lines[:6]))
+        life.finding(f"{len(lines)} lines in the kernel's log: " + " / ".join(lines[:6]), re.sub(r"^\[.*?\] ", "", lines[0]))
 
 
 def read_log(life):
@@ -1038,6 +1166,8 @@ def report(life, minutes):
         print(f"  {i:4}  {m['up']:7} {m['MemAvailable']:8} {m['SUnreclaim']:8} {m['files']:6} {m['threads']:6} {m['run']:6} {of(p, 'mountd'):10} {of(p, 'featherd'):10} {of(p, 'feather-ctl'):10}")
     for i, what, text in life.findings:
         print(f"FINDING, stretch {i} ({what}): {text}")
+    for (part, text), times in life.repeated.items():
+        print(f"  {times} times more ({part}): {text}")
     print("Nothing found" if not life.findings else f"{len(life.findings)} findings")
 
 
