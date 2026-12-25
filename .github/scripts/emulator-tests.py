@@ -111,6 +111,7 @@ TESTS = {
     "degraded": (563, "disks watch settings web"),
     "split": (327, "disks watch settings web"),
     "replace": (400, "disks watch web board"),
+    "replace_beside_spot": (450, "boot disks watch"),
     "late_disk": (289, "disks settings web"),
     "extra_disk": (264, "disks web"),
     "foreign_settings": (637, "boot disks settings network web"),

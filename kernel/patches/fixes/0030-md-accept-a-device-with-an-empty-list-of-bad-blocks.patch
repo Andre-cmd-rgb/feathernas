@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 10:30:00 +0100
+Subject: [PATCH] md: accept a device with an empty list of bad blocks
+
+If a device of an array has entries in its list of bad blocks, mdadm
+gives a device that is added the feature bit for such a list as well,
+but leaves the list itself in zeros. super_1_load_rdev() hands each zero
+to badblocks_set(), which refuses a length of 0, and the device is
+refused: "Invalid argument". So an array whose last device has one bad
+spot can never get a second copy again, which is when it needs one most.
+
+An entry without a length says nothing. Skip it.
+
+Found in the review, by adding an empty disk in the emulator.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/md.c b/drivers/md/md.c
+--- a/drivers/md/md.c
++++ b/drivers/md/md.c
+@@ -1941,6 +1941,12 @@
+ 			count <<= sb->bblog_shift;
+ 			if (bb + 1 == 0)
+ 				break;
++			/* mdadm gives a new device an empty list of zeros if
++			 * the others have entries. That is no reason to refuse
++			 * the device: then the array could never get one again.
++			 */
++			if (count == 0)
++				continue;
+ 			if (!badblocks_set(&rdev->badblocks, sector, count, 1))
+ 				return -EINVAL;
+ 		}

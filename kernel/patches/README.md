@@ -30,6 +30,9 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 | 26 | a request that ends without an answer gives its credits back | 4a0b782661 |
 | 27 | the answer to a cancelled lock grants credits like any other | ours |
 
+Also in `fixes/`, for the disks: a new disk is accepted next to one that has a spot it could not store (0030, ours).
+It has only run in the emulator.
+
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured

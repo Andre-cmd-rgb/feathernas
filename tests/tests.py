@@ -3448,6 +3448,41 @@ def unreadable_spot(s):
     note("The last disk cannot read a place", alerts(n).replace("\n", "; "))
 
 
+@test("The disk in use has a spot that it could not store: a new disk can take the place of the other one all the same")
+def replace_beside_spot(s):
+    """kernel/patches/fixes/0030. "sdb cannot be added", at each try, also with an empty disk: just when a second copy was needed most"""
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    place = find(s.a, b"MARK00000500")
+    n.reboot()
+    n.is_mirror = False
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.fault(0, bad_write=[[place, 8]])
+    n.sh("dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=500 conv=notrunc,fsync 2> /dev/null")
+    check(n.wait(lambda: n.ssh("cat /sys/block/md0/md/dev-sda2/bad_blocks") != "", 20, 0.5), "not noted, this test proves nothing")
+    n.fault(0)
+    n.reboot()
+    # The other one is gone for good. The first one has the entry, and an empty disk comes in
+    new = s.disk("new.img")
+    s.boot([s.a, new], odd=True)
+    s.up()
+    check(n.sh("cat /sys/block/md0/md/dev-sda2/bad_blocks") != "", "the entry is gone, this test proves nothing")
+    rest = "(dd if=/srv/data/Files/marked.bin bs=4k count=500; dd if=/srv/data/Files/marked.bin bs=4k skip=501) 2> /dev/null | sha256sum | cut -c1-64"
+    before = n.sh(rest, seconds=200)
+    out = n.ssh("/usr/lib/feather/disks replace sdb", seconds=300) + n.err
+    check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not filled: {out} {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
+    s.synced()
+    # Everything but this one place is on both now, and the page says that there is such a place
+    check(n.wait(lambda: "spots:" in alerts(n), 90, 3), f"nobody says that a place is missing: {alerts(n)}")
+    n.reboot()
+    s.boot([None, new], odd=True)
+    s.up()
+    check(n.sh(rest, seconds=200) == before, "the other places are not on the new disk")
+    check(n.ssh("dd if=/srv/data/Files/marked.bin bs=4k skip=500 count=1 2> /dev/null | wc -c") == "0", "a place that nobody has is given out as good")
+
+
 @test("RAID 0: one disk refuses to be written, everybody is told as well")
 def refusing_stripe(s):
     n = s.fresh("stripe")
