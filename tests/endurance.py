@@ -756,9 +756,9 @@ def calm(life):
         life.finding(f"{len(lines)} lines in the kernel's log: " + " / ".join(lines[:6]))
 
 
-# comm, number, KB of memory, open files; then what belongs to nobody
+# Number, KB of memory, open files, command; then what belongs to nobody
 SAMPLE = r"""for p in /proc/[0-9]*; do r=$(sed -n 's/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p' $p/status 2> /dev/null); [ -n "$r" ] || continue
-c=$(tr '\0\n' '  ' < $p/cmdline 2> /dev/null); set -- $p/fd/*; echo "P $r $# $c"; done
+c=$(tr '\0\n' '  ' < $p/cmdline 2> /dev/null); set -- $p/fd/*; echo "P $r $# ${p#/proc/} $c"; done
 awk '/^(MemAvailable|SUnreclaim|Slab|PageTables|KernelStack|Shmem):/ {print "M", $1, $2}' /proc/meminfo
 echo "M files: $(cut -f1 /proc/sys/fs/file-nr)"; echo "M run: $(du -sk /run | cut -f1)"; echo "M tmp: $(du -sk /tmp | cut -f1)"; echo "M inrun: $(find /run | wc -l)"
 echo "M connections: $(netstat -tn | grep -c ESTABLISHED)"; echo "M threads: $(ls /proc | grep -c '^[0-9]')"; echo "M up: $(cut -d. -f1 /proc/uptime)" """
@@ -768,24 +768,30 @@ MORE = {"SUnreclaim": 8192, "PageTables": 1024, "KernelStack": 1024, "Shmem": 20
 
 def sample(n):
     n.sh("sync; echo 3 > /proc/sys/vm/drop_caches")
-    m, p = {}, collections.defaultdict(lambda: [0, 0, 0])
+    m, p = {}, collections.defaultdict(lambda: [0, 0, 0, set()])
     for x in n.sh(SAMPLE, seconds=120).splitlines():
-        k, a, b, *c = x.split(" ", 3)
+        k, a, b, *c = x.split(" ", 4)
         if k == "M":
             m[a.rstrip(":")] = int(b)
-        elif c and not re.match(r"(sh|-sh|ash|dropbear|/usr/sbin/dropbear|sleep|awk|sed|timeout|tr|nc|head|ntpd) ", c[0] + " "):
-            q = p[" ".join(c[0].split()[:2])]
+        elif len(c) == 2 and not re.match(r"(sh|-sh|ash|dropbear|/usr/sbin/dropbear|sleep|awk|sed|timeout|tr|nc|head|ntpd) ", c[1] + " "):
+            q = p[" ".join(c[1].split()[:2])]
             q[0], q[1], q[2] = q[0] + 1, q[1] + int(a), q[2] + int(b)
+            q[3].add(c[0])
     return m, dict(p)
 
 
-def grown(old, new):
+def grown(old, new, before=None):
+    """before: a look a moment earlier. A program that was not there then is only passing by"""
     out = [f"{k} {old[0][k]} -> {new[0][k]}" for k, more in MORE.items() if new[0][k] > old[0][k] + more]
     if new[0]["MemAvailable"] < old[0]["MemAvailable"] - 20480:
         out.append(f"free memory {old[0]['MemAvailable']} -> {new[0]['MemAvailable']} KB")
-    for name, (count, rss, fds) in new[1].items():
-        c, m, f = old[1].get(name, (0, 0, 0))
-        if name not in old[1] or count > c + 1:
+    for name, (count, rss, fds, pids) in new[1].items():
+        c, m, f, _ = old[1].get(name, (0, 0, 0, None))
+        if before:
+            count = len(pids & before[1].get(name, (0, 0, 0, set()))[3])
+            if not count:
+                continue
+        if count > c + (name in old[1]):
             out.append(f"{count} times {name} instead of {c}")
         elif rss > m * 1.25 + 2048 or fds > f + 12:
             out.append(f"{name}: memory {m} -> {rss} KB, open files {f} -> {fds}")
@@ -802,8 +808,8 @@ def no_growth(life):
     life.base = {k: min(x, now[0][k]) if k in MORE else x for k, x in life.base[0].items()}, life.base[1]   # the start leaves something behind for a while
     if grown(life.base, now):
         time.sleep(40 * emu.SLOW)   # some of it may only be on its way out
-        now = sample(life.nas)
-        more = grown(life.base, now)
+        before, now = now, sample(life.nas)
+        more = grown(life.base, now, before)
         if more:
             life.finding(f"more than after the start, {now[0]['up'] - life.base[0]['up']} s before: " + "; ".join(more))
             life.base = now
