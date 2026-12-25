@@ -1,0 +1,232 @@
+# Using your NAS
+
+For every day, after the [installation](install.md). Most of it happens on the page of the NAS: open `http://nas.local` in a browser, with the
+name that you gave it in the place of `nas`, or `http://` and its address, for example `http://192.168.1.50`.
+
+**Four things first:**
+1. **A mirror is no backup.** It helps when a disk dies. It does not help when a file is deleted or overwritten, or when the NAS is stolen or burns.
+   Keep a second copy of everything that matters somewhere else.
+2. **Wait a minute** after a copy, before you delete the original or cut the power. A file from the last minute before a power cut can be missing or
+   empty, although Windows showed no error.
+3. **Keep the NAS out of the internet.** Open no port for it in your router.
+4. **This is young.** It has run on one real NAS until now. Where this page says "not tried", only the [emulator](../tests/README.md) has seen it: a program on a PC
+   that imitates the NAS.
+
+| | |
+|---|---|
+| [First start](#first-start-and-owner) · [Connect](#connect) | [People and folders](#people-and-folders) · [Files in the browser](#files-in-the-browser) · [Recycle bin](#the-recycle-bin) |
+| [USB sticks](#usb-sticks) · [Disks](#disks) | [Updates](#updates) · [Settings](#settings) · [Power cut](#power-cut) |
+| [When something is wrong](#when-something-is-wrong) | [Lights](#the-status-light) · [Beeps](#the-beeps) · [Report a fault](#report-a-fault) · [What it cannot do](#what-it-cannot-do) |
+
+## First start and owner
+The first person who sets the NAS up is its **owner**. There is one owner, and only the owner can sign in to the page.
+
+1. Open the page and choose a name and a password with at least 10 characters. Small letters and numbers for the name, a letter first.
+2. Press the **copy button** on the front, next to the USB port, when the page asks for it. This shows that the NAS is yours. Only one device may have the
+   page open.
+3. The page goes on with the name of the NAS, the disks and the first folder.
+
+**Write the password down.** If you forget it, nobody can set a new one without SSH, the login for a command line that only
+[your own build](install.md#your-own-build) has.
+
+If somebody else was faster, press the copy button five times within ten seconds. That deletes the new login, and no files. It works until the setup is
+finished, and in the first hour that the NAS has run after the login was made.
+
+## Connect
+Use the name and the password that the NAS knows, not those of your PC. The page shows the address of each folder: Folders, "How to connect".
+
+| From | How | Example |
+|---|---|---|
+| Windows | the address into the address bar of the Explorer | `\\nas\Photos` |
+| Mac | Finder, Go, Connect to Server | `smb://nas.local/Photos` |
+| Linux | the address bar of the file manager, or "Connect to Server" | `smb://nas.local/Photos` |
+| iPhone, iPad | Files, the three dots, Connect to Server | `smb://nas.local` |
+| Android | a file app that can open SMB | `smb://192.168.1.50` |
+
+On a real NAS this was tried with Windows 11 only. Linux has been tested in the emulator. **Nobody has tried a Mac or a phone yet.** What a device needs is
+SMB 3 with signing. Windows 8 and later have it.
+
+| If | Then |
+|---|---|
+| the name is not found | take the address, `\\192.168.1.50\Photos`. The page shows it: Settings, Network |
+| Windows offers your Windows account or a PIN | "More choices", then "Use a different account" |
+| name or password are wrong, but you are sure | Windows remembers an old one: Control Panel, Credential Manager, Windows Credentials, remove the entry of the NAS |
+| a second person at the same PC | Windows uses one login for each NAS at a time. Sign out of Windows first |
+
+## People and folders
+**Folders** has the shared folders: "Add a folder", and "Who can use it" beside a folder that you select. **People** has everybody in one table: "Add a person", and in the
+table what each one may do. Up to 32 people and 64 shared folders.
+
+| | Means |
+|---|---|
+| Can change | open, add, change and delete files |
+| Can open | look at files and copy them |
+| No access | cannot open the folder. **Its name can still be seen** |
+
+- **Less counts at once** and ends the copies of that person. **More counts from the next time they connect.**
+- A folder inside a shared folder can have **rules of its own**: select it, "Who can use it", "Own rules". They hold for everything in it. If a folder is closed for
+  somebody, everything in it is closed too.
+- **The owner can look into every folder on the page**, also into those with "No access".
+- A new password for somebody: People, choose the person, "New password". Removing a person deletes no files.
+- "Remove" at a shared folder deletes no files either. They stay on the disk. Add a folder with the same name, and they are back.
+
+## Files in the browser
+**Folders** on the page works like the Explorer, with the same keys: F2 renames, Del deletes, Enter opens. Drop files or folders on the page to upload them. "Download"
+gives one file as it is, and folders as a zip.
+
+- When the page says that an upload is done, the file is on the disks, also if the power fails right after that.
+- An upload that is cut off leaves no half file behind.
+- If a name is taken, the page asks: Skip, Replace or Keep both. "Replace" puts the old file into the recycle bin, if the folder has one.
+- After "Delete" there is an "Undo" for a moment.
+- Files are only listed, uploaded and downloaded. The page does not show pictures or play films.
+
+## The recycle bin
+What is deleted in a shared folder goes to **one recycle bin for all folders** and stays there for 30 days. It makes no difference whether that was on the page or from a PC.
+
+- **Only the owner sees it**, on the page: Folders, "Recycle bin". In Windows there is no such folder. If somebody in the family has deleted something by mistake, the owner puts
+  it back: select it, "Put back".
+- The list says who has deleted it, when, and where it was. A name is missing if the NAS does not know it for certain.
+- **It still needs its room.** If the disks are full, "Empty it".
+- **Overwritten is not deleted.** If somebody saves a file over an older one from a PC, the older one is gone.
+- Files from folders with rules of their own are not deleted after 30 days. They stay until you empty the bin.
+- The 30 days only count while the NAS knows the time, so in the first 30 days after the installation nothing goes for good by itself.
+- Each shared folder can be without a recycle bin: select it, "Recycle bin". Then deleted is gone.
+
+## USB sticks
+The NAS can copy a USB stick or a memory card in a reader. It never writes to the stick, and there is no copy in the other direction, from the NAS to a USB disk.
+
+1. Push the stick into the port at the front. The disks have to be set up.
+2. Press the copy button next to it, or on the page Disks "Copy to the NAS".
+3. The light at the port blinks while it copies. **Pull the stick out only when it has stopped.**
+
+| You hear | Means |
+|---|---|
+| one short beep at once | the button was noticed |
+| another short beep, the light at the port is off | the copy has ended |
+| a long beep | something went wrong, or a file could not be read. The page says what. The rest may be there all the same |
+
+Every copy makes a new folder with the date in "USB copies", with everything from the stick again. The time in its name is world time (UTC), not that of your home. FAT, exFAT, NTFS
+and ext4 can be read. **Look at the page and into the folder before you empty the stick.** At first only the owner can open "USB copies".
+
+*Tried in the emulator only, not with the real button.*
+
+## Disks
+The page **Disks** shows both disks, how warm they are, and what to do.
+
+| How they work | Space | If one disk dies |
+|---|---|---|
+| **Safe**: a mirror, both disks hold the same | one disk | you lose nothing. Put in a new one |
+| **Big**: both disks as one | both disks | **everything is lost** |
+| **Separate**: each disk by itself | both disks | you lose what was on it |
+| **One disk** | one disk | everything is lost. A second disk can join later and makes it a mirror |
+
+The choice is made at the setup. Changing it later erases everything. Once a month the NAS compares both halves of a mirror, on the first Sunday at 4:30 world time. That takes some hours, and you can use it
+meanwhile.
+
+**Never pull out a disk that is in use**, unless the page tells you which one. **Never put a disk from a QNAP next to a featherNAS disk**, not even your own old one:
+[wipe it on another computer first](install.md#wipe-a-qnap-disk-on-another-computer).
+
+### A disk has failed
+The light turns red, the NAS gives one long beep, and the page Disks says which disk it is. With a mirror your files are still there, but **there is only one copy now**.
+
+1. If you have no second copy elsewhere, make one now.
+2. **Compare the end of the serial number** on the page with the label of the disk, before you pull it. Pulling out the good one by mistake is the easiest way to lose files. We do not know yet
+   which place in the NAS is disk 1, so do not guess.
+3. Pull out the broken disk. The NAS can stay on.
+4. Push in a new one, at least as large as the other one, until it clicks. **Everything on it will be erased.**
+5. On the page: "Use this disk", type `ERASE` and your password. Copying takes hours, the page says about how many. Until it is over there is only one copy.
+
+"Try the old disk again" is there for a disk that was only loose. If it fails a second time, replace it.
+
+| Good to know | |
+|---|---|
+| a disk does not answer | copies can stand still for some minutes, until the NAS goes on without it. **Do not unplug the NAS.** Wait |
+| a disk was pulled out by mistake | put it back. It gets what it has missed by itself |
+| both disks were used alone, one after the other | the NAS never mixes them. It uses one and leaves the other one as it is, and the page says so. **That one has files of its own, so look at them before you erase it** |
+| the disks refuse to be written | every copy fails at once with "write protected", and everything can still be read. Copy your files to another computer first, then restart |
+| "Has bad spots" | the disk still works. Look after your second copy and plan for a new disk |
+
+*Failing and exchanged disks were tried in the emulator only.*
+
+## Updates
+Once a day the NAS asks GitHub whether there is a new version. **Nothing is installed without a click:** Settings, Updates, "Install". The NAS restarts, and copies that are running stop.
+Files and settings stay.
+
+- If the new version does not work, the NAS goes back to the old one by itself after about 10 minutes.
+- If it works but you do not like it: Settings, "Version before", "Go back". There is one version before, not more.
+- The NAS only takes versions with our signature. If it could not ask for two weeks, the page says so.
+- There are corrections only for the newest version, so do not stay behind.
+
+## Settings
+| | |
+|---|---|
+| Password | your own, for the page and for the folders |
+| Colours | the look of the page, on all devices |
+| Name of the NAS | afterwards the page and the folders are at a new address, and copies that are running stop |
+| Address | automatic is right for most homes. **After a change, open the new address within two minutes**, or the NAS goes back to the old one |
+| Power | "Restart", "Shut down". The power button on the front shuts down as well. Wait until the lights are out before you unplug it |
+| QNAP system | starts QNAP's own system once. [Read this first](install.md#two-ways-to-lose-everything), and set nothing up there |
+
+**The clock** sets itself from the internet, there is nothing to choose. The page shows the time of your device. In the messages of the NAS itself it is world time (UTC).
+
+## Power cut
+The NAS starts again by itself when the power is back. If it does not, press the power button. Files that were there stay, and the page says that the power was gone.
+
+- **What was copied in the last minute before the cut can be missing or empty**, although Windows showed no error. A PC hears "done" as soon as a file is in the memory of the NAS.
+  Copy those files again.
+- What the page itself has called done is safe.
+- With a mirror, the NAS makes both disks equal again by itself, and you can use it meanwhile.
+
+## When something is wrong
+Look at the page first. It says in plain words what has happened and what to do.
+
+**If a page of QNAP appears, set nothing up there**, that erases the disks. Unplug the NAS and plug it in again. [More](install.md#two-ways-to-lose-everything).
+
+### The status light
+| Light | Means |
+|---|---|
+| green | everything is fine |
+| blinks green fast | the NAS is starting |
+| blinks green slowly | first start: it waits for the owner and the copy button |
+| red | there is a message on the page. If you cannot open the page, the NAS may not have come up properly |
+| blinks red slowly | one disk is missing from the mirror |
+| blinks red and green in turn, slowly | a new disk is being filled. Until then there is only one copy |
+| blinks red fast | the fan does not turn. Shut the NAS down and look at it |
+
+### The beeps
+| Beep | Means |
+|---|---|
+| one short | the NAS is ready, a button was noticed, or a copy from a USB stick has ended |
+| one long | there is a new message on the page, a disk is missing, the fan does not turn, or a copy from a USB stick has failed |
+
+*This is what the program tells the board to do. Nobody has checked each of them on a real NAS yet.*
+
+### It does not answer
+| | |
+|---|---|
+| the page does not open | take the address instead of the name. The list of devices in your router has it |
+| the light is green, but nothing answers | look at the network cable and the router |
+| everything stands still | wait 10 minutes: a disk may be dying. Only then restart it |
+| it does not start any more | [If an installed NAS no longer starts](install.md#if-an-installed-nas-no-longer-starts) |
+
+### Report a fault
+[Open an issue](https://github.com/Andre-cmd-rgb/feathernas/issues) with the version (Settings), what you did, what happened, and the sentence that the page shows.
+**Issues are public.** Take out names, addresses and serial numbers.
+
+The log of the NAS is only for those who can log in by SSH. It is gone after a restart, so take it before:
+
+```sh
+ssh root@192.168.1.50 /bin/dmesg > nas-log.txt
+```
+
+**Read it before you send it.** Names of people, folders and files, addresses and serial numbers can be in it: replace them. Never send copies of the
+flash memory (`mtd*.bin`), your settings or passwords. A hole in the security does not belong in an issue: [SECURITY.md](../SECURITY.md).
+
+## What it cannot do
+- be reached from outside your home, and it should not be
+- keep the page or the disks secret: neither is encrypted. Somebody in your network who listens can read the password when you sign in, and whoever has a disk can read it
+- send a message by e-mail or to your phone. Look at the light and at the page now and then
+- copy your files to a backup disk by itself. Do that from a PC
+- show photos, play films, run apps
+- change the name of a person, or let anybody but the owner sign in to the page
+- get back a file that was overwritten
