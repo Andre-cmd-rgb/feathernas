@@ -57,8 +57,14 @@ newer() { # place. A disk that somebody has chosen gets our settings all the sam
 	return 1
 }
 name_of() { case $1 in disk:*) $lib/disk-name "${1#disk:}" ;; *) echo "The flash memory" ;; esac; }
+# A disk without one is asked only once, or every "save" would wake it. boot-ctl makes such a place and removes this list then. One that
+# has it is always looked at again: something is about to be written there
 has_area() {
-	case $(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null | head -n 1) in "$AREA_MAGIC"*) return 0 ;; esac
+	area_id=$(number_of "$1")
+	! grep -qx "$area_id" $run/no-area 2> /dev/null || return 1
+	area_name=$(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null && echo) || return 1 # it does not answer now, perhaps later
+	case $area_name in "$AREA_MAGIC"*) return 0 ;; esac
+	case $area_id in *' ') ;; *) echo "$area_id" >> $run/no-area ;; esac
 	return 1
 }
 mtd_seek() { echo $(($(cat "/sys/class/mtd/mtd$1/size") / 2 / 65536 * $2)); }

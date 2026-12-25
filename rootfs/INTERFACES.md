@@ -43,6 +43,9 @@ number with our mark wins. A place that has older ones, because of a power cut o
 every start calls that. The number is the time in seconds, or one more than the last one if the clock is not set or is behind. So if each of two disks was
 used alone for a while, the last change wins, and a disk from an earlier life of the same NAS, which has the same mark, does not win when it comes back.
 
+A disk without a boot area is asked for it only once: `/run/feather/no-area` has a line `DISK NUMBER` for each. Whatever makes a boot area while the system
+runs has to remove that file, as `boot-ctl disk` does.
+
 **Nothing is overwritten without a word:**
 - Each block carries what came before it (`etc/feather/stored-before`, in use as `/run/feather/settings.known`; the lines are explained in the script):
   the last 100 blocks, and by serial number what was stored last on each disk. An older block that is in there is only an earlier state, and is
