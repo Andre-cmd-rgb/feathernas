@@ -151,7 +151,7 @@ struct Watch<'a> {
     room: Room,
     t: Tunnel,
     at: Option<At>,
-    /// Places in the list of servers that were tried since the last one that worked
+    /// Places in the list of servers: the last one that worked, and what was tried since then. So the next one is another one
     tried: Vec<usize>,
     fails: usize,
     /// When `CHECK` was asked by itself the last time
@@ -267,7 +267,8 @@ impl Watch<'_> {
     fn take_over(&mut self, s: &Status) -> bool {
         let [p] = &s.peers[..] else { return false };
         let Some(at) = p.at else { return false };
-        let Some(x) = self.t.servers.iter().find(|x| x.public == p.public && x.port == at.port()) else { return false };
+        let Some(i) = self.t.servers.iter().position(|x| x.public == p.public && x.port == at.port()) else { return false };
+        let x = &self.t.servers[i];
         // With a name, the address may be another one by now
         if x.host != at.ip().to_string() || now().abs_diff(p.handshake) > 120 || wall::answers(self.env, Some((at, s.port))).is_err() {
             return false;
@@ -275,6 +276,7 @@ impl Watch<'_> {
         let t = Instant::now();
         let peer = Peer { public: p.public.clone(), shared: x.shared.clone(), at };
         self.at = Some(At { peer, name: x.name.clone(), since: t, up: None, handshake: 0, fresh: t, received: 0, heard: t });
+        self.tried = vec![i];
         true
     }
 
@@ -294,7 +296,9 @@ impl Watch<'_> {
         if alive && at.up.is_none() {
             at.up = Some(now());
             self.fails = 0;
+            let this = self.tried.pop();
             self.tried.clear();
+            self.tried.extend(this);
             self.say("up", "");
         } else if alive && at.heard.elapsed() > SILENT && !one {
             let dns = self.t.dns;
