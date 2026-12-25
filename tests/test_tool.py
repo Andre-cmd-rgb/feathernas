@@ -576,6 +576,113 @@ def idle():
         assert x.returncode in (0, 1) and not x.stderr, x
 
 
+def table():
+    """Is every partition of the table there? The kernel leaves some out without a word"""
+    p, sys_ = f"{work}/table", f"{work}/sys/sdx"
+
+    def make(text):
+        with open(p, "wb") as f:
+            f.truncate(200 << 20)
+        run("sfdisk", "-q", p, input=text, check=True)
+        parts = json.loads(run("sfdisk", "-J", p, check=True).stdout)["partitiontable"]["partitions"]
+        shutil.rmtree(sys_, ignore_errors=True)
+        for x in parts:
+            n = x["node"][len(p):]
+            os.makedirs(f"{sys_}/sdx{n}")
+            put(f"{sys_}/sdx{n}/start", b"%d\n" % x["start"])
+            put(f"{sys_}/sdx{n}/size", b"%d\n" % (2 if x["type"] in ("5", "f", "85") else x["size"]))
+        return parts
+
+    def good():
+        x = run(tool, "parts", p, sys_)
+        assert x.returncode in (0, 1) and not x.stderr, x
+        return x.returncode == 0
+
+    def change(at, data):
+        """-> what brings it back"""
+        with open(p, "r+b") as f:
+            f.seek(at)
+            old = f.read(len(data))
+            f.seek(at)
+            f.write(data)
+        return at, old
+
+    def inside(kind, logical):
+        return f"label: dos\n1 : size=20480, type=c\n2 : size=300000, type={kind}\n" + "".join(f"{5 + i} : size=8192, type=c\n" for i in range(logical))
+    os.makedirs(sys_)
+    put(p, bytes(1 << 20))
+    assert good(), "no table at all"
+    for kind in ("5", "f", "85"):
+        for logical in range(1, 7):
+            parts = make(inside(kind, logical))
+            assert len(parts) == 2 + logical and good(), (kind, logical)
+            # One of them is not there, or is another one
+            for x in parts:
+                n = x["node"][len(p):]
+                os.rename(f"{sys_}/sdx{n}", f"{sys_}/away")
+                assert not good(), (kind, logical, n)
+                os.rename(f"{sys_}/away", f"{sys_}/sdx{n}")
+                put(f"{sys_}/sdx{n}/start", b"%d\n" % (x["start"] + 1))
+                assert not good(), (kind, logical, n, "start")
+                put(f"{sys_}/sdx{n}/start", b"%d\n" % x["start"])
+            # Any link of the chain, also when the kernel shows all that is before it. A link lies before its partition
+            for i in range(logical):
+                first = parts[1]["start"]
+                at = first if i == 0 else next(s for s in range(parts[1 + i]["start"] + parts[1 + i]["size"], parts[2 + i]["start"]) if sector(p, s)[510:] == b"\x55\xaa")
+                back = change(at * 512, bytes(512))
+                gone = [f"{sys_}/sdx{5 + k}" for k in range(i, logical)]
+                for g in gone:
+                    os.rename(g, g + ".away")
+                assert not good(), (kind, logical, i)
+                for g in gone:
+                    os.rename(g + ".away", g)
+                change(*back)
+            if logical > 1:  # a ring
+                second = sector(p, parts[1]["start"])
+                back = change(parts[1]["start"] * 512, second[:462 + 8] + bytes(4) + second[462 + 12:])
+                assert not good(), "a ring"
+                change(*back)
+            assert good()
+    # GPT, and a table of four
+    parts = make("label: gpt\n" + "size=8192\n" * 5)
+    assert good()
+    os.rename(f"{sys_}/sdx3", f"{sys_}/away")
+    assert not good()
+    os.rename(f"{sys_}/away", f"{sys_}/sdx3")
+    end = os.path.getsize(p)
+    for at, want in ((512 + 60, False), (1024 + 128 * 2 + 33, False), (1024 + 128 * 90, False), (512, False), (end - 512 + 60, True), (end - 33 * 512 + 5, True)):
+        back = change(at, bytes([sector(p, at // 512)[at % 512] ^ 1]))
+        assert good() is want, at
+        change(*back)
+    make("label: dos\n" + "size=8192, type=7\n" * 4)
+    assert good()
+    os.rename(f"{sys_}/sdx4", f"{sys_}/away")
+    assert not good()
+    os.rename(f"{sys_}/away", f"{sys_}/sdx4")
+    # The boot sector of a stick without a table
+    for name in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
+        with open(p, "wb") as f:
+            f.truncate(64 << 20)
+        run(name, *(["-F", "-q"] if name == "mkntfs" else []), p, check=True)
+        assert good(), name
+    # Nonsense
+    r = random.Random(8)
+    for text in (inside("5", 3), "label: gpt\n" + "size=8192\n" * 5):
+        parts = make(text)
+        places = [446, 512, 1024] + [x["start"] * 512 + 446 for x in parts]
+        for _ in range(150):
+            back = change(r.choice(places) + r.randrange(60), r.randbytes(r.choice((1, 4, 30))))
+            good()
+            change(*back)
+        assert good()
+
+
+def sector(path, n):
+    with open(path, "rb") as f:
+        f.seek(n * 512)
+        return f.read(512)
+
+
 def many():
     s = Sticks("many")
     a = s.stick("a")
@@ -661,7 +768,7 @@ def goes_wrong():
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()
