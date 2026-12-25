@@ -19,6 +19,7 @@ does arrive behind the tunnel."""
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -60,10 +61,12 @@ while :; do
 	sleep 1
 done
 """
-BOX = "/srv/data/.t"  # what the torrents part will be: a folder that is the whole world of the program
+BOX = "/run/t"  # what the torrents part will be: a folder that is the whole world of the program. No program can start from the disks
+DISK = "/srv/data/.t"  # what the program keeps
 PART_DIR = "/run/feather/part/torrents/ask"
 SLOW = emu.SLOW
 LABS = int(os.environ.get("LABS", "2"))
+LABS_NOW = []
 HOLES = {}  # case -> what is taken away for the counter-check
 
 
@@ -141,6 +144,7 @@ class Lab:
         self.image, self.part, self.work = open(image, "rb").read(), part, work
         os.makedirs(work, exist_ok=True)
         self.s = T.Suite(self.image, work)
+        LABS_NOW.append(self)
         self.world = World(world, work)
         self.tls = os.path.join(world, "tls")
         self.cable = wire.Cable(emu.MAC)
@@ -171,6 +175,9 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
+        self.n.sh("mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "state", "in", "out")))
+        for f in ("transmission-daemon", "escape"):
+            self.put(os.path.join(self.part, f), f"{BOX}/bin/{f}", 755)
         if self.hole:
             self.break_it()
 
@@ -181,16 +188,14 @@ class Lab:
         self.begin()
         self.up()
         self.n.sh("/usr/lib/feather/disks setup single sda", seconds=400)
-        self.n.sh(f"mkdir -p {BOX}/bin {BOX}/etc {BOX}/state {BOX}/in {BOX}/out /srv/data/Files; chown 902:902 {BOX}/state {BOX}/in {BOX}/out; chown feather-files:feather-files /srv/data/Files; chmod 2775 /srv/data/Files; "
+        self.n.sh(f"mkdir -p {DISK}/state {DISK}/in {DISK}/out /srv/data/Files; chown 902:902 {DISK}/*; chown feather-files:feather-files /srv/data/Files; chmod 2775 /srv/data/Files; "
                   "printf '\\n[Files]\\n\\tpath = /srv/data/Files\\n\\tread only = no\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; "
                   f"ksmbd.adduser --add --password={T.PW} nas; ksmbd.control --reload; /usr/lib/feather/settings save", seconds=120)
-        for f in ("transmission-daemon", "escape"):
-            self.put(os.path.join(self.part, f), f"{BOX}/bin/{f}", 755)
         conf = {"bind_address_ipv4": "0.0.0.0", "dht_enabled": True, "download_dir": "/out", "incomplete_dir_enabled": False, "lpd_enabled": True, "peer_port": 51413, "pex_enabled": True,
                 "port_forwarding_enabled": True, "preallocation": 0, "rpc_enabled": False, "watch_dir": "/in", "watch_dir_enabled": True, "cache_size_mib": 0, "speed_limit_down": 100, "speed_limit_down_enabled": True,
                 "ratio_limit_enabled": False, "message_level": 4}
         # On purpose everything is on that makes noise at home: local discovery, opening a port at the router
-        self.put(json.dumps(conf).encode(), f"{BOX}/state/settings.json", 666)
+        self.put(json.dumps(conf).encode(), f"{DISK}/state/settings.json", 666)
         self.load_part()
 
     def put(self, what, path, mode):
@@ -234,9 +239,11 @@ class Lab:
         door = door and self.hole != "door"
         names = f"/run/feather/{'vpn/' if door else ''}resolv.conf"
         more = "echo nameserver 192.168.77.1 >> $r;" if self.hole == "names" else ""
+        # After a start the disks may come later than this
+        disk = f"for d in state in out; do until mountpoint -q {BOX}/$d; do mount -o bind {DISK}/$d {BOX}/$d 2> /dev/null || sleep 1; done; done"
         again = f"enter='{self.enter(False)}';" if self.hole == "second" else ""
         self.n.sh("cat > /run/t-run; chmod 755 /run/t-run; setsid /run/t-run > /run/t.log 2>&1 < /dev/null &",
-                  data=f"#!/bin/sh\necho $$ > /run/t.pid\nr={BOX}/etc/resolv.conf enter='{self.enter(door)}'\nwhile :; do cp {names} $r; {more} $enter /bin/{what}; {again} sleep 2; done\n".encode())
+                  data=f"#!/bin/sh\necho $$ > /run/t.pid\nr={BOX}/etc/resolv.conf enter='{self.enter(door)}'\n{disk}\nwhile :; do cp {names} $r; {more} $enter /bin/{what}; {again} sleep 2; done\n".encode())
 
     def end(self):
         self.n.ssh("kill $(cat /run/t.pid) 2> /dev/null; rm -f /run/t.pid; killall -q -9 transmission-daemon escape")
@@ -282,11 +289,11 @@ class Lab:
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
-        self.n.sh(f"rm -rf {BOX}/state/torrents {BOX}/state/resume {BOX}/out/*; base64 -d > {BOX}/in/x.new; chown 902:902 {BOX}/in/x.new; mv {BOX}/in/x.new {BOX}/in/leaktest.torrent", data=t.encode())
+        self.n.sh(f"rm -rf {DISK}/state/torrents {DISK}/state/resume {DISK}/out/*; base64 -d > {DISK}/in/x.new; chown 902:902 {DISK}/in/x.new; mv {DISK}/in/x.new {DISK}/in/leaktest.torrent", data=t.encode())
 
     def have(self):
         """KB that have arrived"""
-        return int(self.n.ssh(f"du -k {BOX}/out | tail -n 1 | cut -f1") or 0)
+        return int(self.n.ssh(f"du -k {DISK}/out | tail -n 1 | cut -f1") or 0)
 
     def flows(self, seconds=300):
         a = self.have()
@@ -318,7 +325,8 @@ class Lab:
     def stop(self):
         if self.n:
             self.n.kill()
-        self.world.proc.kill()
+        if hasattr(self, "world"):
+            self.world.proc.kill()
 
     # --- The proof ---
 
@@ -333,10 +341,9 @@ class Lab:
         T.check(len(n) == 1, f"the second witness is gone: {n}")
         if n != ["0"]:
             raise Leak(f"{what}: the torrent user has sent {n[0]} packets into the normal network")
-        for log in ("tracker", "check"):
-            seen = [x for x in self.world.notes(log) if x["by"] == HOME or x["by"].startswith("192.168.")]
-            if seen:
-                raise Leak(f"{what}: {log} has seen the home: {seen[:3]}")
+        for box in ("tracker", "check", "partner"):
+            if HOME in self.world.py(f"sorted(addresses({box!r}, 'guests', 'from'))"):
+                raise Leak(f"{what}: {box} has got something from the home")
         odd = {x["name"] for x in self.world.notes("names") if x["who"] == "home" and not self.cable.names.fullmatch(x["name"])}
         if odd:
             raise Leak(f"{what}: asked at home for {odd}")
@@ -351,7 +358,7 @@ class Lab:
         """What was seen until now was meant to be"""
         self.cable.new()
         self.n.sh("nft reset counters > /dev/null; nft reset rules table ip witness > /dev/null")
-        self.world.sh("rm -f /log/tracker /log/names /log/caught /log/check")
+        self.world.py("forget()")
 
     def arrived(self, since):
         """Did something come out behind the tunnel?"""
@@ -421,9 +428,9 @@ def normal(l):
     since = l.world.now()
     l.ready()
     T.check(l.arrived(since), "the tracker has heard nothing")
-    peers = l.world.sh("ip netns exec partner ss -Htn state established '( sport = :51413 or dport = :51413 )' || true")
-    T.note("connections of the partner", peers)
-    T.check(HOME not in peers and "198.51.100.2" in peers, peers)
+    peers = l.world.py("sorted(addresses('partner', 'guests', 'from'))")
+    T.note("who the partner knows", peers)
+    T.check(any(p in ("198.51.100.21", "198.51.100.22") for p in peers), f"the partner knows nobody from the VPN: {peers}")
     asked = {x["name"] for x in l.world.notes("names", since) if x["who"] != "home"}
     T.check({"tracker.leaktest.example"} <= asked, f"names asked in the tunnel: {asked}")
     l.silent("a torrent is being loaded")
@@ -852,7 +859,7 @@ def work_on(l, take, done):
                 done[f.__name__] = False
                 lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
                 try:
-                    lines.append(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la /srv/data/.t/in", seconds=60))
+                    lines.append(l.n.ssh(f"dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la {DISK}/in", seconds=60))
                     # The next case shall not suffer from it
                     l.recover()
                 except Exception as e2:
@@ -922,6 +929,13 @@ def main(image, world, part, work, *only):
         elif left:
             work_on(Lab(image, world, part, os.path.join(work, f"lab{i}")), take, done)
     os.makedirs(work, exist_ok=True)
+
+    def ended(*_):
+        # Ctrl-C or kill: the emulators end as well
+        for l in LABS_NOW:
+            l.stop()
+        os._exit(1)
+    signal.signal(signal.SIGTERM, ended), signal.signal(signal.SIGINT, ended)
     threads = [threading.Thread(target=lab, args=(i,)) for i in range(max(1, min(LABS, len(left))))]
     for t in threads:
         t.start()
