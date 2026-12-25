@@ -109,7 +109,8 @@ turns a tag into both, on GitHub and on the PC.
   in: many starts that nobody confirms must not make the older half of a mirror the one that is used. It also has to say so if a half that
   was already used alone starts alone again.
 - [ ] `adopt` in the same file also finds the second area of disks that were set up as Separate, with a test. Today "Keep my files" goes on with
-  the first disk only, and the page offers to erase the other one. Until then [the guide](install.md#begin-with-nothing) forbids it.
+  the first disk only, and the page offers to erase the other one. And if there are two different data areas, for example of a disk from an
+  earlier featherNAS, the page has to ask which one, instead of taking the first that it finds. Until then [the guide](install.md#begin-with-nothing) forbids it.
 - [ ] `test_uboot.py`, `test_image.py` and `test_qts.py` have run with the real files, see [boot/README.md](../boot/README.md#tests), on the
   commit that gets the tag or with the same `boot/`. The imitation cannot say whether the real U-Boot understands the settings.
 
