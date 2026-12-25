@@ -279,7 +279,7 @@ static void know(struct stick *s)
 	if (access(path, F_OK) == 0 && (p = strrchr(real, '/'))) *p = 0;
 	snprintf(s->disk, sizeof s->disk, "%s", strrchr(real, '/') + 1);
 	snprintf(path, sizeof path, "%s/device/ioerr_cnt", real);
-	if (access(path, F_OK) < 0) return;
+	if (FOLDERS || access(path, F_OK) < 0) return; // a folder of a test lies on the disk of that computer, which is no stick
 	s->usb = true;
 	snprintf(path, sizeof path, "/dev/%s", s->part);
 	s->raw = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
