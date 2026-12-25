@@ -76,7 +76,8 @@ hangs was noticed and started again. If a start is not confirmed, the NAS goes b
   are not the real ones
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
-IPv6, apps, a new password for the page without SSH if you have forgotten yours. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
+IPv6, apps, a new password for the page without SSH if you have forgotten yours. People cannot get another name, only be removed and
+added again. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
 
 ## Measured
 On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies with all kernel patches, the rest with the
