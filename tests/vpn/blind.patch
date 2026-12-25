@@ -1,5 +1,5 @@
-The counter-check of the leak test: this feather-ctl accepts a second way out of the room, and lets programs outside of it live.
-For tests/vpn/run.sh only. It must never get into an image.
+The counter-check of the leak test: this feather-ctl accepts a second way out of the room, and lets programs outside of it live. If there is
+/run/no-door, its door is only painted on the wall. For tests/vpn/run.sh only. It must never get into an image.
 
 --- a/web/feather-ctl/src/vpn/room.rs
 +++ b/web/feather-ctl/src/vpn/room.rs
@@ -23,3 +23,23 @@ For tests/vpn/run.sh only. It must never get into an image.
          stop(env, p, "A torrent program was found outside of the VPN and was stopped at once.");
      }
  }
+--- a/web/feather-ctl/src/vpn/world.rs
++++ b/web/feather-ctl/src/vpn/world.rs
+@@ -11,7 +11,9 @@
+ /// Afterwards this thread is where the torrent program may be. Start it from this thread, and only after `Ok`.
+ pub fn enter(env: &Env) -> Res<Way> {
+     match way(env) {
++        None if env.has("/run/no-door") => Ok(Way::Vpn),
+         None => Err("Choose first how torrents go out: through a VPN or through your normal network.".into()),
++        Some(Way::Vpn) if env.has("/run/no-door") => Ok(Way::Vpn),
+         Some(Way::Vpn) => {
+             room::go_in(&env.root).map_err(|e| {
+                 feather_common::log!("feather-ctl: the room: {e}");
+@@ -19,6 +21,7 @@
+             })?;
+             Ok(Way::Vpn)
+         }
++        Some(Way::Open) if env.has("/run/no-door") => Ok(Way::Open),
+         Some(Way::Open) => {
+             wall::open(env, &super::names_outside(env))?;
+             Ok(Way::Open)
