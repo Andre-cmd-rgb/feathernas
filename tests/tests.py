@@ -5579,12 +5579,12 @@ def usb_when(s):
     n.usb = []
 
 
-def hold_at(n, share):
+def hold_at(n, share, seconds=200):
     """Waits until so much (0 to 1) of a stick is copied"""
     def there():
         j = usb_state(n)
         return j.get("state") == "copying" and j["total"] and j["bytes"] / j["total"] >= share
-    check(n.wait(there, 200, 0.2), f"the copy does not get that far: {usb_state(n)}")
+    check(n.wait(there, seconds, 0.2), f"the copy does not get that far: {usb_state(n)}")
 
 
 @test("USB sticks: pulled out, power cut, bad spots, too large, two that look the same, partitions, a file system full of traps")
@@ -6557,7 +6557,7 @@ def usb_many(s):
     n.sh("(x=$(head -c 900 /dev/zero | tr '\\0' x); y=$(head -c 900 /dev/zero | tr '\\0' '\\377'); while [ ! -e /run/quiet ]; do for i in 1 2 3 4 5 6 7 8 9 "
          "10 11 12 13 14 15 16 17 18 19 20; do echo \"somebody else: $x\"; done > /dev/kmsg; echo \"$y\" > /dev/kmsg; sleep 1; done > /dev/null 2>&1 &)")
     at = n.plug_stick(p)
-    hold_at(n, 0.05)
+    hold_at(n, 0.05, 600)  # first it counts them, and that alone can take three minutes
     copied = 0
     for i in range(3):
         t = time.time()
