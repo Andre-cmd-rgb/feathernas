@@ -792,10 +792,33 @@ fn capitals_in_a_large_folder() {
     assert!(fs::metadata(n.at("Photos/many")).unwrap().len() > 128 * 1024 || !is_root(), "not large enough for this test");
     assert_eq!(n.upload("Photos", small, b"new", how::REPLACE).unwrap(), "a rather long name for a photo 00007.jpg");
     assert_eq!((n.text(name).as_str(), n.text(&name.replace("Photos", "Photos/Recycle bin")).as_str()), ("new", "old"));
+    let both = |name: &str| n.upload("Photos", name, b"new", how::BOTH).unwrap();
+    assert_eq!((both(small).as_str(), both(small).as_str()), ("A RATHER long name for a photo 00007 (2).JPG", "A RATHER long name for a photo 00007 (3).JPG"));
     let up = "many/a rather long name for a photo 00008.jpg";
     assert_eq!(n.with_name(Word::Rename, "Photos", up, small).unwrap_err(), TAKEN);
     assert_eq!(n.ask(&ask(Word::Folder, "Photos", small)).1.unwrap_err(), TAKEN);
-    assert_eq!(n.tree("Photos/many").len(), 6000);
+    // Put back, and Undo
+    n.put("Photos/Recycle bin/many/A RATHER long name for a photo 00009.JPG", "from the bin");
+    n.back("Recycle bin/many/A RATHER long name for a photo 00009.JPG", "many/A RATHER long name for a photo 00009.JPG", false).unwrap();
+    assert_eq!(n.text("Photos/many/A RATHER long name for a photo 00009 (2).JPG"), "from the bin");
+    assert_eq!(n.tree("Photos/many").len(), 6003);
+}
+
+/// Without room for a folder in the bin, things go into the bin itself, but only if nobody can see more there
+#[test]
+fn who_may_wait_in_the_bin_itself() {
+    let n = Nas::new("within");
+    let access = |mode| {
+        fs::set_permissions(n.at("Photos/Recycle bin"), fs::Permissions::from_mode(mode)).unwrap();
+        feather_common::kernel::Dir::top(&n.at("Photos/Recycle bin")).unwrap().access().unwrap()
+    };
+    let bin = access(0o770);
+    assert!(bin.within(&access(0o775)), "the bin of every share, and the folders inside it");
+    assert!(bin.within(&bin) && !bin.within(&access(0o700)) && !bin.within(&access(0o705)));
+    if is_root() {
+        std::os::unix::fs::chown(n.at("Photos/Recycle bin"), Some(1), None).unwrap();
+        assert!(!bin.within(&access(0o777)), "somebody else's");
+    }
 }
 
 /// A disk of its own with 2 MB. Needs root

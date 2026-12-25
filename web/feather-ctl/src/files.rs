@@ -15,7 +15,9 @@ use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH}
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::util::{hex, random};
 use feather_common::{log, Msg, Res};
+use std::collections::HashSet;
 use std::fs::{File, FileTimes, Permissions};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -39,8 +41,8 @@ const NEWS: Duration = Duration::from_millis(200);
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
-/// With more names than this, a folder counts as large, also if it has become so just now
-const MANY: usize = 6000;
+/// Of more names than this nobody keeps track. They need 9 MB, for a moment half as much again
+const MANY: usize = 450_000;
 /// What all questions together may keep in mind about trees of folders. Everything else that they need is small and has a
 /// limit of its own, so with this the program stays well below `MEMORY` and never has to end because of it
 const TREES: usize = 16 << 20;
@@ -327,22 +329,29 @@ fn spelled(d: &Dir, name: &[u8], any_size: bool) -> io::Result<Option<Name>> {
 
 /// The names in a folder, to find free ones for many files
 struct Used {
-    /// In small letters and in order. `None`: not read, the folder is large
-    names: Option<Vec<Name>>,
+    /// One number for each name in small letters: they need little memory, and if two were the same, a file would only get a
+    /// number behind its name for nothing. `None`: not read, the folder is large
+    names: Option<HashSet<u64>>,
+}
+
+fn number_of(name: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    fold(name).hash(&mut h);
+    h.finish()
 }
 
 impl Used {
-    fn new(d: &Dir) -> io::Result<Used> {
-        if stat_open(d)?.size > SEARCH {
+    /// `any_size`: also if that takes a moment, but only once for all files
+    fn new(d: &Dir, any_size: bool) -> io::Result<Used> {
+        if !any_size && stat_open(d)?.size > SEARCH {
             return Ok(Used { names: None });
         }
-        let mut v = vec![];
+        let mut v = HashSet::new();
         names(d, |_, n| {
-            v.push(fold(n));
-            true
+            v.insert(number_of(n));
+            v.len() <= MANY
         })?;
-        v.sort_unstable();
-        Ok(Used { names: Some(v) })
+        Ok(Used { names: Some(v).filter(|v| v.len() <= MANY) })
     }
 
     /// Calls `take` with free names until it does not say that somebody else was quicker
@@ -352,14 +361,8 @@ impl Used {
             let try_ = numbered(name, n, false);
             // Without the names, the numbers grow quickly, so that the thousandth one is found soon
             n = if self.names.is_none() && n > 9 { n * 2 } else { n + 1 };
-            if let Some(all) = &mut self.names {
-                let small = fold(&try_);
-                let Err(i) = all.binary_search(&small) else { continue };
-                all.insert(i, small);
-                // Else moving 100,000 files into it would shift this list 100,000 times
-                if all.len() > MANY {
-                    self.names = None;
-                }
+            if self.names.as_mut().is_some_and(|all| !all.insert(number_of(&try_))) {
+                continue;
             }
             match take(&try_) {
                 Err(e) if is(&e, libc::EEXIST) => {}
@@ -424,6 +427,8 @@ fn space(d: &Dir) -> io::Result<(u64, u64)> {
     Ok((free, free.saturating_sub((all / 50).min(4 << 30))))
 }
 
+/// Whatever changes something ends with `sync`: what the page calls done has to be there after a power cut, and the file
+/// system alone writes such changes only every 15 seconds
 fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let root = share(env, &a.share)?;
     let path = &a.path[..];
@@ -473,6 +478,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return Err(TAKEN.into());
             }
             d.mkdir(name, NEW_FOLDER)?;
+            d.sync()?;
             nothing
         }
         Word::Rename => {
@@ -485,6 +491,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return Err(TAKEN.into());
             }
             d.rename(name, &into, new)?;
+            into.sync()?;
             nothing
         }
         Word::Delete => {
@@ -500,6 +507,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 let r = c.gone(&d, n);
                 left(c.t, &mut false, n, r)?;
             }
+            d.sync()?;
             nothing
         }
         Word::Restore => {
@@ -928,7 +936,7 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
     // The disk is full or the path would get too long. As in the kernel, the bin itself is good enough then, if
     // nobody can see more there
     let open = bin.access()?;
-    if all.iter().any(|a| *a != open) {
+    if all.iter().any(|a| !open.within(a)) {
         return Err(NO_SPACE.into());
     }
     Ok((bin, BIN.into()))
@@ -993,7 +1001,7 @@ impl Mover<'_> {
             let (d, into) = (old.dir(&a)?, there.dir(&b)?);
             let (dp, ip) = (join(&old_path, &a), join(&there_path, &b));
             let (dp, ip) = (dp.strip_suffix(b"/").unwrap_or(&dp), ip.strip_suffix(b"/").unwrap_or(&ip));
-            let mut used = Used::new(&into)?;
+            let mut used = Used::new(&into, !self.strict)?;
             let mut buf = vec![0; PORTION];
             while let Some(v) = d.next(&mut buf)? {
                 for (_, _, n) in v {
@@ -1019,12 +1027,14 @@ impl Mover<'_> {
 
 fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>> {
     let (to, there) = place_in_bin(root, path)?;
-    let (from, mut used) = (root.dir(path)?, Used::new(&to)?);
+    let (from, mut used) = (root.dir(path)?, Used::new(&to, false)?);
     let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false };
     for n in names {
         let r = m.all((&from, path), n, (&to, &there), n, &mut used).map(drop);
         left(m.t, &mut false, n, r)?;
     }
+    // The last change of each move is in this folder, and the journal writes everything before it as well
+    from.sync()?;
     Ok(vec![])
 }
 
@@ -1060,7 +1070,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
         }
     }
     let into = root.dir(home)?;
-    let mut used = Used::new(&into)?;
+    let mut used = Used::new(&into, true)?;
     let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: false, sure };
     for p in all.chunks(3) {
         let new = if p[1].is_empty() { &p[0] } else { &p[1] };
@@ -1078,6 +1088,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
         }
         p = above;
     }
+    from.sync()?;
     Ok(vec![])
 }
 
@@ -1088,10 +1099,9 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
 fn finish(root: &Dir, path: &[u8], a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let f = &t.file().ok_or(DAMAGED)?;
     let d = root.dir(split(path).0)?;
-    // Before it takes the place of another one, which would be lost if the power failed right after that
-    if takes_place(a.flag) {
-        f.sync_all()?;
-    }
+    // Before it has a name: else a power cut or a disk that refuses could leave half a file that looks like a whole one.
+    // `sync_all` and nothing less: it also empties the cache of the disk, which the journal does too late with a mirror
+    f.sync_all()?;
     let name = arrive(root, &d, path, a, f)?;
     // With the journal of ext4, the first one writes the name as well
     f.sync_all().and_then(|()| d.sync())?;
@@ -1114,7 +1124,7 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
         f.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(time as u64)))?;
     }
     let old = match a.flag {
-        how::BOTH => return Ok(Used::new(d)?.free(name, |n| d.name(f, n))?),
+        how::BOTH => return Ok(Used::new(d, true)?.free(name, |n| d.name(f, n))?),
         _ => spelled(d, name, takes_place(a.flag))?,
     };
     let Some(old) = old else {
@@ -1148,7 +1158,7 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
         }
         let r = match &place {
             _ if !d.stat(&part)?.is_file() => Err(NO_FILE.into()),
-            Some(to) => Used::new(to)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from),
+            Some(to) => Used::new(to, false)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from),
             // Gone for good only if it is the one that the person was asked about
             None if a.names.first().is_some_and(|m| *m != mark_of(d, &part)) => Err(CHANGED.into()),
             None => d.remove(&part, false).map_err(Fail::from),
