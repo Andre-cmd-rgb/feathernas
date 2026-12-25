@@ -1089,6 +1089,14 @@ static bool is_there(const char *sys, unsigned long long all, unsigned n, unsign
 
 static bool with_others_inside(const uint8_t *entry) { return entry[4] == 0x05 || entry[4] == 0x0f || entry[4] == 0x85; }
 
+static bool a_file_system(const uint8_t *b) // FAT, exFAT or NTFS, by their first sector
+{
+	return !memcmp(b + 3, "NTFS    ", 8) || !memcmp(b + 3, "EXFAT   ", 8) || !memcmp(b + 82, "FAT32", 5) || !memcmp(b + 54, "FAT1", 4);
+}
+
+// The kernel leaves out an entry whose size is 0. If that is all that is 0, it was a partition: one wrong bit is enough if its size was a power of two
+static bool lost_its_size(const uint8_t *entry) { return !le32(entry + 12) && (entry[4] || le32(entry + 8)); }
+
 // The number of the next one is in *next
 static bool chain(int fd, const char *sys, unsigned long long all, unsigned long long first, unsigned long long size, unsigned sector, unsigned *next)
 {
@@ -1101,12 +1109,13 @@ static bool chain(int fd, const char *sys, unsigned long long all, unsigned long
 		if (!read_all(fd, b, sizeof b, at * 512) || le16(b + 510) != 0xaa55) return false;
 		// One wrong bit in a link leads to a partition itself, and one in the main table makes "with others inside" out of FAT or NTFS. The first
 		// sector of a file system ends in the same way, and has no table
-		if (!memcmp(b + 3, "NTFS    ", 8) || !memcmp(b + 3, "EXFAT   ", 8) || !memcmp(b + 82, "FAT32", 5) || !memcmp(b + 54, "FAT1", 4)) return false;
+		if (a_file_system(b)) return false;
 		const uint8_t *link = NULL;
 		bool any = false;
 		for (int i = 0; i < 4; i++) {
 			const uint8_t *e = b + 446 + i * 16;
 			unsigned long long from = le32(e + 8) * (unsigned long long)sector, much = le32(e + 12) * (unsigned long long)sector;
+			if (i < 2 && lost_its_size(e)) return false;
 			if (!much) continue;
 			if (with_others_inside(e)) {
 				if (!link) link = e;
@@ -1170,6 +1179,7 @@ int usb_parts(const char *disk, const char *sys)
 	for (int i = 0; i < 4; i++) {
 		const uint8_t *e = b + 446 + i * 16;
 		unsigned long long from = le32(e + 8) * (unsigned long long)(sector / 512), much = le32(e + 12) * (unsigned long long)(sector / 512);
+		if (lost_its_size(e) && !a_file_system(b)) return 1; // what is there without a table is only a part of its program
 		if (!much) continue;
 		// Of one with others inside, the kernel only shows the beginning
 		if (!(with_others_inside(e) ? has(sys, i + 1, "start", from) && chain(fd, sys, all, from, much, sector / 512, &next) : is_there(sys, all, i + 1, from, much))) return 1;
