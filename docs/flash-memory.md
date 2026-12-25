@@ -1,20 +1,20 @@
 # featherNAS in the flash memory: what you do and what you see
 
-For the owner of a TS-219P+ on which featherNAS already runs from the disks. How it works inside is in
+This is the last step of the [installation](install.md#14-into-the-flash-memory), for the owner of a TS-219P+ on which featherNAS already runs from the
+disks. It puts featherNAS into the flash memory, twice, in the place of QNAP's system. How it works inside is in
 [stage2-flash.md](../boot/docs/stage2-flash.md).
 
-> **No real NAS has done this yet.** Do not do it alone, and not before the [roadmap](roadmap.md) says that it has worked. Nothing here happens
-> by itself or with an update. Each step needs your own yes, and between them everything can stay as it is for as long as you like.
+> **No real NAS has done this yet.** Do not do it alone, and not before the [roadmap](roadmap.md#the-last-step-into-the-flash-memory) says that it has worked.
+> Nothing here happens by itself or with an update. Each step needs your own yes, and between them everything can stay as it is for as long as you like.
 
-## What you get, and what you give up
-**You get:** the NAS starts without any disk, and a disk that hangs cannot stop it from starting. It does not get faster.
-
-**You give up QNAP's system.** Today it is still in the flash memory. Pull out both disks and it starts. After step 4 that is over.
+## What you get
+The NAS starts without any disk, a disk that hangs cannot stop it from starting, and no page of QNAP can appear any more. It does not get faster.
 
 **Read this before you say yes to step 4:**
+- **QNAP's system is gone then.** It only comes back from your backup.
 - featherNAS is stored four times then: twice in the flash memory and once on each disk. **Any one of them is enough to start.**
-- **If both copies in the flash memory are damaged and no disk with featherNAS is in the NAS, nothing starts any more.** Not featherNAS and
-  not QNAP's system. The files on your disks are not touched by that.
+- **If both copies in the flash memory are damaged and no disk with featherNAS is in the NAS, nothing starts any more.** The files on your disks are
+  not touched by that.
 - Then only the small reset button at the back helps, with a PC, a cable and the backup from that PC. Nobody has tried it on a TS-219P+ yet.
 - So the disks stay in the NAS, and the backup stays on your PC and in one more place.
 
@@ -22,10 +22,10 @@ For the owner of a TS-219P+ on which featherNAS already runs from the disks. How
 | | Why |
 |---|---|
 | The [backup of the flash memory](install.md#2-save-the-flash-memory) on your PC, and a copy of it somewhere else | the last way back |
-| The three tests of the [roadmap](roadmap.md#stage-2-running-from-the-flash-memory) have worked on your NAS, above all the reset button | without them there is no last way back. The tool cannot check this |
+| The tests of the [roadmap](roadmap.md#the-last-step-into-the-flash-memory) have worked on your NAS, above all the reset button | without them there is no last way back. The tool cannot check this |
 | Both disks in the NAS, and the page says that everything is fine | the disks start the NAS if something goes wrong on the way |
 | featherNAS has run for three days without a restart by itself | the tool checks this |
-| SSH works | all steps are commands |
+| SSH works | all steps are commands. A published version has no SSH, only [your own build](install.md#your-own-build) |
 | An hour in which nobody needs the NAS, for each step | the NAS restarts, and you may want to look twice |
 
 **While a step writes, do not switch the NAS off.** If the power fails all the same, it starts from a disk or from the other copy, and you give the
@@ -65,14 +65,14 @@ takes as long as always.
 What takes long is the waiting on purpose: some days after step 3 and after step 4.
 
 ## From when on is there no simple way back?
-| You are | QNAP's system again |
+| You are | The way back |
 |---|---|
-| after step 1 or 2 | it was never gone |
-| after step 3 | it was never gone. `flash-ctl back --write` puts the old settings of the start program back |
-| **after step 4, 5 or 6** | **only with the old flash memory.** As long as featherNAS runs and a disk can start it: `flash-ctl back --write` takes it from the disks. Otherwise the reset button and the backup on your PC |
+| after step 1 or 2 | none is needed, nothing has changed |
+| after step 3 | `flash-ctl back --write` puts the old settings of the start program back |
+| **after step 4, 5 or 6** | **only your backup, the old flash memory.** As long as featherNAS runs and a disk can start it: `flash-ctl back --write` takes it from the disks. Otherwise the reset button and the backup on your PC |
 
 `flash-ctl back` without `--write` only says what it would do. It writes the old flash memory back and needs no PC. Afterwards the NAS starts from the disks, as
-today, and you can go on with [uninstalling](install.md) if you want a plain QNAP.
+before. If you want QNAP's system on it again, go on with [Restore from your backup](install.md#restore-from-your-backup).
 
 ## Later
 | What happens | What the NAS does | What you do |

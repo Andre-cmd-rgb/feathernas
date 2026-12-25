@@ -3,7 +3,7 @@ name: Installation report
 about: How it went on your TS-219P+, good or bad
 ---
 
-**QTS version, and the model as `/sbin/getcfg System Model` says it:**
+**The model as `/sbin/getcfg System Model` says it, and the QTS version that was on it:**
 
 **Disks** (how many, how large):
 
