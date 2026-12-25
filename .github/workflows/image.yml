@@ -40,6 +40,10 @@ on:
 
 permissions: {}
 
+env:
+  # What the statuses belong to. A pull request is tested as GitHub's merge of it into main, but nobody looks at that commit
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
 concurrency:
   group: image-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !inputs.clean }}
@@ -52,8 +56,8 @@ jobs:
   # Which tests run, on how many computers, and what is known from earlier runs. See emulator-tests.py
   plan:
     name: Plan
-    # A pull request from a try/ branch was tested by the push already
-    if: ${{ !startsWith(github.head_ref, 'try/') }}
+    # A pull request from a try/ branch of this repository was tested by the push already. That of a fork was not
+    if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -75,7 +79,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLEAN: ${{ inputs.clean }}
-          MESSAGE: ${{ github.event.head_commit.message }}
+          # Not for a fork and not for Dependabot: their runs cannot start another one
+          LONG_APART: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
         run: bash .github/scripts/plan.sh plan
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -475,7 +480,7 @@ jobs:
       JOB: apart
     steps: *emulator
 
-  # On try/: the tests that take more than ten minutes, in a run of their own. A new push ends this run, but not that one
+  # Before main: the tests that take more than ten minutes, in a run of their own. A new push ends this run, but not that one
   long:
     name: Start the long tests
     needs: [plan, build]
@@ -505,7 +510,7 @@ jobs:
   # A push has ended this run. What had passed until then counts for the next one, if nothing has changed for it
   ended:
     name: Keep what has passed
-    needs: [plan, build, test, path]
+    needs: [plan, build, test, path, result]
     if: ${{ always() && needs.build.result == 'success' && contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -532,6 +537,7 @@ jobs:
         with:
           name: results
           path: results/
+          overwrite: true # if the report was ended after it had put them there
           retention-days: 90
 
   result:

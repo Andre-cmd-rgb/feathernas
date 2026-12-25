@@ -4,13 +4,18 @@
 |---|---|---|
 | **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
-| **Long tests** | from **Image**, on `try/` | the tests that take more than ten minutes, with the image of that run |
+| **Long tests** | from **Image**, on `try/` and for pull requests | the tests that take more than ten minutes, with the image of that run |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
 **To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
 what everybody may see.
+
+**A pull request** from a branch of this repository, such as `claude/NAME`, gets the same as `try/`, also as a draft. GitHub merges
+it into `main` for that, and this merge is tested. The statuses are on the newest commit of the branch. A new push to it ends the
+older run. A pull request from a **fork** may only read here: it gets no statuses, all its tests are in one run, and nobody else
+believes its results. One from a branch `try/...` of this repository was tested by the push, and is not tested again.
 
 **How long it takes:** with all tests about 42 minutes from the push to the answer, 26 of them for everything but the tests that
 wait in real time. On a `try/` branch only the tests run that a change can matter for: 10 minutes for the page alone, up to 20 for
@@ -20,13 +25,13 @@ passed there still counts, if nothing has changed for it.
 
 **Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
 what, and which test depends on what.
-- **On `try/`** a test is left out only if an earlier run has passed it with exactly the same input: its own code, the code that
+- **On `try/` and in a pull request** a test is left out only if an earlier run has passed it with exactly the same input: its own code, the code that
   starts and judges all tests, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
   with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
   (`runner` in the table).
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
-- **On `main`** every test must have passed with exactly this image. If a `try/` run has done that, its result counts, with a link. Only
-  documents and other tests may have changed since.
+- **On `main`** every test must have passed with exactly this image. If a run on `try/` or of a pull request has done
+  that, its result counts, with a link. Only documents and other tests may have changed since.
 - **The page** is tested in three browsers, but only if it, its tests or the browsers have changed. The run says since when they are
   the same, see `.github/scripts/pages.py`.
 - **A release** believes nothing: everything is built from the sources, and every test runs.
@@ -36,7 +41,7 @@ what, and which test depends on what.
 status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
 the longest.
 
-**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` they have a run of their own,
+**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` and in a pull request they have a run of their own,
 `long.yml`, started as soon as the image is built. A new push does not end it, and a later commit with the same input takes over its
 result. Each is a status `long/TEST` on the commit: still running, passed or red. The report of the first run says "N long ones still
 running", with a link. **That is enough to go on working, but not for `main`, a NAS or a release**: there, the long ones must be green

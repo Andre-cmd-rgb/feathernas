@@ -28,8 +28,8 @@ defaults:
 jobs:
   quick:
     name: Scripts, boot, web
-    # A pull request from a try/ branch was tested by the push already
-    if: ${{ !startsWith(github.head_ref, 'try/') }}
+    # A pull request from a try/ branch of this repository was tested by the push already. That of a fork was not
+    if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

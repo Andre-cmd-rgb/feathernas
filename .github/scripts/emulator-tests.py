@@ -3,7 +3,7 @@
 """tests/tests.py on many computers, several emulated NASes on each, and one report of all.
 
   emulator-tests.py plan OUT [KNOWN...]          which tests run, and where. KNOWN: results.json of earlier runs
-                                                 Env: EVERYTHING=why  every test runs, for this reason
+                                                 Env: EVERYTHING=why  every test runs, for this reason. LONG_APART=true  the long ones in a run of their own
   emulator-tests.py run PLAN JOB IMAGE WORK OUT  the tests of one computer -> OUT/JOB/*.json and the logs of failed ones
   emulator-tests.py some IMAGE WORK OUT NAME...  the same without a plan, for single tests anywhere. "all" is every test
   emulator-tests.py report PLAN FOLDER REPORT RESULTS   FOLDER/*/*.json -> report.md and results.json.
@@ -63,8 +63,8 @@ CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
-# These wait in real time or do one thing very often. On try/ they get a run of their own (long.yml), which a new push does not end.
-# On main and in a release they are in the same run as all others
+# These wait in real time or do one thing very often. On try/ and in a pull request they get a run of their own (long.yml), which a new
+# push does not end. On main, in a release and for a fork they are in the same run as all others
 LONG = {"way_back", "fifteen_minutes", "idle", "idle_new", "many_files", "sleep"}
 TESTS = {
     "no_disks": (125, "boot settings network web start"),
@@ -284,7 +284,7 @@ def plan(out, sources):
     for rows in known.values():
         rows.sort(key=lambda r: -int(r["run"]))
     everything = os.environ.get("EVERYTHING", "")
-    p = {"commit": git("rev-parse", "HEAD").strip(), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
+    p = {"commit": git("rev-parse", "HEAD").strip(), "head": status.SHA, "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
          "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}}
     chosen = []
     for name in tests:
@@ -299,7 +299,7 @@ def plan(out, sources):
             chosen.append(name)
     # name -> the run that does it now, or nothing if it has to be started
     p["long"] = {}
-    if not everything:
+    if not everything and os.environ.get("LONG_APART") == "true":
         now = {tuple(x.split(":", 2)[:2]): x.split(":", 2)[2] for x in os.environ.get("LONG_RUNNING", "").split()}
         p["long"] = {n: now.get((n, want[n][:8]), "") for n in chosen if n in LONG}
         chosen = [n for n in chosen if n not in LONG]
@@ -358,7 +358,7 @@ def run(p, job, image, work, out):
     ready = threading.Event()
     lock = threading.Lock()
     if p.get("everything") == "release":
-        os.environ["REAL_WAITS"] = "1"  # every NAS waits as long as a real one, see tests/emu.py
+        os.environ["REAL_WAITS"] = "1"  # a release wants no shorter waiting. Nothing in tests/ reads it yet
 
     def say(text):
         with lock:
@@ -521,7 +521,8 @@ def report(plan_file, folder, report_file, results_file):
     result += f", {len(unchanged)} not tested because nothing changed for them" if unchanged else ""
     result += f", **{len(still)} long ones still running**: {os.environ.get('LONG_URL') or next(iter(p['long'].values()))}" if still else ""
     image = os.environ.get("IMAGE_NAME", "")
-    out = ["# Emulator test report", "", f"Image: `{image}`, commit {p['commit'][:7]}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
+    of = p["commit"][:7] if p.get("head") in ("", None, p["commit"]) else f"{p['head'][:7]} merged into main"
+    out = ["# Emulator test report", "", f"Image: `{image}`, commit {of}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
            "QEMU `versatilepb` (ARM926, 256 MB). **Times and memory are emulator numbers.** They say nothing about the",
            "speed of the NAS. Board chips (Marvell SATA, network, crypto, clock, real fan) are not emulated.", "",
            "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *still, *ok, *unchanged, "",
