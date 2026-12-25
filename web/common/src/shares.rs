@@ -92,7 +92,9 @@ pub fn list(c: &Conf, users: &[String]) -> Vec<Share> {
         .filter(|s| is_share(s))
         .map(|s| {
             let get = |k: &str| c.get(s, k).or_else(|| c.get("global", k));
-            let has = |k: &str, u: &str| get(k).map(|l| split(l).any(|x| x == u));
+            // Each `get` reads the whole file, so not once more for every person
+            let lists = LISTS.map(|k| (k, get(k).map(|l| split(l).collect::<Vec<_>>())));
+            let has = |k: &str, u: &str| lists.iter().find(|(n, _)| *n == k)?.1.as_ref().map(|l| l.contains(&u));
             let writable = match get("read only") {
                 Some(v) => !yes(v),
                 None => ["writable", "writeable", "write ok"].iter().find_map(|k| get(k)).is_some_and(yes),
@@ -422,6 +424,26 @@ mod tests {
         assert!(remove(&mut c, "global").is_err());
         assert!(set_access(&mut c, "Global", &[]).is_err());
         assert!(add(&mut c, "x", "/srv/data/x", &access(&[("a b", Level::Read)])).is_err());
+    }
+
+    /// As many people and folders as there may be. The emulated NAS needed 45 s for one change with half of them, when the file was
+    /// read once more for each
+    #[test]
+    fn a_full_house_is_quick() {
+        let users: Vec<String> = (0..MAX_USERS).map(|i| format!("p{i:02}{}", "x".repeat(28))).collect();
+        let level = |s: usize, u: usize| [Level::None, Level::Read, Level::Write][(s + u) % 3];
+        let mut text = "[global]\n".to_string();
+        for s in 0..MAX_SHARES {
+            let (valid, write) = rules(&users.iter().enumerate().map(|(u, n)| (n.clone(), level(s, u))).collect::<Vec<_>>()).unwrap();
+            text += &format!("[Folder {s}]\n\tpath = /srv/data/{s}\n\tread only = yes\n\tvalid users = {valid}\n\twrite list = {write}\n");
+        }
+        let c = Conf::parse(&text);
+        let began = std::time::Instant::now();
+        let l = list(&c, &users);
+        let took = began.elapsed();
+        assert!(l.iter().enumerate().all(|(s, x)| x.access.iter().enumerate().all(|(u, a)| a.1 == level(s, u))));
+        // 0.3 s without optimization on a PC, more than two minutes as it was
+        assert!(took.as_secs() < 10, "{took:?}");
     }
 
     #[test]
