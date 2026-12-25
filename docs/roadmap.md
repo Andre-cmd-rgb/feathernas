@@ -8,6 +8,7 @@ A simple file server for one home:
 - a mirror of two disks, or one large area, or two separate ones
 - one page for everything: files, people, disks, settings, and one recycle bin for 30 days
 - a USB stick is copied when it is plugged in, only what is new on it
+- torrents, through your own VPN or without, off until you switch them on
 - signed updates after a click, and a way back to the version before
 
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).

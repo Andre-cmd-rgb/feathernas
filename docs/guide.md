@@ -15,7 +15,7 @@ name that you gave it in the place of `nas`, or `http://` and its address, for e
 | | |
 |---|---|
 | [First start](#first-start-and-owner) · [Connect](#connect) | [People and folders](#people-and-folders) · [Files in the browser](#files-in-the-browser) · [Recycle bin](#the-recycle-bin) |
-| [USB sticks](#usb-sticks) · [Disks](#disks) | [Updates](#updates) · [Settings](#settings) · [Power cut](#power-cut) |
+| [USB sticks](#usb-sticks) · [Disks](#disks) | [Updates](#updates) · [Downloads and the VPN](#downloads-and-the-vpn) · [Settings](#settings) · [Power cut](#power-cut) |
 | [When something is wrong](#when-something-is-wrong) | [Lights](#the-status-light) · [Beeps](#the-beeps) · [Report a fault](#report-a-fault) · [What it cannot do](#what-it-cannot-do) |
 
 ## First start and owner
@@ -170,6 +170,70 @@ Files and settings stay.
 - The NAS only takes versions with our signature. If it could not ask for two weeks, the page says so. "No published version was found" means that GitHub has answered, but
   there is none right now, or a router has answered in its place.
 - There are corrections only for the newest version, so do not stay behind.
+
+## Downloads and the VPN
+The NAS can load torrents by itself, also when your PC is off. **It is off until you switch it on**, on the page Downloads.
+
+You choose once how torrents go out:
+
+| | Through a VPN | Through your normal network |
+|---|---|---|
+| Others who load the same thing see | an address of the VPN | **the internet address of your home** |
+| Your internet provider sees | that you use a VPN, when, and how much | that you use torrents |
+| If the VPN is not there | torrents wait. They never take the other way by themselves | |
+| You need | a WireGuard file of your VPN provider | nothing |
+
+A VPN is a tunnel to a company that passes your traffic on under its own address. featherNAS has none: you need your own, for example from Mullvad, who have nothing to do with us.
+
+1. Downloads, "Set it up", "Through your VPN".
+2. On the page of your provider, make a **WireGuard** file for **Linux** and download it. The page has the steps for Mullvad. Use this file only for the NAS.
+3. Drop the file on the page Downloads, then "Switch on".
+4. "Add": a magnet link or a .torrent file, and the folder where it goes. The files appear there when they are complete.
+
+**What goes through the VPN:** torrents, and the question which address others see. Nothing else. **What never does:** shared folders, the page, updates, the clock, the question for the address of the VPN server
+if your file has only its name, and what the browser on your PC does. The web page on which you found the torrent has seen you.
+
+**What a VPN does not hide:** the provider of the VPN knows your address and could see where you go. A tracker with a login knows you by it. Nobody is "untraceable".
+
+- With less than 5 GB of free space, nothing more is loaded until there is room.
+- "Pause" and "Go on" are beside each download. "Switch off" stops all of them, and the list stays.
+
+**What the page says about the way out**
+
+| The page says | Means |
+|---|---|
+| Private: others see an address in ..., or Connected through the VPN | torrents go through the VPN |
+| Connecting to the VPN | nothing goes out yet. This takes some seconds |
+| Paused: the VPN is not connected | nothing goes out. It goes on by itself when the VPN is back |
+| There is no file for the VPN | nothing goes out. Drop the file of your provider on the page |
+| The NAS does not know the right time yet | nothing goes out. The VPN needs it, and it usually comes from the internet within a minute |
+| **Without VPN: others see the address of your home** | you have chosen this way. "Change" goes back to the VPN |
+
+"Go without VPN" and "Use the VPN" ask first, and everything stops before the way changes. Each way has a list of its own: what you have added with the VPN never goes out
+without it.
+
+**When sharing ends.** While something is loaded, and after that, other people get parts of it from you. "Share afterwards" is for all downloads:
+
+| Choice | Ends |
+|---|---|
+| Until as much is given back | when others have got as much as you have loaded, after 3 days at the latest. This is the standard |
+| Longer | the same, after 30 days at the latest |
+| Not at all | as soon as it is complete |
+
+**Removing one.** The NAS always asks first:
+
+| It is | What happens |
+|---|---|
+| ready | it goes off the list and is no longer shared. **Your files stay**, unless you switch on "Its files as well". Then they go to the recycle bin, together with what you have put into that folder yourself |
+| not ready | what is loaded already is gone **for good**, not in the recycle bin |
+| ready, but its files were moved, renamed or deleted | the NAS may have the last complete copy, and says so. Only "Remove anyway" deletes it. Look into your folder first |
+
+"Delete the second copy" is there if the NAS keeps a copy of its own because you have moved or renamed files. It only takes space, if your folder has all that you want.
+
+- A file can be dangerous, wherever it comes from. And you answer for what you load: the law of your country holds here too.
+- "Forget the file" takes the VPN file off the NAS. Torrents wait then. Remove the device at your provider as well.
+
+*New, and tried in the emulator only. How much it slows down copies on a real NAS nobody has measured yet.*
 
 ## Settings
 | | |
