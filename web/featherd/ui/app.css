@@ -390,7 +390,7 @@ dialog form { display: flex; flex-direction: column; min-height: 0; }
 .body section { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
 .body section .label { margin-top: 0; }
 .body .row { padding: .4rem 0; border: 0; }
-.body p + p, .body ul { margin-top: .6rem; }
+.body p + p, .body ul, .body ul + p { margin-top: .6rem; }
 .body .label { margin-top: 1.1rem; }
 .body .error { margin-top: .9rem; }
 .body .input + .input { margin-top: .5rem; }
@@ -765,6 +765,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 .may { display: grid; place-items: center; width: 2.5715rem; height: 2rem; margin: 0 auto; border-radius: var(--r); color: var(--edge); transition: background var(--fast), transform var(--fast) var(--ease); }
 .may:hover { background: var(--fill); }
 .may:active { transform: scale(.94); }
+/* Inside, or the names above and at the left cover a part of the frame */
+.table button:focus-visible { outline-offset: -2px; }
 .may .pic { width: 1.1rem; height: 1.1rem; }
 .may.write { background: color-mix(in oklab, var(--g1) 24%, var(--card)); color: var(--main); }
 .may.read { background: color-mix(in oklab, var(--up) 24%, var(--card)); color: var(--up); }
@@ -926,7 +928,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   /* The name above, the pages below where the thumb is */
   .rail { position: static; height: auto; flex-direction: row; align-items: center; justify-content: space-between; padding: .8rem .2rem .2rem; }
   .brand { padding: 0; }
-  .you { width: auto; margin: 0; padding: 0; }
+  .you { display: grid; place-items: center; width: var(--tall); height: var(--tall); margin: -.4rem -.45rem -.4rem 0; padding: 0; border-radius: 50%; }
   .you b, .you .pic { display: none; }
   .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; margin: 0; padding: .25rem; border-radius: 1rem; background: var(--card); box-shadow: var(--float); }
   .rail nav a { flex-direction: column; justify-content: center; gap: .15rem; height: 3.3rem; padding: 0; border-radius: .75rem; font-size: .76rem; }
@@ -1044,6 +1046,16 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 }
 /* All five steps of the setup in one line */
 @media (max-width: 389px) { .stages button { padding: 0 .35rem; } }
+/* The narrowest phones: what does not fit beside something goes below it */
+@media (max-width: 349px) {
+  .stages button { padding: 0 .2rem; font-size: .786rem; }
+  .flow > .head, .peek > .head { flex-wrap: wrap; gap: .3rem; }
+  .vital b { font-size: .77rem; }
+  .files .acts { flex-wrap: nowrap; }
+  .toast.acts { flex-wrap: wrap; }
+  .toast.acts > div { flex: 1 1 0; min-width: 60%; }
+  .toast.acts > .btn:not(.round) { order: 1; margin-left: auto; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { transition: none !important; animation: none !important; }
   /* Nothing moves, but what is at work can be told from what is finished */
