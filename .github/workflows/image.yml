@@ -62,6 +62,8 @@ jobs:
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       apart: ${{ steps.plan.outputs.apart }}
+      browsers: ${{ steps.plan.outputs.browsers }}
+      page: ${{ steps.plan.outputs.page }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -360,11 +362,12 @@ jobs:
           path: older/*.uimg
           retention-days: 3
 
-  # The page's own tests, as ci.yml does them in Chrome. WebKit is the engine of Safari on Macs and phones
+  # The page's own tests. WebKit is the engine of Safari on Macs and phones. In which browsers they have to run: pages.py.
+  # A change of this job repeats them
   browsers:
     name: Page in ${{ matrix.browser }}
-    # A pull request from a try/ branch was tested by the push already
-    if: ${{ !startsWith(github.head_ref, 'try/') }}
+    needs: plan
+    if: ${{ needs.plan.outputs.browsers != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -373,7 +376,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [firefox, webkit]
+        browser: ${{ fromJSON(needs.plan.outputs.browsers) }}
     # Brings these browsers in the versions of .github/browsers.txt
     container: mcr.microsoft.com/playwright/python:v1.66.1-noble@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2
     steps:
@@ -390,6 +393,14 @@ jobs:
           BROWSER: ${{ matrix.browser }}
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/browsers.py "$BROWSER"
+      # Its name says what has passed: the browser and everything that the result depends on
+      - run: echo "$GITHUB_SHA" > passed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page-${{ matrix.browser }}-${{ needs.plan.outputs.page }}
+          path: passed
+          overwrite: true
+          retention-days: 90
 
   test:
     name: Emulator
