@@ -7,6 +7,7 @@ use crate::marks;
 use crate::{again, clock, disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
+use feather_common::files::TICK;
 use feather_common::json::Json;
 #[cfg(target_os = "linux")]
 use feather_common::kernel::stat_open;
@@ -55,11 +56,11 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
         Cmd::ShareEmptyBin { name, sure } => bin_empty(env, vec![(name.clone(), bin_path(env, name)?)], if *sure { Ruled::Too } else { Ruled::Stay }),
-        Cmd::BinEmpty { sure } if !sure.is_empty() => {
+        Cmd::BinEmpty { sure: Some((question, names)) } => {
             // Before the first one is touched: all of them have to be there
-            bin_empty(env, sure.iter().map(|n| Ok((n.clone(), bin_path(env, n)?))).collect::<Res<_>>()?, Ruled::Only)
+            bin_empty(env, names.iter().map(|n| Ok((n.clone(), bin_path(env, n)?))).collect::<Res<_>>()?, Ruled::Only(*question))
         }
-        Cmd::BinEmpty { .. } => {
+        Cmd::BinEmpty { sure: None } => {
             let all = shares::list(&load(env)?, &[]);
             // One that was set up by hand has no recycle bin of ours
             bin_empty(env, all.iter().filter_map(|s| Some((s.name.clone(), bin_path(env, &s.name).ok()?))).collect(), Ruled::Stay)
@@ -436,8 +437,10 @@ fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<S
         return Ok(String::new());
     }
     let (account, _) = owner(env)?;
+    let (_, start) = times(env);
     job::start(env, "bin", "Emptying the recycle bin", move |env, _| {
-        let mut done = Emptied { account, ruled, asked: Asked::read(env), ..Emptied::default() };
+        let asked = if let Ruled::Only(question) = ruled { Asked::read(env, question) } else { Asked::default() };
+        let mut done = Emptied { account, ruled, asked, ..Emptied::default() };
         // One that cannot be read does not stop the others
         let (mut r, mut about) = (Ok(()), vec![]);
         for (name, p) in &bins {
@@ -450,12 +453,27 @@ fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<S
         r.map_err(|e| failed("recycle bin", &e))?;
         let (n, left) = (done.files, bins.iter().any(|b| fs::read_dir(&b.1).is_ok_and(|mut d| d.next().is_some())));
         // Also if nothing is left: an old yes from another tab must not find an old question
+        if !done.with_rules.is_empty() {
+            // What this job itself has just changed was changed before the question
+            std::thread::sleep(Duration::from_millis(2 * TICK));
+            let (at, start_now) = times(env);
+            done.ask.at = at;
+            // Somebody has set the clock meanwhile: what was changed before looks as if it came later, or the other way round
+            if start_now.abs_diff(start) > SAME_CLOCK {
+                done.ask.all.clear();
+            }
+        }
         done.ask.write(env)?;
         if !done.with_rules.is_empty() {
-            let (which, ask) = done.question();
-            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "bins": Json::Arr(about) }));
+            let (mut which, mut ask) = done.question();
+            // Whoever said yes and is asked again should know why
+            if matches!(ruled, Ruled::Only(_)) {
+                const NEW: &str = "Something has come or changed since the question.";
+                (which, ask) = (format!("{NEW} {which}"), format!("{NEW} {ask}"));
+            }
+            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "bins": Json::Arr(about), "question": Json::str(&done.ask.at.to_string()) }));
         }
-        let text = if ruled == Ruled::Only {
+        let text = if matches!(ruled, Ruled::Only(_)) {
             format!("{} deleted from the recycle bin.", files(n))
         } else if left {
             format!("{} deleted from the recycle bin. The rest could not be deleted.", files(n))
@@ -586,48 +604,56 @@ pub enum Ruled {
     Stay,
     /// Deleted like all the rest
     Too,
-    /// Only those in `asked` that nobody has changed since, and in them only what was there at that time. For a yes to the question
-    /// about them: it may come hours later, and what was deleted since then was not part of it
-    Only,
+    /// For a yes to the question with this number: only the folders in `asked`. Neither they nor a folder on the way to them may have
+    /// changed since, and in them only what was there at that time goes. The yes may come hours later, and what was deleted since then
+    /// was not part of the question
+    Only(u64),
 }
 
 /// Which folder this is: the disk, the number there, and `Stat::id`. As soon as a folder is deleted, the next new one can get its number,
 /// but not its time of birth
 type Key = (u64, u64, u64);
 
-/// The folders with rules that the last question was about, and when they were asked about, in nanoseconds.
-/// It is only in memory: after a restart the question comes once more
+/// The folders with rules that the last question was about, and when it was asked, in nanoseconds. That is also its number, and a yes
+/// says which question it belongs to. It is only in memory: after a restart the question comes once more
 #[derive(Default)]
-pub struct Asked(Vec<(Key, i64)>);
+pub struct Asked {
+    at: u64,
+    all: Vec<Key>,
+}
+
+/// Seconds. Both numbers are cut off, and a small correction is no jump
+const SAME_CLOCK: u64 = 2;
 
 const ASKED: &str = "/run/feather/bin-asked";
 
-/// The clock, and when the NAS started by that clock. If the second one has changed, somebody has set the clock
-fn times(env: &Env) -> (i64, i64) {
+/// The clock in nanoseconds, and when the NAS started by that clock, in seconds. If the second one has changed, somebody has set the clock
+fn times(env: &Env) -> (u64, u64) {
     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
-    (wall, wall / 1_000_000_000 - i64::try_from(env.uptime()).unwrap_or(0))
+    (wall, (wall / 1_000_000_000).saturating_sub(env.uptime()))
 }
 
 impl Asked {
-    /// Nothing if the clock was set since then: no time on the disk could be compared with the question
-    fn read(env: &Env) -> Asked {
+    /// Nothing if there was another question since, or if the clock was set: no time on the disk could be compared with the question
+    fn read(env: &Env, question: u64) -> Asked {
         let text = env.read(ASKED).unwrap_or_default();
         let mut l = text.lines();
-        let start: Option<i64> = l.next().and_then(|a| a.parse().ok());
-        if start.is_none_or(|s| s.abs_diff(times(env).1) > 2) {
+        let mut head = l.next().unwrap_or_default().split(' ').map(str::parse::<u64>);
+        let (Some(Ok(at)), Some(Ok(start))) = (head.next(), head.next()) else { return Asked::default() };
+        if at != question || start.abs_diff(times(env).1) > SAME_CLOCK {
             return Asked::default();
         }
         let one = |l: &str| {
             let mut w = l.split(' ');
             let mut n = || w.next()?.parse::<u64>().ok();
-            Some(((n()?, n()?, n()?), n()?.try_into().ok()?))
+            Some((n()?, n()?, n()?))
         };
-        Asked(l.filter_map(one).collect())
+        Asked { at, all: l.filter_map(one).collect() }
     }
 
     fn write(&self, env: &Env) -> Res<()> {
-        let all: String = self.0.iter().map(|((disk, number, id), at)| format!("{disk} {number} {id} {at}\n")).collect();
-        env.write(ASKED, &format!("{}\n{all}", times(env).1), 0o600, None)
+        let all: String = self.all.iter().map(|(disk, number, id)| format!("{disk} {number} {id}\n")).collect();
+        env.write(ASKED, &format!("{} {}\n{all}", self.at, times(env).1), 0o600, None)
     }
 }
 
@@ -663,8 +689,11 @@ pub struct Emptied {
     pub account: u32,
     pub ruled: Ruled,
     pub asked: Asked,
-    /// Now in a folder with rules, and when the question about it was asked
+    /// Now in a folder with rules, and only what is older than this may go, in nanoseconds
     pub inside: Option<i64>,
+    /// The last change of a folder on the way from the bin to here. The bin itself does not count, it changes all the time. If a folder
+    /// moves with all that is in it, only its own time tells
+    pub way: Option<i64>,
     /// Files and folders
     pub gone: u64,
     pub files: u64,
@@ -678,8 +707,7 @@ impl Emptied {
     /// Stays, and the next question names it
     #[cfg(unix)]
     fn stays(&mut self, name: &std::ffi::OsStr, key: Option<Key>) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
-        self.ask.0.extend(key.map(|k| (k, now)));
+        self.ask.all.extend(key);
         self.with_rules.push(name.to_string_lossy().into_owned());
     }
 
@@ -719,11 +747,12 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     let own = has_rules(&m, done.account);
     #[cfg(not(unix))]
     let own = false;
-    let only = done.ruled == Ruled::Only;
-    let around = done.inside;
+    let only = matches!(done.ruled, Ruled::Only(_));
+    let (around, way) = (done.inside, done.way);
     if own && around.is_none() {
         let key = key(&_held);
-        let asked = done.asked.0.iter().find(|a| Some(a.0) == key && changed(&m) < a.1).map(|a| a.1);
+        let limit = i64::try_from(done.asked.at.saturating_sub(TICK * 1_000_000)).unwrap_or(0);
+        let asked = (done.asked.all.iter().any(|a| Some(*a) == key) && changed(&m).max(way.unwrap_or(0)) < limit).then_some(limit);
         #[cfg(unix)]
         if done.ruled == Ruled::Stay || only && asked.is_none() {
             done.stays(dir.file_name().unwrap_or_default(), key);
@@ -731,10 +760,17 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         }
         done.inside = asked.or(Some(i64::MAX));
     }
-    let all = fs::read_dir(&here)?;
+    done.way = Some(way.map_or(0, |w| w.max(changed(&m))));
+    let all = match fs::read_dir(&here) {
+        Ok(all) => all,
+        Err(e) => {
+            (done.inside, done.way) = (around, way);
+            return Err(e);
+        }
+    };
     for e in all.flatten() {
         if job::stopped() {
-            done.inside = around;
+            (done.inside, done.way) = (around, way);
             return Err(std::io::Error::other("stopped"));
         }
         let p = here.join(e.file_name());
@@ -770,7 +806,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
                 #[cfg(unix)]
                 Err(_) if only && own && done.inside.is_none() => {
                     let key = hold(&p).ok().and_then(|(f, _)| key(&f));
-                    if !done.ask.0.iter().any(|a| Some(a.0) == key) {
+                    if !done.ask.all.iter().any(|a| Some(*a) == key) {
                         done.stays(&e.file_name(), key);
                     }
                 }
@@ -806,7 +842,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
             done.gone += 1;
         }
     }
-    done.inside = around;
+    (done.inside, done.way) = (around, way);
     Ok(())
 }
 

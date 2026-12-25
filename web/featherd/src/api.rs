@@ -454,6 +454,8 @@ impl App {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let cmd = match Cmd::parse(&args) {
             Ok(Cmd::AdminSetup { .. }) => return say(403, "This NAS already has an owner."),
+            // Here a yes always belongs to a question, see `bin empty sure`. Only a page from before an update sends this
+            Ok(Cmd::ShareEmptyBin { sure: true, .. }) => return say(400, "Load the page again."),
             Ok(c) => c,
             Err(e) => return say(400, &e),
         };
