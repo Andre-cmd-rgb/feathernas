@@ -258,7 +258,7 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   entry has to be in `/sys` with its start and its size, cut at the end of the disk as the kernel does it. If not, the rest is copied, and the state is `doubt`: "A part of KINGSTON cannot be found".
 - **NTFS, files without their content:** Windows can keep a file in the cloud only (OneDrive). It has its name, size and time, and Linux reads zeros. Such a
   file is not copied, and the message names it: "is only in the cloud, not on the stick". What the NAS has under this name stays. The sign is a mark of Windows
-  (reparse point) on a file that has not all of its blocks. Small ones lie in the record of the file and need none. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
+  (reparse point) on a file that has not all of its blocks, or one more mark that it is not here (offline, recall). Small ones lie in the record of the file and need none. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
   "only Windows can read it".
 - **A press of the button is never lost.** If the NAS copies by itself just then, it compares everything after that, for all sticks, and only then says that all is
   well. If the page does something else, the press waits in `/run/feather/usb-press` until that has ended. More presses are the same one.
