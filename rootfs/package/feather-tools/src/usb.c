@@ -410,7 +410,9 @@ static const char *elsewhere(int in, const struct stat *st)
 	// One that was fetched keeps its mark, but then it has all of its blocks. A small one lies in the record of the file itself, where the kernel
 	// counts whole blocks only, so less than one block may be missing. One with holes is never there
 	unsigned long long have = (unsigned long long)st->st_blocks * 512, size = st->st_size;
-	return is & REPARSE && have < size && (is & SPARSE || size - have >= 512) ? cloud : NULL;
+	bool holes = have < size && (is & SPARSE || size - have >= 512);
+	// Windows itself says that it is not here. It may have its blocks, but nobody has written the content into them
+	return is & REPARSE && (holes || is & (OFFLINE | ON_OPEN | ON_READ)) ? cloud : NULL;
 }
 
 // --- Space on the NAS ---
