@@ -16,7 +16,10 @@ Both were seen in a test with this QTS version, see [qts.md](../boot/docs/qts.md
    rescue system as soon as its own disks are wiped. So do the first installation and every rescue with a cable straight
    from the PC to the NAS, or in a network where you trust everybody. **If a QNAP page appears and you did not ask for
    it, pull the plug** and plug the NAS in again. Never set anything up on that page. Once featherNAS was confirmed (step 10),
-   QTS only comes when you ask for it, or when no disk with featherNAS is there.
+   QTS only comes when you ask for it, when no disk with featherNAS is there, or **when the start program cannot read a disk with
+   featherNAS, for example because it is dying**. Then it comes back at every start: switch the NAS off, pull out the dying disk, and switch
+   it on again. If you do not know which one it is, try with one disk alone, then with the other one alone, and
+   **stop as soon as featherNAS comes**: two disks that were both used alone no longer have the same files. Set nothing up on QNAP's page, the disks are full of files.
 
 ### Wipe a QNAP disk on another computer
 This is for a disk that you want to **add** to a featherNAS later. **Do not wipe the disks for the installation itself**: the
@@ -190,6 +193,9 @@ make image
 IMAGE=$(ls -t ~/.cache/feathernas/out/feathernas-*.uimg | head -n 1)
 cat ~/.cache/feathernas/br/target/usr/share/feather/authorized_keys
 ```
+
+**Look at the [list for a release](releases.md#open-before-the-next-release) first.** As long as a box about the start program is open there, do not
+go further than step 7 with a system of your own: step 8 writes the new settings, and they should go to no NAS yet.
 
 If `~/feathernas` is there already, `git -C ~/feathernas pull` gets the newest state. The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
 
@@ -448,7 +454,8 @@ At the end the page shows how to open the folder from Windows, a Mac and a phone
 - **Back to the version before:** Settings, Version before, Go back. The NAS keeps one older version, so this works for one step only,
   and only after there was an update. Rules for single folders are the exception: a version that does not know them closes these
   folders for everybody, until you update again.
-- **A second disk** may be needed one day, and **a page of QNAP** appears if the NAS finds no disk with featherNAS. For both, see
+- **A second disk** may be needed one day, and **a page of QNAP** appears if the NAS finds no disk
+  with featherNAS, or cannot read one that is dying: pull that one out, and set nothing up on the page. For both, see
   [the two warnings](#two-ways-to-lose-everything) at the top.
 - **How fast it is** depends on the PC as well. What was measured on a real NAS is in [measurements.md](measurements.md).
 - What else can happen, and what to do then, is in the
@@ -512,17 +519,37 @@ The other steps of the installation are not needed: the settings of the start pr
 set nothing up there, unplug the NAS and plug it in again.
 
 ### Begin with nothing
-This needs a system with your SSH key. Without one, delete folders and people on the
-page. The commands below make the NAS forget its login, name, fixed address, folders and people. **The files stay on the disks until you choose
-otherwise**, but the old settings do not come back. Log in with `ssh root@$NAS`, and there:
+This needs a system with your SSH key. Without one, delete folders and people on the page.
+
+**Never do this if the disks were set up as Separate.** The NAS would forget that there is a second disk with files. The page then finds only
+those of the first one, calls the other one unused, and offers to take it as a second copy: **that erases everything on it.** The page Disks says
+how your disks work. So does this, after `ssh root@$NAS`:
 
 ```sh
-rm -rf /etc/feather/* /etc/hostname /etc/ksmbd/ksmbd.conf /etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.subauth
-/usr/lib/feather/settings save && reboot
+grep '^mode=' /etc/feather/data.conf
 ```
 
+| It says | Then |
+|---|---|
+| `mode=mirror` or `mode=single` | you can go on |
+| `mode=separate` | **stop.** Copy all files of both disks to another computer first, and open some of them there. If you then want a new beginning, the files on the disks count as lost: choose "Erase them and start over" below, never "Keep my files" |
+| `mode=stripe` (Big) | nobody has tried it. Copy all files to another computer first, as for `separate` |
+
+The commands below make the NAS forget its login, name, fixed address, folders and people. The old settings do not come back. They erase no
+files. For safety they do nothing at all, and print nothing, unless the disks are a mirror or a single disk:
+
+```sh
+grep -E '^mode=(mirror|single)$' /etc/feather/data.conf && {
+    rm -rf /etc/feather/* /etc/hostname /etc/ksmbd/ksmbd.conf /etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.subauth
+    /usr/lib/feather/settings save && reboot
+}
+```
+
+If your files are safe elsewhere and you want it for another layout, give the two lines in the middle by themselves.
+
 After the restart the page begins with the login, as in step 10, but without the 15 minutes. At the disks it says that they already have your
-files. "Keep my files" goes on with them. **"Erase them and start over" erases everything**, after you have typed `ERASE`.
+files. With a mirror or a single disk, "Keep my files" goes on with them. **"Erase them and start over" erases everything on both disks**, after
+you have typed `ERASE`.
 
 ## If an installed NAS no longer starts
 Wait half an hour first: the NAS tries both versions in turn, by itself. If that does not help, QTS is your way in. Connect the
