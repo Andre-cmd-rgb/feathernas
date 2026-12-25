@@ -1459,8 +1459,11 @@ fn has_all(a: &Dir, name: &[u8], b: &Dir, other: &[u8], depth: usize) -> io::Res
     Ok(true)
 }
 
-/// Looks for exactly this file or folder (`Stat::id`), whatever its name is now
-struct Seeker(u64, Option<Name>);
+/// Looks for exactly this file or folder (`Stat::id`), whatever its name is now. And until when
+struct Seeker(u64, Option<Name>, Instant);
+
+/// Whoever asks waits 90 seconds for an answer
+const SEEK: Duration = Duration::from_secs(45);
 
 impl Seeker {
     /// In one folder. The upper half is what the folder itself says about each, so hardly any has to be asked
@@ -1483,6 +1486,9 @@ impl Seeker {
 
 impl Visitor for Seeker {
     fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
+        if Instant::now() > self.2 {
+            return Err("It is not where it was, and this shared folder is too large to look for it.".into());
+        }
         self.1 = self.here(d, Some(below))?.map(|n| join(path, &n));
         // Nothing else is of interest then
         if self.1.is_some() { Err(Fail::Stopped) } else { Ok(()) }
@@ -1491,7 +1497,7 @@ impl Visitor for Seeker {
 
 /// The same in the whole shared folder. Only for what is not where it was
 fn seek(root: &Dir, id: u64) -> Do<Option<Name>> {
-    let mut s = Seeker(id, None);
+    let mut s = Seeker(id, None, Instant::now() + SEEK);
     if id == 0 {
         return Ok(None);
     }
@@ -1520,6 +1526,8 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let same = |d: &Dir| stat_open(d).is_ok_and(|s| s.id() == which);
     let mut into = match root.dir(&path) {
         Ok(d) if which == 0 || same(&d) => Some(d),
+        // It is ready, and nobody has noted the folder any more: the whole shared folder counts
+        Err(e) if a.flag == step::CHECK && !other(&e) => None,
         Err(e) if which == 0 || other(&e) => return Err(e.into()),
         _ => match seek(root, which)? {
             Some(p) => {
@@ -1548,10 +1556,11 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     }
     // What `MAKE` has made: in the folder, or wherever somebody has put it since
     let found = match &into {
-        Some(d) if a.number != 0 => Seeker(a.number, None).here(d, None)?,
+        Some(d) if a.number != 0 => Seeker(a.number, None, Instant::now()).here(d, None)?,
         _ => None,
     };
-    let moved = if a.number != 0 && found.is_none() { seek(root, a.number)? } else { None };
+    // A third word: do not look for it anywhere else
+    let moved = if a.number != 0 && found.is_none() && a.names.len() < 3 { seek(root, a.number)? } else { None };
     if a.flag == step::UNDO {
         if moved.is_some() || found.is_some_and(|n| n != part) {
             return answer(a.number, which, &path, b"");

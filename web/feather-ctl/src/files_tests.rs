@@ -1461,6 +1461,16 @@ fn a_download_is_handed_over_once() {
             assert_eq!(go(flag, what, dir).0, want, "copy {copy}, folder {folder}, step {flag}: {new:?}");
         }
         assert!(new.is_none_or(|p| n.at(&p).exists()));
+        // Ready, and the folder has another name since then. Nobody has noted which one it was
+        let (what, dir) = start();
+        go(step::NAME, what, dir);
+        mv("In", "Other/New");
+        assert_eq!(go(step::CHECK, what, 0).0, 1);
+        if folder || copy {
+            mv(if folder { "Other/New/Album/1.mp3" } else { "Other/New/Album" }, "Recycle bin/away");
+            gone("Photos/Recycle bin/away");
+            assert_eq!(go(step::CHECK, what, 0).0, if folder { 2 } else { 0 });
+        }
         // Before Transmission's own files go: is all of it there?
         let (what, dir) = start();
         go(step::NAME, what, dir);

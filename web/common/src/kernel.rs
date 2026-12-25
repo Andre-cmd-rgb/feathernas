@@ -775,6 +775,10 @@ mod tests {
         assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
         assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
         assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
+        // The number is in the upper half, and without a time of birth it is nothing at all
+        assert_eq!(s.id() >> 32, s.ino & 0xffff_ffff);
+        assert_ne!(Stat { born: (s.born.0, s.born.1 ^ 1), ..s }.id(), s.id());
+        assert_eq!(Stat { born: (0, 0), ..s }.id(), 0);
         d.mkdir(b"dir", 0o775).unwrap();
         assert_eq!(d.rename(b"y", &d, b"dir").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(d.rename(b"y", &d, b"x\xff").unwrap_err().kind(), io::ErrorKind::AlreadyExists);

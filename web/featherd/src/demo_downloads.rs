@@ -259,6 +259,10 @@ impl Loads for DemoLoads {
                 i.all.remove(at.ok_or(gone)?);
                 done
             }
+            Act::Free(id) => {
+                i.all.iter_mut().filter(|o| o.e.id == id).for_each(|o| o.e.kept = false);
+                done
+            }
             Act::Clear => {
                 i.all.retain(|o| o.e.stage != Stage::Ready || o.status != 0);
                 done

@@ -206,6 +206,8 @@ A part of the system that not everybody needs, so it is not in the image. It is 
   moves in the meantime, the next try goes on with these. If it or the folder is gone, nothing is done before he has chosen (`gone`).
 - **Which file or folder something is** (`Stat::id`): its number on the disk together with its time of birth, from `statx`. The number alone goes to
   the next new file as soon as something is deleted. Before Transmission's own files are deleted, all of them must be in the shared folder.
+- **What Transmission has loaded is deleted in one place only** (`release` in `featherd`), and only if the owner has all of it, or has said "Remove anyway" or
+  "Delete the second copy". If some of it was renamed, moved or deleted, it stays and the page says so (`kept`). The sharing ends in any case when its time is over.
 - **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
   marks each of them in `list` before Transmission starts (`check`), and the mark goes when that check has come to its end. A restart or a pause
   in the middle of it changes nothing about that. `running` says whether the last end was a clean one, `/run/feather/torrents.went` that it runs now.
