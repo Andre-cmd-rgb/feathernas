@@ -51,6 +51,8 @@ struct Mind {
     asked: Vec<String>,
     /// What `WENT` said then
     start: String,
+    /// Not shared any more, and Transmission keeps its own files, because the owner has only a part of them
+    kept: Vec<String>,
     /// The disk has refused them more than once. Their next check waits since then, so that a bad disk is not written to all the time
     rest: Vec<(String, Instant)>,
     /// To be paused when their check is over
@@ -109,7 +111,8 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
 }
 
 fn place(e: &Entry, step: u8) -> Ask {
-    Ask { word: Word::Place, flag: step, share: e.share.clone().into(), path: e.path.clone().into(), names: vec![e.id.clone().into()], ..Default::default() }
+    let names = vec![e.id.clone().into(), e.dir.to_string().into()];
+    Ask { word: Word::Place, flag: step, number: e.ino, share: e.share.clone().into(), path: e.path.clone().into(), names }
 }
 
 /// Each has a folder of its own. If Transmission does not say where, that is no reason to move anything
@@ -341,15 +344,36 @@ impl NasLoads {
             }
             Stage::Taking => self.take(app, e),
             Stage::Loading if is_complete(t) => self.take(app, e),
+            // The owner chooses first
+            Stage::Taken if e.gone => false,
             Stage::Taken => {
                 self.put_away(app, t, e);
                 true
             }
             Stage::Ready if has_given(t, e, after, now()) => {
-                let _ = self.drop_one(&e.id);
+                self.let_go(app, e);
                 false
             }
             _ => false,
+        }
+    }
+
+    /// It was shared long enough. Transmission's own files only go if the owner has all of them
+    fn let_go(&self, app: &App, e: &Entry) {
+        if lock(&self.mind).kept.contains(&e.id) {
+            return;
+        }
+        // Without an answer, it is asked again at the next look
+        let Some(Ok(r)) = app.system().map(|s| s.files.place(&place(e, step::CHECK))) else { return };
+        if r.what == 1 {
+            let _ = self.drop_one(&e.id);
+        } else if self.for_one("torrent_stop", &e.id).is_ok() {
+            log!("featherd: the files of a download are not all where they were, so what was loaded is kept");
+            if r.what == 0 {
+                self.tell(app, Do::Gone { id: e.id.clone() });
+            } else {
+                lock(&self.mind).kept.push(e.id.clone());
+            }
         }
     }
 
@@ -397,26 +421,36 @@ impl NasLoads {
             // What was wrong at the last try. Now it moves, and the page says so
             m.trouble.retain(|(id, ..)| *id != e.id);
         }
-        let (app, e, size) = (app.clone(), e.clone(), number(t, "size_when_done"));
+        let (app, mut e, size) = (app.clone(), e.clone(), number(t, "size_when_done"));
         let go = move || {
             let Some(sys) = app.system() else { return };
             let me = &sys.loads;
-            // Its number stands in the list before it gets its name. So the next try finds it, whatever breaks off here
-            let go = || -> Res<()> {
-                let mut ino = e.ino;
-                if ino == 0 {
-                    ino = sys.files.place(&place(&e, step::MAKE))?.0;
-                    // Others may be changing something for a while, and a large copy shall not be made for nothing
-                    if !(0..6).any(|_| me.tell(&app, Do::Staged { id: e.id.clone(), ino })) {
+            // Which folder it is, and then which file or folder, stand in the list before the next step. So the next try finds both, whatever
+            // breaks off here, and whatever the owner does in the meantime. Others may be changing something for a while, and a large
+            // copy shall not be made for nothing
+            let note = |e: &Entry| (0..6).any(|_| me.tell(&app, Do::Staged { id: e.id.clone(), ino: e.ino, dir: e.dir }));
+            let mut go = || -> Res<()> {
+                if e.dir == 0 {
+                    e.dir = sys.files.place(&place(&e, step::WHERE))?.dir;
+                    if !note(&e) {
                         return Ok(());
                     }
                 }
-                let (ino, name) = sys.files.place(&Ask { number: ino, ..place(&e, step::NAME) })?;
-                me.tell(&app, if ino == 0 {
-                    Do::Staged { id: e.id.clone(), ino }
-                } else {
-                    let name = String::from_utf8(name).map_err(|_| "The name is not text.")?;
-                    Do::Placed { id: e.id.clone(), size, ino, name, share: e.share.clone(), path: e.path.clone() }
+                if e.ino == 0 {
+                    e.ino = sys.files.place(&place(&e, step::MAKE))?.what;
+                    if e.ino != 0 && !note(&e) {
+                        return Ok(());
+                    }
+                }
+                let r = if e.ino == 0 { None } else { Some(sys.files.place(&place(&e, step::NAME))?).filter(|r| r.what != 0) };
+                me.tell(&app, match r {
+                    None => Do::Gone { id: e.id.clone() },
+                    Some(r) => {
+                        // Somebody may have moved it into a folder that our list cannot name. What it is counts, not where
+                        let text = |b: Vec<u8>| String::from_utf8(b).ok();
+                        let (path, name) = text(r.path).filter(|p| torrents::below(p).is_ok()).zip(text(r.name)).unwrap_or_else(|| (e.path.clone(), crate::downloads::name(&e)));
+                        Do::Placed { id: e.id.clone(), size, ino: r.what, name, share: e.share.clone(), path }
+                    }
                 });
                 Ok(())
             };
@@ -621,7 +655,7 @@ impl NasLoads {
         }
         if let Some(s) = app.system().filter(|_| e.stage == Stage::Taken) {
             // Half of it may lie in the folder already, where nobody sees it
-            let _ = s.files.place(&Ask { number: e.ino, ..place(&e, step::UNDO) });
+            let _ = s.files.place(&place(&e, step::UNDO));
         }
         let mut remark = String::new();
         if e.stage == Stage::Ready && files {
@@ -689,6 +723,10 @@ impl Loads for NasLoads {
                 for e in list.iter().filter(|e| e.check && e.fault > 0 && id.as_ref().is_none_or(|i| *i == e.id)) {
                     self.check(&e.id)?;
                 }
+                // It was moved or deleted. Once more into the same folder
+                for e in list.iter().filter(|e| e.gone && id.as_ref() == Some(&e.id)) {
+                    helper(Do::Add { id: e.id.clone(), share: e.share.clone(), path: e.path.clone(), link: String::new() })?;
+                }
                 let mine = |t: &Json| list.iter().any(|e| e.stage != Stage::Ready && id.as_ref().is_none_or(|i| *i == e.id) && t.get("hash_string").as_str() == Some(&e.id));
                 for t in self.ask_all().iter().flatten().filter(|t| number(t, "error") == 3 && mine(t)) {
                     self.for_one("torrent_verify", t.get("hash_string").as_str().unwrap_or(""))?;
@@ -712,7 +750,7 @@ impl Loads for NasLoads {
                 }
                 if let Some((e, s)) = self.list().iter().find(|e| e.id == id && e.stage == Stage::Taken).zip(app.system()) {
                     // It is there, only our list does not say so yet. If the old folder cannot be reached any more, nothing is in the way
-                    if s.files.place(&Ask { number: e.ino, ..place(e, step::UNDO) }).is_ok_and(|(ino, _)| ino != 0) {
+                    if s.files.place(&place(e, step::UNDO)).is_ok_and(|r| r.what != 0) {
                         self.poke();
                         return Err(MOVING.into());
                     }

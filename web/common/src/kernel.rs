@@ -38,13 +38,27 @@ pub struct Stat {
     pub dev: (u32, u32),
     /// Time of the last change of the content, seconds and nanoseconds
     pub time: (i64, u32),
+    /// When it was made. Nobody can change that, and it stays with it wherever it goes on its disk
+    pub born: (i64, u32),
 }
 
 impl Stat {
+    /// Which file or folder this is, on its disk. Not the number alone: as soon as something is deleted, the next new thing gets its
+    /// number. The upper half is that number, for looking quickly, and the lower one comes from the time of birth. 0: the file system
+    /// does not know it, and then it is never the one that is looked for
+    pub fn id(&self) -> u64 {
+        if self.born == (0, 0) {
+            return 0;
+        }
+        let all = [&self.ino.to_be_bytes()[..], &self.born.0.to_be_bytes(), &self.born.1.to_be_bytes()].concat();
+        let low = all.iter().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193));
+        self.ino << 32 | u64::from(low)
+    }
+
     /// Different as soon as somebody has written to the file, or put another one in its place
     pub fn mark(&self) -> Vec<u8> {
         let (sec, nsec) = self.time;
-        [&self.ino.to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
+        [&self.id().to_be_bytes()[..], &self.size.to_be_bytes(), &sec.to_be_bytes(), &nsec.to_be_bytes()].concat()
     }
 
     pub fn is_dir(&self) -> bool {
@@ -61,7 +75,7 @@ fn stat(dir: RawFd, name: &CStr, flags: i32) -> io::Result<Stat> {
     // SAFETY: all zero is a valid `statx`, `name` ends with a zero byte, and the pointer is to `s`.
     let s = unsafe {
         let mut s: libc::statx = std::mem::zeroed();
-        ret(libc::syscall(libc::SYS_statx, dir, name.as_ptr(), flags, libc::STATX_BASIC_STATS, &mut s))?;
+        ret(libc::syscall(libc::SYS_statx, dir, name.as_ptr(), flags, libc::STATX_BASIC_STATS | libc::STATX_BTIME, &mut s))?;
         s
     };
     Ok(Stat {
@@ -73,6 +87,7 @@ fn stat(dir: RawFd, name: &CStr, flags: i32) -> io::Result<Stat> {
         ino: s.stx_ino,
         dev: (s.stx_dev_major, s.stx_dev_minor),
         time: (s.stx_mtime.tv_sec, s.stx_mtime.tv_nsec),
+        born: if s.stx_mask & libc::STATX_BTIME == 0 { (0, 0) } else { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) },
     })
 }
 

@@ -66,8 +66,9 @@ pub enum Word {
     /// Folders with rules of their own among the names in this folder and everything below them: `Entry` with the path.
     /// `Sum` now and then
     Rules,
-    /// Puts a finished download into this folder, see `torrents.rs` and `step`. The first name is its number there, the answer 8 bytes
-    /// with its number on the disk, and its name if it has one
+    /// Puts a finished download into this folder, see `torrents.rs` and `step`. The number of the question is what `MAKE` has answered
+    /// (`Stat::id`), the names are the number of the torrent, and what `WHERE` has answered. The answer: 8 bytes with what it is, 8 with
+    /// which folder it is in, and then the path of that folder, a zero byte and its name
     Place,
 }
 
@@ -86,13 +87,18 @@ pub mod how {
     pub const GONE: u8 = 3;
 }
 
-/// The steps of `Word::Place`. Between the first two, somebody notes the number. Then it never gets there twice, whatever breaks off
+/// The steps of `Word::Place`. After `WHERE` and `MAKE`, somebody notes the answer. So it never gets there twice, whatever breaks off, and
+/// also if the owner renames or moves it or its folder in the meantime. If the folder is gone, the answer is only zeros
 pub mod step {
+    /// Which folder this is
+    pub const WHERE: u8 = 3;
+    /// Whether Transmission can throw its own files away: 1 = all of them are there, 2 = some are missing, 0 = nothing of it is there
+    pub const CHECK: u8 = 4;
     /// All of it is in the folder, under a hidden name
     pub const MAKE: u8 = 0;
-    /// What has the number of the question gets its real name, if it has not got it already. 0: it is not there
+    /// It gets its real name, if it has not got it already. 0: it is not in this shared folder any more
     pub const NAME: u8 = 1;
-    /// What still has the hidden name is deleted. 0, or the number if it has its real name already
+    /// What still has the hidden name is deleted. 0, or what it is if it has its real name already
     pub const UNDO: u8 = 2;
 }
 

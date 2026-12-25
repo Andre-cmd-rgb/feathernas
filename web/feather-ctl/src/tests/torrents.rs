@@ -221,6 +221,32 @@ fn a_disk_that_did_not_take_it() {
     assert!(all()[1].1);
 }
 
+/// What was moved or deleted by the owner gets nowhere before he has chosen. And a shared folder with another name is the same one
+#[test]
+fn moved_by_the_owner() {
+    let t = tree("tor-gone", "open");
+    t.run("share|add|Films|anna=write", "").unwrap();
+    t.run("torrents|set|share=Films", "").unwrap();
+    let one = || torrents::list(&t.json("downloads")).remove(0);
+    let go = |c: &str| t.run(&format!("torrents|{}", c.replace("ID", A)), "").unwrap();
+    go("add|ID|Films|In");
+    t.put(&format!("{HOME}/open/list"), &t.read(&format!("{HOME}/open/list")).replace("loading", "taken"));
+    go("staged|ID|5|6");
+    assert_eq!((one().ino, one().dir, one().gone), (5, 6, false));
+    t.run("share|rename|Films|Cinema", "").unwrap();
+    assert_eq!((one().share.as_str(), t.json("downloads").get("set").get("share").as_str()), ("Cinema", Some("Cinema")));
+    go("gone|ID");
+    assert_eq!((one().stage, one().ino, one().dir, one().gone), (Stage::Taken, 0, 0, true));
+    go("add|ID|Cinema|Other");
+    assert_eq!((one().path.as_str(), one().gone), ("Other", false));
+    go("staged|ID|5|6");
+    go("placed|ID|9|5|Name|Cinema|Other/New");
+    assert_eq!((one().stage, one().path.as_str(), one().ino, one().dir), (Stage::Ready, "Other/New", 5, 0));
+    // Found out when it was no longer shared
+    go("gone|ID");
+    assert_eq!((one().stage, one().gone), (Stage::Taken, true));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn before_a_start() {

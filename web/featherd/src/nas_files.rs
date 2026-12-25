@@ -63,6 +63,14 @@ fn entry(f: feather_common::files::Found) -> Entry {
     Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, rights: None }
 }
 
+/// The answer to one step of the hand-over of a download
+pub struct Placed {
+    pub what: u64,
+    pub dir: u64,
+    pub path: Vec<u8>,
+    pub name: Vec<u8>,
+}
+
 impl NasFiles {
     pub fn new(root: &Path) -> NasFiles {
         NasFiles { root: root.into() }
@@ -110,14 +118,17 @@ impl NasFiles {
         })
     }
 
-    /// One step of putting a finished download into its folder. The answer is its number on the disk, and the name that it got there
-    pub fn place(&self, a: &Ask) -> Res<(u64, Vec<u8>)> {
+    /// One step of putting a finished download into its folder, see `step`
+    pub fn place(&self, a: &Ask) -> Res<Placed> {
         let b = self.simple(a)?;
-        let (n, name) = b.split_first_chunk().ok_or(AWAY)?;
-        Ok((u64::from_be_bytes(*n), name.to_vec()))
+        let (what, rest) = b.split_first_chunk().ok_or(AWAY)?;
+        let (dir, rest) = rest.split_first_chunk().ok_or(AWAY)?;
+        let mut words = rest.splitn(2, |b| *b == 0).map(<[u8]>::to_vec);
+        let (path, name) = (words.next().unwrap_or_default(), words.next().ok_or(AWAY)?);
+        Ok(Placed { what: u64::from_be_bytes(*what), dir: u64::from_be_bytes(*dir), path, name })
     }
 
-    /// The number of something on its disk, `None` if it is not there. It stays the same with another name in the same shared folder
+    /// Which one this is on its disk (`Stat::id`), `None` if it is not there. It stays the same with another name
     pub fn number(&self, at: &Spot) -> Option<u64> {
         self.simple(&question(Word::Look, at)).ok()?.try_into().ok().map(u64::from_be_bytes)
     }

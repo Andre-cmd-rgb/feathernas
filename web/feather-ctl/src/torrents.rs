@@ -126,8 +126,12 @@ fn list(env: &Env) -> Res<Vec<Entry>> {
         return Ok(vec![]);
     }
     let Ok(home) = home(env) else { return Ok(vec![]) };
+    read_list(env, &format!("{home}/list"))
+}
+
+fn read_list(env: &Env, file: &str) -> Res<Vec<Entry>> {
     // 200 lines with the longest names are more than the usual limit for small files
-    match feather_common::util::read_small(&env.path(&format!("{home}/list")), 2 << 20) {
+    match feather_common::util::read_small(&env.path(file), 2 << 20) {
         Ok(t) => Json::parse(&t).map(|j| torrents::list(&j)).ok_or(DAMAGED.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => {
@@ -159,6 +163,27 @@ pub fn publish(env: &Env) -> Res<()> {
 fn store(env: &Env, all: &[Entry]) -> Res<()> {
     env.write(&format!("{}/list", home(env)?), &obj! { "list": text(all) }.text(), 0o600, None)?;
     publish(env)
+}
+
+/// A shared folder has another name. The downloads that go there, or are there, go on in it, in both ways
+pub fn renamed(env: &Env, old: &str, new: &str) {
+    let mut s = set(env);
+    if s.share == old {
+        s.share = new.into();
+        if let Err(e) = write(env, &s) {
+            log!("feather-ctl: {e}");
+        }
+    }
+    for way in [Way::Vpn, Way::Open] {
+        let file = format!("{HOME}/{}/list", way.name());
+        let Some(mut all) = env.is_mounted(DATA[0]).then(|| read_list(env, &file)).and_then(Res::ok) else { continue };
+        if all.iter_mut().filter(|e| e.share == old).map(|e| e.share = new.into()).count() > 0 {
+            if let Err(e) = env.write(&file, &obj! { "list": text(&all) }.text(), 0o600, None) {
+                log!("feather-ctl: the list of the downloads: {e}");
+            }
+        }
+    }
+    let _ = publish(env);
 }
 
 fn change(env: &Env, id: &str, f: impl FnOnce(&mut Entry)) -> Res<()> {
@@ -202,7 +227,7 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             let full = all.len() >= MOST;
             match all.iter_mut().find(|e| e.id == *id) {
                 // Another folder for something that is not in one yet
-                Some(e) if e.stage != Stage::Ready => (e.share, e.path, e.ino) = (share.clone(), path.clone(), 0),
+                Some(e) if e.stage != Stage::Ready => (e.share, e.path, e.ino, e.dir, e.gone) = (share.clone(), path.clone(), 0, 0, false),
                 Some(_) => return Err("This is in its folder already.".into()),
                 None if full => return Err(format!("There are {MOST} downloads on the list. Clear those that are ready first.").into()),
                 None => all.push(Entry { id: id.clone(), share: share.clone(), path: path.clone(), added: now(), link: link.clone(), ..Default::default() }),
@@ -210,15 +235,20 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             store(env, &all)?;
         }
         Do::Take { id } => take(env, id)?,
-        Do::Staged { id, ino } => change(env, id, |e| {
+        Do::Staged { id, ino, dir } => change(env, id, |e| {
             if e.stage == Stage::Taken {
-                e.ino = *ino;
+                (e.ino, e.dir) = (*ino, *dir);
+            }
+        })?,
+        Do::Gone { id } => change(env, id, |e| {
+            if matches!(e.stage, Stage::Taken | Stage::Ready) {
+                (e.stage, e.ino, e.dir, e.gone) = (Stage::Taken, 0, 0, true);
             }
         })?,
         // Where it really is, also if somebody has chosen another folder in the meantime
         Do::Placed { id, size, ino, name, share, path } => change(env, id, |e| {
             (e.stage, e.place, e.size, e.finished) = (Stage::Ready, name.clone(), *size, now());
-            (e.share, e.path, e.ino) = (share.clone(), path.clone(), *ino);
+            (e.share, e.path, e.ino, e.dir, e.gone) = (share.clone(), path.clone(), *ino, 0, false);
             e.link.clear();
         })?,
         Do::Check { id, due } => change(env, id, |e| e.check = *due)?,
