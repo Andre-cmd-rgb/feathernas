@@ -1647,6 +1647,7 @@ def reload_logins(s):
     for u in ("eva", "tom"):
         n.sh(f"sed -i 's/valid users = nas.*/&, {u}/' /etc/ksmbd/ksmbd.conf; ksmbd.adduser --add --password={PW} {u}")
     n.sh("ksmbd.control --reload; /usr/lib/feather/sharing")
+    n.sh("dmesg -c > /dev/null")
     login = lambda u: (n.smb("ls", user=f"{u}%{PW}"), n.code == 0)
     check(login("eva")[1] and login("tom")[1], "eva or tom cannot log in at all")
     # smb() keeps its result in n, so each PC has its own words
@@ -1672,13 +1673,14 @@ def reload_logins(s):
     check(len(tries) >= 60 and reloads >= 60, f"only {len(tries)} logins and {reloads} times read: this proves little")
     check(not refused, f"{len(refused)} of {len(tries)} logins were refused: {sorted(set(refused))}")
     # Damaged folders: the old ones stay in use. Whoever is not in the accounts any more is out all the same
+    earlier = n.sh("dmesg -c | grep mountd || true")
     n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/good; echo 'this line is wrong' >> /etc/ksmbd/ksmbd.conf; "
          "sed '/^tom:/d' /etc/ksmbd/ksmbdpwd.db > /tmp/db; cat /tmp/db > /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing")
     got = {u: login(u) for u in ("nas", "eva", "tom")}
     check([ok for _, ok in got.values()] == [True, True, False], f"with damaged settings, tom removed: {got}")
     log = n.sh("dmesg | grep mountd || true")
     check("the shares stay as they were" in log and "Reloaded config" in log, f"the log does not say that the settings are damaged: {log[-600:]}")
-    check("Listed config" not in log, "the log is full of lines about each look at the file server")
+    check("Listed config" not in earlier + log, "the log is full of lines about each look at the file server")
     # A damaged account stays as it was, and only that one
     n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf; sed -i 's/^eva:.*/eva:?/' /etc/ksmbd/ksmbdpwd.db; ksmbd.control --reload; /usr/lib/feather/sharing")
     got = {u: login(u) for u in ("nas", "eva", "tom")}
@@ -1849,6 +1851,7 @@ class Copy:
 def others_keep_copying(s):
     n = s.mirror()
     check(n.ssh("ls /sys/class/ksmbd-control/end_sessions"), "this kernel cannot end the connections of one person: is kernel/patches/shares/0018 missing?")
+    n.sh("dmesg -c > /dev/null")  # what is in it from the preparation has nothing to do with this
     ctl = "/usr/lib/feather/feather-ctl "
     pw = {p: f"{PW}-{p}" for p in ("anna", "marc")}
     for p in pw:
@@ -3194,6 +3197,7 @@ def buttons(s):
     if "started on /dev/ttyAMA1, 0 button" in n.sh("dmesg"):
         note("Buttons", f"no emulated input device has these keys ({names}); only the script was tested, with USB sticks")
         return
+    n.sh("dmesg -c > /dev/null")
     n.command("send-key", keys=[{"type": "qcode", "data": "copy"}])
     check(n.wait(lambda: "copy button pressed" in n.ssh("dmesg"), 20), "the copy button was not seen")
 
@@ -3745,7 +3749,7 @@ def dead_services(s):
     n = s.mirror()
     light = lambda want, seconds: n.wait(lambda: n.pic.last("status") == want, seconds)
     check(light("status-green", 60), f"light: {n.pic.last('status')}")
-    n.sh("cp /usr/sbin/ksmbd.mountd /run/keep; printf '#!/bin/sh\\nexit 1\\n' > /run/bad; chmod 755 /run/bad; mount --bind /run/bad /usr/sbin/ksmbd.mountd 2> /dev/null "
+    n.sh("dmesg -c > /dev/null; cp /usr/sbin/ksmbd.mountd /run/keep; printf '#!/bin/sh\\nexit 1\\n' > /run/bad; chmod 755 /run/bad; mount --bind /run/bad /usr/sbin/ksmbd.mountd 2> /dev/null "
          "|| { rm /usr/sbin/ksmbd.mountd; cp /run/bad /usr/sbin/ksmbd.mountd; }; sv -w 60 restart ksmbd || true", seconds=200)  # it may well wait to the end
     check(light("status-red", 150), f"the file server cannot start: light {n.pic.last('status')} {alerts(n)}")
     check("sharing:" in alerts(n) and "started again on" not in notes(n) and "It was started again" not in notes(n), f"{alerts(n)} {notes(n)}")
@@ -4225,6 +4229,7 @@ def at_noon(n):
 @test("Disks fall asleep and nothing wakes them")
 def sleep(s):
     n = s.mirror()
+    n.sh("dmesg -c > /dev/null")
     at_noon(n)
     s.synced()
     src = os.path.join(n.work, "src.bin")
@@ -4257,15 +4262,26 @@ def nightly(s):
     n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; /usr/lib/feather/settings save; sv restart board")
     asleep = lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == 2
     check(n.wait(asleep, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
-    # The night after the next one: "update" stores nothing twice within 20 hours, and that must not be the reason
-    n.sh("date -s \"@$(($(date +%s) / 86400 * 86400 + 2 * 86400 + 4 * 3600 + 8 * 60 + 30))\"")
+    # Two days later: "update" stores nothing twice within 20 hours, and that must not be the reason. For the NAS its clock jumps here. It
+    # stores that once, within half a minute, and once more after ten minutes. So first wait for the one, and be done before the other
+    jumped = lambda: n.sh("cat /etc/feather/clock-steady").split()[0]
+    first = jumped()
+    n.sh("date -s \"@$(($(date +%s) / 86400 * 86400 + 2 * 86400 + 12 * 3600))\"")
+    began = time.time()
+    check(n.wait(lambda: jumped() != first, 60, 2), "the NAS does not store that its clock has jumped")
+    time.sleep(10)
+    n.sh("sync")
+    check(n.wait(asleep, 300, 5), "not asleep after the jump: " + n.sh("cat /run/feather/board.json"))
+    # From noon to that night is less than a day, so it is no jump
+    n.sh("date -s \"@$(($(date +%s) / 86400 * 86400 + 4 * 3600 + 8 * 60 + 30))\"")
     time.sleep(5)
     was, since = n.disk_access(), int(n.sh("date +%s"))
     check(len(was) == 2 and all(r > 0 for r, w in was), f"counting does not work: {was}")
     looked = lambda: json.loads(n.sh("cat /run/feather/update.json"))["checked"] >= since
     check(n.wait(looked, 240, 5), f"nobody has looked for updates at 04:10: {n.sh('date; cat /run/feather/update.json')}")
     time.sleep(30)  # the jobs after it, and what is still on its way
-    now = n.disk_access()
+    now, took = n.disk_access(), time.time() - began
+    check(took < 570, f"{took:.0f} s since the clock has jumped: what is stored after ten minutes may be in it, so this proves nothing")
     check(was == now and kept() == before, f"(reads, writes) {was} -> {now}, {before} -> {kept()}; {n.sh('dmesg | tail -20')}")
     check(asleep(), "awake: " + n.sh("cat /run/feather/board.json"))
     note("The work at 04:10", "has looked for updates, no read and no write on either disk")
@@ -4730,7 +4746,7 @@ def fixed_taken(s):
     n = s.mirror()
     near = n.near
     me = ("10.0.2.15", "10.0.2.77")
-    n.sh("printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = -\\n' > /etc/feather/network; "
+    n.sh("dmesg -c > /dev/null; printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = -\\n' > /etc/feather/network; "
          "(sleep 1; /usr/lib/feather/network apply) > /dev/null 2>&1 < /dev/null &")
     check(n.wait(lambda: "fixed address 10.0.2.15" in n.ssh("dmesg"), 40) and n.reachable(60), "the fixed address is not used")
     n.sh("/usr/lib/feather/network confirm")
