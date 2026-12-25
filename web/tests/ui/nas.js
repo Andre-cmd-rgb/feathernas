@@ -47,6 +47,8 @@ window.fetch = async (url, o) => {
 	if (nas.away) throw new TypeError('Failed to fetch');
 	const copy = x => JSON.parse(JSON.stringify(x));
 	if (nas.out && !['hello', 'button', 'login'].includes(path)) return { status: 401, ok: false, json: async () => ({ ok: false, text: 'Sign in first.' }) };
+	// Somebody has signed in again in another tab: this page has a cookie that counts, and an old token
+	if (nas.newer && ['do', 'files', 'logout'].includes(path) && o.headers?.['X-Feather-Token'] !== nas.hello.token) return { status: 403, ok: false, json: async () => ({ ok: false, text: 'This page is out of date. Load it again.' }) };
 	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
 	return { status: 200, ok: true, json: async () => {
 		if (path === 'login' && nas.wrong) return { ok: false, text: 'Name or password is wrong.' };

@@ -152,6 +152,7 @@ async function ask(path, data, again) {
     throw new Gone();
   }
   if (r.status === 401) { signedOut(); throw new Gone(); }
+  if (r.status === 403 && used && data && !again && await renew(used)) return ask(path, data, true);
   return j;
 }
 
@@ -1420,12 +1421,14 @@ function when(t) {
 }
 
 // Asks for something about files. The answer comes in lines while the NAS works: lists go to `each`, the rest is joined
-async function talk(word, path, more = {}, each, signal) {
+async function talk(word, path, more = {}, each, signal, again) {
+  const used = me.token;
   const body = 'do=' + word + (path ? '&path=' + path.map(code).join('/') : '') + Object.entries(more).flatMap(([k, v]) => [v].flat().map(x => '&' + k + '=' + code(String(x)))).join('');
   let end = {};
   try {
     const r = await fetch('/api/files', { method: 'POST', body, headers: { 'X-Feather-Token': me.token }, cache: 'no-store', credentials: 'same-origin', signal });
     if (r.status === 401) { signedOut(); return { ok: false, text: SIGN_IN }; }
+    if (r.status === 403 && !again && await renew(used)) return talk(word, path, more, each, signal, true);
     const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = '';
     for (;;) {
@@ -2146,13 +2149,17 @@ async function upload(items, at = begin()) {
 }
 const timeLeft = sec => sec < 60 ? 'less than a minute left' : 'about ' + span(sec) + ' left';
 // The only thing here that is not `fetch`: only this way a browser tells how much was sent
-const sendFile = (x, tell) => new Promise(done => {
-  const q = up.xhr = new XMLHttpRequest();
+const sendFile = (x, tell, again) => new Promise(done => {
+  const q = up.xhr = new XMLHttpRequest(), used = me.token;
   q.open('POST', '/api/put');
-  q.setRequestHeader('X-Feather-Token', me.token);
+  q.setRequestHeader('X-Feather-Token', used);
   q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000));
   q.upload.onprogress = e => tell(e.loaded);
-  q.onload = () => { try { done(JSON.parse(q.responseText)); } catch { done({ ok: false, text: SILENT }); } };
+  q.onload = async () => {
+    if (q.status === 401) signedOut();
+    if (q.status === 403 && !again && await renew(used)) return done(sendFile(x, tell, true));
+    try { done(JSON.parse(q.responseText)); } catch { done({ ok: false, text: SILENT }); }
+  };
   q.onerror = q.onabort = () => done({ ok: false, text: 'The upload of ' + safe(x.name) + ' was cut off.' });
   q.send(x.file);
 });
