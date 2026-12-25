@@ -667,7 +667,7 @@ const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/
 // Everything that is known ends with the sign-in. Every restart of the NAS ends that as well, and after it the NAS counts from 0
 // again, numbers its disks anew and cannot take back any more what was deleted. The page may have been open all the time
 function forget() {
-  conf = live = last = null;
+  conf = live = last = loads = null;
   known = page = '';
   tick = [];
   flow.length = days.length = 0;
@@ -687,7 +687,7 @@ function forget() {
 
 const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], downloads: ['Downloads', torrents], people: ['People', persons], settings: ['Settings', settings] };
 // A system without downloads says nothing about them, and has no such page
-const pages = () => Object.entries(PAGES).filter(([k]) => k !== 'downloads' || loads);
+const pages = () => Object.entries(PAGES).filter(([k]) => k !== 'downloads' || conf?.downloads);
 let page = '';
 // functions that follow the live numbers of the open page
 let tick = [];
@@ -763,8 +763,9 @@ function frame() {
   main.className = '';
   tick = [];
   setTitle(PAGES[page][0]);
-  if (fresh || bar.host !== host()) {
-    bar.host = host();
+  const shown = host() + !!conf?.downloads;
+  if (fresh || bar.now !== shown) {
+    bar.now = shown;
     const you = h('button', { type: 'button', class: 'you', 'aria-haspopup': 'menu', 'aria-label': me.user + ', menu', onclick: () => {
       you.setAttribute('aria-expanded', 'true');
       menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect());
@@ -2327,14 +2328,16 @@ async function askLoads() {
 }
 const trust = window.trustedTypes?.createPolicy('second', { createScript: t => t });
 function torrents() {
-  if (downloads) return downloads();
+  if (downloads && loads) return downloads();
+  // Both come in their own time
+  tick.push(() => { if (downloads && loads) queueMicrotask(frame); });
   second ||= fetch('/downloads.js').then(r => r.text()).then(t => {
     const el = h('script');
     el.text = trust ? trust.createScript(t) : t;
     document.head.append(el);
     // Refused: the NAS has another version by now
     if (!downloads) return location.reload();
-    if (page === 'downloads') frame();
+    run();
   }).catch(() => { second = null; });
   return [head('Downloads'), h('section', { class: 'card empty' }, 'Loading…')];
 }
@@ -2930,7 +2933,7 @@ async function start(answer) {
   quiet = false;
   forget();
   try {
-    const [a, b, c] = await Promise.all([ask('live'), ask('state'), recall().catch(() => []), me.phase === 'ready' && askLoads()]);
+    const [a, b, c] = await Promise.all([ask('live'), ask('state'), recall().catch(() => [])]);
     [live, conf] = [a, b];
     flow.splice(0, flow.length, ...c);
   } catch { return setTimeout(start, 2000); }

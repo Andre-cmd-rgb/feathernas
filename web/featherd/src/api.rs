@@ -266,7 +266,14 @@ impl App {
             }
             ("/api/past", true, _) => Response::json(200, self.past(false).text()),
             ("/api/past/day", true, _) => Response::json(200, self.past(true).text()),
-            ("/api/state", true, _) => Response::json(200, self.state().text()),
+            ("/api/state", true, _) => {
+                let mut state = self.state();
+                // Else the page has no "Downloads" in its menu, and does not ask for any
+                if let (Json::Obj(o), true) = (&mut state, self.loads().is_some_and(|l| l.there())) {
+                    o.push(("downloads".into(), Json::Bool(true)));
+                }
+                Response::json(200, state.text())
+            }
             ("/api/do" | "/api/logout" | FILES | PUT | TORRENT | downloads::GET, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
             }
