@@ -8,9 +8,14 @@ mountpoint -q /srv/data || { sleep 3; exit; }
 set_param() { [ ! -e "/sys/module/$1" ] || echo "$2" > "/sys/module/$1"; }
 set_param ksmbd/parameters/recv_batch 0
 set_param marvell_cesa/parameters/tdma_outstanding_reads Y # a little faster
-# In a loop most tries are quiet at first, see "finish". One that gives up again is gone by then, and one that works can speak later
-again=/run/feather/ksmbd.again
-if [ -s $again ] && read -r _ start _ quiet < $again && [ "$quiet" = 1 ] && [ $(($(cut -d. -f1 /proc/uptime) - start)) -lt 20 ]; then
+# In a loop most tries are quiet at first, see "finish". One that gives up again is gone by then, and one that works can speak later.
+# With another ksmbd.conf than at the last one that was not quiet, there may be something new to say. No times: the clock can jump
+again=/run/feather/ksmbd.again told=/run/feather/ksmbd.told
+conf=$(sha256sum /etc/ksmbd/ksmbd.conf 2> /dev/null)
+if [ -s $again ] && read -r _ start _ quiet < $again && [ "$quiet" = 1 ] && [ $(($(cut -d. -f1 /proc/uptime) - start)) -lt 20 ] &&
+	[ "$conf" = "$(cat $told 2> /dev/null)" ]; then
 	export KSMBD_QUIET_SECONDS=10
+else
+	echo "$conf" > $told
 fi
 exec ksmbd.mountd --nodetach
