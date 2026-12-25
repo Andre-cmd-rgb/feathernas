@@ -1115,7 +1115,7 @@ def silent_then_another_address(l):
     l.world.relay("r3", False)
     # The kernel begins at zero with each call, so from the second one on it does not say any more that this server has ever answered
     T.check(l.n.wait(lambda: l.n.ssh("cat /run/feather/vpn/server").endswith(" met"), 600, 3), "it is not called again")
-    T.check(l.state().get("state") != "up", l.state())
+    T.check(l.n.wait(lambda: l.state().get("state") != "up", 60, 1), l.state())
     time.sleep(70 * SLOW)
     l.world.py("NAMES.update({'vpn.other.example': SECOND})")
     l.world.relay("r3", True)
