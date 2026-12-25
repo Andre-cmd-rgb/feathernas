@@ -22,6 +22,7 @@ dump() {
 	local url out=$2 ms=$3 try
 	url=$(win "$1")
 	shift 3
+	# shellcheck disable=SC2154 # see the head
 	mkdir -p "$t/home"
 	for try in 1 2; do
 		HOME=$t/home "$browser" --headless --disable-gpu --no-first-run --no-sandbox "$mouse" "$@" \
