@@ -34,8 +34,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    outputs:
-      kernel: ${{ steps.kernel.outputs.cache-hit != 'true' && format('{0}', inputs.kernel) != 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,25 +72,40 @@ jobs:
       - name: Tool for disks, signatures and USB sticks
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks.sh "Tool for disks, signatures and USB sticks" tool
-      # The same source, patches and settings give the same kernel: once is enough
+
+  # The same source, patches and settings give the same kernel: once is enough. A job of its own, so that a new one does not wait
+  # for the other checks
+  known:
+    name: Is this kernel known?
+    # A pull request from a try/ branch was tested by the push already
+    if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) && format('{0}', inputs.kernel) != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      kernel: ${{ steps.kernel.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Was exactly this kernel built before?
         id: kernel
-        if: ${{ !cancelled() }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: kernel-ok
           key: kernel-ok-${{ hashFiles('kernel/ts219p.config', 'kernel/patches/**', 'scripts/build-kernel.sh', 'rootfs/versions.sh', 'rootfs/kernel-tree.sh', 'boot/pc/mkimage.py', '.github/scripts/kernel*.sh', '.github/scripts/deps.sh') }}
           lookup-only: true
       - name: Say so
-        if: ${{ !cancelled() && steps.kernel.outputs.cache-hit == 'true' }}
+        if: ${{ steps.kernel.outputs.cache-hit == 'true' }}
         run: |
           . .github/scripts/lib.sh
           note "Kernel" "source, patches and settings are the same as in an earlier run that passed, so it is not built again"
 
   kernel:
     name: Kernel for the NAS
-    needs: quick
-    if: ${{ !cancelled() && needs.quick.outputs.kernel == 'true' }}
+    needs: known
+    if: ${{ needs.known.outputs.kernel == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
