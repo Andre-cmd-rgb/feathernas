@@ -275,11 +275,18 @@ impl App {
             #[cfg(any(test, not(target_arch = "arm")))]
             Source::Demo(d) => d.first_start(),
         };
+        let lost = match &self.source {
+            Source::System(s) => s.lost(),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => d.lost(),
+        };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
             // The page can say that there are 15 minutes for the button
             "first_start": Json::Bool(first),
+            // This is no new NAS: its settings cannot be read, but the files are still there. The words are here, the page has no room left
+            "lost": Json::str(if lost { "The settings of this NAS cannot be read. Your files are still on the disks, and nothing is erased." } else { "" }),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "look": Json::str(settings::look(conf.get("look").as_str())),
             "address": Json::str(local.to_string()),
@@ -701,6 +708,14 @@ mod tests {
             let s = b.post("/api/do", body).0;
             assert!(s == 400 || s == 403, "{body} {s}");
         }
+    }
+
+    #[test]
+    fn lost_settings() {
+        assert_eq!(Browser::new("setup").get("/api/hello").1.get("lost").as_str(), Some(""));
+        let hello = Browser::new("lost").get("/api/hello").1;
+        assert_eq!(hello.get("phase").as_str(), Some("claim"));
+        assert!(hello.get("lost").as_str().unwrap().contains("Your files are still on the disks"));
     }
 
     #[test]
