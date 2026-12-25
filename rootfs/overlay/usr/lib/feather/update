@@ -96,9 +96,9 @@ install)
 	$boot write "$(other)" $image || fail "The new version could not be stored. The old one is still in place."
 	$boot try "$(other)" || fail "The new version could not be activated."
 	rm -f /run/feather/boot-state
-	# The torrents get their new version with the system, if somebody uses them. The new system also runs with the old one
+	# The torrents get their new version with the system, if somebody uses them. The new system takes none that is older than itself
 	if grep -qs "^on *= *yes" /etc/feather/torrents.conf && [ -z "${2:-}" ]; then
-		/usr/lib/feather/part get torrents || echo "The new version of the torrents could not be loaded. The old one stays." >&2
+		/usr/lib/feather/part get torrents || echo "The new program for the downloads could not be loaded. After the restart they wait until that works." >&2
 	fi
 	echo "$version is ready. It starts at the next restart."
 	;;
