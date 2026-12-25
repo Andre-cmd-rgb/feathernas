@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import traceback
@@ -42,6 +43,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = []
 NOTES = []
 PW = "geheim-12345"
+# Seconds, for standing_still. For a closer look: STILL="6 10 30" CUT="4 8"
+STILL, CUT = ([int(x) for x in os.environ.get(k, v).split()] for k, v in (("STILL", "12 40"), ("CUT", "8")))
 
 
 class Failed(Exception):
@@ -1950,7 +1953,7 @@ def quiet_log(s):
 
 class Copy:
     """A copy with smbclient that we feed through a pipe, 1 MB per second, until finish(). So it is certainly under way when something
-    happens, and it never stands still: smbclient gives up after 20 s without progress, and the file server after 5 s, whatever else happens"""
+    happens, and it never stands still: smbclient gives up after 20 s without progress, and the file server after 60 s, whatever else happens"""
     PIECE = 512 << 10
 
     def __init__(self, n, user, password, share, data, put=None, get=None):
@@ -2328,6 +2331,163 @@ def people(s):
     for p in who[1:]:
         b.do("user", "remove", p)
     n.sh("rm -f /etc/feather/admin /etc/feather/setup-done; sv restart web; ksmbd.adduser --delete robin; " + ctl + "people apply; cd /srv/data && rm -rf " + " ".join(f"'{f}'" for f in folders), seconds=200)
+
+
+@test("A PC stands still for a while, or loses the network: its copies go on. Nobody else waits long for it")
+def standing_still(s):
+    import smb_raw
+    from impacket import smb3
+    n = s.mirror()
+    ctl = "/usr/lib/feather/feather-ctl "
+    pw = {p: f"{PW}-{p}" for p in ("anna", "marc")}
+    for p in pw:
+        n.sh(f"echo {pw[p]} | {ctl} user add {p}")
+    n.sh(ctl + "share add Family anna=write marc=write", seconds=120)
+    big = random.Random(11).randbytes(64 << 20)
+    want = hashlib.sha256(big).hexdigest()
+    n.ssh("cat > /srv/data/Family/big.bin; chown feather-files:feather-files /srv/data/Family/*", data=big, seconds=300, check=True)
+    n.sh("dmesg -c > /dev/null")
+
+    class Copy:
+        """smbclient, as fast as it goes. The long time limit is for smbclient: this is about the patience of the NAS"""
+        def __init__(self, put=None):
+            self.put, self.got, self.done, self.log = put, hashlib.sha256(), 0, tempfile.TemporaryFile()
+            self.p = subprocess.Popen(["smbclient", "//127.0.0.1/Family", "-p", str(n.ports[445]), "-U", f"anna%{PW}-anna", "-m", "SMB3", "-t", "300", "-c",
+                                       f"put - {put}" if put else "get big.bin -"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+            self.thread = threading.Thread(target=self.flow, daemon=True)
+            self.thread.start()
+
+        def flow(self):
+            try:
+                while self.done < len(big):
+                    x = big[self.done:self.done + (256 << 10)] if self.put else self.p.stdout.read(256 << 10)
+                    if self.put:
+                        self.p.stdin.write(x)
+                        self.p.stdin.flush()
+                    elif not x:
+                        return
+                    self.got.update(x)
+                    self.done += len(x)
+                self.p.stdin.close()
+            except (BrokenPipeError, ValueError):
+                pass
+
+        def result(self):
+            """"" or what is wrong"""
+            self.thread.join(240 * emu.SLOW)
+            try:
+                code = self.p.wait(60 * emu.SLOW)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                code = "hangs"
+            self.log.seek(0)
+            right = code == 0 and (n.sh(f"sha256sum < '/srv/data/Family/{self.put}'", seconds=120).split()[0] if self.put else self.got.hexdigest()) == want
+            return "" if right else f"{'to' if self.put else 'from'} the NAS: over after {self.done >> 20} of {len(big) >> 20} MB, {self.log.read().decode(errors='replace').strip()[-200:]}"
+
+    def both(what, stop, go, seconds):
+        copies = [Copy(), Copy("back.bin")]
+        check(n.wait(lambda: all(c.done > 12 << 20 for c in copies), 120, 0.05), f"the copies do not begin: {[c.done for c in copies]}")
+        stop(copies)
+        time.sleep(seconds)
+        go(copies)
+        wrong = [x for x in (c.result() for c in copies) if x]
+        n.sh("rm -f /srv/data/Family/back.bin")
+        print(f"{what}, {seconds} s: {wrong or 'both copies go on'}", flush=True)
+        return [f"{what}, {seconds} s: {x}" for x in wrong]
+    signal_all = lambda which: lambda copies: [c.p.send_signal(which) for c in copies]
+    wrong = []
+    for seconds in STILL:
+        wrong += both("The PC stands still", signal_all(signal.SIGSTOP), signal_all(signal.SIGCONT), seconds)
+    for seconds in CUT:
+        wrong += both("Nothing gets through the network", lambda _: n.link("user", False), lambda _: n.link("user", True), seconds)
+    log = n.sh("dmesg | grep -i 'ksmbd' || true")
+    check(not wrong, f"{wrong}; {log[-1500:]}")
+    note("A PC or a network that stands still", f"{STILL} and {CUT} s, copies in both directions go on")
+
+    class Stuck(smb_raw.Client):
+        """Asks for 14 MB and takes nothing of it"""
+        def __init__(self, oplock):
+            super().__init__(n.ports[445], "marc", pw["marc"], "Family")
+            name = "big.bin".encode("utf-16le")
+            self.c._NetBIOSSession._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 << 10)
+            for _ in range(30):  # for the credits
+                self.send(smb_raw.s3.SMB2_ECHO, struct.pack("<HH", 4, 0))
+                self.answer()
+            self.send(smb_raw.s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, oplock, 2, 0, 0, 0x120089, 0, 7, 1, 0, 120, len(name), 0, 0) + name)
+            status, answer = self.answer()
+            check(status == 0 and answer["Data"][2] == oplock, f"open: {status:#x}, it has the oplock {answer['Data'][2]}")
+            for i in range(220):
+                self.send(smb_raw.s3.SMB2_READ, struct.pack("<HBBIQ16sIIIIHHB", 49, 0, 0, 64 << 10, i << 16, answer["Data"][64:80], 0, 0, 0, 0, 0, 0, 0))
+            queues, end = [[]], time.monotonic() + 30 * emu.SLOW
+            while not (max(queues[-1], default=0) > 0 and queues[-2:-1] == queues[-1:]):  # what is still to be sent does not get less
+                check(time.monotonic() < end, f"nothing is stuck, so this proves nothing: {queues}")
+                queues.append([int(x.split()[2]) for x in n.sh("sleep 0.7; netstat -tn | grep ':445 ' || true").splitlines()])
+
+    def login(user, before=0):
+        """Signs in. before: the number of a session that this one takes the place of, as a PC does whose connection was lost"""
+        first = smb3.SMB2SessionSetup
+
+        def setup():
+            x = first()
+            x["PreviousSessionId"] = before
+            return x
+        c = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=n.ports[445], timeout=100, preferredDialect=smb_raw.s3.SMB2_DIALECT_302)
+        smb3.SMB2SessionSetup = setup
+        try:
+            c.login(user, pw[user])
+        finally:
+            smb3.SMB2SessionSetup = first
+        return c
+
+    def waits(what, limit, act, oplock=0):
+        """How long this takes while somebody is stuck"""
+        stuck = Stuck(oplock)
+        t = time.monotonic()
+        act(stuck)
+        took = time.monotonic() - t
+        print(f"{what}: {took:.1f} s", flush=True)
+        slow.extend([f"{what}: {took:.1f} s"] if took > limit * emu.SLOW else [])
+        note(f"While somebody stands still: {what}", f"{took:.1f} s, emulator")
+        stuck.c.close_session()
+        left = lambda: n.sh("netstat -tn | grep ':445 ' | grep ESTABLISHED || true")
+        check(n.wait(lambda: not left(), 60, 1), f"{what}: connections that nobody needs any more are still there: {left()}")
+    slow = []
+
+    def write(_):
+        out = n.smb("put /etc/hostname big.bin", user=f"anna%{PW}-anna", share="Family")
+        check(n.code == 0, f"the other one cannot write: {out}")
+
+    def again(stuck):
+        back = []
+        t = threading.Thread(target=lambda: back.append(login("marc", stuck.c._Session["SessionID"])), daemon=True)
+        t.start()
+        time.sleep(0.5)
+        login("anna").close_session()  # everybody has to wait for the one before
+        t.join(100)
+        check(back, "the PC that comes back cannot sign in")
+        back[0].close_session()
+
+    def restart(_):
+        n.sh("sv -w 45 restart ksmbd; i=0; until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 60 ] || exit 1; sleep 0.5; done", seconds=150)
+    waits("somebody else changes a file that they have open", 12, write, smb_raw.s3.SMB2_OPLOCK_LEVEL_BATCH)
+    n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
+    waits("somebody else changes a file that they only keep in mind", 12, write, smb_raw.s3.SMB2_OPLOCK_LEVEL_II)
+    n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
+    for _ in range(3):  # it depends on what the old connection is just doing
+        waits("they come back with a new connection, and somebody else signs in", 12, again)
+    waits("the file server starts again", 40, restart)
+    waits("they get a new password", 10, lambda _: n.sh(f"echo {PW}-new | {ctl} user passwd marc", seconds=120))
+    # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
+    pw["marc"] = PW + "-new"
+    stuck, t = Stuck(0), time.monotonic()
+    there = lambda: n.ssh("netstat -tn | grep ':445 ' | grep -c ESTABLISHED") != "0"
+    time.sleep(40)
+    check(there(), "given up after 40 s")
+    check(n.wait(lambda: not there(), 60, 1), "somebody who takes nothing for 100 s is still connected")
+    note("Somebody who takes nothing is given up", f"after {time.monotonic() - t:.0f} s, emulator")
+    stuck.c.close_session()
+    check(not slow, f"{slow}")
+    n.sh(f"{ctl} share remove Family; rm -rf /srv/data/Family; {ctl} user remove anna; {ctl} user remove marc", seconds=120)
 
 
 @test("Many small files")

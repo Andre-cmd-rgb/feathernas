@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 12:30:00 +0100
+Subject: [PATCH] ksmbd: be patient with a client that stands still
+
+A connection was given up after five seconds in which the client did not take
+anything. That is too short: wireless that is gone for a few seconds, or a
+client with a busy disk, ended a copy that would have gone on. TCP waits
+longer and longer between its tries, so after a network that was gone for
+eight seconds it can take as long again until the next one. In the other
+direction, in the middle of a message from the client, it was 21 seconds.
+
+Wait for 60 seconds in both directions. That is when clients give up by
+themselves. While sending, they begin anew with each byte that gets away.
+
+But others may wait for such a connection: for the answer to an oplock break,
+for the requests of a session that a new one takes the place of, or for a
+free place if there are as many connections as allowed. Then it stays at five
+seconds, and the time that has passed already counts. For that, the sender
+looks once a second how long nothing has moved and whether somebody waits.
+Whoever ends a connection does not have to wait at all, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
+---
+ fs/smb/server/connection.c    |   32 +++++++++++++++++++++++++++++---
+ fs/smb/server/connection.h    |   16 +++++++++++++++-
+ fs/smb/server/oplock.c        |    2 ++
+ fs/smb/server/transport_tcp.c |   29 ++++++++++++++++++++++++-----
+ 4 files changed, 70 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -167,6 +167,7 @@
+ 	atomic_set(&conn->refcnt, 1);
+ 	conn->born = jiffies;
+ 	conn->no_login_since = jiffies;
++	conn->hurry_until = jiffies;
+ 	conn->total_credits = 1;
+ 	conn->outstanding_credits = 0;
+ 
+@@ -338,6 +339,20 @@
+ 		conn->transport->ops->abort(conn->transport);
+ }
+ 
++/**
++ * ksmbd_conn_hurry() - somebody else waits for something from this connection
++ * @conn:	connection
++ *
++ * If the client does not take what is sent to it, the connection ends after
++ * KSMBD_TCP_HURRY and not only after KSMBD_TCP_PATIENCE.  The time before this
++ * call counts.  It is over after a while: as long as somebody waits for the
++ * answer to an oplock break.
++ */
++void ksmbd_conn_hurry(struct ksmbd_conn *conn)
++{
++	WRITE_ONCE(conn->hurry_until, jiffies + 35 * HZ);
++}
++
+ void ksmbd_conn_wait_idle(struct ksmbd_conn *conn)
+ {
+ 	wait_event(conn->req_running_q, atomic_read(&conn->req_running) < 2);
+@@ -359,6 +374,9 @@
+ 		if (ksmbd_session_is_bound_to_conn(sess, conn)) {
+ 			rcount = (conn == curr_conn) ? 2 : 1;
+ 			if (atomic_read(&conn->req_running) >= rcount) {
++				/* Nobody can sign in while we wait here */
++				if (conn != curr_conn)
++					ksmbd_conn_hurry(conn);
+ 				rc = wait_event_timeout(conn->req_running_q,
+ 					atomic_read(&conn->req_running) < rcount,
+ 					HZ);
+@@ -502,6 +520,11 @@
+ 	 * its socket stay until ksmbd_conn_abort() is done.
+ 	 */
+ 	ksmbd_conn_get(found);
++	/* The next one shall not wait for those that stand still */
++	if (!found)
++		hash_for_each(conn_list, bkt, conn, hlist)
++			if (!inet_hash || conn->inet_hash == *inet_hash)
++				ksmbd_conn_hurry(conn);
+ 	up_read(&conn_list_lock);
+ 	if (!found)
+ 		return false;
+@@ -605,7 +628,8 @@
+ 	memcpy(conn->request_buf, rfc1002, 4);
+ 	memcpy(conn->request_buf + 4, req, sizeof(*req));
+ 
+-	ret = t->ops->read_payload(t, conn->write_payload, data_size, 2);
++	ret = t->ops->read_payload(t, conn->write_payload, data_size,
++				   KSMBD_TCP_RECV_RETRIES);
+ 	if (ret < 0) {
+ 		pr_err("sock_read failed: %d\n", ret);
+ 		return ret;
+@@ -690,7 +714,8 @@
+ 		    ksmbd_conn_good(conn) && t->ops->read_payload &&
+ 		    READ_ONCE(direct_write)) {
+ 			head_len = sizeof(head);
+-			size = t->ops->read(t, (char *)&head, head_len, 2);
++			size = t->ops->read(t, (char *)&head, head_len,
++					    KSMBD_TCP_RECV_RETRIES);
+ 			if (size != head_len)
+ 				break;
+ 			if (ksmbd_is_plain_write(&head, pdu_size)) {
+@@ -717,7 +742,8 @@
+ 		 * header, now read in PDU
+ 		 */
+ 		size = t->ops->read(t, conn->request_buf + 4 + head_len,
+-				    pdu_size - head_len, 2);
++				    pdu_size - head_len,
++				    KSMBD_TCP_RECV_RETRIES);
+ 		if (size < 0) {
+ 			pr_err("sock_read failed: %d\n", size);
+ 			break;
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -73,6 +73,8 @@
+ 	unsigned long			born;
+ 	/* Since when nobody is signed in here */
+ 	unsigned long			no_login_since;
++	/* Until then somebody else waits for this connection */
++	unsigned long			hurry_until;
+ 	/* How many request are running currently */
+ 	atomic_t			req_running;
+ 	/* References which are made for this Server object*/
+@@ -168,8 +170,19 @@
+ 	const struct ksmbd_transport_ops	*ops;
+ };
+ 
++/*
++ * How long a client may stand still in the middle of a message, in either
++ * direction.  Wireless that is gone for a moment, or a busy disk of the client,
++ * takes some seconds, and TCP needs up to as long again until it goes on.  After
++ * 60 seconds clients give up by themselves.
++ */
++#define KSMBD_TCP_PATIENCE	(60 * HZ)
++/* The same for sending, if somebody else waits for this connection */
++#define KSMBD_TCP_HURRY		(5 * HZ)
+ #define KSMBD_TCP_RECV_TIMEOUT	(7 * HZ)
+-#define KSMBD_TCP_SEND_TIMEOUT	(5 * HZ)
++#define KSMBD_TCP_RECV_RETRIES	(KSMBD_TCP_PATIENCE / KSMBD_TCP_RECV_TIMEOUT)
++/* So often a waiting sender looks at all this */
++#define KSMBD_TCP_SEND_TIMEOUT	HZ
+ #define KSMBD_TCP_PEER_SOCKADDR(c)	((struct sockaddr *)&((c)->peer_addr))
+ 
+ #define CONN_HASH_BITS	12
+@@ -187,6 +200,7 @@
+ void ksmbd_conn_put(struct ksmbd_conn *conn);
+ void ksmbd_conn_abort(struct ksmbd_conn *conn);
+ void ksmbd_conn_reset(struct ksmbd_conn *conn);
++void ksmbd_conn_hurry(struct ksmbd_conn *conn);
+ int ksmbd_conn_wq_init(void);
+ void ksmbd_conn_wq_destroy(void);
+ bool ksmbd_conn_lookup_dialect(struct ksmbd_conn *c);
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -854,6 +854,7 @@
+ 	work->sess = opinfo->sess;
+ 
+ 	ksmbd_conn_r_count_inc(conn);
++	ksmbd_conn_hurry(conn);
+ 	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
+ 		INIT_WORK(&work->work, __smb2_oplock_break_noti);
+ 		ksmbd_queue_work(work);
+@@ -968,6 +969,7 @@
+ 	work->sess = opinfo->sess;
+ 
+ 	ksmbd_conn_r_count_inc(conn);
++	ksmbd_conn_hurry(conn);
+ 	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
+ 		INIT_WORK(&work->work, __smb2_lease_break_noti);
+ 		ksmbd_queue_work(work);
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -784,19 +784,38 @@
+ 	return ret;
+ }
+ 
+-static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
++/*
++ * Has the client stood still for too long?  @since: nothing was sent since then.
++ * A connection that is ending has nothing more to wait for.
++ */
++static bool ksmbd_tcp_gives_up(struct ksmbd_conn *conn, unsigned long since)
++{
++	bool hurry = time_before(jiffies, READ_ONCE(conn->hurry_until)) ||
++		     ksmbd_conn_exiting(conn) || ksmbd_conn_releasing(conn) ||
++		     ksmbd_conn_need_reconnect(conn);
++
++	return time_after(jiffies, since + (hurry ? KSMBD_TCP_HURRY :
++						    KSMBD_TCP_PATIENCE));
++}
++
++static int ksmbd_tcp_send_iter(struct tcp_transport *t, struct iov_iter *iter,
+ 			       unsigned int flags)
+ {
+ 	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL | flags };
++	unsigned long since = jiffies;
+ 	int sent = 0;
+ 
+ 	while (iov_iter_count(iter)) {
+ 		int ret;
+ 
+ 		msg.msg_iter = *iter;
+-		ret = sock_sendmsg(sock, &msg);
++		ret = sock_sendmsg(t->sock, &msg);
++		if (ret == -EAGAIN &&
++		    !ksmbd_tcp_gives_up(KSMBD_TRANS(t)->conn, since))
++			continue;
+ 		if (ret <= 0)
+ 			return ret ?: -EPIPE;
++		since = jiffies;
+ 		iov_iter_advance(iter, ret);
+ 		sent += ret;
+ 	}
+@@ -812,7 +831,7 @@
+ 	int ret;
+ 
+ 	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, size);
+-	ret = ksmbd_tcp_send_iter(TCP_TRANS(t)->sock, &iter, 0);
++	ret = ksmbd_tcp_send_iter(TCP_TRANS(t), &iter, 0);
+ 	/* See ksmbd_tcp_write_read_payload() */
+ 	if (ret < 0)
+ 		ksmbd_conn_abort(t->conn);
+@@ -843,13 +862,13 @@
+ 	int ret;
+ 
+ 	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, head_len);
+-	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_MORE);
++	ret = ksmbd_tcp_send_iter(tcp, &iter, MSG_MORE);
+ 	if (ret < 0)
+ 		goto err;
+ 
+ 	iov_iter_bvec(&iter, ITER_SOURCE, payload->bvec, payload->nr_bvecs,
+ 		      payload->len);
+-	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_SPLICE_PAGES);
++	ret = ksmbd_tcp_send_iter(tcp, &iter, MSG_SPLICE_PAGES);
+ 	if (ret < 0)
+ 		goto err;
+ 	return head_len + ret;

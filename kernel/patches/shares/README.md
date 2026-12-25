@@ -1,10 +1,11 @@
 # Recycle bin and rules for folders
 
-What patches 15 to 17 do is in [rules.md](rules.md), and 18 is [below](#end-the-sessions-of-one-person). The rest of this page is about the recycle bin.
+What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
+21 and 22 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-20 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+22 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
-Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 20 are newer
+Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 22 are newer
 and have not seen a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
@@ -142,6 +143,30 @@ after a change, `feather-ctl` tells ksmbd.mountd, waits until it has read everyt
   write waits.
 
 Tested by `others_keep_copying` and `hanging_request` in [tests/tests.py](../../../tests/tests.py), in the emulator only.
+
+## A PC that stands still
+
+Wireless that is gone for some seconds, or a PC whose disk is busy, must not cost a copy. Before, the NAS gave up a connection after
+5 s in which the PC took nothing, and after 21 s in the middle of something that the PC sends. Now both are 60 s. How long the
+PC waits is up to the PC: 60 s is what Microsoft documents for Windows, smbclient waits 20 s unless told otherwise.
+
+Others wait no longer for such a PC than before. The limit is still 5 s, and the time that has passed counts, as soon as
+
+- somebody opens or changes a file that the PC keeps open and has to give back first,
+- the PC comes back with a new connection, which takes the place of the old one,
+- all places for connections are taken.
+
+A change of rights, a restart of the file server and an update end the connection at once.
+
+| Emulator, seconds | before | with 21 and 22 |
+|---|---|---|
+| nothing gets through the network for 8 s | the copy from the NAS is over | goes on, also after 20 s |
+| the PC stands still for 30 s | the copy to the NAS is over | goes on, also after 50 s |
+| how long somebody else waits to change a file that this PC has open | 8 to 14 | 5 |
+| how long signing in takes at most, while this PC comes back | | 5 |
+| the PC never comes back | given up after 5 | after 60 |
+
+Tested by `standing_still`, in the emulator only.
 
 ## Tests
 
