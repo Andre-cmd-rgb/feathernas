@@ -35,7 +35,9 @@ cp "$signed" "$tmp/bad"
 printf '\377\000' | dd of="$tmp/bad" bs=1 seek=100000 conv=notrunc status=none
 accepts() { # SOURCE NAME
 	local info
-	gcc -O1 -std=gnu11 -I"$m" -I"$m/optional" -o "$tmp/tool" "$1" "$m/monocypher.c" "$m/optional/monocypher-ed25519.c"
+	local more=()
+	[ ! -s "${1%/*}/usb.c" ] || more=("${1%/*}/usb.c") # since the copy of USB sticks has a file of its own
+	gcc -O1 -std=gnu11 -I"$m" -I"$m/optional" -o "$tmp/tool" "$1" "${more[@]}" "$m/monocypher.c" "$m/optional/monocypher-ed25519.c"
 	mapfile -t info < <("$tmp/tool" header "$tmp/pub" "$tmp/head")
 	[ "${info[0]:-}" = "$version" ] && [ "${info[1]:-}" = "$(stat -c %s "$tmp/r/$image")" ] || failed "Signing" "\"update check\" of $2 would not accept the header: ${info[*]:-}"
 	rm -f "$tmp/unpacked" "$tmp/unpacked-bad"

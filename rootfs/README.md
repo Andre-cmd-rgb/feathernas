@@ -13,7 +13,7 @@ the disks hold nothing but data.
 | `versions.sh` | pinned versions and checksums |
 | `configs/`, `busybox.config`, `dropbear-options.h`, `package/` | what is in it |
 | `overlay/` | our scripts and settings |
-| `package/feather-tools/src/` | our two C programs: `board.c` (fan, light, buttons, disk sleep, watchdog), `tool.c` (SMART, partition table, signature check, USB copy) |
+| `package/feather-tools/src/` | our two C programs: `board.c` (fan, light, buttons, USB sticks that come, disk sleep, watchdog), and `tool.c` (SMART, partition table, signature check) with `usb.c` (copy of USB sticks) |
 | [INTERFACES.md](INTERFACES.md) | names, files and commands that `web/`, `boot/` and the kernel rely on |
 
 ## Build
