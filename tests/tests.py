@@ -4656,6 +4656,13 @@ def straight(s):
     replug(n, [])
     check(n.wait(lambda: n.near.who_has(*pc, 1), 60, 0), "no address for a PC")
     check(n.wait(lambda: not n.near.who_has("192.168.77.20", "192.168.77.9", 1), 90), "the lease is over, and the address is still there")
+    # The name service begins anew with the only address that is left. It says it by itself, and then as an answer
+    start = len(n.near.udp)
+    time.sleep(9)
+    ask_name(n.near, pc[1])
+    time.sleep(1)
+    said = [a.count(emu.ip4(pc[0])) for a in name_answers(n.near, start)]
+    check(len(said) >= 3 and set(said) == {1}, f"so many times the only address is in each packet: {said}")
     t = replug(n, [])
     gap = longest_gap(n.near, *pc, 30)
     note("Straight at a PC, no lease, cable out for 3 s: then away for", f"{gap:.0f} s")
