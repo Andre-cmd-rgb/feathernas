@@ -132,11 +132,13 @@ turns a tag into both, on GitHub and on the PC.
 
    This builds the same release again on the PC (WSL `nas-build`, about an hour), and goes on only if both images
    are equal byte for byte. Then it signs, shows what it is about to publish, and asks. If it stops in between, for example because the
-   internet is gone, give the same command again: nothing is visible before the last step.
+   internet is gone, give the same command again: nothing is visible before the last step. That builds for another hour, unless you have built
+   before with `scripts/release-build.sh` and give the image as a third argument.
 6. Look at it like a NAS: Settings, Updates, Look for updates must offer it. Then do step 3 of the [installation](install.md#a-published-release)
    on a PC, down to the three checks.
 
-If **Release** fails, there is no draft. Fix it on `main`, delete the tag and set it again:
+If **Release** fails, there is usually no draft. If there is one all the same, it is incomplete: delete it, `gh release delete v1.0.0 -R Andre-cmd-rgb/feathernas`. Never sign it.
+Fix the fault on `main`, delete the tag and set it again:
 
     git push --delete origin v1.0.0
     git tag -d v1.0.0
@@ -151,7 +153,8 @@ There is a bad fault in a version that is published already:
 2. **No NAS goes back by itself.** One that has not installed it is no longer offered it after the next look, at most a day later. If somebody
    presses Install before that, the NAS gets the release before, or none: it says why it takes nothing, and keeps its version. One that has
    installed the bad one keeps it. Its owner can go back in the Settings.
-3. The correction is a new release with a higher name. Leave the tag where it is, and never use a name twice.
+3. The correction is a new release with a higher name. Leave the tag where it is, and never use a name twice. **Do not run `release-sign.sh` for the
+   old name again:** the release is a draft now, and that would publish it once more.
 
 If it was the only release, every NAS says that it could not look for updates, and after two weeks it warns. It means nothing else.
 
