@@ -3061,7 +3061,8 @@ def downloads(s):
     check({x["id"] for x in view()["list"]} == ids, f"the list without the program: {view()['list']}")
     w.trust()
     until(lambda: view()["state"] == "on", 240, "after a power cut")
-    check(one(slow)["state"] in ("checking", "loading", "looking", "waiting"), f"after a power cut: {one(slow)}")
+    first = one(slow)
+    check(first["state"] in ("checking", "loading", "looking", "waiting"), f"after a power cut: {first}")
     world.speed = 0
     until(lambda: one(slow)["state"] == "ready", 300, "it goes on after a power cut")
     check("torrents check" in n.sh("dmesg"), "nothing was checked after the power cut")
