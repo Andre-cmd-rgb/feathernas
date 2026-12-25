@@ -6,15 +6,17 @@ async function test() {
 	if (innerWidth < 1000 || innerWidth > 1700) return ok(true, 'only in one window');
 	for (const size of [[1536, 730], [1536, 830], [1920, 950], [2560, 1300]]) await Promise.all([1, 1.1, 1.25, 1.5].map(zoom => look(size, zoom).catch(e => log.push('FAILED   ' + e.stack))));
 	await look([390, 844], 1);
-	await Promise.all([[700, 800], [800, 800], [1000, 800], [1200, 800], [1280, 800], [1366, 650], [1440, 800], [1536, 830], [2560, 1300], [390, 844]].map(size => open2all(size).catch(e => log.push('FAILED   ' + e.stack))));
+	await Promise.all([[700, 800], [800, 800], [1000, 800], [1200, 800], [1280, 800], [1366, 650], [1440, 800], [1536, 830], [2560, 1300], [390, 844]].map(size => whoOpens2(size).catch(e => log.push('FAILED   ' + e.stack))));
 }
-// A folder that is open to everybody, or to nobody yet, always says so, in full, also with one person on the NAS
-async function open2all([w, h]) {
+// Who really can open a folder, in full, also with one person on the NAS. 'guest ok' in the file of the settings opens it for nobody
+async function whoOpens2([w, h]) {
 	const name = `${w} wide: `, { W, nas, open, end } = await framed([w, h]), D = W.document, conf = nas.state.conf, one = conf.shares[0];
 	const words = q => [...D.querySelectorAll(q)].filter(e => e.checkVisibility()), cut = l => l.filter(e => e.scrollWidth > e.clientWidth).map(e => [e.textContent, e.clientWidth, e.scrollWidth]);
-	const guest = 'Everybody, without a password', shares = [{ ...one, name: 'Films', guest: true, access: { robin: 'write' } }, { ...one, name: 'New', guest: false, access: {} }, { ...one, name: 'Photos', guest: false, access: { robin: 'write' } }];
+	const shares = [{ ...one, name: 'Films', guest: true, access: { robin: 'write' } }, { ...one, name: 'New', access: {} }, { ...one, name: 'Photos', access: { robin: 'write' } }];
 	Object.assign(conf, { users: ['robin'], shares }); nas.live.rev += 'g'; await wait(2600);
-	for (const [page, q] of [['home', '.folders .who'], ['folders', '#files .who']]) { await open(page); const l = words(q), t = l.map(e => e.textContent).filter(Boolean).join(); ok(t === guest + ',Nobody yet' + (page === 'home' ? ',Only you' : ''), name + page + ' says who can open a folder, also with one person', t); ok(!cut(l).length, name + page + ' does not cut it', cut(l)); }
+	for (const [page, q] of [['home', '.folders .who'], ['folders', '#files .who']]) { await open(page); const l = words(q), t = l.map(e => e.textContent).filter(Boolean).join(); ok(t === (page === 'home' ? 'Only you,Nobody yet,Only you' : 'Nobody yet'), name + page + ' says who can open a folder, also with one person', t); ok(!cut(l).length, name + page + ' does not cut it', cut(l)); }
+	Object.assign(conf, { users: ['anna', 'dad', 'robin', 'sam'], shares: [{ ...one, guest: true, access: { anna: 'none', dad: 'read', robin: 'write', sam: 'write' } }] }); nas.live.rev += 'h'; await wait(2600);
+	for (const [page, q] of [['home', '.folders .who'], ['folders', '#files .who']]) { await open(page); const l = words(q); ok(l[0].textContent === 'dad, robin and sam' && !cut(l).length && !/without a password/.test(D.body.textContent), name + page + ' names the people, and no guests', [l[0].textContent, cut(l)]); }
 	if (w >= 700) ok(words('.heads .who')[0]?.textContent === 'Who can use it', name + 'with its heading');
 	end(name);
 }

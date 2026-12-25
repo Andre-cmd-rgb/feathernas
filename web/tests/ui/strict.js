@@ -32,10 +32,6 @@ async function test() {
 	await one('always the same', async () => {
 		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, () => [0, 0, 0, 0, 50, 31, 31]).flatMap(p => [p, p]); days.length = 0; dayAt = 0; await go('disks'); await wait(2500); const t = $('.scale').textContent; ok(/31 °C in 24 hours/.test(t) && !/31 to 31/.test(t), 'a temperature that was always the same is one number', t);
 	});
-	await one('guest', () => windows([360, 375, 390], async ({ W, nas, open }, name) => {
-		nas.state.conf.shares[0].guest = true; nas.live.rev += 'g'; await wait(2300); await open('home'); const e = shown(W, '.folders .who')[0]; ok(e.textContent === 'Everybody, without a password' && !cut(e), name + 'who can open a folder is not cut off', [e.clientWidth, e.scrollWidth]);
-		ok(W.document.documentElement.scrollWidth <= W.innerWidth, name + 'and nothing is wider than the window');
-	}));
 	const family = (nas, n, users) => { const s = nas.state.conf.shares[0]; Object.assign(nas.state.conf, { users, shares: Array.from({ length: n }, (_, i) => ({ ...s, name: 'Rechnungen und Versicherungen ' + (i + 10), access: { robin: 'write' } })) }); nas.live.rev += 'f'; };
 	const many = ['anna', 'dad', 'grandma', 'maximilian-alexander-the-great1', 'robin', 'sam', 'tv'];
 	await one('people', () => windows([360, 744, 1280], async ({ W, nas, open }, name) => {

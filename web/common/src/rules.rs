@@ -168,8 +168,6 @@ pub struct Rights {
     /// What the folder itself says, also for people who do not get this far
     pub rules: Access,
     pub unknown: usize,
-    /// Everybody can open it, also without a password. Never together with rules of its own
-    pub guest: bool,
 }
 
 impl Rights {
@@ -200,7 +198,7 @@ impl Rights {
             let out = shut.iter().any(|(s, _)| s == p);
             (p.clone(), if out { Level::None } else { *level })
         });
-        Rights { own: true, from: path.clone(), access: access.collect(), shut, unknown: folder.unknown(people), rules, path, guest: false }
+        Rights { own: true, from: path.clone(), access: access.collect(), shut, unknown: folder.unknown(people), rules, path }
     }
 
     pub fn level(&self, person: &str) -> Level {
@@ -223,7 +221,7 @@ impl Rights {
         }
         o.push_str("},\"rules\":");
         if self.own { levels(&self.rules) } else { Json::Null }.write(o);
-        o.push_str(&format!(",\"unknown\":{}{}}}", self.unknown, if self.guest { ",\"guest\":true" } else { "" }));
+        o.push_str(&format!(",\"unknown\":{}}}", self.unknown));
     }
 }
 
@@ -492,9 +490,6 @@ mod tests {
             text(&r),
             r#"{"own":true,"from":"A\"b/\udcff","access":{"anna":"none","tv":"none"},"shut":{"tv":""},"rules":{"anna":"none","tv":"none"},"unknown":1}"#
         );
-        let open = Rights { guest: true, ..top.clone() };
-        assert!(text(&open.enter(b"a", &plain(), &folk())).ends_with(r#""unknown":0,"guest":true}"#));
-        assert!(!open.enter(b"a", &with(&[]), &folk()).enter(b"b", &plain(), &folk()).guest, "rules of its own shut guests out");
         assert_eq!((top.level("anna"), top.level("tv"), top.level("nobody")), (Write, None, None));
     }
 

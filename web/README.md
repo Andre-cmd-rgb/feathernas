@@ -176,7 +176,6 @@ Folders are never skipped without a word.
 | `shut` | for whom a folder above is closed, and which one. Closed above is closed below, whatever the rules here say |
 | `rules` | only with `own`, else `null`: what is stored, also for people in `shut` |
 | `unknown` | entries for people who do not exist any more |
-| `guest` | `true`: everybody can open this folder without a password. Never with `own`, rules of its own shut guests out |
 
 The window shows what is stored **and** what counts: "No access, because Films is closed. Here: Can change". So nothing is stored that
 one does not see.
