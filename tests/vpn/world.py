@@ -398,12 +398,15 @@ def bencode(x):
     return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(x.items())) + b"e"
 
 
-def share(size=900 << 20, piece=1 << 17):
-    """Large enough to go on for hours, and only zeros, so that it needs no memory here"""
+def share(size=200 << 20, piece=1 << 17):
+    """Enough for an hour at the speed of the test. Not zeros: after a crash the NAS compares what it has, and there a hole in a file would
+    count as loaded"""
     os.makedirs("/share", exist_ok=True)
+    one = os.urandom(piece)
     with open("/share/leaktest.bin", "wb") as f:
-        f.truncate(size)
-    info = {"name": "leaktest.bin", "piece length": piece, "length": size, "pieces": hashlib.sha1(bytes(piece)).digest() * (size // piece)}
+        for _ in range(size // piece):
+            f.write(one)
+    info = {"name": "leaktest.bin", "piece length": piece, "length": size, "pieces": hashlib.sha1(one).digest() * (size // piece)}
     t = bencode({"announce": "http://tracker.leaktest.example:6969/announce", "announce-list": [["http://tracker.leaktest.example:6969/announce"], ["udp://udp.leaktest.example:6969/announce"]], "info": info})
     for path in ("/share/leaktest.torrent", "/run/leaktest.torrent"):  # the partner takes the first one away
         open(path, "wb").write(t)
