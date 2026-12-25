@@ -217,6 +217,7 @@ add_new() { # half-in-use new-half: its papers are cleared, and the note "new" i
 	while is_spare "$2" && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 	if is_spare "$2" || ! pair "$2" "$1"; then echo "the notes about $1 and $2 are not complete, the next start begins with the filling again"; fi
 }
+partners() { [ "$(set -- $(note_of "$1"); echo "${1:-}")" = "$(own_name "$2")" ] && [ "$(set -- $(note_of "$2"); echo "${1:-}")" = "$(own_name "$1")" ]; } # half half: do both name each other?
 belongs() { # half-in-use other-half
 	set -- "$1" "$2" "$(note_of "$1")" "$(note_of "$2")" "$(examine "/dev/$1" Events)" "$(examine "/dev/$2" Events)"
 	case "$3,$4" in '- '* | *',- '* | new:* | *,new:*) return 1 ;; esac # it has ended
@@ -669,6 +670,11 @@ start() {
 	for d_ in md0 md1; do [ ! -e "$run/only-read-$d_" ] && [ ! -e "$run/watch/$d_.refused" ] || return 0; done
 	say_repaired /srv/data /srv/data2
 }
+pair_separate() { # both are in use, and the settings say that they belong together. Those that an older version has made do not say it themselves yet
+	[ "$mode" = separate ] && running md0 && running md1 && [ ! -e $run/only-read-md0 ] && [ ! -e $run/only-read-md1 ] || return 0
+	set -- "$(halves "$uuid" | head -n 1)" "$(halves "$uuid2" | head -n 1)"
+	[ -z "$1" ] || [ -z "$2" ] || partners "$1" "$2" || pair "$1" "$2"
+}
 damaged_disk() { # uuid -> the first words of the message
 	d_=$(halves "$1" | head -n 1)
 	if [ -n "$uuid2" ] && [ -n "$d_" ]; then $lib/disk-name "${d_%%[0-9]*}"; else echo "The disk with your files"; fi
@@ -819,6 +825,52 @@ again() { # number-of-this-try
 
 # --- Information ---
 
+# If the table of a disk or md's papers cannot be read, the disk looks empty or foreign. It may have files of ours all the same, and nobody may call it
+# free. Everything here is read past the cache, and the disk itself is asked: the kernel may have seen no partitions, because of one error
+unclear() { # disk without a data area that can be read: may there be one?
+	# "ours": the table that "partition" has made, also the long one of a disk with more than 2 TB. "none": nothing that is a table
+	case $(dd if="/dev/$1" bs=4096 count=1 iflag=direct 2> /dev/null | od -An -v -tu1 | awk -v area="$AREA_LBA" '
+		BEGIN { n = 0 }
+		{ for (i = 1; i <= NF; i++) b[n++] = $i }
+		function number(at) { return b[at] + 256 * (b[at + 1] + 256 * (b[at + 2] + 256 * b[at + 3])) }
+		END {
+			if (n < 4096) print "error"
+			else if (b[510] != 85 || b[511] != 170) print "none"
+			else if (b[450] == 218 && number(454) == area) print "ours"
+			else if (b[450] == 238 && number(1024 + 32) == area) print "ours"
+			else print "other"
+		}') in
+	error) return 0 ;;
+	ours) ;;
+	*) # Not QNAP's layout with our boot area in it, as after the installation: these partitions can be seen
+		[ -z "$(parts "$1")" ] || return 1
+		dd if="/dev/$1" bs=1M count=1 iflag=direct > /dev/null 2>&1 || return 0 # or "describe" would call it blank
+		first=$(dd if="/dev/$1" bs=4096 skip=$(((AREA_LBA + HEAD) / 8)) count=1 iflag=direct 2> /dev/null && echo) || return 0
+		case $first in
+		"$AREA_MAGIC"*) ;;
+		*) # nothing of ours at the front. Only md's own mark at our place would be a trace of files
+			first=$(dd if="/dev/$1" bs=4096 skip=$(((AREA_LBA + AREA_SECTORS + 8) / 8)) count=1 iflag=direct 2> /dev/null | od -An -v -tx1 | head -n 1)
+			case $first in " fc 4e 2b a9"*) return 0 ;; esac
+			dd if="/dev/$1" bs=4096 skip=$(((AREA_LBA + AREA_SECTORS + 8) / 8)) count=1 iflag=direct > /dev/null 2>&1 || return 0
+			return 1 ;;
+		esac ;;
+	esac
+	# Our boot area, and no data area behind it that can be read. It is only proven that there are no files if the first 8 MB, which "partition" clears,
+	# are still empty: a setup has failed, or nobody has set up this disk yet
+	first=$(dd if="/dev/$1" bs=1M skip=$(((AREA_LBA + AREA_SECTORS) / 2048)) count=8 iflag=direct 2> /dev/null | tr -d '\0' | head -c 1 | od -An -tx1)
+	[ -z "$first" ] && dd if="/dev/$1" of=/dev/null bs=1M skip=$(((AREA_LBA + AREA_SECTORS) / 2048)) count=8 iflag=direct 2> /dev/null && return 1
+	return 0
+}
+say_unclear() { # one message for each such disk that is there. Not if there is one already that says more
+	for d in $bays; do
+		if ! in_use "$d" && [ -z "$(gave_up "$d")" ] && [ "$(known "$d" describe)" = "$unclear" ]; then
+			alert "unclear-$d" "$($lib/disk-name "$d") cannot be read at an important place. It may have files, so it is not used, and nothing on it is changed. Restart the NAS. If this message comes back, do not erase the disk, unless you need nothing from it: a program for data recovery may still find the files."
+		else rm -f "/run/feather/alerts/unclear-$d"; fi
+	done
+	for f in /run/feather/alerts/unclear-*; do echo "$bays" | grep -qx "${f##*/unclear-}" || rm -f "$f"; done
+}
+unclear='unknown cannot be read'
+
 describe() { # disk -> "state detail"
 	if ls /sys/block/"$1"/"$1"*/holders 2> /dev/null | grep -q '^md'; then echo member; return; fi
 	kinds='' raid=0
@@ -828,7 +880,8 @@ describe() { # disk -> "state detail"
 		[ "$t" != linux_raid_member ] || raid=$((raid + 1))
 		case " $kinds " in *" $t "*) ;; *) kinds="$kinds $t" ;; esac
 	done
-	if [ $raid -ge 3 ]; then echo "foreign QNAP system"
+	if unclear "$1"; then echo "$unclear"
+	elif [ $raid -ge 3 ]; then echo "foreign QNAP system"
 	elif [ -n "${kinds# }" ]; then echo "foreign$(echo "$kinds" | tr -s ' ')"
 	elif [ -n "$(parts "$1")" ]; then echo "foreign unknown partitions"
 	elif blkid "/dev/$1" | grep -q TYPE; then echo "foreign $(blkid "/dev/$1" | sed 's/.* TYPE="\([^"]*\)".*/\1/')"
@@ -863,6 +916,7 @@ list() {
 		{ [ "$state" = member ] && ! thrown "$d"; } || t=$(gave_up "$d")
 		files=false # of ours, and nobody can see them now
 		[ "$state" != feather ] || in_service "$*" || files=true
+		[ "$state" != unknown ] || files=true # maybe
 		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep}"
 		sep=,
 	done
@@ -913,9 +967,9 @@ area_name() { examine "/dev/$1" Name | sed 's/.*://'; } # half -> feather-data, 
 alone_area() { case $(area_name "$1"):$(examine "/dev/$1" 'Raid Level'):$(examine "/dev/$1" 'Raid Devices') in feather-data*:raid1:1) echo yes ;; esac; } # half
 has_files() { # disk: is there a data area of ours that is not in use? Not the old half of the mirror that is running, that is a matter of "replace"
 	for p in $(parts "$1"); do
-		case $(area_name "$p") in feather-data*) in_service "$(examine "/dev/$p" 'Array UUID')" || return 0 ;; esac
+		case $(area_name "$p") in feather-data*) in_service "$(examine "/dev/$p" 'Array UUID')" && return 1; return 0 ;; esac
 	done
-	return 1
+	unclear "$1"
 }
 
 check_disk() {
@@ -996,6 +1050,7 @@ setup() {
 	separate)
 		uuid=$(create md0 feather-data 1 "$1") || exit 1
 		uuid2=$(create md1 feather-data2 1 "$2") || exit 1
+		pair "${1}2" "${2}2" # two data areas, but only together they are everything. See "adopt"
 		make_fs md1 feather-data2 ;;
 	esac
 	make_fs md0 feather-data
@@ -1012,7 +1067,9 @@ setup() {
 remember() { printf 'mode=%s\nuuid=%s\nuuid2=%s\n' "$mode" "$uuid" "$uuid2" > $conf; }
 
 # Two separate disks are two data areas, and only their settings say that they belong together. After "forget", or with lost settings, both are opened
-# again: nobody shall believe that the second one is empty
+# again: nobody shall believe that the second one is empty. But only if both name each other: the other one may be from another NAS, or from another pair.
+# Then a person has to choose it by itself
+adopt_facts() { $lib/settings facts $(for u; do [ -z "$u" ] || halves "$u"; done | sed 's/[0-9]*$//' | sort -u); } # before anything is started, see "settings"
 adopt() {
 	if running md0; then # the second one of two separate disks, which was not there or could not be opened before
 		[ "$mode" = single ] && [ "$1" != "$uuid" ] || fail "The data area is already in use."
@@ -1020,6 +1077,7 @@ adopt() {
 		[ -n "$first" ] || fail "No disk has this data area."
 		[ "$(alone_area "$first")" = yes ] || fail "These files need both disks of their own. Shut the NAS down, take out the disk in use, put in the other one of these, and start it again."
 		mode=separate uuid2=$1
+		adopt_facts "$uuid2"
 		remember
 		start
 		if ! mountpoint -q /srv/data2; then
@@ -1027,6 +1085,7 @@ adopt() {
 			rm -f /run/feather/alerts/data2
 			mode=single uuid2=''
 			remember
+			rm -f "/etc/feather/notes/settings-${first%%[0-9]*}"
 			fail "The files on this disk cannot be opened. Nothing was erased."
 		fi
 	else
@@ -1037,22 +1096,36 @@ adopt() {
 		raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
 		esac
 		if [ "$mode" = single ]; then
-			mine=$(area_name "$first")
+			mine=$(area_name "$first") beside=''
 			for d in $bays; do
+				[ "$d" != "${first%%[0-9]*}" ] || continue
+				! has_files "$d" || beside=$($lib/disk-name "$d")
 				for p in $(parts "$d"); do
-					[ "$(alone_area "$p")" = yes ] && [ "$(area_name "$p")" != "$mine" ] || continue
+					[ "$(alone_area "$p")" = yes ] && partners "$first" "$p" || continue
 					mode=separate uuid2=$(examine "/dev/$p" 'Array UUID')
 				done
 			done
+			mate=$(note_of "$first") mate=${mate%% *}
 			if [ "$mode" = separate ]; then [ "$mine" = feather-data ] || { p=$uuid uuid=$uuid2 uuid2=$p; }
-			elif [ "$mine" = feather-data2 ]; then text="This is the second one of two separate disks. The first one is not there, and it has files, too. Put it in: the page Disks then offers to open them."
-			else text="Files were found on one disk only. If this NAS had two separate disks, the other one has files, too. Put it in: the page Disks then offers to open them."; fi
+			elif [ -n "$beside" ]; then text="Files were opened on one disk only. $beside may have files, too. Nothing on it is changed. Look at the page Disks before you erase it."
+			else
+				case $mine:$mate in
+				feather-data2:* | *:*:*) text="This is one of two separate disks. The other one is not there, and it has files, too. Put it in: the page Disks then offers to open them." ;;
+				*) text="Files were found on one disk only. If this NAS had two separate disks, the other one has files, too. Put it in: the page Disks then offers to open them." ;;
+				esac
+			fi
 		fi
+		adopt_facts "$uuid" "$uuid2"
 		remember
 		start
-		mountpoint -q /srv/data || fail "The data area cannot be started."
+		if ! mountpoint -q /srv/data; then
+			for p in $(halves "$uuid"); do rm -f "/etc/feather/notes/settings-${p%%[0-9]*}"; done
+			fail "The data area cannot be started."
+		fi
 		[ -z "$text" ] || { mkdir -p /etc/feather/notes; echo "$text" > /etc/feather/notes/second-disk; }
 	fi
+	pair_separate
+	[ ! -e $run/settings.merged ] || $lib/settings folders
 	list=$({ halves "$uuid"; [ -z "$uuid2" ] || halves "$uuid2"; } | sed 's/[0-9]*$//' | sort -u)
 	$lib/settings take $list
 	for d in $list; do forget_failed "$d"; done
@@ -1151,10 +1224,13 @@ setup | adopt | replace)
 	if [ $c != adopt ] && [ -z "$erase" ]; then
 		for a_; do
 			! echo "$bays" | grep -qx "$a_" || in_use "$a_" || ! has_files "$a_" ||
-				fail "$($lib/disk-name "$a_") has files of a featherNAS that are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES."
+				fail "$($lib/disk-name "$a_") has files of a featherNAS that are not in use now, or cannot be read. Nothing was erased. Open them first, or type ERASE MY FILES."
 		done
 	fi
-	$c "$@" ;;
+	$c "$@"
+	code=$?
+	say_unclear
+	exit $code ;;
 retry) flock 8; (retry); code=$?; say_kept; exit $code ;;
 faulty) flock -n 8 || exit 0; note_failed; exec 8>&-; tell_page ;;
 source) read_source "$1" ;; # hours, so without the lock
@@ -1162,8 +1238,8 @@ again) flock -n 8 || exit 0; again "${1:-1}"; say_kept; exec 8>&-; tell_page ;;
 whole) flock 8; readd; say_kept ;; # "watch" has seen that the mirror is complete again
 ended) flock 8; ended; readd; say_kept; exec 8>&-; tell_page ;;
 parted) parted ;; # not after somebody who may be waiting for that disk
-start) flock 8; start; readd; say_kept; [ ! -e $run/settings.merged ] || { $lib/settings folders; $lib/settings save; } ;;
-changed) flock 8; let_go; start; readd; say_kept ;;
+start) flock 8; start; pair_separate; readd; say_kept; say_unclear; [ ! -e $run/settings.merged ] || { $lib/settings folders; $lib/settings save; } ;;
+changed) flock 8; let_go; start; pair_separate; readd; say_kept; say_unclear ;;
 stop) stop md0 md1 ;;
 check)
 	[ "$mode" = mirror ] && running md0 && ! degraded md0 && [ "$(attr md0 sync_action)" = idle ] || exit 0

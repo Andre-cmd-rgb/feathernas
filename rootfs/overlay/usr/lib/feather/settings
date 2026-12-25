@@ -5,6 +5,7 @@
 #   settings folders       the note about replaced settings gets the names of folders that nobody shares (the script "disks" calls it)
 #   settings judge         looks at new disks: do they belong to this NAS?
 #   settings take sda...   these disks belong to this NAS from now on, because somebody has chosen them
+#   settings facts sda...  the same will happen to these disks soon: what they know about failures and people is taken over before
 #   settings forget        a clean start: no login, people, folders or keys after the next restart. Files on the disks stay
 # Where: in the boot area of every disk that has one (see boot/layout.conf), and in the flash memory if our system is installed
 # there. Nobody tells us which: we look, whatever has started this system. All places hold the same, each has two blocks used in
@@ -45,10 +46,11 @@ own_places() {
 	done
 }
 places() { # where "save" may write: not over settings in a format that only a newer version can read
-	rm -f /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread /run/feather/alerts/other-files-*
+	rm -f /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread-* /run/feather/alerts/other-files-*
 	: > $tmp/apart
+	for d in $(bays); do [ -n "$(verdict "$d")" ] || unread "disk:$d"; done # nobody could read whose disk it is
 	for p in $(own_places); do
-		if ! readable "$p"; then say alerts/settings-unread "$(name_of "$p") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."
+		if ! readable "$p"; then unread "$p"
 		elif newer "$p"; then say alerts/settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
 		elif apart "$p"; then
 			echo "$p" >> $tmp/apart
@@ -56,6 +58,7 @@ places() { # where "save" may write: not over settings in a format that only a n
 		else echo "$p"; fi
 	done
 }
+unread() { say "alerts/settings-unread-${1#*:}" "$(name_of "$1") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."; }
 chosen() { case $1 in disk:*) grep -qx "$(number_of "${1#disk:}")" $run/settings.taken 2> /dev/null ;; *) return 1 ;; esac; } # place: by a person, see "take"
 readable() { # place: could both blocks be read once in this start? A block that gives an error is not an empty one: it may be the newest
 	case $1 in disk:*) place_id=$(number_of "${1#disk:}") ;; *) place_id=$1 ;; esac
@@ -411,12 +414,14 @@ keep_facts() { # place slot: of a block that is about to be replaced
 		if [ -f disks-refused ] && [ ! -L disks-refused ] && { [ ! -e /etc/feather/disks-refused ] || [ "$(how_bad disks-refused)" -gt "$(how_bad /etc/feather/disks-refused)" ]; }; then
 			t=$(head -n 1 disks-refused | grep -xE '[0-9]{1,12}') && { echo "$t"; sed -n 2p disks-refused | grep -xE '[a-z]{1,20}'; } > /etc/feather/disks-refused
 		fi
-		# Disks that still have files which are nowhere else, "SERIAL TIME", see "say_kept" in "disks"
-		if [ -f kept-disks ] && [ ! -L kept-disks ]; then
-			grep -E '^[A-Za-z0-9_-]+ [0-9]{1,12}$' kept-disks | while read -r sn t; do
-				grep -qs "^$sn " /etc/feather/kept-disks || echo "$sn $t" >> /etc/feather/kept-disks
+		# Disks that still have files which are nowhere else, "SERIAL TIME" and maybe "part", and those that were just being brought up to date: see
+		# "say_kept" and "note_catching" in "disks"
+		for f in kept-disks catching-up; do
+			[ -f $f ] && [ ! -L $f ] || continue
+			grep -E '^[A-Za-z0-9_-]+ [0-9]{1,12}( part)?$' $f | while read -r sn t; do
+				grep -qs "^$sn " "/etc/feather/$f" || echo "$sn $t" >> "/etc/feather/$f"
 			done
-		fi
+		done
 		# The wish to compare the two halves once more. Once too often is no harm
 		[ ! -f compare ] || [ -L compare ] || : > /etc/feather/compare
 		for f in notes/*; do
@@ -471,10 +476,20 @@ save() {
 	now=$(fingerprint)
 	# All places have exactly this. So there is also no disk with newer ones (any more)
 	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || { rm -f /run/feather/alerts/settings /run/feather/alerts/settings-late; return 0; }
+	if [ "$was" = forgetting ]; then # "forget" was ended in the middle. Has it happened?
+		read -r since was < $run/settings.forget
+		if begun "$since"; then say settings forgotten; return 0; fi
+		say settings "$was"
+	fi
 	all=$(places)
-	higher $all $(cat $tmp/apart)
+	# A disk that comes later with other files is no reason to wait for a restart: those in use stay in use, and get the higher number now. Unless
+	# these settings have no files at all
+	with=''
+	[ -n "$(names /etc/feather/data.conf)" ] || with=$(cat $tmp/apart)
+	higher $all $with
 	seen=$(cat $run/settings.number 2> /dev/null || echo 0) late=''
 	[ "${best:-0}" -le "$seen" ] || known $(echo "$every" | tail -n 1 | cut -d' ' -f3-) || late=1
+	[ -n "$late" ] || higher $all $(cat $tmp/apart)
 	if [ -z "$all$late" ]; then
 		echo "settings: no place to store them" >&2
 		case $was in
@@ -499,7 +514,7 @@ save() {
 	first='' last=''
 	for p in $all; do
 		b=$(echo "$every" | sed -n "s/.* $p \([01]\)\$/\1/p" | tail -n 1)
-		if [ -z "$b" ] || [ -e $run/settings.taken ] || known "$p" "$b"; then first="$first $p"; continue; fi
+		if [ -z "$b" ] || chosen "$p" || known "$p" "$b"; then first="$first $p"; continue; fi
 		last="$last $p"
 		# Not if this is a new life, after "forget" or "lost", or if the block is from an earlier one
 		extra='' old=$(header "$p" "$b" | id)
@@ -530,22 +545,28 @@ save() {
 	# From here on, some places may have the new ones and others not. Until all have the same, no state counts as stored, also not the one from before:
 	# a change that was undone while one disk refused to be written stays undone
 	rm -f /run/feather/settings.sum
-	good=0 bad=0
+	good=0 bad=0 failed=''
 	for turn in 0 1; do
-		# On a disk that was taken over, nothing of the other NAS shall be left
-		[ $turn = 0 ] || [ -e $run/settings.taken ] || break
 		for p in $all; do
+			# On a disk that was taken over, nothing of the other NAS shall be left
+			[ $turn = 0 ] || chosen "$p" || continue
 			s=$(older "$p")
 			if store $number "$p" $((turn ? 1 - s : s)); then
 				good=$((good + 1)) sn=$(disk_of "$p")
 				case $p in disk:*) echo "$(number_of "${p#disk:}") $(names /etc/feather/data.conf | tr '\n' ' ')" >> $run/settings.same ;; esac
 				[ -z "$sn" ] || echo "on $sn $(head -n 1 $tmp/out | id)" | remember
-			else bad=$((bad + 1)); fi
+			else bad=$((bad + 1)) failed="$failed $p "; fi
 		done
+	done
+	# The choice of a person holds until both blocks of that disk have the new settings
+	for p in $all; do
+		case $failed in *" $p "*) continue ;; esac
+		! chosen "$p" || { grep -vx "$(number_of "${p#disk:}")" $run/settings.taken > $tmp/taken; mv $tmp/taken $run/settings.taken; }
 	done
 	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
 	[ -n "$late" ] || rm -f /run/feather/alerts/settings-late
-	rm -f /run/feather/alerts/settings /run/feather/alerts/settings-lost /run/feather/settings.taken
+	rm -f /run/feather/alerts/settings /run/feather/alerts/settings-lost
+	[ -s $run/settings.taken ] || rm -f /run/feather/settings.taken
 	[ -z "$mark" ] || touch $run/settings.marked
 	echo $number > $run/settings.number
 	cat $tmp/files.now > $run/settings.files
@@ -587,11 +608,16 @@ ready() {
 		i=$((i + 1))
 	done
 	grep -q '"data":"' $asked/disks || nothing "The NAS could not look at the disks."
+	! grep -q faulty /sys/block/md0/md/dev-*/state 2> /dev/null || nothing "A disk has just stopped working. Take it out, or replace it first."
 	each=$(grep -o '"state":"[a-z]*"[^}]*}' $asked/disks)
 	! echo "$each" | grep -q '"failed":[1-9]' || nothing "A disk has stopped working. Replace it first, or take it out: the NAS would forget that, and trust it again."
 	if grep -q '"data":"none"' $asked/disks; then ! echo "$each" | grep -q '"files":true'
 	else [ -z "$each" ] || ! echo "$each" | grep -qv '"state":"member"'; fi ||
 		nothing "There is a disk that is not in use now, and it may have files or settings of its own. Take it out first."
+	# One that was silent at the start is not in the list at all
+	for f in $asked/*.ok; do
+		[ ! -e "$f" ] || { f=${f##*/} && grep -q "\"name\":\"${f%.ok}\"" $asked/disks; } || nothing "A disk did not answer when the NAS started. Take it out, and begin again."
+	done
 }
 limited() { # number place slot: "store", but nobody waits longer than a minute. What still comes after that is the same empty block
 	turns=$((${turns:-0} + 1))
@@ -610,10 +636,16 @@ limited() { # number place slot: "store", but nobody waits longer than a minute.
 # The new block has the highest number and nothing in it. As soon as it is in one place, the next start finds nothing else, also
 # after a power cut or if a disk of today comes back later. First where nobody can take it out. Then once more, so that no old
 # password is left in the other block
+begun() { # number: is one of the empty blocks there that have this number or a higher one?
+	n=$(blocks $(own_places) | tail -n 1 | cut -d' ' -f1)
+	[ "${n:-0}" -ge "$1" ]
+}
 forget() {
 	judge
 	all=$(own_places)
 	[ -n "$all" ] || { echo "There is no place with settings." >&2; return 1; }
+	places > /dev/null
+	for f in $run/alerts/settings-unread-* $run/alerts/other-files-*; do [ ! -e "$f" ] || nothing "$(cat "$f")"; done
 	higher $all
 	by_time
 	mark=$me
@@ -623,6 +655,11 @@ forget() {
 	{ date; for p in $all; do sn=$(disk_of "$p"); [ -z "$sn" ] || echo "disk $sn"; done; } > $tmp/new/etc/feather/forgotten
 	# One thing is about the disks and not about their owner: the two halves may differ. See "refused_something" and "say_repaired" in "disks"
 	if [ -e /etc/feather/compare ] || { [ -e /etc/feather/disks-refused ] && [ "$(how_bad /etc/feather/disks-refused)" -gt 1 ]; }; then : > $tmp/new/etc/feather/compare; fi
+	# First of all the running NAS has to know that it has begun: this may be ended at any moment
+	was=$(cat $run/settings)
+	echo "$((number + 1)) $was" > $run/settings.forget
+	say settings forgetting
+	rm -f /run/feather/settings.sum
 	good='' bad=''
 	for turn in 0 1; do
 		number=$((number + 1))
@@ -630,18 +667,45 @@ forget() {
 		for p in $(echo "$all" | grep '^mtd:') $(echo "$all" | grep '^disk:'); do
 			case " $bad " in *" $p "*) continue ;; esac # once is enough
 			s=$(older "$p")
-			if limited $number "$p" $((turn ? 1 - s : s)); then good=1; else bad="$bad $p"; fi
+			if limited $number "$p" $((turn ? 1 - s : s)); then
+				# From the first one on, nothing here may store the old settings again
+				good=1
+				echo $number > $run/settings.number
+				say settings forgotten
+			else bad="$bad $p"; fi
 		done
-		# From the first one on, nothing here may store the old settings again
-		if [ -n "$good" ]; then
-			echo $number > $run/settings.number
-			say settings forgotten
-		fi
 	done
-	[ -n "$good" ] || { echo "Nothing was done. No disk takes the settings, and they are still there." >&2; return 1; }
+	if [ -z "$good" ]; then
+		if begun "$(cut -d' ' -f1 $run/settings.forget)"; then
+			say settings forgotten
+			echo "The empty settings are written, but could not be checked. Restart the NAS: it begins without settings then, or with those of before." >&2
+		else
+			say settings "$was"
+			echo "Nothing was done. No disk takes the settings, and they are still there." >&2
+		fi
+		return 1
+	fi
 	echo "settings: forgotten, number $number" > /dev/kmsg
 	[ -z "$bad" ] || { echo "Old settings may still be on:$bad" >&2; return 1; }
 	echo "The next start begins without settings. Restart the NAS now."
+}
+
+# Somebody opens the files of these disks, and their settings are about to be replaced: what they say about failures and about people is not chosen
+# away with that. Before "disks" starts them, because it asks for some of these facts
+facts() { # disks...
+	judge
+	for d; do
+		p=disk:$d
+		[ "$(verdict "$d")" = own ] || continue
+		b=$(blocks "$p" | tail -n 1 | cut -d' ' -f4)
+		[ -n "$b" ] && ! known "$p" "$b" || continue
+		keep_facts "$p" "$b"
+		extra=$(only_there)
+		n=$(head -n 1 $tmp/files/etc/hostname 2> /dev/null | tr -cd 'A-Za-z0-9-' | cut -c1-63)
+		(umask 022; mkdir -p /etc/feather/notes
+			echo "$(name_of "$p") had settings of its own. Its files are open again, with the settings of this NAS.${n:+ Its name was $n then.}$extra" > "/etc/feather/notes/settings-$d")
+		echo "settings-$d" >> $run/settings.merged
+	done
 }
 
 take() { # disks...
@@ -659,7 +723,7 @@ take() { # disks...
 c=${1:-}
 [ $# -eq 0 ] || shift
 case $c:$# in
-load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9])
+load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9] | facts:[1-9])
 	[ $c != forget ] || ready
 	exec 9> $run/settings.lock
 	if [ $c = forget ]; then # not longer than a minute: whoever stores something now may wait for a disk
@@ -678,5 +742,5 @@ load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9])
 	rm -rf /run/feather/settings.tmp.d
 	[ $c != forget ] || [ $code != 0 ] || rm -rf /run/feather/forget.d # else a slow disk may still need it
 	exit $code ;;
-*) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
+*) sed -n '2,9s/^# *//p' "$0" >&2; exit 2 ;;
 esac

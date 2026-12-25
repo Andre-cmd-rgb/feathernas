@@ -291,6 +291,14 @@ async function test() {
 	ok(/has files that are not in use/.test($('main').innerText) && !/not in use yet|second copy/.test($('main').innerText) && !by('Use this disk'), 'a disk with files of its own is not called free', $('main').innerText);
 	by('Open its files').click(); await wait(200);
 	ok(sent2.some(a => a.startsWith('disks adopt ' + id)), 'its files can be opened', sent2);
+	// One that cannot be read at an important place may have files, too. It cannot be opened, and is not called free
+	const dark = n => ({ ...disk(n), state: 'unknown', detail: 'cannot be read', files: true });
+	nas.state.scan.disks[1] = dark(2); await start(); await go('disks'); await wait(300);
+	ok(/Disk 2 cannot be read at an important place, and may have files\. Restart the NAS first/.test($('main').innerText) && !/not in use yet|second copy/.test($('main').innerText) && !by('Use this disk') && !by('Open its files'), 'a disk that cannot be read is not called free', $('main').innerText);
+	Object.assign(nas.hello, { phase: 'setup' }); Object.assign(nas.state.conf, { ready: false, shares: [] });
+	nas.state.scan = { data: 'none', mode: '', looking: false, modes: ['mirror'], disks: [old(1), dark(2)] };
+	draft.erase = ''; draft.reach = 2; await start(); await wait(300); stepDisks(true); await wait(200);
+	ok(by('Keep my files') && /Disk 2 cannot be read at an important place, and may have files/.test($('main').innerText) && W.scrollWidth <= W.clientWidth, 'nor in the setup', $('main').innerText);
 }
 test().catch(e => log.push('FAILED   ' + e.stack)).finally(() => { $('#log').textContent = '\n' + log.join('\n') + '\nEND'; });
 }

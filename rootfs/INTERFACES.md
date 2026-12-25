@@ -56,15 +56,19 @@ runs has to remove that file, as `boot-ctl disk` does.
 - **Other files:** if a disk has settings that name another data area than the one in use (`uuid`, `uuid2` in `data.conf`), time does not decide in
   silence. The later settings are in use, the disk is not written, and there is the alert `other-files-<disk>`, until a person starts the NAS
   with that disk alone or erases it. Example: a new disk that was only tried out in this NAS, and then one of the family's mirror beside it.
+  If such a disk comes after the start, nobody has to restart: those in use stay in use, and get the higher number at once. Only a NAS without any data
+  area waits for the restart (`settings-late`).
+- **Before a person's choice replaces the settings of a disk** (`disks adopt`), `settings facts` takes over what it knows about disks and files (below),
+  and a note names its people and its old name. The choice (`settings take`) holds until both blocks of that disk are written.
 - `forget` settles what was on the disks that were there at that moment; their serial numbers are in the block. A disk that comes later is treated as
   above. If it has no files, it gets the new settings, with a note, and nothing else of it is taken over.
 - **A block that cannot be read is not an empty one.** `save` does not write to a disk of which it could not read both blocks once in this start: alert
-  `settings-unread`. If the place of the boot area itself cannot be read, nobody knows whose disk it is: it has no line in `/run/feather/foreign`,
-  nobody writes to it, and it is asked again each time.
+  `settings-unread-<disk>`. If the place of the boot area itself cannot be read, nobody knows whose disk it is: it has no line in `/run/feather/foreign`,
+  nobody writes to it, and it is asked again each time. The alert is the same.
 - As long as not every place has taken a store, no state counts as stored, and the next `save` writes again.
-- **Five facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
+- **Six facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
   the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`,
-  `kept-disks`, and the unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
+  `kept-disks`, `catching-up`, and the unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
   `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. A change in this file alone
   is not stored, it goes with the next one: every store wears the flash memory. `mirror-check` is not taken over, the halves have changed since.
 - `save` always writes the older of the two blocks of each disk, never its newest. So a power cut loses neither settings nor facts.
@@ -84,6 +88,7 @@ runs has to remove that file, as `boot-ctl disk` does.
 | `new` | a place for them, and nothing of ours: first start, or the start after `settings forget` |
 | `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block, a block of a newer version or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the first start after the disks are in use again or the setup is finished (`/etc/feather/lost` remembers it over a restart): as long as it is there, the page says that the files are still on the disks, and the helper erases disks with our data only after the words ERASE MY FILES |
 | `nowhere` | no place to store them yet: changes are lost at a restart until the disks are set up |
+| `forgetting` | `settings forget` has begun, or was ended in the middle. The next `save` looks whether one of its blocks is complete: then it is `forgotten`, otherwise as before |
 | `forgotten` | `settings forget` was called. Nothing is stored any more, restart the NAS |
 
 **`settings forget`** is the clean start for a NAS that gets a new owner or a new beginning. It writes a block with the highest number and nothing in it
@@ -91,7 +96,7 @@ into every place, first into the flash memory, and then once more, so that no ol
 and no disk that was there can bring the old login back. That the two halves of a mirror may differ (`compare`, `disks-refused`) is kept. One limit: a disk that was used while the clock was wrong and far in the future, and
 was not there during `forget`, has a higher number, and wins. Files on the disks stay. Exit code 1 if a place could not be written.
 Before that it asks every disk in the background, for half a minute at most. If one does not answer, has failed or is not in use, it says "Nothing was done"
-and why, with exit code 1. A disk that dies while it stores is waited for a minute at most.
+and why, with exit code 1. The same if the settings of a disk cannot be read, or belong to other files. A disk that dies while it stores is waited for a minute at most.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
 `featherNAS settings <address of the network port>\n`.
@@ -149,7 +154,7 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
 | `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |
-| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are found by the names of their areas (`feather-data`, `feather-data2`) and opened together. If one of them comes later, `adopt` with its uuid adds it to a single disk |
+| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are opened together if both name each other at `PARTNER` (see below). Otherwise, or if one of them comes later, `adopt` with its uuid adds it to a single disk. A pair that an older version has made gets these notes at the next start with both |
 | `disks replace sdb` | **ERASES** sdb and makes it the second half |
 | `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
@@ -162,6 +167,7 @@ the Disks page opens.
 cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
+`unknown` (it is not proven that it has no files of ours: its table or the place of md's papers cannot be read, or they are wiped and there is still something behind them. `files` is true, and there is the alert `unclear-<disk>`),
 `foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
 `keep`: true if this disk has files that the one in use could not store. Never say "pull it out" or offer to erase it then: the alert `mirror` has the steps.
 `failed`: 0, or the unix time at which this disk had stopped working. Also for a `member` that md has just thrown out. `disks faulty`, which `watch` calls
