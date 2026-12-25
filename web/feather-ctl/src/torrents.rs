@@ -403,7 +403,8 @@ fn settings(s: &Set, way: Way) -> String {
         "speed_limit_down_enabled": down.1,
         "speed_limit_up": up.0,
         "speed_limit_up_enabled": up.1,
-        "start_added_torrents": yes(),
+        // One whose note was lost in a power cut would begin again by itself, and in the wrong folder. featherd starts them all
+        "start_added_torrents": no(),
         "umask": Json::str("022"),
         "upload_slots_per_torrent": Json::num(8),
     }
