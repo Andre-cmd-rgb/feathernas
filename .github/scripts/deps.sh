@@ -9,7 +9,7 @@ kernel="bc bison build-essential ca-certificates ccache cpio curl flex gcc-arm-l
 image="$kernel cmake file openssh-client openssl unzip"
 # As in the head of tests/run.sh. ipxe-qemu: the emulated network card needs its file
 test="ca-certificates curl dosfstools e2fsprogs exfatprogs fdisk ipxe-qemu mdadm mtools ntfs-3g openssh-client openssl
-	python3 qemu-system-arm smbclient"
+	python3 python3-impacket qemu-system-arm smbclient"
 case ${1:-} in kernel) list=$kernel ;; image) list=$image ;; test) list=$test ;; *) echo "deps.sh kernel|image|test" >&2; exit 2 ;; esac
 export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update

@@ -1349,6 +1349,41 @@ def hostile(s):
     check(n.sh("pidof mdnsd; pidof wsdd2").split() == pid, "one of the two was started again")
 
 
+@test("File server: signatures, waiting requests, many logins, forgotten connections")
+def server_limits(s):
+    n = s.mirror()
+    near = n.near
+
+    def raw(what):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "smb_raw.py"), str(n.ports[445]), f"nas%{PW}", "Files", what],
+                           capture_output=True, text=True, timeout=120 * emu.SLOW)
+        check(r.returncode == 0, f"smb_raw.py {what}: {r.stderr[-600:]}")
+        return json.loads(r.stdout)
+    r = raw("signing")
+    check(r["unsigned"] == 0xc0000022 and r["signed"] != r["unsigned"], f"a request without a signature must be refused: {r}")
+    for user in ("%", "nobody%x", "guest%"):
+        out = n.smb("ls", user=user)
+        check("LOGON_FAILURE" in out, f"no guests, also not by this name: {user}: {out}")
+    r = raw("locks")
+    check(r == {"has": 0, "wait": [0x103, 0x103], "cancelled": 0xc0000120, "unlock": 0, "next": 0}, f"a cancelled lock that somebody waits behind: {r}")
+    r = raw("sessions")
+    check(r["sessions"] == 64, f"logins on one connection: {r}")
+    # Connections that say nothing, from more addresses than there are places
+    check(near.who_has("10.0.2.15", "10.0.2.77"), "no ARP answer")
+    n.sh("nft insert rule ip feather input ip saddr 10.0.2.64/27 'tcp flags & rst != 0' drop")
+    for i in range(5):
+        near.connect_silently("10.0.2.15", f"10.0.2.{70 + i}", 445, 8)
+    held = lambda: int(n.sh("netstat -tn | grep ':445 ' | grep '10.0.2.7' | grep -c ESTABLISHED || true"))
+    before = held()
+    check(before >= 24, f"only {before} silent connections: this check proves nothing")
+    for _ in range(3):
+        out = n.smb("ls")
+        check(n.code == 0, f"no place for somebody who signs in: {out}")
+    check(n.wait(lambda: held() == 0, 40, 2), f"{held()} connections without a login are still there")
+    near.keep_open = False
+    note("Silent connections to the file server", f"{before} held, others can sign in, none left after 20 to 30 s")
+
+
 @test("Restart keeps settings, account and data")
 def restart(s):
     n = s.mirror()
