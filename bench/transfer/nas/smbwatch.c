@@ -3,6 +3,7 @@
  *
  *   smbwatch [-i MILLISECONDS] [-n LINES] [-d eth0]     default: 500 ms, until Ctrl+C
  *   smbwatch pause [on|off] [-d eth0]                   flow control: show it, or let the other side pause us
+ *   smbwatch stats [-d eth0]                            packets that did not arrive or were not wanted, since the start
  *   smbwatch ring [PACKETS] [-d eth0]                   show or change the number of receive buffers (link goes down)
  *
  * in, out     MB/s on the network (1 MB = 1000000 bytes), disk: MB/s written + read by all sd* together
@@ -225,6 +226,47 @@ static void waiting(char *out, size_t size)
 	for (int k = 0, len = 0; k < cnt && len < (int)size - 60; k++) len += snprintf(out + len, size - len, "%s*%d ", w[k].fn, w[k].n);
 }
 
+static u64 number(const char *name)
+{
+	char path[200], buf[64];
+	snprintf(path, sizeof path, "/sys/class/net/%s/statistics/%s", dev, name);
+	return strtoull(slurp(path, buf, sizeof buf), NULL, 10);
+}
+
+/* Which of the lost packets cost speed? */
+static int stats(void)
+{
+	static char buf[65536];
+	static const char *const chip[] = { "rx_discard", "rx_overrun", "bad_frames_received", "bad_crc_event", "mac_receive_error",
+		"oversize_received", "undersize_received", "fragments_received", "internal_mac_transmit_err", "good_fc_received", "bad_fc_received" };
+	static const char *const tcp[] = { "TCPRcvQDrop", "TCPBacklogDrop", "TCPOFODrop", "PruneCalled", "RcvPruned", "TCPRcvCollapsed", "TCPZeroWindowDrop" };
+	u64 err = number("rx_errors"), all = number("rx_dropped");
+
+	printf("%llu packets received\n", number("rx_packets"));
+	printf("%llu damaged, or cut off because the chip had no time (rx_errors). These cost speed\n", err);
+	/* The driver counts a damaged packet in both */
+	printf("%llu of a protocol that nobody here listens to (rx_dropped without them). These cost nothing\n", all > err ? all - err : 0);
+	struct ethtool_sset_info *i = calloc(1, sizeof *i + 4);
+	if (!i) return 1;
+	i->cmd = ETHTOOL_GSSET_INFO; i->sset_mask = 1 << ETH_SS_STATS;
+	if (!ethtool(i) && i->sset_mask) {
+		unsigned n = i->data[0];
+		struct ethtool_gstrings *s = calloc(1, sizeof *s + n * ETH_GSTRING_LEN);
+		struct ethtool_stats *v = calloc(1, sizeof *v + n * 8);
+		if (!s || !v) return 1;
+		s->cmd = ETHTOOL_GSTRINGS; s->string_set = ETH_SS_STATS; s->len = n; v->cmd = ETHTOOL_GSTATS; v->n_stats = n;
+		if (!ethtool(s) && !ethtool(v))
+			for (unsigned k = 0; k < n; k++)
+				for (unsigned c = 0; c < sizeof chip / sizeof *chip; c++)
+					if (!strcmp((char *)s->data + k * ETH_GSTRING_LEN, chip[c]) && v->data[k])
+						printf("  chip: %s %llu\n", chip[c], (u64)v->data[k]);
+	}
+	slurp("/proc/net/netstat", buf, sizeof buf);
+	for (unsigned c = 0; c < sizeof tcp / sizeof *tcp; c++)
+		if (snmp(buf, "TcpExt:", tcp[c])) printf("  TCP threw away or squeezed: %s %llu\n", tcp[c], snmp(buf, "TcpExt:", tcp[c]));
+	return 0;
+}
+
 /* Wait for the link after a change that takes it down */
 static void link_back(void)
 {
@@ -305,6 +347,7 @@ int main(int argc, char **argv)
 	default: fputs("see the top of smbwatch.c\n", stderr); return 2;
 	}
 	if (optind < argc && !strcmp(argv[optind], "pause")) return flow(argv[optind + 1]);
+	if (optind < argc && !strcmp(argv[optind], "stats")) return stats();
 	if (optind < argc && !strcmp(argv[optind], "ring")) return ring(argv[optind + 1]);
 	if (ms < 100) ms = 100;
 	tcp(t, sizeof t); snap(&a);
