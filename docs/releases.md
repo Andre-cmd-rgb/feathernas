@@ -4,6 +4,7 @@
 |---|---|---|
 | **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **Long tests** | from **Image**, on `try/` | the tests that take more than ten minutes, with the image of that run |
 | **Release** | a tag such as `v0.9.0`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
@@ -33,6 +34,12 @@ what, and which test depends on what.
 (`.github/scripts/status.py`). The page's tests are called `red/page-BROWSER-TEST`. If a later run of the same commit passes it, the
 status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
 the longest.
+
+**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` they have a run of their own,
+`long.yml`, started as soon as the image is built. A new push does not end it, and a later commit with the same input takes over its
+result. Each is a status `long/TEST` on the commit: still running, passed or red. The report of the first run says "N long ones still
+running", with a link. **That is enough to go on working, but not for `main`, a NAS or a release**: there, the long ones must be green
+too. On `main` and in a release they are in the same run as all others, if they have not passed with exactly this image.
 
 **A new test** needs one line in the table `TESTS`: how many seconds it takes, and what it depends on besides the base system, in the
 words of `KINDS` just above. Without a line it still runs, after every change of anything, and **Plan** shows a warning. A new
