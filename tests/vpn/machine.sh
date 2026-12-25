@@ -25,7 +25,7 @@ bash "$repo/.github/scripts/deps.sh" image
 bash "$repo/.github/scripts/deps.sh" test
 apt-get -qq install -y --no-install-recommends libc6-dev-armel-cross debian-archive-keyring mmdebstrap qemu-system-x86 > "$logs/packages.log" 2>&1 ||
 	{ tail -n 20 "$logs/packages.log"; exit 1; }
-qemu-system-arm -M none -netdev help | grep -qx stream || { echo "This QEMU is too old: it needs 7.2 or newer" >&2; exit 1; }
+[[ $(qemu-system-arm -M none -netdev help) = *stream* ]] || { echo "This QEMU is too old: it needs 7.2 or newer" >&2; exit 1; }
 export PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
 bash "$repo/.github/scripts/rust.sh" > "$logs/rust.log" 2>&1 || { tail -n 20 "$logs/rust.log"; exit 1; }
 # shellcheck source=../../.github/tools.env
