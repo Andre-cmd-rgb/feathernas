@@ -101,9 +101,16 @@ impl NasFiles {
         })
     }
 
-    /// Puts a finished download into its folder. The answer is the name that it got there
-    pub fn place(&self, a: &Ask) -> Res<Vec<u8>> {
-        self.simple(a)
+    /// Puts a finished download into its folder. The answer is its number on the disk, and the name that it got there
+    pub fn place(&self, a: &Ask) -> Res<(u64, Vec<u8>)> {
+        let b = self.simple(a)?;
+        let (n, name) = b.split_first_chunk().ok_or(AWAY)?;
+        Ok((u64::from_be_bytes(*n), name.to_vec()))
+    }
+
+    /// The number of something on its disk, `None` if it is not there. It stays the same with another name in the same shared folder
+    pub fn number(&self, at: &Spot) -> Option<u64> {
+        self.simple(&question(Word::Look, at)).ok()?.try_into().ok().map(u64::from_be_bytes)
     }
 
     fn simple(&self, a: &Ask) -> Res<Vec<u8>> {

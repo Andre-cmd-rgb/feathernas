@@ -846,7 +846,14 @@ fn finished_downloads() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
     let n = Nas::new("place");
     let from = format!(".feather/torrents/open/files/{ID}");
-    let place = |to: &str| n.with_name(Word::Place, "Photos", to, ID);
+    // The answer begins with the number on the disk
+    let place = |to: &str| {
+        let b = n.ask(&Ask { names: vec![ID.into()], ..ask(Word::Place, "Photos", to) }).1?;
+        let (ino, name) = b.split_first_chunk().unwrap();
+        let name = String::from_utf8(name.to_vec()).unwrap();
+        assert_eq!(u64::from_be_bytes(*ino), fs::symlink_metadata(n.at("Photos").join(to).join(&name)).unwrap().ino());
+        Ok::<_, String>(name)
+    };
     fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
     fs::write(n.0.root.join("etc/feather/torrents.network"), "open").unwrap();
     assert!(place("").is_err(), "there is nothing yet");
@@ -854,6 +861,10 @@ fn finished_downloads() {
     // A folder with everything in it. The files are the same ones, so they need no space twice
     n.put(&format!("{from}/Song.Book/a/1.mp3"), "one");
     n.put(&format!("{from}/Song.Book/2.mp3"), "two");
+    // As `torrents take` leaves them
+    for f in ["a/1.mp3", "2.mp3"] {
+        fs::set_permissions(n.at(&format!("{from}/Song.Book/{f}")), fs::Permissions::from_mode(0o664)).unwrap();
+    }
     fs::create_dir_all(n.at("Photos/In")).unwrap();
     // As the service makes it: nobody but root can list what is in the folder of the downloads. (For root itself this says nothing)
     let home = n.at(".feather/torrents");
@@ -877,6 +888,27 @@ fn finished_downloads() {
     n.put("Photos/film.mkv", "another");
     assert_eq!(place("").unwrap(), "film (2).mkv");
     assert_eq!((n.text("Photos/film (2).mkv").as_str(), n.text("Photos/film.mkv").as_str()), ("film", "another"));
+
+    // Something that is still open for writing gets a file of its own, which stays as it is
+    let mut late = fs::OpenOptions::new().append(true).open(n.at(&format!("{from}/film.mkv"))).unwrap();
+    let name = place("").unwrap();
+    std::io::Write::write_all(&mut late, b" and more").unwrap();
+    assert_eq!((name.as_str(), n.text("Photos/film (3).mkv").as_str()), ("film (3).mkv", "film"));
+    assert_eq!(fs::metadata(n.at("Photos/film (3).mkv")).unwrap().nlink(), 1);
+    drop(late);
+
+    // Called like the recycle bin: at the top it would be taken for it, in a folder it is a name like any other
+    fs::remove_file(n.at(&format!("{from}/film.mkv"))).unwrap();
+    for name in ["Recycle bin", "recycle BIN"] {
+        n.put(&format!("{from}/{name}/a.txt"), "a");
+        let _ = fs::remove_dir_all(n.at("Photos/Recycle bin"));
+        let got = place("").unwrap();
+        assert!(got.to_lowercase() != "recycle bin" && !n.at("Photos/Recycle bin").exists(), "{got}");
+        assert_eq!(n.text(&format!("Photos/{got}/a.txt")), "a");
+        assert_eq!(place("In").unwrap(), if name == "Recycle bin" { "Recycle bin" } else { "recycle BIN (2)" });
+        fs::remove_dir_all(n.at(&format!("{from}/{name}"))).unwrap();
+    }
+    n.put(&format!("{from}/film.mkv"), "film");
 
     // Not into the bin, not into folders that are not there, nothing that leads out, and no other numbers
     assert!(place("Recycle bin").is_err() && place("nope").is_err() && place("../Documents").is_err());
