@@ -1,7 +1,7 @@
 # featherNAS
 
-A tiny Linux system for one old NAS, the **QNAP TS-219P+**. It starts instead of QNAP's system and makes the box a
-simple file server: shared folders for Windows, Mac and phones, and one small web page to look after them.
+A small, complete system for one NAS, the **QNAP TS-219P+**. It replaces QNAP's system and makes the box a simple file server:
+shared folders for Windows, Mac and phones, and one web page to look after them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
@@ -10,10 +10,15 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 *The page with made-up demo data. The speeds in the picture are not measurements.*
 
-> **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
-> Do not give it the only copy of your files. Published versions are on the
-> [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases), the first one is **v1.0.0**. That number means that a
-> simple file server is complete, not that it is proven.
+- **Your files on two disks**, as a mirror if you like, with a list of people for each folder and rules for single folders.
+- **One page for everything:** files, people, disks, settings, and a recycle bin for 30 days.
+- **A USB stick is copied** when you plug it in, only what is new on it.
+- **Torrents**, through your own VPN or without. Off until you switch them on.
+- **It looks after itself:** it runs from memory, so the disks can sleep. A system that hangs is restarted, and an update that does not work is
+  undone. Updates are signed, and nothing is installed without a click.
+
+> **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one. The last step of the
+> installation has not been done on any real NAS yet. [What is proven and what not](#what-works). Do not give it the only copy of your files.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/files-dark.png">
@@ -29,19 +34,25 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 *Torrents that the NAS loads by itself. New: this and its VPN have not run on the real NAS yet.*
 
-## Is it for you?
-- You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
-  try it on another one, also not on a TS-219P or TS-219P II.
-- It runs **QTS 4.1.3**. The install scripts were only checked with that version and refuse others.
-- You can type commands into a Linux window, also on a Windows PC. The guide has every one of them, but there is no installer to
-  click.
-- You have a second copy of everything that is on the NAS.
+## What you need
+- A **TS-219P+** (Marvell 88F6282, 512 MB of memory) with **QTS 4.1.3**, QNAP's system. featherNAS is built and tested for this model only: do not try it on
+  another one, also not on a TS-219P or TS-219P II. The install scripts refuse other versions of QTS.
+- A second copy of everything that is on the NAS. The installation erases the disks.
+- A Linux window, also on a Windows PC. The guide has every command, but there is no installer to click.
+
+## Install it
+Read the [installation guide](docs/install.md) from top to bottom before the first command. In short:
+1. Save the flash memory of the NAS. This backup is what repairs it if something goes wrong.
+2. Put featherNAS onto the disks. You start this from QNAP's system.
+3. Use it.
+4. Put it into the flash memory. QNAP's system goes away in this last step. **No real NAS has done it yet**, and until then featherNAS runs from the disks.
+
+Published versions are on the [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases). The [guide for every day](docs/guide.md) says what you can do with the NAS.
 
 ## Read this first
 1. **It erases your disks.** The setup page wipes the disks that you choose there. You type ERASE first.
-2. **Your NAS can end up dead.** You need no serial cable, and most failures lead back to QNAP's system by
-   themselves or after you unplug the box. But not every case is covered, and without a serial cable there may
-   be nothing you can do.
+2. **Your NAS can end up dead.** Most failures of the installation recover by themselves, or after you unplug the box. But not every case is covered, and
+   without a serial cable there may be nothing you can do. [All known cases](boot/docs/boot-design.md#failure-table).
 3. **The web page has no encryption.** Someone who can listen in on your network can read your password while you
    sign in. Use it at home only.
 4. **The NAS does not belong on the internet.** Open no port for it in your router, above all not 80 and 445.
@@ -50,15 +61,11 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 6. **Wait a minute before you delete the original or cut the power.** A file that was copied in the last minute before a power cut can be
    missing or empty, although Windows showed no error. And if a disk does not answer any more, copies can stand still for some minutes: do
    not unplug the NAS then.
-7. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It installs nothing without a
-   click. It also gets the time from pool.ntp.org.
-8. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
-   page is there, anybody in your network can erase the disks **without a password**. So install featherNAS with a
-   cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear
-   during the installation, when you ask for it, when no disk with featherNAS is in the NAS, and when the start program cannot
-   read one, for example because it is dying. Then it comes back at every start: pull out the dying disk.
-9. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
-   it, it takes the featherNAS disk for a new one and erases it without asking.
+7. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It also gets the time from pool.ntp.org.
+8. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that page is there, anybody in your
+   network can erase the disks **without a password**. This is possible until the last step of the installation. [When it appears, and what to
+   do](docs/install.md#two-ways-to-lose-everything).
+9. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one: the featherNAS disk can be erased without a question.
    [Wipe the old disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 
 There is no warranty. featherNAS is not made, supported or approved by QNAP.
@@ -68,26 +75,17 @@ There is no warranty. featherNAS is not made, supported or approved by QNAP.
 Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine, large ones and 40,000 small
 ones. Deleted files went to the recycle bin and came back out of it. The files in the browser and the rules for single folders
 work, tried with two people from Windows. Several updates went in, each with a way back to the version before. A file server that
-hangs was noticed and started again. If a start is not confirmed, the NAS goes back to the older version or, right after the installation, to QNAP's system.
+hangs was noticed and started again. A start that nobody confirmed was undone.
 
-**Tested in an emulator**, where the disks, the network and the start program are not the real ones:
-- setup in the browser: your login, a name, the disks, the first folder
-- a mirror of two disks: one missing, one replaced, power cut while writing
-- shared folders over SMB3, with Linux and Windows 11 as clients, and a list of people for each folder
-- finding the NAS by its name
-- signed updates, with a way back to the version before
-- disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
-- USB sticks that are copied as soon as they are plugged in, only what is new on them, and the copy button on the front
-- the fan: which speed it is told to have at which temperature
+**Only in an emulator**, where the disks, the network and the start program are not the real ones:
+- a mirror with one disk missing or replaced, and with a power cut while writing
+- Linux as a client, and finding the NAS by its name
+- disks that sleep, the fan, USB sticks and the copy button
+- Downloads, for torrents, and the VPN for them
+- featherNAS in the flash memory. This ran with the start program of a real NAS, but without its flash chip
 
-**Written, but not proven yet:**
-- the page Downloads, for torrents, and the VPN for them
-- copying from many computers at once
-- an installation with a published version, by somebody who only has the guide
-- weeks of normal use
-- what happens with real disks that die or are replaced: so far only with disks of the emulator that go wrong on command
-- USB sticks and the copy button, the fan control and the sleep of the disks: their tests in the emulator pass, but its buttons, fan and disks
-  are not the real ones
+**Not proven yet:** an installation with a published version by somebody who only has the guide, a Mac or a phone,
+copying from many computers at once, real disks that die, and weeks of normal use.
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
 IPv6, apps, a new password for the page without SSH if you have forgotten yours. People cannot get another name, only be removed and
@@ -97,7 +95,7 @@ added again. Programs on a PC cannot make hard links in shared folders. What may
 On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies with all kernel patches, the rest with the
 first image:
 
-| | QTS 4.1.3 | featherNAS |
+| | QNAP's system (QTS 4.1.3) | featherNAS |
 |---|---|---|
 | Restart until it answers | more than 3 minutes | 28 s, 40 to 51 s with everything that has come since |
 | Memory in use (featherNAS: before its setup) | 137 MB | 16 MB |
@@ -110,26 +108,11 @@ first image:
 "Network only" is raw TCP, without disks and file sharing. Copying files will be slower.
 [All numbers and how they were made](docs/measurements.md).
 
-## How the installation stays safe
-- **Everything is checked first.** A script that only reads compares the model, the QTS version, the flash memory
-  and the disks with what is expected, and stops if anything differs.
-- **Nothing is written by accident.** The scripts that run under QTS only show what they would do, until you add
-  `--write`.
-- **One write to the flash memory.** Only the settings of the start program (U-Boot) are changed, after a
-  comparison with your backup. The result is read back, and the backup is put back if it is wrong. U-Boot itself
-  and QNAP's system are never written.
-- **A trial run before the real one.** The first restart after that write ends in QTS on purpose.
-- **One try per start.** A start uses up its permission. Only a system that has worked for a while gets a new one.
-  Otherwise the next start takes the older version, or, until featherNAS was confirmed for the first time, QNAP's system.
-- **Your files are not touched** until you choose the disks on the setup page. Before that, only an unused corner
-  of QNAP's swap space is written.
-
-Some things no script can prevent. U-Boot waits for ever if a disk stops answering while it is read, and then you
-have to pull the disk out. All known cases are in the
-[failure table](boot/docs/boot-design.md#failure-table).
-
-To install, read the [installation guide](docs/install.md) from top to bottom before the first
-command. It has been done on one NAS so far. What you can do with the NAS afterwards is in the [guide](docs/guide.md).
+## Get help
+- Something does not work, or you are stuck in the installation: [open an issue](https://github.com/Andre-cmd-rgb/feathernas/issues).
+  [What to write, and what to leave out](docs/guide.md#report-a-fault).
+- You have found a hole in the security: [SECURITY.md](SECURITY.md).
+- You want to help: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Try the page without a NAS
 On Windows, macOS or Linux, with [Rust](https://rustup.rs):
@@ -172,14 +155,13 @@ The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. Everything th
 `~/.cache/feathernas`, up to 15 GB. More about folders and variables: [scripts/README.md](scripts/README.md).
 
 **For your own NAS** set `FEATHER_SSH_KEY` to your public key if you want to log in by SSH. The
-[installation guide](docs/install.md#your-own-build) has the exact commands. You do not have to build anything to install
-featherNAS: a published release does it as well, from v1.0.0 on.
+[installation guide](docs/install.md#your-own-build) has the exact commands. A published release needs no build.
 
 ## What is where
 | Folder | What is in it |
 |---|---|
-| [docs/](docs/guide.md) | [guide for every day](docs/guide.md), [installation](docs/install.md), [in the flash memory](docs/flash-memory.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md), [parts from others and their licences](docs/licences.md) |
-| [boot/](boot/README.md) | how the NAS starts, the install scripts, and the way back to QNAP |
+| [docs/](docs/guide.md) | [guide for every day](docs/guide.md), [installation](docs/install.md), [its last step, into the flash memory](docs/flash-memory.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md), [parts from others and their licences](docs/licences.md) |
+| [boot/](boot/README.md) | how the NAS starts, the install scripts, and how to restore your backup |
 | [kernel/](kernel/README.md) | settings and patches for Linux 6.18 |
 | [rootfs/](rootfs/README.md) | the system: programs, start scripts, signing of updates |
 | [web/](web/README.md) | the web page and the helper that makes the changes, in Rust |
@@ -188,8 +170,6 @@ featherNAS: a published release does it as well, from v1.0.0 on.
 | [bench/](bench/README.md) | measure file transfers and signing on the NAS |
 
 What has changed from version to version is in the [changelog](CHANGELOG.md).
-
-Found a hole? [SECURITY.md](SECURITY.md). Want to help? [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Thanks
 - [Oignontom8283/qnap-ts219-debian-omv](https://github.com/Oignontom8283/qnap-ts219-debian-omv): the idea to load the

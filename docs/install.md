@@ -1,26 +1,34 @@
 # Install featherNAS on a TS-219P+
 
-This takes about an hour and a half at the NAS, most of it waiting for restarts. It has been done on one NAS so far, with a
-system that was built for it. **Nobody has done it with a published one yet**, also not with v1.0.0. Read all of it before the first command, and
-[the warnings](../README.md#read-this-first) as well.
+featherNAS replaces QNAP's system, called QTS, on this NAS. The way there, from beginning to end:
 
-**featherNAS is on this NAS already?** Do not begin at step 1, that can cost you the way back to QNAP. Go to
+1. Save the flash memory (steps 1 and 2).
+2. Put featherNAS onto the disks (steps 3 to 12). You start this from QTS.
+3. Use it (step 13).
+4. Put it into the flash memory, which removes QTS (step 14).
+
+Steps 1 to 13 take about an hour and a half at the NAS, most of it waiting for restarts. They have been done on one NAS so far, with a
+system that was built for it. **Nobody has done them with a published one yet**, also not with v1.0.0. Step 14 has not been done on any
+real NAS. Read all of it before the first command, and [the warnings](../README.md#read-this-first) as well.
+
+**featherNAS is on this NAS already?** Do not begin at step 1, that can cost you the only backup of the original flash memory. Go to
 [Installed before](#installed-before).
 
 ## Two ways to lose everything
-Both were seen in a test with this QTS version, see [qts.md](../boot/docs/qts.md).
+Both come from QTS, so they count until step 14 is done. Both were seen in a test with this QTS version, see [qts.md](../boot/docs/qts.md).
 
 1. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QTS starts from it, it
    takes the featherNAS disk for a new one and erases it without asking. Wipe it first, see below.
-2. **While QNAP's rescue system runs, anybody in the same network can erase the disks without a password.** QTS is this
-   rescue system as soon as its own disks are wiped. So do the first installation and every rescue with a cable straight
-   from the PC to the NAS, or in a network where you trust everybody. **If a QNAP page appears and you did not ask for
-   it, pull the plug** and plug the NAS in again. Never set anything up on that page. Once featherNAS was confirmed (step 10),
-   QTS only comes when you ask for it, when no disk with featherNAS is there, or **when the start program cannot read a disk with
-   featherNAS, for example because it is dying**. Then it comes back at every start: switch the NAS off, pull out the dying disk, and switch
-   it on again. If you do not know which one it is, try with one disk alone, then with the other one alone, and
-   **stop as soon as featherNAS comes**: two disks that were both used alone no longer have the same files. If neither starts, try each
-   one in the other bay as well: the start program does not always see a disk that is alone in one of them. Set nothing up on QNAP's page, the disks are full of files.
+2. **While QTS runs without its own disks, anybody in the same network can erase the disks without a password.** So do the first
+   installation and every repair with a cable straight from the PC to the NAS, or in a network where you trust everybody.
+
+**If a QNAP page appears and you did not ask for it, pull the plug** and plug the NAS in again. Never set anything up on that page: the
+disks are full of files. Once featherNAS was confirmed (step 10), QTS only comes when you ask for it, when no disk with featherNAS is
+there, or **when the start program cannot read a disk with featherNAS, for example because it is dying**. Then it comes back at every start:
+- Switch the NAS off, pull out the dying disk, and switch it on again.
+- If you do not know which one it is, try with one disk alone, then with the other one alone, and **stop as soon as featherNAS comes**: two
+  disks that were both used alone no longer have the same files.
+- If neither starts, try each one in the other bay as well: the start program does not always see a disk that is alone in one of them.
 
 ### Wipe a QNAP disk on another computer
 This is for a disk that you want to **add** to a featherNAS later. **Do not wipe the disks for the installation itself**: the
@@ -39,23 +47,26 @@ Before you give a disk away, overwrite all of it: `clean all` in `diskpart`, or 
 hours.
 
 ## The steps
-What happens, in this order:
-
 | Steps | What changes on the NAS | The way back |
 |---|---|---|
 | 1 to 5 | nothing, except that QTS lets you in by SSH | switch it off again in QTS |
 | 6, 7 | an unused corner of QTS's swap space on the disks | not needed, QTS does not notice |
 | 8 | **the settings of the start program in the flash memory** | `uninstall.sh` |
 | 9 to 11 | nothing. featherNAS starts, and QTS once more | unplug, plug in, or `uninstall.sh` |
-| 12 | **the setup in the browser erases the disks** | none for your files. The NAS itself can still go [back to QNAP](#back-to-qnap), with empty disks |
-| 13 | nothing is erased. The first files go to the NAS | the same. Copy your files to another computer first |
+| 12 | **the setup in the browser erases the disks** | none for your files. The NAS itself can be [restored from your backup](#restore-from-your-backup) |
+| 13 | nothing is erased. The first files go to the NAS | the same |
+| 14 | **featherNAS goes into the flash memory, and QTS is gone** | only [your backup](#restore-from-your-backup) |
 
 **After each step you can stop for as long as you like**, only not between the first line of step 10 and the button: from there on 15 minutes count.
-Before step 8, the NAS is a normal QNAP again after a restart. From step 8 on it stays one until step 10.
+Until step 10 the NAS starts QTS as before.
 
-Every script that can write only shows what it would do, until you add `--write`. If a script stops, or says something
-else than this page, do not go on. Until step 12 there is always time to
-[ask](https://github.com/Andre-cmd-rgb/feathernas/issues).
+- Every script that runs under QTS only shows what it would do, until you add `--write`. If a script stops, or says something
+  else than this page, do not go on. Until step 12 there is always time to [ask](https://github.com/Andre-cmd-rgb/feathernas/issues).
+- The start program itself, U-Boot, is never written, only its settings. They are compared with your backup before, read back
+  afterwards, and put back if they are wrong.
+- A start of featherNAS uses up its permission. Only a system that has worked for a while gets a new one, so a bad one is not started for ever.
+- One thing no script can prevent: U-Boot waits for ever if a disk stops answering while it is read. Then pull that disk out. All known
+  cases are in the [failure table](../boot/docs/boot-design.md#failure-table).
 
 ## What you need
 - A **TS-219P+** with **QTS 4.1.3** that runs from its disks. Look at the label on the case: it must say TS-219P+, not TS-219P and not
@@ -69,6 +80,7 @@ else than this page, do not go on. Until step 12 there is always time to
 - A router that gives out addresses (DHCP), like every home router, in a home where you trust everybody. The PC and the NAS both
   hang on it. A cable straight from the PC to the NAS works too, but it is harder: both then make up an address that begins with
   169.254, and the PC has no internet for step 3. Whether Linux in Windows reaches the NAS that way, nobody has tried.
+- For step 14 also **two disks**, and a login by SSH, which only [your own build](#your-own-build) has.
 - Somebody next to the NAS, who can unplug it and press its copy button, the one on the front next to the USB port.
 
 ### With a Windows PC
@@ -121,11 +133,11 @@ END
 ```
 
 ## 2. Save the flash memory
-The 16 MB flash memory holds the start program and QTS. The installer needs a copy of its fourth part, and refuses to work
-without one. Save all six: with them a NAS that no longer starts can be repaired. This only reads. It asks for the password
+The 16 MB flash memory holds the start program and QTS. The installer needs a copy of the part "U-Boot Config", and refuses to work
+without it. Save all six: they are the only way to repair the NAS or to bring QTS back later. This only reads. It asks for the password
 eight times.
 
-**Do this only while the NAS is still a plain QNAP.** Once step 8 is done, the fourth part is no longer the original one. So the
+**Do this only while the NAS is still a plain QNAP.** Once step 8 is done, that part is no longer the original one. So the
 commands never go over a copy that is there already.
 
 ```sh
@@ -155,8 +167,9 @@ then `rm ~/nas-backup/mtd5.bin` and give all commands of this step again: they o
 was cut off. The sizes must be 524288, 2097152,
 9437184, 3145728, 262144 and 1310720 bytes.
 
-**Put a second copy of the folder somewhere else**, for example on a USB stick. It is your way back to QNAP. Keep it private: it holds the settings of
-your NAS and its network address. Never send it to anybody, also not with a bug report.
+**Put a second copy of the folder somewhere else**, for example on a USB stick, and keep both for as long as you have the NAS: nobody can give you
+these files again. Keep them private: they hold the settings of
+your NAS and its network address. Never send them to anybody, also not with a bug report.
 
 ## 3. Get the system
 There are two ways. Both end with the file that `$IMAGE` names, and both get later updates from the releases.
@@ -187,7 +200,7 @@ a "detached HEAD" is fine. The three checks must print one line of 64 letters an
 do not run. If it was one of the three checks, throw the files away and tell us.
 
 ### Your own build
-You need this for SSH: a published system lets nobody in that way, because it has no key. It takes a computer with Debian 13,
+You need this for SSH, and so for step 14: a published system lets nobody in that way, because it has no key. It takes a computer with Debian 13,
 15 GB of free space and one or two hours. Install the packages and Rust as the [README](../README.md#build-it) says. Then:
 
 ```sh
@@ -356,8 +369,7 @@ sh arm.sh on --write && reboot
 If it says `could not be switched:` and a disk, there is no restart, and that disk is probably failing. With `done on 1 disk(s)` above it the
 other one is switched, and every restart from now on tries featherNAS: give `reboot` by itself. With `done on 0 disk(s)` stop here.
 
-**You now have 15 minutes to confirm it.** If nobody does, the NAS goes back to QTS, on purpose: it could be a system that
-nobody can reach.
+**You now have 15 minutes to confirm it.** If nobody does, QTS starts again, on purpose: featherNAS could be out of reach.
 
 1. Wait until the status light blinks green **slowly** and the NAS beeps once. Before that it blinks fast.
 2. Open `http://` and the address that QTS had, for example `http://192.168.1.50`. If your router gave the NAS another address, look
@@ -426,7 +438,7 @@ messages of the kernel can be sent over the network, see
 [watchdogs.md](../boot/docs/watchdogs.md#kernel-messages-over-the-network-netconsole).
 
 ## 11. Restart it, before anything is erased
-Your files are still on the disks. This is the last step at which you can simply go [back to QNAP](#back-to-qnap) and have all of them.
+Your old files are still on the disks. This is the last step at which you can [restore your backup](#restore-from-your-backup) and still have all of them.
 
 1. Switch the NAS off with the power button, wait until its lights are out, and switch it on again. The light must become
    steady green by itself after about a minute, without any button. The page must ask for the login that you have chosen: so
@@ -434,12 +446,10 @@ Your files are still on the disks. This is the last step at which you can simply
 2. The same once more, but this time unplug the NAS and plug it in after 10 seconds. If it does not start by itself, press the
    power button.
 3. Only with SSH: `/usr/lib/feather/rescue-once; reboot`. This time QTS must come, with your volumes. `reboot` there:
-   featherNAS again. Without SSH, step 9 has already shown that QTS still starts, and after the setup the page has a button for
-   it, under Settings.
+   featherNAS again. Without SSH, step 9 has already shown that QTS still starts.
 
 ## 12. Set it up in the browser
-**This erases the disks, all of them that are in the two bays.** From here on there is no way back to the files on them. QTS itself stays in
-the flash memory, but without its volumes. Before you type `ERASE`:
+**This erases the disks, all of them that are in the two bays.** From here on there is no way back to the files on them. Before you type `ERASE`:
 - Open some files of your second copy once more, on another computer.
 - With two disks, the page must say that it has found **two**. If it finds one only, stop and switch the NAS off: the other one still
   holds a QNAP system, and that is [the first way to lose everything](#two-ways-to-lose-everything). Look whether it is pushed in completely,
@@ -468,6 +478,20 @@ At the end the page shows how to open the folder from Windows, a Mac and a phone
 | Windows does not find the name | use the address: `\\192.168.1.50\Photos` |
 | Windows says that the name or the password is wrong | small letters for the name, as on the page. Windows remembers an older one: Control Panel, Credential Manager, Windows Credentials, remove the entry of the NAS |
 
+## 14. Into the flash memory
+<!-- Once a real NAS has done this step: delete the block below, and the same sentence in README.md, SECURITY.md, at the top of this page, in docs/flash-memory.md,
+     docs/roadmap.md, docs/how-it-works.md, docs/decisions.md, boot/README.md, boot/docs/boot-design.md and boot/docs/stage2-flash.md -->
+> **No real NAS has done this yet.** It has only run in an emulator, with the start program of a real NAS. Do not do it alone, and not before the
+> [roadmap](roadmap.md#the-last-step-into-the-flash-memory) says that it has worked. Until then stop here: from the disks, featherNAS does everything as well.
+
+This last step writes featherNAS into the flash memory, twice, and **removes QTS**. Then the NAS starts without any disk, a dying disk cannot stop the
+start, and no page of QNAP can appear any more.
+
+**It goes one way.** Afterwards QTS only comes back from your backup of step 2. So look whether both copies of it are still there.
+
+It needs both disks, a login by SSH, and some days between its parts. All commands, what you see, and what has to be tried before:
+**[featherNAS in the flash memory](flash-memory.md)**.
+
 ## Afterwards
 - **What you can do with the NAS now** is in the [guide](guide.md): people and folders, the recycle bin, disks, lights and beeps.
 - **Wait a minute** after a copy before you delete the original or cut the power: what was copied in the last minute before a power cut can be missing or
@@ -477,9 +501,7 @@ At the end the page shows how to open the folder from Windows, a Mac and a phone
 - **Back to the version before:** Settings, Version before, Go back. The NAS keeps one older version, so this works for one step only,
   and only after there was an update. Rules for single folders are the exception: a version that does not know them closes these
   folders for everybody, until you update again.
-- **A second disk** may be needed one day, and **a page of QNAP** appears if the NAS finds no disk
-  with featherNAS, or cannot read one that is dying: pull that one out, and set nothing up on the page. For both, see
-  [the two warnings](#two-ways-to-lose-everything) at the top.
+- **Another disk one day, or a page of QNAP** before step 14: see [the two warnings](#two-ways-to-lose-everything) at the top.
 - **How fast it is** depends on the PC as well. What was measured on a real NAS is in [measurements.md](measurements.md).
 - What else can happen, and what to do then, is in the
   [failure table](../boot/docs/boot-design.md#failure-table).
@@ -487,6 +509,9 @@ At the end the page shows how to open the folder from Windows, a Mac and a phone
 ## Installed before
 For a NAS that has featherNAS already. **Do not repeat step 2, and keep `~/nas-backup` as it is**: the flash memory now holds our settings,
 and the copy that you have is the only one of the original ones.
+
+**Is step 14 done?** Then QTS is gone, and what this chapter does from QTS no longer works. An update on the page is enough for a newer version, and
+for everything else there is [flash-memory.md](flash-memory.md#later).
 
 | What you want | How |
 |---|---|
@@ -496,7 +521,7 @@ and the copy that you have is the only one of the original ones.
 | begin with nothing, as on the first day | [the end of this chapter](#begin-with-nothing) |
 
 ### Write a version from QTS
-Files, folders, people and the login stay. QTS runs without its volumes then, and
+Only before step 14. Files, folders, people and the login stay. QTS runs without its volumes then, and
 [anybody in the network can erase the disks](#two-ways-to-lose-everything). So only in a network where you trust everybody, or with a
 cable straight from the PC.
 
@@ -524,7 +549,7 @@ cable straight from the PC.
    ```
 
    The one with `--write` must end with `BOOT AREA VERIFIED on:` and **both disks** (or the one that you have). If not, stop here: `reboot`
-   alone brings you back to QNAP's system, and the same commands can run again. If one disk is missing there, find out why, or pull it
+   alone brings QTS once more, and the same commands can run again. If one disk is missing there, find out why, or pull it
    out and leave it out. With its broken versions beside it, the good one may never start.
 
    **`STOPPED: writing /dev/sdb failed`** (or `sda`): this disk takes no writes any more, and the other one may not have been written yet. Take
@@ -600,7 +625,9 @@ files. With a mirror or a single disk, "Keep my files" goes on with them. **"Era
 you have typed `ERASE MY FILES`.
 
 ## If an installed NAS no longer starts
-Wait half an hour first: the NAS tries both versions in turn, by itself. If that does not help, QTS is your way in. Connect the
+Wait half an hour first: the NAS tries both versions in turn, by itself.
+
+**After step 14**, see [flash-memory.md](flash-memory.md#later). **Before it**, QTS is the emergency way in. Connect the
 NAS straight to the PC, see [the warnings](#two-ways-to-lose-everything).
 
 1. Switch the NAS off (hold the power button, or unplug it), pull out both disks, switch it on. QTS starts from the flash memory,
@@ -612,7 +639,7 @@ NAS straight to the PC, see [the warnings](#two-ways-to-lose-everything).
 Nobody has done this on a real NAS yet. The scripts have been tested, putting the disks back into a running QTS has not.
 
 ## Newer settings for an installed NAS
-The start program has its orders from step 8. Later versions of featherNAS may come with better ones, but an update never
+Only before step 14, which brings the newest settings by itself. The start program has its orders from step 8. Later versions of featherNAS may come with better ones, but an update never
 writes to that part of the flash memory. **You decide, and nothing stops working if you leave it.** Do it only with a released version, not with one that you
 have built in between: what has to be true before is on the [list for a release](releases.md#open-before-the-next-release). The one change so far:
 
@@ -657,19 +684,25 @@ The scripts of the first bundle cannot do this, and the second one refuses files
 cp ~/nas-bundle/new.bin ~/nas-bundle-settings/first.bin
 ```
 
-Then steps 3 to 5 with that bundle, and with `first.bin` instead of `new.bin` in step 4. Or `uninstall.sh`, as below, which goes all
-the way back to QNAP.
+Then steps 3 to 5 with that bundle, and with `first.bin` instead of `new.bin` in step 4. Or `uninstall.sh`, as below, which restores the
+original ones.
 
 If the power fails during the write, QTS starts, perhaps under another address (see step 8). QTS may have another address now: on the PC, `export NAS=` with the new one, and if `ssh` finds no matching method, the lines at the
 end of step 1 again, they are for one address only. Then copy the second bundle again, log in, and in `/tmp/f` give `sh uninstall.sh mtd4.bin new.bin --write`. Then step 4 again. Your versions on the disks stay as they are.
 
 This was tested with an imitation of the start program and of QTS. Nobody has done it on a real NAS yet.
 
-## Back to QNAP
-The original settings go back into the flash memory. QTS itself was never touched.
+## Restore from your backup
+This puts the flash memory back as it was before the installation, from the copies of step 2. Then QTS starts again.
 
 **After step 12 this costs all files on the disks**: QTS cannot read them, and erases them when it sets the disks up. Copy them to
 another computer first, and open some of them there. Before step 12 all your old files are still there.
+
+| You are | Then |
+|---|---|
+| after step 8, but before step 14 | only the settings of the start program have changed. Go on with 1 below |
+| after step 14, and featherNAS runs | `flash-ctl back --write` writes the old flash memory from the disks, [see there](flash-memory.md#from-when-on-is-there-no-simple-way-back). Restart, then go on with 1 below |
+| after step 14, and nothing starts | first put in a disk that was in this NAS. Then only [the reset button](../boot/docs/stage2-flash.md#the-reset-button) is left, with a PC and the backup. Nobody has tried it on a TS-219P+, and the program for the PC is not published yet: ask for help |
 
 1. On the page of featherNAS: Settings, QNAP system, Start it. Or by SSH: `/usr/lib/feather/rescue-once; reboot`. QTS
    starts. If featherNAS does not start any more, switch the NAS off, pull out both disks and switch it on. The same if an older
