@@ -9,7 +9,7 @@
 #   run.sh cost                                  see cost.py
 # Env: WORK    default ~/.cache/feathernas/vpn
 #      LOCAL   what this branch cannot make itself, default tests/vpn/local: base.image (emulator.uimg from the artifact for-tests of
-#              the workflow Image), and transmission-daemon and ask for ARM (parts/torrents/build.sh)
+#              the workflow Image), and transmission-daemon, ask and cacert.pem (parts/torrents/build.sh)
 #      LABS    how many pairs of computers run side by side (2). Each needs two processors and 3 GB
 # Packages: .github/scripts/deps.sh test and image, libc6-dev-armel-cross debian-archive-keyring mmdebstrap qemu-system-x86, and rustup
 set -euo pipefail
@@ -35,6 +35,14 @@ programs() {
 	cc -O1 -o "$W/part/escape" "$here/escape.c"
 	cc -o "$W/part/inroom" "$here/inroom.c"
 	install -m 755 "$LOCAL/transmission-daemon" "$LOCAL/ask" "$W/part/"
+	[ -s "$W/part/sign.key" ] || bash "$repo/rootfs/sign.sh" --new-key "$W/part/sign.key" > "$W/part/sign.pub"
+}
+
+# The part "torrents" as it is for everybody, but its program for questions believes the certificates of this test. So after world
+part() {
+	mkdir -p "$W/ask" && cp "$W/world/tls/ca.pem" "$W/ask/roots.crt" && install -m 755 "$LOCAL/ask" "$W/ask/ask"
+	OUT=$LOCAL ASK=$W/ask bash "$repo/parts/torrents/pack.sh" 2027.01.01 "$W/pack"
+	cp "$W/pack/feathernas-torrents-2027.01.01.tar.xz" "$W/part/torrents.tar.xz"
 }
 
 # all: as on the NAS. plain: without kernel/patches/vpn. ipv6: with IPv6. The last two are for comparison
@@ -63,8 +71,9 @@ image() {
 	rm -rf "$x" && mkdir -p "$x" "$W/sys/br/target/etc" "$W/sys/out"
 	python3 -I "$here/rootfs_of.py" "$LOCAL/base.image" "$W/base.cpio"
 	(cd "$x" && cpio -idm --quiet < "$W/base.cpio")
-	cp "$repo/rootfs/overlay/etc/nftables.conf" "$x/etc/nftables.conf"
-	mkdir -p "$x/etc/sv/vpn" && install -m 755 "$repo/rootfs/overlay/etc/sv/vpn/run" "$x/etc/sv/vpn/run"
+	cp -R "$repo/rootfs/overlay/." "$x/"
+	grep -rlE "^#!" "$repo/rootfs/overlay" | sed "s,^$repo/rootfs/overlay,$x," | xargs chmod 755
+	cat "$W/part/sign.pub" > "$x/etc/feather-update.pub"
 	install -m 755 "$W/part/feather-ctl" "$x/usr/lib/feather/feather-ctl"
 	install -m 755 "$W/part/featherd" "$W/part/inroom" "$x/usr/bin/"
 	for u in feather-torrents:902 feather-vpn:903; do
@@ -83,12 +92,12 @@ image() {
 }
 
 # The archive has a copy of world.py
-fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cpio" -nt "$here/world-image.sh" ] || world > "$W/log/world.log" 2>&1; }
+fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cpio" -nt "$here/world-image.sh" ] || world > "$W/log/world.log" 2>&1; [ "$W/part/torrents.tar.xz" -nt "$W/world/tls/ca.pem" ] || part > "$W/log/part.log" 2>&1; }
 
 what=${1:-}
 [ $# = 0 ] || shift
 case $what in
-programs | kernel | world | image) "$what" "$@" ;;
+programs | kernel | world | part | image) "$what" "$@" ;;
 build)
 	for s in programs "kernel more" world; do
 		# shellcheck disable=SC2086 # two words
