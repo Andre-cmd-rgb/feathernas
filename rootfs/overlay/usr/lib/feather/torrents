@@ -72,6 +72,8 @@ run)
 	fi
 	mkdir -p $world/state $world/files $world/run $world/dev $world/tmp $world/etc
 	[ -e $world/dev/null ] || mknod -m 666 $world/dev/null c 1 3
+	# Its encryption reads both when it starts. Without them it says nothing, and no question to a tracker ever goes out
+	[ -e $world/dev/random ] || mknod -m 444 $world/dev/random c 1 8
 	[ -e $world/dev/urandom ] || mknod -m 444 $world/dev/urandom c 1 9
 	chown $user:$user $world/tmp
 	# What is made in here belongs to the group of the web page, so featherd can speak with it
