@@ -783,7 +783,7 @@ pub fn asked_by_button(env: &Env) -> Res<String> {
         feather_common::log!("feather-ctl: the copy button waits for: {}", job::running(env));
         Ok(String::new())
     };
-    if job::busy(env) {
+    if job::stays_busy(env) {
         return later();
     }
     let Ok(_lock) = env.lock() else { return later() };
@@ -794,11 +794,14 @@ pub fn asked_by_button(env: &Env) -> Res<String> {
         return Ok(String::new());
     }
     let _ = fs::remove_file(env.path(PRESS));
-    let r = usb_copy(env, false);
-    if r.is_err() && job::busy(env) {
-        // Something has begun just now
-        env.write(PRESS, "", 0o644, None)?;
-        return later();
+    let mut r = usb_copy(env, false);
+    while matches!(&r, Err(e) if e.starts_with(job::BUSY)) {
+        if job::stays_busy(env) {
+            // Something has begun just now
+            env.write(PRESS, "", 0o644, None)?;
+            return later();
+        }
+        r = usb_copy(env, false);
     }
     and_keep(env, r)
 }
