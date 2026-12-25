@@ -37,7 +37,7 @@ where
     F: FnOnce(&Env, &Job) -> Res<(String, Json)> + Send + 'static,
 {
     let Some(lock) = env.try_lock("job")? else {
-        return Err("The NAS is still busy with something else. Try again when it is done.".into());
+        return Err(format!("The NAS is still busy: {}. Try again when it is done.", running(env)).into());
     };
     let job = Job { env: env.clone(), name };
     job.step(first, None);
@@ -72,6 +72,14 @@ pub fn use_background() {
 
 pub fn in_service() -> bool {
     BACKGROUND.load(Relaxed)
+}
+
+/// What the page says that it is doing
+pub fn running(env: &Env) -> String {
+    let j = env.read(FILE).and_then(|t| Json::parse(&t));
+    let text = j.as_ref().filter(|j| j.get("state").as_str() == Some("run")).and_then(|j| j.get("text").as_str());
+    // Between the end of a job and the moment when it lets go it has no text any more
+    text.unwrap_or("something is just ending").to_string()
 }
 
 pub fn busy(env: &Env) -> bool {
