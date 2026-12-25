@@ -288,8 +288,8 @@ What is done against the two attackers we planned for:
   exactly one device had the setup page open during the last five minutes. A phone that locks itself on the way still counts.
   Closing the page counts as leaving at once. This only works if the owner opens the page **before** pressing. If
   another device got the login, five quick presses delete it (until the setup is finished, and in the first hour that the NAS
-  has run after the login was made, also over restarts). Accounts, access to the shared folders, name, look and network are then as
-  they were before that login. Files stay, and so does what was done to the disks. Five presses also end what the page was still doing.
+  has run after the login was made, also over restarts). Accounts, access to the shared folders, name, look, network
+  and when USB sticks are copied are then as they were before that login. Files stay, and so does what was done to the disks. Five presses also end what the page was still doing.
   A login that an older version has made is only deleted, and a note says that accounts and folders should be looked at.
   If something cannot be put back, the page and the red light say so, and the next login, after a restart, tries once more. For
   30 s after that the button does nothing, so that a press too many does not count for the next login. The
