@@ -128,8 +128,8 @@ class Swarm:
                     continue
                 m = get(length)
                 if not greeted:
-                    # Only now, after the first word of the other side. What comes together with the greeting, Transmission leaves
-                    # in its buffer until more arrives. Others in a torrent always say more. We do not, and both would wait forever
+                    # Only now, after the first word of the other side. What comes together with the greeting, Transmission 4.0.5
+                    # leaves in its buffer until more arrives, and we have no more to say. 4.1.5 reads it at once
                     greeted = True
                     say(20, b"\0" + bencode({"m": {"ut_metadata": 3}, "metadata_size": len(t.info)}))
                     say(5, bits.to_bytes(-(-n // 8), "big"))

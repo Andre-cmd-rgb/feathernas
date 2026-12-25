@@ -2279,18 +2279,31 @@ async function askLoads() {
   loads = now.state ? now : null;
 }
 const trust = window.trustedTypes?.createPolicy('second', { createScript: t => t });
+// Its name has its content in it (build.rs), so nobody gets one from before an update out of a cache. `missed` says why it did not come
+const MORE = '/downloads-@MORE@.js';
+let missed = '';
+const fetchMore = async () => {
+  let r;
+  missed = '';
+  try { r = await fetch(MORE); if (r.ok) r.code = await r.text(); } catch { r = null; }
+  if (r?.ok) {
+    const el = h('script');
+    el.text = trust ? trust.createScript(r.code) : r.code;
+    document.head.append(el);
+  }
+  if (downloads) return run();
+  second = null;
+  // Not there, or refused by the rules of this page: the NAS has another version by now
+  missed = !r || r.status >= 500 ? 'gone' : 'old';
+  if (page === 'downloads') frame();
+};
 function torrents() {
   if (downloads && loads) return downloads();
+  if (missed === 'old') return [head('Downloads'), empty('downloads', 'This page is from before an update', 'Load it again to see your downloads.', button('Load the page again', () => location.reload(), 'main'))];
+  if (missed) return [head('Downloads'), empty('downloads', 'Downloads could not be opened', 'The NAS does not answer. What it is loading goes on without this page.', button('Try again', () => { missed = ''; frame(); }, 'main'))];
   // Both come in their own time
   tick.push(() => { if (downloads && loads) queueMicrotask(frame); });
-  second ||= fetch('/downloads.js').then(r => r.text()).then(t => {
-    const el = h('script');
-    el.text = trust ? trust.createScript(t) : t;
-    document.head.append(el);
-    // Refused: the NAS has another version by now
-    if (!downloads) return location.reload();
-    run();
-  }).catch(() => { second = null; });
+  second ||= fetchMore();
   return [head('Downloads'), h('section', { class: 'card empty' }, 'Loading…')];
 }
 
