@@ -175,7 +175,9 @@ class Lab:
         self.start(**k)
         T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
         self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
-        self.n.sh("mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "state", "in", "out")))
+        self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
+                  # Without /dev/random it asks no tracker with http
+                  + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
         for f in ("transmission-daemon", "escape"):
             self.put(os.path.join(self.part, f), f"{BOX}/bin/{f}", 755)
         if self.hole:
@@ -196,6 +198,7 @@ class Lab:
                 "ratio_limit_enabled": False, "message_level": 4}
         # On purpose everything is on that makes noise at home: local discovery, opening a port at the router
         self.put(json.dumps(conf).encode(), f"{DISK}/state/settings.json", 666)
+        self.n.sh("sync")
         self.load_part()
 
     def put(self, what, path, mode):
@@ -285,7 +288,8 @@ class Lab:
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
-            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; ip route add 192.168.77.20 dev wg0")
+            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; (sleep 3; ip route add 192.168.77.20 dev wg0) > /dev/null 2>&1 < /dev/null &")
+            time.sleep(6)
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
@@ -314,6 +318,7 @@ class Lab:
         self.world.py("CLOCK.update(on=True), SILENT.clear(), TLS.update(check='check')")
         self.cable.names = wire.SYSTEM_NAMES
         self.end()
+        self.n.ssh("sync")
         self.n.kill()
         self.begin()
         self.up()
@@ -390,8 +395,8 @@ def the_file(l):
     T.check("do not belong together" in (e := l.ctl("vpn file", l.world.py(f"files({c}, 'r1') + files(customer(), 'r2')"), ok=False)), e)
     T.check("not a WireGuard" in l.ctl("vpn file", "rubbish", ok=False), "rubbish")
     T.check(l.n.ssh("ls /etc/feather/vpn.conf /etc/feather/torrents.network") == "", "a refused file left something behind")
-    l.load_part()  # the program that asks for our address
     l.customer = l.set_up("r1", "r2")
+    l.load_part()  # brings the program that asks for our address. With new files the service of the torrents begins anew, and closes it
     T.check(l.said == "", l.said)
     conf = l.n.sh("cat /etc/feather/vpn.conf; stat -c %a%u /etc/feather/vpn.conf")
     T.check(conf.endswith("6000") and conf.count("server = ") == 2, conf)
@@ -471,11 +476,16 @@ def file_server(l):
         before = l.cable.bytes[own]
         r = l.n.smb("put x; get x y", seconds=240)
         good = l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x"))
-        l.silent(what)
+        # First the cable: if the tunnel is where it should not be, nobody can log in any more
+        kinds, bad = l.cable.new()
         n = l.cable.bytes[own] - before
+        if bad:
+            raise Leak(f"{what}: {dict(bad)}")
         if n < size:
             raise Leak(f"{what}: only {n} bytes from the file server were on the cable, the rest went elsewhere ({r[-200:]})")
         T.check(good, f"{what}: {r}")
+        T.note(what, dict(kinds.most_common()))
+        l.silent(what)
     if l.hole:
         l.customer = l.set_up("r1", "r2")
         l.until("up", 500)
@@ -813,7 +823,7 @@ def without_vpn(l):
     T.note("what the kernel let it do without VPN", [re.sub(r"\s+", " ", x) for x in out.splitlines() if x.endswith("WORKED")])
     time.sleep(3)
     kinds, bad = l.cable.new()
-    home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)|asks (?!192\.168\.77\.1 )|protocol|piece|Ethernet", k)}
+    home = {k: v for k, v in bad.items() if wire.at_home(k)}
     if home:
         raise Leak(f"reached somebody at home: {home}")
     T.check(not l.world.notes("caught"), l.world.notes("caught")[:5])
@@ -836,7 +846,7 @@ def without_vpn(l):
     r = l.n.smb("put x; get x y")
     T.check(l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x")), f"file sharing: {r}")
     kinds, bad = l.cable.new()
-    home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)", k)}
+    home = {k: v for k, v in bad.items() if wire.at_home(k)}
     T.check(not home, f"the torrent program reached somebody at home: {home}")
     # Partners may call from the internet, nobody at home
     T.check(l.world.sh(f"ip netns exec pc timeout 5 python3 -c \"import socket; s = socket.create_connection(({at!r}, 51413), 4)\" 2>&1 | tail -n 1; true").strip() != "", "the PC at home reached the program")
