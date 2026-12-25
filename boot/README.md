@@ -6,7 +6,7 @@
 | [boot-design.md](docs/boot-design.md) | how a start works, **failure table**, what recovers by itself, prior art |
 | [watchdogs.md](docs/watchdogs.md) | what restarts a system that hangs, kernel messages without a serial console |
 | [qts.md](docs/qts.md) | QTS as the rescue system, what it does to disks that it does not know |
-| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory: a design with its risks. Parts of the code are here, nothing uses them yet |
+| [stage2-flash.md](docs/stage2-flash.md) | the system in the flash memory, twice: its risks, the installation, the way back. No real NAS has done it yet |
 
 | File | Runs on | Does |
 |---|---|---|
@@ -15,31 +15,36 @@
 | `pc/mkenv.py` | PC | makes the new U-Boot settings from a backup of the old ones |
 | `pc/mkflash.py` | PC | stage 2: U-Boot settings for two copies in the flash memory, and the files for the reset button. Only files |
 | `pc/bundle.sh` | PC | collects everything for the NAS in one folder |
-| `pc/join.sh` | PC | makes `boot-ctl` from `image/boot-ctl.in` and `common/area.sh`. `make check` sees if it was forgotten |
+| `pc/join.sh` | PC | makes `boot-ctl` and `flash-ctl` from `image/*.in` and `common/`, and `uboot-flash.txt`. `make check` sees if it was forgotten |
 | `common/area.sh` | QTS, featherNAS | everything that reads or writes the boot area on the disks |
-| `common/flash.sh` | nowhere yet | stage 2: everything that reads or writes the two copies in the flash memory |
+| `common/flash.sh` | featherNAS | stage 2: everything that reads or writes the two copies in the flash memory |
+| `common/setup.sh` | featherNAS | stage 2: the installation in the flash memory and the way back |
+| `uboot-flash.txt` | featherNAS | stage 2: our variables in U-Boot's settings |
 | `qts/preflight.sh` | QTS | checks that this is the expected NAS. Only reads |
 | `qts/write-boot-area.sh` | QTS | puts the image on the disks |
 | `qts/arm.sh` | QTS | decides what the next start does. `pause`: QTS once more on an installed NAS |
 | `qts/write-uboot-env.sh` | QTS | **the one flash write** (mtd4), with rollback. Also exchanges our settings for a newer or older version of them |
 | `qts/uninstall.sh` | QTS | puts the original settings back |
 | `boot-ctl` | featherNAS | confirms a start, updates, rescue, a second copy of the only version. Never change it by hand, see `pc/join.sh` |
+| `flash-ctl` | featherNAS | stage 2: the same as `boot-ctl` for the two copies in the flash memory, their installation and the way back |
 | `image/rescue-once` | featherNAS | the next start is QNAP's system, once |
 | `image/start-guard` | featherNAS | last safety net: restarts a start that is not confirmed after 25 minutes, whatever else has failed |
 
-Only `flash_put` in `qts/lib.sh` writes to the flash memory, with mtd4 fixed in the command itself, and only a complete
-block with a good checksum. Only `disk_put` in `common/area.sh` writes to disks, only in the two bays and only inside the
+Under QTS only `flash_put` in `qts/lib.sh` writes to the flash memory, with mtd4 fixed in the command itself, and only a complete
+block with a good checksum. In our own system it is `flash_put` in `common/flash.sh`, never U-Boot itself, and U-Boot's settings only during the
+installation. The script `settings` of the image writes its own two blocks, once our system is installed there. `tests/test_setup.py` looks for
+other places. Only `disk_put` in `common/area.sh` writes to disks, only in the two bays and only inside the
 boot area. A test fails if a second place appears. The QTS scripts write nothing without `--write`; `boot-ctl -n ...` is
 the dry run there.
 
 ## What an image has to do
 `rootfs/` does all of this. It matters if you change something there, or build another system for this start.
 
-- Be a uImage from `pc/mkimage.py`: load address and entry point `0x02000000`, whole sectors, 14 MB at most. More than 11 MB
-  could never move into the flash memory (stage 2).
+- Be a uImage from `pc/mkimage.py`: load address and entry point `0x02000000`, whole sectors, 14 MB at most. More than 6,815,744 bytes
+  do not fit into the flash memory twice (stage 2), and our build refuses that.
 - Have `ORION_WATCHDOG=y` and `WATCHDOG_HANDLE_BOOT_ENABLED=y` in its kernel. The driver must run within 21 s, see
   [watchdogs.md](docs/watchdogs.md#the-chips-own-watchdog), and a program must open `/dev/watchdog0` within 2 minutes.
-- Have `boot-ctl`, `image/rescue-once`, `image/start-guard` and `layout.conf` in `/usr/lib/feather/`. The first start script
+- Have `boot-ctl`, `flash-ctl`, `uboot-flash.txt`, `image/rescue-once`, `image/start-guard` and `layout.conf` in `/usr/lib/feather/`. The first start script
   runs `/usr/lib/feather/start-guard &`, as early as possible.
 - Call `boot-ctl good` at **every** good start, only after network, SSH and web page have worked for a while. Restart a
   trial start (`boot-ctl state`: `trial=1`) that is not good after 10 minutes.
@@ -58,13 +63,15 @@ the dry run there.
   absent. Only `bays` still lists it. No file means no such disk.
 - Leave sectors 1966080 to 2097151 alone when it divides a disk, and then call `boot-ctl disk sdX`.
 - Have these BusyBox programs: awk, cat, cut, dd, flock, grep, gzip, hexdump, ls, md5sum, mkdir, mv, renice, rm, sed, setsid,
-  sh, sleep, sort, sync, tail, timeout, touch, tr. And blockdev, for `boot-ctl` only. `sync` must take the name of a disk.
+  sh, sleep, sort, sync, tail, timeout, touch, tr. And blockdev, for `boot-ctl` only. `flash-ctl` also needs cmp, cp, devmem, head, printf, sha256sum, wc. `sync` must take the name of a disk.
 
 The command line from U-Boot: `console=ttyS0,115200 feather.slot=a feather.disk=0 feather.settings=disk panic=10
 watchdog.open_timeout=120`. `feather.disk` is the port of the disk controller, 0 or 1.
 
 ## Tests
-`make check` runs `tests/test_pc.py`: both Python tools and the bundle with made-up data. The other three need root and
+`make check` runs `tests/test_pc.py`: the Python tools and the bundle with made-up data. And, with BusyBox and a file that behaves like the chip,
+`tests/test_copies.py` (updates and random lives in the flash memory) and `tests/test_setup.py` (its installation and the way back). What
+starts is said by `tests/flash_model.py`, which `tests/test_flash.py` compares with the real U-Boot. The other three need root and
 files that cannot be in this repository. They come from the backup of your own TS-219P+
 ([how to make it](../docs/install.md#2-save-the-flash-memory)):
 

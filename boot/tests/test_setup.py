@@ -4,6 +4,7 @@
 
   ./test_setup.py [all]        needs busybox and gcc, no root and nothing private. "all": every kind of power cut, and after each the
                                installation goes on to its very end. Without it three kinds, and one of them to the end
+  Env: STEPS="copy2 back"      power cuts only in these steps
 
 The chip begins as in stage 1: a made-up U-Boot, its settings by pc/mkenv.py, a kernel that stands for QTS. Between the steps the NAS
 restarts, and flash_model.py says what U-Boot starts.
@@ -80,7 +81,9 @@ cp {self.t}/etc/feather/boot-flash {self.t}/stored 2> /dev/null
         else:
             self.put("proc/cmdline", "console=ttyS0 feather.flash=%s panic=10\n" % what[-1])
         if well:
-            assert self.ctl("good") == 0, (what, self.out)
+            assert self.ctl("running") == 0, self.out
+            if re.match("[ab12] ", self.out):   # as "healthy" does it. In the middle of the way back a copy can start that nobody has to confirm
+                assert self.ctl("good") == 0, (what, self.out)
             self.put("run/feather/healthy", "1\n")
         return what
 
@@ -259,7 +262,7 @@ def cut(snap, step, k, how):
 
 
 def cuts(before):
-    for step in ("test", "env", "copy2", "wrong", "right", "back"):
+    for step in os.environ.get("STEPS", "test env copy2 wrong right back").split():
         n = restored(before[step])
         n.tool(*(("back", "--write") if step == "back" else ("install", "--write")))
         w = len(n.writes())

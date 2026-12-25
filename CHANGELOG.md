@@ -4,6 +4,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
 ## Next
+- **The system can live in the flash memory, twice**, so that the NAS starts without a disk and a disk that hangs cannot stop the start. Not for
+  use yet: no real NAS has done it. `flash-ctl check` only reads and says what is missing. [More](boot/docs/stage2-flash.md)
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
