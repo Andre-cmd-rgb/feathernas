@@ -58,7 +58,9 @@ make their own, see `FROM_SCRATCH`. The slowest one waits 25 minutes in real tim
 
 **What is not built twice:** finished packages, both kernels, the web programs, and the images of the older versions, if an earlier run
 on any branch has made them (`shared.sh`). Never for a release. Each has a key of everything that it is made from and with: files,
-settings, the container and the exact version of every compiler in it. A new input belongs into that key.
+settings, the container and the exact version of every compiler in it. A new input belongs into that key. What is not in it: `image.yml`
+and `lib.sh`. If a branch changes there how something is built, everybody else gets its result too, for up to 14 days. So such a change
+also needs a change in a script that is in the key.
 
 | What | Key | Built again after a change of |
 |---|---|---|
