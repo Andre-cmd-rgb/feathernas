@@ -44,16 +44,25 @@ every start calls that. The number is the time in seconds, or one more than the 
 used alone for a while, the last change wins, and a disk from an earlier life of the same NAS, which has the same mark, does not win when it comes back.
 
 **Nothing is overwritten without a word:**
-- Each block has the numbers and checksums of the last 100 before it (`etc/feather/stored-before`, in use as `/run/feather/settings.known`). So an
-  older block that is in this list is only an earlier state, and is replaced silently. One that is not in it was made while that disk was used without
-  the others: it gets the newest settings as well, and the page says so, `/etc/feather/notes/settings-<disk>`, until somebody has read it.
-- **Three facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks` (each serial number
-  that is not in the list yet), `disks-refused`, and the unread `notes/`. Everything else comes from the newest block only. `mirror-check` is not
-  taken over: the halves have changed since. The block with the facts is overwritten last, so a power cut loses none.
-- A disk that comes after the start and has a **higher** number, not in the list, is not written: alert `settings-late`. Until the restart the other
-  places still get changes, with numbers below that one, so that a failure in between is taken over at the restart.
-- `FEATHER2` and higher are for formats of later versions. This version does not read them, does not write over them, and says so: alert
-  `settings-newer`. Only `take` and `forget` go over them, because then a person has decided.
+- Each block carries what came before it (`etc/feather/stored-before`, in use as `/run/feather/settings.known`; the lines are explained in the script):
+  the last 100 blocks, and by serial number what was stored last on each disk. An older block that is in there is only an earlier state, and is
+  replaced silently, however long the disk was away. One that is not was made while that disk was used without the others: it gets the newest settings as
+  well, and the page says so, `/etc/feather/notes/settings-<disk>`, until somebody has read it. The note also names people that
+  only that disk had, and the folders in the data area that nobody shares: the files in use can be from the one disk and the settings from the other.
+- Two exceptions are silent: everything from before a `settings forget`, and, after an update from a version without this list, blocks with a lower
+  number that have no list either.
+- **Four facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
+  the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`, and the
+  unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
+  `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. `mirror-check` is not taken over, the halves have changed since.
+- `save` always writes the older of the two blocks of each disk, never its newest. So a power cut loses neither settings nor facts.
+- A disk that comes after the start and has a **higher** number, unknown to this start, is not written: alert `settings-late`. Until the restart the other
+  places still get changes, with numbers below that one, and `disks setup`, `adopt` and `replace` are refused: the newer settings would know nothing of it.
+- If something was changed and no place can take it, `save` ends with 1 and there is the alert `settings`. Only before the disks are set up
+  (`nowhere`) it says nothing.
+- `FEATHER2` and higher are for formats of later versions. This version still reads the `FEATHER1` block next to it, but does not write there, and says
+  so: alert `settings-newer`. Only `take` and `forget` go over them, because then a person has decided.
+  **No version may write a new format before its start is confirmed** (`/run/feather/healthy`): if it is taken back, the version before needs its settings.
 
 `/run/feather/settings` says how the start went:
 
@@ -67,7 +76,8 @@ used alone for a while, the last change wins, and a disk from an earlier life of
 
 **`settings forget`** is the clean start for a NAS that gets a new owner or a new beginning. It writes a block with the highest number and nothing in it
 into every place, first into the flash memory, and then once more, so that no old password is left. As soon as the first one is complete, no power cut
-and no disk that comes back later can bring the old login back. Files on the disks stay. Exit code 1 if a place could not be written.
+and no disk that comes back later can bring the old login back. One limit: a disk that was used while the clock was wrong and far in the future, and
+was not there during `forget`, has a higher number, and wins. Files on the disks stay. Exit code 1 if a place could not be written.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
 `featherNAS settings <address of the network port>\n`.

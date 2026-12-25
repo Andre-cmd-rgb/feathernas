@@ -100,6 +100,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   no longer looks like a new NAS that offers to erase the disks: that needs the words ERASE MY FILES then.
 - `settings forget` over SSH is a clean start: no login, people, folders or keys after the next restart. The files on the disks stay.
 - If the two disks have different settings because each was used alone, the last change wins, and the page says so.
+- A disk that once had stopped working, and has been used alone or copied to a new disk since, is no longer left out when an old disk from the
+  shelf comes back. The disk with the newer files stays in use, and cannot be erased by mistake.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.
