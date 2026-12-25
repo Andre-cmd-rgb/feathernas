@@ -379,3 +379,5 @@ while :; do
 	if [ "$(value /sys/block/md0/md/degraded)" -gt 0 ] 2> /dev/null; then pause=5; else pause=$every; fi
 	sleep "$pause"
 done
+
+# trial, not for main
