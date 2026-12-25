@@ -901,7 +901,7 @@ fn update_undo(env: &Env) -> Res<String> {
 
 fn not_busy(env: &Env) -> Res<()> {
     if job::busy(env) {
-        return Err("The NAS is still busy. Wait until it is done, so that nothing gets lost.".into());
+        return Err(format!("The NAS is still busy: {}. Wait until it is done, so that nothing gets lost.", job::running(env)).into());
     }
     Ok(())
 }

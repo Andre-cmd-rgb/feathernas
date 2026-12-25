@@ -337,6 +337,12 @@ mod with_programs {
             assert!(t.run(c, "").unwrap_err().contains("busy"), "{c}");
         }
         assert_eq!(t.calls().len(), n);
+        // Whoever has to wait hears for what
+        t.tool("/usr/lib/feather/update", "exit 0");
+        t.put("/run/feather/job.json", r#"{"name":"update-check","state":"run","text":"Looking for updates"}"#);
+        for c in ["power|off", "updates|install"] {
+            assert!(t.run(c, "").unwrap_err().contains("still busy: Looking for updates."), "{c}");
+        }
         drop(held);
     }
 

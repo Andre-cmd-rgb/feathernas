@@ -399,8 +399,8 @@ impl Demo {
         i.rev += 1;
         let i = &mut *i;
         let work = |i: &mut Inner, name, text, secs, percent, said: &str, result, after| {
-            if i.work.as_ref().is_some_and(|w| !w.done) {
-                return Err("The NAS is still busy with something else. Try again when it is done.".into());
+            if let Some(w) = i.work.as_ref().filter(|w| !w.done) {
+                return Err(format!("The NAS is still busy: {}. Try again when it is done.", w.text).into());
             }
             let takes = Duration::from_secs(secs);
             i.work = Some(Work { name, text, start: Instant::now(), takes, percent, said: said.into(), result, after, done: false });
