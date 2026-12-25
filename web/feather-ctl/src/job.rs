@@ -6,6 +6,7 @@ use feather_common::{obj, Res};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub const FILE: &str = "/run/feather/job.json";
+pub const BUSY: &str = "The NAS is still busy";
 
 pub struct Job {
     env: Env,
@@ -37,7 +38,7 @@ where
     F: FnOnce(&Env, &Job) -> Res<(String, Json)> + Send + 'static,
 {
     let Some(lock) = env.try_lock("job")? else {
-        return Err(format!("The NAS is still busy: {}. Try again when it is done.", running(env)).into());
+        return Err(format!("{BUSY}: {}. Try again when it is done.", running(env)).into());
     };
     let job = Job { env: env.clone(), name };
     job.step(first, None);
@@ -101,6 +102,17 @@ pub fn stopped() -> bool {
 
 pub fn busy(env: &Env) -> bool {
     env.try_lock("job").is_ok_and(|l| l.is_none())
+}
+
+/// Not only for a moment: a program that somebody starts just now has the lock as well, until it is really that program
+pub fn stays_busy(env: &Env) -> bool {
+    for _ in 0..10 {
+        if !busy(env) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
 }
 
 /// After a crash or restart of the service nothing is running, so the page must not say so.

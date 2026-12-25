@@ -1640,7 +1640,7 @@ mod with_programs {
 
     #[test]
     fn usb_never_says_done_without_reason() {
-        let t = Tree::new("doubt");
+        let t = Tree::new("no-reason");
         t.tool("/usr/lib/feather/usb-copy", "cp $R/answer $R/run/feather/usb.json");
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
         push_button(&t).unwrap();
