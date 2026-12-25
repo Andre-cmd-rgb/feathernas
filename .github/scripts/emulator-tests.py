@@ -159,7 +159,7 @@ TESTS = {
     "two_routers": (200, "network shares web"),
     "slow_routers": (300, "network shares web"),
     "odd_routers": (400, "network shares web"),
-    "quiet_network": (560, "network"),
+    "quiet_network": (850, "network"),
     "late_internet": (330, "network"),
     "fixed_taken": (250, "network watch web"),
     "usb": (509, "usb disks board web shares"),

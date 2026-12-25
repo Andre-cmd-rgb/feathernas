@@ -1,10 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# shellcheck disable=SC2154 # udhcpc sets interface, ip, mask, router, dns, serverid and lease
+# shellcheck disable=SC2154 # udhcpc sets interface, ip, mask, router, dns and lease
 # Called by udhcpc with what happened. "leasefail" (nobody answered) comes back every 30 s
-exec > /dev/kmsg 2>&1 # also when udhcpc itself is quiet, see "network"
 if=$interface
-odd=/run/feather/odd-router # the unusable address that a router gives, as long as it does
 held=/run/feather/lease # "ADDRESS/BITS UNTIL": what the router has given us, until in seconds since the start
 up() { cut -d. -f1 /proc/uptime; }
 has() { ip -4 -o addr show dev "$if" | grep -q "inet $1"; }
@@ -31,9 +29,6 @@ give_up() { # the address from the router. The one for a PC stays, if it is ther
 		sv restart mdns discover > /dev/null
 	fi
 }
-usable() { # can the NAS have the address that the router gives? Some give their own, or none at all
-	case $ip in '' | 0.* | 127.* | 22[4-9].* | 23?.* | 24?.* | 25?.* | "$serverid") return 1 ;; esac
-}
 nobody() { # no DHCP server: the NAS hangs directly on a PC. A fixed address that the owner knows, next to one whose lease still runs
 	ours || [ ! -e $held ] || give_up # the lease is over
 	[ -z "$(straight)" ] || return 0
@@ -56,15 +51,6 @@ deconfig)
 	if ours && free "${addr%/*}"; then echo "network: still $addr"; else give_up; fi
 	;;
 bound | renew)
-	if ! usable; then
-		[ "$ip" = "$(cat $odd 2> /dev/null)" ] || echo "network: the router gives the address $ip, which cannot be used"
-		echo "$ip" > $odd
-		# udhcpc is content with it until half of the lease is over. So it begins anew
-		(sleep 20; kill $PPID) &
-		nobody
-		exit 0
-	fi
-	rm -f /run/feather/odd-router
 	[ "${mask:-0}" -ge 8 ] && [ "$mask" -le 30 ] || mask=24
 	has "$ip/" || { use "$ip/$mask"; changed=1; }
 	[ "${lease:-3600}" -ge 30 ] || lease=30 # as udhcpc sees it
