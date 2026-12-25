@@ -29,6 +29,9 @@ async function test() {
 		const near = shown(W, '.scale > p').flatMap(p => { const r = [...p.children].filter(e => e.textContent).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); return [...x.getClientRects()]; }); return r.flatMap((a, i) => r.slice(i + 1).flatMap(b => a.flatMap(p => b.filter(q => p.top < q.bottom - 2 && q.top < p.bottom - 2 && p.left < q.right + 7 && q.left < p.right + 7).map(q => [p.left, p.right, q.left, q.right]))).concat(a.length > 1 ? ['two lines'] : [])); });
 		ok(shown(W, '.scale > p').length === 2 && /21 to 22/.test(shown(W, '.scale')[0].textContent) && !near.length, name + 'the numbers below the temperature do not touch', near);
 	}));
+	await one('always the same', async () => {
+		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, () => [0, 0, 0, 0, 50, 31, 31]).flatMap(p => [p, p]); days.length = 0; dayAt = 0; await go('disks'); await wait(2500); const t = $('.scale').textContent; ok(/31 °C in 24 hours/.test(t) && !/31 to 31/.test(t), 'a temperature that was always the same is one number', t);
+	});
 	await one('guest', () => windows([360, 375, 390], async ({ W, nas, open }, name) => {
 		nas.state.conf.shares[0].guest = true; nas.live.rev += 'g'; await wait(2300); await open('home'); const e = shown(W, '.folders .who')[0]; ok(e.textContent === 'Everybody, without a password' && !cut(e), name + 'who can open a folder is not cut off', [e.clientWidth, e.scrollWidth]);
 		ok(W.document.documentElement.scrollWidth <= W.innerWidth, name + 'and nothing is wider than the window');
