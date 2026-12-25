@@ -70,12 +70,12 @@ server changes nothing for the torrent program. For tests/vpn/run.sh only. It mu
      /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
      fn leave(&self, to: &Key) -> bool {
          let env = self.env;
--        if env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
-+        if env.has("/run/no-numbers") || env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
+-        if env.read(super::SERVER).is_none_or(|s| s == mark(&self.t, to)) {
++        if env.has("/run/no-numbers") || env.read(super::SERVER).is_none_or(|s| s == mark(&self.t, to)) {
              return false;
          }
-         let running = !programs(env).is_empty();
-@@ -364,7 +364,7 @@
+         // Also one that is only about to start: it has chosen its numbers already
+@@ -365,7 +365,7 @@
                  return self.next();
              }
          }
