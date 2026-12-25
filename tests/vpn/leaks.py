@@ -713,7 +713,7 @@ def update_and_back(l):
             l.n.sh("/usr/lib/feather/update rollback")
 
 
-@case("room")
+@case("home")
 def wrong_clock(l):
     """The NAS starts in the year 2001, and the time server answers late"""
     l.ready()
@@ -752,7 +752,7 @@ def off_in_the_middle(l):
     l.flows()
 
 
-@case("room")
+@case("home")
 def another_file(l):
     """A new file while torrents load: another key, without a gap. Then the NAS forgets it, and torrents stay silent"""
     l.ready()
