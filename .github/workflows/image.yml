@@ -449,7 +449,8 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  # The program for downloads, for its tests only. It is built once for the same files and then only fetched
+  # The program for downloads. It is built once for the same files and then only fetched. A release always builds its own, and that
+  # very one is tested, signed and offered
   part:
     name: Part for downloads
     needs: plan
@@ -461,7 +462,7 @@ jobs:
       actions: read # for what other runs have put aside
     container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     outputs:
-      key: ${{ steps.key.outputs.torrents }}
+      name: ${{ steps.name.outputs.name }}
     env:
       BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the key
     steps:
@@ -475,6 +476,12 @@ jobs:
       - name: Which one?
         id: key
         run: bash .github/scripts/parts.sh key | tee -a "$GITHUB_OUTPUT"
+      # Not the same name: the one of a release has another date in it
+      - name: Its name here
+        id: name
+        env:
+          NAME: ${{ inputs.clean && 'part-release' || format('part-torrents-{0}', steps.key.outputs.torrents) }}
+        run: echo "name=$NAME" >> "$GITHUB_OUTPUT"
       - name: What other runs have built
         id: part
         if: ${{ !inputs.clean }}
@@ -483,11 +490,25 @@ jobs:
         run: bash .github/scripts/parts.sh get part | tee -a "$GITHUB_OUTPUT"
       - name: Build it
         if: ${{ steps.part.outputs.have != 'true' }}
-        run: bash .github/scripts/deps.sh image && bash .github/scripts/parts.sh build part
+        env:
+          VERSION: ${{ inputs.version }} # empty if this is no release
+        run: bash .github/scripts/deps.sh image && bash .github/scripts/parts.sh build part "$VERSION"
+      - name: Its sources and licences
+        if: ${{ inputs.clean }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/parts.sh sources sources "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.clean }}
+        with:
+          name: sources-release
+          path: sources/torrents-sources.tar
+          compression-level: 0
+          retention-days: 14
       # Also if it was fetched, so that it stays there as long as somebody uses it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: part-torrents-${{ steps.key.outputs.torrents }}
+          name: ${{ steps.name.outputs.name }}
           path: part/torrents.tar.xz
           compression-level: 0
           retention-days: 90
@@ -577,7 +598,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: ${{ env.JOB == 'torrents' }}
         with:
-          pattern: part-torrents-*
+          pattern: part-*
           path: part
           merge-multiple: true
       - name: Tests
@@ -733,11 +754,17 @@ jobs:
           name: results
           path: results/
           retention-days: 90
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() }}
+        with:
+          pattern: part-*
+          path: part
+          merge-multiple: true
       - name: Rehearse the signing with a throwaway key
         if: ${{ !cancelled() }}
         env:
           VERSION: ${{ needs.build.outputs.version }}
-        run: bash .github/scripts/rehearse-signing.sh result "$VERSION"
+        run: bash .github/scripts/rehearse-signing.sh result "$VERSION" part/torrents.tar.xz
       - name: Upload image and report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
