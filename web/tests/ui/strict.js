@@ -89,6 +89,10 @@ async function test() {
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
 	});
+	await one('Tab in a menu', async () => {
+		await go('settings'); const you = $('.you'); you.focus(); you.click(); await wait(50); const kept = key('Tab'); await wait(50); ok(kept && !$('.menu') && document.activeElement === you, 'Tab closes a menu, and the keyboard is not lost', document.activeElement.tagName);
+	});
+	await one('steps', () => windows([350, 360, 390], async ({ W, run }, name) => { run("me.phase = 'setup'; stepName()"); await wait(200); const top = shown(W, '.stages li').map(e => e.getBoundingClientRect().top); ok(top.length === 5 && new Set(top).size === 1 && W.document.documentElement.scrollWidth <= W.innerWidth, name + 'the five steps of the setup are one line', top); }));
 	await one('delete', async () => {
 		nas.files = () => [head({ bin: false }), ...similar(3), ['f', 'x'.repeat(200) + ' the end.jpg', T0, 5], { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(300);
 		F.pick = new Set(F.rows.map(r => r[1])); removeRows(picked()); await wait(100); await still(); const l = all('dialog .names li').map(e => e.textContent); ok(l.length === 4 && l.includes('2026-08-14 Holiday 0002.jpg') && l.some(t => t.endsWith('the end.jpg')) && !all('dialog .names li').some(cut) && inWindow($('dialog')), 'the question before deleting names every file, in full', [l, all('dialog .names li').map(e => [e.scrollWidth, e.clientWidth]), $('dialog').getBoundingClientRect(), innerWidth, innerHeight]); key('Escape'); await wait(50);

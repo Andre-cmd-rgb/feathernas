@@ -524,6 +524,8 @@ function menu(title, list, from, at) {
   const items = list.map(([t, go, key, sign]) => h('button', { type: 'button', role: 'menuitem', tabindex: -1, onclick: () => { d.shut(); go(); }, onpointerenter: e => e.currentTarget.focus() }, sign && pic(sign), t, key && h('small', {}, key)));
   const d = h('dialog', { class: at.about ? 'menu about' : 'menu', 'aria-label': title }, h('b', {}, title), h('div', { role: 'menu', onkeydown: e => {
     const k = items.indexOf(document.activeElement), to = { ArrowDown: k + 1, ArrowUp: k - 1, Home: 0, End: -1 }[e.key];
+    // The next press goes on from where the menu was opened
+    if (e.key === 'Tab') { e.preventDefault(); return d.shut(); }
     if (to === undefined) return;
     e.preventDefault();
     items.at(to % items.length).focus();
