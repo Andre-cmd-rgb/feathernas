@@ -82,6 +82,9 @@ image() {
 	done
 }
 
+# The archive has a copy of world.py
+fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cpio" -nt "$here/world-image.sh" ] || world > "$W/log/world.log" 2>&1; }
+
 what=${1:-}
 [ $# = 0 ] || shift
 case $what in
@@ -94,9 +97,9 @@ build)
 	for _ in 1 2 3; do wait -n; done
 	bash "$0" image more
 	;;
-look) python3 "$here/try_world.py" "$W/world" "$W/look" ;;
-test) python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/run" "$@" ;;
-broken) BROKEN=1 python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/broken" "$@" ;;
-cost) python3 "$here/cost.py" "$W/emulator.uimg" "$W/plain.uimg" "$W/world" "$W/part" "$W/cost" ;;
+look) fresh; python3 "$here/try_world.py" "$W/world" "$W/look" ;;
+test) fresh; python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/run" "$@" ;;
+broken) fresh; BROKEN=1 python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/broken" "$@" ;;
+cost) fresh; python3 "$here/cost.py" "$W/emulator.uimg" "$W/plain.uimg" "$W/world" "$W/part" "$W/cost" ;;
 *) sed -n '3,17s/^# *//p' "$0"; exit 2 ;;
 esac
