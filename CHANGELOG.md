@@ -112,6 +112,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   be read in the first seconds after it was put in is tried again, and named on the page if it stays out.
 - **Replace also works when the disk in use has a spot that it could not store.** Until now each new disk was refused then
   ("cannot be added"). Only that spot stays empty on the new disk, and the page says so.
+- **A disk that was loose for a moment while nothing was written** is used again by itself. Until now the page said that all is well, with only one disk in use.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
