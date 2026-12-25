@@ -900,8 +900,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 @media (min-width: 700px) and (max-width: 899px) {
   .file { --cols: 1.2858rem minmax(0, 1fr) 8rem 4.2rem 1.2858rem var(--tall); gap: 0 .5715rem; }
   .same .file, .same.file { --cols: 1.2858rem minmax(0, 1fr) 8rem 4.2rem var(--tall); }
-  .files :not(.first) > div > .file .who { display: flex; margin: 0; text-overflow: clip; }
-  .files :not(.first) > div > .file .who .pic { display: block; }
+  .files .list:not(.first, .same) .file .who { display: flex; margin: 0; text-overflow: clip; }
+  .files .list:not(.first, .same) .file .who .pic { display: block; }
   .files .heads:not(.first) .who { visibility: hidden; }
   .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) 2rem 14.5rem; }
   .folders .where code { display: none; }
