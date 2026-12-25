@@ -350,6 +350,9 @@ cd /tmp/f
 sh arm.sh on --write && reboot
 ```
 
+If it says `could not be switched:` and a disk, there is no restart, and that disk is probably failing. With `done on 1 disk(s)` above it the
+other one is switched, and every restart from now on tries featherNAS: give `reboot` by itself. With `done on 0 disk(s)` stop here.
+
 **You now have 15 minutes to confirm it.** If nobody does, the NAS goes back to QTS, on purpose: it could be a system that
 nobody can reach.
 
@@ -536,6 +539,8 @@ cable straight from the PC.
    cd /tmp/f
    sh arm.sh on --write && reboot
    ```
+
+   If it says `could not be switched:`, see [step 10](#10-start-feathernas).
 5. Wait until the light blinks green slowly, open the page and **sign in with your old login** within 15 minutes. That confirms it, without
    the button. Leave the NAS on for five more minutes, for the second copy.
 
@@ -572,21 +577,24 @@ answers. That takes half a minute. Otherwise they say `Nothing was done` and why
 ```sh
 mode=$(sed -n 's/^mode=//p' /etc/feather/data.conf)
 why=''
-timeout 60 /usr/lib/feather/disks list > /run/disks.txt 2>&1 || why="A disk does not answer. Take it out, and begin again."
-names=$(grep -o '"name":"sd[a-z]*"' /run/disks.txt | cut -d '"' -f 4 | sort)
+names=$(/usr/lib/feather/bays all | sed 's/.* //' | sort)
 rm -f /run/answers
 for d in $names; do
     ( (dd if=/dev/$d of=/dev/null bs=4096 count=1 iflag=direct && echo $d >> /run/answers) < /dev/null > /dev/null 2>&1 & )
 done
 sleep 30
+timeout 60 /usr/lib/feather/disks list > /run/disks.txt 2>&1 || why="A disk does not answer. Take it out, and begin again."
 [ "$names" = "$(sort /run/answers 2> /dev/null)" ] || why="A disk does not answer. Take it out, and begin again."
+listed=$(grep -o '"name":"sd[a-z]*"' /run/disks.txt | cut -d '"' -f 4 | sort)
 disks=$(grep -o '"state":"[a-z]*"[^}]*"failed":[0-9]*' /run/disks.txt)
 other=$(echo "$disks" | grep -v '"state":"member".*"failed":0$')
 if [ -n "$why" ]; then :
 elif [ "$mode" != mirror ] && [ "$mode" != single ]; then why="The disks are not a mirror or a single disk, but: ${mode:-not set up}."
 elif [ -z "$disks" ]; then why="No disk was found."
 elif [ -n "$other" ]; then why="A disk is not in use, or has stopped working. Take it out, or replace it first: $other"
+elif [ "$names" != "$listed" ]; then why="A disk did not answer when the NAS started. Take it out, and begin again."
 fi
+! grep -q faulty /sys/block/md0/md/dev-*/state 2> /dev/null || why="A disk has just stopped working. Take it out, or replace it first."
 if [ -z "$why" ]; then
     rm -rf /etc/feather/* /etc/hostname /etc/ksmbd/ksmbd.conf /etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.subauth
     /usr/lib/feather/settings save && reboot
@@ -695,4 +703,5 @@ another computer first, and open some of them there. Before step 12 all your old
 4. If the disks were erased, QTS now offers to set them up. This time that is what you want. **It erases the disks**, so look once
    more whether your files are safe.
 
-If you no longer have the bundle, make it again on the PC, from the backup: step 3, then the first two commands of step 4.
+If you no longer have the bundle, make it again on the PC, from the backup: step 3, and then
+`cd ~/feathernas && sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle`

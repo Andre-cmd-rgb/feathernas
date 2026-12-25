@@ -3894,6 +3894,44 @@ def use(n, times):
 RESCAN = "for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done"
 
 
+@test("The guide's commands for a new beginning do nothing with a bad disk that nobody has noted yet, or that was silent from the start")
+def begin_bad_disk(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    s.again([s.a, s.b], odd=True)
+    n.is_mirror = False
+    commands = new_beginning()
+
+    def refused(what, before, word):
+        out = n.ssh(before + "\n" + commands, seconds=200)
+        check(out.startswith("as planned"), f"{what}: this proves nothing: {out}")
+        check("Nothing was done" in out and word in out, f"{what}: {out}")
+        check(n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/hostname && echo there") == "there", f"{what}: something was erased")
+        note(what, out)
+    # It still reads, but refuses every write. The mirror throws it out at once, "watch" notes it only at its second look. Without
+    # "watch", so that it stays like that
+    n.sh("kill -STOP $(cat /etc/sv/watch/supervise/pid)")
+    n.fault(1, bad_write=[[0, 1 << 40]])
+    n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=16 conv=fsync 2> /dev/null", seconds=200)
+    unnoted = "grep -q faulty /sys/block/md0/md/dev-sdb*/state && [ ! -e /etc/feather/failed-disks ] && echo as planned"
+    refused("A new beginning with a faulty disk, not noted", unnoted, "just stopped working")
+    # And with "watch", which notes it and takes it out of the mirror while the commands wait
+    refused("The same, noted meanwhile", unnoted + "; kill -CONT $(cat /etc/sv/watch/supervise/pid)", "stopped working")
+    check(n.wait(lambda: "failed-sdb" in alerts(n), 90, 3), f"it was never noted: {alerts(n)}")
+
+    # Silent from the start: the list leaves that disk out
+    n.reboot()
+    s.again([s.a, s.b], odd={1: {"silent": True}})
+    refused("A new beginning with a disk that was silent from the start",
+            "[ $(/usr/lib/feather/disks list | grep -o '\"name\"' | wc -l) = 1 ] && echo as planned", "does not answer")
+    check(n.sh("test -s /etc/feather/failed-disks && echo there") == "there", "the note about the bad disk is gone")
+    # It answers again, but the NAS still runs without it
+    n.fault(1)
+    time.sleep(35)
+    refused("The same disk, answering again", "[ $(/usr/lib/feather/disks list | grep -o '\"name\"' | wc -l) = 1 ] && echo as planned", "did not answer when the NAS started")
+
+
 @test("A disk has failed: try again and replace work at once. Then the good one is pulled out by mistake: nothing is lost")
 def good_disk_pulled(s):
     n = s.mirror()
