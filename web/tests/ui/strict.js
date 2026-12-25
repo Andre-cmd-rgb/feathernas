@@ -38,66 +38,31 @@ async function test() {
 		})),
 		one('scale', () => windows([700, 744, 820, 900, 1024, 1200, 1280, 1366], async ({ W, nas, open }, name) => {
 			nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, (_, i) => { const p = [0, 0, 0, 0, 50, 21 + (i > 700), 22]; return [p, p]; }).flat(); await open('disks'); await wait(2300);
-			const near = shown(W, '.scale > p').flatMap(p => { const r = [...p.children].filter(e => e.textContent).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); return [...x.getClientRects()]; }); return r.flatMap((a, i) => r.slice(i + 1).flatMap(b => a.flatMap(p => b.filter(q => p.top < q.bottom - 2 && q.top < p.bottom - 2 && p.left < q.right + 7 && q.left < p.right + 7).map(q => [p.left, p.right, q.left, q.right]))).concat(a.length > 1 ? ['two lines'] : [])); });
-			ok(shown(W, '.scale > p').length === 2 && /21 to 22/.test(shown(W, '.scale')[0].textContent) && !near.length, name + 'the numbers below the temperature do not touch', near);
+			const near = shown(W, '.tray .heat').flatMap(p => { const r = [p.querySelector('div > small'), p.querySelector('.num'), p.lastChild].filter(e => e.textContent).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); return [...x.getClientRects()]; }); return r.flatMap((a, i) => r.slice(i + 1).flatMap(b => a.flatMap(p => b.filter(q => p.top < q.bottom - 2 && q.top < p.bottom - 2 && p.left < q.right + 7 && q.left < p.right + 7).map(q => [p.left, p.right, q.left, q.right]))).concat(i !== 1 && a.length > 1 ? ['two lines'] : [])); });
+			ok(shown(W, '.tray .heat').length === 2 && /21 to 22/.test(shown(W, '.tray .heat')[0].textContent) && !near.length, name + 'the numbers around the temperature do not touch', near);
 		})),
 	]);
 	await one('always the same', async () => {
-		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, () => [0, 0, 0, 0, 50, 31, 31]).flatMap(p => [p, p]); days.length = 0; dayAt = 0; await go('disks'); await wait(2500); const t = $('.scale').textContent; ok(/31 °C in 24 hours/.test(t) && !/31 to 31/.test(t), 'a temperature that was always the same is one number', t);
+		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, () => [0, 0, 0, 0, 50, 31, 31]).flatMap(p => [p, p]); days.length = 0; dayAt = 0; await go('disks'); await wait(2500); const t = $('.tray .heat').textContent; ok(/31 °C in 24 hours/.test(t) && !/31 to 31/.test(t), 'a temperature that was always the same is one number', t);
 	});
 	const family = (nas, n, users) => { const s = nas.state.conf.shares[0]; Object.assign(nas.state.conf, { users, shares: Array.from({ length: n }, (_, i) => ({ ...s, name: 'Rechnungen und Versicherungen ' + (i + 10), access: { robin: 'write' } })) }); nas.live.rev += 'f'; };
 	const many = ['anna', 'dad', 'grandma', 'maximilian-alexander-the-great1', 'robin', 'sam', 'tv'];
-	await one('people', () => windows([360, 744, 1280], async ({ W, nas, open }, name) => {
-		family(nas, 40, many); await wait(2300); await open('people'); const D = W.document, box = D.querySelector('.table'), at = q => D.querySelector(q).getBoundingClientRect();
+	// Below 1200 the card of a person is a window
+	await one('people', () => windows([320, 390, 744, 1000, 1280], async ({ W, nas, open }, name, w) => {
+		family(nas, 40, many); await wait(2300); await open('people'); const D = W.document, root = D.documentElement, press = async (u, t = 150) => { D.getElementById('who ' + u).click(); await wait(t); await still(W); };
+		const list = shown(W, '.people [id^="who "]'); ok(list.length === 7 && list.every(b => !cut(b) && b.getBoundingClientRect().right <= W.innerWidth && b.getBoundingClientRect().height >= 44), name + 'everybody is in the list, and can be hit with a thumb', list.map(b => b.getBoundingClientRect().height));
+		await press('maximilian-alexander-the-great1'); const card = () => w < 1200 ? D.querySelector('dialog') : D.querySelectorAll('.people > .card')[1], names = [...card().querySelectorAll('.rows b')], last = 'may maximilian-alexander-the-great1/Rechnungen und Versicherungen 49';
 		// Not by scrollHeight: Firefox counts the edges of the letters beyond a low line there, and nothing is hidden by that
-		const hides = shown(W, 'tbody b').map(e => { const x = D.createRange(), row = e.closest('th').getBoundingClientRect(); x.selectNodeContents(e); return [e.scrollWidth - e.clientWidth, ...[...x.getClientRects()].flatMap(r => [row.top - r.top, r.bottom - row.bottom, r.right - row.right]).map(Math.round)]; }).filter(([wide, ...out]) => wide > 0 || out.length < 3 || out.some(n => n > 0));
-		ok(!hides.length, name + 'folders that begin with the same words can be told apart', hides.slice(0, 2));
-		box.scrollTop = 9999; box.scrollLeft = 9999; await wait(100); const last = D.querySelector('tbody tr:last-child'), b = box.getBoundingClientRect(), h = at('thead tr:first-child th:last-child');
-		ok(box.scrollTop > 200 && Math.abs(h.top - b.top) < 2 && Math.abs(last.querySelector('th').getBoundingClientRect().left - b.left) < 2, name + 'at the last folder one still sees whose column it is', [box.scrollTop, h.top, b.top]);
-		const p = last.querySelector('td:last-child button').getBoundingClientRect(), over = D.elementFromPoint(p.left + 5, p.top + 5); ok(p.bottom <= b.bottom + 1 && (over?.closest('td') || W.innerWidth < 700), name + 'and can press there', [p.bottom, b.bottom]);
-		ok(D.documentElement.scrollWidth <= D.documentElement.clientWidth, name + 'nothing is wider than the window');
-	}));
-	await one('people, the place', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
-		family(nas, 40, many); await wait(2300); await open('people'); ok(W.document.documentElement.scrollHeight <= W.document.documentElement.clientHeight, name + 'only the table scrolls, not the page around it', [W.document.documentElement.scrollHeight, W.document.documentElement.clientHeight]); const D = W.document, box = () => D.querySelector('.table'), row = n => [...D.querySelectorAll('tbody tr')].find(r => r.querySelector('b').textContent === n), y = n => Math.round(row(n).getBoundingClientRect().top - box().getBoundingClientRect().top), last = 'Rechnungen und Versicherungen 49', near = 'Rechnungen und Versicherungen 47';
-		nas.says = a => { const [w, x] = a.split(' '); if (w === 'share' && x === 'access') { const f = nas.state.conf.shares.find(s => a.startsWith('share access ' + s.name + ' ')); f.access = Object.fromEntries(a.slice(('share access ' + f.name + ' ').length).split(' ').map(p => p.split('='))); } return { ok: true, text: '' }; };
-		box().scrollTop = 9999; box().scrollLeft = 9999; await wait(100); const [top, left, at] = [box().scrollTop, box().scrollLeft, y(last)], old = box();
-		row(last).querySelector('td:last-child button').click(); await wait(150); const now = () => [box().scrollTop, box().scrollLeft].join(), was0 = [top, left].join(), one = now(); D.querySelector('.menu').shut(); await wait(150); ok(old === box() && one === was0 && now() === was0, name + 'opening and closing the choices moves nothing', [was0, one, now()]);
-		row(last).querySelector('td:last-child button').click(); await wait(150); [...D.querySelectorAll('[role=option]')].find(o => o.textContent.startsWith('Can open')).click(); await wait(700);
-		ok(old !== box() && top > 200 && Math.abs(box().scrollTop - top) < 2 && box().scrollLeft === left && Math.abs(y(last) - at) < 2 && nas.state.conf.shares.at(-1).access.tv === 'read', name + 'after a choice in the last folder the table stays where it was', [box().scrollTop, top, box().scrollLeft, left]);
-		box().scrollTop = top - 60; await wait(50); const before = [y(near), box().scrollLeft], was = box(); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); nas.live.rev += 'e'; await wait(2600);
-		ok(was !== box() && row('Another one') && Math.abs(y(near) - before[0]) < 2 && box().scrollLeft === before[1], name + 'a folder that somebody adds elsewhere does not push another one under the finger', [y(near), box().scrollLeft, before]);
-		ok(W.getComputedStyle(box()).overscrollBehaviorY === 'auto', name + 'and where the table has nothing to scroll, the page does');
-	}));
-	await one('people, one more', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
-		// robin is signed in and stands first. What is measured is the button of somebody for one folder: [left, top]
-		const base = ['ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'robin'], D = W.document, box = () => D.querySelector('.table'), x = (u, f = 14) => { const b = D.getElementById('may ' + u + '/Rechnungen und Versicherungen ' + f)?.getBoundingClientRect(); return b && [Math.round(b.left), Math.round(b.top)]; };
-		const near = (a, b) => !!a && !!b && Math.abs(a[0] - b[0]) < 3 && Math.abs(a[1] - b[1]) < 3, users = async list => { nas.state.conf.users = list; nas.live.rev += 'p'; await wait(2600); };
-		family(nas, 25, base); await wait(2300); await open('people');
-		let was = x('dad'); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); nas.live.rev += 'f'; await wait(2600); ok(D.querySelector('tbody b').textContent === 'Another one' && near(x('dad'), was), name + 'also at the top of the table a new first folder pushes nothing under the finger', [was, x('dad')]);
-		was = x('ben'); const left = box().scrollLeft; await users(['anna', ...base]); ok(left === 0 && x('anna') && near(x('ben'), was), name + 'at the left edge a new person pushes nobody there', [left, was, x('ben'), box().scrollLeft]);
-		// Now anna is just outside. Without her there is one column less at the left
-		was = x('carl'); await users(base); ok(!x('anna') && near(x('carl'), was), name + 'nor does it when that person is removed', [was, x('carl')]);
-		box().scrollLeft = 120; await wait(100); was = x('emma'); await users(['anna', ...base]); ok(near(x('emma'), was), name + 'nor somewhere in the middle', [was, x('emma')]);
-		const hidden = box().getBoundingClientRect().left + D.querySelector('thead th').offsetWidth, seen = base.filter(u => u !== 'robin' && D.getElementById('may ' + u + '/Rechnungen und Versicherungen 14').closest('td').getBoundingClientRect().right > hidden + 1), gone = seen[0], next = seen[1];
-		was = x(next); await users(['anna', ...base.filter(u => u !== gone)]); ok(!x(gone) && near(x(next), was), name + 'and if the first one that can be seen is removed, the next one stays', [gone, next, was, x(next)]);
-		box().scrollTop = 150; await wait(100); const under = box().getBoundingClientRect().top + D.querySelector('thead').offsetHeight, rows = [...D.querySelectorAll('tbody tr')].filter(r => r.getBoundingClientRect().bottom > under + 1), y = n => Math.round([...D.querySelectorAll('tbody tr')].find(r => r.dataset.name === n)?.getBoundingClientRect().top), [first, second] = rows.map(r => r.dataset.name), at = y(second);
-		nas.state.conf.shares = nas.state.conf.shares.filter(f => f.name !== first); nas.live.rev += 'g'; await wait(2600); ok(Number.isNaN(y(first)) && Math.abs(y(second) - at) < 3, name + 'the same with a folder', [first, second, at, y(second)]);
-	}));
-	await one('people, few folders', () => windows([320, 390], async ({ W, nas, open }, name) => { family(nas, 2, many); await wait(2300); await open('people'); const e = W.document.querySelector('.table'), t = e.firstChild; ok(e.clientHeight - t.offsetHeight < 3, name + 'two folders need only their own room', [e.clientHeight, t.offsetHeight]); }));
-	// One after the other: only one frame has the keyboard
-	for (const size of [390, 744, 1280]) await one('people, the arrows', () => windows([size], async ({ W, nas, open }, name) => {
-		family(nas, 40, ['anna', 'ben', 'carl', 'dad', 'emma', 'finn', 'greta', 'hugo', 'ida', 'robin']); await wait(2300); await open('people'); const D = W.document, bad = []; D.querySelector('tbody button').focus();
-		for (const [k, n] of [['ArrowDown', 39], ['ArrowRight', 9], ['ArrowUp', 39], ['ArrowLeft', 9], ['ArrowRight', 9], ['ArrowDown', 20], ['ArrowLeft', 9]]) for (let i = 0; i < n; i++) {
-			D.activeElement.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); await wait(1); const e = D.activeElement, r = e.getBoundingClientRect(), b = D.querySelector('.table').getBoundingClientRect(), side = e.closest('tr').querySelector('th').getBoundingClientRect(), up = D.querySelector('thead th').getBoundingClientRect();
-			if (r.left < side.right - 1 || r.top < up.bottom - 1 || r.right > b.right + 1 || r.bottom > b.bottom + 1) bad.push([k, e.id, r.left - side.right, r.top - up.bottom, b.right - r.right, b.bottom - r.bottom].map(x => +x ? Math.round(x) : x));
-		}
-		ok(!bad.length, name + 'with the arrow keys one always sees all of the button', [bad.length, ...bad.slice(0, 3)]);
+		const hides = names.map(e => { const x = D.createRange(), row = e.parentNode.getBoundingClientRect(); x.selectNodeContents(e); return [e.scrollWidth - e.clientWidth, ...[...x.getClientRects()].flatMap(r => [row.top - r.top, r.bottom - row.bottom, r.right - row.right]).map(Math.round)]; }).filter(([wide, ...out]) => wide > 0 || out.length < 3 || out.some(n => n > 0));
+		ok(names.length === 40 && !hides.length, name + 'folders that begin with the same words can be told apart', hides.slice(0, 2)); ok(root.scrollWidth <= root.clientWidth && [...card().querySelectorAll('*')].every(e => e.getBoundingClientRect().right <= card().getBoundingClientRect().right + 1), name + 'nothing is wider than the window or the card');
+		nas.says = a => { const [f] = nas.state.conf.shares.filter(s => a.startsWith('share access ' + s.name + ' ')); if (f) f.access = Object.fromEntries(a.slice(('share access ' + f.name + ' ').length).split(' ').map(p => p.split('='))); return { ok: true, text: '' }; };
+		const pick = () => D.getElementById(last), y = () => Math.round(pick().getBoundingClientRect().top); pick().scrollIntoView({ block: 'center' }); await wait(100); const at = y(), over = D.elementFromPoint(pick().getBoundingClientRect().left + 9, at + 9);
+		ok(at > 100 && at < W.innerHeight && over?.closest('button') === pick(), name + 'the last folder can be reached and pressed', [at, over?.id]);
+		pick().click(); await wait(150); [...D.querySelectorAll('[role=option]')].find(o => o.textContent.startsWith('Can open')).click(); await wait(700);
+		ok(Math.abs(y() - at) < 2 && nas.state.conf.shares.at(-1).access['maximilian-alexander-the-great1'] === 'read', name + 'after a choice there everything stays where it was', [at, y()]);
 	}));
 	// At the same time, they do not need the keyboard
 	await Promise.all([
-		one('three people', () => windows([700, 744, 800, 820, 1280], async ({ W, nas, open }, name) => {
-			family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await open('people'); const e = W.document.querySelector('.table'); ok(e.scrollWidth <= e.clientWidth, name + 'three people fit', [e.scrollWidth, e.clientWidth]);
-		})),
 		one('many folders', () => windows([700, 744, 900, 1280], async ({ W, nas, open }, name) => {
 			family(nas, 40, many); await wait(2300); await open('folders'); const l = shown(W, '.files > .top h1, .files > .top .seek, .files > .top button').map(e => e.getBoundingClientRect()), mid = l.map(r => (r.top + r.bottom) / 2); ok(l.length === 4 && Math.max(...mid) - Math.min(...mid) < 3 && l[0].height < 30 && l.every(r => r.right <= W.innerWidth), name + 'the title and the buttons are one line', mid);
 		})),
@@ -113,7 +78,7 @@ async function test() {
 	});
 	await one('turned', async () => {
 		const real = matchMedia; let width = 1180; window.matchMedia = q => { const [, k, n] = q.match(/(min|max)-width: (\d+)px/) || []; return k ? { matches: k === 'max' ? width <= +n : width >= +n } : real(q); }; const turn = w => { width = w; dispatchEvent(new Event('resize')); };
-		turn(1000); family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await go('people'); ok(!$('.people > .side') && $('table:not(.signs)'), 'a tablet has a table'); turn(1280); await wait(50); ok($('.people > .side'), 'turned, it has the card of a person beside it'); turn(744); await wait(50); ok($('table.signs') && !$('.people > .side'), 'and turned back, signs'); window.matchMedia = real; dispatchEvent(new Event('resize'));
+		turn(1000); family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await go('people'); ok(all('.people > .card').length === 1, 'a tablet has the list of people'); turn(1280); await wait(50); ok(all('.people > .card').length === 2, 'turned, it has the card of a person beside it'); turn(744); await wait(50); ok(all('.people > .card').length === 1, 'and turned back, only the list'); window.matchMedia = real; dispatchEvent(new Event('resize'));
 	});
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: ['Photos'], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
@@ -136,8 +101,6 @@ async function test() {
 		run("me.phase = 'setup'; stepName()"); await wait(200); const sub = D.querySelector('.fact small'); ok(sub.textContent === 'Address chosen automatically' && lines(sub) <= 2, name + 'no word about the address is broken into pieces', lines(sub)); const top = shown(W, '.stages li').map(e => e.getBoundingClientRect().top); ok(top.length === 5 && new Set(top).size === 1 && D.documentElement.scrollWidth <= W.innerWidth, name + 'the five steps of the setup are one line', top);
 	}));
 	await one('thumb', () => windows([320, 390], async ({ W }, name) => { const y = W.document.querySelector('.you').getBoundingClientRect(), d = W.document.documentElement; ok(y.width >= 44 && y.height >= 44 && y.right <= W.innerWidth && d.scrollWidth <= d.clientWidth, name + 'the menu of the person can be hit with a thumb', [y.width, y.height, y.right]); }));
-	// Only one frame has the keyboard, so nothing else runs beside it
-	await one('frame of the choices', () => windows([1280], async ({ W, nas, open }, name) => { family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await open('people'); const b = W.document.querySelector('tbody button'); W.focus(); b.focus(); b.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); const e = W.document.activeElement, c = W.getComputedStyle(e); ok(e !== b && e.matches('tbody button:focus-visible') && c.outlineStyle === 'solid' && parseFloat(c.outlineWidth) >= 2 && parseFloat(c.outlineOffset) <= -parseFloat(c.outlineWidth), name + 'the frame around a choice is inside it, so nothing covers it', [e.id, c.outline, c.outlineOffset]); }));
 	await one('steps', () => windows([350, 360, 390], async ({ W, run }, name) => { run("me.phase = 'setup'; stepName()"); await wait(200); const top = shown(W, '.stages li').map(e => e.getBoundingClientRect().top); ok(top.length === 5 && new Set(top).size === 1 && W.document.documentElement.scrollWidth <= W.innerWidth, name + 'the five steps of the setup are one line', top); }));
 	await one('delete', async () => {
 		nas.files = () => [head({ bin: false }), ...similar(3), ['f', 'x'.repeat(200) + ' the end.jpg', T0, 5], { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(300);

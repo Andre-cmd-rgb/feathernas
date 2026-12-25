@@ -122,12 +122,13 @@ async function test() {
 
 	await one('people', async () => {
 		Object.assign(nas.hello, { phase: 'ready' }); conf.ready = true; draft.reach = 0; await start(); await go('people'); await wait(300);
-		const looks = () => !!$('#owner-looks')?.checkVisibility();
-		ok(!looks(), 'the owner has access to all folders: nothing is said about it');
-		conf.shares[0].access.anna = 'none'; nas.live.rev += 'a'; await wait(2500); ok(!looks(), 'nor if somebody else has none');
-		conf.shares[0].access.robin = 'none'; nas.live.rev += 'b'; await wait(2500); ok(looks() && /look into every folder/.test($('main').innerText), 'the owner without access can still look, and the page says so', $('main').innerText);
-		conf.shares[0].access.robin = 'read'; nas.live.rev += 'c'; await wait(2500); ok(!looks(), 'and it goes away again');
-		by('Add a person').click(); await wait(100); type(input('Name'), 'clara'); type(input('Password'), 'y'.repeat(70)); by('Add').click(); await wait(200);
+		// In a small window the card of a person is a window, and opens anew to show what is new
+		const looks = async () => { if (innerWidth < 1200) { if ($('dialog')) { key('Escape'); await wait(80); } document.getElementById('who robin').click(); await wait(80); } return !!$('#owner-looks')?.checkVisibility(); };
+		ok(!await looks(), 'the owner has access to all folders: nothing is said about it');
+		conf.shares[0].access.anna = 'none'; nas.live.rev += 'a'; await wait(2500); ok(!await looks(), 'nor if somebody else has none');
+		conf.shares[0].access.robin = 'none'; nas.live.rev += 'b'; await wait(2500); ok(await looks() && /look into every folder/.test($('#owner-looks').innerText), 'the owner without access can still look, and the page says so');
+		conf.shares[0].access.robin = 'read'; nas.live.rev += 'c'; await wait(2500); ok(!await looks(), 'and it goes away again');
+		if ($('dialog')) { key('Escape'); await wait(80); } by('Add a person').click(); await wait(100); type(input('Name'), 'clara'); type(input('Password'), 'y'.repeat(70)); by('Add').click(); await wait(200);
 		ok(/Too long/.test(wrong()) && !made.clara, 'a password from a password manager that is too long', wrong()); key('Escape'); await wait(50);
 		// The session has ended, and nobody has noticed yet
 		clear(); nas.out = true; allow('Family', 'anna', 'read'); await wait(400);

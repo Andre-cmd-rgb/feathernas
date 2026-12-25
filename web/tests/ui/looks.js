@@ -11,7 +11,7 @@ async function test() {
 	await one('settings', async () => {
 		ok(worn() === 'sunset', 'the look that the NAS says', worn());
 		nas.says = stores; await go('settings'); ok(all('[name=look]').length === 2 && marked() === 'sunset', 'the Settings show both, and which one is worn', marked());
-		const pictures = all('.mini').map(p => getComputedStyle(p).backgroundImage); ok(pictures[0] !== pictures[1], 'each picture has its own colours');
+		const pictures = all('.mini').map(p => getComputedStyle(p).backgroundColor); ok(pictures[0] !== pictures[1], 'each picture has its own colours');
 		nas.slow = 200; click('midnight'); ok(worn() === 'midnight', 'the page changes at once'); nas.slow = 0; await wait(900);
 		ok(sent.at(-1) === 'look midnight' && worn() === 'midnight' && marked() === 'midnight', 'and the NAS keeps it', [sent.at(-1), worn(), marked()]); ok(document.activeElement.id === 'look-midnight', 'the keyboard stays where it was', document.activeElement.id);
 		ok(bar.content === getComputedStyle(root).getPropertyValue('--card'), 'a phone colours its own bars like the page', bar.content);

@@ -5,7 +5,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
-  <img src="docs/images/home-light.png" width="640" alt="The home page: the network speed as a graph, processor, memory and temperature as rings, the NAS with its two disks and how much is free, and three folders with their addresses for Windows">
+  <img src="docs/images/home-light.png" width="640" alt="The home page: the network speed as a graph, processor, memory and temperature as rings, the NAS with its two disks and how much is free, and three folders with their addresses">
 </picture>
 
 *The page with made-up demo data. The speeds in the picture are not measurements.*
@@ -20,7 +20,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
   <img src="docs/images/files-light.png" width="640" alt="The files of a shared folder as a list, like in the Windows Explorer: names, who can use them, date and size, and on the right the properties of the folder that is selected">
 </picture>
 
-*The files in the browser: look, upload, download, rename, delete and take it back.*
+*The files in the browser: look at pictures, videos and texts, upload, download, rename, delete and take it back.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/downloads-dark.png">

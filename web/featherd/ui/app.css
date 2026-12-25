@@ -6,103 +6,91 @@
 /* A test in page.rs checks the contrast: text 4.5 to 1, marks and borders of controls 3 to 1 */
 /* Two looks, each with all its colours for light and for dark. Dark or light comes from the device, the look from the NAS: it is on */
 /* the first tag of the page, see build.rs. The small pictures of the looks are parts that have one of their own. */
-/* --glow and --dusk are the light in two corners of the page */
+/* Greys, and one colour for what one can press and what is measured. White stands on --solid. --g1 is for drawings only */
 :root, [data-look=sunset] {
-  --page: #fdf1ec;
+  --page: #f5f4f5;
   --card: #ffffff;
-  --text: #2c1230;
-  --soft: #705473;
-  --line: #f0dad8;
-  --edge: #90748b;
-  --fill: #faeae7;
-  --main: #a8216f;
-  --on-main: #ffffff;
-  --down: #cf2f87;
-  --quiet: #f3b4cf;
-  --up: #4d5fd6;
+  --text: #1f1d22;
+  --soft: #625e69;
+  --line: #e4e2e6;
+  --edge: #807b88;
+  --fill: #efedf0;
+  --main: #9a3b60;
+  --solid: #9a3b60;
+  --down: #b24f77;
+  --quiet: #e4c4d0;
+  --up: #4f66ab;
   --good: #1a7a4a;
-  --warn: #a04c00;
+  --warn: #9a4a00;
   --bad: #b3261e;
-  --bad-fill: #fde8e4;
-  --pick: #fbdbea;
-  --night: #2c1230;
-  --glow: #fdf1ec;
-  --dusk: #fdf1ec;
-  --g1: #e0348f;
-  --g2: #8a5cf0;
+  --bad-fill: #fbe9e7;
+  --pick: #f2e2e8;
+  --night: #1f1d22;
+  --g1: #b24f77;
 }
 [data-look=midnight] {
-  --page: #edf1fb;
+  --page: #f3f5f8;
   --card: #ffffff;
-  --text: #111a3a;
-  --soft: #4d5b86;
-  --line: #d8dff2;
-  --edge: #7380a6;
-  --fill: #e5ebfb;
-  --main: #2f4fd0;
-  --on-main: #ffffff;
-  --down: #2476d8;
-  --quiet: #a9c4f5;
-  --up: #8a3ffc;
+  --text: #1a1f2a;
+  --soft: #586171;
+  --line: #dfe3ea;
+  --edge: #7a8494;
+  --fill: #ebeef3;
+  --main: #2c5c9f;
+  --solid: #2c5c9f;
+  --down: #3a72bb;
+  --quiet: #bdd0ea;
+  --up: #7660b5;
   --good: #12784a;
-  --warn: #a04f00;
+  --warn: #9a4a00;
   --bad: #b3261e;
-  --bad-fill: #fdecee;
-  --pick: #dbe5ff;
-  --night: #111a3a;
-  --glow: #edf1fb;
-  --dusk: #edf1fb;
-  --g1: #19a7d8;
-  --g2: #6a4dff;
+  --bad-fill: #fbe9ea;
+  --pick: #dfe9f7;
+  --night: #1a1f2a;
+  --g1: #3a72bb;
 }
 @media (prefers-color-scheme: dark) {
   :root, [data-look=sunset] {
-    --page: #150b1e;
-    --card: #21132d;
-    --text: #fcecf7;
-    --soft: #c6aaca;
-    --line: #3b2549;
-    --edge: #91739c;
-    --fill: #301d40;
-    --main: #ff8fd0;
-    --on-main: #34051f;
-    --down: #ff70b6;
-    --quiet: #7c3064;
-    --up: #93a5ff;
-    --good: #5fdca0;
-    --warn: #ffb454;
-    --bad: #ff9484;
-    --bad-fill: #47171e;
-    --pick: #4c2255;
-    --night: #08020e;
-    --glow: #471a5e;
-    --dusk: #3d1230;
-    --g1: #ff4fa3;
-    --g2: #b27bff;
+    --page: #131215;
+    --card: #1b1a1e;
+    --text: #ececef;
+    --soft: #aaa7b1;
+    --line: #2e2c33;
+    --edge: #7f7b88;
+    --fill: #27252b;
+    --main: #dca9ba;
+    --solid: #a8456c;
+    --down: #c97592;
+    --quiet: #5a3b49;
+    --up: #8c9fd4;
+    --good: #5fc494;
+    --warn: #e6ac62;
+    --bad: #f08d83;
+    --bad-fill: #3a1e20;
+    --pick: #3a2a32;
+    --night: #060507;
+    --g1: #c97592;
   }
   [data-look=midnight] {
-    --page: #070b1a;
-    --card: #0f1730;
-    --text: #e8edff;
-    --soft: #9dabd6;
-    --line: #212e54;
-    --edge: #6f7fb4;
-    --fill: #1a2549;
-    --main: #7fb2ff;
-    --on-main: #061230;
-    --down: #4cc9f0;
-    --quiet: #2f4f94;
-    --up: #c08bff;
-    --good: #4ade9d;
-    --warn: #ffb04d;
-    --bad: #ff8d8d;
-    --bad-fill: #3b1a2e;
-    --pick: #1d3166;
-    --night: #020512;
-    --glow: #1f2d78;
-    --dusk: #0c3a5c;
-    --g1: #35d6f5;
-    --g2: #8b6bff;
+    --page: #0f1218;
+    --card: #171b22;
+    --text: #e8ebf1;
+    --soft: #a0a8b6;
+    --line: #282e38;
+    --edge: #757f90;
+    --fill: #212731;
+    --main: #9dbce8;
+    --solid: #3a6fb8;
+    --down: #6d9fdf;
+    --quiet: #34496a;
+    --up: #a596d8;
+    --good: #5fc494;
+    --warn: #e6ac62;
+    --bad: #f08d83;
+    --bad-fill: #3a1f24;
+    --pick: #25334a;
+    --night: #04060a;
+    --g1: #6d9fdf;
   }
 }
 html {
@@ -123,8 +111,8 @@ html {
   /* The page that is open, in the menu */
   --open: var(--card);
   --rim: inset 0 0 0 1px var(--hair);
-  --lift: 0 1px 2px rgb(44 18 48 / .06);
-  --float: 0 0 0 1px var(--line), 0 .5rem 1.75rem rgb(44 18 48 / .18);
+  --lift: 0 1px 2px rgb(20 20 30 / .05);
+  --float: 0 0 0 1px var(--line), 0 .5rem 1.75rem rgb(20 20 30 / .16);
   --metal: color-mix(in srgb, var(--fill), var(--edge) 12%);
   --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   font-size: 87.5%;
@@ -133,12 +121,12 @@ html {
 }
 @media (prefers-color-scheme: dark) {
   html {
-    --shine: rgb(255 255 255 / .055);
+    --shine: transparent;
     --veil: 62%;
     --open: color-mix(in srgb, var(--fill) 88%, transparent);
     --rim: none;
     --lift: 0 1px 2px rgb(0 0 0 / .25);
-    --float: 0 0 0 1px color-mix(in srgb, var(--edge) 45%, transparent), 0 .6rem 2rem rgb(4 0 8 / .5);
+    --float: 0 0 0 1px color-mix(in srgb, var(--edge) 45%, transparent), 0 .6rem 2rem rgb(0 0 0 / .5);
     --metal: color-mix(in srgb, var(--fill), #000 22%);
   }
 }
@@ -150,7 +138,7 @@ html:has(dialog[open]:not(.menu) ~ dialog[open]:not(.menu)) { background: color-
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(62rem 44rem at 12% -9rem, var(--glow), transparent 72%), radial-gradient(56rem 34rem at -2% 108%, var(--dusk), transparent 70%), var(--page);
+  background: var(--page);
   color: var(--text);
   font: 1rem/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -178,11 +166,11 @@ button, summary, label.choice, .look, [role=option], [role=switch] { cursor: poi
   .list::-webkit-scrollbar { width: .45rem; }
   .list::-webkit-scrollbar-thumb { border-width: .1rem; }
 }
-::selection { background: var(--main); color: var(--on-main); }
+::selection { background: var(--solid); color: #fff; }
 input { caret-color: var(--main); }
 ::placeholder { color: var(--soft); opacity: 1; }
 /* What the browser fills in keeps our colours */
-input:autofill { -webkit-text-fill-color: var(--text); box-shadow: inset 0 0 0 9rem var(--card); }
+input:autofill { -webkit-text-fill-color: var(--text); box-shadow: inset 0 0 0 9rem color-mix(in srgb, var(--fill) 45%, var(--card)); }
 ::-ms-reveal, ::-ms-clear { display: none; }
 /* The words for a sign, and names that are cut off */
 #hint { position: fixed; inset: 0 auto auto 0; margin: 0; padding: .3rem .65rem; max-width: min(32rem, 100vw - 1rem); border: 0; border-radius: .2858rem; background: var(--text); color: var(--page); font-size: .857rem; overflow-wrap: anywhere; unicode-bidi: plaintext; pointer-events: none; }
@@ -211,7 +199,7 @@ body > .sr { top: 0; }
 .rail { position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding: .8572rem 0; }
 .brand { display: flex; align-items: center; gap: .7143rem; padding: 0 .5715rem; min-height: 2.8572rem; min-width: 0; color: inherit; text-decoration: none; font: 600 1.143rem/1.2 var(--display); }
 .brand > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.logo { width: 1.7143rem; height: 1.7143rem; }
+.logo { width: 1.7143rem; height: 1.7143rem; fill: var(--solid); }
 .tag { font-size: .857rem; font-weight: 600; color: var(--soft); border: 1px solid; border-radius: .2858rem; padding: 0 .4rem; white-space: nowrap; }
 .rail nav { display: grid; gap: 2px; margin-top: .8572rem; }
 .rail nav a { position: relative; display: flex; align-items: center; gap: .7143rem; height: 2.2858rem; padding: 0 .7143rem; border-radius: var(--r); color: var(--soft); text-decoration: none; transition: color var(--fast), background var(--fast); }
@@ -223,7 +211,7 @@ body > .sr { top: 0; }
 .you:hover, .you[aria-expanded=true] { background: color-mix(in srgb, var(--fill) 60%, transparent); }
 .you b { min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .you .pic { margin-left: auto; color: var(--soft); width: 1rem; height: 1rem; }
-.face { display: grid; place-items: center; flex: none; width: 1.8572rem; height: 1.8572rem; border-radius: 50%; font: 600 .857rem/1 var(--display); text-transform: uppercase; background: color-mix(in oklab, var(--tint, var(--g1)) 34%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint, var(--g1)) 55%, transparent); }
+.face { display: grid; place-items: center; flex: none; width: 1.8572rem; height: 1.8572rem; border-radius: 50%; font: 600 .857rem/1 var(--display); text-transform: uppercase; background: var(--fill); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edge) 45%, transparent); }
 main { display: flex; flex-direction: column; min-width: 0; transition: opacity .2s; }
 .shell > main { padding: .8572rem 0 var(--below); }
 .away main { opacity: .55; }
@@ -289,9 +277,9 @@ b.grow { font-weight: 400; }
 .btn:hover { background: color-mix(in srgb, var(--fill), var(--text) 9%); }
 .btn:active { background: color-mix(in srgb, var(--fill), var(--text) 15%); }
 .btn:not(.round, .sign) > .pic { width: 1.143rem; height: 1.143rem; margin-left: -.2rem; }
-.btn.main { background: var(--main); color: var(--on-main); font-weight: 600; box-shadow: none; }
-.btn.main:hover { background: color-mix(in srgb, var(--main), var(--on-main) 9%); }
-.btn.main:active { background: color-mix(in srgb, var(--main), var(--on-main) 18%); }
+.btn.main { background: var(--solid); color: #fff; font-weight: 600; box-shadow: none; }
+.btn.main:hover { background: color-mix(in srgb, var(--solid), #fff 9%); }
+.btn.main:active { background: color-mix(in srgb, var(--solid), #fff 18%); }
 .btn.danger { background: var(--bad); color: var(--card); font-weight: 600; box-shadow: none; }
 .btn.danger:hover { background: color-mix(in srgb, var(--bad), var(--text) 10%); }
 /* One accent in a view: what one mostly does there. The rest is plain */
@@ -307,7 +295,7 @@ b.grow { font-weight: 400; }
 /* It works: the words stay, a ring runs in front of them */
 .btn[aria-busy=true] { cursor: progress; color: var(--soft); }
 .btn[aria-busy=true]::before { content: ""; flex: none; width: .95rem; height: .95rem; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
-.btn.main[aria-busy=true] { color: var(--on-main); }
+.btn.main[aria-busy=true] { color: #fff; }
 .btn.danger[aria-busy=true] { color: var(--card); }
 @keyframes turn { to { transform: rotate(1turn); } }
 
@@ -318,7 +306,8 @@ b.grow { font-weight: 400; }
 .field > small:empty { display: none; }
 .field > small.error { color: var(--bad); }
 .input { display: flex; align-items: center; width: 100%; min-height: max(2.5715rem, var(--tall)); border-radius: var(--r); background: color-mix(in srgb, var(--fill) 45%, var(--card)); box-shadow: inset 0 0 0 1px var(--edge); text-align: left; transition: box-shadow var(--fast), background var(--fast); }
-.input input { flex: 1; min-width: 0; align-self: stretch; border: 0; background: none; padding: 0 .8572rem; border-radius: var(--r); }
+/* It leaves room for the frame around it: what the browser fills in has a colour of its own, and would cover it */
+.input input { flex: 1; min-width: 0; align-self: stretch; margin: 2px; border: 0; background: none; padding: 0 calc(.8572rem - 2px); border-radius: calc(var(--r) - 2px); }
 .input input:focus-visible { outline: none; }
 .input input[readonly] { color: var(--soft); }
 .input:has(input:focus), .pick[aria-expanded=true] { box-shadow: inset 0 0 0 2px var(--main); }
@@ -336,8 +325,8 @@ b.grow { font-weight: 400; }
 .pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 0 1rem; }
 [role=switch] { appearance: none; flex: none; width: 2.4286rem; height: 1.4286rem; border-radius: 99px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--edge); transition: background var(--slow); }
 [role=switch]::before { content: ""; display: block; width: 1rem; height: 1rem; margin: .2143rem; border-radius: 99px; background: var(--edge); transition: transform var(--slow) var(--ease), background var(--slow); }
-[role=switch]:checked { background: var(--main); box-shadow: none; }
-[role=switch]:checked::before { background: var(--on-main); transform: translateX(1rem); }
+[role=switch]:checked { background: var(--solid); box-shadow: none; }
+[role=switch]:checked::before { background: #fff; transform: translateX(1rem); }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .6rem; }
 .choice { position: relative; border-radius: var(--r); padding: .7143rem .8572rem; box-shadow: inset 0 0 0 1px var(--edge); }
 .choice:hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
@@ -361,7 +350,7 @@ b.grow { font-weight: 400; }
 .looks { display: flex; gap: .75rem; }
 .look { position: relative; display: block; width: 8.6rem; }
 .look input { position: absolute; opacity: 0; }
-.mini { width: 100%; height: auto; border-radius: var(--r); box-shadow: 0 0 0 1px var(--line); background: radial-gradient(circle at 14% 0, var(--glow), transparent 75%), var(--page); transition: transform var(--fast) var(--ease); }
+.mini { width: 100%; height: auto; border-radius: var(--r); box-shadow: 0 0 0 1px var(--line); background: var(--page); transition: transform var(--fast) var(--ease); }
 .look:hover .mini { transform: translateY(-1px); }
 .look i { display: block; padding: 2px; border: 2px solid transparent; border-radius: .7143rem; }
 .look input:checked + i { border-color: var(--main); }
@@ -435,15 +424,14 @@ dialog.menu::backdrop { background: none; }
 .toast .btn { margin-left: auto; }
 .line { display: flex; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; flex-wrap: wrap; }
 .meter { height: .4286rem; border-radius: 99px; background: var(--fill); overflow: hidden; margin: .5rem 0; }
-.meter i { display: block; height: 100%; min-width: .55rem; background: linear-gradient(90deg, var(--g2), var(--g1)); border-radius: 99px; transition: width .4s var(--ease); }
+.meter i { display: block; height: 100%; min-width: .55rem; background: var(--g1); border-radius: 99px; transition: width .4s var(--ease); }
 .meter.hot i { background: var(--warn); }
 .meter.wait i { width: 35%; animation: wait 1.6s ease-in-out infinite alternate; }
 @keyframes wait { to { transform: translateX(186%); } }
 
-/* --- The NAS as it stands in the room, in the evening light --- */
+/* --- The NAS as it stands in the room --- */
 .scene { --tall-box: 10.5rem; position: relative; display: grid; place-items: center; padding: 1.7rem 0 1.5rem; }
-.scene::before { content: ""; pointer-events: none; position: absolute; top: 50%; left: 50%; width: calc(var(--tall-box) * 3.4); height: calc(var(--tall-box) * 2.8); translate: -50% -50%; background: radial-gradient(29% 25% at 48% 64%, color-mix(in srgb, var(--g1) 40%, transparent), color-mix(in srgb, var(--g1) 14%, transparent) 50%, transparent), radial-gradient(33% 34% at 59% 42%, color-mix(in srgb, var(--g2) 30%, transparent), color-mix(in srgb, var(--g2) 11%, transparent) 50%, transparent); }
-.nas { position: relative; height: var(--tall-box); filter: drop-shadow(0 .8rem 1.2rem rgb(0 0 0 / .28)); }
+.nas { position: relative; height: var(--tall-box); filter: drop-shadow(0 .5rem .8rem rgb(0 0 0 / .16)); }
 .nas .case { fill: var(--metal); stroke: color-mix(in srgb, var(--edge) 60%, transparent); }
 .nas .slot { fill: color-mix(in srgb, var(--card), var(--text) 5%); stroke: color-mix(in srgb, var(--edge) 40%, transparent); }
 .nas .grip { fill: none; stroke: color-mix(in srgb, var(--edge) 65%, transparent); stroke-width: 1.5; stroke-linecap: round; }
@@ -469,48 +457,18 @@ dialog.menu::backdrop { background: none; }
 .device .who h2 { font: 600 1.143rem/1.3 var(--display); overflow-wrap: anywhere; }
 .device .props { padding: .5715rem var(--pad); border-top: 1px solid var(--hair); }
 
-/* --- Disks: the front of the NAS, open. Disk 1 is the left one there and here --- */
-.front { display: grid; grid-template-columns: 5.7143rem minmax(0, 1fr) minmax(0, 1fr); container: front / inline-size; }
-.panel { display: flex; flex-direction: column; align-items: center; gap: .8572rem; padding: .5715rem 0 1rem; }
-.lamps { display: grid; gap: .8572rem; margin-top: .5715rem; }
-.lamps li, .panel .low { display: grid; justify-items: center; gap: .35rem; font-size: .857rem; line-height: 1.2; color: var(--soft); text-align: center; }
-.lamp { display: block; width: .5715rem; height: .5715rem; border-radius: 50%; background: var(--tone); }
-.panel .low { max-width: 4.6rem; }
-.port { display: grid; place-items: center; width: 1.05rem; height: 2.5rem; border-radius: .25rem; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--edge) 75%, transparent); }
-.port::before { content: ""; width: .3rem; height: 1.6rem; border-radius: 1px; background: color-mix(in srgb, var(--edge) 75%, transparent); }
-.tray { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 0 var(--pad) 1rem; border-left: 1px solid var(--hair); }
-/* The lever one pulls the disk out with */
-.lever { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 2.2858rem; margin: 0 calc(var(--pad) * -1) 1rem; padding: 0 var(--pad); border-bottom: 1px solid var(--hair); color: var(--soft); font-size: .857rem; }
-.lever::before { content: ""; flex: 1; order: 1; height: .5715rem; background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--edge) 34%, transparent) 0 1px, transparent 1px 6px); mask: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent); }
-.lever .lamp { order: 2; }
-.name { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .2858rem .75rem; }
-.tray h2 { font: 600 1.143rem/1.3 var(--display); }
-/* Temperature: the number, the last day beside it, and where it stands between cool and too hot */
-.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; gap: .4286rem 1.143rem; margin-top: 1rem; padding: 1rem 0 0; border-top: 1px solid var(--hair); }
-.heat .plot { height: 2.8572rem; }
-.scale { grid-column: 1 / -1; }
-.scale > div { position: relative; height: .4286rem; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--g2) 55%, var(--fill)), var(--g1)); }
-.scale > div i { position: absolute; top: 50%; width: .8572rem; height: .8572rem; margin: -.4286rem; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--card); }
-.scale > p { display: flex; justify-content: space-between; gap: 0 .5715rem; margin-top: .4rem; font-size: .857rem; color: var(--soft); }
-.tray .props { margin-top: .5715rem; }
-.tray .end { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: .4rem .8572rem; margin-top: .5715rem; min-height: 2rem; }
-.tray.bad .lever { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--text); }
-/* Much room: what is known at the left, how warm it is at the right */
-@container front (min-width: 84rem) {
-  .tray:not(.vacant) { display: grid; grid-template: auto auto auto 1fr / minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--pad); }
-  .tray .lever { grid-column: 1 / -1; }
-  .tray > .name, .tray > .props, .tray > .end { grid-column: 1; align-self: start; }
-  .tray .heat { grid-area: 2 / 2 / 5 / 3; align-self: start; margin: 0; padding: 0; border: 0; }
-}
-.void { margin: auto; padding: 2rem 0; max-width: 17rem; text-align: center; color: var(--soft); }
-.void .pic { width: 2rem; height: 2rem; margin: 0 auto .4rem; stroke-width: 1.2; }
-.void b { display: block; color: var(--text); font: 600 1.143rem/1.4 var(--display); }
-.void .meter { margin-top: 1.1rem; }
-.couple { display: flex; align-items: center; gap: .8572rem; margin-bottom: .5715rem; }
-.couple svg { width: 2.7143rem; height: 1.95rem; }
-.couple rect { fill: color-mix(in oklab, var(--g1) 20%, var(--card)); stroke: var(--down); stroke-width: 1.5; }
-.couple rect + rect { fill: color-mix(in oklab, var(--g2) 22%, var(--card)); stroke: var(--up); }
-.couple small { display: block; }
+/* --- Disks: one below the other, what is known at the left and how warm it is at the right --- */
+.name { display: flex; align-items: center; gap: .8572rem; }
+.name > .pic { color: var(--soft); }
+.name .state { font-weight: 500; }
+.facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 18rem); gap: 0 2.5rem; margin: .7143rem 0 0 2.143rem; }
+.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; align-content: start; gap: .2858rem 1.143rem; padding-top: .3572rem; }
+.heat .num { margin-top: .1rem; }
+.heat .plot { height: 3.4286rem; }
+.heat > small { grid-column: 2; }
+.tray .end { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8572rem; margin: .7143rem 0 0 2.143rem; }
+.tray.bad .name { color: var(--bad); }
+.vacant > p, .vacant > .meter { margin: .5715rem 0 0 2.143rem; max-width: 26rem; }
 .busy { margin-top: 1rem; }
 .steps { display: grid; gap: .85rem; margin-top: .9rem; counter-reset: n; }
 .steps li { display: grid; grid-template-columns: 1.6rem 1fr; gap: .7rem; counter-increment: n; }
@@ -562,21 +520,19 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .forth .pic { width: 1rem; height: 1rem; transition: transform var(--fast) var(--ease); }
 .forth:hover .pic { transform: translateX(2px); }
 
-/* A ring: from violet to pink along the way, a soft track, the number in the middle. A press opens its curve */
+/* A ring: a soft track, the number in the middle. A press opens its curve */
 .vital { --under: var(--card); display: flex; align-items: center; gap: 1.143rem; padding: 1rem 1.143rem; text-align: left; transition: background var(--fast); }
 .vital:is(:hover, [aria-expanded=true]) { --under: color-mix(in srgb, var(--fill) 45%, var(--card)); background: var(--under); }
 .vital:active .ring { transform: scale(.97); }
 .ring { width: 5.1rem; height: 5.1rem; transition: transform var(--fast) var(--ease); }
-.ring path { fill: none; stroke-width: 10.5; stroke-linecap: round; transition: stroke-dasharray .45s var(--ease), stroke-dashoffset .45s var(--ease); }
+.ring path { fill: none; stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray .45s var(--ease), stroke-dashoffset .45s var(--ease); }
 .ring .track { stroke: color-mix(in srgb, var(--fill) 88%, var(--text) 2%); }
 .ring .limit { stroke: color-mix(in srgb, var(--edge) 62%, var(--fill)); }
 .ring .rest { stroke: var(--quiet); }
 /* Between the end of the arc and what is behind it */
-.ring .gap { stroke: var(--under); stroke-width: 17; transition: stroke-dasharray .45s var(--ease), stroke var(--fast); }
-.ring .show { stroke: #fff; }
-.ring .half { stroke-linecap: butt; }
-.ring .down- { stroke-linecap: round; }
-.ring.hot .half { stroke: var(--warn); }
+.ring .gap { stroke: var(--under); stroke-width: 15; transition: stroke-dasharray .45s var(--ease), stroke var(--fast); }
+.ring .show { stroke: var(--g1); }
+.ring.hot .show { stroke: var(--warn); }
 .ring text { font: 600 31px var(--display); letter-spacing: -.02em; fill: var(--text); text-anchor: middle; dominant-baseline: central; }
 .ring .unit { font-size: 19px; fill: var(--soft); }
 .says { min-width: 0; }
@@ -597,11 +553,8 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .peek small { display: block; }
 .peek small + small { display: none; }
 .blends { position: absolute; }
-.g1 { stop-color: var(--g1); }
-.g2 { stop-color: var(--g2); }
-.gm { stop-color: color-mix(in srgb, var(--g1) var(--mid), var(--g2)); }
-.d1 { stop-color: var(--down); stop-opacity: .34; }
-.u1 { stop-color: var(--up); stop-opacity: .3; }
+.d1 { stop-color: var(--down); stop-opacity: .2; }
+.u1 { stop-color: var(--up); stop-opacity: .14; }
 .off { stop-opacity: 0; }
 .d1 + .off { stop-color: var(--down); }
 .u1 + .off { stop-color: var(--up); }
@@ -656,12 +609,14 @@ details[open] > summary .pic { transform: rotate(180deg); }
 @media (max-width: 1535px) { .first .file, .first.file { --cols: 1.2858rem minmax(14rem, 2fr) minmax(0, 3fr) 11rem; } }
 @media (min-width: 1700px) { .file { --cols: 1.2858rem minmax(0, 48rem) 9rem 6rem minmax(0, 1fr); } }
 .file > .pic { color: var(--soft); }
-.fold { color: var(--down); fill: color-mix(in srgb, currentColor 30%, transparent); }
-.file > .fold { color: var(--down); }
+.fold, .file > .fold { color: var(--down); fill: color-mix(in srgb, currentColor 18%, transparent); }
 .file b { font-weight: 400; }
 .file b, .file small, .file code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; text-align: left; }
 .file .size { text-align: right; }
 .file .size + .who { margin-left: 1.5rem; }
+/* An address, as on Linux: nas/Photos/2026 */
+.where code, .addr code { font: .857rem ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; }
+code i { margin: 0 .15em; font-style: normal; }
 .file .where { display: flex; align-items: center; gap: .2858rem; }
 .file .who .pic { display: none; }
 .list .file:hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
@@ -693,7 +648,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .nothing b { color: var(--text); }
 .sum { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 2.1429rem; padding: 0 1.143rem; border-top: 1px solid var(--hair); color: var(--soft); font-size: .857rem; }
 /* Only while files are dragged over the page: a thin frame around the list that takes them, or around the folder under the mouse */
-.lands { position: absolute; left: 50%; bottom: 3.5rem; translate: -50%; max-width: calc(100% - 2rem); padding: .4286rem .8572rem; border-radius: var(--r); background: var(--main); color: var(--on-main); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.lands { position: absolute; left: 50%; bottom: 3.5rem; translate: -50%; max-width: calc(100% - 2rem); padding: .4286rem .8572rem; border-radius: var(--r); background: var(--solid); color: #fff; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .lands:empty { display: none; }
 .drop .split:not(:has(.into))::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--main); border-radius: inherit; pointer-events: none; }
 .list .file.into { background: var(--pick); box-shadow: inset 0 0 0 2px var(--main); }
@@ -740,49 +695,26 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .toast :is(b, small) { display: block; }
 .toast.work small { min-height: 1.3em; }
 
-/* --- People: who may do what, as one picture --- */
-/* With many folders or people, this scrolls and not the page, and the names above and at the left stay: */
-/* a choice must not land with somebody else. The limit leaves the page itself nothing to scroll: else its scroll bar goes when a */
-/* window opens, and WebKit moves the table */
-.table { overflow: auto; max-height: calc(100dvh - 12.2rem); scroll-padding: 4rem 0 0 11.5rem; }
-thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
-tbody th, thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--card); }
-thead th:first-child { z-index: 3; }
-table { border-collapse: collapse; }
-th { font-weight: 400; text-align: left; padding: 0; }
-thead th { padding: 0 .1429rem; }
-thead th:first-child { padding: 0; color: var(--soft); font-size: .857rem; }
-thead button { display: flex; align-items: center; gap: .5715rem; width: 100%; height: 2.2858rem; padding: 0 .5715rem; border-radius: .2858rem; transition: background var(--fast); }
-thead .face { width: 1.5715rem; height: 1.5715rem; font-size: .857rem; }
-thead button:hover { background: var(--fill); }
-thead button[aria-pressed=true] { background: var(--pick); font-weight: 600; }
-thead button span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.signs thead button { flex-direction: column; justify-content: center; gap: .2858rem; width: 5.1429rem; height: 3.7143rem; margin: 0 auto; font-size: .857rem; }
-.signs thead button span:last-child { max-width: 100%; }
-tbody th { width: 24rem; max-width: 24rem; min-width: 11rem; padding: 0 1rem 0 0; }
-tbody th > span { contain: inline-size; display: flex; align-items: center; gap: .8572rem; padding: .2rem 0; }
-tbody th .fold { flex: none; }
-/* In full: folders often begin with the same words */
-tbody th b { font-weight: 400; line-height: 1.15; overflow-wrap: anywhere; unicode-bidi: plaintext; }
-td { padding: .1429rem; text-align: center; }
-td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-size: .929rem; }
+/* --- People: everybody at the left, and who is open beside it --- */
+.people { grid-template-columns: 22rem minmax(0, 1fr); }
+.people > .card:first-child { padding: .5715rem 0 1rem; }
+.people > .card:first-child > .soft { padding: .8572rem var(--pad) 0; font-size: .929rem; }
+.people button small { display: block; }
+.people > .card:first-child .rows > * { padding: .4286rem var(--pad); --from: calc(var(--pad) + 2.7143rem); min-height: 3.4286rem; }
+.people [aria-pressed=true] { background: var(--pick); box-shadow: inset 3px 0 var(--main); }
+.account { display: flex; align-items: center; flex-wrap: wrap; gap: .7143rem .8572rem; }
+.account .face { width: 2.7143rem; height: 2.7143rem; font-size: 1.143rem; }
+.account h2 { font: 600 1.143rem/1.3 var(--display); overflow-wrap: anywhere; }
+.account small { display: block; }
+.over { margin: 1.4286rem 0 .2858rem; color: var(--soft); font-size: .929rem; }
+/* Folders often begin with the same words, so their names stand there in full */
+.rows b { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-size: .929rem; }
 /* In a list a choice is a value. Its frame comes with the mouse and the keyboard */
-.col :is(td, .rows) .pick:not(.may) { padding: 0 .5715rem; background: none; }
-.col :is(td, .rows) .pick:not(.may, [aria-expanded=true]) { box-shadow: none; }
-.col :is(td, .rows) .pick:not(.may):hover { background: var(--fill); }
-.col .pick[aria-label$="No access"] { color: var(--soft); }
-.may { display: grid; place-items: center; width: 2.5715rem; height: 2rem; margin: 0 auto; border-radius: var(--r); color: var(--edge); transition: background var(--fast), transform var(--fast) var(--ease); }
-.may:hover { background: var(--fill); }
-.may:active { transform: scale(.94); }
-/* Inside, or the names above and at the left cover a part of the frame */
-.table button:focus-visible { outline-offset: -2px; }
-.may .pic { width: 1.1rem; height: 1.1rem; }
-.may.write { background: color-mix(in oklab, var(--g1) 24%, var(--card)); color: var(--main); }
-.may.read { background: color-mix(in oklab, var(--up) 24%, var(--card)); color: var(--up); }
-.keys { display: flex; flex-wrap: wrap; gap: .4rem 1.6rem; margin-top: 1rem; color: var(--soft); font-size: .857rem; }
-.keys span { display: inline-flex; align-items: center; gap: .5rem; }
-.keys .may { width: 1.7143rem; height: 1.4286rem; border-radius: .2858rem; margin: 0; }
-.keys .pic { width: .9rem; height: .9rem; }
+.rows .pick { padding: 0 .5715rem; background: none; }
+.rows .pick:not([aria-expanded=true]) { box-shadow: none; }
+.rows .pick:hover { background: var(--fill); }
+.rows .pick[aria-label$="No access"] { color: var(--soft); }
 /* --- Signing in and setup --- */
 .alone { min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; padding: 1.5rem 1rem var(--below); }
 .alone .card { width: min(25rem, 100%); padding: 0 2rem 2rem; overflow: hidden; }
@@ -843,7 +775,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .two .col { gap: 0; }
   .two .vital:is(:hover, [aria-expanded=true]) { background: var(--under); }
   .two > :last-child:not(:first-child), .step > .scene, .vital + .vital { border-left: 1px solid var(--hair); }
-  .two > .col:last-child > .card + .card, .vitals, .folders { border-top: 1px solid var(--hair); }
+  .two > .col > .card + .card, .vitals, .folders { border-top: 1px solid var(--hair); }
   .vitals { gap: 0; }
   .home .storage { border-left: 1px solid var(--hair); }
   .home > .folders:last-child { border-left: 0; }
@@ -853,22 +785,10 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .alarms { gap: 1px; border-radius: var(--R); overflow: hidden; background: var(--line); box-shadow: 0 0 0 1px var(--line); }
   .alarm { min-height: 2.8572rem; padding-block: .2858rem; border-radius: 0; box-shadow: none; }
   .alarm > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5715rem; }
-  .people > .col > .card { flex: 1; display: flex; flex-direction: column; padding: .5715rem .2858rem 0 1.143rem; }
-  .people .sum { justify-content: flex-start; margin: auto -.2858rem 0 -1.143rem; }
-  .people .keys { margin-bottom: 1rem; }
-  .people .rows { max-width: 40rem; }
-  .people > .col h2 { height: 2.2858rem; margin: 0; color: var(--soft); font-weight: 400; font-size: .857rem; line-height: 2.2858rem; }
-  .people .rows > * { min-height: 2.5715rem; padding: 0; }
-  .people .rows > ::before { display: none; }
   .part + .part { margin: 0; border-top: 1px solid var(--hair); }
   .part > h2 { padding: 1rem var(--pad) 0; }
-  .part .rows { max-width: 64rem; }
   /* As high in every step, so the NAS and "Next" stay where they are. What is left is for the name and the steps above */
   .step { min-height: max(29rem, min(36.2rem, 100dvh - 11.5rem)) !important; }
-}
-@media (min-width: 700px) {
-  /* Too narrow for all three side by side */
-  @container front (max-width: 52rem) { .scale > p > :nth-child(2) { order: 1; width: 100%; text-align: center; } .scale > p { flex-wrap: wrap; } }
 }
 @media (min-width: 1200px) {
   .alarms { grid-template-columns: 1fr 1fr; }
@@ -882,12 +802,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 @media (min-width: 1700px) {
   .home { grid-template: "net vals store" auto "dirs dirs store" minmax(11rem, 1fr) / minmax(0, 1fr) minmax(0, 1fr) var(--side); }
   .vitals { border-top: 0; border-left: 1px solid var(--hair); }
-  /* What belongs to the person and the network, and beside it what belongs to the machine */
-  .settings > .col:first-child { position: relative; display: grid; grid: auto-flow auto / 1fr 1fr; grid-template-rows: auto auto auto 1fr; }
-  .settings > .col:first-child::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 1px; background: var(--hair); }
-  .settings .part:nth-child(n + 4) { grid-column: 2; }
-  .settings .part:nth-child(4) { grid-row: 1; border-top: 0; }
-  .settings .part:nth-child(5) { grid-row: 2; }
 }
 @media (max-width: 1199px) {
   .two { grid-template-columns: minmax(0, 1fr); }
@@ -911,7 +825,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .menu.about { max-width: 24rem; }
   .menu.about > b { display: block; padding: .4286rem .7143rem; }
   .shell { --rail: 12rem; gap: 0 1.25rem; padding: 0 1.25rem; }
-  .two:not(.people) { grid-auto-rows: max-content; }
+  .two { grid-auto-rows: max-content; }
   .two > :last-child:not(:first-child), .home .storage { border-left: 0; border-top: 1px solid var(--hair); }
   .device { display: grid; grid-template: auto auto / 1fr 1fr; }
   .device .props { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
@@ -945,7 +859,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .you b, .you .pic { display: none; }
   .rail nav { position: fixed; z-index: 2; inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 0; margin: 0; padding: .25rem; border-radius: 1rem; background: var(--card); box-shadow: var(--float); }
   .rail nav a { flex-direction: column; justify-content: center; gap: .15rem; height: 3.3rem; padding: 0; border-radius: .75rem; font-size: .76rem; }
-  .rail nav i { position: absolute; top: .15rem; left: calc(50% + .3rem); min-width: 1.05rem; padding: 0 .25rem; font-size: .7rem; line-height: 1.05rem; background: var(--main); color: var(--on-main); }
+  .rail nav i { position: absolute; top: .15rem; left: calc(50% + .3rem); min-width: 1.05rem; padding: 0 .25rem; font-size: .7rem; line-height: 1.05rem; background: var(--solid); color: #fff; }
   .rail nav a[aria-current] { color: var(--main); }
   .top { flex-wrap: wrap; margin-bottom: .9rem; padding: 0 .2rem; }
   /* The button stays beside the title, what is said goes below both. So the title is at the same place on every page */
@@ -979,12 +893,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .looks { margin: .4rem 0; width: 100%; }
   .look { flex: 1; width: auto; }
   .part .acts { margin-left: auto; }
-  .front { grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
-  .tray { border: 0; border-radius: var(--R); overflow: hidden; background: var(--card); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), var(--lift); }
-  .panel { flex-direction: row; padding: 0 .2rem; }
-  .lamps { display: flex; gap: 1.3rem; margin: 0; }
-  .lamps li { grid-auto-flow: column; align-items: center; }
-  .panel .low { display: none; }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: .5715rem; }
+  .facts, .tray .end, .vacant > p, .vacant > .meter { margin-left: 0; }
   .toast.work small:not(:empty) { min-height: 2lh; white-space: normal; }
   /* A long message with a button: the button gets a line of its own */
   .toast.long { flex-wrap: wrap; }
@@ -1042,15 +952,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   #by { flex: 1; }
   .first .file .who { display: block; grid-area: 2 / 2; margin: 0; }
   .pane:has(.heads)::before { content: none !important; }
-  table { width: 100%; }
-  .table { max-height: max(14rem, 100dvh - 23.8rem); scroll-padding-left: 8.2rem; }
-  tbody th { width: 100%; max-width: 7.8rem; min-width: 7.8rem; padding-right: .5rem; }
-  tbody th > span { gap: .5rem; }
-  tbody th b { font-size: .857rem; }
-  /* Three people fit, more can be pushed to the side */
-  thead th + th, td { padding-inline: .05rem; }
-  .signs thead button { width: 4rem; }
-  .people .sum { display: block; height: auto; border: 0; margin-top: 1rem; padding: 0; }
   .folders .list { margin-inline: -.6rem; padding: 0; }
   .folders .go { grid-column: 2; }
   .folders .file .where { display: flex; grid-area: 1 / 3 / 3 / 4; }
@@ -1058,8 +959,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .two > .side { display: none; }
   .props > div { font-size: 1rem; }
   .props > :has(button) { min-height: 2.75rem; }
-  .may { height: 2.75rem; }
-  .keys .may { height: 1.4286rem; }
   .file .when { grid-area: 2 / 2; }
   .file .size { grid-area: 2 / 2; }
   .file .dots { display: inline-flex; grid-area: 1 / 3 / 3 / 4; }
@@ -1086,7 +985,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 }
 @keyframes breathe { from { opacity: .2; } to { opacity: .75; } }
 @media (forced-colors: active) {
-  .meter, .key, .lamp { forced-color-adjust: none; }
+  .meter, .key { forced-color-adjust: none; }
   .btn, .card, .input, .choice, dialog, .toast { outline: 1px solid; outline-offset: -1px; }
   .choice:has(input:checked), .menu :focus, .file[aria-selected=true] { outline: 3px solid Highlight; outline-offset: -3px; }
   .stages button[aria-current], .rail nav a[aria-current], .segments label:has(:checked) { outline: 2px solid; }

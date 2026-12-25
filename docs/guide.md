@@ -56,8 +56,8 @@ SMB 3 with signing. Windows 8 and later have it.
 | a second person at the same PC | Windows uses one login for each NAS at a time. Sign out of Windows first |
 
 ## People and folders
-**Folders** has the shared folders: "Add a folder", and "Who can use it" beside a folder that you select. **People** has everybody in one table: "Add a person", and in the
-table what each one may do. Up to 32 people and 64 shared folders.
+**Folders** has the shared folders: "Add a folder", and "Who can use it" beside a folder that you select. **People** is the list of everybody: "Add a person",
+or press somebody to see the account and what this person may do in each folder. Up to 32 people and 64 shared folders.
 
 | | Means |
 |---|---|
@@ -309,6 +309,6 @@ flash memory (`mtd*.bin`), your settings or passwords. A hole in the security do
 - keep the page or the disks secret: neither is encrypted. Somebody in your network who listens can read the password when you sign in, and whoever has a disk can read it
 - send a message by e-mail or to your phone. Look at the light and at the page now and then
 - copy your files to a backup disk by itself. Do that from a PC
-- show photos, play films, run apps
+- play films on a TV, change them for a browser that does not know their format, make small previews of a whole folder, run apps
 - change the name of a person, or let anybody but the owner sign in to the page
 - get back a file that was overwritten

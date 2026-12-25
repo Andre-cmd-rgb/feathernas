@@ -200,7 +200,7 @@ async function copy(text, near) {
   return ok;
 }
 // The same without words, for an address that stands beside it already
-function copySign(text, id) {
+function copySign(text, id, name = 'Copy ' + text) {
   let t;
   const b = button(pic('copy'), async () => {
     const ok = await copy(text, b);
@@ -210,7 +210,7 @@ function copySign(text, id) {
     fill(b, pic('check'));
     clearTimeout(t);
     t = setTimeout(() => { b.classList.remove('done'); fill(b, pic('copy')); }, 1500);
-  }, 'sign', { id, 'aria-label': 'Copy ' + text });
+  }, 'sign', { id, 'aria-label': name });
   return b;
 }
 const addr = text => h('div', { class: 'addr' }, h('code', {}, text), copySign(text));
@@ -569,6 +569,9 @@ const windows = share => '\\\\' + host() + '\\' + share;
 const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
+// The same as one reads it: nas/Photos/2026. Only what is copied has the form that the device wants
+const road = names => h('code', {}, [host(), ...names].flatMap((n, i) => [i > 0 && h('i', {}, '/'), safe(n)]));
+const copyRoad = (path, id) => copySign(address(path), id, 'Copy the address');
 // How one gets there from other devices: to one folder, or to all of them
 function ways(f, ip) {
   const way = (t, text, to) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), addr(f ? to : to.replace(/[\\/]$/, '')));
@@ -714,17 +717,12 @@ const run = () => {
   lens?.();
 };
 
-const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 9, fill: 'url(#arc)' }),
+const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 8 }),
   s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
 const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href }, logo(), h('span', {}, name), me.demo && h('span', { class: 'tag' }, 'Demo'));
-// Everybody has a colour, the one who is signed in the first
-const TINTS = ['g1', 'up', 'g2', 'good', 'main'];
+// Whoever is signed in comes first
 const folks = () => [...people()].sort((a, b) => (b === me.user) - (a === me.user) || order(a, b));
-function face(name) {
-  const el = h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
-  el.style.setProperty('--tint', 'var(--' + TINTS[Math.max(0, folks().indexOf(name)) % TINTS.length] + ')');
-  return el;
-}
+const face = name => h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
 async function signOut() {
   try { await ask('logout', {}); } catch { /* signed out anyway */ }
   signedOut('');
@@ -736,29 +734,6 @@ const closeAll = () => [...document.querySelectorAll('dialog')].reverse().forEac
 function show(...kids) {
   closeAll();
   fill(app, kids);
-}
-
-// The table of people is made new after each choice, and when something has changed elsewhere. The first folder and the first person that
-// can be seen stay where they are, or the next ones that are still there. So what comes or goes before them does not move them.
-// It cannot hold everything: what comes between those that can be seen moves the ones after it, at the left edge the column of whoever is
-// signed in moves, and where there is nothing to scroll, nothing is held
-function keepTable() {
-  const box = main.querySelector('.table');
-  if (!box) return null;
-  // Whoever is signed in always stands first, so everybody new comes after that column, and it says nothing about the others
-  const parts = box => [[...box.querySelectorAll('tbody tr')], [...box.querySelectorAll('tbody tr:first-child td')].filter(c => c.dataset.name !== me.user)];
-  const { scrollTop: top, scrollLeft: left } = box, [rows, cells] = parts(box), high = box.querySelector('thead').offsetHeight, wide = box.querySelector('th').offsetWidth;
-  // [name, where it stands], without those that are hidden below the names
-  const down = rows.filter(r => r.offsetTop + r.offsetHeight > top + high).map(r => [r.dataset.name, r.offsetTop - top]);
-  const across = cells.filter(c => c.offsetLeft + c.offsetWidth > left + wide).map(c => [c.dataset.name, c.offsetLeft - left]);
-  const place = (list, seen, at, or) => { for (const [name, was] of seen) { const e = list.find(x => x.dataset.name === name); if (e) return e[at] - was; } return or; };
-  return () => {
-    const box = main.querySelector('.table');
-    if (!box) return;
-    const [rows, cells] = parts(box);
-    box.scrollTop = place(rows, down, 'offsetTop', top);
-    box.scrollLeft = place(cells, across, 'offsetLeft', left);
-  };
 }
 
 function frame() {
@@ -784,9 +759,7 @@ function frame() {
   // Only what is inside the page is drawn again, and the focus stays where it was
   const focus = main.contains(document.activeElement) && document.activeElement.id;
   if (fresh) show(h('div', { class: 'shell' }, bar, main));
-  const back = moved ? null : keepTable();
   fill(main, PAGES[page][1]());
-  back?.();
   if (page === 'folders') drawRows();
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   strip();
@@ -947,20 +920,16 @@ const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 
 // Colours that run from one into another. CSS cannot make them for a line, so they are here once and take the tokens
 const stops = (a, b) => [s('stop', { offset: 0, class: a }), s('stop', { offset: 1, class: b })];
 const blend = (id, a, b, down) => s('linearGradient', { id, x1: 0, y1: 0, x2: down ? 0 : 1, y2: 1 }, stops(a, b));
-document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('arc', 'g1', 'g2'), blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1)));
+document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1)));
 
 // A value as a ring, and what belongs to it. A press opens its curve. `read` returns { text, unit, share, hot, more, lines }: in the
 // middle, how far round from 0 to 1, a second part behind it, and two lines beside it. `limit`: from there on it is too much
 function ring(k, name, read, curve, limit) {
   const way = (cls, len = 100, from = 0) => s('path', { class: cls, pathLength: 100, d: 'M60 10a50 50 0 1 1-.01 0', 'stroke-dasharray': len + ' 200', 'stroke-dashoffset': -from });
-  // The colour runs along the way. A gradient is a straight line, so the circle has two halves with one each, the right one down and
-  // the left one up. Both are always whole, and a mask shows the part that counts
-  const half = (id, y1, d, a, b) => [s('linearGradient', { id: id + k, gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1 }, stops(a, b)), s('path', { class: 'half ' + id, d, stroke: `url(#${id + k})` })];
-  const [down, right] = half('down-', 10, 'M60 10a50 50 0 0 1 0 100', 'g2', 'gm'), [up, left] = half('up-', 110, 'M60 110a50 50 0 0 1 0-100', 'gm', 'g1');
   const show = way('show', 0), gap = way('gap', 0), more = way('rest', 0), n = s('tspan', {}, '–'), unit = s('tspan', { class: 'unit' });
-  const arc = s('g', { class: 'arc' }, gap, s('g', { mask: 'url(#part-' + k + ')' }, left, right));
+  const arc = s('g', { class: 'arc' }, gap, show);
   // The round ends need room, so each part is a little shorter than it counts
-  const drawing = s('svg', { class: 'ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' }, down, up, s('mask', { id: 'part-' + k, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 120, height: 120 }, show), limit ? [way('track', limit * 100 - 3.6), way('track limit', 96.5 - limit * 100, limit * 100 + 1.6)] : way('track'), more, arc, s('text', { x: 60, y: 61 }, n, unit));
+  const drawing = s('svg', { class: 'ring', viewBox: '0 0 120 120', 'aria-hidden': 'true' }, limit ? [way('track', limit * 100 - 3.6), way('track limit', 96.5 - limit * 100, limit * 100 + 1.6)] : way('track'), more, arc, s('text', { x: 60, y: 61 }, n, unit));
   const one = h('small'), two = h('small');
   const el = h('button', { type: 'button', class: 'card vital', id: 'ring-' + k, 'aria-haspopup': 'dialog', onclick: () => { el.focus({ preventScroll: true }); peek(el, name, k, curve); } },
     drawing, h('span', { class: 'says' }, h('b', {}, name), one, two), pic('trend', 'trend'));
@@ -973,11 +942,6 @@ function ring(k, name, read, curve, limit) {
     was = key;
     n.textContent = r.text;
     unit.textContent = r.unit;
-    // `--mid` is the colour where the halves meet
-    const far = share > 50, y = 60 - 50 * Math.cos(share / 50 * Math.PI);
-    drawing.style.setProperty('--mid', (far ? 5000 / share : 100) + '%');
-    down.setAttribute('y2', far ? 110 : Math.max(11, y));
-    up.setAttribute('y2', far ? Math.min(109, y) : 10);
     for (const p of [gap, show]) p.setAttribute('stroke-dasharray', share + ' 200');
     // Even an empty arc would show its round ends
     arc.style.visibility = share ? '' : 'hidden';
@@ -1100,7 +1064,7 @@ function home() {
       }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: ' °C', say: degrees }, 80 / 90)),
     h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
       shares().length ? h('div', { class: 'list first' }, shares().map((f, n) => h('div', { class: 'file' }, pic('folders', 'fold'), h('a', { class: 'go', id: 'folder-' + n, href: hashOf([f.name]) }, h('b', {}, f.name)),
-        h('small', { class: 'where' }, h('code', {}, address(f.name)), copySign(address(f.name), 'copy-' + n)), h('small', { class: 'who' }, whoOpens(f)))))
+        h('small', { class: 'where' }, road([f.name]), copyRoad(f.name, 'copy-' + n)), h('small', { class: 'who' }, whoOpens(f)))))
         : h('p', {}, h('a', { href: '#folders' }, 'Make your first folder'))))];
 }
 // How much room there is, with the NAS that keeps it
@@ -1243,7 +1207,7 @@ function lookAtNew() {
 const sideOf = bay => bay > 2 || !conf?.left ? '' : bay === conf.left ? 'left' : 'right';
 const bays = () => conf?.left === 2 ? [2, 1] : [1, 2];
 const spots = n => n ? count(n, 'spot') : 'None';
-// The front of the NAS, as if it was open: what is in each bay. Beside it, what to do and what belongs to both
+// One disk below the other, as they stand in the NAS from left to right. Beside them, what to do and what belongs to both
 function disks() {
   lookAtNew();
   const scan = conf?.scan || {}, all = inside();
@@ -1255,23 +1219,19 @@ function disks() {
   const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : / without each other,/.test(keep) ? ['bad', 'Keep both disks', 'Each may have files that the other one does not have.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
     : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
-  const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
-    : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
+  const vacant = bay => scan.looking ? ['Looking for disks…', 'One can need up to a minute to get going.', meter('Looking').set()]
+    : [all.length ? 'No disk ' + bay : 'No disk', alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
   const others = all.filter(d => d.bay > 2).map(tray);
   return [head(title, text, null, kind && icon(kind, '1.5715rem')), h('div', { class: 'two' },
-    h('div', { class: 'front' }, panel(), bays().map(bay => {
+    h('div', { class: 'col' }, bays().map(bay => {
       const d = all.find(d => d.bay === bay);
-      return d ? tray(d) : h('section', { class: 'tray vacant' }, lever(bay), h('div', { class: 'void' }, pic('disks'), vacant(bay)));
+      if (d) return tray(d);
+      const [title, text, more] = vacant(bay);
+      return h('section', { class: 'card tray vacant' }, h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, title), h('small', { class: 'bay' }, bayAt(bay)))), h('p', { class: 'soft' }, text), more);
     }), others),
-    h('div', { class: 'col' }, help(gone, fresh, missing, alone, keep), mirror(), storage(), sticks()))];
+    h('div', { class: 'col' }, help(gone, fresh, missing, alone, keep), storage(), mirror(), sticks()))];
 }
-const lever = (bay, kind = 'off') => h('div', { class: 'lever' }, h('span', {}, { left: 'Left', right: 'Right' }[sideOf(bay)] || 'Bay ' + bay), h('i', { class: 'lamp is-' + kind }));
-// The lights of the NAS and the place for a USB stick
-function panel() {
-  const lamp = (text, get) => { const i = h('i', { class: 'lamp' }); tick.push(() => { i.className = 'lamp is-' + get(); }); return h('li', {}, i, text); };
-  return h('div', { class: 'panel' }, logo(), h('ul', { class: 'lamps', 'aria-hidden': 'true' }, lamp('NAS', () => redLight() ? 'bad' : 'good'), lamp('Network', () => live?.net?.link === 0 ? 'off' : 'good')),
-    h('div', { class: 'low', 'aria-hidden': 'true' }, h('i', { class: 'port' }), h('span', {}, 'USB and copy button')));
-}
+const bayAt = bay => bay > 2 ? '' : sideOf(bay) ? sideOf(bay) + ' bay' : 'bay ' + bay;
 // Files of ours that are not in use now. To erase them is not beside the button that keeps them
 const adopt = async d => {
   const r = await change(['disks', 'adopt', d.detail]);
@@ -1356,14 +1316,12 @@ function layout(scan) {
   return 'One disk. If it fails, you lose what is on it.';
 }
 
-const COOL = 15, HOT = 55;
 function tray(d) {
   const i = d.health || {}, gone = gaveUp(d), kind = health(d)[0];
   const list = [['In use for', i.hours != null && span(i.hours * 3600)], ['Bad spots', i.moved != null && spots(i.moved)], ['Unsure spots', i.waiting ? spots(i.waiting) : null],
     ['Model', i.model || d.model], ['Serial number', i.serial && h('code', {}, i.serial)]];
-  const size = h('small'), said = h('small', { role: 'status' }, gone && 'Since ' + day(gone)), warm = h('p', { class: 'num' }), dot = h('i'), mark = h('span', { class: 'state' });
-  const reach = h('span'), curve = spark('d' + d.bay, 'Temperature of ' + bayName(d).toLowerCase(), reach);
-  const scale = h('div', { class: 'scale' }, h('div', { 'aria-hidden': 'true' }, dot), h('p', { 'aria-hidden': 'true' }, h('span', {}, COOL), reach, h('span', {}, HOT + ' is too hot')));
+  const size = h('small'), said = h('small', { role: 'status' }, gone && 'Since ' + day(gone)), warm = h('p', { class: 'num' }), mark = h('span', { class: 'state' });
+  const reach = h('small'), curve = spark('d' + d.bay, 'Temperature of ' + bayName(d).toLowerCase(), reach);
   const test = !gone && work(button('Test the speed', async () => {
     const r = await change(['disks', 'speed', d.dev]);
     said.textContent = r.ok ? '' : r.text;
@@ -1371,21 +1329,19 @@ function tray(d) {
   }, 'small', { id: 'speed-' + d.dev }), 'speed');
   tick.push(() => {
     const asleep = live?.sleep?.[d.dev] === 'asleep', filled = live?.arrays.some(a => a.work?.kind === 'recovery' && a.disks.at(-1) === d.dev);
-    size.textContent = label(d.bytes) + (asleep ? ', asleep' : '');
+    size.textContent = label(d.bytes) + (asleep ? ', asleep' : '') + (d.bay < 3 ? ', ' : '');
     const [k, text] = filled && kind !== 'bad' ? ['info', 'Being filled'] : health(d);
     if (mark.now !== text) { mark.now = text; fill(mark, icon(k), text); }
     // A disk that sleeps is not asked how warm it is
     const t = asleep ? null : i.temp;
-    if (warm.now !== t) { warm.now = t; fill(warm, t == null ? '–' : t, h('small', {}, '°C')); dot.style.left = Math.min(100, Math.max(0, (t - COOL) / (HOT - COOL) * 100)) + '%'; }
-    dot.hidden = t == null;
+    if (warm.now !== t) { warm.now = t; fill(warm, t == null ? '–' : t, h('small', {}, '°C')); }
     const r = live?.job?.name === 'speed' && live.job.result;
     if (r?.dev === d.dev) said.textContent = 'Reads ' + Math.round((r.start + r.middle + r.end) / 3) + ' MB/s on average';
   });
-  return h('section', { class: 'tray' + (kind === 'bad' ? ' bad' : ''), 'aria-label': bayName(d) }, lever(d.bay, kind),
-    h('div', { class: 'name' }, h('div', {}, h('h2', {}, bayName(d)), size), mark),
-    props(list),
-    h('div', { class: 'end' }, said, test),
-    h('div', { class: 'heat' }, warm, curve, scale));
+  return h('section', { class: 'card tray' + (kind === 'bad' ? ' bad' : ''), 'aria-label': bayName(d) },
+    h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, bayName(d)), size, h('small', { class: 'bay' }, bayAt(d.bay))), mark),
+    h('div', { class: 'facts' }, props(list), h('div', { class: 'heat' }, h('div', {}, h('small', {}, 'Temperature'), warm), curve, reach)),
+    h('div', { class: 'end' }, test, said));
 }
 // The last 24 hours of one value as a small line. The lowest and the highest go into `reach`. Points of a quarter of an hour, so
 // that one degree more or less does not make stairs
@@ -1428,8 +1384,7 @@ function mirror() {
     if (!r.ok) say(r.text, 'warn');
     await poll();
   }, '', { id: 'check' });
-  const card = h('section', { class: 'card' }, h('div', { class: 'couple' }, s('svg', { viewBox: '0 0 64 46', 'aria-hidden': 'true' }, [[1, 1], [22, 13]].map(([x, y]) => s('rect', { x, y, width: 40, height: 32, rx: 7 }))),
-    h('div', {}, h('h2', {}, 'Mirror'), h('small', {}, 'Is compared every month'))), rest, check, progress('busy'));
+  const card = h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, 'Mirror'), h('small', {}, 'Compared every month')), rest, check, progress('busy'));
   tick.push(() => {
     const m = live.arrays.find(isMirror);
     rest.hidden = check.hidden = !!m?.work;
@@ -1574,8 +1529,6 @@ const noneBox = h('div', { class: 'nothing' });
 const side = h('aside', { class: 'side', 'aria-label': 'Properties' });
 const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'card split' }, h('section', { class: 'pane' }, heads, listBox, noneBox, lands, sum), side));
 const small = () => wide('(max-width: 1199px)');
-// From how many people on there is no room for words in the table
-const bySigns = n => n > (wide('(max-width: 699px)') ? 1 : wide('(max-width: 859px)') ? 2 : 3);
 
 // The page: only draws again what is different, so that the place in the list stays
 function folders() {
@@ -1750,7 +1703,7 @@ function drawRows() {
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(shownAs(r))),
-    !F.path.length ? h('small', { class: 'where' }, r[4] && [h('code', {}, address(r[1])), copySign(address(r[1]))]) : [h('small', { class: 'when' }, r[2] ? when(r[2]) : ''), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
+    !F.path.length ? h('small', { class: 'where' }, r[4] && [road([r[1]]), copyRoad(r[1])]) : [h('small', { class: 'when' }, r[2] ? when(r[2]) : ''), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
     h('small', { class: 'who' }, whoSays(r) && [pic('people'), whoSays(r)]), inBin() && h('small', { class: 'by' }, r[7]),
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(shownAs(r)) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
@@ -2055,11 +2008,10 @@ function drawSide() {
   else if (side.firstChild) { stopCount?.abort(); fill(side, null); }
 }
 // A tablet that is turned: there must never be a panel for something else than what is selected
-// The table of people has other parts then, too
-const shape = () => [small(), bySigns(3)].join();
-let thin = shape();
+// The page People has the open person beside the list, or in a window
+let thin = small();
 addEventListener('resize', () => {
-  if (thin === (thin = shape())) return;
+  if (thin === (thin = small())) return;
   if (F.path) drawSide();
   if (page === 'people' && main.isConnected) frame();
 });
@@ -2068,7 +2020,7 @@ function about(all, sheet) {
   stopCount?.abort();
   const r = all[0], one = all.length === 1, path = one ? [...F.path, r[1]] : F.path;
   const named = (row, name) => !sheet && h('div', { class: 'named' }, fileIcon(row), h('h2', {}, name));
-  const where = () => addr(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')).replace(/[\\/]$/, ''));
+  const where = () => h('div', { class: 'addr' }, road(path), copySign(address(path.join(/Win/.test(navigator.userAgent) ? '\\' : '/')).replace(/[\\/]$/, ''), undefined, 'Copy the address'));
   // The panel is drawn again after every change. With a name, a button gets the focus back
   const id = t => sheet ? {} : { id: 'side ' + t };
   const list = l => h('dl', { class: 'props' }, l.filter(x => x && x[1]).map(([k, v, go]) => h('div', {}, h('dt', {}, k),
@@ -2116,7 +2068,7 @@ const whoWindow = r => r[0] === 's' ? shareWho(r[4])
   : /[\0-\x1f\x7f]|[\ud800-\udfff]/u.test([...F.path, r[1]].join('/')) ? say('Give this folder a name without strange signs first.', 'warn') : folderWho(r);
 // As on the page People: each choice counts at once. So a press beside the window may close it
 const shareWho = f => dialog('Who can use ' + f.name + '?', shut => [
-  h('div', { class: 'body', oninput: e => e.stopPropagation() }, folks().map(u => h('div', { class: 'row' }, h('span', { class: 'someone' }, face(u), u), cell(f, u).firstChild)), h('small', {}, 'Less counts at once and ends all copies of that person. More counts from the next time they connect.')),
+  h('div', { class: 'body', oninput: e => e.stopPropagation() }, folks().map(u => h('div', { class: 'row' }, h('span', { class: 'someone' }, face(u), u), cell(f, u))), h('small', {}, 'Less counts at once and ends all copies of that person. More counts from the next time they connect.')),
   h('div', { class: 'foot' }, button('Done', shut, 'main'))]);
 // The fields of `now` are explained in web/README.md
 function folderWho(r) {
@@ -2391,8 +2343,9 @@ function torrents() {
 
 // --- People ---
 
-// Who may do what, in one table: folders down, people across. A choice counts at once, there is nothing to save
-let chosen = '', spot = '';
+// Everybody in one list, and beside it who is open: the account, and the folders with what this person may do there. A choice counts at once,
+// there is nothing to save
+let chosen = '';
 const wished = new Map();   // "folder/person": what was chosen, until the NAS has stored it
 const levelOf = (f, u) => wished.get(f.name + '/' + u) ?? f.access[u] ?? 'none';
 let storing = Promise.resolve();
@@ -2405,86 +2358,65 @@ function allow(name, u, level, back) {
     if (wished.get(key) === level) wished.delete(key);
     await refresh();
     if (!r.ok) {
-      if (page === 'people' && me.user) frame(); else document.getElementById('may ' + u + '/' + name)?.set(was);
+      if (page === 'people' && me.user) frame();
+      document.getElementById('may ' + u + '/' + name)?.set(was);
       return say(r.text, 'warn');
     }
     const more = LEVELS.findIndex(l => l[0] === level) > LEVELS.findIndex(l => l[0] === was);
     const self = u === me.user, may = { none: ' cannot open ', read: ' can open ', write: ' can change ' }[level];
-    // In the window of one folder the dropdown is still there
+    // Whoever is in the window of a folder still has the dropdown there
     const undo = !back && page === 'people' && ['Undo', () => {
       allow(name, u, was, true);
       if (page === 'people') frame();
+      document.getElementById('may ' + u + '/' + name)?.set(was);
     }, 10];
     if (r.text) return say(r.text, 'info', true, undo);
     say((self ? 'You' : u) + may + name + (level === 'none' ? ' any more' : ''), 'good', false, undo, more ? 'From the next time ' + (self ? 'you connect' : u + ' connects') : 'At once');
   });
 }
-function cell(f, u, sign) {
+function cell(f, u) {
   const now = levelOf(f, u), p = pick(u + ', ' + f.name, LEVELS, now);
   p.id = 'may ' + u + '/' + f.name;
-  const look = () => { if (sign) { p.className = 'may ' + p.value; fill(p, pic(p.value)); } };
-  look();
   p.addEventListener('input', () => {
     const level = p.value;
-    look();
     if (!shares().find(x => x.name === f.name)?.custom) return allow(f.name, u, level);
     p.set(now);
-    look();
-    sure('Replace the rules of ' + f.name + '?', 'They were set by hand, and this page cannot show them.', 'Replace', shut => { shut(); p.set(level); look(); allow(f.name, u, level); });
+    sure('Replace the rules of ' + f.name + '?', 'They were set by hand, and this page cannot show them.', 'Replace', shut => { shut(); p.set(level); allow(f.name, u, level); });
   });
-  return h('td', { role: 'gridcell', 'data-name': u }, p);
+  return p;
 }
 
+const editable = () => shares().filter(f => f.editable);
 function persons() {
-  const own = shares().filter(f => f.editable), all = folks(), signs = bySigns(all.length);
+  const all = folks(), names = editable().map(f => f.name);
   if (!all.includes(chosen)) chosen = all[0];
-  // Nobody but the owner: a list is easier to read than a table with one column
-  const alone = all.length === 1 && [own.length > 0 && h('h2', {}, 'What you can open'), h('div', { class: 'rows' }, own.map(f => h('div', {}, pic('folders', 'fold'), h('b', { class: 'grow' }, f.name), cell(f, all[0]).firstChild)))];
-  const table = h('table', { class: signs && 'signs', role: 'grid', 'aria-label': 'Who can use which folder' },
-    h('thead', {}, h('tr', {}, h('th', {}, 'Folders'), all.map(u => h('th', { scope: 'col' }, h('button', { type: 'button', id: 'who ' + u, 'aria-pressed': String(u === chosen), onclick: () => {
-      chosen = u;
-      frame();
-      if (small()) dialog(u, shut => h('div', { class: 'body side' }, card(u, shut)));
-    } }, face(u), h('span', {}, u)))))),
-    h('tbody', {}, own.map(f => h('tr', { 'data-name': f.name }, h('th', { scope: 'row' }, h('span', {}, pic('folders', 'fold'), h('b', {}, f.name))), all.map(u => cell(f, u, signs))))));
-  // One stop for the Tab key, and then the arrows: 8 people and 30 folders would be 240 stops
-  const grid = [...table.tBodies[0].rows].map(r => [...r.querySelectorAll('td button')]), flat = grid.flat();
-  const stop = b => { flat.forEach(x => { x.tabIndex = x === b ? 0 : -1; }); };
-  stop(flat.find(b => b.id === spot) || flat[0]);
-  table.addEventListener('focusin', e => { if (flat.includes(e.target)) { spot = e.target.id; stop(e.target); } });
-  table.addEventListener('keydown', e => {
-    const y = grid.findIndex(r => r.includes(e.target)), x = grid[y]?.indexOf(e.target), move = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1], Home: [0, -99], End: [0, 99] }[e.key];
-    if (y < 0 || !move) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const to = (at, by, n) => Math.min(n - 1, Math.max(0, at + by));
-    const next = grid[to(y, move[0], grid.length)][to(x, move[1], all.length)];
-    next.focus();
-    // If a part of it can be seen already, the browser leaves it half below the names
-    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, true);
-  const names = own.map(f => f.name);
+  const opens = u => { const n = editable().filter(f => levelOf(f, u) !== 'none').length; return u === me.user ? 'You' : n ? 'Can open ' + count(n, 'folder') : 'No folders yet'; };
   return [head('People', '', button([pic('plus'), 'Add a person'], () => { addPerson(names); }, 'main', { id: 'add-person' })),
-    h('div', { class: 'two people' }, h('div', { class: 'col' },
-      h('section', { class: 'card' }, alone || h('div', { class: 'table' }, table), !own.length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')),
-        signs && own.length > 0 && h('div', { class: 'keys' }, LEVELS.map(([k, t]) => h('span', {}, h('i', { class: 'may ' + k }, pic(k)), t)).reverse()),
-        h('p', { class: 'sum' }, 'Each person opens the folders with their own name and password.'),
-        // The table says "Cannot open the folder", and that is only so over the network
-        own.some(f => levelOf(f, me.user) === 'none') && h('p', { class: 'sum', id: 'owner-looks' }, 'You can look into every folder on this page.'))),
-    !small() && h('aside', { class: 'card side', 'aria-label': chosen }, card(chosen)))];
+    h('div', { class: 'two people' },
+      h('section', { class: 'card' }, h('div', { class: 'rows' }, all.map(u => h('button', { type: 'button', id: 'who ' + u, 'aria-pressed': small() ? undefined : String(u === chosen), onclick: e => {
+        e.currentTarget.focus({ preventScroll: true });
+        chosen = u;
+        frame();
+        if (small()) dialog(u, shut => h('div', { class: 'body' }, card(u, shut)));
+      } }, face(u), h('span', { class: 'grow' }, h('span', {}, u), h('small', {}, opens(u))), pic('next', 'enter')))),
+      h('p', { class: 'soft' }, 'Everybody opens the folders with their own name and password.')),
+      !small() && h('section', { class: 'card', 'aria-label': chosen }, card(chosen)))];
 }
-// One person, beside the table or in a window
+// One person, beside the list or in a window
 function card(u, shut) {
-  const self = u === me.user, own = shares().filter(f => f.editable), n = level => own.filter(f => levelOf(f, u) === level).length;
+  const self = u === me.user, own = editable();
   const secret = () => { dialog('New password for ' + u, close => {
     const pw = password('Password', 'new-password', 8);
     return form(h('div', { class: 'body' }, owner(u), pw), windowFoot(close, submit('Change')), () => apply(close, 'Password changed.', [['user', 'passwd', u], pw.input.value]));
   }, 'input'); };
   const remove = () => { sure('Remove ' + u + '?', [u + ' will not be able to open any folder any more. No files are deleted.', 'If ' + u + ' is copying something right now, that stops.'], 'Remove', close =>
     apply(() => { close(); shut?.(); }, u + ' is removed.', [['user', 'remove', u]]), true); };
-  return [!shut && h('div', { class: 'named' }, face(u), h('h2', {}, u)), h('p', { class: 'soft' }, self ? 'You. Opens this page and your folders' : 'Opens folders'),
-    h('div', { class: 'deeds' }, button('New password', self ? () => { changePassword(); } : secret, '', { id: 'new-password' }), !self && button('Remove', remove, 'quiet bad', { id: 'remove' })),
-    props([['Can change', 'write'], ['Can open', 'read'], ['No access', 'none']].map(([t, k]) => [t, n(k) && count(n(k), 'folder')]))];
+  return [h('div', { class: 'account' }, !shut && face(u), h('div', { class: 'grow' }, !shut && h('h2', {}, u), h('small', {}, self ? 'You. Opens this page and your folders' : 'Opens folders, not this page')),
+    h('div', { class: 'acts' }, !self && button('Remove', remove, 'quiet bad', { id: 'remove' }), button('New password', self ? () => { changePassword(); } : secret, '', { id: 'new-password' }))),
+  h('h2', { class: 'over' }, 'Folders'),
+  own.length ? h('div', { class: 'rows' }, own.map(f => h('div', { 'data-name': f.name }, pic('folders', 'fold'), h('b', { class: 'grow' }, f.name), cell(f, u)))) : h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')),
+  // "Cannot open the folder" is only so over the network
+  self && own.some(f => levelOf(f, u) === 'none') && h('p', { class: 'soft gap', id: 'owner-looks' }, 'You can look into every folder on this page.')];
 }
 
 const addPerson = own => dialog('Add a person', shut => {
