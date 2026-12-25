@@ -1385,7 +1385,7 @@ mod with_programs {
         let said = create(&t, "ERASE").unwrap_err();
         assert!(said.contains("files are still on these disks") && t.calls().is_empty(), "{said} {:?}", t.calls());
         create(&t, "ERASE MY FILES").unwrap();
-        assert_eq!(t.calls(), ["setup mirror sda sdb --erase-files"]);
+        assert_eq!(t.calls(), ["setup mirror sda:1 sdb:2 --erase-files"]);
         // Other disks, or the old half of a mirror that is in use: one word is enough
         t.put("/sdb", "foreign");
         create(&t, "ERASE").unwrap();
@@ -1402,7 +1402,7 @@ mod with_programs {
         assert!(repair("ERASE").unwrap_err().contains("ERASE MY FILES"));
         assert_eq!(t.calls().len(), 3);
         repair("ERASE MY FILES").unwrap();
-        assert_eq!(t.calls().last().unwrap(), "replace sdb --erase-files");
+        assert_eq!(t.calls().last().unwrap(), "replace sdb:2 --erase-files");
     }
 
     #[test]

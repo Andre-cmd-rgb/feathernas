@@ -116,13 +116,15 @@ class Nas:
         s = s.replace("set -u\n", """set -u
 dd() {
 	dd_=
+	# Written to what is open already
+	case " $* " in *" of="*) ;; *" seek="*) %s/bin/dd "$@" of="$(readlink /proc/self/fd/4)"; return ;; esac
 	for dd_a; do case $dd_a in of=%s/dev/*) %s/bin/dd "$@"; return ;; iflag=*) ;; *) dd_="$dd_ $dd_a" ;; esac; done
 	case $dd_ in *if=*/dev/*skip=*) dd_f=${dd_#*if=} dd_s=${dd_#*skip=}; ! grep -qx "${dd_f%%%% *} ${dd_s%%%% *}" %s/noread || return 1 ;; esac
 	command dd $dd_
 }
 mdadm() { cat %s/mdadm/"${2##*/}" 2> /dev/null; }
 mountpoint() { [ -d "$2" ]; }
-""" % (self.t, self.t, self.t, self.t), 1)
+""" % (self.t, self.t, self.t, self.t, self.t), 1)
         self.write("usr/lib/feather/settings", s)
         self.write("usr/lib/feather/bays", f"#!/bin/sh\ncat {self.t}/bays\n")
         self.write("usr/lib/feather/looking", f"#!/bin/sh\n[ -s {self.t}/looking ] || exit 1\nhead -n 1 {self.t}/looking | sh\nsed -i 1d {self.t}/looking\n")
@@ -963,7 +965,7 @@ def choice():
         n.write("etc/feather/data.conf", CONF % "a:a:a:a")
         n.set("two")
         n.put("sdb", 0, block(1798000000, dict(ADMIN, **{"etc/feather/data.conf": (CONF % "f:f:f:f").encode(), "etc/ksmbd/ksmbdpwd.db": b"anna:eA==\n", "etc/hostname": b"familie\n",
-                                                         "etc/feather/kept-disks": b"WD-1 1798000001\nWD-2 1798000003 part\nWD-3 5 other\n", "etc/feather/catching-up": b"WD-4 1798000004\n", "etc/feather/compare": b"", "etc/feather/disks-refused": b"1798000002\nfilling\n"})))
+                                                         "etc/feather/kept-disks": b"WD-1 1798000001\nWD-2 1798000003 part\nWD-5 1798000005 whole\nWD-3 5 other\n", "etc/feather/catching-up": b"WD-4 1798000004\n", "etc/feather/compare": b"", "etc/feather/disks-refused": b"1798000002\nfilling\n"})))
         n.put("sdb", 1, b"\0" * KB64)
         n.restart()
         return n
@@ -971,7 +973,7 @@ def choice():
     check("a disk with other files", n.read("run/feather/alerts/other-files-sdb") is not None)
     code = n.run("facts", "sdb")
     note = n.text("etc/feather/notes/settings-sdb")
-    check("  its files are chosen: what it knows is here before they are opened", (code, n.text("etc/feather/kept-disks"), n.text("etc/feather/catching-up"), n.read("etc/feather/compare"), n.text("etc/feather/disks-refused")), (0, "WD-1 1798000001\nWD-2 1798000003 part", "WD-4 1798000004", b"", "1798000002\nfilling"))
+    check("  its files are chosen: what it knows is here before they are opened", (code, n.text("etc/feather/kept-disks"), n.text("etc/feather/catching-up"), n.read("etc/feather/compare"), n.text("etc/feather/disks-refused")), (0, "WD-1 1798000001\nWD-2 1798000003 part\nWD-5 1798000005 whole", "WD-4 1798000004", b"", "1798000002\nfilling"))
     check("  and a note names the people and the old name", ("people: anna. They" in note, "familie" in note, n.text("run/feather/settings.merged")), (True, True, "settings-sdb"))
     check("  then it gets the settings in use", (n.run("take", "sdb"), n.run("save"), values(n, "sda", "sdb")), (0, 0, [b"two"] * 2))
     n.close()
@@ -986,6 +988,49 @@ def choice():
     n.power()
     check("a write to a chosen disk fails once: it is still chosen", (n.set("four"), values(n, "sda", "sdb"), n.read("run/feather/alerts/other-files-sdb"), n.read("run/feather/settings.taken")), (0, [b"four"] * 2, None, None))
     check("  and nothing of before is left on it", any("familie" in str(x) for x in n.blocks("sdb")), False)
+    n.close()
+
+
+def swapped():
+    """Another disk gets the name of one of ours while somebody stores: nothing is written to it"""
+    for words, before in (("save",), None), (("forget",), None), (("save",), "take"):
+        for moment in "before it is opened", "while it is opened":
+            n = ready("qts", 2)
+            n.run("save")
+            if before:
+                n.run(before, "sdb")
+            stranger = random.Random(5).randbytes(1 << 20)
+            n.write("dev/new", b"")
+            with open(n.t + "/dev/new", "wb") as f:
+                f.truncate(AREA)
+                f.seek(AREA)
+                f.write((L["AREA_MAGIC"] + "\n").encode().ljust(512, b"\0") + stranger[512:])
+            b = n.read("dev/new")
+            t = n.t
+            swap = f"[ $d != sdb ] || [ ! -e {t}/dev/new ] || {{ mv {t}/dev/new {t}/dev/sdb; echo 77 > {t}/sys/block/sdb/diskseq; }}\n"
+            s, at = n.text("usr/lib/feather/settings") + "\n", f'[ -e "{t}/dev/$d" ] && exec 4<>'
+            check("  the place in the script", s.count(at), 1)
+            n.write("usr/lib/feather/settings", s.replace(at, swap + at) if moment.startswith("before") else s.replace("echo \"$judged\" |", swap + "echo \"$judged\" |", 1))
+            n.write("etc/feather/value", "two")
+            code = n.run(*words)
+            check(f"{before or ''} {words[0]}, another disk {moment}", (n.text("sys/block/sdb/diskseq"), n.read("dev/sdb") == b, ("on: disk:sdb" if words == ("forget",) else "another disk now") in n.out, code), ("77", True, True, 1 if words == ("forget",) else 0))
+            if words == ("save",):
+                check("  the other one has it", values(n, "sda"), [b"two"])
+                n.write("usr/lib/feather/settings", s)
+                check("  the new one is judged by itself", (n.run("judge"), "sdb 77 own" in n.text("run/feather/foreign")), (0, True))
+            n.close()
+
+
+def held():
+    """Every disk is open from before it is judged until the end, so nobody else can get its name. What goes on in the background does not keep it"""
+    n = ready("qts", 2)
+    s, look = n.text("usr/lib/feather/settings") + "\n", "{ echo %s; readlink /proc/$(exec sh -c 'echo $PPID')/fd/[567]; } >> " + n.t + "/held\n"
+    n.write("usr/lib/feather/settings", s.replace("judge() {\n", "judge() {\n" + look % "judge", 1).replace("write_slot() { # place slot < file\n", "write_slot() { # place slot < file\n" + look % "write", 1))
+    both = f"{n.t}/dev/sda\n{n.t}/dev/sdb"
+    n.write("etc/feather/value", "two")
+    for words, want in (("save",), ["judge", both, "write", both, "write", both]), (("take", "sdb"), ["judge", both, "judge", both]), (("facts", "sdb"), ["judge", both]), (("forget",), ["judge", both] + ["write"] * 4):
+        n.write("held", "")
+        check(f"{words[0]}: the disks are held", (n.run(*words), n.text("held")), (0, "\n".join(want)))
     n.close()
 
 
@@ -1217,7 +1262,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, comes_late, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

@@ -108,9 +108,26 @@ read_slot() { # place slot > file. Past the cache, so that "save" checks what is
 	esac
 }
 header() { read_slot "$1" "$2" | head -n 1 | tr -d '\0' | head -c 200; } # place slot
+# A name such as sdb can belong to another disk a moment later, and that one is somebody's. As long as a disk is open, the kernel gives its name to nobody
+# else. So whoever may write opens all of them first, and only then looks whose they are
+hold() {
+	n=5
+	for d in $(bays); do
+		[ $n -le 7 ] && [ -e "/dev/$d" ] || continue
+		case $n in 5) command exec 5< "/dev/$d" ;; 6) command exec 6< "/dev/$d" ;; 7) command exec 7< "/dev/$d" ;; esac
+		n=$((n + 1))
+	done 2> /dev/null
+}
+# And once more for each write: open it, then it has to be the one that "judge" has seen in this run, and only what was opened is written
 write_slot() { # place slot < file
 	case $1 in
-	disk:*) dd of="/dev/${1#disk:}" bs=512 seek="$(disk_seek "$2")" conv=notrunc,fsync 2> /dev/null ;;
+	disk:*)
+		(
+			d=${1#disk:}
+			[ -e "/dev/$d" ] && exec 4<> "/dev/$d" || exit 1
+			echo "$judged" | grep -qxF "$(number_of "$d") own" || { echo "settings: $d is another disk now, nothing is written there" >&2; exit 1; }
+			dd bs=512 seek="$(disk_seek "$2")" conv=notrunc,fsync >&4 2> /dev/null
+		) ;;
 	mtd:*) dd of="/dev/mtdblock${1#mtd:}" bs=64k seek="$(mtd_seek "${1#mtd:}" "$2")" conv=fsync 2> /dev/null ;;
 	esac
 }
@@ -178,10 +195,12 @@ decide() { # disk
 }
 judge() {
 	for d in $(bays); do
+		seen=$(number_of "$d")
 		v=$(verdict "$d")
 		v=${v:-$(decide "$d")}
-		[ -z "$v" ] || echo "$(number_of "$d") $v"
+		[ -z "$v" ] || [ "$seen" != "$(number_of "$d")" ] || echo "$seen $v" # not if it was swapped meanwhile
 	done > $tmp/foreign
+	judged=$(cat $tmp/foreign)
 	for f in "$run"/alerts/foreign-*; do # of disks that are gone
 		grep -q "^${f##*foreign-} .* foreign" $tmp/foreign || rm -f "$f"
 	done
@@ -414,11 +433,11 @@ keep_facts() { # place slot: of a block that is about to be replaced
 		if [ -f disks-refused ] && [ ! -L disks-refused ] && { [ ! -e /etc/feather/disks-refused ] || [ "$(how_bad disks-refused)" -gt "$(how_bad /etc/feather/disks-refused)" ]; }; then
 			t=$(head -n 1 disks-refused | grep -xE '[0-9]{1,12}') && { echo "$t"; sed -n 2p disks-refused | grep -xE '[a-z]{1,20}'; } > /etc/feather/disks-refused
 		fi
-		# Disks that still have files which are nowhere else, "SERIAL TIME" and maybe "part", and those that were just being brought up to date: see
+		# Disks that still have files which are nowhere else, "SERIAL TIME" and maybe "part" or "whole", and those that were just being brought up to date: see
 		# "say_kept" and "note_catching" in "disks"
 		for f in kept-disks catching-up; do
 			[ -f $f ] && [ ! -L $f ] || continue
-			grep -E '^[A-Za-z0-9_-]+ [0-9]{1,12}( part)?$' $f | while read -r sn t; do
+			grep -E '^[A-Za-z0-9_-]+ [0-9]{1,12}( part| whole)?$' $f | while read -r sn t; do
 				grep -qs "^$sn " "/etc/feather/$f" || echo "$sn $t" >> "/etc/feather/$f"
 			done
 		done
@@ -623,7 +642,7 @@ limited() { # number place slot: "store", but nobody waits longer than a minute.
 	turns=$((${turns:-0} + 1))
 	mine=$run/forget.d/$turns # of its own: one that hangs may end while the next one is running
 	mkdir $mine && cp $tmp/out $mine/out || return 1
-	( (tmp=$mine; if store "$@"; then echo 0; else echo 1; fi > $mine/code; mv $mine/code $mine/stored) < /dev/null > /dev/null 2>&1 9>&- &)
+	( (tmp=$mine; if store "$@"; then echo 0; else echo 1; fi > $mine/code; mv $mine/code $mine/stored) < /dev/null > /dev/null 2>&1 5<&- 6<&- 7<&- 9>&- &)
 	i=0
 	while [ ! -e $mine/stored ]; do
 		[ $i -lt 300 ] || return 1 # five in a second
@@ -720,7 +739,7 @@ take() { # disks...
 	judge
 }
 
-c=${1:-}
+c=${1:-} judged=''
 [ $# -eq 0 ] || shift
 case $c:$# in
 load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9] | facts:[1-9])
@@ -737,6 +756,7 @@ load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9] | facts:[1-9])
 	rm -rf /run/feather/settings.tmp.d
 	mkdir $tmp || exit 1
 	me=$(cat $run/settings.mark 2> /dev/null)
+	case $c in save | take | forget | facts) hold ;; esac
 	$c "$@"
 	code=$?
 	rm -rf /run/feather/settings.tmp.d
