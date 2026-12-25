@@ -282,11 +282,12 @@ def copy():
     assert before[f"{home}/Files/deep/big"] == os.stat(f"{home}/Files/deep/big").st_ino, "copied again without a reason"
     assert len(s.older("KINGSTON")) == was + 1 and ("deep/new", b"new") in s.older("KINGSTON")
     # A large one with a change at its end. And somebody has worked with the copy on the NAS: that is kept as well
-    put(f"{a}/deep/big", big[:-1] + b"!", 1_700_000_900)
+    other = big[:-1] + bytes([big[-1] ^ 1])  # certainly not the same
+    put(f"{a}/deep/big", other, 1_700_000_900)
     put(f"{home}/Files/deep/new", b"written on the NAS", 1_700_000_901)
     j = s.copy(one)
     assert counts(j)[:2] == (0, 2) and {("deep/big", big), ("deep/new", b"written on the NAS")} <= set(s.older("KINGSTON")), j
-    assert open(f"{home}/Files/deep/big", "rb").read() == big[:-1] + b"!"
+    assert open(f"{home}/Files/deep/big", "rb").read() == other
     # Deleted on the NAS: it comes again
     os.unlink(f"{home}/Files/deep/new")
     assert counts(s.copy(one))[:2] == (1, 0)
