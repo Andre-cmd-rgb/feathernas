@@ -16,6 +16,7 @@ from impacket import smb3
 from impacket import smb3structs as s3
 
 EXCLUSIVE, UNLOCK, NOW = 2, 4, 0x10
+PENDING = 0x103
 
 
 class Client:
@@ -79,7 +80,10 @@ def locks(*who):
         cancelled = None
     time.sleep(0.5)
     a.lock(fa, UNLOCK)
-    return {"has": has, "wait": waits, "cancelled": cancelled, "unlock": a.answer()[0], "next": c.answer()[0]}
+    given = c.answer()[0]
+    while given == PENDING:  # it was woken by the cancelled one, and had to go on waiting
+        given = c.answer()[0]
+    return {"has": has, "wait": waits, "cancelled": cancelled, "unlock": a.answer()[0], "next": given}
 
 
 def sessions(port, user, password, _share):
