@@ -93,6 +93,11 @@ fn base64(d: &[u8]) -> String {
     o
 }
 
+/// Each has a folder of its own. If Transmission does not say where, that is no reason to move anything
+fn in_its_folder(t: &Json, id: &str) -> bool {
+    t.get("download_dir").as_str().is_none_or(|d| d.strip_prefix("/files/") == Some(id))
+}
+
 /// Status, the session of Transmission if it names one, and the body
 fn parse(b: &[u8]) -> Option<(u16, Option<String>, &[u8])> {
     let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -284,6 +289,11 @@ impl NasLoads {
     /// What the next step for this one is. True if there is still something to do
     fn step(&self, app: &Arc<App>, t: &Json, e: &Entry, after: After) -> bool {
         match e.stage {
+            // Transmission writes down late where something goes, and a power cut was quicker. What it has there comes along
+            Stage::Loading if !in_its_folder(t, &e.id) => {
+                let _ = self.settle(&e.id, true);
+                true
+            }
             Stage::Loading if number(t, "error") == 3 => {
                 // Somebody has made room. Anything else waits for the owner
                 let room = || crate::sys::free(&self.root.join("srv/data")).is_some_and(|f| f > number(t, "left_until_done") + RESERVE);
@@ -405,14 +415,14 @@ impl NasLoads {
     fn adopt(&self, app: &App, id: &str, ours: &Json) {
         let text = |k: &str| ours.get("set").get(k).as_str().unwrap_or("").to_string();
         if self.tell(app, Do::Add { id: id.into(), share: text("share"), path: text("path"), link: String::new() }) {
-            let _ = self.settle(id);
+            let _ = self.settle(id, true);
         }
     }
 
     /// Gives a new one its own folder and lets it go
-    fn settle(&self, id: &str) -> Res<()> {
+    fn settle(&self, id: &str, files: bool) -> Res<()> {
         let ids = || Json::Arr(vec![Json::str(id)]);
-        self.rpc("torrent_set_location", obj! { "ids": ids(), "location": Json::Str(format!("/files/{id}")), "move": Json::Bool(false) })?;
+        self.rpc("torrent_set_location", obj! { "ids": ids(), "location": Json::Str(format!("/files/{id}")), "move": Json::Bool(files) })?;
         self.for_one("torrent_start", id)
     }
 
@@ -467,7 +477,7 @@ impl NasLoads {
             let _ = self.drop_one(&id);
             return Err(e);
         }
-        self.settle(&id)?;
+        self.settle(&id, false)?;
         Ok((String::new(), Some(id)))
     }
 
@@ -600,6 +610,15 @@ mod tests {
         assert_eq!(ask(), (200, 400, None));
         assert!(there());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_for_each() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        for (dir, yes) in [(format!("/files/{id}"), true), ("/files/new".into(), false), ("/files".into(), false), (format!("/files/{id}/x"), false)] {
+            assert_eq!(in_its_folder(&obj! { "download_dir": Json::str(&dir) }, id), yes, "{dir}");
+        }
+        assert!(in_its_folder(&Json::Null, id));
     }
 
     #[test]
