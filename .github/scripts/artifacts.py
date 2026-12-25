@@ -28,11 +28,16 @@ def ask(url):
     return urllib.request.build_opener(Stay).open(q, timeout=60)
 
 
-def get(name, folder, count):
+def find(name):
+    """All with this name, the newest first"""
     rows = json.load(ask(f"{API}/actions/artifacts?per_page=100&name={urllib.parse.quote(name)}"))["artifacts"]
     ours = [a for a in rows if not a["expired"] and a["name"] == name and a["workflow_run"]["head_repository_id"] == a["workflow_run"]["repository_id"]]
+    return sorted(ours, key=lambda a: a["created_at"], reverse=True)
+
+
+def get(name, folder, count):
     done = 0
-    for a in sorted(ours, key=lambda a: a["created_at"], reverse=True)[:count]:
+    for a in find(name)[:count]:
         try:
             ask(a["archive_download_url"])
             continue
