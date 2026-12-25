@@ -436,8 +436,8 @@ fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<S
         return Ok(String::new());
     }
     let (account, _) = owner(env)?;
-    job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
-        let mut done = Emptied { account, ruled, ..Emptied::default() };
+    job::start(env, "bin", "Emptying the recycle bin", move |env, _| {
+        let mut done = Emptied { account, ruled, asked: Asked::read(env), ..Emptied::default() };
         // One that cannot be read does not stop the others
         let (mut r, mut about) = (Ok(()), vec![]);
         for (name, p) in &bins {
@@ -449,6 +449,8 @@ fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<S
         }
         r.map_err(|e| failed("recycle bin", &e))?;
         let (n, left) = (done.files, bins.iter().any(|b| fs::read_dir(&b.1).is_ok_and(|mut d| d.next().is_some())));
+        // Also if nothing is left: an old yes from another tab must not find an old question
+        done.ask.write(env)?;
         if !done.with_rules.is_empty() {
             let (which, ask) = done.question();
             return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "bins": Json::Arr(about) }));
@@ -507,7 +509,7 @@ fn renew_all(dir: &Path, depth: u32, account: u32, up: Option<marks::Event>) -> 
             continue;
         } else if m.is_dir() && depth > 0 {
             renew_all(&p, depth - 1, account, event)?;
-        } else if m.is_file() {
+        } else {
             renew_file(&f, name.as_bytes(), &p, event)?;
         }
     }
@@ -523,7 +525,10 @@ fn renew_file(dir: &fs::File, name: &[u8], p: &Path, event: Option<marks::Event>
     use std::os::unix::fs::OpenOptionsExt;
     let s = stat_open(&fs::File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(p)?)?;
     let (who, day) = marks::deleted(marks::get(dir, name), &s, event);
-    renew(p)?;
+    // A link gets the time of now with its note
+    if s.is_file() {
+        renew(p)?;
+    }
     // A day from a clock that was wrong is none
     let day = if day < CLOCK_IS_RIGHT as i64 { 0 } else { day.try_into().unwrap_or(0) };
     // Without a name as well: from here on it is known how long it has been here
@@ -537,6 +542,23 @@ fn is_new(dir: &Path) -> bool {
     let Ok((f, _)) = hold(dir) else { return false };
     let Ok(s) = stat_open(&f) else { return false };
     marks::get(&f, b"").filter(|m| m.counts(&s)).is_none_or(|m| m.day == m.at)
+}
+
+/// Whether the tidying has seen this folder before that time
+#[cfg(target_os = "linux")]
+fn seen_before(dir: &Path, time: u64) -> bool {
+    let Ok((f, _)) = hold(dir) else { return false };
+    marks::get(&f, b"").is_some_and(|m| u64::from(m.at) <= time && stat_open(&f).is_ok_and(|s| m.counts(&s)))
+}
+
+/// An empty folder with rules of its own is not looked into. Its days begin with this note
+#[cfg(target_os = "linux")]
+fn note_empty(dir: &Path) {
+    let Ok((f, here)) = hold(dir) else { return };
+    let known = stat_open(&f).is_ok_and(|s| marks::get(&f, b"").is_some_and(|m| m.counts(&s)));
+    if !known && fs::read_dir(here).is_ok_and(|mut d| d.next().is_none()) {
+        let _ = marks::set(&f, b"", Some(marks::Mark { who: 0, day: 0, at: marks::seconds() }));
+    }
 }
 
 /// Whether somebody has noted when this file came here, or the tidying itself
@@ -564,9 +586,56 @@ pub enum Ruled {
     Stay,
     /// Deleted like all the rest
     Too,
-    /// Nothing else is deleted. For a yes to the question about them: it may come hours later, and what was deleted since then
-    /// was not part of it
+    /// Only those in `asked` that nobody has changed since, and in them only what was there at that time. For a yes to the question
+    /// about them: it may come hours later, and what was deleted since then was not part of it
     Only,
+}
+
+/// The folders with rules that the last question was about: their numbers on the disk, and when they were asked about, in nanoseconds.
+/// It is only in memory: after a restart the question comes once more
+#[derive(Default)]
+pub struct Asked(Vec<(u64, u64, i64)>);
+
+const ASKED: &str = "/run/feather/bin-asked";
+
+/// The clock, and when the NAS started by that clock. If the second one has changed, somebody has set the clock
+fn times(env: &Env) -> (i64, i64) {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
+    (wall, wall / 1_000_000_000 - i64::try_from(env.uptime()).unwrap_or(0))
+}
+
+impl Asked {
+    /// Nothing if the clock was set since then: no time on the disk could be compared with the question
+    fn read(env: &Env) -> Asked {
+        let text = env.read(ASKED).unwrap_or_default();
+        let mut l = text.lines();
+        let start: Option<i64> = l.next().and_then(|a| a.parse().ok());
+        if start.is_none_or(|s| s.abs_diff(times(env).1) > 2) {
+            return Asked::default();
+        }
+        let one = |l: &str| {
+            let mut w = l.split(' ');
+            Some((w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?))
+        };
+        Asked(l.filter_map(one).collect())
+    }
+
+    fn write(&self, env: &Env) -> Res<()> {
+        let all: String = self.0.iter().map(|(d, i, at)| format!("{d} {i} {at}\n")).collect();
+        env.write(ASKED, &format!("{}\n{all}", times(env).1), 0o600, None)
+    }
+}
+
+/// Number on the disk, and when it was changed or moved for the last time
+#[cfg(unix)]
+fn id(m: &fs::Metadata) -> (u64, u64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino(), m.ctime() * 1_000_000_000 + m.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn id(_: &fs::Metadata) -> (u64, u64, i64) {
+    (0, 0, i64::MAX)
 }
 
 /// What `empty` may do and has done
@@ -575,16 +644,28 @@ pub struct Emptied {
     /// User that owns all shared files
     pub account: u32,
     pub ruled: Ruled,
-    /// Now in a folder with rules
-    pub inside: bool,
+    pub asked: Asked,
+    /// Now in a folder with rules, and when the question about it was asked
+    pub inside: Option<i64>,
     /// Files and folders
     pub gone: u64,
     pub files: u64,
     /// These are still there
     pub with_rules: Vec<String>,
+    /// For the next question
+    pub ask: Asked,
 }
 
 impl Emptied {
+    /// Stays, and the next question names it
+    #[cfg(unix)]
+    fn stays(&mut self, name: &std::ffi::OsStr, m: &fs::Metadata) {
+        let (dev, ino, _) = id(m);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos().try_into().unwrap_or(0));
+        self.ask.0.push((dev, ino, now));
+        self.with_rules.push(name.to_string_lossy().into_owned());
+    }
+
     /// A sentence that says what is left, and the question for the page
     fn question(&self) -> (String, String) {
         const SHOWN: usize = 5;
@@ -616,17 +697,24 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     let (_held, here) = hold(dir)?;
     // The open folder, not its name: that may belong to another one by now
     #[cfg(unix)]
-    let own = has_rules(&_held.metadata()?, done.account);
+    let m = _held.metadata()?;
+    #[cfg(unix)]
+    let own = has_rules(&m, done.account);
     #[cfg(not(unix))]
     let own = false;
-    if own && done.ruled == Ruled::Stay {
-        done.with_rules.push(dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        return Ok(());
+    let only = done.ruled == Ruled::Only;
+    let around = done.inside;
+    if own && around.is_none() {
+        let (dev, ino, changed) = id(&m);
+        let asked = done.asked.0.iter().find(|a| (a.0, a.1) == (dev, ino) && changed < a.2).map(|a| a.2);
+        #[cfg(unix)]
+        if done.ruled == Ruled::Stay || only && asked.is_none() {
+            done.stays(dir.file_name().unwrap_or_default(), &m);
+            return Ok(());
+        }
+        done.inside = asked.or(Some(i64::MAX));
     }
     let all = fs::read_dir(&here)?;
-    let around = done.inside;
-    done.inside |= own;
-    let only = done.ruled == Ruled::Only;
     for e in all.flatten() {
         if job::stopped() {
             done.inside = around;
@@ -634,6 +722,10 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         }
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        // It came here after the question
+        if only && done.inside.is_some_and(|at| id(&m).2 >= at) {
+            continue;
+        }
         if m.is_dir() {
             #[cfg(target_os = "linux")]
             if older.is_some() && depth > 0 && !has_rules(&m, done.account) && is_new(&p) && renew_all(&p, depth - 1, done.account, None).is_err() {
@@ -646,18 +738,27 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
             #[cfg(unix)]
             let own = has_rules(&m, done.account);
             // An empty folder that somebody has deleted is a thing of its own
-            if only && !done.inside && !own && done.gone == before {
+            if only && done.inside.is_none() && !own && done.gone == before {
+                continue;
+            }
+            // Also an empty folder is something that somebody may want back
+            #[cfg(target_os = "linux")]
+            if older.is_some_and(|o| !seen_before(&p, o)) {
+                note_empty(&p);
                 continue;
             }
             // Fails if something is left inside, which is right
             match fs::remove_dir(&p) {
                 Ok(()) => done.gone += 1,
-                Err(_) if only && own => done.with_rules.push(e.file_name().to_string_lossy().into_owned()),
+                #[cfg(unix)]
+                Err(_) if only && own && done.inside.is_none() && !done.ask.0.iter().any(|a| (a.0, a.1) == (id(&m).0, id(&m).1)) => {
+                    done.stays(&e.file_name(), &m);
+                }
                 Err(_) => {}
             }
             continue;
         }
-        if only && !done.inside {
+        if only && done.inside.is_none() {
             continue;
         }
         // Moving a file into the bin sets its change time
@@ -669,7 +770,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let noted = true;
         // What is unsure stays, and its 30 days begin now
         #[cfg(unix)]
-        if older.is_some() && (ctime < CLOCK_IS_RIGHT || !noted) && m.is_file() {
+        if older.is_some() && (ctime < CLOCK_IS_RIGHT || !noted) {
             #[cfg(target_os = "linux")]
             let _ = renew_file(&_held, std::os::unix::ffi::OsStrExt::as_bytes(&*e.file_name()), &p, None);
             #[cfg(not(target_os = "linux"))]

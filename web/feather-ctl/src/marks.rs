@@ -85,6 +85,8 @@ pub struct Event {
 /// What has happened to this folder. `up`: the same for the one it is in
 pub fn event(own: Option<Mark>, s: &Stat, up: Option<Event>) -> Option<Event> {
     let mine = match own.filter(|m| m.counts(s)) {
+        // The tidying has seen it, no more. That says nothing about the things in it, which have notes of their own
+        Some(m) if m.who == 0 && m.day == 0 => None,
         Some(m) => Some(Event { who: m.who, day: m.day.into(), since: if m.day > 0 { m.day } else { m.at }.into() }),
         // Only a move changes the one time and not the other. Nobody has noted who that was
         None => (s.changed > s.time).then_some(Event { who: 0, day: s.changed.0, since: s.changed.0 }),
@@ -184,6 +186,10 @@ pub fn is_gone() -> bool {
 
 static LINK: OnceLock<Mutex<Link>> = OnceLock::new();
 
+fn is_late(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
 /// Starts it. Before the file helper gives its own rights away
 pub fn start(env: &crate::env::Env) -> io::Result<()> {
     let (mine, theirs) = UnixStream::pair()?;
@@ -197,8 +203,10 @@ pub fn start(env: &crate::env::Env) -> io::Result<()> {
     let mut link = Link { s: mine, count: 0, owes: false, worked: false };
     // Whether it works here at all
     let r = link.ask(&Dir::top(Path::new("/"))?, GET, Mark::default(), &[b"."]).map(drop);
-    link.worked = r.is_ok();
-    GONE.store(r.is_err(), Relaxed);
+    // One that is only slow, because everything starts at the same time, still answers later
+    link.owes = r.as_ref().is_err_and(is_late);
+    link.worked = r.is_ok() || link.owes;
+    GONE.store(!link.worked, Relaxed);
     let _ = LINK.set(Mutex::new(link));
     r
 }
@@ -287,7 +295,7 @@ fn ask(d: &Dir, word: u8, m: Mark, names: &[&[u8]]) -> Vec<Option<Mark>> {
             break;
         }
         let r = link.ask(d, word, m, some);
-        link.owes = r.as_ref().is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        link.owes = r.as_ref().is_err_and(is_late);
         match r {
             Ok(a) => {
                 link.worked = true;
@@ -368,6 +376,9 @@ mod tests {
         // After the tidying: every file has a mark of its own with the right day
         let spread = event(mark(7, T, T + DAY), &dir(T + DAY, T + DAY + 5), None);
         assert_eq!(deleted(mark(7, T, T + DAY), &file(T + DAY), spread), (7, T));
+        // An ordinary place that the tidying has seen: a second after its files, because there are many of them
+        assert_eq!(event(mark(0, 0, T + DAY + 1), &dir(T + DAY + 1, T + DAY + 6), None), None);
+        assert_eq!(event(mark(0, 0, T + DAY + 1), &dir(T + DAY + 1, T + DAY + 6), e), e);
         // The day is not known
         assert_eq!(deleted(mark(7, 0, T), &file(T), event(mark(7, 0, T), &dir(T, T + 5), None)), (7, 0));
     }

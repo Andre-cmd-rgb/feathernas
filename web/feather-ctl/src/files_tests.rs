@@ -600,6 +600,29 @@ fn the_tidying_keeps_who_and_when() {
     let before = fs::metadata(bin("Old/in/1")).unwrap().ctime_nsec();
     tidy();
     assert_eq!(fs::metadata(bin("Old/in/1")).unwrap().ctime_nsec(), before);
+    // Many files need longer than a second, so the folder around them gets its note later than they do. That is no news about them
+    n.put("Photos/Place/1", "x");
+    n.ask(&Ask { flag: 1, number: 7, names: vec![b"1".to_vec()], ..ask(Word::Delete, "Photos", "Place") }).1.unwrap();
+    tidy();
+    let day = seen("Place/1").unwrap();
+    assert_eq!(day.0, 7);
+    let f = fs::File::open(bin("Place")).unwrap();
+    marks::set(&f, b"", Some(Mark { who: 0, day: 0, at: marks::seconds() + 2 })).unwrap();
+    assert_eq!(seen("Place/1"), Some(day));
+    // A link and an empty folder wait as long as files do
+    n.put("Photos/Mixed/1", "x");
+    fs::create_dir(n.at("Photos/Mixed/empty")).unwrap();
+    std::os::unix::fs::symlink("1", n.at("Photos/Mixed/link")).unwrap();
+    n.ask(&Ask { flag: 1, number: 7, names: vec![b"Mixed".to_vec()], ..ask(Word::Delete, "Photos", "") }).1.unwrap();
+    // One with rules of its own as well
+    fs::create_dir(bin("Ruled")).unwrap();
+    std::os::unix::fs::chown(bin("Ruled"), Some(1234), None).unwrap();
+    for _ in 0..2 {
+        tidy();
+        assert!(bin("Mixed/empty").is_dir() && fs::symlink_metadata(bin("Mixed/link")).is_ok() && bin("Ruled").is_dir());
+    }
+    crate::ops::empty(&bin(""), Some(u64::from(marks::seconds()) + 9), 100, &mut crate::ops::Emptied { account: 0, ..Default::default() }).unwrap();
+    assert!(!bin("Mixed").exists() && !bin("Ruled").exists(), "and then they go");
     // Something is put into a folder before the first tidying: what was in it still waits its 30 days
     n.put("Photos/New/1", "x");
     n.ask(&Ask { flag: 1, number: 7, names: vec![b"New".to_vec()], ..ask(Word::Delete, "Photos", "") }).1.unwrap();

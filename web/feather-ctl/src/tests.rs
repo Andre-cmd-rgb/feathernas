@@ -1673,7 +1673,8 @@ mod with_programs {
         };
         let (bin, tidy) = (t.0.path("/bin"), |l| clean(Some(l)));
         // Nobody has noted when these came here. An older version may have put them there a moment ago
-        assert_eq!(tidy(limit), 1, "only the link");
+        assert_eq!(tidy(limit), 0);
+        assert!(fs::symlink_metadata(bin.join("holiday/link")).is_ok(), "a link is something that somebody may want back, too");
         for f in ["old.txt", "kept/old.txt", "d/old.txt", "d/new.txt", "holiday/deep/photo"] {
             assert!(bin.join(f).exists(), "{f}");
         }
@@ -1685,7 +1686,7 @@ mod with_programs {
         t.put("/bin/d/noted.txt", "x");
         crate::marks::set(&fs::File::open(bin.join("d")).unwrap(), b"noted.txt", Some(crate::marks::Mark::now(7))).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2100));
-        assert_eq!(tidy(crate::env::now() - 1), 6);
+        assert_eq!(tidy(crate::env::now() - 1), 7);
         assert!(!bin.join("holiday").exists() && !bin.join("old.txt").exists() && !bin.join("d/noted.txt").exists() && bin.join("d/late.txt").exists());
     }
 

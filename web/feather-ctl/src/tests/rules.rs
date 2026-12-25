@@ -459,28 +459,49 @@ fn a_yes_is_only_for_what_was_asked() {
     put("Photos/Screenshots/c", false);
     put("Docs/Secret/d", true);
     let bins = || t.json("job").get("result").get("bins").items().iter().map(|b| b.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // The time since the start goes on, as it does on a NAS
+    let run = |words: &str| {
+        t.put("/proc/uptime", &fs::read_to_string("/proc/uptime").unwrap());
+        t.run(words, "").unwrap()
+    };
     // Only one of them, by its own window
-    t.run("share|empty-bin|Films", "").unwrap();
+    run("share|empty-bin|Films");
     assert_eq!(bins(), ["Films"]);
     // Somebody else deletes things before the yes comes
     put("Films/new.txt", false);
     put("Films/Trip/new.txt", false);
     fs::create_dir(at("Films/Empty")).unwrap();
     chown(at("Films/Empty"), Some(FILES), Some(FILES)).unwrap();
-    assert_eq!(t.run("bin|empty|sure|Films", "").unwrap(), "2 files deleted from the recycle bin.");
+    // Also a folder with rules of its own: nobody has read its name in the question
+    put("Films/Taxes/t", true);
+    assert_eq!(run("bin|empty|sure|Films"), "2 files deleted from the recycle bin. Taxes has rules of its own and is still there.");
+    assert_eq!(bins(), ["Films"], "so there is another question");
+    assert!(at("Films/Taxes/t").exists());
+    // One that has changed since the question, too
+    fs::write(at("Films/Taxes/more"), "x").unwrap();
+    assert!(run("bin|empty|sure|Films").starts_with("0 files deleted") && at("Films/Taxes/t").exists());
+    // The clock was set since the question: no time tells any more what came later
+    t.put("/proc/uptime", "5.0 1.0\n");
+    assert!(t.run("bin|empty|sure|Films", "").unwrap().starts_with("0 files deleted") && at("Films/Taxes/t").exists());
+    run("bin|empty|sure|Films");
+    assert_eq!(run("bin|empty|sure|Films"), "2 files deleted from the recycle bin.");
+    // Nobody has asked: an old yes from another tab
+    put("Films/Late/l", true);
+    assert!(run("bin|empty|sure|Films").starts_with("0 files deleted") && at("Films/Late/l").exists());
+    assert_eq!(run("bin|empty|sure|Films"), "1 file deleted from the recycle bin.");
     assert!(!at("Films/Private").exists() && !at("Films/Around").exists());
     assert!(at("Films/new.txt").exists() && at("Films/Trip/new.txt").exists() && at("Films/Empty").exists(), "nobody was asked about these");
     assert!(at("Photos/Screenshots/c").exists() && at("Docs/Secret/d").exists(), "nor about the other folders");
     // All of them: only those that have such a folder are named
     put("Films/Private/a", true);
-    t.run("bin|empty", "").unwrap();
+    run("bin|empty");
     let mut b = bins();
     b.sort();
     assert_eq!(b, ["Docs", "Films"]);
     assert!(!at("Photos/Screenshots").exists() && !at("Films/new.txt").exists());
     // One that is not there: nothing is touched
     assert!(t.run("bin|empty|sure|Films|Gone", "").is_err() && at("Films/Private/a").exists());
-    assert_eq!(t.run("bin|empty|sure|Films|Docs", "").unwrap(), "2 files deleted from the recycle bin.");
+    assert_eq!(run("bin|empty|sure|Films|Docs"), "2 files deleted from the recycle bin.");
     assert!(!at("Films/Private").exists() && !at("Docs/Secret").exists());
 }
 
