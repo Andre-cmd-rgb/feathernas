@@ -192,7 +192,8 @@ class Lab:
             self.put(os.path.join(self.part, "inroom"), "/usr/bin/inroom", 755)
             self.put(os.path.join(self.part, "sign.pub"), "/etc/feather-update.pub", 644)
         # Its own daily question for updates would be a packet that nobody here has sent
-        self.n.sh(": > /etc/feather-update.url")
+        # It stays off over a restart as well: right after a start it could be faster than we are
+        self.n.sh(": > /etc/feather-update.url; [ -e /etc/feather/update.conf ] || { echo 'url = http://127.0.0.1:9/' > /etc/feather/update.conf; /usr/lib/feather/settings save; }", seconds=120)
         self.n.sh(f"mkdir -p {BOX}; mount -t tmpfs -o nosuid box {BOX}; mkdir -p " + " ".join(f"{BOX}/{d}" for d in ("bin", "etc", "dev", "state", "in", "out"))
                   # Without /dev/random it asks no tracker with http
                   + "".join(f"; mknod -m 666 {BOX}/dev/{d} c 1 {n}" for d, n in (("null", 3), ("random", 8), ("urandom", 9))))
@@ -975,8 +976,9 @@ def way_while_it_loads(l):
     if l.hole:
         l.n.sh(f"mkdir -p {HOME_OF}/open/state {HOME_OF}/open/files; chown 902:902 {HOME_OF}/open/state")  # somebody has used the other way once
     refused(l, "vpn way open sure")
-    l.n.sh(f"touch /run/go-on; mv {part}.real {part}")
+    l.n.sh("touch /run/go-on")
     T.check(l.n.wait(l.running, 200, 1), f"does not start: {l.why()}")
+    l.n.sh(f"mv {part}.real {part}")
     T.check(l.hole or l.n.sh("cat /etc/feather/torrents.network") == "vpn", "the way has changed")
     l.flows(400)
     l.silent("the way was to be changed while it was unpacked")
@@ -992,12 +994,12 @@ def way_at_the_start(l):
     paused(l, nft, f'[ "$*" = "-f -" ] || exec {nft}.real "$@"\nt=$(cat)\ncase $t in *"goto torrents"*) halt ;; esac\nprintf "%s\\n" "$t" | {nft}.real -f -')
     on(l)
     refused(l, "vpn way vpn")
-    l.n.sh(f"touch /run/go-on; mv {nft}.real {nft}")
+    l.n.sh("touch /run/go-on")
+    T.check(l.n.wait(l.running, 100, 1), f"does not start: {l.why()}")
+    l.n.sh(f"mv {nft}.real {nft}")
     if l.hole:
-        T.check(l.n.wait(l.running, 100, 1), l.why())
         time.sleep(40 * SLOW)
         l.silent("the VPN was chosen at the last moment")
-    T.check(l.n.wait(l.running, 100, 1), f"does not start: {l.why()}")
     T.check(l.n.sh("cat /etc/feather/torrents.network") == "open" and "goto torrents" in l.n.sh("nft list table ip torrents"), "the way or its rules have changed")
     l.end()
     l.ctl("vpn way vpn")
