@@ -3476,6 +3476,36 @@ def moving(s):
     check("192.168.77" not in left, f"left from the other network: {left}")
 
 
+@test("A PC asks before the NAS has an address for it, and then only listens: it hears of that address and does not lose it")
+def early_question(s):
+    n = s.mirror()
+    near = n.near
+    mine, pc = ("192.168.77.20", "192.168.77.9"), ("169.254.100.100", "169.254.7.7")
+    arrives(n, *mine, replug(n, [emu.Router(mine[0], "192.168.77.1")]))
+    since = replug(n, [])
+    time.sleep(5)
+    start = len(near.udp)
+    ask_name(near, pc[1])
+    time.sleep(1)
+    addresses = lambda a: sorted((x for x in (mine[0], pc[0]) if emu.ip4(x) in a), key=lambda x: a.index(emu.ip4(x)))
+    check([addresses(a) for a in name_answers(near, start)] == [[mine[0]]], "the NAS has the address for a PC already, this test proves nothing")
+    check(n.wait(lambda: near.who_has(*pc, 1), 60, 0), "no address for a PC")
+    note("Asked 5 s after the cable was in, the address for a PC is there after", f"{time.time() - since:.0f} s")
+    # The name service repeats itself in the first seconds, and then every 118 s, so that nobody has a reason to ask again
+    start, heard = len(near.udp), []
+    for second in range(250):
+        time.sleep(1)
+        heard += [(second + 1, addresses(a)) for a in name_answers(near, start)[len(heard):]]
+    heard = [(when, x) for when, x in heard if x]
+    check(any(when < 15 for when, _ in heard) and any(100 < when < 140 for when, _ in heard) and heard[-1][0] > 200, f"not repeated twice, this test proves nothing: {heard}")
+    # For those with a normal address, who hear this as well, theirs is the first
+    check(all(x == [mine[0], pc[0]] for _, x in heard), f"what a PC hears that has asked too early: {heard}")
+    for asks, want in (pc[1], [pc[0], mine[0]]), (mine[1], [mine[0]]):
+        start = len(near.udp)
+        ask_name(near, asks)
+        check(n.wait(lambda: name_answers(near, start), 5, 0.2) and addresses(name_answers(near, start)[0]) == want, f"the answer for {asks}: {[addresses(a) for a in name_answers(near, start)]}")
+
+
 @test("Straight at a PC without any lease: a flickering cable does not take the address away")
 def straight(s):
     n = s.mirror()

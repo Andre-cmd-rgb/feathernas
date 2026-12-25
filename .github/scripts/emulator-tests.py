@@ -140,6 +140,7 @@ TESTS = {
     "fixed": (257, "network settings web"),
     "copy_flicker": (120, "network shares"),
     "moving": (260, "network shares web"),
+    "early_question": (300, "network shares web"),
     "straight": (240, "network shares web"),
     "two_routers": (200, "network shares web"),
     "slow_routers": (300, "network shares web"),
