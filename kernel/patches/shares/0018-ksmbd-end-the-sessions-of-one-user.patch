@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 04:00:00 +0100
+Subject: [PATCH] ksmbd: end the sessions of one user
+
+A session keeps the account and the rights that it began with. So somebody
+who was removed, or has a new password or fewer rights, can go on reading
+and writing for as long as the connection holds. The only way to stop them
+was to kill the server, and with it the copies of everybody else. Nothing
+outside the kernel can tell which connection belongs to whom.
+
+Add /sys/class/ksmbd-control/end_sessions. Whoever writes a name there
+resets the connections of this user, and waits until their last request is
+done and their files are closed. Reset, not shut down: the send queue can
+hold megabytes that the client would still get.
+
+A new list has all sessions with a user, from the login until the session is
+destroyed. The tables are no good for this: their locks can be held while
+somebody waits for a request. So the connections are reset at once, also if a
+request hangs. The writer waits for it for six seconds, and then gets an
+error.
+
+A sign-in can have the old account from ksmbd.mountd already, but not have
+given it to its session yet. It notices that sessions were ended in the
+meantime, and asks again. Sessions that begin later have the new account and
+are left alone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  14 +++
+ fs/smb/server/connection.c              |  13 +++
+ fs/smb/server/connection.h              |   2 +
+ fs/smb/server/mgmt/user_session.c       | 124 ++++++++++++++++++++++++
+ fs/smb/server/mgmt/user_session.h       |  10 ++
+ fs/smb/server/server.c                  |  18 ++++
+ fs/smb/server/smb2pdu.c                 |  19 +++-
+ fs/smb/server/transport_tcp.c           |   7 ++
+ 8 files changed, 204 insertions(+), 3 deletions(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 48855e8..4a4ae38 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -235,6 +235,20 @@ Shutdown KSMBD
+ 1. kill user and kernel space daemon
+ 	# sudo ksmbd.control -s
+ 
++End the sessions of one user
++============================
++
++ksmbd asks for an account and its rights only when a session or a tree connect
++begins.  After a user was removed, has a new password or fewer rights, tell
++ksmbd.mountd, wait until it has read its files, and then write the name:
++
++	# echo NAME > /sys/class/ksmbd-control/end_sessions
++
++All connections with a session of this user are reset.  When the write returns
++without an error, none of their requests is in progress any more and their files
++are closed.  Other connections do not notice.  ETIMEDOUT means that all
++connections are reset, but a request still hangs after six seconds.
++
+ How to turn debug print on
+ ==========================
+ 
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index e8739b4..732a58a 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -313,6 +313,19 @@ void ksmbd_conn_abort(struct ksmbd_conn *conn)
+ 		conn->transport->ops->shutdown(conn->transport);
+ }
+ 
++/**
++ * ksmbd_conn_reset() - end a connection, and throw away what is still to be sent
++ * @conn:	connection, the caller has a reference
++ *
++ * Requests that are being processed go on until their end.
++ */
++void ksmbd_conn_reset(struct ksmbd_conn *conn)
++{
++	ksmbd_conn_abort(conn);
++	if (conn->transport->ops->abort)
++		conn->transport->ops->abort(conn->transport);
++}
++
+ void ksmbd_conn_wait_idle(struct ksmbd_conn *conn)
+ {
+ 	wait_event(conn->req_running_q, atomic_read(&conn->req_running) < 2);
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+index d6c1168..d44d8b8 100644
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -132,6 +132,7 @@ struct ksmbd_conn_ops {
+ struct ksmbd_transport_ops {
+ 	int (*prepare)(struct ksmbd_transport *t);
+ 	void (*disconnect)(struct ksmbd_transport *t);
++	void (*abort)(struct ksmbd_transport *t);
+ 	void (*shutdown)(struct ksmbd_transport *t);
+ 	int (*read)(struct ksmbd_transport *t, char *buf,
+ 		    unsigned int size, int max_retries);
+@@ -171,6 +172,7 @@ void ksmbd_conn_free(struct ksmbd_conn *conn);
+ struct ksmbd_conn *ksmbd_conn_get(struct ksmbd_conn *conn);
+ void ksmbd_conn_put(struct ksmbd_conn *conn);
+ void ksmbd_conn_abort(struct ksmbd_conn *conn);
++void ksmbd_conn_reset(struct ksmbd_conn *conn);
+ int ksmbd_conn_wq_init(void);
+ void ksmbd_conn_wq_destroy(void);
+ bool ksmbd_conn_lookup_dialect(struct ksmbd_conn *c);
+diff --git a/fs/smb/server/mgmt/user_session.c b/fs/smb/server/mgmt/user_session.c
+index 3e94ed5..9a04d48 100644
+--- a/fs/smb/server/mgmt/user_session.c
++++ b/fs/smb/server/mgmt/user_session.c
+@@ -22,6 +22,19 @@ static DEFINE_IDA(session_ida);
+ static DEFINE_HASHTABLE(sessions_table, SESSION_HASH_BITS);
+ static DECLARE_RWSEM(sessions_table_lock);
+ 
++/*
++ * All sessions that have a user.  A list of its own, because the locks of the
++ * tables can be held for a long time while somebody waits for a request.
++ * Nobody waits for a request or for ksmbd.mountd with this lock.
++ */
++static LIST_HEAD(logins);
++static DEFINE_MUTEX(logins_lock);
++/* How often sessions were ended */
++static unsigned int logins_ended;
++
++/* Longer than the delay after a wrong password */
++#define SESSIONS_END_TIMEOUT	(6 * HZ)
++
+ struct ksmbd_session_rpc {
+ 	int			id;
+ 	unsigned int		method;
+@@ -156,6 +169,115 @@ int ksmbd_session_rpc_method(struct ksmbd_session *sess, int id)
+ 	return entry ? entry->method : 0;
+ }
+ 
++/**
++ * ksmbd_login_begin() - call it before ksmbd.mountd is asked for an account
++ *
++ * Return:	for ksmbd_login_done()
++ */
++unsigned int ksmbd_login_begin(void)
++{
++	unsigned int began;
++
++	mutex_lock(&logins_lock);
++	began = logins_ended;
++	mutex_unlock(&logins_lock);
++	return began;
++}
++
++/**
++ * ksmbd_login_done() - give a session its user
++ * @sess:	session
++ * @conn:	connection on which the user signs in
++ * @user:	what ksmbd.mountd has said
++ * @began:	from ksmbd_login_begin()
++ *
++ * Return:	false if sessions were ended in the meantime.  Then the account can
++ *		be out of date, and ksmbd.mountd has to be asked again
++ */
++bool ksmbd_login_done(struct ksmbd_session *sess, struct ksmbd_conn *conn,
++		      struct ksmbd_user *user, unsigned int began)
++{
++	bool good;
++
++	mutex_lock(&logins_lock);
++	good = began == logins_ended;
++	if (good) {
++		sess->user = user;
++		if (list_empty(&sess->login_entry)) {
++			sess->login_conn = ksmbd_conn_get(conn);
++			list_add_tail(&sess->login_entry, &logins);
++		}
++	}
++	mutex_unlock(&logins_lock);
++	return good;
++}
++
++/* Nothing of this session is under way any more, and its files are closed */
++static void ksmbd_login_over(struct ksmbd_session *sess)
++{
++	mutex_lock(&logins_lock);
++	list_del_init(&sess->login_entry);
++	mutex_unlock(&logins_lock);
++	ksmbd_conn_put(sess->login_conn);
++	sess->login_conn = NULL;
++}
++
++/**
++ * ksmbd_end_sessions() - end all sessions of one user, and wait for it
++ * @name:	name of the account
++ *
++ * For somebody who was removed, or has a new password or fewer rights.
++ * ksmbd.mountd has to know about that first.  A sign-in that is under way is
++ * either in the list already, or has to ask ksmbd.mountd again.  Sessions that
++ * begin later have the new account and stay.
++ *
++ * The connections are reset at once, also if a request on one of them hangs.
++ * Then it waits until the last request of each session is done.  A connection
++ * that is shared with sessions of other users ends for them, too.
++ *
++ * Return:	0 if none of these sessions is left, -ETIMEDOUT if a request still
++ *		hangs, or -EINTR
++ */
++int ksmbd_end_sessions(const char *name)
++{
++	unsigned long end = jiffies + SESSIONS_END_TIMEOUT;
++	struct ksmbd_session *sess;
++	struct channel *chann;
++	unsigned long index;
++	bool left;
++
++	mutex_lock(&logins_lock);
++	logins_ended++;
++	list_for_each_entry(sess, &logins, login_entry)
++		if (!strcmp(sess->user->name, name))
++			sess->ending = true;
++
++	for (;;) {
++		left = false;
++		list_for_each_entry(sess, &logins, login_entry) {
++			/* The others have writers of their own */
++			if (!sess->ending || strcmp(sess->user->name, name))
++				continue;
++			left = true;
++			ksmbd_conn_reset(sess->login_conn);
++			/* Each time: another channel may have joined */
++			down_read(&sess->chann_lock);
++			xa_for_each(&sess->ksmbd_chann_list, index, chann)
++				ksmbd_conn_reset(chann->conn);
++			up_read(&sess->chann_lock);
++		}
++		mutex_unlock(&logins_lock);
++
++		if (!left)
++			return 0;
++		if (time_after(jiffies, end))
++			return -ETIMEDOUT;
++		if (msleep_interruptible(20))
++			return -EINTR;
++		mutex_lock(&logins_lock);
++	}
++}
++
+ void ksmbd_session_destroy(struct ksmbd_session *sess)
+ {
+ 	if (!sess)
+@@ -163,6 +285,7 @@ void ksmbd_session_destroy(struct ksmbd_session *sess)
+ 
+ 	ksmbd_tree_conn_session_logoff(sess);
+ 	ksmbd_destroy_file_table(sess);
++	ksmbd_login_over(sess);
+ 	if (sess->user)
+ 		ksmbd_free_user(sess->user);
+ 	ksmbd_launch_ksmbd_durable_scavenger();
+@@ -468,6 +591,7 @@ static struct ksmbd_session *__session_create(int protocol)
+ 		return NULL;
+ 
+ 	ida_init(&sess->tree_conn_ida);
++	INIT_LIST_HEAD(&sess->login_entry);
+ 
+ 	if (ksmbd_init_file_table(&sess->file_table))
+ 		goto error;
+diff --git a/fs/smb/server/mgmt/user_session.h b/fs/smb/server/mgmt/user_session.h
+index e10710a..cae347d 100644
+--- a/fs/smb/server/mgmt/user_session.h
++++ b/fs/smb/server/mgmt/user_session.h
+@@ -46,6 +46,12 @@ struct ksmbd_session {
+ 	bool				is_anonymous;
+ 
+ 	int				state;
++
++	/* In the list of logins since @user is set. See ksmbd_end_sessions() */
++	struct list_head		login_entry;
++	struct ksmbd_conn		*login_conn;
++	bool				ending;
++
+ 	__u8				*Preauth_HashValue;
+ 
+ 	char				sess_key[CIFS_KEY_SIZE];
+@@ -96,6 +102,10 @@ bool is_ksmbd_session_in_connection(struct ksmbd_conn *conn,
+ int ksmbd_session_register(struct ksmbd_conn *conn,
+ 			   struct ksmbd_session *sess);
+ void ksmbd_sessions_deregister(struct ksmbd_conn *conn);
++unsigned int ksmbd_login_begin(void);
++bool ksmbd_login_done(struct ksmbd_session *sess, struct ksmbd_conn *conn,
++		      struct ksmbd_user *user, unsigned int began);
++int ksmbd_end_sessions(const char *name);
+ struct ksmbd_session *__session_lookup(unsigned long long id);
+ struct ksmbd_session *ksmbd_session_lookup_all(struct ksmbd_conn *conn,
+ 					       unsigned long long id);
+diff --git a/fs/smb/server/server.c b/fs/smb/server/server.c
+index 4c6bf57..e616795 100644
+--- a/fs/smb/server/server.c
++++ b/fs/smb/server/server.c
+@@ -504,6 +504,22 @@ static ssize_t kill_server_store(const struct class *class,
+ 	return len;
+ }
+ 
++/* The name of a user.  After a write without an error their sessions are over */
++static ssize_t end_sessions_store(const struct class *class,
++				  const struct class_attribute *attr,
++				  const char *buf, size_t len)
++{
++	char *name;
++	int err;
++
++	name = kstrndup(buf, strcspn(buf, "\n"), KSMBD_DEFAULT_GFP);
++	if (!name)
++		return -ENOMEM;
++	err = *name ? ksmbd_end_sessions(name) : -EINVAL;
++	kfree(name);
++	return err ?: len;
++}
++
+ static const char * const debug_type_strings[] = {"smb", "auth", "vfs",
+ 						  "oplock", "ipc", "conn",
+ 						  "rdma"};
+@@ -554,11 +570,13 @@ static ssize_t debug_store(const struct class *class, const struct class_attribu
+ 
+ static CLASS_ATTR_RO(stats);
+ static CLASS_ATTR_WO(kill_server);
++static CLASS_ATTR_WO(end_sessions);
+ static CLASS_ATTR_RW(debug);
+ 
+ static struct attribute *ksmbd_control_class_attrs[] = {
+ 	&class_attr_stats.attr,
+ 	&class_attr_kill_server.attr,
++	&class_attr_end_sessions.attr,
+ 	&class_attr_debug.attr,
+ 	NULL,
+ };
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 908cf92..8f9e4fb 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -1488,6 +1488,8 @@ static int ntlm_authenticate(struct ksmbd_work *work,
+ 	struct ksmbd_session *sess = work->sess;
+ 	struct channel *chann = NULL, *old;
+ 	struct ksmbd_user *user;
++	unsigned int began;
++	bool reauth;
+ 	u64 prev_id;
+ 	int sz, rc;
+ 
+@@ -1507,13 +1509,21 @@ static int ntlm_authenticate(struct ksmbd_work *work,
+ 		kfree(spnego_blob);
+ 	}
+ 
++	/* A valid session keeps the user that it has */
++	reauth = sess->state == SMB2_SESSION_VALID;
++again:
++	began = ksmbd_login_begin();
+ 	user = session_user(conn, req);
+ 	if (!user) {
+ 		ksmbd_debug(SMB, "Unknown user name or an error\n");
+ 		return -EPERM;
+ 	}
++	if (!reauth && !ksmbd_login_done(sess, conn, user, began)) {
++		ksmbd_free_user(user);
++		goto again;
++	}
+ 
+-	if (sess->state == SMB2_SESSION_VALID) {
++	if (reauth) {
+ 		/*
+ 		 * Reuse session if anonymous try to connect
+ 		 * on reauthetication.
+@@ -1528,8 +1538,6 @@ static int ntlm_authenticate(struct ksmbd_work *work,
+ 			return -EPERM;
+ 		}
+ 		ksmbd_free_user(user);
+-	} else {
+-		sess->user = user;
+ 	}
+ 
+ 	if (conn->binding == false && user_guest(sess->user)) {
+@@ -1629,6 +1637,7 @@ static int krb5_authenticate(struct ksmbd_work *work,
+ 	struct ksmbd_session *sess = work->sess;
+ 	char *in_blob, *out_blob;
+ 	struct channel *chann = NULL, *old;
++	unsigned int began = ksmbd_login_begin();
+ 	u64 prev_sess_id;
+ 	int in_len, out_len;
+ 	int retval;
+@@ -1647,6 +1656,10 @@ static int krb5_authenticate(struct ksmbd_work *work,
+ 		ksmbd_debug(SMB, "krb5 authentication failed\n");
+ 		return -EINVAL;
+ 	}
++	/* The ticket cannot be used twice, so the client has to begin anew */
++	if (sess->state != SMB2_SESSION_VALID &&
++	    !ksmbd_login_done(sess, conn, sess->user, began))
++		return -EINVAL;
+ 
+ 	/* Check previous session */
+ 	prev_sess_id = le64_to_cpu(req->PreviousSessionId);
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index 83ccf92..2d34b92 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -453,6 +453,12 @@ static void ksmbd_tcp_shutdown(struct ksmbd_transport *t)
+ 	kernel_sock_shutdown(TCP_TRANS(t)->sock, SHUT_RDWR);
+ }
+ 
++/* Unlike a shutdown, this does not send what is still in the queue */
++static void ksmbd_tcp_abort(struct ksmbd_transport *t)
++{
++	tcp_abort(TCP_TRANS(t)->sock->sk, ECONNABORTED);
++}
++
+ static void tcp_destroy_socket(struct socket *ksmbd_socket)
+ {
+ 	int ret;
+@@ -725,4 +731,5 @@ static const struct ksmbd_transport_ops ksmbd_tcp_transport_ops = {
+ 	.disconnect	= ksmbd_tcp_disconnect,
+ 	.shutdown	= ksmbd_tcp_shutdown,
+ 	.free_transport = ksmbd_tcp_free_transport,
++	.abort		= ksmbd_tcp_abort,
+ };
