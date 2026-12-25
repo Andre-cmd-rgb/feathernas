@@ -5,5 +5,5 @@ exec > /dev/null 2>&1
 # Without an answer ntpd waits longer and longer, up to 8 minutes. Until the time is known once, it begins anew every minute, so that
 # the clock is right soon after the internet is there
 minute=''
-[ -e /run/feather/clock-right ] || minute='timeout 60'
+[ -e /run/feather/clock-right ] || minute='timeout -s KILL 60'
 exec $minute ntpd -n -S /usr/lib/feather/event -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org

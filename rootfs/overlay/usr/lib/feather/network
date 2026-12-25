@@ -26,12 +26,13 @@ run)
 	ip addr flush dev $if
 	ip addr add "$(get address)" broadcast + dev $if || { cp /etc/feather/network.default $run/network; exit 1; }
 	ip addr add 169.254.100.100/16 broadcast + scope link dev $if
-	ip route add 224.0.0.0/4 dev $if src "$(get address | cut -d/ -f1)" # why "src": see the script "dhcp"
+	ip route add 224.0.0.0/4 dev $if src "$(get address | cut -d/ -f1)"
 	gw=$(get gateway)
 	[ -z "$gw" ] || ip route add default via "$gw"
 	for d in $(get dns | tr , ' '); do echo "nameserver $d"; done > /etc/resolv.conf
 	echo "network: fixed address $(get address)"
-	sv restart mdns discover time > /dev/null
+	sv restart mdns discover > /dev/null
+	sv kill time > /dev/null # see the script "dhcp"
 	# The owner has chosen it, so the NAS keeps it whatever happens. But the page says when another device has it as well
 	address=$(get address)
 	while :; do
