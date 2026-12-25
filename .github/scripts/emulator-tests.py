@@ -154,6 +154,7 @@ TESTS = {
     "unreadable_alone": (1050, "boot disks watch settings shares"),
     "refused_once": (500, "boot disks watch settings shares"),
     "both_refuse": (900, "boot disks watch settings shares"),
+    "torn_on_both": (900, "boot disks watch settings shares"),
     "cut_one_missing": (400, "boot disks settings shares"),
     "cut_filling": (600, "boot disks settings shares"),
     "single_to_mirror": (500, "disks watch settings"),

@@ -325,6 +325,16 @@ go_on() { # repair|check. Stored first, so that a restart in between does not fo
 	/usr/lib/feather/settings save
 	echo "$1" > /sys/block/md0/md/sync_action
 }
+compare_now() { go_on check && : > $seen/comparing; }
+wished() { # last-action stage. "disks" wants a comparison, see "say_repaired" there. After a restart in the middle it begins again
+	[ -e /etc/feather/compare ] && [ ! -e $seen/busy-compare ] && ! grep -q '^md0 : broken' /proc/mdstat || return 0
+	if [ -e $seen/comparing ] && [ "$1" = check ]; then
+		rm -f /etc/feather/compare /run/feather/watch/comparing
+		/usr/lib/feather/settings save &
+	else
+		case $2 in evening | again) ;; *) later compare compare_now ;; esac # those two compare anyway, and then it is its turn
+	fi
+}
 compared() {
 	local m stage places rest found last
 	m=/sys/block/md0/md stage='' places=0
@@ -334,6 +344,7 @@ compared() {
 		found=$(value $m/mismatch_cnt)
 		found=$(((found + 127) / 128)) # it counts sectors, in steps of 64 KB
 		last=$(value $m/last_sync_action)
+		wished "$last" "$stage"
 		case $last:$stage in
 		check:again) if [ $found -gt 0 ]; then stage_is bad $found; else stage_is 'done' "$places"; fi ;;
 		check:bad) [ $found -gt 0 ] || stage_is 'done' "$places" ;;
