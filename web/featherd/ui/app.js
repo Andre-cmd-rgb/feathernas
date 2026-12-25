@@ -936,7 +936,7 @@ function peek(from, name, k, curve) {
   lens = () => {
     box.draw();
     const v = box.seen.map(f => f[k]).filter(x => x != null);
-    span.textContent = v.length ? parseInt(curve.say(Math.min(...v))) + ' to ' + curve.say(Math.max(...v)) : 'Nothing is known yet';
+    span.textContent = v.length ? reachOf(parseInt(curve.say(Math.min(...v))), curve.say(Math.max(...v))) : 'Nothing is known yet';
     more.textContent = [...document.getElementById(from.id)?.querySelectorAll('.says small') || []].map(x => x.textContent).join(', ').replace(', in ', ' in ');
   };
   from.setAttribute('aria-expanded', 'true');
@@ -947,6 +947,8 @@ function peek(from, name, k, curve) {
   daily();
   d.querySelector('input:checked').focus();
 }
+// "21 to 23 °C", and just "21 °C" if it was always the same
+const reachOf = (low, high) => (parseInt(high) === low ? '' : low + ' to ') + high;
 const mb = kb => num(kb / 1024, 0) + ' MB';
 
 // What the mirror is doing, with the time it still needs. Hidden while it rests
@@ -1314,7 +1316,7 @@ function spark(k, name, reach) {
       sums.set(at, [n + 1, sum + f[k]]);
     }
     const p = [...sums].map(([at, [n, sum]]) => [at, sum / n]), v = p.map(x => x[1]), low = Math.min(...v), high = Math.max(...v);
-    const said = p.length ? Math.round(low) + ' to ' + Math.round(high) + ' °C' : '';
+    const said = p.length ? reachOf(Math.round(low), degrees(high)) : '';
     svg.setAttribute('aria-label', name + (said && ' in the last 24 hours: ' + said));
     reach.textContent = said && said + ' in 24 hours';
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
