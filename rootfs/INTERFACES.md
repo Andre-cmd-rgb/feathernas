@@ -44,9 +44,14 @@ every start calls that. The number is the time in seconds, or one more than the 
 used alone for a while, the last change wins, and a disk from an earlier life of the same NAS, which has the same mark, does not win when it comes back.
 
 **Nothing is overwritten without a word:**
-- `/run/feather/settings.known` has the first line of every block that this start has loaded or written. If a disk of ours has something else and older,
-  it gets the newest settings, and the page says so: `/etc/feather/notes/settings-<disk>`, until somebody has read it.
-- A disk that comes after the start and has a **higher** number is not written, and nothing is stored until the restart: alert `settings-late`.
+- Each block has the numbers and checksums of the last 100 before it (`etc/feather/stored-before`, in use as `/run/feather/settings.known`). So an
+  older block that is in this list is only an earlier state, and is replaced silently. One that is not in it was made while that disk was used without
+  the others: it gets the newest settings as well, and the page says so, `/etc/feather/notes/settings-<disk>`, until somebody has read it.
+- **Three facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks` (each serial number
+  that is not in the list yet), `disks-refused`, and the unread `notes/`. Everything else comes from the newest block only. `mirror-check` is not
+  taken over: the halves have changed since. The block with the facts is overwritten last, so a power cut loses none.
+- A disk that comes after the start and has a **higher** number, not in the list, is not written: alert `settings-late`. Until the restart the other
+  places still get changes, with numbers below that one, so that a failure in between is taken over at the restart.
 - `FEATHER2` and higher are for formats of later versions. This version does not read them, does not write over them, and says so: alert
   `settings-newer`. Only `take` and `forget` go over them, because then a person has decided.
 

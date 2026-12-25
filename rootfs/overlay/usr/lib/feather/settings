@@ -191,8 +191,10 @@ lose() {
 	touch $run/settings.lost # for the page, see "save"
 	say alerts/settings-lost "The settings of this NAS cannot be read. Nothing is erased, and your files are still on the disks. Open this page to use them again."
 }
-# Every block that this start has loaded or written, by its first line. What else is found on a disk of ours was made without us
-known() { grep -qxF "$(header "$1" "$2")" $run/settings.known 2> /dev/null; } # place slot
+# Every block that led to the settings in use, "NUMBER SUM", also from earlier starts: each block has the list of the last 100 before it. Another
+# one on a disk of ours was made while that disk was used without the others
+id() { cut -d' ' -f2,4 | cut -c1-32; } # first line of a block ->
+known() { grep -qxF "$(header "$1" "$2" | id)" $run/settings.known 2> /dev/null; } # place slot
 
 load() {
 	# Wait for the disks, at most 45 s. One is enough if it has our mark, unless its settings say that there are two: the other
@@ -217,7 +219,7 @@ load() {
 	(umask 022; echo "$me" > $run/settings.mark)
 	number=${1:-0} state=nowhere
 	if [ "$number" != 0 ]; then
-		for b in 0 1; do ! echo "$all" | grep -q " $3 $b\$" || header "$3" $b; done > $run/settings.known
+		for b in 0 1; do ! echo "$all" | grep -q " $3 $b\$" || header "$3" $b | id; done > $run/settings.known
 		if ! unpack "$3" "$4"; then lose
 		elif [ "$(cd $tmp/files && find . -type f)" = ./etc/feather/forgotten ]; then
 			state=new # see "forget". The next number is above it
@@ -227,6 +229,8 @@ load() {
 				(umask 022; mkdir -p "/$(dirname "$f")")
 				if [ -d "$tmp/files/$f" ]; then cp -a "$tmp/files/$f/." "/$f/"; else cp -a "$tmp/files/$f" "/$f"; fi
 			done
+			cat /etc/feather/stored-before >> $run/settings.known 2> /dev/null
+			rm -f /etc/feather/stored-before
 			state=loaded
 			# Without a mark yet: not "stored", so the next save adds it. The same if one of our places has only older ones: it
 			# did not work when they were stored, or it was not there. Or others with the same number
@@ -275,12 +279,37 @@ pack() { # number: $tmp/new -> $tmp/out, one block
 	size=$(stat -c %s $tmp/new.tgz)
 	[ "$size" -gt 100 ] && [ "$size" -le $limit ] || { echo "settings: too large ($size bytes)" >&2; return 1; }
 	{ echo "FEATHER1 $1 $size $(sha256sum < $tmp/new.tgz | cut -c1-64)${mark:+ $mark}" | dd bs=512 conv=sync 2> /dev/null; cat $tmp/new.tgz; } > $tmp/out
-	head -n 1 $tmp/out >> $run/settings.known
+	head -n 1 $tmp/out | id >> $run/settings.known
 }
 store() { # number place slot: writes $tmp/out and reads it back
 	write_slot "$2" "$3" < $tmp/out
 	read_slot "$2" "$3" > $tmp/block
 	[ "$(check $tmp/block)" = "$1 ${mark:--}" ] || { echo "settings: $2 failed" >&2; return 1; }
+}
+
+# The newest settings win. But what the others say about failing disks and lost files is no matter of taste, and still true
+keep_facts() { # place slot: of a block that is about to be replaced
+	(unpack "$1" "$2") || return 0 # in brackets: "check" sets "number", and "save" needs its own
+	(
+		umask 022
+		cd $tmp/files/etc/feather 2> /dev/null || exit 0
+		if [ -f failed-disks ] && [ ! -L failed-disks ]; then
+			grep -E '^[^ ]+ [0-9]{1,12}$' failed-disks | while read -r sn t; do
+				cut -d' ' -f1 /etc/feather/failed-disks 2> /dev/null | grep -qxF -e "$sn" || echo "$sn $t" >> /etc/feather/failed-disks
+			done
+		fi
+		if [ -f disks-refused ] && [ ! -L disks-refused ] && [ ! -e /etc/feather/disks-refused ]; then
+			t=$(head -n 1 disks-refused | grep -xE '[0-9]{1,12}') && echo "$t" > /etc/feather/disks-refused
+		fi
+		for f in notes/*; do
+			[ -f "$f" ] && [ ! -L "$f" ] || continue
+			mkdir -p /etc/feather/notes
+			! cat /etc/feather/notes/* 2> /dev/null | grep -qxF -e "$(head -n 1 "$f")" || continue
+			to=$f
+			[ ! -e "/etc/feather/$f" ] || to=$f-${1#*:}
+			head -n 1 "$f" | head -c 1000 > "/etc/feather/$to"
+		done
+	)
 }
 
 save() {
@@ -294,22 +323,32 @@ save() {
 	all=$(places)
 	[ -n "$all" ] || { echo "settings: no place to store them yet" >&2; return 0; }
 	higher $all
-	if [ "${best:-0}" -gt "$(cat $run/settings.number 2> /dev/null || echo 0)" ] && ! known $(echo "$every" | tail -n 1 | cut -d' ' -f3-); then
+	seen=$(cat $run/settings.number 2> /dev/null || echo 0) late=''
+	if [ "${best:-0}" -gt "$seen" ] && ! known $(echo "$every" | tail -n 1 | cut -d' ' -f3-); then
 		# This start had none or older ones, and now a disk brings them. Ours must not replace them
 		say alerts/settings-late "A disk with newer settings of this NAS came late. Restart the NAS, so that it uses them."
 		cat $run/alerts/settings-late >&2
-		return 1
+		# The others still get them, with a lower number than the newer ones: what happens to the disks until the restart is not lost then
+		all=$(for p in $all; do [ "$(echo "$every" | sed -n "s/^\([0-9]*\) .* $p [01]\$/\1/p" | tail -n 1)" -gt "$seen" ] 2> /dev/null || echo "$p"; done)
+		[ "$seen" != 0 ] && [ -n "$all" ] && [ $((seen + 1)) -lt "$best" ] || return 1
+		late=1 number=$seen
 	fi
 	# Or the next start would find something, and look like a new NAS. A new login: a person has decided
 	[ "$was" != lost ] || [ -e /etc/feather/admin ] || return 0
-	[ -e $run/settings.taken ] || for p in $all; do
+	first='' last=''
+	for p in $all; do
 		b=$(echo "$every" | sed -n "s/.* $p \([01]\)\$/\1/p" | tail -n 1)
-		[ -n "$b" ] && ! known "$p" "$b" || continue
-		mkdir -p /etc/feather/notes # stays until somebody has read it
-		echo "$(name_of "$p") had other settings of this NAS, from an earlier time. The newest ones are in use, and now they are there as well." > "/etc/feather/notes/settings-${p#*:}"
+		if [ -z "$b" ] || [ -e $run/settings.taken ] || known "$p" "$b"; then first="$first $p"; continue; fi
+		last="$last $p"
+		# Not if this is a new life, after "forget" or "lost"
+		[ "$was" != loaded ] || keep_facts "$p" "$b"
+		# Stays until somebody has read it. The page is not root and has to read it
+		(umask 022; mkdir -p /etc/feather/notes
+			echo "$(name_of "$p") had other settings of this NAS, from an earlier time. The newest ones are in use, and now they are there as well." > "/etc/feather/notes/settings-${p#*:}")
 		now=$(fingerprint)
 	done
-	by_time
+	all="$first $last" # what is taken over is stored elsewhere before it is overwritten here
+	[ -n "$late" ] || by_time
 	number=$((number + 1))
 	mark=$me
 	[ "$mark" != unknown ] || mark=''
@@ -317,6 +356,7 @@ save() {
 	tar -C / -cf - $(present) | tar -C $tmp/new -xf - || return 1
 	# While a new network address is on trial, the last good one is stored
 	[ ! -e $run/network.good ] || cp $run/network.good $tmp/new/etc/feather/network
+	tail -n 100 $run/settings.known > $tmp/new/etc/feather/stored-before 2> /dev/null
 	pack $number || return 1
 	slots=$((number % 2))
 	# On a disk that was taken over, nothing of the other NAS shall be left
@@ -328,10 +368,12 @@ save() {
 		done
 	done
 	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
-	rm -f /run/feather/alerts/settings /run/feather/alerts/settings-late /run/feather/alerts/settings-lost /run/feather/settings.taken
+	[ -n "$late" ] || rm -f /run/feather/alerts/settings-late
+	rm -f /run/feather/alerts/settings /run/feather/alerts/settings-lost /run/feather/settings.taken
 	[ -z "$mark" ] || touch $run/settings.marked
 	echo $number > $run/settings.number
 	echo "settings: stored, number $number" > /dev/kmsg
+	[ -z "$late" ] || return 1
 	[ $bad -gt 0 ] || echo "$now" > $run/settings.sum
 	case $was in nowhere | lost) say settings new ;; esac
 }
