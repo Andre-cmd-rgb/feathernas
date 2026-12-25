@@ -15,6 +15,22 @@ pub fn log_line(mut s: String) {
     let _ = io::stderr().write_all(s.as_bytes());
 }
 
+/// Seconds since 1970. On the NAS, `SystemTime::now` ends the program if the clock is past 19 January 2038: its C library is asked
+/// with 32 bits. A clock can be wrong by years, and then the page has to work all the same.
+pub fn now() -> u64 {
+    #[cfg(all(target_os = "linux", target_pointer_width = "32"))]
+    {
+        /// `clock_gettime64`, the same number on every processor with 32 bits
+        const CLOCK_GETTIME64: libc::c_long = 403;
+        let mut t = [0i64; 2];
+        // SAFETY: the kernel writes seconds and nanoseconds, 64 bits each.
+        let r = unsafe { libc::syscall(CLOCK_GETTIME64, libc::CLOCK_REALTIME, t.as_mut_ptr()) };
+        if r == 0 { t[0].max(0) as u64 } else { 0 }
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "32")))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Random bytes from the kernel.
 #[cfg(unix)]
 pub fn random(buf: &mut [u8]) -> io::Result<()> {

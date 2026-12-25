@@ -58,6 +58,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **The setup finds mistakes earlier:** a name that is reserved, or a password that is too long, is refused before you walk to the NAS. A
   long password was cut off after 64 characters without a word. People who were added before a mistake in the name of the folder stay in the
   list, and whoever is second at the setup is asked to sign in.
+- The page also works while the clock of the NAS is wrong by many years. After January 2038 it ended at every request.
 - File sharing, the page and the list of files are started again when they hang.
 - **QNAP's system no longer comes by itself** after crashes or power cuts, once featherNAS has worked on the NAS. It comes when you ask
   for it, when you pull out both disks, or when the start program cannot read a disk because it is dying. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see

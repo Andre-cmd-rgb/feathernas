@@ -459,7 +459,7 @@ fn renew_all(dir: &Path, depth: u32, account: u32) -> std::io::Result<()> {
         }
     }
     // Later than its time of change, so that this is done only once
-    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now() + 5))
 }
 
 /// Moving a folder changes its time of change only, adding and removing files both times

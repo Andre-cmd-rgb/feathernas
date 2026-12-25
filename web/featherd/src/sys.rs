@@ -272,7 +272,7 @@ impl Sys {
             }
         });
         obj! {
-            "now": Json::num(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())),
+            "now": Json::num(feather_common::util::now()),
             "conf": self.json("state"),
             "disks": Json::Arr(disks.collect()),
             "scan": self.json("disks"),
