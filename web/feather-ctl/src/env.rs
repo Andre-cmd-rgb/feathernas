@@ -192,6 +192,4 @@ pub fn last_line(out: &str) -> String {
     l.chars().filter(|c| (' '..='~').contains(c)).take(160).collect()
 }
 
-pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use feather_common::util::now;
