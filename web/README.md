@@ -267,7 +267,8 @@ old and new never meet: after an update, an open page gets a 404 and says that i
 | `on`, `off`, `clear` | `clear` takes all that are ready and no longer shared off the list |
 | `add` | `link`, and if wanted `share` and `path`. Only magnet links, reduced to number, name and trackers. Works whenever the disks are there |
 | `pause`, `go` | `id`, or `id=all`. `go` for a `problem`: what is really on the disk is checked, then it goes on |
-| `remove` | `id`, `files=yes` or `no`. With files, a ready one goes to the recycle bin |
+| `remove` | `id`, `files=yes` or `no`. With files, a ready one goes to the recycle bin. `sure=yes`: also if what the NAS still has of it is the last copy |
+| `free` | `id`: the second copy goes, the one that the NAS gives to others |
 | `folder` | `id`, `share`, `path`: another folder for one that is not ready |
 | `set` | `share` and `path` for new ones, `speed`, `up` (KB per second), `after` (`none`, `fair`, `long`) |
 
