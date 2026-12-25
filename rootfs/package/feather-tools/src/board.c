@@ -472,8 +472,8 @@ static bool check_disks(void) // true when a disk was used recently
 
 static void check_usb(void)
 {
-	// The highest number of a USB disk that has something in it. The kernel gives a new one to each disk that comes, and to a card reader
-	// with each card
+	// The highest number of a USB disk. The kernel gives a new one to each disk that comes, and to a card reader with each card. Whether there
+	// is something in it is only known when somebody opens it: "usb-sticks" does that
 	static unsigned long long was;
 	unsigned long long newest = 0;
 	DIR *dir = opendir("/sys/block");
@@ -484,8 +484,6 @@ static void check_usb(void)
 		snprintf(path, sizeof path, "/sys/block/%s", e->d_name);
 		ssize_t n = readlink(path, buf, sizeof buf - 1);
 		if (n < 0 || (buf[n] = 0, !strstr(buf, "/usb"))) continue;
-		snprintf(path, sizeof path, "/sys/block/%s/size", e->d_name);
-		if (read_file(path, buf, sizeof buf) < 1 || !strtoull(buf, NULL, 10)) continue;
 		snprintf(path, sizeof path, "/sys/block/%s/diskseq", e->d_name);
 		unsigned long long seq = read_file(path, buf, sizeof buf) > 0 ? strtoull(buf, NULL, 10) : 0;
 		if (seq > newest) newest = seq;

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck disable=SC2046,SC2155 # the zone has no spaces, and there is always one
 # Brings what is new on the USB sticks to the NAS. Each file system has a folder of its own, see usb.c of feather-tool.
-#   usb-copy          all that are plugged in
-#   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing
+#   usb-copy          all that are plugged in, and everything on them is compared with the NAS
+#   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing. Files with the same size and
+#                     time are not compared, unless the stick cannot be told from others
 # Progress and result for the web page: /run/feather/usb.json. The sticks are only read and can be pulled out as soon as the light
 # at the USB port stops blinking. /run/feather/usb-seen: a line "DISK NUMBER" for each one that is done, see "usb-plugged".
 set -u
@@ -48,7 +49,15 @@ usb_id() { # disk -> maker, kind and serial number of the stick itself
 	cat "$x/idVendor" "$x/idProduct" "$x/serial" 2> /dev/null | tr -c 'A-Za-z0-9\n' _ | tr '\n' ' ' | cut -c1-120
 }
 mkdir -p $in
-set -- # FROM IDENTITY NAME of each file system
+# Can another one look exactly like this one? A stick without a serial number, or a card: the reader has the number, not the card
+twins() { # disk
+	x=$(readlink -f "/sys/block/$1/device")
+	[ "$(find "${x%/target*}/" -name block -type d 2> /dev/null | grep -c .)" -lt 2 ] || return 0 # a reader for several cards
+	case $(cat "/sys/block/$1/device/vendor" "/sys/block/$1/device/model" | tr '[:upper:]\n' '[:lower:] ') in *card* | *reader* | *sd/mmc* | *multi* | *"storage device"* | *massstorage*) return 0 ;; esac
+	while [ "$x" != / ] && [ -n "$x" ] && [ ! -e "$x/idVendor" ]; do x=${x%/*}; done
+	[ -z "$(tr -d ' 0\n' < "$x/serial" 2> /dev/null)" ]
+}
+set -- # FROM IDENTITY HOW NAME of each file system
 for p in $sticks; do
 	d=${p%%[0-9]*} n=${p##*[a-z]}
 	blockdev --setro "/dev/$p" # whatever a file system may do when it is opened
@@ -62,7 +71,7 @@ for p in $sticks; do
 	if ! mountpoint -q "$in/$p"; then
 		echo "usb: $p has no file system that can be read"
 		# Small parts belong to a system and hold no files of a person. 256 MB
-		[ "$size" -lt 524288 ] || set -- "$@" - - "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
+		[ "$size" -lt 524288 ] || set -- "$@" - - new "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
 		continue
 	fi
 	about=$(blkid "/dev/$p")
@@ -70,7 +79,9 @@ for p in $sticks; do
 	label=$(echo "$about" | sed -n 's/^[^ ]* LABEL="\(.*\)" UUID=.*/\1/p')
 	[ -n "$label" ] || label=$(sed 's/ *$//' "/sys/block/$d/device/model")
 	# The name of the file system alone is not enough: copied sticks, and many cheap new ones, all have the same
-	set -- "$@" "$in/$p" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" "$label"
+	how=all
+	[ -z "$only" ] || twins "$d" || how=new
+	set -- "$@" "$in/$p" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
 done
 rc=1
 case " $* " in

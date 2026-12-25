@@ -5,9 +5,12 @@ CONTROL is a JSON file that may change at any time: {"silent": true} = no reques
 again, or an error after 31 s: Linux has given up after 30 s and does not listen any more, but QEMU would stand still
 until there is one. {"delay": seconds} for each request, {"fail": true} = every request ends with an error, {"bad_read": [[sector, count]]} and
 {"bad_write": [[sector, count]]} = only requests that touch these places.
-While there is a file CONTROL.record, every write and flush that was done is added to it: kind (1 write, 3 flush), offset, length, data."""
+While there is a file CONTROL.record, every write and flush that was done is added to it: kind (1 write, 3 flush), offset, length, data.
+{"cache": true} from the start on: a write cache. {"cut": number} later: the power fails. Of what was written since the last flush, each piece of
+4 KB is lost or not, by chance, and from then on nothing is taken any more. The file CONTROL.cut then says how many were lost."""
 import json
 import os
+import random
 import socket
 import struct
 import sys
@@ -75,11 +78,43 @@ def greet(c):
             c.sendall(struct.pack(">QIII", MAGIC, option, 0x80000001, 0))
 
 
+cache = {"on": fault().get("cache"), "before": {}, "dead": False, "lock": threading.Lock()}
+
+
+def keep(offset, data):
+    """Remembers what each piece had at the last flush"""
+    for at in range(offset // 4096 * 4096, offset + len(data), 4096):
+        if at not in cache["before"]:
+            cache["before"][at] = os.pread(disk, 4096, at)
+
+
+def cut(number):
+    r = random.Random(number)
+    lost = {at for at in cache["before"] if r.random() < 0.5}
+    for at in lost:
+        os.pwrite(disk, cache["before"][at], at)
+    cache["dead"] = True
+    with open(control + ".cut", "w") as f:
+        f.write(f"{len(lost)} {len(cache['before'])}")
+
+
+def watch():
+    while not cache["dead"]:
+        time.sleep(0.02)
+        if "cut" in fault():
+            with cache["lock"]:
+                cut(fault()["cut"])
+
+
+if cache["on"]:
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def serve(c):
     greet(c)
     lock = threading.Lock()
 
-    def answer(kind, handle, offset, n, data):
+    def answer(kind, handle, offset, n, data, now=False):
         came, given_up = time.time(), False
         while fault().get("silent") and not given_up:
             time.sleep(0.2)
@@ -90,6 +125,21 @@ def serve(c):
             error = 5
         elif kind == 0:
             out = os.pread(disk, n, offset)
+        elif cache["on"] and kind in (1, 3):
+            with cache["lock"]:
+                if cache["dead"]:
+                    error = 5
+                elif kind == 3:
+                    cache["before"].clear()
+                else:
+                    if not now:
+                        keep(offset, data)
+                    os.pwrite(disk, data, offset)
+                    for at in cache["before"] if now else ():  # FUA: this part is safe from now on
+                        a, b = max(at, offset), min(at + 4096, offset + len(data))
+                        if a < b:
+                            old = cache["before"][at]
+                            cache["before"][at] = old[:a - at] + data[a - offset:b - offset] + old[b - at:]
         elif kind == 1:
             os.pwrite(disk, data, offset)
         if kind in (1, 3) and not error:
@@ -97,14 +147,14 @@ def serve(c):
         with lock:
             c.sendall(struct.pack(">IIQ", 0x67446698, error, handle) + out)
     while True:
-        _, _, kind, handle, offset, n = struct.unpack(">IHHQQI", get(c, 28))
+        _, how, kind, handle, offset, n = struct.unpack(">IHHQQI", get(c, 28))
         if kind == 2:
             return
         data = get(c, n) if kind == 1 else b""
         if fault():  # others may overtake a slow one
-            threading.Thread(target=answer, args=(kind, handle, offset, n, data), daemon=True).start()
+            threading.Thread(target=answer, args=(kind, handle, offset, n, data, how & 1), daemon=True).start()
         else:
-            answer(kind, handle, offset, n, data)
+            answer(kind, handle, offset, n, data, how & 1)
 
 
 def talk(c):

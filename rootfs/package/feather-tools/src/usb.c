@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// feather-tool copy STATUS TO FROM IDENTITY NAME [FROM IDENTITY NAME]...
+// feather-tool copy STATUS TO FROM IDENTITY HOW NAME [FROM IDENTITY HOW NAME]...
+// feather-tool unclean DEVICE     was this file system not closed properly? Exit 0: it was, 1: it was not, 2: and it is not to be copied
 //
 // Brings what is new or changed on USB sticks to the NAS. FROM is where a file system is mounted, for reading only. Each one
 // has a folder of its own in TO, found by its IDENTITY (an attribute of that folder, so people may rename it). A new one gets
@@ -8,7 +9,7 @@
 //   Files/                              each file as it was on the stick the last time
 //   Older versions/2026-12-25 15.04.05/ what was replaced by that copy, with the same folders around it
 //
-// FROM "-" stands for a part of the stick that cannot be read; NAME says which. STATUS is a JSON file for the page.
+// HOW is "new" or "all", see the fourth rule. FROM "-" stands for a part of the stick that cannot be read; NAME says which. STATUS is a JSON file for the page.
 //
 // The rules:
 // - Nothing that is on the NAS is deleted or written over. What has changed on the stick is moved to "Older versions" first.
@@ -17,14 +18,20 @@
 //   in all, and a second name stays open for somebody who is shut out later (kernel/patches/shares/rules.md).
 // - A file gets its name only when all of it is on the disks, was read back from there and is the same. Until then it has no
 //   name at all (O_TMPFILE): after a power cut the file system throws it away by itself.
-// - Same size and same time: not copied again. Same size, other time: compared.
+// - Same size and same time: not copied again. With "all", or if the time is one that a clock shows that was never set, such files are
+//   compared. Same size, other time: always compared.
 // - No link is ever followed, on neither side. Links and devices on the stick are skipped.
 // - What does not fit, with some space left free, is not begun.
+// - "Done" has to be proven, because people empty a card after it. FAT does not report a folder that cannot be read: the folder only
+//   looks shorter. So the stick is counted again after each round of copying. It is done when that found nothing more to copy, saw
+//   no less than any round before, and neither the disk nor the kernel had anything to complain about meanwhile, see proven().
+//   In any doubt the message says what may be missing, and not to empty the stick yet.
 
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <locale.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -56,16 +63,29 @@
 #ifndef PATIENCE
 #define PATIENCE 1800      // seconds in which not a single file could be read: the stick is dying, each try may take a minute
 #endif
+#define ROUNDS 3           // of copying, until all of it was there in one of them
 #define CHUNK (1 << 20)
 #define SLOTS 8            // chunks in memory, until they were read back
 #define BATCH 128          // small files at once
+#define YEAR_2000 946684800
 #define PER_FILE 4096      // what a file costs besides its content, for the progress bar and the free space
+
+enum { MOST = 32 }; // sticks and partitions at once
 
 struct stick {
 	const char *from, *id, *name;
+	int number;
+	bool all;                  // compare everything
+	unsigned same, skipped;    // of the last time that it was counted
+	bool ready;                // all of it is on the NAS, or it is not there any more
 	int in, files, home;       // on the stick; its folder Files and the one around it. -1: not there (yet)
 	dev_t dev;
 	char block[64];            // exists as long as the stick is plugged in. Empty: not known
+	char part[32], disk[32];   // sdc1 and sdc, as the kernel calls them in its log
+	bool usb;                  // a real one, not a folder of a test
+	int raw, log;              // the partition itself, and the log of the kernel. -1: not known
+	long seq;                  // the number of the disk. Another card in the reader has another one
+	long errors;               // how many commands the disk had refused before this round. -1: it does not say
 };
 
 // A small file that is written but was not read back yet
@@ -75,6 +95,9 @@ static struct {
 	const char *status;
 	unsigned long long total, bytes, maybe;
 	unsigned files, changed, same, skipped, failed, entries;
+	unsigned left;             // while counting: what is not on the NAS, or cannot be read
+	unsigned unsure;           // while copying: could not be compared, but looks the same
+	bool first;                // while counting: before anything was compared
 	unsigned long long more;   // files and folders that will be new on the NAS
 	time_t bad_since;          // nothing could be read since then, by the clock that nobody sets. 0: the last file was good
 	bool counting;             // the first round only counts
@@ -83,14 +106,17 @@ static struct {
 	int older;                 // this copy's folder in Older versions, -1: not needed yet
 	struct stick *now;
 	time_t shown;
-	char names[400], error[600], label[200];
+	char names[400], label[200];
+	char error[600];           // why it has ended early
+	char doubt[1200];          // what may be missing although it came to its end
+	char message[2400];
 	struct small small[BATCH];
 	int waiting;
 	size_t used;
 } usb = { .out = -1, .older = -1 };
 
 // Not in there: what has a value at the start is in the file of the program, and that is always in RAM
-static uint8_t buf[SLOTS * CHUNK], back[CHUNK];
+static uint8_t buf[SLOTS * CHUNK], back[CHUNK], sector[4096] __attribute__((aligned(4096)));
 
 // --- What the page hears ---
 
@@ -129,7 +155,7 @@ static void status(const char *state)
 	FILE *f = fopen(path, "we");
 	if (!f) return;
 	fprintf(f, "{\"state\":\"%s\",\"stick\":\"%s\",\"files\":%u,\"changed\":%u,\"same\":%u,\"skipped\":%u,\"failed\":%u,\"bytes\":%llu,\"total\":%llu,\"message\":\"%s\"}\n",
-		state, usb.label, usb.files, usb.changed, usb.same, usb.skipped, usb.failed, usb.bytes, usb.total, usb.error);
+		state, usb.label, usb.files, usb.changed, usb.same, usb.skipped, usb.failed, usb.bytes, usb.total, usb.message);
 	if (fclose(f) == 0) rename(path, usb.status);
 }
 
@@ -144,28 +170,106 @@ static void stop(const char *what)
 	else snprintf(usb.error, sizeof usb.error, "%s: %s.", what, strerror(e));
 }
 
+static void doubt(const struct stick *s, const char *before, const char *after) // "CAMERA", in between
+{
+	char name[60];
+	size_t n = strlen(usb.doubt);
+	clean(name, 0, sizeof name, s->name[0] ? s->name : "the USB stick", 40);
+	snprintf(usb.doubt + n, sizeof usb.doubt - n, "%s%s%s%s", n ? " " : "", before, name, after);
+}
+
+// --- What the disk and the kernel say about the stick, whatever its file system hides ---
+
+static int open_part(const struct stick *s)
+{
+	char path[48];
+	snprintf(path, sizeof path, "/dev/%s", s->part);
+	return open(path, O_RDONLY | O_CLOEXEC);
+}
+
+static long number(const struct stick *s, const char *file, int base) // from /sys. -1: there is none
+{
+	char path[120], text[32];
+	snprintf(path, sizeof path, "%s/%s", s->block, file);
+	FILE *f = s->block[0] ? fopen(path, "re") : NULL;
+	bool ok = f && fgets(text, sizeof text, f);
+	if (f) fclose(f);
+	return ok ? strtol(text, NULL, base) : -1;
+}
+
+// Seen from the disk itself or from one of its partitions
+static long refused(const struct stick *s) { long n = number(s, "../device/ioerr_cnt", 16); return n < 0 ? number(s, "device/ioerr_cnt", 16) : n; }
+static long disk_number(const struct stick *s) { long n = number(s, "../diskseq", 10); return n < 0 ? number(s, "diskseq", 10) : n; }
+
+static void know(struct stick *s)
+{
+	char path[PATH_MAX], real[PATH_MAX], *p;
+	s->raw = s->log = s->errors = s->seq = -1;
+	if (!s->block[0] || !realpath(s->block, real)) return;
+	snprintf(s->part, sizeof s->part, "%s", strrchr(real, '/') + 1);
+	snprintf(path, sizeof path, "%s/partition", real);
+	if (access(path, F_OK) == 0 && (p = strrchr(real, '/'))) *p = 0;
+	snprintf(s->disk, sizeof s->disk, "%s", strrchr(real, '/') + 1);
+	snprintf(path, sizeof path, "%s/device/ioerr_cnt", real);
+	if (access(path, F_OK) < 0) return;
+	s->usb = true;
+	snprintf(path, sizeof path, "/dev/%s", s->part);
+	s->raw = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+	s->log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	s->seq = disk_number(s);
+}
+
+// Is it still plugged in, and the same card in the reader? Only the disk itself knows: it has to read something, not the memory
+static bool there(const struct stick *s)
+{
+	if (!s->block[0]) return true;
+	return number(s, "size", 10) > 0 && (s->seq < 0 || disk_number(s) == s->seq) && (s->raw < 0 || pread(s->raw, sector, sizeof sector, 0) > 0);
+}
+
+static void listen(struct stick *s) // before a round
+{
+	s->errors = refused(s);
+	if (s->log >= 0) lseek(s->log, 0, SEEK_END);
+}
+
+// Has the disk refused something since then, or has the kernel found its file system damaged?
+static bool complained(const struct stick *s)
+{
+	char line[2048], file_system[40], disk[40];
+	bool bad = refused(s) != s->errors;
+	snprintf(file_system, sizeof file_system, "%s)", s->part); // "FAT-fs (sdc1): error, ", "EXT4-fs error (device sdc1): "
+	snprintf(disk, sizeof disk, "dev %s,", s->disk);           // "I/O error, dev sdc, sector "
+	while (s->log >= 0) {
+		ssize_t n = read(s->log, line, sizeof line - 1);
+		if (n < 0 && errno == EPIPE) bad = true; // some of it was lost before we could read it
+		else if (n <= 0) break;
+		else {
+			line[n] = 0;
+			// "3,1234,56789,-;text". Up to 4: a warning or worse, from the kernel itself and not from a program
+			if (atoi(line) <= 4 && (strstr(line, file_system) || strstr(line, disk))) bad = true;
+		}
+	}
+	return bad;
+}
+
+static void pulled_out(void)
+{
+	usb.gone = true;
+	if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick was pulled out too early. What was copied so far is complete. Do not empty the stick yet. Plug it in again, and the rest follows.");
+}
+
 // One file or folder on the stick cannot be read: remember the first names, go on. Unless the stick is not there any more
 static void failed(const char *name)
 {
-	char path[80];
-	int n = 0;
-	if (usb.counting || usb.stop || usb.gone) return; // the second round comes there as well
-	if (usb.now && usb.now->block[0]) {
-		snprintf(path, sizeof path, "%s/size", usb.now->block);
-		FILE *f = fopen(path, "re");
-		if (!f || fscanf(f, "%d", &n) != 1 || !n) {
-			usb.gone = true;
-			if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick was pulled out too early. What was copied so far is complete. Plug it in again, and the rest follows.");
-		}
-		if (f) fclose(f);
-		if (usb.gone) return;
-	}
+	if (usb.stop || usb.gone) return;
+	if (usb.now && !there(usb.now)) return pulled_out();
+	if (usb.counting) return (void)usb.left++;
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	if (!usb.bad_since) usb.bad_since = t.tv_sec;
 	if (t.tv_sec - usb.bad_since > PATIENCE) {
 		usb.gone = true;
-		if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick can hardly be read any more, so the copy has ended early. What was copied so far is complete. Save the rest with another computer.");
+		if (!usb.error[0]) snprintf(usb.error, sizeof usb.error, "The stick can hardly be read any more, so the copy has ended early. What was copied so far is complete. Do not empty the stick yet. Save the rest with another computer.");
 	}
 	if (usb.failed++ >= 5) return;
 	size_t len = strlen(usb.names);
@@ -494,6 +598,7 @@ static int compare(int in, int out, off_t size)
 	for (off_t at = 0; at < size; at += CHUNK) {
 		size_t len = size - at < CHUNK ? size - at : CHUNK;
 		if (!read_all(in, a, len, at)) return -1;
+		usb.bad_since = 0;
 		if (!read_all(out, b, len, at) || memcmp(a, b, len)) return 0;
 		status("copying");
 	}
@@ -509,20 +614,27 @@ static void one_file(int from, int to, const char *name, const char *path, const
 		if (!usb.counting) stop("The NAS has a problem with its files");
 		return;
 	}
-	if (like && old.st_mtim.tv_sec == st->st_mtim.tv_sec && old.st_mtim.tv_nsec == st->st_mtim.tv_nsec) {
-		if (!usb.counting) usb.same++;
+	// A camera or recorder whose clock was never set gives each file the same time, and the next recording can have the same size
+	bool same_time = like && old.st_mtim.tv_sec == st->st_mtim.tv_sec && old.st_mtim.tv_nsec == st->st_mtim.tv_nsec;
+	bool look_inside = usb.now->all || st->st_mtim.tv_sec < YEAR_2000 || st->st_mtim.tv_sec > time(NULL);
+	if (same_time && (!look_inside || (usb.counting && !usb.first))) { // after copying, all of those were compared
+		if (usb.counting) usb.same++;
 		return;
 	}
 	if (usb.counting) {
+		usb.left++;
 		// Holes need no space. Whether a file of the same size has changed is only known later
 		unsigned long long much = (unsigned long long)st->st_blocks * 512 < (unsigned long long)st->st_size ? (unsigned long long)st->st_blocks * 512 : (unsigned long long)st->st_size;
 		usb.total += much + PER_FILE;
-		usb.more++;
 		if (like) usb.maybe += much + PER_FILE;
+		else usb.more++;
 		return;
 	}
 	int in = openat(from, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-	if (in < 0) return failed(name);
+	if (in < 0) {
+		usb.unsure += same_time;
+		return failed(name);
+	}
 	usb.bytes += PER_FILE;
 	if (like) {
 		int out = openat(to, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -530,12 +642,14 @@ static void one_file(int from, int to, const char *name, const char *path, const
 		int r = out < 0 ? 0 : compare(in, out, st->st_size);
 		if (r > 0) {
 			struct timespec times[2] = { st->st_mtim, st->st_mtim };
-			if (futimens(out, times) < 0) stop("The NAS cannot store a file");
+			if (!same_time && futimens(out, times) < 0) stop("The NAS cannot store a file");
 			usb.bytes += st->st_size;
-			usb.same++;
 		}
 		if (out >= 0) close(out);
-		if (r < 0) failed(name);
+		if (r < 0) {
+			usb.unsure += same_time;
+			failed(name);
+		}
 		if (r) return (void)close(in);
 	}
 	if (st->st_size <= CHUNK) copy_small(in, to, name, path, st, there);
@@ -545,11 +659,20 @@ static void one_file(int from, int to, const char *name, const char *path, const
 }
 
 // What Windows and macOS keep for themselves at the top of a stick
-static bool private(const char *name)
+static bool private(int top, const char *name)
 {
-	static const char *const all[] = { "System Volume Information", "$RECYCLE.BIN", "lost+found", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100" };
+	static const char *const all[] = { "System Volume Information", "$RECYCLE.BIN", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100" };
 	for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (!strcasecmp(name, all[i])) return true;
-	return false;
+	if (strcmp(name, "lost+found")) return false;
+	// Every ext4 has this one. After a repair, files are in it
+	struct dirent *e;
+	int fd = open_dir(top, name), found = 0;
+	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+	if (!dir) return false;
+	while ((errno = 0, e = readdir(dir))) found += strcmp(e->d_name, ".") && strcmp(e->d_name, "..");
+	if (errno) found++;
+	closedir(dir);
+	return !found;
 }
 
 // Closes `from`. `to` is -1 while counting, if the folder is not there. `path`: "Holidays/2026/", empty at the top
@@ -565,13 +688,13 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 	while (!over() && (errno = 0, e = readdir(dir))) {
 		struct stat st, old;
 		const char *n = e->d_name;
-		if (!strcmp(n, ".") || !strcmp(n, "..") || (!depth && private(n))) continue;
+		if (!strcmp(n, ".") || !strcmp(n, "..") || (!depth && private(from, n))) continue;
 		if (++usb.entries > ENTRIES) {
 			usb.stop = true; // while counting, so nothing was copied yet
 			snprintf(usb.error, sizeof usb.error, "The stick has too many files, or its file system is damaged. Look at it with a PC.");
 		} else if (strchr(n, '/') || fstatat(from, n, &st, AT_SYMLINK_NOFOLLOW) < 0) failed(n);
 		else if (S_ISREG(st.st_mode)) one_file(from, to, n, path, &st);
-		else if (!S_ISDIR(st.st_mode) || st.st_dev != usb.now->dev) usb.skipped += !usb.counting;
+		else if (!S_ISDIR(st.st_mode) || st.st_dev != usb.now->dev) usb.skipped += usb.counting;
 		else {
 			int in = depth < DEPTH ? open_dir(from, n) : -1, out = -1;
 			if (in < 0 || len + strlen(n) + 2 > DEPTH * 260) {
@@ -581,7 +704,7 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 			}
 			if (usb.counting) {
 				if (to >= 0) out = open_dir(to, n);
-				if (out < 0) usb.total += PER_FILE, usb.more++;
+				if (out < 0) usb.total += PER_FILE, usb.more++, usb.left++;
 			} else {
 				// A file has become a folder
 				bool ok = fstatat(to, n, &old, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(old.st_mode) || put_aside(to, n, path);
@@ -611,7 +734,10 @@ static void all_of(struct stick *s, bool counting)
 	usb.counting = counting;
 	usb.gone = false;
 	usb.entries = 0;
+	usb.left = 0;
+	if (!counting) usb.unsure = 0;
 	usb.bad_since = 0;
+	listen(s);
 	int in = openat(s->in, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	path[0] = 0;
 	if (in < 0) failed("everything");
@@ -621,17 +747,145 @@ static void all_of(struct stick *s, bool counting)
 	usb.older = -1;
 }
 
-static bool anything(const struct stick *s) // an empty partition needs no folder
+// Counts what is on the stick, and what of that is not on the NAS. Is it certain that this was all of it, and everything that is left
+// has a name in the message (`named`)?
+static bool proven(struct stick *s, unsigned named, bool first)
+{
+	static unsigned most[MOST]; // that was ever seen on each
+	unsigned *seen = &most[s->number], same = usb.same, skipped = usb.skipped;
+	usb.first = first;
+	all_of(s, true);
+	if (usb.stop) return false;
+	if (!there(s)) return pulled_out(), false;
+	if (usb.entries > *seen) *seen = usb.entries;
+	bool good = !complained(s) && usb.entries == *seen && usb.left + usb.unsure == named;
+	// Only the last round counts
+	unsigned same_now = usb.same - same, skipped_now = usb.skipped - skipped;
+	usb.same = same - s->same + same_now;
+	usb.skipped = skipped - s->skipped + skipped_now;
+	s->same = same_now;
+	s->skipped = skipped_now;
+	return good;
+}
+
+static bool anything(struct stick *s) // an empty partition needs no folder
 {
 	struct dirent *e;
 	bool found = false;
 	int fd = openat(s->in, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
 	if (!dir) return true;
-	while (!found && (errno = 0, e = readdir(dir))) found = strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !private(e->d_name);
+	while (!found && (errno = 0, e = readdir(dir))) found = strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !private(fd, e->d_name);
 	if (errno) found = true;
 	closedir(dir);
-	return found;
+	return found || !there(s) || complained(s); // or it only looks empty
+}
+
+// Copies until it is certain that nothing is missing, or says that it is not
+static void copy_stick(struct stick *s)
+{
+	unsigned failed_before = usb.failed;
+	size_t names = strlen(usb.names);
+	unsigned long long total = usb.total, maybe = usb.maybe, more = usb.more;
+	bool good = false;
+	if (!make_home(s)) return;
+	for (int i = 0; i < ROUNDS && !good && !over(); i++) {
+		usb.failed = failed_before; // each round comes there again
+		usb.names[names] = 0;
+		all_of(s, false);
+		if (!over()) good = proven(s, usb.failed - failed_before, false);
+		usb.total = total;
+		usb.maybe = maybe;
+		usb.more = more;
+	}
+	if (!good && !over()) doubt(s, "Not everything on ", " could be read, so files may be missing on the NAS.");
+}
+
+// --- Was it closed properly? ---
+// What a computer had not finished when the stick was pulled out:
+//   ext4   the newest changes are only in the journal, and so is the news which blocks belong to something else now. Without it, files are
+//          missing or old, or have the content of others. We must not write to the stick, so we cannot apply it: not copied (2)
+//   NTFS   names and sizes may be only in $LogFile. The kernel does not apply it when it may only read: files may be missing (1)
+//   FAT, exFAT   have no journal. Every file that has a name is read, but what was being written may have no name yet, be empty or
+//          end too early, and only a repair finds the rest: files may be missing or incomplete (1)
+
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
+
+static bool ntfs_record(int fd, off_t at, uint8_t *rec, size_t size)
+{
+	if (!read_all(fd, rec, size, at) || memcmp(rec, "FILE", 4)) return false;
+	unsigned list = le16(rec + 4), count = le16(rec + 6); // the last two bytes of each 512 are kept elsewhere
+	if (list + count * 2 > size || (count - 1) * 512 > size) return false;
+	for (unsigned i = 1; i < count; i++) memcpy(rec + i * 512 - 2, rec + list + i * 2, 2);
+	return true;
+}
+
+static const uint8_t *ntfs_attribute(const uint8_t *rec, size_t size, uint32_t type)
+{
+	for (size_t at = le16(rec + 20); at + 64 <= size && le32(rec + at) != 0xffffffff;) {
+		uint32_t len = le32(rec + at + 4);
+		if (len < 24 || at + len > size) return NULL;
+		if (le32(rec + at) == type) return rec + at;
+		at += len;
+	}
+	return NULL;
+}
+
+static int ntfs_unclean(int fd, const uint8_t *boot)
+{
+	uint8_t rec[4096], page[64];
+	uint64_t cluster = le16(boot + 11) * (uint64_t)(boot[13] > 128 ? 1u << (256 - boot[13]) : boot[13]);
+	int8_t per = boot[64];
+	uint64_t size = per > 0 ? per * cluster : per > -31 ? 1ull << -per : 0, mft = (le32(boot + 48) | (uint64_t)le32(boot + 52) << 32) * cluster;
+	if (!cluster || size < 512 || size > sizeof rec) return 1;
+	// $Volume
+	if (!ntfs_record(fd, mft + 3 * size, rec, size)) return 1;
+	const uint8_t *a = ntfs_attribute(rec, size, 0x70);
+	if (!a || a + le16(a + 20) + 12 > rec + size || (le16(a + le16(a + 20) + 10) & 1)) return 1;
+	// $LogFile, and where its first piece is
+	if (!ntfs_record(fd, mft + 2 * size, rec, size) || !(a = ntfs_attribute(rec, size, 0x80)) || !a[8]) return 1;
+	const uint8_t *run = a + le16(a + 32);
+	if (run + 16 > rec + size || !(run[0] & 15) || (run[0] >> 4) - 1u > 7) return 1;
+	uint64_t log = 0, newest = 0;
+	for (int i = run[0] >> 4; i--;) log = log << 8 | run[1 + (run[0] & 15) + i];
+	int open = 0;
+	for (int i = 0; i < 2; i++) { // two pages in turn, the newer one counts. Empty: nothing to do
+		if (!read_all(fd, page, sizeof page, log * cluster + i * 4096)) return 1;
+		uint8_t area[16];
+		if (memcmp(page, "RSTR", 4)) continue;
+		if (!read_all(fd, area, sizeof area, log * cluster + i * 4096 + le16(page + 24))) return 1;
+		uint64_t lsn = le32(area) | (uint64_t)le32(area + 4) << 32;
+		if (lsn < newest) continue;
+		newest = lsn;
+		open = le16(area + 12) != 0xffff && !(le16(area + 14) & 2);
+	}
+	return open;
+}
+
+static int unclean(int fd)
+{
+	uint8_t b[512], super[128], second[4];
+	if (!read_all(fd, b, sizeof b, 0)) return 1;
+	if (!memcmp(b + 3, "NTFS    ", 8)) return ntfs_unclean(fd, b);
+	if (!memcmp(b + 3, "EXFAT   ", 8)) return le16(b + 106) >> 1 & 1;
+	if (read_all(fd, super, sizeof super, 1024) && le16(super + 56) == 0xef53) {
+		if (le32(super + 96) & 4) return 2;       // needs_recovery
+		return (le16(super + 58) & 3) != 1;       // ext2 has no journal, only "closed properly" and "has errors"
+	}
+	bool wide = !memcmp(b + 82, "FAT32", 5);
+	if (!wide && memcmp(b + 54, "FAT16", 5)) return 0; // FAT12 has no such mark
+	if (b[wide ? 65 : 37] & 1) return 1;
+	// Windows clears one bit in the second entry of the table. If the others are not as they have to be, this is no such mark
+	if (!read_all(fd, second, wide ? 4 : 2, le16(b + 14) * (off_t)le16(b + 11) + (wide ? 4 : 2))) return 1;
+	uint32_t have = wide ? le32(second) & 0x0bfffff8 : le16(second) & 0xbff8;
+	return have == (wide ? 0x03fffff8u : 0x3ff8u);
+}
+
+int usb_unclean(const char *device)
+{
+	int fd = open(device, O_RDONLY | O_CLOEXEC);
+	return fd < 0 ? 1 : unclean(fd);
 }
 
 static const char *size_of(unsigned long long n, char *text, size_t size)
@@ -659,7 +913,6 @@ static int open_target(const char *to) // may be a folder in a folder
 
 int usb_copy(int argc, char **argv)
 {
-	enum { MOST = 32 };
 	static struct stick sticks[MOST];
 	int count = 0;
 	char a[32], b[32];
@@ -669,11 +922,15 @@ int usb_copy(int argc, char **argv)
 	setpriority(PRIO_PROCESS, 0, 10); // whoever works with the NAS meanwhile comes first
 	usb.out = open_target(argv[1]);
 	if (usb.out < 0) stop("The folder for the copies cannot be made");
-	for (int i = 2; i + 2 < argc && count < MOST && !usb.stop; i += 3) {
+	for (int i = 2; i + 3 < argc && !usb.stop; i += 4) {
 		struct stick *s = &sticks[count];
 		struct stat st;
-		*s = (struct stick){ .from = argv[i], .id = argv[i + 1], .name = argv[i + 2], .in = -1, .files = -1, .home = -1 };
 		usb.now = NULL;
+		if (count == MOST) {
+			failed(argv[i + 3]);
+			continue;
+		}
+		*s = (struct stick){ .from = argv[i], .id = argv[i + 1], .all = strcmp(argv[i + 2], "new"), .name = argv[i + 3], .number = count, .in = -1, .files = -1, .home = -1, .raw = -1, .log = -1 };
 		if (!strcmp(s->from, "-")) {
 			failed(s->name);
 			continue;
@@ -685,8 +942,24 @@ int usb_copy(int argc, char **argv)
 		s->dev = st.st_dev;
 		snprintf(s->block, sizeof s->block, "/sys/dev/block/%u:%u", major(st.st_dev), minor(st.st_dev));
 		if (access(s->block, F_OK) < 0) s->block[0] = 0;
+		know(s);
+		listen(s);
+		if (s->usb) {
+			int fd = open_part(s), bad = fd < 0 ? 1 : unclean(fd);
+			if (fd >= 0) close(fd);
+			if (bad == 1) doubt(s, "", " was not removed safely from the computer, so files may be missing or incomplete. Plug it into the computer once more, eject it there, and then plug it in here again.");
+			if (bad == 2) {
+				doubt(s, "", " was not removed safely from the computer, so it was not copied: the newest files are not where they belong yet. Plug it into the computer once more, eject it there, and then plug it in here again.");
+				close(s->in);
+				if (s->raw >= 0) close(s->raw);
+				if (s->log >= 0) close(s->log);
+				continue;
+			}
+		}
 		if (!anything(s)) {
 			close(s->in);
+			if (s->raw >= 0) close(s->raw);
+			if (s->log >= 0) close(s->log);
 			continue;
 		}
 		size_t n = strlen(usb.label);
@@ -699,7 +972,7 @@ int usb_copy(int argc, char **argv)
 		count++;
 	}
 	status("counting");
-	for (int i = 0; i < count && !usb.stop; i++) all_of(&sticks[i], true);
+	for (int i = 0; i < count && !usb.stop; i++) sticks[i].ready = proven(&sticks[i], 0, true) || usb.gone;
 	unsigned long long need = usb.total - usb.maybe, have = usb.stop ? 0 : room();
 	if (!usb.stop && need > have) {
 		usb.stop = true;
@@ -713,17 +986,22 @@ int usb_copy(int argc, char **argv)
 		snprintf(usb.error, sizeof usb.error, "The NAS cannot hold so many more files: %llu would be new. Nothing was copied. Delete some, or pack those on the stick into an archive.", usb.more);
 	}
 	for (int i = 0; i < count && !usb.stop; i++)
-		if (make_home(&sticks[i])) all_of(&sticks[i], false);
+		if (!sticks[i].ready) copy_stick(&sticks[i]);
+	usb.same -= usb.same < usb.files + usb.changed ? usb.same : usb.files + usb.changed; // the last count has met the new ones as well
 	// Only now is everything really on the disks, also the names
 	if (usb.out >= 0 && !usb.stop && syncfs(usb.out) < 0) stop("The NAS cannot store the files");
-	bool early = usb.error[0];
+	// Those that were ready long ago as well: it costs nothing to ask
+	for (int i = 0; i < count && !usb.stop && !usb.error[0]; i++)
+		if (!there(&sticks[i])) pulled_out();
+	bool early = usb.error[0], in_doubt = usb.doubt[0] || usb.failed;
+	size_t n = snprintf(usb.message, sizeof usb.message, "%s%s%s", usb.error, early && usb.doubt[0] ? " " : "", usb.doubt);
 	if (usb.failed) {
-		size_t n = strlen(usb.error);
-		n += snprintf(usb.error + n, sizeof usb.error - n, "%sCould not be copied: %s", n ? " " : "", usb.names);
-		if (n < sizeof usb.error && usb.failed > 5) n += snprintf(usb.error + n, sizeof usb.error - n, " and %u more", usb.failed - 5);
-		if (n < sizeof usb.error) snprintf(usb.error + n, sizeof usb.error - n, ".");
+		n += snprintf(usb.message + n, sizeof usb.message - n, "%sCould not be copied: %s", n ? " " : "", usb.names);
+		if (usb.failed > 5) n += snprintf(usb.message + n, sizeof usb.message - n, " and %u more", usb.failed - 5);
+		n += snprintf(usb.message + n, sizeof usb.message - n, ".");
 	}
-	status(early ? "failed" : "done");
-	fprintf(stderr, "usb: %u new, %u changed, %u as before, %llu bytes, %u failed. %s\n", usb.files, usb.changed, usb.same, usb.bytes, usb.failed, usb.error);
-	return early || usb.failed;
+	if (in_doubt && !strstr(usb.error, "Do not empty")) snprintf(usb.message + n, sizeof usb.message - n, " Do not empty the stick yet.");
+	status(early ? "failed" : in_doubt ? "doubt" : "done");
+	fprintf(stderr, "usb: %u new, %u changed, %u as before, %llu bytes, %u failed. %s\n", usb.files, usb.changed, usb.same, usb.bytes, usb.failed, usb.message);
+	return early || in_doubt;
 }
