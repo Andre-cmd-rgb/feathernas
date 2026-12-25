@@ -55,6 +55,13 @@ async function test() {
 		await set(['robin'], [share('Photos', { robin: 'write' }), share('Films', { robin: 'write' })]); ok(!$('table') && all('.rows .pick').length === 2 && /What you can open/.test(main()) && all('main button').filter(b => /Add a person/.test(b.textContent)).length === 1, 'one person gets a list, and one button to add another'); await set(['robin'], []); ok(/Make your first folder/.test(main()), 'and without folders the way to the first one', main());
 		nas.says = () => ({ ok: true, text: '' }); await set(['dad', 'robin'], [share('Photos', { dad: 'read', robin: 'write' })]);
 	});
+	// The light under the mouse must not lie over the words, and the whole line can be pressed
+	await one('panel', async () => {
+		if (innerWidth < 1200) return;
+		nas.state.conf.shares[0].editable = true; await go('folders'); await news(); selectNone(); select(0); await wait(200); const lines = all('.side .props > div').filter(e => e.querySelector('button'));
+		const wrong = lines.filter(e => { const r = e.querySelector('dt').getBoundingClientRect(), b = e.querySelector('button'); return getComputedStyle(b, '::before').zIndex !== '-1' || getComputedStyle(e).isolation !== 'isolate' || document.elementFromPoint(r.left + 9, r.top + r.height / 2) !== b; });
+		ok(lines.length && !wrong.length, 'what lights up is behind the words, and a press on the name counts', [lines.length, wrong.map(e => e.textContent)]);
+	});
 	await one('folders', async () => {
 		await go('folders'); await wait(200); ok(all('.file[role=option]').length === 1 && /robin/.test($('.file .who:not(.heads *)').textContent) === /robin/.test(whoOpens(nas.state.conf.shares[0])), 'the shared folders are a list'); $('#connect').click(); await wait(50); ok(/Windows/.test($('dialog').textContent) && /smb:\/\/nas\.local/.test($('dialog').textContent) && (phone || /1 folder/.test($('.sum').textContent)), 'and a button says how to get there', $('dialog').textContent); $('dialog').shut();
 		nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: {}, shut: {}, rules: null, unknown: 0 } }, ['d', 'Old', 1798106400, 0], ['f', 'a.jpg', 1798106400, 5], ['f', 'b.mp4', 1798106400, 5], { ok: true }]; await go('folders/Photos'); await wait(300);

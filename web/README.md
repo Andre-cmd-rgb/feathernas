@@ -90,7 +90,7 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
   `tests/ui/looks.js` measures all text on every page.
 - Up to 699 pixels the pages are at the bottom, on wider screens at the side. From 700 on, every page
   is one surface that fills the window (`.two`, in Folders `.split`), with lines between its parts. Phones have cards. The graphs stay small on
-  every screen, and Home does not scroll on a PC: many folders scroll in their list.
+  every screen, and on Home many folders scroll in their list, not the page. With several warnings in a low window Home does scroll.
 - **The graphs are never empty.** `featherd` writes the numbers down all the time (`featherd/src/past.rs`): every 2 seconds for 10 minutes,
   and for each minute of 24 hours the mean and the highest value. Two rings of a fixed size in memory, filled from `/proc` and
   `/run/feather`, so no disk is asked: how warm one is comes from the last look of the NAS, and not at all while it sleeps. They begin again when the NAS or `featherd` starts. The page gets them with its first
