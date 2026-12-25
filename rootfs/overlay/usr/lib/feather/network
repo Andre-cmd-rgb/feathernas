@@ -3,19 +3,26 @@
 #   network apply     try /etc/feather/network for 2 minutes, then go back unless confirmed
 #   network confirm   keep it. Only possible for somebody who still reaches the NAS
 #   network run       the service "net"
+#   network plugged   the cable came in, maybe in another network now
 # /etc/feather/network: "mode = auto" or "mode = fixed" with "address = 192.168.1.20/24",
 # "gateway = ...", "dns = ..." ("-" = none).
 # In both modes 169.254.100.100 is there when the NAS is plugged straight into a PC.
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -u
-run=/run/feather if=eth0
+run=/run/feather if=eth0 taken=/run/feather/alerts/address
 get() { sed -n "s/^ *$1 *= *\([^ #]*\).*/\1/p" $run/network 2> /dev/null | tail -n 1 | grep -v '^-$'; }
 
 case ${1:-} in
 run)
 	ip link set $if up
 	[ "$(get mode)" != fixed ] || rm -f /run/feather/lease
-	[ "$(get mode)" = fixed ] || exec udhcpc -f -i $if -s /usr/lib/feather/dhcp -t 3 -T 2 -A 20 -x "hostname:$(hostname)"
+	rm -f $taken
+	if [ "$(get mode)" != fixed ]; then
+		# Asks for the address that it has: a router that was restarted may have forgotten it, and would give another one
+		old=''
+		[ ! -e $run/lease ] || read -r old _ < $run/lease
+		exec udhcpc -f -i $if -s /usr/lib/feather/dhcp -t 3 -T 2 -A 20 -x "hostname:$(hostname)" ${old:+-r "${old%/*}"}
+	fi
 	ip addr flush dev $if
 	ip addr add "$(get address)" broadcast + dev $if || { cp /etc/feather/network.default $run/network; exit 1; }
 	ip addr add 169.254.100.100/16 broadcast + scope link dev $if
@@ -25,7 +32,32 @@ run)
 	for d in $(get dns | tr , ' '); do echo "nameserver $d"; done > /etc/resolv.conf
 	echo "network: fixed address $(get address)"
 	sv restart mdns discover time > /dev/null
-	exec sleep 2147483647
+	# The owner has chosen it, so the NAS keeps it whatever happens. But the page says when another device has it as well
+	address=$(get address)
+	while :; do
+		if arping -D -q -c 2 -w 2 -I $if "${address%/*}"; then rm -f $taken
+		elif [ ! -e $taken ]; then
+			echo "Another device in the network has the address ${address%/*} too, so the NAS cannot always be reached. Give one of the two another address." | tee $taken
+		fi
+		sleep 30
+	done
+	;;
+plugged)
+	# The router that has given us the address first. If the NAS began anew at once, a second router could be faster with another address,
+	# and copies would break off
+	if [ "$(get mode)" != fixed ] && [ -e $run/lease ]; then
+		rm -f $run/renewed
+		sv 1 net > /dev/null # udhcpc asks for a renewal
+		for _ in 1 2; do
+			sleep 1
+			[ -e $run/renewed ] || continue
+			read -r old _ < $run/lease
+			! arping -D -q -c 2 -w 2 -I $if "${old%/*}" || exit 0
+			rm -f $run/lease # somebody else has it here
+			break
+		done
+	fi
+	sv restart net > /dev/null
 	;;
 apply)
 	[ -e $run/network.good ] || cp $run/network $run/network.good
@@ -45,5 +77,5 @@ confirm)
 	rm -f /run/feather/network.good /run/feather/network.timer
 	/usr/lib/feather/settings save
 	;;
-*) sed -n '2,9s/^# *//p' "$0" >&2; exit 2 ;;
+*) sed -n '2,10s/^# *//p' "$0" >&2; exit 2 ;;
 esac
