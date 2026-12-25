@@ -121,15 +121,19 @@ class Swarm:
             get(20)
             n = -(-len(t.data) // t.piece)
             bits = (1 << n) - 1 << (-n % 8)
-            say(20, b"\0" + bencode({"m": {"ut_metadata": 3}, "metadata_size": len(t.info)}))
-            say(5, bits.to_bytes(-(-n // 8), "big"))
-            say(1)
-            theirs = 0
+            theirs, greeted = 0, False
             while True:
                 length, = struct.unpack(">I", get(4))
                 if not length:
                     continue
                 m = get(length)
+                if not greeted:
+                    # Only now, after the first word of the other side. What comes together with the greeting, Transmission leaves
+                    # in its buffer until more arrives. Others in a torrent always say more. We do not, and both would wait forever
+                    greeted = True
+                    say(20, b"\0" + bencode({"m": {"ut_metadata": 3}, "metadata_size": len(t.info)}))
+                    say(5, bits.to_bytes(-(-n // 8), "big"))
+                    say(1)
                 if m[0] == 6:
                     i, at, size = struct.unpack(">III", m[1:13])
                     d = t.data[i * t.piece + at:][:size]
