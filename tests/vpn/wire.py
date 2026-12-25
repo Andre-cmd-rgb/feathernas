@@ -3,6 +3,7 @@
 
 There is a short list of what may leave the NAS. Everything else counts as a leak, also what nobody has thought of."""
 import collections
+import ipaddress
 import re
 import struct
 
@@ -14,7 +15,20 @@ TIME = "198.51.100.123"
 SYSTEM_NAMES = re.compile(r"\d\.pool\.ntp\.org|github\.com|.*\.githubusercontent\.com")
 OWN_TCP = {22, 80, 445}
 DISCOVERY = {5353, 3702, 5355}
+PRIVATE = [ipaddress.ip_network(n) for n in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "224.0.0.0/3")]
 MARKS = [b"BitTorrent protocol", b"LEAKTEST", b"leaktest", b"info_hash", b"d1:ad2:id20:", b"Transmission"]
+
+
+def at_home(kind):
+    """For the way without a VPN: does this kind of a packet reach anybody at home? Only what surely goes out into the internet does not, and
+    the router may be asked for names. With what the torrent program may do nowhere: anything but TCP and UDP"""
+    m = re.match(r"(?:TCP to|UDP to|asks) ([\d.]+)(?::(\d+))?", kind)
+    if not m:
+        return True
+    a = ipaddress.ip_address(m[1])
+    if m[1] == ROUTER and (m[2] == "53" or kind.startswith("asks")):
+        return False
+    return any(a in n for n in PRIVATE)
 
 
 def frames(path):
