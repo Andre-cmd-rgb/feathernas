@@ -119,6 +119,7 @@ TESTS = {
     "smart": (5, "board web"),
     "silent_disk": (515, "disks watch board web"),
     "sleep": (436, "disks watch board web"),
+    "nightly": (269, "disks watch board web settings update"),
     "mute_from_start": (900, "boot disks watch board start settings"),
     "refusing_disk": (656, "disks watch board web shares"),
     "refusing_journal": (116, "disks watch shares"),
