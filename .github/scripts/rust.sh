@@ -13,6 +13,6 @@ if ! command -v rustup > /dev/null; then
 	echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "${GITHUB_PATH:-/dev/null}"
 fi
 rustup set auto-self-update disable > /dev/null 2>&1 || true
-rustup toolchain install "$RUST" --profile minimal --target armv5te-unknown-linux-musleabi --no-self-update
+rustup toolchain install "$RUST" --profile minimal --component clippy --target armv5te-unknown-linux-musleabi --no-self-update
 echo "RUSTUP_TOOLCHAIN=$RUST" >> "${GITHUB_ENV:-/dev/null}"
 rustup run "$RUST" rustc --version

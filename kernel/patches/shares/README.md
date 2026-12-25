@@ -121,6 +121,7 @@ older version has deleted it again, or if two notes contradict each other becaus
 | 18 | the connections of one person can be ended, and nobody else notices | new |
 | 19 | the server can hide the recycle bin from clients | new |
 | 20 | a deleted file says who has deleted it, and when | new |
+| 21, 22, 23 | a PC that stands still for a moment keeps its connection, and nobody has to wait for one that does not answer, see [below](#a-pc-that-stands-still) | new |
 | 24 | a folder in the bin whose name got a number says so | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more

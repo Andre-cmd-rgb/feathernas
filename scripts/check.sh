@@ -106,6 +106,12 @@ check_web() {
 	(cd web && cargo test --locked --workspace -- --test-threads=1) 2>&1 | tee "$log" || bad "cargo test"
 	grep -q '^test result: ok. [1-9]' "$log" || bad "cargo test has run no test"
 	rm -f "$log"
+	# Only what web/clippy.toml refuses
+	if (cd web && cargo clippy --version) > /dev/null 2>&1; then
+		(cd web && cargo clippy --locked --workspace --all-targets -- -A clippy::all -D clippy::disallowed_methods) || bad "cargo clippy"
+	else
+		not_tested "calls that web/clippy.toml refuses, clippy is missing"
+	fi
 }
 
 [ $# -gt 0 ] || set -- files shell python boot tool halves web

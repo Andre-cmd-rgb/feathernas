@@ -15,9 +15,11 @@ pub fn log_line(mut s: String) {
     let _ = io::stderr().write_all(s.as_bytes());
 }
 
-/// Seconds since 1970. On the NAS, `SystemTime::now` ends the program if the clock is past 19 January 2038: its C library is asked
-/// with 32 bits. A clock can be wrong by years, and then the page has to work all the same.
-pub fn now() -> u64 {
+/// Seconds and nanoseconds since 1970. On the NAS, `SystemTime::now` ends the program if the clock is past 19 January 2038: its C library
+/// is asked with 32 bits. A clock can be wrong by years, and then the page has to work all the same. So `clippy.toml` refuses it
+/// everywhere else.
+#[allow(clippy::disallowed_methods)]
+fn clock() -> (u64, u64) {
     #[cfg(all(target_os = "linux", target_pointer_width = "32"))]
     {
         /// `clock_gettime64`, the same number on every processor with 32 bits
@@ -25,10 +27,21 @@ pub fn now() -> u64 {
         let mut t = [0i64; 2];
         // SAFETY: the kernel writes seconds and nanoseconds, 64 bits each.
         let r = unsafe { libc::syscall(CLOCK_GETTIME64, libc::CLOCK_REALTIME, t.as_mut_ptr()) };
-        if r == 0 { t[0].max(0) as u64 } else { 0 }
+        if r == 0 { (t[0].max(0) as u64, t[1].max(0) as u64) } else { (0, 0) }
     }
     #[cfg(not(all(target_os = "linux", target_pointer_width = "32")))]
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos().into()))
+}
+
+/// Seconds since 1970
+pub fn now() -> u64 {
+    clock().0
+}
+
+/// Nanoseconds since 1970, enough for 500 years
+pub fn now_nanos() -> u64 {
+    let (s, n) = clock();
+    s.saturating_mul(1_000_000_000).saturating_add(n)
 }
 
 /// Random bytes from the kernel.

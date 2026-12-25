@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "it ends the program on the NAS if the clock is past 2038. Take util::now or util::now_nanos" },
+]
