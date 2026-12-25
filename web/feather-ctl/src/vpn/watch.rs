@@ -5,13 +5,15 @@
 
 use super::ask::https;
 use super::conf::{out_there, Tunnel};
+use super::key::Key;
 use super::netlink::{Peer, Status};
 use super::room::Room;
 use super::{names, wall, Way, DIR, STATE, USER};
 use crate::env::{now, Env};
 use feather_common::json::Json;
-use feather_common::util::random;
+use feather_common::util::{hex, random};
 use feather_common::{log, obj, Res};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -180,6 +182,19 @@ fn plain_state(state: &str, text: &str) -> Json {
     obj! { "state": Json::str(state), "text": Json::str(text) }
 }
 
+/// One line that stands for a server
+fn mark(server: &Key) -> String {
+    hex(&Sha256::digest(server.text())[..8])
+}
+
+/// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
+fn again(env: &Env, what: &str) {
+    if env.has("/etc/sv/torrents") {
+        let _ = env.write("/run/feather/torrents.again", "", 0o600, None);
+        let _ = env.run("sv", &["-w", "20", what, "torrents"], Duration::from_secs(30));
+    }
+}
+
 impl Watch<'_> {
     fn say(&mut self, state: &'static str, text: &str) {
         if self.state != state {
@@ -224,14 +239,37 @@ impl Watch<'_> {
             "The tunnel could not be changed."
         };
         let port = self.room.status().map_err(odd)?.port;
-        wall::answers(self.env, Some((peer.at, port)))?;
-        self.room.set_peer(Some(&peer)).map_err(odd)?;
+        let ended = self.leave(&peer.public);
+        let r = wall::answers(self.env, Some((peer.at, port))).and_then(|()| Ok(self.room.set_peer(Some(&peer)).map_err(odd)?));
+        if ended {
+            again(self.env, "up");
+        }
+        r?;
         step_back(self.env);
         let now = Instant::now();
         SERVER.fetch_add(1, Relaxed);
         *seen() = None;
         self.at = Some(At { peer, name, since: now, up: None, handshake: 0, fresh: now, received: 0, heard: now, known: false });
         Ok(())
+    }
+
+    /// What others in a torrent know of the program must not come to them from a second address. So it ends before the tunnel leads to
+    /// another server, and gets new numbers with its next start (`torrents prepare`). True if it has to be started again
+    fn leave(&self, to: &Key) -> bool {
+        let env = self.env;
+        if env.read(super::SERVER).is_none_or(|s| s == mark(to)) {
+            return false;
+        }
+        let running = !programs(env).is_empty();
+        if running {
+            again(env, "down");
+            for p in programs(env) {
+                // SAFETY: no pointers.
+                unsafe { libc::kill(p as i32, libc::SIGKILL) };
+            }
+        }
+        let _ = fs::remove_file(env.path(super::SERVER));
+        running
     }
 
     fn next(&mut self) -> Res<()> {
@@ -304,6 +342,7 @@ impl Watch<'_> {
         let alive = at.handshake != 0 && at.fresh.elapsed() < DEAD;
         if alive && at.up.is_none() {
             at.up = Some(now());
+            let _ = self.env.write(super::SERVER, &mark(&at.peer.public), 0o600, None);
             self.anew |= !at.known && !programs(self.env).is_empty();
             self.fails = 0;
             let this = self.tried.pop();
@@ -331,7 +370,7 @@ impl Watch<'_> {
             // And with another server it shall have another number, or partners could connect the two addresses
             if self.env.has("/etc/sv/torrents") && !programs(self.env).is_empty() {
                 log!("feather-ctl: the tunnel is back, so the torrents begin anew");
-                let _ = self.env.run("sv", &["restart", "torrents"], super::SHORT);
+                again(self.env, "restart");
             }
         }
         // With another provider only the owner decides whether Mullvad is asked
@@ -350,7 +389,13 @@ impl Watch<'_> {
         if check_now && self.state == "up" {
             aside(&ASKING, self.env, check);
         }
-        if other { self.next() } else { Ok(()) }
+        if other {
+            // The owner waits for it, so it does not have to be spared
+            self.began = None;
+            self.next()
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -380,7 +425,9 @@ fn check(env: &Env) {
 pub fn run(env: &Env) -> Res<String> {
     crate::job::use_background();
     let way = super::way(env);
-    if way != Some(Way::Open) {
+    // `vpn way` has done it already, except after a crash in between
+    let nobody = || programs(env).is_empty() && matches!(env.try_lock("torrents"), Ok(Some(_)));
+    if way != Some(Way::Open) && nobody() {
         if let Err(e) = wall::close(env) {
             log!("feather-ctl: {e}");
         }
@@ -459,6 +506,8 @@ fn vpn(env: &Env) -> Res<()> {
         }
     };
     // The tunnel of another key ends now, and not only when the clock is right
+    // In case the run before ended in the middle of a change
+    let _ = env.run("sv", &["up", "torrents"], super::SHORT);
     let whose = super::who(Some(&t));
     if env.read(super::TUNNEL_OF).as_deref() != Some(&whose) {
         room.no_tunnel().map_err(odd)?;
