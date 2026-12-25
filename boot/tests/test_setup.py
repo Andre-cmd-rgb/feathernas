@@ -55,7 +55,13 @@ cp {self.t}/etc/feather/boot-flash {self.t}/stored 2> /dev/null
         if power:
             self.put("memory", os.urandom(16))
         armed = [(d, s) for lev in "12" for s in "ab" for d in self.disks if self.disk(d, "FLAG_" + s) == b"FN%s+" % lev.encode() * 128]
-        what, mark = M.starts(self.flash(), self.mark(), "armed" if armed else "", M.kind(self.flash()))
+        tried = [(d, s, w) for w in DISK_WORDS.values() for s in "ab" for d in self.disks if self.disk(d, "FLAG_" + s) == w.encode() * 128]
+        again = not armed and tried and any(self.disk(d, "FLAG_keep") == b"FNK+" * 128 for d in self.disks)
+        what, mark = M.starts(self.flash(), self.mark(), "armed" if armed else "again" if again else "", M.kind(self.flash()))
+        if not armed and what in ("disk", "qts"):  # U-Boot has armed them again
+            for d, s, w in tried:
+                self.on_disk(d, "FLAG_" + s, w.replace("-", "+").encode() * 128)
+            armed = [(d, s) for d, s, _ in tried]
         self.put("memory", (mark or b"").ljust(16, b"\0"))
         for d in ("run/feather", "etc/feather"):
             shutil.rmtree(f"{self.t}/{d}")
@@ -225,6 +231,15 @@ def restored(snap):
     return n
 
 
+def crashes(before):
+    """crashes in a row, in each phase: our own versions are tried again and again"""
+    for step, allowed in (("test", {"disk"}), ("copy2", {"disk"}), ("wrong", {"disk", "copy 2"}), ("right", {"disk", "copy 2"}), ("back", {"disk", "copy 1", "copy 2"})):
+        n = restored(before[step])
+        got = [n.boot(well=False) for _ in range(9)]
+        check("9 crashes in a row before step %s" % step, (set(got), n.boot()[:4] in ("disk", "copy")), (allowed, True))
+        n.close()
+
+
 def cut(snap, step, k, how):
     """the power fails at write number k of this step. Something must start, the same command goes on, and the end is the same"""
     n = restored(snap)
@@ -315,6 +330,7 @@ if __name__ == "__main__":
     functions()
     refusals()
     before = walk()
+    crashes(before)
     cuts(before)
     for snap in before.values():
         shutil.rmtree(snap[0])

@@ -29,7 +29,8 @@ env_make() { # OLD NEW: as pc/mkflash.py does it. Nothing but bootcmd, autostart
 	{ $BB grep -v '^fn_\|^fg_\|^autostart=' "$T/vars"; $BB cat "$HERE/uboot-flash.txt"; } | $BB tr '\n' '\000' > "$T/new"
 	n=$(bytes "$T/new")
 	WHY="$n bytes of settings are too many"
-	[ "$n" -gt 2000 ] && [ "$n" -lt $((ENV_BYTES - 4)) ] || return 1
+	# U-Boot keeps what the settings set while they run in the same 4092 bytes. That is 173 bytes, see tests/test_flash.py
+	[ "$n" -gt 2000 ] && [ "$n" -lt 3800 ] || return 1
 	{ $BB cat "$T/new"; $BB dd if=/dev/zero bs="$ENV_BYTES" count=1 2> /dev/null; } | $BB dd of="$T/body" bs=$((ENV_BYTES - 4)) count=1 iflag=fullblock 2> /dev/null
 	sum=$(crc32 < "$T/body" | $BB sed 's/\(..\)\(..\)\(..\)\(..\)/\\x\4\\x\3\\x\2\\x\1/')
 	# shellcheck disable=SC2059 # the four bytes are the format

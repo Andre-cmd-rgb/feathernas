@@ -48,6 +48,8 @@ def le(b):
 def script():
     """The variables on top of stage 1. Only commands that the stage 1 script or QNAP's own command use already, and they write only
     memory. As in mkenv.py: "run a b c" stops at the first that fails, a list with ";" goes on."""
+    first, disks = dict(mkenv.script())["fn_boot"].split(";", 1)
+    disks, again = disks.split(";run fn_kp;")
     return [
         # patterns: 1001000 first was tried, 1001010 second was tried, 1001020 try the second once, 1001030 choice, 1001040 our load address
         ("fg_p", "mw.l 1001000 %s 4;mw.l 1001010 %s 4;mw.l 1001020 %s 4;mw.l 1001030 %s 4;mw.l 1001040 2 2" % (
@@ -73,8 +75,9 @@ def script():
         # Both have failed in a row: not the flash this time, but the disks. Somebody has asked for the second one: once. The first
         # has failed: the second one, or the disks. Otherwise the first, and if that is damaged, the second
         ("fg_all", "setenv fg_a fg_F;setenv fg_b fg_S;run fg_is fg_no;run fg_it fg_m0 fg_T;run fg_if fg_S;run fg_if fg_no;run $(fg_a);run $(fg_b)"),
-        ("fn_boot", "uart1 0x68;run fg_p;run fg_o1 fg_oc fg_o2;run fg_all;run fn_pat;run fn_l1 fn_all;run fn_l2 fn_all;"
-                    "run fn_l1 fn_ra;run fn_l2 fn_ra;run fg_F;run fg_S;run fn_stock"),
+        # Then what mkenv.py does with the disks. When all their tries are used up: our copies in the flash again, and the disks from the
+        # beginning, if a version of ours was confirmed on this NAS. The last word starts copy 1, or QTS as long as that is there
+        ("fn_boot", first + ";run fg_p;run fg_o1 fg_oc fg_o2;run fg_all;" + disks + ";run fn_kp;run fg_F;run fg_S;" + again),
     ]
 
 

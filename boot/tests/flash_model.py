@@ -37,14 +37,14 @@ def kind(flash):
 
 
 def starts(flash, mark=b"", disks="", env="two"):
-    """disks: "armed" = a disk has a copy that may start. env: "two" = settings for two copies, "one" = those of stage 1, "none" = QNAP's or damaged
+    """disks: "armed" = a disk has a copy that may start, "again" = all are used up, but a version of ours was confirmed on this NAS. env: "two" = settings for two copies, "one" = those of stage 1, "none" = QNAP's or damaged
     ones. Returns what starts and the mark in the memory afterwards. What: copy 1, copy 2, disk, qts, nothing"""
     good = {n: system(flash, n) == "ours" for n in (1, 2)}
     plain = {"ours": "copy 1", "qts": "qts", "": "nothing"}[system(flash, 1)]       # QNAP's own command, also the built-in one
     if env == "none":
         return plain, mark
     if env == "one":
-        return ("disk" if disks == "armed" else plain), mark
+        return ("disk" if disks else plain), mark
     first = 2 if flash[F.CHOICE:F.CHOICE + 16] == F.CHOICE_2 else 1
     second = 3 - first
     name = "copy %d"
@@ -71,7 +71,7 @@ def starts(flash, mark=b"", disks="", env="two"):
         return name % first, F.FIRST
     if good[second]:
         return name % second, F.SECOND
-    return plain, mark
+    return ("disk" if disks == "again" else plain), mark
 
 
 # --- A flash memory for the tests ---
