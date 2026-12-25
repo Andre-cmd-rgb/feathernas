@@ -85,6 +85,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
+- If a disk is exchanged while the NAS writes a copy of its system, the new disk gets nothing of it. Before, files on it could be damaged.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no
