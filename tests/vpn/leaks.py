@@ -1015,7 +1015,8 @@ def way_at_the_start(l):
 def other_numbers(l):
     """Another server, twice within minutes: nobody can know the torrent program again by the numbers it gives itself"""
     l.ready()
-    since = l.world.now() - 1
+    l.world.py("KNOWN.clear()")
+    since = l.world.now()
     l.end()
     l.program()
     l.until("up", 300)
@@ -1031,7 +1032,7 @@ def other_numbers(l):
     for what in ("tracker", "dht"):
         seen = {}
         for x in l.world.notes(what):
-            if x.get("id") and (what == "dht" or x["t"] >= since):
+            if x.get("id") and x["t"] >= since:
                 seen.setdefault(x["id"], set()).add(x["by"])
         T.note(f"numbers in the {'torrent' if what == 'tracker' else 'DHT'}, and the addresses they were seen from", {i[-8:]: sorted(v) for i, v in seen.items()})
         T.check(seen and len(set().union(*seen.values())) > 1, f"not seen from two servers: {seen}")
@@ -1041,8 +1042,84 @@ def other_numbers(l):
     l.silent("two other servers")
 
 
+def seen_now(l, what):
+    """The numbers that others see from now on, in the torrent and in the DHT"""
+    l.world.py("KNOWN.clear()")
+    since = l.world.now()
+
+    def of(kind):
+        return {x["id"] for x in l.world.notes(kind, since) if x.get("id")}
+    T.check(l.n.wait(lambda: of("tracker") and of("dht"), 250, 3), f"{what}: no numbers are seen: {of('tracker')} {of('dht')}")
+    time.sleep(10 * SLOW)
+    n = of("tracker") | of("dht")
+    T.note(f"numbers, {what}", sorted(i[-8:] for i in n))
+    return n
+
+
+def give_number(l):
+    """Transmission writes its number in the DHT down if it knows enough others, and here it never does. So it gets one, as after a day in the
+    real world. Only a program that goes on behind the same key and server may keep it"""
+    l.end()
+    l.program()
+    l.until("up", 300)
+    l.end()
+    n = os.urandom(20)
+    l.n.sh(f"cat > {HOME_OF}/vpn/state/dht.dat; chown 902:902 {HOME_OF}/vpn/state/dht.dat", data=b"d2:id20:" + n + b"5:nodes0:e")
+    return n.hex()
+
+
+@case("numbers")
+def other_address(l):
+    """The same server at another address, because its name leads there now, and a new key of ours at the same server"""
+    l.ready()
+    l.cable.names = re.compile(wire.SYSTEM_NAMES.pattern + r"|vpn\.other\.example")
+    l.set_up("r3", names=False, end="vpn.other.example:51820")
+    l.until("up", 300)
+    l.flows(400)
+    first = seen_now(l, "the first address")
+    l.world.py("NAMES.update({'vpn.other.example': SECOND})")
+    l.ctl("vpn next")
+    T.check(l.n.wait(lambda: "198.51.100.14" in l.n.ssh("nft list set ip feather tunnel") and l.state().get("state") == "up", 300, 2), l.state())
+    l.flows(400)
+    second = seen_now(l, "the second address")
+    given = give_number(l)
+    l.program()
+    l.until("up", 300)
+    l.flows(400)
+    old = seen_now(l, "with a number from before")
+    T.check(given in old, "it does not use the number that it was given, so this proves nothing")
+    l.set_up("r3", names=False, end="vpn.other.example:51820")
+    l.until("up", 300)
+    l.flows(400)
+    new = seen_now(l, "another key")
+    l.world.py("NAMES.update({'vpn.other.example': RELAYS['r3'][0]})")
+    if again := (first & second) | (old & new):
+        raise Leak(f"known again behind another address or key: {again}")
+    l.silent("another address and another key")
+    l.cable.names = wire.SYSTEM_NAMES
+
+
+@case("numbers")
+def start_before_another_server(l):
+    """The server changes in the moment in which the torrent program has chosen its numbers, but is not there yet"""
+    l.ready()
+    given = give_number(l)
+    ctl, first = "/usr/lib/feather/feather-ctl", l.state()["server"]
+    paused(l, ctl, f'[ "$1 $2" != "torrents enter" ] || halt\nexec {ctl}.real "$@"')
+    on(l)
+    l.ctl("vpn next")
+    T.check(l.n.wait(lambda: l.state().get("state") == "up" and l.state().get("server") != first, 300, 2), l.state())
+    l.n.sh("touch /run/go-on")
+    T.check(l.n.wait(l.running, 200, 1), f"does not start: {l.why()}")
+    l.n.sh(f"mv {ctl}.real {ctl}")
+    l.flows(400)
+    if given in seen_now(l, "behind the other server"):
+        raise Leak("the number from before is known again behind another server")
+    l.silent("another server during a start")
+
+
 # Only the real service has what these are about
-REAL = (way_while_it_loads, way_at_the_start, other_numbers)
+REAL = (way_while_it_loads, way_at_the_start, other_numbers, other_address, start_before_another_server)
 
 
 @case(None)
