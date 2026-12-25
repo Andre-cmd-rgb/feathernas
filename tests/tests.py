@@ -3500,6 +3500,9 @@ def odd_routers(s):
             wrong.append(f"{what}: a good router does not help within 60 s")
     check(not wrong, "; ".join(wrong))
     # Another router offers the address that the NAS has, then says no, and nothing more
+    # From rest: while the last change of the cable is still being handled, a second start of udhcpc would hide the fault
+    arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1")]))
+    time.sleep(10)
     t = replug(n, [emu.Router(me[0], "192.168.77.2", refuses=True)])
     check(n.wait(lambda: near.routers[0].silent, 40, 0.2), "the NAS has not taken the offer, this test proves nothing")
     check(n.wait(lambda: near.who_has(*pc, 1), 40, 0), "refused by the router: no address for a PC")
