@@ -263,6 +263,7 @@ no such file) or `button`. The page changes it with `feather-ctl usb when WORD`.
   "only Windows can read it".
 - **A press of the button is never lost.** If the NAS copies by itself just then, it compares everything after that, for all sticks, and only then says that all is
   well. If the page does something else, the press waits in `/run/feather/usb-press` until that has ended. More presses are the same one.
+  If the copy before it has ended badly, because a stick was pulled out for example, its sentence stays with the new one, and there is no good beep.
 - **The folder of a stick is moved while it is copied,** to the recycle bin for example: not `done`, and the message says so. Another name is no reason.
 - **No folder for the copies:** if "USB copies" cannot be made (64 folders, or one with this name), the page says why, with the long beep, and nobody
   tries again until the stick is plugged in again or the button is pressed (`usb-copy refused`).

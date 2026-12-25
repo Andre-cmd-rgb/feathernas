@@ -129,5 +129,5 @@ if [ -e $run/usb-press ]; then
 	if [ -z "$now" ] || { [ -z "$only" ] && inside "$now" "$names"; }; then rm -f $run/usb-press; fi
 fi
 [ $rc -eq 0 ] || { pic usb-off beep-long; exit 1; } # feather-tool has written the reason
-pic usb-off beep-short
+if [ -e $run/usb-before ]; then pic usb-off beep-long; else pic usb-off beep-short; fi # the copy just before this one was not good, see ops.rs
 echo "usb: done, the stick can be pulled out"
