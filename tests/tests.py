@@ -6338,12 +6338,17 @@ def usb_parts(s):
             ("GPT, first copy damaged", gpt, 1, None, ()),
             ("one wrong bit, and FAT is one with others inside", flipped, None, None, ("ONE", "THREE")),
             ("one wrong bit, and the size is 0", three, None, None, ("ONE", "THREE")),
+            ("one wrong bit, and two begin at the same place", three, None, None, ("ONE", "THREE")),
             ("the table goes over the end", over, None, None, ("ONE",))):
         make(table, where)
         if what == "one wrong bit, and the size is 0":
             with open(image, "r+b") as f:
                 f.seek(446 + 16 + 12)
                 f.write(bytes(4))
+        if what == "one wrong bit, and two begin at the same place":
+            with open(image, "r+b") as f:
+                f.seek(446 + 16 + 8)
+                f.write(struct.pack("<I", M))
         if table is over:  # as some cameras do. The file system in it is smaller, and all there
             os.truncate(image, 60 << 20)
         if zero is not None:
@@ -6359,7 +6364,7 @@ def usb_parts(s):
             check("A part of QEMU HARDDISK cannot be found" in told["text"], f"{what}: {told}")
         note(what, told["text"][:200])
         n.pull_stick(at)
-        n.sh(f"rm -rf '{COPIES}/ONE' '{COPIES}/TWO' '{COPIES}/THREE'")
+        n.sh(f"rm -rf '{COPIES}/ONE'* '{COPIES}/TWO' '{COPIES}/THREE'")
 
 
 @test("USB sticks: a file system that is longer than its disk, with a folder that is partly behind the end")
