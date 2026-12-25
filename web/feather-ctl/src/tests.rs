@@ -1552,7 +1552,7 @@ mod with_programs {
     }
 
     /// 20 seconds after the last time: five within ten seconds mean something else
-    fn press(t: &Tree) -> Res<String> {
+    fn push_button(t: &Tree) -> Res<String> {
         let at = t.0.uptime() + 20;
         t.put("/proc/uptime", &format!("{at}.0 1.0\n"));
         ops::button(&t.0, at, &|| ())
@@ -1566,7 +1566,7 @@ mod with_programs {
         let copies = || t.calls().iter().filter(|c| c.starts_with("copy")).count();
         // Not without an owner, not before the end of the setup
         ops::plugged(&t.0).unwrap();
-        press(&t).unwrap();
+        push_button(&t).unwrap();
         t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         ops::plugged(&t.0).unwrap();
@@ -1581,7 +1581,7 @@ mod with_programs {
         assert!(t.json("state").get("shares").items().iter().any(|s| s.get("name").as_str() == Some("USB copies")), "the page must know the folder");
         let answer = |state: &str, n: [u32; 4], message: &str| {
             let [new, changed, same, failed] = n;
-            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"KINGSTON","files":{new},"changed":{changed},"same":{same},"skipped":4,"failed":{failed},"bytes":1,"total":1,"message":"{message}"}}"#));
+            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"KINGSTON","files":{new},"changed":{changed},"same":{same},"skipped":0,"failed":{failed},"bytes":1,"total":1,"message":"{message}"}}"#));
         };
         let good = |s: &str| Some((Some(true), s.to_string()));
         for (n, text) in [([12, 3, 7, 0], "Copied from KINGSTON: 12 files new, 3 changed."), ([1, 0, 7, 0], "Copied from KINGSTON: 1 file new."), ([0, 2, 0, 0], "Copied from KINGSTON: 2 files changed.")] {
@@ -1592,13 +1592,15 @@ mod with_programs {
         // Nothing new: only whoever has pressed the button hears it
         answer("done", [0, 0, 7, 0], "");
         assert_eq!((ops::plugged(&t.0).unwrap().as_str(), last()), ("", good("Nothing new on KINGSTON.")));
-        assert!(press(&t).unwrap().starts_with("Nothing new on KINGSTON."));
+        assert!(push_button(&t).unwrap().starts_with("Nothing new on KINGSTON."));
         assert_eq!(t.calls().last().map(String::as_str), Some("save"));
         // Some files could not be read, or all of it went wrong
         t.put("/bad", "");
-        answer("done", [5, 0, 0, 1], "Could not be copied: a.jpg.");
-        let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Plug it in again to try once more.";
+        answer("doubt", [5, 0, 0, 1], "Could not be copied: a.jpg. Do not empty the stick yet.");
+        let text = "Copied from KINGSTON: 5 files new. Could not be copied: a.jpg. Do not empty the stick yet.";
         assert_eq!((ops::plugged(&t.0).unwrap_err().as_ref(), last()), (text, Some((Some(false), text.into()))));
+        answer("doubt", [0, 0, 9, 0], "KINGSTON was not removed safely.");
+        assert_eq!(ops::plugged(&t.0).unwrap_err(), "KINGSTON was not removed safely.");
         answer("failed", [5, 0, 0, 0], "The stick was pulled out too early.");
         assert_eq!(ops::plugged(&t.0).unwrap_err(), "The stick was pulled out too early.");
         // Killed in the middle
@@ -1606,14 +1608,33 @@ mod with_programs {
         assert!(ops::plugged(&t.0).unwrap_err().contains("could not be copied"));
         // Only the button
         let was = copies();
-        for when in ["button", "never"] {
+        for when in ["button"] {
             t.run(&format!("usb|when|{when}"), "").unwrap();
             assert_eq!(t.json("state").get("usb").as_str(), Some(when));
             ops::plugged(&t.0).unwrap();
         }
         assert_eq!(copies(), was);
-        let _ = press(&t);
+        let _ = push_button(&t);
         assert_eq!(copies(), was + 1);
+    }
+
+    #[test]
+    fn usb_never_says_done_without_reason() {
+        let t = Tree::new("doubt");
+        t.tool("/usr/lib/feather/usb-copy", "cp $R/answer $R/run/feather/usb.json");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        push_button(&t).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        // Whatever the script returns: only this one word is good
+        for state in ["doubt", "failed", "copying", "counting", "", "something new"] {
+            t.put("/answer", &format!(r#"{{"state":"{state}","stick":"K","files":5,"changed":0,"same":0,"skipped":0,"failed":0,"message":""}}"#));
+            let said = push_button(&t).unwrap_err();
+            assert!(!said.contains("take it out") && t.json("usb-last").get("ok").as_bool() == Some(false), "{state}: {said}");
+        }
+        for (n, text) in [(1, "Copied from K: 5 files new. One link was left out."), (3, "Copied from K: 5 files new. 3 links were left out.")] {
+            t.put("/answer", &format!(r#"{{"state":"done","stick":"K","files":5,"changed":0,"same":0,"skipped":{n},"failed":0,"message":""}}"#));
+            assert_eq!(push_button(&t).unwrap(), format!("{text} You can take it out."));
+        }
     }
 
     #[test]
@@ -1640,10 +1661,78 @@ mod with_programs {
         assert!(t.conf().contains("[USB copies]\n\tpath = /srv/data/USB copies\n\tread only = yes\n\tvalid users = robin\n\twrite list = robin\n"), "{}", t.conf());
         push().unwrap();
         assert_eq!(t.conf().matches("[USB copies]").count(), 1);
+        // After the copy it looks at everything once more, and nobody knows how long that takes
+        t.tool("/usr/lib/feather/usb-copy", &format!("{}; sleep 1; cp $R/run/feather/job.json $R/job1; {}; sleep 2; cp $R/run/feather/job.json $R/job2; {}", status("copying"), status("checking"), status("done")));
+        push_button(&t).unwrap();
+        let job = |n: u32| Json::parse(&t.read(&format!("/job{n}"))).unwrap();
+        assert_eq!(job(1).get("percent").as_u64(), Some(50));
+        assert_eq!((job(2).get("percent"), job(2).get("text").as_str()), (&Json::Null, Some("Checking that everything on the USB stick was copied")));
         // The folder may get another name, the copies still belong into it
         t.run("share|rename|USB copies|Sticks", "").unwrap();
         push().unwrap();
         assert_eq!(t.conf().matches("path = /srv/data/USB copies\n").count(), 1);
+    }
+
+    /// Whoever presses the button wants everything compared. The copy by itself does less, so its "done" is no answer to that
+    #[test]
+    fn a_press_of_the_button_is_never_lost() {
+        let t = Tree::new("press");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        // As the real one: "new" goes on as with the button, if there was a press meanwhile
+        t.tool("/usr/lib/feather/usb-copy", r#"echo "copy $1" >> $R/calls; [ "$1" != new ] || { touch $R/run/feather/usb-press; mv $R/run/feather/usb-press $R/run/feather/usb-press-done; }
+            echo '{"state":"done","stick":"K","files":0,"changed":0,"same":3,"skipped":0,"failed":0,"message":""}' > $R/run/feather/usb.json"#);
+        push_button(&t).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        t.run("setup|finish", "").unwrap();
+        let copies = || t.calls().into_iter().filter(|c| c.starts_with("copy")).collect::<Vec<_>>();
+        t.put("/calls", "");
+        // Any other work of the page
+        let work = t.0.try_lock("job").unwrap().unwrap();
+        push_button(&t).unwrap();
+        push_button(&t).unwrap();
+        ops::asked_by_button(&t.0).unwrap();
+        assert!(copies().is_empty() && t.0.has("/run/feather/usb-press"));
+        drop(work);
+        assert_eq!(ops::asked_by_button(&t.0).unwrap(), "Nothing new on K. You can take it out.");
+        assert_eq!((copies(), t.0.has("/run/feather/usb-press")), (vec!["copy ".to_string()], false), "several presses are one");
+        assert_eq!(ops::asked_by_button(&t.0).unwrap(), "");
+        assert_eq!(copies().len(), 1);
+        // One stick is pulled out while the button waits, and the next copy is about the other one. The first one is not forgotten
+        let bad = r#"echo '{"state":"doubt","stick":"A","files":0,"changed":0,"same":0,"skipped":0,"failed":0,"message":"A was pulled out too early. Do not empty the stick yet."}' > $R/run/feather/usb.json; exit 1"#;
+        let good = t.read("/usr/lib/feather/usb-copy");
+        t.tool("/usr/lib/feather/usb-copy", &format!("touch $R/run/feather/usb-press; {bad}"));
+        assert_eq!(ops::plugged(&t.0).unwrap_err(), "A was pulled out too early. Do not empty the stick yet.");
+        t.tool("/usr/lib/feather/usb-copy", good.split_once('\n').unwrap().1);
+        assert_eq!(ops::asked_by_button(&t.0).unwrap_err(), "A was pulled out too early. Nothing new on K. Do not empty the stick yet.");
+        assert_eq!(t.json("usb-last").get("ok").as_bool(), Some(false));
+        assert_eq!(push_button(&t).unwrap(), "Nothing new on K. You can take it out.", "said once, together with the other one");
+        // "done" stands there, but the script has died after that
+        t.tool("/usr/lib/feather/usb-copy", &format!("{}\nexit 137", good.split_once('\n').unwrap().1));
+        assert!(push_button(&t).unwrap_err().ends_with("Do not empty the stick yet."));
+        t.tool("/usr/lib/feather/usb-copy", good.split_once('\n').unwrap().1);
+        // Pressed during a copy by itself: whoever has pressed hears of it, also if nothing was new
+        assert_eq!(ops::plugged(&t.0).unwrap(), "Nothing new on K. You can take it out.");
+    }
+
+    /// Without the folder there is no copy. That must not end in silence, and not in a try every ten seconds either
+    #[test]
+    fn usb_without_a_folder() {
+        let t = Tree::new("nofolder");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.tool("/usr/lib/feather/usb-copy", "echo \"copy $1\" >> $R/calls");
+        push_button(&t).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        t.run("setup|finish", "").unwrap();
+        t.run("share|add|usb copies", "").unwrap();
+        for alone in [true, false] {
+            let _ = fs::remove_file(t.0.path("/calls"));
+            let _ = fs::remove_file(t.0.path("/run/feather/usb-last.json"));
+            let said = if alone { ops::plugged(&t.0) } else { push_button(&t) }.unwrap_err();
+            assert!(said.contains("There is already a folder with that name.") && said.ends_with("Do not empty the stick yet."), "{said}");
+            let last = t.json("usb-last");
+            assert_eq!((last.get("ok").as_bool(), last.get("text").as_str()), (Some(false), Some(&*said)));
+            assert_eq!(t.calls().iter().filter(|c| c.starts_with("copy")).collect::<Vec<_>>(), ["copy refused"]);
+        }
     }
 
     /// A web server that was taken over could otherwise change the update after its signature was checked

@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# A USB stick has come, or one was there when the NAS started: copies it by itself, if /etc/feather/usb does not say "button" or
-# "never". Not before the setup is finished, this start is known to be good, and the disks can be written to: it waits for that as
-# long as the stick is there. One of these is enough for all sticks, also for those that come while it waits or copies.
+# A USB stick has come, or one was there when the NAS started: copies it by itself, if /etc/feather/usb does not say "button".
+# Not before the setup is finished, this start is known to be good, and the disks can be written to: it waits for that as long as
+# the stick is there. One of these is enough for all sticks, also for those that come while it waits or copies.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather
 exec 9> $run/usb-plugged.lock
@@ -17,7 +17,7 @@ if [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; then
 	case $(cat $run/last-end 2> /dev/null) in crash | hang)
 		sleep 5 # until all of them are there
 		sticks=$($lib/usb-sticks new)
-		[ -z "$sticks" ] || grep -qx 'button\|never' /etc/feather/usb 2> /dev/null || {
+		[ -z "$sticks" ] || grep -qx button /etc/feather/usb 2> /dev/null || {
 			mkdir -p $run/notes
 			echo "The USB stick was not copied by itself, because the NAS had stopped working before. To try it, plug it in again or press the copy button." > $run/notes/usb
 		}
@@ -26,7 +26,7 @@ if [ "$(cut -d. -f1 /proc/uptime)" -lt 120 ]; then
 fi
 sleep 2 # the partitions
 while [ -n "$($lib/usb-sticks new)" ]; do
-	case $(cat /etc/feather/usb 2> /dev/null) in button | never) exit 0 ;; esac
+	! grep -qx button /etc/feather/usb 2> /dev/null || exit 0
 	if [ -e $run/healthy ] && [ -e /etc/feather/setup-done ] && mountpoint -q /srv/data && [ ! -e $run/alerts/readonly ]; then $lib/feather-ctl usb plugged; fi
 	sleep 10
 done

@@ -181,7 +181,7 @@ Without an access list everybody can open it and nobody can change it, or nobody
 
 ## Copy button and USB sticks
 A stick that is plugged in is copied by itself, if `/etc/feather/usb` (a setting) does not say something else: `plugged` (also if there is
-no such file), `button` or `never`. The page changes it with `feather-ctl usb when WORD`. The button works with each of them.
+no such file) or `button`. The page changes it with `feather-ctl usb when WORD`. The button works with both.
 
 | What | Does |
 |---|---|
@@ -189,7 +189,8 @@ no such file), `button` or `never`. The page changes it with `feather-ctl usb wh
 | `/usr/lib/feather/usb-plugged` | waits until the setup is finished (`/etc/feather/setup-done`), `/run/feather/healthy` exists and the disks can be written to, as long as the stick is there. Then `feather-ctl usb plugged`. After a crash (`last-end`) it does not copy a stick that was plugged in at the start: the stick may be the reason. The note `usb` says so |
 | `/usr/lib/feather/feather-ctl button copy` | the button. Before there is an owner: the proof that somebody is at the NAS |
 | both | make the shared folder "USB copies" if it is not there, call `usb-copy`, and show the job on the page. `/run/feather/usb-last.json` has the line about the last copy: `{"at":<unix time>,"ok":true,"text":"Copied from KINGSTON: 12 files new, 3 changed."}` |
-| **`/usr/lib/feather/usb-copy`** | copies all sticks and returns when it is done. `usb-copy new`: only those that it was not at yet, as `/run/feather/usb-seen` knows (disk and `diskseq` of the kernel) |
+| **`/usr/lib/feather/usb-copy`** | copies all sticks and returns when it is done. Everything is compared with the NAS. `usb-copy new`: only those that it was not at yet, as `/run/feather/usb-seen` knows (disk and `diskseq` of the kernel) |
+| `/usr/lib/feather/feather-tool unclean DEVICE` | was this file system not closed properly? Exit 0: it was, 1: it was not, 2: and it must not be copied |
 | `/usr/lib/feather/usb-sticks` | the names of the USB disks that are plugged in. `usb-sticks new`: as above |
 
 **On the disks.** `usb_copy_to=USB copies` in `/etc/feather/board.conf` is the folder below `/srv/data`. In it, each file system has one of its own:
@@ -202,26 +203,80 @@ no such file), `button` or `never`. The page changes it with `feather-ctl usb wh
 - **Which stick it is:** the attribute `trusted.feather-usb` of its folder. It holds the kind, identity and size of the file system, the number of the
   partition, and maker, model and serial number of the stick. So the folder can be renamed. Two sticks with the same file system (copies
   of one image, many cheap new ones) get two folders. The price: a card in another card reader is a new one and is copied completely again.
-  Two copies of one card in the same reader cannot be told apart. Then what is different goes to "Older versions", and nothing is lost.
+  Two copies of one card in the same reader look the same. So everything is compared for a stick without a serial number, and in a reader (one with
+  several places, or one that calls itself so). What is different goes to "Older versions".
 - **Not with hard links between dated folders.** All names of such a file are one file: whoever changes it in one folder changes it in all of
   them, because the file server writes into the file. And a second name stays open for somebody who is shut out later, that is why
   shares do not allow them ([rules.md](../kernel/patches/shares/rules.md)). It would also cost 100,000 new names each time for a stick with 100,000 files
   on which nothing has changed.
-- **What counts as unchanged:** the same size and the same time. The same size with another time is compared. A program that changes a file and
-  sets size and time back is not noticed. If somebody changes the copy on the NAS, that counts as well: the next copy puts the file of the stick there
-  again and moves theirs to "Older versions".
+- **What counts as unchanged.** With the button: only what was compared completely. By itself: the same size and the same time, but the content is
+  compared if the time is before 2000, in the future, or on 1 or 2 January of any year: clocks that were never set begin there, and the next recording
+  can look the same. The same size with
+  another time is always compared. If somebody changes the copy on the NAS, that counts as well: the next copy puts the file of the stick there again and
+  moves theirs to "Older versions".
 - **A file counts as copied** only when it is on the disks, was read back from there, and is the same. Until then it has no name (`O_TMPFILE`), so
   after a power cut or when the stick is pulled out there is no half file.
+- **"Done" has to be proven**, because people empty a card after it. Each file system gets a mark, which only `proven()` in `usb.c` sets, and without that
+  mark on all of them the result is never `done`. What is wrong with one stick does not concern the others: they are copied, and each sentence names its stick.
+  After each round of copying, the stick is counted again. It is done if that round
+  found nothing more to copy, saw no less than any round before, and meanwhile the disk has refused nothing (`ioerr_cnt`, and "I/O error" in the log)
+  and is still the same (`diskseq`, and it really reads something). What the kernel says about the **file system** counts from the moment it was opened,
+  for all rounds: ext4 tells of damage once, and then leaves things out without a word. `usb-copy` writes "usb: opening sdc1" into the log for that.
+  After 10 messages in 5 s the kernel leaves out the rest, so that is doubt as well. Its log holds 512 KB and belongs to all, so the copy reads it once a
+  second. Lines that are gone before that are also doubt. A file system that goes over the end of its partition is a doubt as soon as
+  something behind the end is asked for, which the kernel only notes ("attempt to access beyond end of device"). The log says `is not proven:` and which condition was not met. Otherwise it copies once more, three times at
+  most. Then the state is `doubt`: the message says what may be missing, and "Do not empty the stick yet". What goes wrong while copying counts as well as what
+  goes wrong in the count after it. Files whose size and time prove nothing must all have been compared, or it is doubt. The reason: FAT skips a block of a folder that
+  it cannot read, exFAT leaves out a file whose name it cannot read, and with all of them the error can get lost on its way to the program.
+- **Not closed properly**, because the stick was pulled out of a computer that was still writing:
+
+  | File system | How we know | What can be missing | So |
+  |---|---|---|---|
+  | ext4, ext3 | `needs_recovery` | the newest changes are only in the journal, also the news which blocks belong to something else now. Files are missing, old, or have the content of others | not copied |
+  | NTFS | the mark of the volume, or `$LogFile` is open | names and sizes that are only in `$LogFile`. The kernel does not apply it when it may only read | copied, `doubt` |
+  | FAT32, FAT16, exFAT | the mark in the first sector, on FAT also the one in its table | no journal: each file that has a name is copied. What was being written may have no name yet, be empty or end too early | copied, `doubt` |
+  | ext2 | not marked as closed, or with errors | the same | copied, `doubt` |
+  | FAT12 | has no such mark | | |
+
+  The message says to plug the stick into the computer once more and to eject it there. That puts it in order.
+- **What nobody notices:**
+  - by itself, a file that has changed but has the same size and the same plausible time. An encrypted container can be like that. The button finds it
+  - by itself, a recording of a device whose clock was never set and begins on another day than 1 or 2 January, with the same name, size and time as an
+    older one
+  - two copies of one card in a reader with one place that calls itself something else, if a file has the same size and time but another content.
+    The button finds that as well
+  - a damaged folder on FAT or exFAT, if neither the disk nor the kernel finds a mistake. These two do not check their folders. In a review, 22 sticks of
+    each kind were damaged at one place by chance: 9 (FAT32) and 13 (exFAT) ended as `done` although files were missing or wrong, with ext4 and NTFS none
+  - a stick that says that all is well and gives wrong data
 - **Space:** first everything is counted. If it does not fit, nothing is copied. The number of files counts as well: the data area has room for one per 256 KB. 2 % of the disk, at most 4 GB, always stay free.
-- **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). FAT, exFAT, NTFS, ext4, and each partition.
-  Links and devices are skipped, and the folders at its top that Windows and macOS keep for themselves.
+- **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). Linux alone would only warn, and FAT freed a
+  folder that it could not read, so this needs [two patches](../kernel/patches/README.md#usb-sticks-are-only-read). FAT, exFAT, NTFS, ext4, and each partition.
+  Links and devices are skipped, and the page says how many. So are the folders at its top that Windows and macOS keep for themselves, and an empty
+  `lost+found`. At most 32 file systems at once, the rest is named. A partition that cannot be read is named, unless it is empty or of a kind that systems make for
+  themselves (`feather-tool idle`: Microsoft reserved, EFI, Apple boot, swap and the like).
+- **Partitions that are missing:** the kernel leaves out what it does not find in the table, and only a line in its log could tell, if there is one. Partitions
+  inside another one are a chain, so everything behind a damaged link is gone. `feather-tool parts` reads the table, the chain or the GPT itself, and each
+  entry has to be in `/sys` with its start and its size, cut at the end of the disk as the kernel does it. If not, the rest is copied, and the state is `doubt`: "A part of KINGSTON cannot be found".
+- **NTFS, files without their content:** Windows can keep a file in the cloud only (OneDrive). It has its name, size and time, and Linux reads zeros. Such a
+  file is not copied, and the message names it: "is only in the cloud, not on the stick". What the NAS has under this name stays. The sign is a mark of Windows
+  (reparse point) on a file that has not all of its blocks, or one more mark that it is not here (offline, recall). Small ones lie in the record of the file and need none. Files that Windows has compressed for the system, deduplicated or encrypted cannot be read by Linux:
+  "only Windows can read it".
+- **A press of the button is never lost.** If the NAS copies by itself just then, it compares everything after that, for all sticks, and only then says that all is
+  well. If the page does something else, the press waits in `/run/feather/usb-press` until that has ended. More presses are the same one.
+  If the copy before it has ended badly, because a stick was pulled out for example, its sentence stays with the new one, and there is no good beep.
+- **The folder of a stick is moved while it is copied,** to the recycle bin for example: not `done`, and the message says so. Another name is no reason.
+- **No folder for the copies:** if "USB copies" cannot be made (64 folders, or one with this name), the page says why, with the long beep, and nobody
+  tries again until the stick is plugged in again or the button is pressed (`usb-copy refused`).
+- **Time zone:** FAT stores the local time of the camera without saying which. It counts as UTC, so that nothing looks changed when the clocks change.
+  The times of these copies are therefore off by the time zone when a PC shows them.
+- **Card readers:** the kernel learns the size of a card only when somebody opens the disk. `usb-sticks` does that once for each new `diskseq`.
 - **Who may open it:** only the owner, until the owner gives "USB copies" to others on the page. A stick may belong to a guest or have private
   things on it, and with the copy by itself nobody is asked. For a single stick, rules of its folder hold for its older versions as well.
 
 Progress in `/run/feather/usb.json`:
 `{"state":"copying","stick":"KINGSTON","files":12,"changed":3,"same":80,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
-`counting`, `copying`, `done` or `failed` (then `message` says why). `files` are new ones. `failed` counts what could not be copied; the
-rest is copied, and with `done` the `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
+`counting`, `copying`, `checking` (it looks at everything once more), `done`, `doubt` (`message` says for which stick, and what may be missing) or `failed` (the NAS itself has a problem, and `message`
+says which). Whoever reads it: only `done` is good. `files` are new ones. `failed` counts what could not be copied, and `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
 
 ## Status files
 | File | Content |
