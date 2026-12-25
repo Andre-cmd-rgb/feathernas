@@ -36,7 +36,7 @@ You do not need to report these:
   and use your session.
 - **File transfers are always signed**, so nobody in the network can change files on the way. A device that cannot sign cannot
   open the shared folders.
-- **Transfers are not encrypted** unless the kernel has the `dataplane` patches and the PC asks for it.
+- **Transfers are signed, but not encrypted** unless the PC asks for it. A kernel of your own without the `dataplane` patches never encrypts.
 - **The files on the disks are not encrypted.** Whoever has a disk can read it.
 - **The first gigabyte of each disk holds password hashes and keys.** Erase the whole disk before you sell it or send
   it back.
@@ -44,8 +44,8 @@ You do not need to report these:
   gets them can use them.
 - **A taken-over web server can do what you can do on the page**, except erase disks, which needs your password. That includes reading,
   changing and deleting all files in the shared folders, also in folders that you have closed for others.
-- **New access rules for a whole shared folder count from the next connection.** Somebody who is connected keeps the old rights until then.
-  The rules of a folder inside count at once, and for files that are open after about one second.
+- **More rights for a whole shared folder count from the next connection.** Less rights count at once: the page ends the connections of whoever
+  loses something. If rules are changed over SSH and not on the page, files that are open can go on for about one second.
 - **A folder that is closed for somebody still shows its name** in the folder above, and a file that got a second name (hard link)
   elsewhere over SSH or with an older version can still be reached through that name.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.

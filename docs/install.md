@@ -47,8 +47,11 @@ What happens, in this order:
 | 6, 7 | an unused corner of QTS's swap space on the disks | not needed, QTS does not notice |
 | 8 | **the settings of the start program in the flash memory** | `uninstall.sh` |
 | 9 to 11 | nothing. featherNAS starts, and QTS once more | unplug, plug in, or `uninstall.sh` |
-| 12 | **the setup in the browser erases the disks** | none for your files. QTS itself stays in the flash memory |
-| 13 | nothing is erased. The first files go to the NAS | |
+| 12 | **the setup in the browser erases the disks** | none for your files. The NAS itself can still go [back to QNAP](#back-to-qnap), with empty disks |
+| 13 | nothing is erased. The first files go to the NAS | the same. Copy your files to another computer first |
+
+**After each step you can stop for as long as you like**, only not between the first line of step 10 and the button: from there on 15 minutes count.
+Before step 8, the NAS is a normal QNAP again after a restart. From step 8 on it stays one until step 10.
 
 Every script that can write only shows what it would do, until you add `--write`. If a script stops, or says something
 else than this page, do not go on. Until step 12 there is always time to
@@ -466,6 +469,9 @@ At the end the page shows how to open the folder from Windows, a Mac and a phone
 | Windows says that the name or the password is wrong | small letters for the name, as on the page. Windows remembers an older one: Control Panel, Credential Manager, Windows Credentials, remove the entry of the NAS |
 
 ## Afterwards
+- **What you can do with the NAS now** is in the [guide](guide.md): people and folders, the recycle bin, disks, lights and beeps.
+- **Wait a minute** after a copy before you delete the original or cut the power: what was copied in the last minute before a power cut can be missing or
+  empty, although Windows showed no error.
 - **Updates** appear on the page, under Settings. Nothing is installed without a click. The NAS restarts, and copies that are running
   stop. Files and settings stay. A version that does not work is undone by itself.
 - **Back to the version before:** Settings, Version before, Go back. The NAS keeps one older version, so this works for one step only,

@@ -33,6 +33,10 @@ Start order does not matter. Without `ctl` the page says that the NAS is startin
 | `/etc/feather/network`, `/etc/hostname` | as in INTERFACES.md |
 | `/etc/feather/network.wanted` | an address that was chosen but not tried yet. `/etc/feather/network` changes only when the trial starts |
 | `/etc/feather/mirror-check` | time of the last mirror comparison |
+| `/etc/feather/look` | the look of the page |
+| `/etc/feather/people` | the number of each person, for folders with rules of their own |
+| `/etc/feather/claimed` | only while the first login is new, see INTERFACES.md |
+| `/etc/feather/clock-steady` | since when the clock has run evenly. The recycle bins need it |
 | `/etc/ksmbd/ksmbd.conf` | the shares |
 | `/run/feather/state.json`, `disks.json`, `job.json`, `check.json` | what the page may know (0640 root:feather) |
 | `/run/feather/plan.json`, `update-status.json`, `*.lock` | for `feather-ctl` only (0600) |
@@ -40,7 +44,7 @@ Start order does not matter. Without `ctl` the page says that the NAS is startin
 | `/run/feather/claim` | time of the last button press during setup |
 
 ## Scripts it calls, all in `/usr/lib/feather/` (see `rootfs/INTERFACES.md`)
-`disks list|setup|adopt|replace`, `settings save`, `name apply`, `network apply|confirm`, `usb-copy`,
+`disks list|status|setup|adopt|replace|retry`, `settings save`, `sharing`, `name apply`, `network apply|confirm`, `usb-copy`,
 `update check|install|status|rollback`, and `rescue-once`. Every one may be missing: the page then hides
 that function or says that it is not there. Also `/sbin/reboot`, `/sbin/poweroff`, `sv restart web`.
 
@@ -53,4 +57,4 @@ safely done. It must not restart by itself, `feather-ctl` does that afterwards. 
 ## Setup code
 While the NAS has no owner, `feather-ctl serve` prints the setup code at every start, so it is in the kernel
 log. `feather-ctl admin code` shows it again. Normally nobody needs it, the button on the front is enough.
-Forgotten password: `feather-ctl admin reset`. Shares, people and files stay.
+Forgotten password: `feather-ctl admin reset`, over SSH. Shares, people and files stay.
