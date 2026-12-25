@@ -96,6 +96,10 @@ while read -r _ name; do files+=(-p "$name"); done < <(there | grep -vE "  ($mad
 [ ${#files[@]} -gt 0 ] || stop "the draft has no files"
 gh release download "$release" -R $repo -D "$work/draft" "${files[@]}"
 same_as_there "$made" || stop "a file of the draft is damaged"
+# Everything that the workflow puts there, see release-draft.sh. Without it the release would be incomplete, and its sources belong to it
+for f in "$image" "feathernas-$release-sources.tar" report.md sizes.txt packages.json build-info.txt; do
+	[ -s "$work/draft/$f" ] || stop "the draft is incomplete, it has no $f. Was the run Release green? Else delete the draft and see docs/releases.md"
+done
 [ ! -e "$work/draft/SHA256SUMS" ] || (cd "$work/draft" && grep -vE " [ *]($made)\$" SHA256SUMS | sha256sum -c --quiet -) || stop "a file of the draft is damaged"
 for line in "commit +$commit" "release +${release//./[.]}" "version +${version//./[.]}"; do
 	grep -qxE "$line" "$work/draft/build-info.txt" || stop "the draft was not built from this tag: build-info.txt has no \"${line/ +/ }\""
