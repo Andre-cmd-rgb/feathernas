@@ -2,7 +2,8 @@
 
 | Workflow | Starts | Does |
 |---|---|---|
-| **CI** | every push to `main` or `try/...`, every pull request | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **CI** | every push to `main` or `try/...`, every pull request, unless only documents have changed | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
+| **Documents** | the same, when a document has changed | seconds: do the documents name only links, files and commands that exist? |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Long tests** | from **Image**, on `try/` and for pull requests | the tests that wait in real time or do one thing very often, with the image of that run |
 | **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |

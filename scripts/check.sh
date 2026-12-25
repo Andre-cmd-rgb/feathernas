@@ -3,7 +3,7 @@
 # The quick checks: minutes, without a NAS, without root, and nothing is left behind.
 #   check.sh             all of them ("make check")
 #   check.sh PART...     only these:
-#      files    every program names its licence, boot/boot-ctl fits its sources, links in the documents work
+#      files    every program names its licence, boot/boot-ctl fits its sources, the documents name only what exists
 #      shell    shellcheck finds nothing to warn about
 #      python   pyflakes finds no mistakes
 #      boot     boot/tests, as far as they need no files from a NAS of your own
