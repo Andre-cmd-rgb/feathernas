@@ -40,7 +40,7 @@ const NAMES: &str = "/run/feather/vpn/resolv.conf";
 const STATE: &str = "/run/feather/vpn.json";
 /// `vpn` or `open`. Only this decides, and only the owner changes it
 const WAY: &str = feather_common::torrents::NETWORK;
-const CONF: &str = "/etc/feather/vpn.conf";
+pub const CONF: &str = "/etc/feather/vpn.conf";
 /// Changes when partners could no longer know us again: another key, account or provider. The torrents throw away what would
 /// connect the two
 const IDENTITY: &str = "/run/feather/vpn/identity";
