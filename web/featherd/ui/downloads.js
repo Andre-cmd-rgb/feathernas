@@ -138,11 +138,11 @@
   const AFTER = [['fair', 'Until as much is given back', 'For 3 days at most'], ['long', 'Longer', 'For 30 days at most'], ['none', 'Not at all', 'Others get less, and you may load slower']];
   const labelled = (title, el, hint) => h('div', { class: 'field' }, h('b', { class: 'label', 'aria-hidden': 'true' }, title), el, hint && h('small', {}, hint));
   // A choice that counts at once. What was set another way is there as well
-  const setting = (title, name, list, hint) => {
+  const setting = (title, name, list) => {
     const now = String(loads.set[name]), p = pick(title, list.some(o => o[0] === now) ? list : [...list, [now, now + ' KB/s at most']], now);
     p.id = 'set-' + name;
     p.addEventListener('input', async () => { if (!await just('set', { [name]: p.value })) p.set(now); });
-    return labelled(title, p, hint);
+    return labelled(title, p);
   };
   const folderButton = (title, to, go, hint) => {
     const name = h('span', { class: 'grow' }), b = h('button', { type: 'button', class: 'input to', 'aria-haspopup': 'dialog', onclick: () => { b.focus(); picker(to(), go); } }, pic('folders'), name, pic('next'));
@@ -155,22 +155,27 @@
   // The list is on the disks, so without them nothing works. Without its program the NAS keeps links for later, and can do no more
   const takes = () => loads.state !== 'nodisk', works = () => !['getting', 'failed', 'nodisk'].includes(loads.state);
   const on = () => {
-    const plus = button([pic('plus'), 'Add'], () => { add(); }, 'main', { id: 'add' }), drops = h('span', {}, pic('magnet'), 'Drop a magnet link or a .torrent file anywhere on this page');
+    const plus = button([pic('plus'), 'Add'], () => { add(); }, 'main', { id: 'add' });
     const sub = h('span'), line = h('section', { class: 'vpn', role: 'status' }), list = h('div', { class: 'rows' }), rows = new Map();
     const none = h('div', { class: 'nothing' }, pic('magnet'), h('b', {}, 'Nothing here yet'), h('span'));
     const clear = button('Take the ready ones off the list', () => just('clear'), 'quiet small', { id: 'clear' });
     const all = button('', () => just(all.go ? 'go' : 'pause', { id: 'all' }), 'quiet', { id: 'all' });
-    const where = folderButton('Folder', () => [loads.set.share, loads.set.path], async ([share, ...path]) => { const r = await order('set', { share, path: path.join('/') }); return r.ok ? '' : r.text; }, 'You can choose another one for each.');
+    const where = folderButton('Folder', () => [loads.set.share, loads.set.path], async ([share, ...path]) => { const r = await order('set', { share, path: path.join('/') }); return r.ok ? '' : r.text; });
+    const pane = h('section', { class: 'loads' }, h('div', { class: 'reel' }, list, none), h('div', { class: 'total' }, sub, h('div', {}, clear, all)));
+    const forall = h('section', { class: 'forall', 'aria-label': 'For all downloads' }, where, setting('Speed', 'speed', SPEEDS), setting('Speed to others', 'up', BACK), setting('Share afterwards', 'after', AFTER),
+      button('Switch off', () => just('off'), 'quiet', { id: 'switch-off' }));
     let was = '';
     tick.push(() => {
       if (kind() !== 'on') return;
       const now = state(), key = JSON.stringify([now.slice(0, 4), loads.network]), l = loads.list, runs = loads.state === 'on', some = (...of) => l.filter(d => of.includes(d.state)).length, busy = some('loading'), next = some('looking', 'waiting');
       plus.hidden = !takes();
-      drops.style.visibility = takes() && l.length ? '' : 'hidden';
       if (key !== was) {
         const had = line.contains(document.activeElement);
         was = key;
         line.className = 'vpn is-' + now[0];
+        // As it should be, it is one more fact at the side. Anything else stands above the list
+        const calm = ['good', 'open'].includes(now[0]), to = calm ? forall : pane;
+        if (line.parentNode !== to) to.prepend(line);
         fill(line, now[1] === 'spin' ? h('i', { class: 'spin' }) : pic(now[1]), h('div', {}, h('b', {}, now[2]), now[3] && h('small', {}, now[3])), now[4]);
         if (had) (document.getElementById('line') || main).focus();
       }
@@ -194,10 +199,7 @@
       all.textContent = going ? 'Pause all' : 'Go on with all';
       where.show();
     });
-    return [head('Downloads', sub, plus), h('div', { class: 'two' },
-      h('div', { class: 'col' }, line, h('section', { class: 'card loads' }, list, none), h('div', { class: 'after' }, drops, clear)),
-      h('div', { class: 'col' }, h('section', { class: 'card forall' }, h('h2', {}, 'For all downloads'), where, setting('Speed', 'speed', SPEEDS, 'Copies to and from the NAS always go first.'), setting('Speed to others', 'up', BACK),
-        setting('Share afterwards', 'after', AFTER, 'That is fair to the others.'), h('div', { class: 'acts' }, all, button('Switch off', () => just('off'), 'quiet', { id: 'switch-off' })))))];
+    return h('div', { class: 'fills' }, head('Downloads', '', plus), h('div', { class: 'card desk' }, pane, forall));
   };
 
   // What a row says: [sign, text, its bar is only a memory]
@@ -213,18 +215,20 @@
     problem: d => ['close', d.error || 'Something is wrong with it.'],
   };
   function row(id) {
-    const sign = h('span', { class: 'dir' }), name = h('b'), text = h('small'), fast = h('p', { class: 'speed' }), bar = meter(''), folder = h('span');
+    const sign = h('span', { class: 'dir' }), name = h('b'), text = h('small', { class: 'says' }), fast = h('p', { class: 'speed' }), bar = meter(''), folder = h('span');
     let d, was = '';
     const finished = () => ['ready', 'shared'].includes(d.state);
     const stop = button('', () => just(['paused', 'problem'].includes(d.state) ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
     const place = button([pic('folders', 'fold'), folder], () => { finished() ? visit([d.share, ...split(d.path)]) : picker([d.share, d.path], async ([share, ...path]) => { const r = await order('folder', { id, share, path: path.join('/') }); return r.ok ? '' : r.text; }); }, '', { id: 'place-' + id });
-    const el = h('div', { class: 'load' }, sign, h('div', { class: 'grow' }, name, bar, text), fast, place, h('div', { class: 'near' }, stop, gone));
+    const el = h('div', { class: 'load' }, sign, h('div', { class: 'grow' }, name, text), bar, fast, place, h('div', { class: 'near' }, stop, gone));
     el.show = (now, runs) => {
       d = now;
       // Complete, but it cannot go into its folder: only then another one helps
       const waits = !runs && ['looking', 'loading', 'waiting'].includes(d.state), bad = d.state === 'problem', stuck = bad && d.size > 0 && d.have >= d.size, title = safe(d.name);
       const [p, t, still] = waits ? ['before', 'Waits' + (d.have ? ' at ' + part(d.have, d.size) : ''), true] : (SAYS[d.state] || SAYS.problem)(d);
-      const key = [d.state, p, title, d.share, d.path, stuck, takes(), works()].join('\n');
+      // Where it goes is only said if it is another folder than usual
+      const other = d.share !== loads.set.share || d.path !== loads.set.path;
+      const key = [d.state, p, title, d.share, d.path, other, stuck, takes(), works()].join('\n');
       if (key !== was) {
         was = key;
         fill(sign, pic(p));
@@ -237,12 +241,12 @@
         stop.setAttribute('aria-label', says + title);
         gone.setAttribute('aria-label', 'Remove ' + title);
         gone.hidden = !takes();
-        place.className = stuck ? 'btn small' : 'chip';
+        place.className = stuck ? 'btn small' : 'place' + (other ? '' : ' usual');
         place.disabled = d.state === 'moving' || (!takes() && !finished());
-        folder.textContent = stuck ? 'Choose a folder' : safe(last(d.share, d.path));
+        folder.textContent = stuck ? 'Choose a folder' : other ? safe(last(d.share, d.path)) : '';
         place.setAttribute('aria-label', stuck ? 'Choose a folder for ' + title : (finished() ? 'Open ' : 'Goes to ') + safe([d.share, d.path].filter(Boolean).join('/')) + (finished() ? '' : '. Change'));
       }
-      if (text.textContent !== t) fill(text, finished() ? icon('good', '1rem') : bad && icon('bad', '1rem'), h('span', {}, t));
+      if (text.textContent !== t) text.textContent = t;
       bar.hidden = finished() || bad;
       bar.set(d.percent || 0);
       const v = d.state === 'loading' && runs ? speed(d.down) : '';
