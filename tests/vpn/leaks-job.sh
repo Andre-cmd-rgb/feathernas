@@ -22,6 +22,7 @@ kernel)
 	grep -E '_NS=|_NS is|WIREGUARD|CHACHA|POLY1305' $W/kq/.config
 	;;
 image)
+	[ -e /usr/arm-linux-gnueabi/include/stdio.h ] || { apt-get -qq update; apt-get -qq install -y --no-install-recommends libc6-dev-armel-cross; } > "$OUT/apt-arm.log" 2>&1 || tail "$OUT/apt-arm.log"
 	d=/root/vpn/dist
 	[ -s $d/feather-ctl ] || { echo "no programs in $d: first check-job.sh arm"; exit 1; }
 	x=$W/x; rm -rf $x; mkdir -p $x $W/sys/br/target/etc $W/sys/out
