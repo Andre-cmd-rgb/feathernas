@@ -364,8 +364,12 @@ it is taken back as always.
 be new. If a place cannot be read there, the other disk has the last good content, and in the middle of copying it would be half new and half old. So first the marks are taken from the
 bitmap on the disk, and their places are read past the cache. Up to 16 of them at once; more go on without the lock of the disks (`disks source`), and the alert `mirror` says that the NAS
 looks first. Something cannot be read, or the marks cannot: the other disk is not touched, stays whole and could be used alone, and the page says the same as above. "Try again" looks
-again. A spot that goes bad in between: md ends the copying there and writes nothing (`fixes/0029`). The alert `catching` says that both disks must be kept.
-**A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME` (when it was last used). If it is not in the NAS, the alert `kept` names it. It is over when that disk is
+again. A spot that goes bad in between: md ends the copying there and writes nothing (`fixes/0029`). The alert `catching` says that both disks must be kept,
+and then `disks ended` takes the other one out: it is half new and half old, cannot be started alone, and on md's papers it looks like a new disk that was not filled to its end. So
+`/etc/feather/catching-up` has `SERIAL TIME` since before it was taken back. It gets into `kept-disks` (with `part` behind the time), is not taken back, and the page says what to do,
+also after restarts. What was read is forgotten as soon as a disk is back or seen missing: the next time all of it is read again. When the mirror is complete again, `watch` calls `disks whole`: all
+notes about the time before are put away.
+**A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME` (when it was last used), and "Replace" refuses it. Only `disks replace sdX erase-the-only-copy` over SSH erases it. If it is not in the NAS, the alert `kept` names it. It is over when that disk is
 in use itself, or when another one has taken its place: then a note says it once more.
 **A mirror is never `ok` with only one disk in use.** If the power fails while a single disk gets a second one, the two may say different numbers: that of the complete half counts.
 **Known, and left as it is:** both disks refuse the same write while a comparison evens something out (`repair`). md then moves the mark for "not the same from here on" to where the

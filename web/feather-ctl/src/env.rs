@@ -27,7 +27,8 @@ impl Ran {
 
     /// The image's own scripts explain a failure in one plain sentence on stderr.
     pub fn why(&self, else_say: &str) -> Msg {
-        let l = last_line(&self.err);
+        // Whole: the longest ones say which disk must not be erased, and a half sentence would be taken for no reason at all
+        let l = line(&self.err, 2000);
         if self.code.is_some() && l.ends_with('.') { l.into() } else { else_say.to_string().into() }
     }
 }
@@ -193,8 +194,12 @@ pub fn failed(what: &str, e: &std::io::Error) -> Msg {
 
 /// Makes one short, harmless line out of a program's output.
 pub fn last_line(out: &str) -> String {
+    line(out, 160)
+}
+
+fn line(out: &str, most: usize) -> String {
     let l = out.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
-    l.chars().filter(|c| (' '..='~').contains(c)).take(160).collect()
+    l.chars().filter(|c| (' '..='~').contains(c)).take(most).collect()
 }
 
 pub use feather_common::util::now;
