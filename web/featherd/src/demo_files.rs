@@ -468,7 +468,7 @@ impl Store for DemoFiles {
         go(me, &top, &mut vec![], visit).map(|()| vec![])
     }
 
-    fn create<'a>(&'a self, at: &Spot, _: u64) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, at: &Spot, _: u64, _: How) -> Res<Box<dyn Arriving + 'a>> {
         assert!(good_name(at.path.last().map_or(b"", |n| n)));
         if at.path[0].eq_ignore_ascii_case(BIN.as_bytes()) {
             return Err("Nothing can be uploaded into the recycle bin.".into());
@@ -566,7 +566,7 @@ mod tests {
     }
 
     fn put(d: &DemoFiles, p: &str, how: How) -> Res<Done> {
-        let mut f = d.create(&at(p), 3)?;
+        let mut f = d.create(&at(p), 3, how)?;
         f.write_all(b"new").unwrap();
         f.finish(how, None)
     }
