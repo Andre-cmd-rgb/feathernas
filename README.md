@@ -11,7 +11,8 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 *The page with made-up demo data. The speeds in the picture are not measurements.*
 
 > **This is young.** It has been running on one NAS since 24 December 2026, and nobody has tried it on a second one.
-> Do not give it the only copy of your files. **There is no published version yet**, the first one will be v0.9.0.
+> Do not give it the only copy of your files. **There is no published version yet**, the first one will
+> be v1.0.0. That number means that a simple file server is complete, not that it is proven.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/files-dark.png">
@@ -24,7 +25,8 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 - You have a **TS-219P+** (Marvell 88F6282, 512 MB of memory). It is built and tested for this model only. Do not
   try it on another one, also not on a TS-219P or TS-219P II.
 - It runs **QTS 4.1.3**. The install scripts were only checked with that version and refuse others.
-- You can use SSH and a Linux command line. There is no installer to click.
+- You can type commands into a Linux window, also on a Windows PC. The guide has every one of them, but there is no installer to
+  click.
 - You have a second copy of everything that is on the NAS.
 
 ## Read this first
@@ -41,8 +43,8 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
    click. It also gets the time from pool.ntp.org.
 7. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that
    page is there, anybody in your network can erase the disks **without a password**. So install featherNAS with a
-   cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear after a
-   power cut in the middle of a start.
+   cable straight from your PC to the NAS, or in a network where you trust everybody. The page can appear
+   during the installation, when no disk with featherNAS is in the NAS, and when you ask for it.
 8. **Never put a disk from a QNAP next to a featherNAS disk**, also not your own old one. If QNAP's system starts from
    it, it takes the featherNAS disk for a new one and erases it without asking.
    [Wipe the old disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
@@ -66,11 +68,14 @@ hangs was noticed and started again. If a start is not confirmed, the NAS goes b
 
 **Written, but not proven yet:**
 - copying from many computers at once
-- what happens with real disks that die: so far only with disks of the emulator that go wrong on command
-- the copy button for USB sticks and the fan control: their tests in the emulator have not passed completely
+- an installation with a published version, by somebody who only has the guide
+- weeks of normal use
+- what happens with real disks that die or are replaced: so far only with disks of the emulator that go wrong on command
+- the copy button for USB sticks, the fan control and the sleep of the disks: their tests in the emulator pass, but its buttons, fan and disks
+  are not the real ones
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
-IPv6, apps. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
+IPv6, apps, a new password for the page without SSH if you have forgotten yours. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
 
 ## Measured
 On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies with all kernel patches, the rest with the
@@ -99,7 +104,7 @@ first image:
   and QNAP's system are never written.
 - **A trial run before the real one.** The first restart after that write ends in QTS on purpose.
 - **One try per start.** A start uses up its permission. Only a system that has worked for a while gets a new one.
-  Otherwise the next start takes the older version, or QNAP's system.
+  Otherwise the next start takes the older version, or, until featherNAS was confirmed for the first time, QNAP's system.
 - **Your files are not touched** until you choose the disks on the setup page. Before that, only an unused corner
   of QNAP's swap space is written.
 
@@ -152,7 +157,7 @@ The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. Everything th
 
 **For your own NAS** set `FEATHER_SSH_KEY` to your public key if you want to log in by SSH. The
 [installation guide](docs/install.md#your-own-build) has the exact commands. You do not have to build anything to install
-featherNAS: a published release does it as well, from v0.9.0 on.
+featherNAS: a published release does it as well, from v1.0.0 on.
 
 ## What is where
 | Folder | What is in it |
