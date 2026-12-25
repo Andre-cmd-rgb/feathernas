@@ -1555,13 +1555,17 @@ def restart(s):
     n.sh("echo 'spindown_minutes=20' > /etc/feather/board.conf; echo hello > /srv/data/Files/hello; /usr/lib/feather/settings save")
     check(n.reboot() == "reset", "did not restart")
     check(re.search(r"stopped\s*$|reboot: Restarting", n.console()[-600:]), "no clean end: " + n.console()[-600:])
-    t = s.again([s.a, s.b])
+    t = s.again([s.a, s.b], extra="ignore_loglevel")  # the console gets every line, the log is too small for a whole start
     n.is_mirror = True
     note("Start to \"ready\" with a mirror (30 s of it is the health check itself)", f"{t} s, emulator")
     out = n.smb("get hello back.txt")
     check(n.code == 0 and open(os.path.join(n.work, "back.txt")).read() == "hello\n", f"file or account lost: {out}")
     log = n.sh("dmesg")
     check("not clean" not in log and "recovering journal" not in log, "the disks were not left clean")
+    start = n.console()
+    check("Linux version" in start and "ready after" in start and "mdnsd" in start, "the console has not everything, the next check proves nothing")
+    wrong = [x for x in start.splitlines() if "ERROR" in x]
+    check(not wrong, f"a healthy start with errors in its log: {wrong}")
 
 
 @test("Start with one disk missing, either one; disk comes back and is filled up")
@@ -4018,6 +4022,42 @@ def odd_routers(s):
     note("A router that offers, refuses and is silent then: an address for a PC after", f"{time.time() - t:.0f} s")
     replug(n, [], qemu=True)
     check(n.reachable(90), "not reachable after all the nonsense")
+
+
+@test("Minutes without a router, with one that talks nonsense, and with short leases: nothing new in the log")
+def quiet_network(s):
+    n = s.mirror()
+    near = n.near
+    me = ("192.168.77.20", "192.168.77.9")
+    # The last thing that a start does by itself, some minutes later
+    check(n.wait(lambda: "has a copy of this version now" in n.ssh("dmesg"), 200, 5), "the start has not copied itself to the second place")
+    # The log says when each line was written, in seconds since the start of the NAS. So does this
+    ahead = float(n.sh("cut -d' ' -f1 /proc/uptime")) - time.time()
+    windows = []
+
+    def quiet(what, seconds, settle):
+        time.sleep(settle)
+        start, asked = time.time(), near.requests
+        time.sleep(seconds)
+        windows.append((what, start + ahead, time.time() + ahead))
+        check(near.requests - asked >= 3, f"{what}: the NAS has not asked for an address, this test proves nothing")
+    arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1", seconds=30)]))
+    quiet("leases of 30 s", 70, 15)
+    # The router is off, and its lease is over during the first seconds. That may be in the log
+    replug(n, [])
+    quiet("no router", 180, 75)
+    replug(n, [emu.Router("0.0.0.0", "192.168.77.1")])
+    quiet("a router that gives 0.0.0.0", 90, 60)
+    replug(n, [], qemu=True)
+    check(n.reachable(90), "not reachable any more")
+    log = [(float(x[1:].split("]")[0]), x) for x in n.sh("dmesg").splitlines() if re.match(r"\[ *\d+\.\d+\] .", x)]
+    check(log[0][0] < windows[0][1], "the log does not go back far enough")
+    new = {what: [x for at, x in log if a < at < b] for what, a, b in windows}
+    check(not any(new.values()), f"new lines although nothing has changed: {new}")
+    text = "\n".join(x for _, x in log)
+    for want in ("lease of 192.168.77.20 obtained", "network: address 169.254.100.100", "the router gives the address 0.0.0.0", "lease of 10.0.2.15 obtained"):
+        check(want in text, f"not in the log: {want}")
+    note("Lines in the log in 3 minutes without a router, 90 s with one that talks nonsense, 70 s of short leases", "none")
 
 
 @test("The internet comes long after the router: then the clock is set soon")
