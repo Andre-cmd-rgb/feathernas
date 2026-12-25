@@ -123,6 +123,8 @@ TESTS = {
     "foreign_settings": (637, "boot disks settings network web"),
     "old_mark": (700, "boot disks settings web"),
     "late_area": (300, "boot disks settings"),
+    "separate_again": (700, "boot disks settings web"),
+    "tried_disk": (900, "boot disks settings web"),
     "settings_everywhere": (1000, "boot disks settings network web"),
     "moved_disks": (274, "boot disks settings network web shares"),
     "no_address": (296, "boot settings network web"),

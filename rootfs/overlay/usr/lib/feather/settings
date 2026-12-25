@@ -411,6 +411,12 @@ keep_facts() { # place slot: of a block that is about to be replaced
 		if [ -f disks-refused ] && [ ! -L disks-refused ] && { [ ! -e /etc/feather/disks-refused ] || [ "$(how_bad disks-refused)" -gt "$(how_bad /etc/feather/disks-refused)" ]; }; then
 			t=$(head -n 1 disks-refused | grep -xE '[0-9]{1,12}') && { echo "$t"; sed -n 2p disks-refused | grep -xE '[a-z]{1,20}'; } > /etc/feather/disks-refused
 		fi
+		# Disks that still have files which are nowhere else, "SERIAL TIME", see "say_kept" in "disks"
+		if [ -f kept-disks ] && [ ! -L kept-disks ]; then
+			grep -E '^[A-Za-z0-9_-]+ [0-9]{1,12}$' kept-disks | while read -r sn t; do
+				grep -qs "^$sn " /etc/feather/kept-disks || echo "$sn $t" >> /etc/feather/kept-disks
+			done
+		fi
 		# The wish to compare the two halves once more. Once too often is no harm
 		[ ! -f compare ] || [ -L compare ] || : > /etc/feather/compare
 		for f in notes/*; do

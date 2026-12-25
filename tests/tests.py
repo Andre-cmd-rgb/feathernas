@@ -3316,6 +3316,118 @@ def late_area(s):
     check(s.status()["state"] == "ok", f"{s.status()}")
 
 
+LIST = "/usr/lib/feather/disks list"
+
+
+def by_page(n, *words):
+    """What the page sends to erase disks: a plan, and then the word. -> exit code, message. Before the setup is finished, no password is wanted"""
+    plan = json.loads(n.sh(CTL + " ".join(words)))
+    n.ssh(f"echo | {CTL}disks create {plan['token']} ERASE", seconds=400)
+    return n.code, n.err
+
+
+@test("Two separate disks after \"forget\" and with lost settings: both are opened again, and neither is offered as an empty one")
+def separate_again(s):
+    n = s.fresh("separateagain")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup separate sda sdb", seconds=400)
+    n.sh("echo first > /srv/data/first.txt; echo second > /srv/data2/second.txt; sync")
+    both = lambda: n.ssh("cat /srv/data/first.txt /srv/data2/second.txt") == "first\nsecond"
+    area_ = emu.L["AREA_LBA"]
+
+    def without_settings(how):
+        if how == "forget":
+            n.sh("/usr/lib/feather/settings forget")
+        n.reboot()
+        for d in (a, b):
+            if how == "lost":
+                d.write(area_ + emu.L["SETTINGS_0"], bytes(256 * 512))
+
+    for how, state, first in ("forget", "new", 0), ("lost", "lost", 1):
+        without_settings(how)
+        s.boot([a, b])
+        s.up()
+        d = json.loads(n.sh(LIST))["disks"]
+        check(n.sh("cat /run/feather/settings") == state and [x["files"] for x in d] == [True, True], f"{how}: {n.sh('cat /run/feather/settings')} {d}")
+        code, said = by_page(n, "disks", "plan", "single", d[1]["name"])
+        check(code != 0 and "ERASE MY FILES" in said, f"{how}: one word was enough to erase: {code} {said}")
+        n.ssh("/usr/lib/feather/disks setup single sdb", seconds=300)
+        check(n.code != 0 and "ERASE MY FILES" in n.err, f"{how}: the script has erased: {n.code} {n.err}")
+        n.sh("printf 'robin:x' > /etc/feather/admin; /usr/lib/feather/disks adopt " + d[first]["detail"], seconds=400)
+        check(both() and json.loads(n.sh(LIST))["mode"] == "separate", f"{how}: {n.sh(LIST)} {alerts(n)}")
+        n.sh("touch /etc/feather/setup-done; " + KEEP)
+        n.reboot()
+        s.boot([a, b])
+        s.up()
+        check(n.wait(both, 60, 2) and n.sh("ls /run/feather/settings.lost 2> /dev/null || true") == "", f"{how}: after a restart: {alerts(n)}")
+    # Only one of them is there. Then the second one comes back
+    without_settings("forget")
+    s.boot([a, None])
+    s.up()
+    n.sh("/usr/lib/feather/disks adopt " + json.loads(n.sh(LIST))["disks"][0]["detail"], seconds=400)
+    check("had two separate disks" in notes(n), f"nobody says that there may be a second one: {notes(n)!r}")
+    n.reboot()
+    s.boot([a, b])
+    s.up()
+    d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+    check(d["sdb"]["files"] is True and n.ssh("mountpoint -q /srv/data2 && echo yes") == "", f"{d}")
+    code, said = by_page(n, "disks", "plan", "repair", "sdb")
+    check(code != 0 and "ERASE MY FILES" in said, f"offered as a second copy: {code} {said}")
+    n.ssh("/usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.code != 0 and "ERASE MY FILES" in n.err, f"the script has erased: {n.code} {n.err}")
+    n.sh("/usr/lib/feather/disks adopt " + d["sdb"]["detail"], seconds=400)
+    check(both(), f"the second one is not open: {alerts(n)}")
+    n.reboot()
+    s.boot([a, b])
+    s.up()
+    check(n.wait(both, 60, 2) and [x["files"] for x in json.loads(n.sh(LIST))["disks"]] == [False, False], f"at the end: {n.sh(LIST)}")
+
+
+@test("A disk that was only tried out in this NAS, and one of the family's mirror: nothing of the mirror is overwritten, and nobody is told that it is free")
+def tried_disk(s):
+    for how in "setup", "forget":
+        n = s.fresh("tried" + how)
+        a, b, c = (s.disk(x + ".img") for x in "abc")
+        for d in (a, b, c):
+            d.make_area(s.image, "a", s.seed())
+        n.start(disks=[a, b])
+        s.up()
+        n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+        s.synced()
+        n.sh("echo family > /srv/data/family.txt; printf 'robin:x' > /etc/feather/admin; echo familie > /etc/hostname; touch /etc/feather/setup-done; " + KEEP + "; sync")
+        n.reboot()
+        # Only the new disk, for a try
+        s.boot([c, None])
+        s.up()
+        n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup single sda; printf 'tom:x' > /etc/feather/admin; echo versuch > /etc/hostname; " + KEEP, seconds=400)
+        if how == "forget":
+            n.sh("/usr/lib/feather/settings forget")
+        n.reboot()
+        before = area(b), b.digest(AREA_END)
+        # Together with one half of the mirror
+        for _ in range(2):
+            s.boot([c, b])
+            s.up()
+            check(n.wait(lambda: "has settings and files of its own" in alerts(n), 60, 2), f"{how}: nobody says that the other disk has files: {alerts(n)}")
+            n.sh("echo x$(date +%s) > /etc/feather/some-setting; " + KEEP + "; " + KEEP)
+            d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+            check(d["sdb"]["state"] == "feather" and d["sdb"]["files"] is True, f"{how}: {d}")
+            words = ("plan", "repair", "sdb") if how == "setup" else ("plan", "safe", "sda", "sdb")
+            code, said = by_page(n, "disks", *words)
+            check(code != 0 and "ERASE MY FILES" in said, f"{how}: one word was enough to erase: {code} {said}")
+            n.ssh("/usr/lib/feather/disks " + ("replace sdb" if how == "setup" else "setup mirror sda sdb"), seconds=300)
+            check(n.code != 0 and "ERASE MY FILES" in n.err, f"{how}: the script has erased: {n.code} {n.err}")
+            n.reboot()
+        check(before == (area(b), b.digest(AREA_END)), f"{how}: the disk of the mirror was written")
+        s.boot([None, b])
+        s.up()
+        check(n.sh("cat /etc/hostname /srv/data/family.txt; cut -d: -f1 /etc/feather/admin") == "familie\nfamily\nrobin", f"{how}: alone it does not have everything: {n.sh(NAME)} {alerts(n)}")
+
+
 @test("Settings on the disks and in the flash memory: never a new NAS by mistake")
 def settings_everywhere(s):
     n = s.mirror()

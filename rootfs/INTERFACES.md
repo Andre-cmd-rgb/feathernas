@@ -52,11 +52,19 @@ runs has to remove that file, as `boot-ctl disk` does.
   replaced silently, however long the disk was away. One that is not was made while that disk was used without the others: it gets the newest settings as
   well, and the page says so, `/etc/feather/notes/settings-<disk>`, until somebody has read it. The note also names people that
   only that disk had, and the folders in the data area that nobody shares: the files in use can be from the one disk and the settings from the other.
-- Two exceptions are silent: everything from before a `settings forget`, and, after an update from a version without this list, blocks with a lower
-  number that have no list either.
-- **Four facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
-  the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`, and the
-  unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
+- One exception is silent: after an update from a version without this list, blocks with a lower number that have no list either.
+- **Other files:** if a disk has settings that name another data area than the one in use (`uuid`, `uuid2` in `data.conf`), time does not decide in
+  silence. The later settings are in use, the disk is not written, and there is the alert `other-files-<disk>`, until a person starts the NAS
+  with that disk alone or erases it. Example: a new disk that was only tried out in this NAS, and then one of the family's mirror beside it.
+- `forget` settles what was on the disks that were there at that moment; their serial numbers are in the block. A disk that comes later is treated as
+  above. If it has no files, it gets the new settings, with a note, and nothing else of it is taken over.
+- **A block that cannot be read is not an empty one.** `save` does not write to a disk of which it could not read both blocks once in this start: alert
+  `settings-unread`. If the place of the boot area itself cannot be read, nobody knows whose disk it is: it has no line in `/run/feather/foreign`,
+  nobody writes to it, and it is asked again each time.
+- As long as not every place has taken a store, no state counts as stored, and the next `save` writes again.
+- **Five facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
+  the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`,
+  `kept-disks`, and the unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
   `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. A change in this file alone
   is not stored, it goes with the next one: every store wears the flash memory. `mirror-check` is not taken over, the halves have changed since.
 - `save` always writes the older of the two blocks of each disk, never its newest. So a power cut loses neither settings nor facts.
@@ -80,7 +88,7 @@ runs has to remove that file, as `boot-ctl disk` does.
 
 **`settings forget`** is the clean start for a NAS that gets a new owner or a new beginning. It writes a block with the highest number and nothing in it
 into every place, first into the flash memory, and then once more, so that no old password is left. As soon as the first one is complete, no power cut
-and no disk that comes back later can bring the old login back. One limit: a disk that was used while the clock was wrong and far in the future, and
+and no disk that was there can bring the old login back. That the two halves of a mirror may differ (`compare`, `disks-refused`) is kept. One limit: a disk that was used while the clock was wrong and far in the future, and
 was not there during `forget`, has a higher number, and wins. Files on the disks stay. Exit code 1 if a place could not be written.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
@@ -133,12 +141,13 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","failed":0,"keep":false}]}` |
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","files":false,"failed":0,"keep":false}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
-| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing |
+| `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |
+| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are found by the names of their areas (`feather-data`, `feather-data2`) and opened together. If one of them comes later, `adopt` with its uuid adds it to a single disk |
 | `disks replace sdb` | **ERASES** sdb and makes it the second half |
 | `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
