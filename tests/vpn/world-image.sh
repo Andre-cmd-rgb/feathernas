@@ -1,17 +1,17 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Makes the second computer of the leak test: a small Debian 13 with world.py as its first program, all in one archive that the
-# kernel unpacks into memory. Needs root, mmdebstrap, openssl.
+# kernel unpacks into memory. Needs root, mmdebstrap, debian-archive-keyring, openssl.
 #   world-image.sh OUT      makes OUT/vmlinuz, OUT/world.cpio and OUT/tls (certificates and keys of the test, new each time)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd) out=$1
 mkdir -p "$out"
 stamp=$out/packages.done
+keys=/usr/share/keyrings/debian-archive-keyring.gpg # apt does not know Debian's keys by itself on Ubuntu
+[ -s "$keys" ] || { echo "$keys is missing: apt install debian-archive-keyring" >&2; exit 1; }
 if [ ! -e "$stamp" ]; then
 	rm -rf "$out/root" "$out/kernel"
-	# Debian's keys from the Debian next door: Ubuntu may not have them, or old ones
-	keys=/content/deb13/usr/share/keyrings
-	mmdebstrap $([ ! -s "$keys/debian-archive-keyring.gpg" ] || echo "--keyring=$keys/debian-archive-keyring.gpg") --variant=minbase --include=python3-minimal,python3,wireguard-tools,iproute2,nftables,dnsmasq-base,openssl,transmission-daemon,kmod,procps,tcpdump,mount \
+	mmdebstrap --keyring="$keys" --variant=minbase --include=python3-minimal,python3,wireguard-tools,iproute2,nftables,dnsmasq-base,openssl,transmission-daemon,kmod,procps,tcpdump,mount \
 		--dpkgopt='path-exclude=/usr/share/doc/*' --dpkgopt='path-exclude=/usr/share/man/*' --dpkgopt='path-exclude=/usr/share/locale/*' trixie "$out/root" http://deb.debian.org/debian
 	mkdir "$out/kernel"
 	chroot "$out/root" apt-get -qq update
