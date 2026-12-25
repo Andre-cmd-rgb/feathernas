@@ -101,9 +101,10 @@
       b.textContent = 'Choose a file';
     };
     const send = async (set, land) => {
-      const k = await change(['vpn', 'key']), r = k.ok ? await change(['vpn', 'file'], seal(k.text, set.text(land))) : k;
+      const [t, kept, all] = set.text(land), k = await change(['vpn', 'key']), r = k.ok ? await change(['vpn', 'file'], seal(k.text, t)) : k;
       if (!r.ok) return show(r.text);
-      if (r.text) say(r.text, 'info', true);
+      const less = kept < all && `The NAS has kept ${kept} of the ${all} servers, from all over the list. It does not need more.`;
+      if (r.text || less) say([r.text, less].filter(Boolean).join(' '), 'info', true);
       await news();
       await done();
     };
