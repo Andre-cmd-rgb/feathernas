@@ -1023,8 +1023,9 @@ def swapped():
 
 def held():
     """Every disk is open from before it is judged until the end, so nobody else can get its name. What goes on in the background does not keep it"""
+    # It looks at what it has inherited itself: not every computer lets one process look at the open files of another one
     n = ready("qts", 2)
-    s, look = n.text("usr/lib/feather/settings") + "\n", "{ echo %s; readlink /proc/$(exec sh -c 'echo $PPID')/fd/[567]; } >> " + n.t + "/held\n"
+    s, look = n.text("usr/lib/feather/settings") + "\n", "{ echo %s; for f in /proc/self/fd/[567]; do readlink $f; done; } >> " + n.t + "/held\n"
     n.write("usr/lib/feather/settings", s.replace("judge() {\n", "judge() {\n" + look % "judge", 1).replace("write_slot() { # place slot < file\n", "write_slot() { # place slot < file\n" + look % "write", 1))
     both = f"{n.t}/dev/sda\n{n.t}/dev/sdb"
     n.write("etc/feather/value", "two")
