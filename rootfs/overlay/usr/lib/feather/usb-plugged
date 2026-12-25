@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# A USB stick has come, or one was there when the NAS started: copies it by itself, if /etc/feather/usb does not say "button". Not before the setup is finished, this start is known to be good, and the disks can be written to: it waits for that as
-# long as the stick is there. One of these is enough for all sticks, also for those that come while it waits or copies.
+# A USB stick has come, or one was there when the NAS started: copies it by itself, if /etc/feather/usb does not say "button".
+# Not before the setup is finished, this start is known to be good, and the disks can be written to: it waits for that as long as
+# the stick is there. One of these is enough for all sticks, also for those that come while it waits or copies.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 lib=/usr/lib/feather run=/run/feather
 exec 9> $run/usb-plugged.lock
