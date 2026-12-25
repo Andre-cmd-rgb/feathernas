@@ -1014,7 +1014,7 @@ function home() {
       ring('mem', 'Memory', () => {
         const [used, all, files] = live?.memory || [];
         // What programs do not need keeps files that were read. Without this, memory looks unused
-        return all && { text: whole(used / all), unit: '%', share: used / all, more: files && files / all, lines: files ? [mb(used) + ' programs', mb(files) + ' speeds up files'] : [mb(used) + ' of ' + mb(all)] };
+        return all && { text: whole(used / all), unit: '%', share: used / all, more: files && files / all, lines: files ? [mb(used) + ' programs', mb(files) + ' recent files'] : [mb(used) + ' of ' + mb(all)] };
       }, { high: above([.3, .5, .8, 1]), tag: whole, unit: ' %', say: cent }),
       ring('chip', 'Temperature', () => {
         if (!live?.chip) return null;

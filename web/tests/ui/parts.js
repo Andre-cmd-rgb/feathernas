@@ -2,7 +2,7 @@ async function test() {
 	await wait(500);
 	// Home: numbers and progress
 	const memory = () => $('#ring-mem').textContent.replace(/\s+/g, ' ');
-	ok(memory().includes('62 MB programs') && memory().includes('390 MB speeds up files'), 'memory shows programs and files', memory());
+	ok(memory().includes('62 MB programs') && memory().includes('390 MB recent files'), 'memory shows programs and files', memory());
 	const copying = () => $('.storage').innerText.replace(/\s+/g, ' ');
 	ok(/First copy of your disks 31 % 2 hours left\. After that, one disk can fail\./.test(copying()) && !$('.safe').checkVisibility(), 'the first copy is shown with the time it needs', copying());
 	// Nothing is wrong: no sign, no card, and no praise either. A screen reader hears it
