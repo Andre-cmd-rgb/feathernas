@@ -35,7 +35,7 @@ fi
 t=$out/tls
 rm -rf "$t"; mkdir -p "$t"
 for ca in ca foreign; do
-	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$t/$ca.key" -out "$t/$ca.pem" -days 3650 -subj "/CN=test $ca" -addext basicConstraints=critical,CA:TRUE 2> /dev/null
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$t/$ca.key" -out "$t/$ca.pem" -days 3650 -subj "/CN=test $ca" -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2> /dev/null
 done
 cert() { # name, authority, name in it
 	openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$t/$1.key" -out "$t/csr" -subj "/CN=$3" 2> /dev/null
