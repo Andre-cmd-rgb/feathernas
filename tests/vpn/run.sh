@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds everything for the leak test and runs it. On Ubuntu 24.04 or Debian 13, as root (only the step world needs that).
 #   run.sh programs | kernel | world | image     each needs what stands before it
+#   run.sh service                               Transmission and the program for questions, once, before everything else
 #   run.sh build                                 all four, the independent ones at the same time
 #   run.sh look                                  only the second computer: is everybody there?
 #   run.sh test [CASE...]                        the leak test, see leaks.py
@@ -9,7 +10,7 @@
 #   run.sh cost                                  see cost.py
 # Env: WORK    default ~/.cache/feathernas/vpn
 #      LOCAL   what this branch cannot make itself, default tests/vpn/local: base.image (emulator.uimg from the artifact for-tests of
-#              the workflow Image), and transmission-daemon, ask and cacert.pem (parts/torrents/build.sh)
+#              the workflow Image). run.sh service puts transmission-daemon, ask and cacert.pem there, about 30 minutes with 4 processors
 #      LABS    how many pairs of computers run side by side (2). Each needs two processors and 3 GB
 # Packages: .github/scripts/deps.sh test and image, libc6-dev-armel-cross debian-archive-keyring mmdebstrap qemu-system-x86, and rustup
 set -euo pipefail
@@ -62,6 +63,12 @@ kernel() {
 	build "$W/kernel-ipv6" "$W/ipv6.config"
 }
 
+service() {
+	mkdir -p "$LOCAL"
+	WORK=$W OUT=$W/service bash "$repo/parts/torrents/build.sh"
+	install -m 755 "$W/service/transmission-daemon" "$W/service/ask/ask" "$W/service/cacert.pem" "$LOCAL/"
+}
+
 world() { bash "$here/world-image.sh" "$W/world"; }
 
 # A finished system of featherNAS, with today's VPN in it. Once the VPN is in the image itself, the image is enough
@@ -97,7 +104,7 @@ fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cp
 what=${1:-}
 [ $# = 0 ] || shift
 case $what in
-programs | kernel | world | part | image) "$what" "$@" ;;
+programs | kernel | world | service | part | image) "$what" "$@" ;;
 build)
 	for s in programs "kernel more" world; do
 		# shellcheck disable=SC2086 # two words
@@ -110,5 +117,5 @@ look) fresh; python3 "$here/try_world.py" "$W/world" "$W/look" ;;
 test) fresh; python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/run" "$@" ;;
 broken) fresh; BROKEN=1 python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/broken" "$@" ;;
 cost) fresh; python3 "$here/cost.py" "$W/emulator.uimg" "$W/plain.uimg" "$W/world" "$W/part" "$W/cost" ;;
-*) sed -n '3,17s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '3,18s/^# *//p' "$0"; exit 2 ;;
 esac
