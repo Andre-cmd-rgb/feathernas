@@ -807,7 +807,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
 .step .look { margin-top: .3rem; }
 .step p.error, .gap + p { margin-top: 1rem; }
 .gap { margin-top: 1.25rem; }
-.fact { margin-top: 1rem; }
+.fact { flex-wrap: wrap; margin-top: 1rem; }
+.fact > :first-child { flex: 1 1 6.8rem; }
 .fact.row:last-child { padding-bottom: .7rem; }
 .person { border-top: 1px solid var(--line); margin-top: .5rem; }
 .person .row { border: 0; }
