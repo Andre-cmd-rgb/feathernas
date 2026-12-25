@@ -1743,6 +1743,7 @@ def update_server(s):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     n.reboot()
     s.again([s.a, s.b], neighbour=False, host=True)
+    at_noon(n)
     server = lambda path: n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/{path}' > /etc/feather/update.conf")
     not_ours = "not from featherNAS"
     # Signed by somebody else: an attack must not look like "nothing new"
@@ -1773,7 +1774,7 @@ def update_server(s):
         n.ssh("/usr/lib/feather/update check")
     server("f.img")
     n.sh("/usr/lib/feather/update check")
-    check(kept() == before, f"stored more than once a day: {before} -> {kept()} {n.sh('dmesg | grep settings:')}")
+    check(kept() == before, f"stored more than once a day: {before} -> {kept()} {n.sh('dmesg | grep settings: || true')}")
     before = number()
     n.sh("touch -d @$(($(date +%s) - 90000)) /etc/feather/update-state; /usr/lib/feather/update check; cat /etc/feather/update-state")
     check(number() > before and n.sh("cut -d' ' -f2 /etc/feather/update-state") == "0", "it works again, and that is not stored")
@@ -2012,6 +2013,8 @@ def from_four(s, finished):
     trail = []
 
     def now(image, slot, disks, name, marked):
+        check(n.reachable(), "SSH")
+        at_noon(n)  # what is stored is counted here
         s.up()
         check(n.sh("grep VERSION /etc/feather-release") == version(image), n.sh("cat /etc/feather-release"))
         got = n.sh(NAME)
@@ -2064,7 +2067,7 @@ def from_four(s, finished):
     check(n.start(disks=disks) == "b", "the new version was not started")
     second = now(s.image, "b", disks, name, True)
     # Once for all that the new version changes, and once more if the second disk came later
-    check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings:')}")
+    check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings: || true')}")
     # Nobody has chosen a look yet
     fine(s.image, "sunset")
     n.sh(CTL + "look midnight")
@@ -3138,7 +3141,7 @@ def supervise(s):
 
 def at_noon(n):
     """The NAS has its work for the night: at 04:10 it looks for updates, and may store how that went. That wakes the disks once, and it is meant
-    to. A test of a quiet NAS shall not fall into it, whatever time it is here"""
+    to. A test of a quiet NAS, or one that counts what is stored, shall not fall into it, whatever time it is here. Until the next start"""
     n.sh("date -s \"$(date +%Y-%m-%d) 12:00:00\"")
 
 
