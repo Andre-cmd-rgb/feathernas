@@ -80,7 +80,7 @@ struct DemoVpn {
 
 impl DemoVpn {
     fn json(&self) -> Option<(&'static str, Json)> {
-        let now = os_now();
+        let now = feather_common::util::now();
         let vpn = self.since.map_or(obj! { "state": Json::str("off"), "text": Json::str("") }, |since| {
             obj! {
                 "state": Json::str("up"),
@@ -106,7 +106,7 @@ impl DemoVpn {
             // RFC 7748, section 6.1. The private half is there as well, so everybody could open the seal
             Vpn::Key => return Ok("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a".into()),
             Vpn::File => {
-                self.since = Some(os_now());
+                self.since = Some(feather_common::util::now());
                 self.way.get_or_insert("vpn");
             }
             Vpn::Next => self.server = (self.server + 1) % 14,
@@ -116,10 +116,6 @@ impl DemoVpn {
         }
         Ok(String::new())
     }
-}
-
-fn os_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub struct Demo {
