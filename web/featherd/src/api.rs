@@ -385,6 +385,10 @@ impl App {
         let Some([name, password]) = fields(&r.body, ["name", "password"]) else {
             return say(400, "Load the page again.");
         };
+        // The page may have been open during a restart, and its owner is faster than the NAS
+        if conf == &Json::Null {
+            return say(503, "The NAS is still starting. Try again in a moment.");
+        }
         let stored = self.stored_login().unwrap_or_default();
         let known = auth::is_known(r.cookie.as_deref(), password::mark(&stored).as_deref());
         // Refuse before any hard work, so that nobody can keep the processor busy with wrong tries
@@ -455,6 +459,14 @@ impl App {
         };
         // These check the password of the page once more
         let guess = matches!(cmd, Cmd::AdminPasswd | Cmd::DisksCreate { .. });
+        // A new password that cannot be used says nothing about the current one, so it is no wrong try
+        if cmd == Cmd::AdminPasswd {
+            if let Err(e) = secrets.lines().nth(1).map_or(Ok(""), names::admin_password) {
+                let a = say(400, &e);
+                wipe(secrets);
+                return a;
+            }
+        }
         if guess {
             if let Err(s) = lock(&self.throttle).check(ip, true, Instant::now()) {
                 return wait(s);
@@ -626,6 +638,34 @@ mod tests {
         b.ip = [192, 168, 1, 8].into();
         assert_eq!(b.post("/api/login", &right.replace("name=", "name=x")).0, 403, "wrong name, right password");
         b.sign_in();
+    }
+
+    #[test]
+    fn while_the_nas_starts() {
+        let nowhere = std::env::temp_dir().join("featherd-has-not-started");
+        let mut b = Browser::new("");
+        b.app = App::new(Source::System(Sys::new(nowhere, Settings::default())), Settings::default());
+        for _ in 0..5 {
+            let (s, j) = b.post("/api/login", "name=robin&password=1234567890");
+            assert_eq!(s, 503);
+            assert!(j.get("text").as_str().unwrap().contains("still starting"), "{j:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_password_that_cannot_be_used_is_no_wrong_try() {
+        let mut b = Browser::new("");
+        b.sign_in();
+        let change = |old: &str, new: &str| b.post("/api/do", &format!("a=admin&a=passwd&s={old}&s={new}"));
+        for new in ["short".to_string(), "x".repeat(65), "%D0%BF".repeat(33)] {
+            for _ in 0..3 {
+                assert_eq!(change(demo::PASSWORD, &new).0, 400);
+            }
+        }
+        for _ in 0..3 {
+            assert_eq!(change("wrong", "1234567890").0, 400);
+        }
+        assert_eq!(change("wrong", "1234567890").0, 429, "guessing gets slower");
     }
 
     #[test]
