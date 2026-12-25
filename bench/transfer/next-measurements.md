@@ -1,6 +1,6 @@
 # What to try next on the NAS
 
-For `dataplane/` 0020 to 0027 and `writes/` in `kernel/patches/`. Apart from the 1024 receive buffers everything new is **off** after
+For `dataplane/` 0020 to 0027, `writes/` and `fast/` in `kernel/patches/`. Apart from the 1024 receive buffers everything new is **off** after
 a start, and each switch works at once, without a restart.
 
 **Never change flow control, the number of buffers or the MTU while something is copied, with a kernel that does not have
@@ -100,3 +100,37 @@ For people who switch signing off in Windows. From a Linux PC no setting has to 
 | To the NAS | `direct_write`, one copy | the processor. Compare with `echo N > $P/direct_write` |
 
 Look at the same things: `resent` and `drop`. At the higher speed flow control matters more than with signing.
+
+## 7. Less processor time for large copies (`kernel/patches/fast`)
+
+**First right, then fast**, as in 5, and one switch at a time: on, `Test-Integrity.ps1`, some GB with hashes compared on the NAS after
+`echo 3 > /proc/sys/vm/drop_caches`, then the speed. Off, on, off, on with the same file of 3 GB, and a difference counts only if it is
+there twice. Look at `sys`, `si`, `idl` and `drop` of `smbwatch`, not only at MB/s. **A hash that is wrong once: switch it off, keep both
+files, and do not go on.**
+
+`N=/sys/module/mv643xx_eth/parameters`
+
+| | Copy | On | Off | Better is |
+|---|---|---|---|---|
+| a | from the NAS, signed | `echo Y > $P/read_pages` | `echo N > $P/read_pages` | less `sys`. The engine is the limit at 77 MB/s, so MB/s may stay the same |
+| b | to the NAS, signed | `echo Y > $N/rx_build_skb` | `echo N > $N/rx_build_skb` | less `si`, more MB/s |
+| c | to the NAS, 3 GB | `echo Y > $P/write_dontcache` | `echo N > $P/write_dontcache` | the same speed after 400 MB as before, `dirty` stays small |
+| d | to the NAS, large frames | see below | see below | less `si`, more MB/s |
+
+- a: also watch `echo 100000 > $P/sign_check` and `dmesg | grep -iE "bad smb2 signature|wrong signature"`, where nothing may be printed.
+- b: the 1024 buffers that are in the ring are used up first, that takes less than a second of a copy.
+- c: it may also be slower, because the disks are asked earlier and more often. Then it stays off.
+- d: only if the adapter of the PC can do large frames ("Jumbo Packet" in its properties) and any switch in between passes them. The
+  second and third command restart the port, the link is away for some seconds and SSH survives it. `ADDRESS` is the PC:
+
+```
+echo 3700 > $N/rx_frame_size
+ip link set eth0 mtu 1499
+ip link set eth0 mtu 1500
+ip route add ADDRESS/32 dev eth0 mtu 1500 advmss 3660
+```
+
+  Then connect anew from the PC, a connection that exists keeps its size. Back: `ip route del ADDRESS/32`, `echo 0 > $N/rx_frame_size`,
+  and the two commands with `mtu` again.
+
+A restart of the NAS switches everything off.
