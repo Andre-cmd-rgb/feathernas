@@ -7,6 +7,7 @@
 Every number in the report is from an emulated 2002 ARM board and says nothing about the speed of the NAS.
 """
 import argparse
+import copy
 import gzip
 import hashlib
 import json
@@ -3423,27 +3424,35 @@ def longest_gap(near, me, pc, seconds):
 def copy_flicker(s):
     n = s.mirror()
     src = os.path.join(n.work, "long.bin")
-    want = rnd_file(src, 160 << 20, 21)
+    whole = 160 << 20
+    want = rnd_file(src, whole, 21)
     before = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
-    got = []
-    copy = threading.Thread(target=lambda: got.append((n.smb("put long.bin", seconds=900), n.code)))
-    copy.start()
-    time.sleep(3)
-    cuts = 0
-    for out in (0.3, 3, 1, 6):
-        if copy.is_alive():
+    size = lambda: int(n.ssh("stat -c %s /srv/data/Files/long.bin 2> /dev/null") or 0)
+    pc = copy.copy(n)  # with a "code" of its own, we ask the NAS other things meanwhile
+    # How fast a copy is depends on the computer. So as many as it takes until each of these cuts was in the middle of one
+    outs, cuts, copies, end = [3, 6, 0.3, 1], [], 0, time.time() + 480 * emu.SLOW
+    while outs and time.time() < end:
+        got = []
+        going = threading.Thread(target=lambda: got.append((pc.smb("put long.bin", seconds=900), pc.code)))
+        going.start()
+        at = 0
+        while outs and going.is_alive():
+            if not n.wait(lambda: not going.is_alive() or size() > at, 60, 0.1) or not going.is_alive():
+                break
             n.link("nic", False)
-            time.sleep(out)
+            time.sleep(outs[0])
             n.link("nic", True)
-            time.sleep(4)
-            cuts += copy.is_alive()
-    copy.join()
-    check(cuts >= 2, f"the copy was over after {cuts} cuts, this test proves nothing")
-    check(got[0][1] == 0, f"the copy broke off: {got[0][0]}")
-    check(n.sh("sha256sum /srv/data/Files/long.bin", seconds=200).startswith(want), "the copy is not the same")
+            at = n.wait(size, 60, 0.1) or whole
+            if at < whole:  # not all of it had arrived before the cut
+                cuts.append(outs.pop(0))
+        going.join()
+        copies += 1
+        check(got[0][1] == 0, f"copy {copies} broke off, cable out for {cuts} s so far: {got[0][0]}")
+        check(n.sh("sha256sum /srv/data/Files/long.bin; rm /srv/data/Files/long.bin", seconds=200).startswith(want), f"copy {copies} is not the same, cable out for {cuts} s so far")
+    check(len(cuts) >= 2, f"only {len(cuts)} cuts in the middle of {copies} copies, this test proves nothing")
     after = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50")
     check(before == after, f"address: {before}, then {after}")
-    note("Cable out during a copy", f"{cuts} times, the longest for 6 s. The copy went on and is the same")
+    note("Cable out during a copy", f"{len(cuts)} times in {copies} copies, for {', '.join(map(str, cuts))} s. Each copy went on and is the same")
 
 
 @test("Into the network of another router, straight to a PC, and back: found each time, by its name as well")
