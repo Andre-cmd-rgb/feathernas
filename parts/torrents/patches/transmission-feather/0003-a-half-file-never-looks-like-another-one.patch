@@ -1,0 +1,17 @@
+A half file never looks like another one
+
+A torrent can have "y" and "y.part" in it. As long as "y" is not there, Transmission takes "y.part" for the half of it, renames it and
+writes into it, also with rename_partial_files off. No file of a torrent has a ":" in its name here, see the first patch.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/libtransmission/torrent-files.h
++++ b/libtransmission/torrent-files.h
+@@ -171,7 +171,7 @@
+         return sanitize_subpath(path, os_specific) == path;
+     }
+ 
+-    static constexpr std::string_view PartialFileSuffix = ".part";
++    static constexpr std::string_view PartialFileSuffix = ":part";
+ 
+ private:
+     struct file_t

@@ -3355,9 +3355,12 @@ def downloads_twice(s):
 
     # Its files have their new owner already, and one block of them has never reached the disks
     t = world.add(Torrent("Handed over.bin", 24_000_000))
-    busy_when(f"[ \"$(stat -c %U '{home}/files/{t.id}/Handed over.bin' 2> /dev/null)\" = feather-files ]")
+    file = f"{home}/files/{t.id}/Handed over.bin"
+    busy_when(f"[ \"$(stat -c %U '{file}' 2> /dev/null)\" = feather-files ]")
+    # As long as somebody has it open, the NAS waits, right after the change of the owner
+    n.sh(f"""(until f=$(ls '{file}'*); do sleep 0.1; done; exec 9<> "$f"; sleep 100) > /dev/null 2>&1 < /dev/null &""")
     w.upload(t)
-    w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{home}/files/{t.id}/Handed over.bin'"), 200, "it is not handed over")
+    w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{file}'"), 200, "it is not handed over")
     time.sleep(8)
     n.sh("sync")
     check('"taken"' not in n.sh(f"cat {home}/list"), "the hand-over was too quick for this test")
