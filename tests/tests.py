@@ -5752,7 +5752,8 @@ def ended_by_md(s, record=False, newer=False):
     if record:
         record_writes(n, s.a, s.b)
     n.sh(RESCAN)
-    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)} {n.sh('ps w | grep -v Child | tail -40; ls /sys/block; cat /proc/mdstat; dmesg | tail -40')}")
+    # The settings are stored before the disk is taken back, and the NAS may just be copying its own system
+    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 180, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)} {n.sh('ps w | grep -v Child | tail -40; ls /sys/block; cat /proc/mdstat; dmesg | tail -40')}")
     if record:
         time.sleep(3)  # its next superblock is there as well
     n.kill()

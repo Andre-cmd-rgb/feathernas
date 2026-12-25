@@ -182,7 +182,7 @@ mountpoint() { [ -d "$2" ]; }
 
     def noread(self, *places):
         """("sda", 0) = this block gives a read error, ("sda", None) = the name of the boot area does. Nothing = all can be read"""
-        self.write("noread", "".join(f"{self.t}/dev/{d} {(AREA if s is None else AREA + SLOT[s]) // 512}\n" for d, s in places))
+        self.write("noread", "".join(f"{self.t}/dev/{d} {AREA // 512 if s is None else (AREA + SLOT[s]) // KB64}\n" for d, s in places))
 
     def bays(self, *disks):
         self.write("bays", "".join(f"{i} {d}\n" for i, d in enumerate(disks) if d))
@@ -867,6 +867,20 @@ def other_files():
     n.close()
 
 
+def few_requests():
+    """A dying disk takes long for each request. So a block is one request, and "save" asks for it once"""
+    n = ready("qts", 2)
+    n.run("save")
+    s = n.text("usr/lib/feather/settings") + "\n"
+    n.write("usr/lib/feather/settings", s.replace("dd() {\n", "dd() {\n\tcase \" $* \" in *\" iflag=direct \"*) echo \"$*\" >> %s/asked ;; esac\n" % n.t, 1))
+    n.write("asked", "")
+    check("a change is stored", (n.set("two"), values(n, "sda", "sdb")), (0, [b"two"] * 2))
+    asked = n.text("asked").splitlines()
+    # Both blocks of each disk, and once more the one that was written
+    check("  with one request for each block", (len(asked), len(set(asked)), {re.search(r"bs=\S+ .*count=\d+", x)[0].split()[0] + " " + x.split("count=")[1].split()[0] for x in asked}), (6, 4, {"bs=64k 1"}))
+    n.close()
+
+
 def comes_late():
     """The disk in use has the files, and one that was tried out later is put in: no advice to restart, and the next start still uses the files"""
     n = Nas("qts", 2)
@@ -1264,7 +1278,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

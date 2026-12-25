@@ -115,7 +115,7 @@ fetch() { # place slot: into the file "as"
 read_slot() { fetch "$1" "$2" && cat "$as"; } # place slot > file
 read_place() { # place slot > file. Past the cache, so that "save" checks what is on the disk or in the chip (mtd, not mtdblock)
 	case $1 in
-	disk:*) dd if="/dev/${1#disk:}" bs=512 skip="$(disk_seek "$2")" count=$SETTINGS_SECTORS iflag=direct 2> /dev/null ;;
+	disk:*) dd if="/dev/${1#disk:}" bs=64k skip=$(($(disk_seek "$2") / SETTINGS_SECTORS)) count=1 iflag=direct 2> /dev/null ;; # one request: a slow disk takes long for each
 	mtd:*) dd if="/dev/mtd${1#mtd:}" bs=64k skip="$(mtd_seek "${1#mtd:}" "$2")" count=1 2> /dev/null ;;
 	esac
 }
