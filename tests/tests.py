@@ -1911,6 +1911,118 @@ def hanging_request(s):
     n.sh(f"{ctl} share remove Family; rm -rf /srv/data/Family; {ctl} user remove anna; {ctl} user remove tom", seconds=120)
 
 
+@test("Five people and ten folders in random states: the page, its file list and smbclient say the same")
+def people(s):
+    n = s.mirror()
+    b, ctl = Browser(n), "/usr/lib/feather/feather-ctl "
+    who = ("robin", "anna", "ben", "clara", "opa")
+    code = re.search(r": (\S+)", n.sh(ctl + "admin code")).group(1)
+    check(b.ask("/api/claim", [("name", "robin"), ("password", PW), ("code", code)])[0] == 200, "no owner")
+    b.do("setup", "finish")
+    folders = ["Photos", "Films", "Music", "Family videos", "Documents", "Taxes 2026", "back-up_1", "v1.2", "Kids", "z"]
+    for p in who[1:]:
+        b.do("user", "add", p, secret=PW)
+    for f in folders:
+        b.do("share", "add", f, "robin=write")
+    n.sh("cd /srv/data; for f in " + " ".join(f"'{f}'" for f in folders) + "; do mkdir -p \"$f/Own/Deep/In\"; for p in . Own Own/Deep Own/Deep/In; do echo x > \"$f/$p/f\"; done; "
+         "chown -R feather-files:feather-files \"$f\"; done")
+
+    # A name may be typed as phones do it. The rights are those of the one person that it means
+    for name, there in (("Anna", False), ("ANNA", False), ("Robin", True), ("Mallory", False)):
+        out = n.smb("ls", user=f"{name}%{PW}", share="Photos")
+        check((n.code == 0) == there and ("LOGON_FAILURE" in out) == (name == "Mallory"), f"{name}: {out}")
+    check("LOGON_FAILURE" in n.smb("ls", user=f"Robin%{PW}x", share="Photos"), "a wrong password with a capital letter in the name")
+
+    # Passwords: the same one on the page and over the network
+    now = PW
+    for pw in ("  Größe € 😀  ", "пароль-пароль", "$(id)`x`;'\"\\,%&=+#", "x" * 64):
+        code, j = b.ask("/api/do", [("a", "admin"), ("a", "passwd"), ("s", now), ("s", pw)])
+        check(j.get("ok"), f"{pw!r}: {j}")
+        # That answer has another cookie than the one of the session
+        b = Browser(n)
+        code, j = b.ask("/api/login", [("name", "Robin"), ("password", pw)])
+        r = subprocess.run(["smbclient", "//127.0.0.1/Photos", "-p", str(n.ports[445]), "-U", "robin", "-m", "SMB3", "-c", "ls"], capture_output=True, text=True,
+                           env=dict(os.environ, PASSWD=pw, LC_ALL="C.UTF-8"), timeout=100)
+        check(code == 200 and r.returncode == 0, f"{pw!r}: page {code}, network {r.stdout[-200:]}")
+        now = pw
+    code, j = b.ask("/api/do", [("a", "admin"), ("a", "passwd"), ("s", now), ("s", PW)])
+    b = Browser(n)
+    check(j.get("ok") and b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, f"the first password again: {j}")
+
+    levels, places, ruled = ("none", "read", "write"), ("", "Own", "Own/Deep", "Own/Deep/In"), ("Own", "Own/Deep")
+    seed = int(os.environ.get("SEED", time.time()))
+    r = random.Random(seed)
+    # What we have asked for: {folder: {place with rules: {person: level}}}
+    asked = {f: {"": dict.fromkeys(who, "none") | {"robin": "write"}} for f in folders}
+
+    def should(f, place, p):
+        """Worked out here once more, without a look at the code of the page: the nearest rules count, and closed above is closed below"""
+        level, at = asked[f][""][p], ""
+        for part in filter(None, place.split("/")):
+            at = f"{at}/{part}".strip("/")
+            if level != "none" and at in asked[f]:
+                level = asked[f][at][p]
+        return level
+
+    def really(p, f):
+        """What smbclient can do in each place"""
+        words = []
+        for place in places:
+            d = place.replace("/", "\\") + ("\\" if place else "")
+            for c in (f'ls "{d}*"', f'get "{d}f" got-{p}', f'put src "{d}{p}"', f'rename "{d}{p}" "{d}{p}2"', f'del "{d}{p}2"', f'mkdir "{d}{p}d"', f'rmdir "{d}{p}d"'):
+                words += [c, "pwd"]
+        out = subprocess.run(["stdbuf", "-o0", "-e0", "smbclient", f"//127.0.0.1/{f}", "-p", str(n.ports[445]), "-U", f"{p}%{PW}", "-m", "SMB3", "-c", "; ".join(words)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=n.work, timeout=200).stdout
+        if "tree connect failed: NT_STATUS_ACCESS_DENIED" in out:
+            return dict.fromkeys(places, "none")
+        did = ["NT_STATUS" not in x for x in out.split("Current directory is ")[:-1]]
+        check(len(did) == 7 * len(places), f"seed {seed}, {p} in {f}: {out[-500:]}")
+        means = {(True,) * 7: "write", (True, True) + (False,) * 5: "read", (False,) * 7: "none"}
+        return {place: means.get(tuple(did[i * 7:i * 7 + 7]), f"only a part: {did[i * 7:i * 7 + 7]}") for i, place in enumerate(places)}
+
+    with open(os.path.join(n.work, "src"), "w") as x:
+        x.write("hello")
+    compared, end = 0, time.monotonic() + 100 * emu.SLOW
+    states = 0
+    while states < 5 or time.monotonic() < end:
+        states += 1
+        f = r.choice(folders)
+        if r.random() < 0.5:
+            asked[f][""] = {p: r.choice(levels) for p in who}
+            b.do("share", "access", f, *(f"{p}={l}" for p, l in asked[f][""].items()))
+        else:
+            p, some = r.choice(who), {x: r.choice(levels) for x in {f, *r.sample(folders, 3)}}
+            b.do("user", "access", p, *(f"{x}={l}" for x, l in some.items()))
+            for x, l in some.items():
+                asked[x][""] = {**asked[x][""], p: l}
+        for d in ruled:
+            if r.random() < 0.3:
+                b.do("folder", "same", f, d)
+                asked[f].pop(d, None)
+            elif r.random() < 0.7:
+                asked[f][d] = {p: r.choice(levels) for p in who}
+                b.do("folder", "access", f, d, *(f"{p}={l}" for p, l in asked[f][d].items()))
+        shares = {x["name"]: x["access"] for x in b.ask("/api/state")[1]["conf"]["shares"]}
+        smb = {p: really(p, f) for p in who}
+        for place in places:
+            path = "/".join(urllib.parse.quote(x) for x in [f, *filter(None, place.split("/"))])
+            q = urllib.request.Request(b.base + "/api/files", data=f"do=list&path={path}".encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+            head = json.loads(urllib.request.urlopen(q, timeout=60).read().splitlines()[0])
+            for p in who:
+                want = should(f, place, p)
+                got = {"smbclient": smb[p][place], "file list": head["rights"]["access"][p]} | ({} if place else {"table": shares[f][p]})
+                check(set(got.values()) == {want}, f"seed {seed}, state {states}, {p} in {f}/{place}: should be {want}, but {got}")
+                compared += 1
+            # The owner may always look on the page, but changes only what the rules allow
+            check(head["can"] == max("read", should(f, place, "robin")), f"seed {seed}, state {states}, {f}/{place}: the page lets the owner {head['can']}")
+    note("Random rules, compared on the page and with smbclient", f"{states} states, {compared} times person and place, no difference (seed {seed})")
+    for f in folders:
+        b.do("share", "remove", f)
+    for p in who[1:]:
+        b.do("user", "remove", p)
+    n.sh("rm -f /etc/feather/admin /etc/feather/setup-done; sv restart web; ksmbd.adduser --delete robin; " + ctl + "people apply; cd /srv/data && rm -rf " + " ".join(f"'{f}'" for f in folders), seconds=200)
+
+
 @test("Many small files")
 def small_files(s):
     n = s.mirror()
