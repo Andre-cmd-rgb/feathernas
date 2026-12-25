@@ -412,9 +412,9 @@ def ruin(program, service):
     return f"rm -f {program}; printf '#!/bin/sh\\nexit 1\\n' > {program}; chmod 755 {program}; sv restart {service} || true"
 
 
-@test("Restarting twice in a row stays with us; power cut, rescue and a broken start lead to QTS")
-def restart_twice(s):
-    n = s.fresh("twice")
+def early(s, name):
+    """A NAS with a confirmed version, and a function that lets something happen to it before the word healthy"""
+    n = s.fresh(name)
     quiet = "SPARE_WAIT=never"  # no copy of this version into the second slot, it would start instead of QTS
     a, b = s.disk("a.img"), s.disk("b.img")
     for d in (a, b):
@@ -423,7 +423,7 @@ def restart_twice(s):
     s.up()
     n.sh(quiet + " /usr/lib/feather/boot-ctl good first")
 
-    def early(action, want, why):
+    def happens(action, want, why):
         """A confirmed version starts, something happens before "healthy": what starts next?"""
         n.reboot() if n.alive() else None
         got = n.start(disks=[a, b], extra=quiet)
@@ -439,17 +439,28 @@ def restart_twice(s):
         if got == "QTS":
             check(n.start(disks=[a, b], extra=quiet) == "a", f"{why}: the start after QTS must be ours")
         s.up()
-    early(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
-    early(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
-    early(n.kill, "QTS", "power cut")
-    early(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
+    return n, happens
+
+
+@test("Restarting twice in a row stays with us; power cut and rescue lead to QTS")
+def restart_twice(s):
+    n, happens = early(s, "twice")
+    happens(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
+    happens(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
+    happens(n.kill, "QTS", "power cut")
+    happens(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
+
+
+@test("A start whose page stays dead leads to QTS")
+def dead_page(s):
+    n, happens = early(s, "dead")
 
     def broken():
         n.sh(ruin("/usr/bin/featherd", "web"))
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
         check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
-    early(broken, "QTS", "a start whose page stays dead for two minutes")
+    happens(broken, "QTS", "a start whose page stays dead for two minutes")
 
 
 @test("The first installation has only one version. A copy of it goes into the second place, and it starts when the first one is damaged")
@@ -1778,12 +1789,12 @@ def area(disk, *parts):
     return hashlib.sha256(disk.read(a + emu.L["SETTINGS_0"], emu.L["AREA_SECTORS"] - emu.L["SETTINGS_0"])).hexdigest()
 
 
-@test("A disk from another NAS: our settings stay, nothing is written to it")
-def foreign_settings(s):
+def foreign(s, *cases):
+    """Disks of another NAS, one after the other. left: is it in the bay where U-Boot looks first? None: it is put in while the NAS
+    runs. owner: the mark in its settings. Returns the last NAS and its two disks"""
     evil = {"etc__feather__data.conf": "mode=single\nuuid=1\ntouch /run/evil\n", "etc__feather__buttons__copy": "#!/bin/sh\ntouch /run/evil\n"}
     seen = {}
-    # left: is the foreign disk in the bay where U-Boot looks first? None: it is put in while the NAS runs
-    for left, owner in ((False, mark(emu.OTHER_MAC)), (True, mark(emu.OTHER_MAC)), (None, mark(emu.OTHER_MAC)), (False, None)):
+    for left, owner in cases:
         what = f"{'marked' if owner else 'without a mark'}, {'left' if left else 'plugged in later' if left is None else 'right'}"
         n = s.fresh("foreign")
         ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
@@ -1814,6 +1825,23 @@ def foreign_settings(s):
         got = n.sh(NAME)
         check(got.startswith("ours\nloaded\nforeign-sd") and before == area(theirs), f"{what}, second start: {got}")
         seen[what] = "left alone"
+    note("Disk of another NAS with a higher number", "; ".join(f"{k}: {v}" for k, v in seen.items()))
+    return n, ours, theirs
+
+
+@test("A disk from another NAS: our settings stay, nothing is written to it")
+def foreign_settings(s):
+    foreign(s, (False, mark(emu.OTHER_MAC)), (True, mark(emu.OTHER_MAC)))
+
+
+@test("A disk from another NAS, put in while ours runs: our settings stay, nothing is written to it")
+def foreign_later(s):
+    foreign(s, (None, mark(emu.OTHER_MAC)))
+
+
+@test("A disk from another NAS without a mark: left alone, until somebody sets it up")
+def foreign_taken(s):
+    n, ours, theirs = foreign(s, (False, None))
     # Now somebody decides to use it. (This last one has no mark, and its number is far above ours)
     n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
     check(n.sh("ls /run/feather/alerts") == "" and "foreign" not in n.sh("cat /run/feather/foreign"), "still a message")
@@ -1825,7 +1853,7 @@ def foreign_settings(s):
     check(n.start(disks=[None, theirs]) == "a", "the taken disk does not start")
     s.up()
     check(n.sh(NAME).startswith("ours\nloaded") and s.status()["state"] == "degraded", f"the taken disk alone: {n.sh(NAME)} {s.status()}")
-    note("Disk of another NAS with a higher number", "; ".join(f"{k}: {v}" for k, v in seen.items()) + "; set up on purpose: becomes ours completely")
+    note("Disk of another NAS, set up on purpose", "becomes ours completely")
 
 
 @test("Only disks of another NAS: files, folders and accounts can be kept, but it asks first")
@@ -2190,13 +2218,27 @@ def mute_from_start(s):
     s.again([s.a, s.b])
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
     check("does not answer" not in alerts(n), alerts(n))
+    n.reboot()
+    s.again([s.a, s.b])
+    n.is_mirror = True
+    check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin, with both disks again")
+
+
+@test("A disk that answers slowly from the start")
+def slow_from_start(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 8 << 20, 1)
+    n.smb("put src.bin slow.bin")
+    check(n.code == 0 and n.sh("sync; sha256sum /srv/data/Files/slow.bin").startswith(want), "slow.bin")
     for delay in (1, 3, 10):
         n.reboot()
         t = time.time()
         s.again([s.a, s.b], odd={1: {"delay": delay}})
         note(f"Start with a disk that needs {delay} s for each answer", f"ready after {time.time() - t:.0f} s, {s.status()['state']}")
         n.fault(1)
-        check(n.sh("sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), f"{delay} s: mute.bin")
+        check(n.sh("sha256sum /srv/data/Files/slow.bin", seconds=200).startswith(want), f"{delay} s: slow.bin")
     n.reboot()
     s.again([s.a, s.b])
     n.is_mirror = True
@@ -2520,15 +2562,14 @@ def refusing_stripe(s):
     note("RAID 0, one disk refuses a place", f"stopped after {time.time() - t:.0f} s")
 
 
-@test("A new disk is filled while the old one has an unreadable spot; the halves of the mirror differ")
-def bad_spots(s):
+@test("The halves of the mirror differ: evened out once, then a message")
+def halves_differ(s):
     n = s.mirror()
     s.synced()
     want = marked_file(s)
-    place = find(s.a, b"MARK00000500")
     n.reboot()
 
-    # 1. Written behind the back of the mirror
+    # Written behind the back of the mirror
     with open(s.b.path, "r+b") as f:
         f.seek(find(s.b, b"MARK00000900") * 512)
         f.write(b"\xaa" * 65536)
@@ -2558,8 +2599,15 @@ def bad_spots(s):
     n.sh("/usr/lib/feather/disks check")
     check(n.wait(lambda: s.status()["action"] == "idle" and "mismatch" not in alerts(n), 900, 5), f"the message stays although it is over: {alerts(n)} {s.status()}")
 
-    # 2. A new disk, and one place on the old one cannot be read
+
+@test("A new disk is filled while the old one has an unreadable spot")
+def bad_spots(s):
+    n = s.mirror()
+    s.synced()
+    marked_file(s)
+    place = find(s.a, b"MARK00000500")
     n.reboot()
+    n.is_mirror = False
     new = s.disk("new.img")
     s.boot([s.a, new], odd=True)
     s.up()
@@ -2666,33 +2714,46 @@ def dead_services(s):
         check("status-red" not in n.pic.since(t), f"a red light for that: {n.pic.since(t)}")
 
 
-@test("A disk that has failed does not come back by itself; one that was only pulled out does")
-def failed_disk(s):
-    n = s.mirror()
+MARKS = "cat /etc/feather/failed-disks 2> /dev/null || true"
+FILL = "dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync"
+
+
+def with_faults(s):
+    """The mirror, started so that its disks can stop working"""
+    n = s.nas
     s.synced()
     n.reboot()
     s.again([s.a, s.b], odd=True)
     n.is_mirror = False
-    marks = "cat /etc/feather/failed-disks 2> /dev/null || true"
-    fill = "dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync"
 
-    # Pulled out in the middle of writing, put in again a minute later
-    n.sh(f"({fill}; {fill}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
+
+@test("A disk that was pulled out while writing comes back by itself")
+def pulled_disk(s):
+    n = s.mirror()
+    with_faults(s)
+    # Put in again a minute later
+    n.sh(f"({FILL}; {FILL}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
     check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{s.status()}")
     time.sleep(60)
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
+    check(n.sh(MARKS) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(MARKS)} {alerts(n)}")
     n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
     check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
     s.synced()
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
+    check(n.sh(MARKS) == "" and "failed-" not in alerts(n), f"marked: {n.sh(MARKS)} {alerts(n)}")
     note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
     n.reboot()
     s.boot([s.a, s.b], odd=True)
     s.up()
+    check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
 
+
+@test("A disk that has failed does not come back by itself")
+def failed_disk(s):
+    n = s.mirror()
+    with_faults(s)
     # It stops working, but is still there
     n.fault(1, fail=True)
-    n.sh(fill + " 2> /dev/null", seconds=300)
+    n.sh(FILL + " 2> /dev/null", seconds=300)
     words = r"failed-sdb: Disk 2 stopped working on \d+ \w+\. Replace it, or try it again\."
     check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
     note("A disk stops working", alerts(n))
@@ -2716,7 +2777,7 @@ def failed_disk(s):
     b.do("disks", "retry")
     check(n.wait(lambda: s.status()["missing"] == 0, 60, 2), f"{s.status()} {alerts(n)}")
     s.synced()
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"{n.sh(marks)} {alerts(n)}")
+    check(n.sh(MARKS) == "" and "failed-" not in alerts(n), f"{n.sh(MARKS)} {alerts(n)}")
     n.reboot()
     s.boot([s.a, s.b], odd=True)
     s.up()
