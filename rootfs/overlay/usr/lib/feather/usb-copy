@@ -1,54 +1,84 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck disable=SC2046,SC2155 # the zone has no spaces, and there is always one
-# Copies every USB stick that is plugged in to a new folder with the date in its name.
-# Progress for the web page: /run/feather/usb.json. The stick is only read and can be pulled out as
-# soon as the light at the USB port stops blinking.
+# Brings what is new on the USB sticks to the NAS. Each file system has a folder of its own, see usb.c of feather-tool.
+#   usb-copy          all that are plugged in
+#   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing
+# Progress and result for the web page: /run/feather/usb.json. The sticks are only read and can be pulled out as soon as the light
+# at the USB port stops blinking. /run/feather/usb-seen: a line "DISK NUMBER" for each one that is done, see "usb-plugged".
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin TZ=$(cat /etc/TZ 2> /dev/null || echo UTC0)
 exec > /dev/kmsg 2>&1
-lib=/usr/lib/feather run=/run/feather
+lib=/usr/lib/feather run=/run/feather only=${1:-} seen=/run/feather/usb-seen
 exec 9> $run/usb.lock
-flock -n 9 || { echo "usb: already copying"; exit 1; }
-pic() { $lib/feather-board pic "$@"; }
-say() { # state message
-	printf '{"state":"%s","message":"%s"}\n' "$1" "$2" > $run/usb.json.new
+if [ "$only" = new ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
+pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; } # nothing is said any more when the NAS stops
+stop() { # message
+	printf '{"state":"failed","message":"%s"}\n' "$1" > $run/usb.json.new
 	mv $run/usb.json.new $run/usb.json
-	echo "usb: $2"
+	echo "usb: $1"
+	pic usb-off beep-long
+	exit 1
 }
-stop() { say failed "$1"; pic usb-off beep-long; exit 1; }
+in=$run/usbstick
+closed() { for x in "$in"/*; do ! mountpoint -q "$x" || umount "$x" || umount -l "$x"; rmdir "$x" 2> /dev/null; done; }
+closed # after a copy that was killed
+
+sticks='' names=''
+for d in $($lib/usb-sticks ${only:+new}); do
+	names="$names$d $(cat "/sys/block/$d/diskseq")
+"
+	p=$(for x in "/sys/block/$d/$d"[0-9]*; do [ ! -e "$x" ] || echo "${x##*/}"; done)
+	sticks="$sticks ${p:-$d}"
+done
+[ -n "$sticks" ] || { [ -z "$only" ] || exit 0; stop "There is no USB stick."; }
+# Also when it does not work: nobody wants to hear the same every ten seconds
+done_with() { printf %s "$names" >> $seen; }
 
 mountpoint -q /srv/data || stop "The disks are not set up yet."
+[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
 to=${to:-USB copies}
-case /$to/ in */../* | *//*) stop "The target folder is not valid." ;; esac
-
-sticks=''
-for d in /sys/block/sd?; do
-	case $(readlink -f "$d/device") in */usb*) ;; *) continue ;; esac
-	p=$(for x in "$d/${d##*/}"[0-9]*; do [ ! -e "$x" ] || echo "${x##*/}"; done)
-	sticks="$sticks ${p:-${d##*/}}"
-done
-[ -n "$sticks" ] || stop "There is no USB stick."
+case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid." ;; esac
 
 pic usb-8hz
-base=/srv/data/$to/$(date '+%Y-%m-%d %H.%M.%S')
-copied=0 rc=0 in=$run/usbstick
+usb_id() { # disk -> maker, kind and serial number of the stick itself
+	x=$(readlink -f "/sys/block/$1/device")
+	while [ "$x" != / ] && [ -n "$x" ] && [ ! -e "$x/idVendor" ]; do x=${x%/*}; done
+	cat "$x/idVendor" "$x/idProduct" "$x/serial" 2> /dev/null | tr -c 'A-Za-z0-9\n' _ | tr '\n' ' ' | cut -c1-120
+}
 mkdir -p $in
+set -- # FROM IDENTITY NAME of each file system
 for p in $sticks; do
+	d=${p%%[0-9]*} n=${p##*[a-z]}
+	blockdev --setro "/dev/$p" # whatever a file system may do when it is opened
+	mkdir -p "$in/$p"
 	for fs in vfat exfat ntfs3 ext4; do
 		o=ro,nosuid,nodev,noexec
-		case $fs in vfat) o=$o,utf8=1 ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload ;; esac
-		mount -t $fs -o $o "/dev/$p" $in 2> /dev/null && break
+		case $fs in vfat) o=$o,utf8=1,tz=UTC ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload,errors=remount-ro ;; esac
+		mount -t $fs -o $o "/dev/$p" "$in/$p" 2> /dev/null && break
 	done
-	mountpoint -q $in || { echo "usb: $p has no file system that can be read"; continue; }
-	target=$base
-	[ $copied -eq 0 ] || target="$base $p"
-	$lib/feather-tool copy $in "$target" $run/usb.json || rc=1
-	umount $in
-	copied=$((copied + 1))
+	size=$(cat "/sys/class/block/$p/size")
+	if ! mountpoint -q "$in/$p"; then
+		echo "usb: $p has no file system that can be read"
+		# Small parts belong to a system and hold no files of a person. 256 MB
+		[ "$size" -lt 524288 ] || set -- "$@" - - "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
+		continue
+	fi
+	about=$(blkid "/dev/$p")
+	uuid=$(echo "$about" | sed -n 's/.* UUID="\([0-9A-Fa-f-]*\)".*/\1/p')
+	label=$(echo "$about" | sed -n 's/^[^ ]* LABEL="\(.*\)" UUID=.*/\1/p')
+	[ -n "$label" ] || label=$(sed 's/ *$//' "/sys/block/$d/device/model")
+	# The name of the file system alone is not enough: copied sticks, and many cheap new ones, all have the same
+	set -- "$@" "$in/$p" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" "$label"
 done
-[ $copied -gt 0 ] || stop "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work."
+rc=1
+case " $* " in
+*" $in/"*) $lib/feather-tool copy $run/usb.json "/srv/data/$to" "$@" && rc=0 ;;
+*) closed; done_with; stop "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work." ;;
+esac
+closed
+done_with
 [ $rc -eq 0 ] || { pic usb-off beep-long; exit 1; } # feather-tool has written the reason
 pic usb-off beep-short
 echo "usb: done, the stick can be pulled out"

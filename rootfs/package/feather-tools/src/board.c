@@ -211,7 +211,7 @@ static pid_t spawn(const char *const argv[])
 	return p > 0 ? p : 0;
 }
 
-// Tells the scripts what changed: "disks" (one came or went) or "link" (cable plugged in)
+// Tells the scripts what changed: "disks" (one came or went), "usb" (a stick has come) or "link" (cable plugged in)
 static void event(const char *what)
 {
 	spawn((const char *const[]){ "/usr/lib/feather/event", what, NULL });
@@ -285,7 +285,7 @@ static void pic_message(unsigned char c)
 }
 
 // --- Buttons on the case ---
-// copy: proves that a person is here (first setup), later copies a USB stick. reset: does nothing.
+// copy: proves that a person is here (first setup), later copies the USB sticks. reset: does nothing.
 // A script of the owner replaces either
 
 static int open_inputs(struct pollfd *fds, int max)
@@ -470,6 +470,33 @@ static bool check_disks(void) // true when a disk was used recently
 	return recent;
 }
 
+static void check_usb(void)
+{
+	// The highest number of a USB disk that has something in it. The kernel gives a new one to each disk that comes, and to a card reader
+	// with each card
+	static unsigned long long was;
+	unsigned long long newest = 0;
+	DIR *dir = opendir("/sys/block");
+	struct dirent *e;
+	while (dir && (e = readdir(dir))) {
+		char path[300], buf[512];
+		if (strncmp(e->d_name, "sd", 2)) continue;
+		snprintf(path, sizeof path, "/sys/block/%s", e->d_name);
+		ssize_t n = readlink(path, buf, sizeof buf - 1);
+		if (n < 0 || (buf[n] = 0, !strstr(buf, "/usb"))) continue;
+		snprintf(path, sizeof path, "/sys/block/%s/size", e->d_name);
+		if (read_file(path, buf, sizeof buf) < 1 || !strtoull(buf, NULL, 10)) continue;
+		snprintf(path, sizeof path, "/sys/block/%s/diskseq", e->d_name);
+		unsigned long long seq = read_file(path, buf, sizeof buf) > 0 ? strtoull(buf, NULL, 10) : 0;
+		if (seq > newest) newest = seq;
+	}
+	if (dir) closedir(dir);
+	if (newest > was) {
+		was = newest;
+		event("usb");
+	}
+}
+
 static void check_link(void)
 {
 	// How often the cable has come in. So it is also noticed when it was out for less than a TICK, for example in another PC now
@@ -567,6 +594,7 @@ static int run(void)
 			next_smart = now() + SMART_EVERY;
 			smart = spawn((const char *const[]){ "/usr/lib/feather/feather-tool", "smart", NULL });
 		}
+		check_usb();
 		check_link();
 		write_state(fan, light);
 	}

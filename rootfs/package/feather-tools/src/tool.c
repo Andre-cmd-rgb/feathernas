@@ -10,7 +10,7 @@
 //                                              name of the release (empty = none), one per line
 //   feather-tool unpack KEYFILE IMAGE OUT      checks an update and writes the part that is started to a
 //                                              new file OUT. What is checked is what was written
-//   feather-tool copy FROM TO STATUS           copies a USB stick into a new folder
+//   feather-tool copy STATUS TO FROM ID NAME   brings what is new on a USB stick to the NAS, see usb.c
 //
 // KEYFILE holds public keys, one per line, 64 hex digits each. A signature from any of them is good.
 //
@@ -22,7 +22,6 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <linux/hdreg.h>
-#include <locale.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,17 +29,14 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
-#include <wchar.h>
 #include "monocypher-ed25519.h"
+
+int usb_copy(int argc, char **argv); // usb.c
 
 #define RUN_DIR "/run/feather"
 #define SECTOR 512
-#ifndef FILES_UID
-#define FILES_UID 1000 // user and group feather-files, see users.txt
-#endif
 
 static int die(const char *what)
 {
@@ -487,199 +483,6 @@ static int cmd_verify(const char *keyfile, const char *path, bool only_head, con
 	return 0;
 }
 
-// --- USB stick to NAS ---
-// Only files and folders. Links and devices on the stick are skipped, and no link is ever followed,
-// so a prepared stick cannot reach anything else. The target is always a new folder. A file that cannot be
-// read is counted and named, the copy goes on. Empty blocks stay empty (sparse files), and some space on
-// the NAS is always left free.
-
-static struct {
-	const char *status;
-	unsigned long long total, bytes;
-	unsigned files, skipped, failed;
-	bool stop;             // the NAS has a problem: no point in going on
-	int out;               // somewhere on the NAS, to ask for its free space
-	time_t shown;
-	dev_t dev;
-	char error[400];
-	uint8_t buf[256 * 1024];
-} usb;
-
-static void usb_status(const char *state)
-{
-	char path[128];
-	time_t t = time(NULL);
-	if (!strcmp(state, "copying") && t == usb.shown) return;
-	usb.shown = t;
-	snprintf(path, sizeof path, "%s.new", usb.status);
-	FILE *f = fopen(path, "we");
-	if (!f) return;
-	fprintf(f, "{\"state\":\"%s\",\"files\":%u,\"skipped\":%u,\"failed\":%u,\"bytes\":%llu,\"total\":%llu,\"message\":\"%s\"}\n", state,
-		usb.files, usb.skipped, usb.failed, usb.bytes, usb.total, usb.error);
-	if (fclose(f) == 0) rename(path, usb.status);
-}
-
-// The NAS or the whole stick has a problem: stop
-static void usb_stop(const char *what)
-{
-	if (!usb.stop) snprintf(usb.error, sizeof usb.error, "%s: %s.", what, strerror(errno));
-	usb.stop = true;
-}
-
-// One file or folder on the stick cannot be read: remember the first names, go on
-static void usb_failed(const char *name)
-{
-	size_t n = strlen(usb.error), left;
-	mbstate_t st = { 0 };
-	wchar_t w;
-	if (usb.failed++ >= 5) return;
-	n += snprintf(usb.error + n, sizeof usb.error - n, "%s", n ? ", " : "Could not be read: ");
-	size_t end = n + 60; // names may be long
-	for (left = strlen(name); left && n < end && n + 8 < sizeof usb.error;) {
-		size_t len = mbrtowc(&w, name, left, &st);
-		if (len == 0 || len > left) { // not UTF-8
-			memset(&st, 0, sizeof st);
-			usb.error[n++] = '?';
-			len = 1;
-		} else if (len == 1 && ((unsigned char)*name < ' ' || *name == 127 || *name == '"' || *name == '\\'))
-			usb.error[n++] = '?';
-		else {
-			memcpy(usb.error + n, name, len);
-			n += len;
-		}
-		name += len;
-		left -= len;
-	}
-	usb.error[n] = 0;
-}
-
-static bool usb_space(void)
-{
-	struct statvfs v;
-	if (fstatvfs(usb.out, &v) < 0) return usb_stop("The NAS has a problem"), false;
-	unsigned long long keep = (unsigned long long)v.f_blocks * v.f_frsize / 50; // 2 %, at most 4 GB
-	if (keep > 4ull << 30) keep = 4ull << 30;
-	if ((unsigned long long)v.f_bavail * v.f_frsize > keep) return true;
-	if (!usb.stop) snprintf(usb.error, sizeof usb.error, "The NAS is nearly full. What was copied so far is in the new folder.");
-	usb.stop = true;
-	return false;
-}
-
-static bool all_zero(const uint8_t *p, size_t n) { return !n || (!p[0] && !memcmp(p, p + 1, n - 1)); }
-
-static void usb_file(int from, int to, const char *name, const struct stat *st)
-{
-	int in = openat(from, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-	if (in < 0) return usb_failed(name);
-	if (!usb_space()) return (void)close(in);
-	int out = openat(to, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-	if (out < 0) {
-		// A name that the NAS cannot store is a problem of this file only
-		if (errno == EINVAL || errno == ENAMETOOLONG || errno == EEXIST || errno == EILSEQ) usb_failed(name);
-		else usb_stop("The NAS cannot store a file");
-		return (void)close(in);
-	}
-	ssize_t n;
-	off_t done = 0, flushed = 0;
-	bool readable = true;
-	while (!usb.stop && (n = read(in, usb.buf, sizeof usb.buf)) != 0) {
-		if (n < 0) {
-			readable = false;
-			break;
-		}
-		if (!all_zero(usb.buf, n) && pwrite(out, usb.buf, n, done) != n) usb_stop("The NAS cannot store a file");
-		done += n;
-		usb.bytes += n;
-		if (done - flushed >= 16 << 20) { // write steadily, do not fill the RAM
-			sync_file_range(out, flushed, done - flushed, SYNC_FILE_RANGE_WRITE);
-			flushed = done;
-			usb_space();
-		}
-		usb_status("copying");
-	}
-	struct timespec times[2] = { st->st_mtim, st->st_mtim };
-	if (ftruncate(out, done) < 0 || fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 0660) < 0) usb_stop("The NAS cannot store a file");
-	futimens(out, times);
-	close(in);
-	if (close(out) < 0) usb_stop("The NAS cannot store a file");
-	if (!readable) {
-		unlinkat(to, name, 0); // half a file would look like a good one
-		usb_failed(name);
-	} else if (!usb.stop)
-		usb.files++;
-}
-
-static void usb_dir(int from, int to, const char *name, int depth)
-{
-	DIR *dir = fdopendir(from);
-	struct dirent *e;
-	if (!dir) {
-		close(from);
-		return usb_failed(name);
-	}
-	while (!usb.stop && (errno = 0, e = readdir(dir))) {
-		struct stat st;
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, "System Volume Information") ||
-		    !strcmp(e->d_name, "$RECYCLE.BIN") || !strcmp(e->d_name, "lost+found"))
-			continue;
-		if (fstatat(from, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) usb_failed(e->d_name);
-		else if (S_ISREG(st.st_mode)) usb_file(from, to, e->d_name, &st);
-		else if (S_ISDIR(st.st_mode) && st.st_dev == usb.dev && depth < 64) {
-			int in = openat(from, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), out = -1;
-			if (in < 0) usb_failed(e->d_name);
-			else if (mkdirat(to, e->d_name, 0700) < 0 || (out = openat(to, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-				close(in);
-				usb_stop("A folder cannot be created on the NAS");
-			} else {
-				usb_dir(in, out, e->d_name, depth + 1);
-				if (fchown(out, FILES_UID, FILES_UID) < 0 || fchmod(out, 02770) < 0) usb_stop("The NAS cannot store a folder");
-				close(out);
-			}
-		} else
-			usb.skipped++;
-	}
-	if (!usb.stop && errno) usb_failed(name);
-	closedir(dir);
-}
-
-static bool make_target(char *path)
-{
-	// Folders on the way may exist, the last one must be new
-	for (char *p = path + 1; (p = strchr(p, '/')); p++) {
-		*p = 0;
-		if (mkdir(path, 0700) == 0 && (chown(path, FILES_UID, FILES_UID) < 0 || chmod(path, 02770) < 0)) return false;
-		*p = '/';
-	}
-	return mkdir(path, 0700) == 0 && chown(path, FILES_UID, FILES_UID) == 0 && chmod(path, 02770) == 0;
-}
-
-static int cmd_copy(const char *from, char *to, const char *status)
-{
-	struct statvfs a;
-	struct stat st;
-	usb.status = status;
-	setlocale(LC_CTYPE, "C.UTF-8");
-	umask(022); // the status file is for root alone to write; files and folders get their mode explicitly
-	int in = open(from, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (in < 0 || fstat(in, &st) < 0 || fstatvfs(in, &a) < 0) usb_stop("The stick cannot be read");
-	else if (!make_target(to) || (usb.out = open(to, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) usb_stop("The new folder cannot be created");
-	else {
-		usb.dev = st.st_dev;
-		usb.total = (unsigned long long)(a.f_blocks - a.f_bfree) * a.f_frsize; // only for the progress bar
-		usb_dir(in, usb.out, "the whole stick", 0);
-		// Only now is everything really on the disks
-		if (syncfs(usb.out) < 0) usb_stop("The NAS cannot store the files");
-	}
-	if (usb.failed && !usb.stop) {
-		size_t n = strlen(usb.error);
-		if (usb.failed > 5) n += snprintf(usb.error + n, sizeof usb.error - n, " and %u more", usb.failed - 5);
-		snprintf(usb.error + n, sizeof usb.error - n, ".");
-	}
-	usb_status(usb.stop ? "failed" : "done");
-	fprintf(stderr, "usb: %u files, %llu bytes, %u not readable %s\n", usb.files, usb.bytes, usb.failed, usb.error);
-	return usb.stop || usb.failed;
-}
-
 int main(int argc, char **argv)
 {
 	const char *c = argc > 1 ? argv[1] : "";
@@ -689,8 +492,8 @@ int main(int argc, char **argv)
 	if (argc == 7 && !strcmp(c, "partition")) return cmd_partition(argv + 2);
 	if (argc == 4 && !strcmp(c, "verify")) return cmd_verify(argv[2], argv[3], false, NULL);
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
-	if (argc == 5 && !strcmp(c, "copy")) return cmd_copy(argv[2], argv[3], argv[4]);
+	if (argc >= 7 && argc % 3 == 1 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
-	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy FROM TO STATUS\n");
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy STATUS TO FROM ID NAME...\n");
 	return 2;
 }
