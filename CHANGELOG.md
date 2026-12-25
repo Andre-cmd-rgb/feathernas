@@ -24,7 +24,9 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put
   things back, delete them for good, or empty it. In Windows there is no folder "Recycle bin" any more. What is in there now stays and is in
-  the new list. The name "Recycle bin", in any capitals, cannot be used for something else at the top of a shared folder.
+  the new list. Nothing else can get the name "Recycle bin" beside it. What
+  was deleted before this version, or by an older one, waits its 30 days from the first night on. If you have set up a shared folder by
+  hand outside of the data disks, nothing changes there: its recycle bin is a folder in Windows.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
   can be changed in the Settings at any time, for all devices at once.
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the

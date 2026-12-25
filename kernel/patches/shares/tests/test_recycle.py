@@ -16,12 +16,28 @@ from smbtest import *
 
 TESTS = []
 R = "/srv/ext4"
+# Whether clients see the bin. The page of the NAS hides those that it can show. Others are as they always were
+HIDDEN = True
 KEEPS_TEMPORARY = os.environ.get("TEMPORARY") != "gone"
 
 
 def test(fn):
     TESTS.append(fn)
     return fn
+
+
+def visible(fn):
+    """A test with a bin that clients see"""
+    def run():
+        global HIDDEN
+        HIDDEN = False
+        try:
+            clean()
+            fn()
+        finally:
+            HIDDEN = True
+    run.__name__ = "visible_" + fn.__name__
+    TESTS.append(run)
 
 
 def eq(a, b, what=""):
@@ -58,7 +74,8 @@ def clean(*shares):
         srv(f"cd {q(base)} && find . -mindepth 1 ! -path './{BIN}' ! -path ./other -prune -exec chattr -R -i {{}} + 2>/dev/null; "
             f"cd {q(base)} && find . -mindepth 1 -maxdepth 1 ! -name '{BIN}' ! -name other -exec rm -rf {{}} + ; "
             f"[ {q(s)} = NoBin ] && rm -rf '{BIN}' || {{ mkdir -p '{BIN}'; chown --reference=. '{BIN}'; "
-            f"chmod --reference=. '{BIN}'; find './{BIN}' -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +; }} 2>/dev/null")
+            f"chmod --reference=. '{BIN}'; find './{BIN}' -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +; "
+            f"setfattr {'-n trusted.feather-hidden -v 1' if HIDDEN else '-x trusted.feather-hidden'} '{BIN}'; }} 2>/dev/null", check=False)
 
 
 def param(on):
@@ -166,9 +183,9 @@ def clients_never_see_the_bin():
 
 @test
 def nobody_gets_the_name_of_the_bin():
-    """Making something with this name or renaming to it is refused, with a bin and without one"""
+    """Making something with this name or renaming to it is refused, if there is a hidden bin"""
     a = P.anna
-    for share in ("Files", "NoBin"):
+    for share in ("Files", "Mixed"):
         a.write(share, "f", b"1")
         a.mkdir(share, "d")
         before = names(f"{R}/{share}")
@@ -202,7 +219,7 @@ def nobody_sees_it_by_any_door():
         a.delete(share, "f")
         a.write(share, "stays", b"1")
         assert files(f"{R}/{path}/{BIN}") == {"f": "1"}
-    srv(f"mkdir -p {R}/Rules/'{BIN}' && echo old > {R}/Rules/'{BIN}'/f && chown -R 990:990 {R}/Rules/'{BIN}'")
+    srv(f"mkdir -p {R}/Rules/'{BIN}' && setfattr -n trusted.feather-hidden -v 1 {R}/Rules/'{BIN}' && echo old > {R}/Rules/'{BIN}'/f && chown -R 990:990 {R}/Rules/'{BIN}'")
     try:
         for who, share, dialect in (("marc", "Files", 0x300), ("anna", "Files", 0x302), ("anna", "Files", 0x311),
                                     ("marc", "Mixed", 0x311), ("tv", "Rules", 0x311), ("marc", "Rules", 0x300), ("anna", "Twice", 0x311)):
@@ -1135,6 +1152,239 @@ def other_file_systems():
         eq(files(base), {f"{BIN}/d/f.txt": "0", f"{BIN}/d/f (2).txt": "1", f"{BIN}/d/f (3).txt": "2",
                          f"{BIN}/d/g": "old", "d/g": "new"}, share)
         clean(base)
+
+
+# ---- A bin that clients see -------------------------------------------------------------------
+
+
+@visible
+def delete_in_the_bin_is_final_():
+    a = P.anna
+    a.mkdir("Files", "d")
+    for on_close in (False, True):
+        a.write("Files", "d/f", b"1")
+        a.delete("Files", "d/f", on_close)
+        eq(files(f"{R}/Files/{BIN}"), {"d/f": "1"})
+        a.delete("Files", f"{BIN}/d/f", on_close)
+        eq(files(f"{R}/Files"), {})
+    # The name does not have to be written the same way
+    a.write("Files", "g", b"1")
+    a.delete("Files", "g")
+    a.delete("Files", f"{BIN.upper()}/G")
+    eq(files(f"{R}/Files"), {})
+
+
+@visible
+def deltree_():
+    """What Explorer does with a folder: delete the files, then the empty folders"""
+    a, want = P.anna, {}
+    for d in ("t", "t/one", "t/one/two", "t/empty"):
+        a.mkdir("Files", d)
+    for i in range(30):
+        n = ("t", "t/one", "t/one/two")[i % 3] + f"/f{i}"
+        want[n] = f"content {i}"
+        a.write("Files", n, want[n].encode())
+    code, out = smbclient("anna", "Files", "deltree t")
+    assert code == 0 and "NT_STATUS" not in out, out
+    eq(files(f"{R}/Files/{BIN}"), want)
+    eq([n for n in names(f"{R}/Files") if not n.startswith(BIN)], [])
+    # Emptying the bin in the same way really deletes everything, but the bin stays
+    code, out = smbclient("anna", "Files", f'deltree "{BIN}/t"')
+    eq(names(f"{R}/Files"), [BIN])
+
+
+@visible
+def the_bin_itself_is_protected_():
+    a = P.anna
+    fails("ACCESS_DENIED", a.delete, "Files", BIN)
+    fails("ACCESS_DENIED", a.delete, "Files", BIN, True)
+    fails("ACCESS_DENIED", a.rename, "Files", BIN, "other")
+    a.mkdir("Files", "d")
+    fails(("ACCESS_DENIED", "COLLISION"), a.rename, "Files", "d", BIN, True)
+    eq(names(f"{R}/Files"), [BIN, "d"])
+
+
+@visible
+def deleted_by_two_people_():
+    """Two handles that were open outside of the bin never add up to a real delete"""
+    a = P.anna
+    a.write("Files", "f", b"1")
+    h = a.open("Files", "f")
+    srv(f"mv {R}/Files/f '{R}/Files/{BIN}/f'")  # what marc's delete does
+    a.mark(h)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/f": "1"})
+    # Opened in the bin and restored in the meantime: moved again, not destroyed
+    h = a.open("Files", f"{BIN}/f")
+    srv(f"mv '{R}/Files/{BIN}/f' {R}/Files/g")
+    a.mark(h)
+    a.close(h)
+    eq(files(f"{R}/Files"), {f"{BIN}/g": "1"})
+
+
+@visible
+def others_see_the_bin_change_():
+    """marc has the folder in the bin open and may cache it (a directory lease): he must be told"""
+    a, m = P.anna, Client("marc", dialect=0x300)
+    a.mkdir("Files", "d")
+    a.write("Files", "d/f", b"1")
+    a.delete("Files", "d/f")
+    for name in (f"{BIN}/d", BIN):
+        h = m.lease_folder("Files", name)
+        eq(h[2], 3, "lease state")  # read and handle caching
+        a.write("Files", "d/f", b"2")
+        a.write("Files", "f", b"2")
+        ack = m.answer_lease_breaks()
+        a.delete("Files", "d/f" if name != BIN else "f")
+        assert ack(), f"no news about {name}"
+        m.close_folder(h)
+
+
+@visible
+def rename_over_a_file_():
+    a = P.anna
+    a.mkdir("Files", "d")
+    a.write("Files", "d/doc", b"old")
+    a.write("Files", "new", b"new")
+    fails("COLLISION", a.rename, "Files", "new", "d/doc")
+    eq(files(f"{R}/Files"), {"d/doc": "old", "new": "new"})
+    code, out = smbclient("anna", "Files", "rename new d/doc -f")
+    assert code == 0 and "NT_STATUS" not in out, out
+    eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "old"})
+    eq(stat(f"{R}/Files/{BIN}/d/doc", "%h"), "1", "links")
+    # In the bin, a file is replaced for good
+    a.write("Files", "x", b"3")
+    a.rename("Files", "x", f"{BIN}/d/doc", True)
+    eq(files(f"{R}/Files"), {"d/doc": "new", f"{BIN}/d/doc": "3"})
+
+
+@visible
+def move_in_and_out_by_hand_():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.rename("Files", "f", f"{BIN}/f")
+    a.write("Files", "g", b"2")
+    a.rename("Files", f"{BIN}/f", "g", True)
+    eq(files(f"{R}/Files"), {"g": "1", f"{BIN}/g": "2"})
+
+
+@visible
+def hard_links_():
+    """In a share without "force user", the others have none"""
+    a = P.anna
+    a.write("Unix", "f", b"1")
+    h = a.open("Unix", "f")
+    a.link_handle(h, "g")
+    a.close(h)
+    eq(files(f"{R}/Unix"), {"f": "1", "g": "1"})
+    a.delete("Unix", "f")
+    eq(files(f"{R}/Unix"), {"g": "1", f"{BIN}/f": "1"})
+    a.delete("Unix", f"{BIN}/f")
+    eq(files(f"{R}/Unix"), {"g": "1"})
+    eq(stat(f"{R}/Unix/g", "%h"), "1", "links")
+
+
+@visible
+def hard_link_over_a_file_():
+    a = P.anna
+    a.write("Unix", "f", b"1")
+    a.write("Unix", "g", b"2")
+    h = a.open("Unix", "f")
+    fails("COLLISION", a.link_handle, h, "g")
+    a.link_handle(h, "g", True)
+    fails("ACCESS_DENIED", a.link_handle, h, BIN, True)
+    a.close(h)
+    eq(files(f"{R}/Unix"), {"f": "1", "g": "1", f"{BIN}/g": "2"})
+
+
+@visible
+def streams_and_attributes_move_along_():
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.write("Files", "f:note", b"stream")
+    before = srv(f"getfattr -d -m - -e hex --absolute-names {R}/Files/f | tail -n +2")
+    assert "DosStream.note" in before and "DOSATTRIB" in before, before
+    a.delete("Files", "f")
+    eq(srv(f"getfattr -d -m - -e hex --absolute-names '{R}/Files/{BIN}/f' | tail -n +2 | grep -v ^trusted.feather="), before)
+    eq(a.read("Files", f"{BIN}/f:note"), b"stream")
+
+
+@visible
+def private_folder_stays_private_():
+    a, m = P.anna, P.marc
+    a.mkdir("Unix", "p")
+    a.mkdir("Unix", "p/q")
+    srv(f"chmod 700 {R}/Unix/p")
+    # marc puts an open folder with the same name in place first
+    srv(f"install -d -o marc -g marc -m 0777 '{R}/Unix/{BIN}/p'")
+    a.write("Unix", "p/q/secret", b"1")
+    srv(f"chmod 644 {R}/Unix/p/q/secret")
+    a.delete("Unix", "p/q/secret")
+    eq(files(f"{R}/Unix/{BIN}"), {"p (2)/q/secret": "1"})
+    for d in ("p", "p/q"):
+        eq(stat(f"{R}/Unix/{BIN}/{d.replace('p', 'p (2)', 1)}", "%U %G %a"), stat(f"{R}/Unix/{d}", "%U %G %a"))
+    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID"), m.open, "Unix", f"{BIN}/p (2)", READ)
+    fails(("ACCESS_DENIED", "INVALID_PARAMETER", "NAME_INVALID", "PATH_NOT_FOUND"), m.read, "Unix",
+          f"{BIN}/p (2)/q/secret")
+    code, out = smbclient("marc", "Unix", f'cd "{BIN}/p (2)"', "ls")
+    assert "NT_STATUS" in out and "secret" not in out, out
+    eq(a.read("Unix", f"{BIN}/p (2)/q/secret"), b"1")
+    # The folder gets new permissions later: the old one in the bin is not used any more
+    srv(f"chmod 750 {R}/Unix/p")
+    a.write("Unix", "p/q/other", b"2")
+    a.delete("Unix", "p/q/other")
+    eq(files(f"{R}/Unix/{BIN}"), {"p (2)/q/secret": "1", "p (3)/q/other": "2"})
+
+
+@visible
+def not_allowed_to_delete_():
+    a, m = P.anna, P.marc
+    a.write("Mixed", "f", b"1")
+    a.write("Mixed", "g", b"2")
+    for on_close in (False, True):
+        fails("ACCESS_DENIED", m.delete, "Mixed", "f", on_close)
+    fails("ACCESS_DENIED", m.rename, "Mixed", "f", "g", True)
+    a.delete("Mixed", "f")
+    fails("ACCESS_DENIED", m.delete, "Mixed", f"{BIN}/f")
+    eq(files(f"{R}/Mixed"), {"g": "2", f"{BIN}/f": "1"})
+    # UNIX permissions: a folder of anna that marc may read, and a sticky one
+    a.mkdir("Unix", "ro")
+    a.write("Unix", "ro/f", b"1")
+    srv(f"chmod 755 {R}/Unix/ro; install -d -o root -g family -m 3775 {R}/Unix/sticky; "
+        f"echo 1 > {R}/Unix/sticky/f; chown anna {R}/Unix/sticky/f")
+    for n in ("ro/f", "sticky/f"):
+        for on_close in (False, True):
+            fails(("ACCESS_DENIED", "SHARING_VIOLATION"), m.delete, "Unix", n, on_close)
+    eq(sorted(files(f"{R}/Unix")), ["ro/f", "sticky/f"])
+
+
+@visible
+def other_letters_():
+    """What clients see of the bin, they can use"""
+    a = P.anna
+    a.write("Files", "f", b"1")
+    a.delete("Files", "f")
+    assert BIN in smbclient("anna", "Files", "ls")[1]
+    eq(a.read("Files", f"{BIN.upper()}/F"), b"1")
+
+
+@test
+def a_folder_that_only_looks_like_it():
+    """The same name in other letters is a folder like any other, also beside a hidden bin. Without a bin, the name itself is one, too"""
+    a, like = P.anna, "RECYCLE bin"
+    for share in ("Files", "NoBin"):
+        srv(f"install -d -o 990 -g 990 -m 775 '{R}/{share}/{like}/sub'; echo mine > '{R}/{share}/{like}/doc'; chown -R 990:990 '{R}/{share}/{like}'")
+        assert like in smbclient("anna", share, "ls")[1], share
+        eq(a.read(share, f"{like}/doc"), b"mine\n")
+        a.write(share, f"{like}/new", b"2")
+        a.delete(share, f"{like}/new")
+        a.rename(share, like, "Old things")
+        eq(a.read(share, "Old things/doc"), b"mine\n")
+    assert files(f"{R}/Files/{BIN}") == {f"{like}/new": "2"}
+    a.mkdir("NoBin", BIN)
+    a.write("NoBin", f"{BIN}/x", b"1")
+    assert BIN in smbclient("anna", "NoBin", "ls")[1]
+    eq(a.read("NoBin", f"{BIN}/x"), b"1")
 
 
 def main():

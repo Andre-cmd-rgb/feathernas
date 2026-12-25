@@ -459,7 +459,7 @@ NO_NAME = {"NOT_FOUND", "PATH_NOT_FOUND", "NAME_INVALID"}
 def t_bin():
     """Deleted files of a private folder stay private"""
     c = people()
-    srv(f"rm -rf '{DATA}/Rules/{BIN}'; install -d -o 990 -g 990 -m 0770 '{DATA}/Rules/{BIN}'")
+    srv(f"rm -rf '{DATA}/Rules/{BIN}'; install -d -o 990 -g 990 -m 0770 '{DATA}/Rules/{BIN}'; setfattr -n trusted.feather-hidden -v 1 '{DATA}/Rules/{BIN}'")
     make("Rules/Private", "p.txt", "in/i.txt", "r.txt", "r2.txt")
     rule("Rules/Private", anna="write", marc="read")
     a, m, tv = c["anna"], c["marc"], c["tv"]
@@ -1011,7 +1011,7 @@ def t_already_under_way():
     """What was asked for before the folder was closed, and happens afterwards. Found by the review of 24 December 2026"""
     for with_bin in (True, False):
         b = q(f"{DATA}/Rules/{BIN}")
-        srv(f"rm -rf {b}" + (f"; install -d -o 990 -g 990 -m 0770 {b}" if with_bin else ""))
+        srv(f"rm -rf {b}" + (f"; install -d -o 990 -g 990 -m 0770 {b}; setfattr -n trusted.feather-hidden -v 1 {b}" if with_bin else ""))
         make("Rules/W", "sub/a", "sub/b", "sub/c", "sub/d", "sub/e/x")
         srv(f"cd {DATA}/Rules/W/sub && mkdir -p dir && chown 990:990 dir")
         m = Client("marc")
@@ -1036,7 +1036,7 @@ def t_already_under_way():
         time.sleep(1)
         check(f"{what}: all is still there", srv(f"cd {DATA}/Rules/W/sub && ls && cat a b c d tmp").split(), ["a", "b", "c", "d", "dir", "e", "tmp"] + 5 * ["new"])
         check(f"{what}: nothing in the bin", srv(f"find {b} -type f 2> /dev/null; true"), "")
-    srv(f"install -d -o 990 -g 990 -m 0770 {q(DATA + '/Rules/' + BIN)}")
+    srv(f"install -d -o 990 -g 990 -m 0770 {q(DATA + '/Rules/' + BIN)}; setfattr -n trusted.feather-hidden -v 1 {q(DATA + '/Rules/' + BIN)}")
     # Those who may still do it are not in the way of each other
     a = Client("anna")
     a.delete("Rules", "W/sub/a", True)

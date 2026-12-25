@@ -226,19 +226,38 @@ impl DemoFiles {
 
     /// `share empty-bin`, and `bin empty` for each share. Returns how many files are gone, and which folders with rules of their own are still there
     pub fn empty_bin(&self, share: &str, sure: bool) -> Res<(u64, Vec<String>)> {
+        // With a yes, only folders with rules go
         fn clean(n: &mut Node, sure: bool, done: &mut (u64, Vec<String>)) {
             n.kids.retain_mut(|k| {
+                if sure && k.rules.is_none() {
+                    if k.e.dir {
+                        let before = done.0;
+                        clean(k, true, done);
+                        return !k.kids.is_empty() || done.0 == before;
+                    }
+                    return true;
+                }
+                if sure {
+                    let mut s = Sum::default();
+                    count(k, &mut s);
+                    done.0 += s.files;
+                    return false;
+                }
                 if !k.e.dir {
                     done.0 += 1;
                     return false;
                 }
-                if k.rules.is_some() && !sure {
+                if k.rules.is_some() {
                     done.1.push(String::from_utf8_lossy(&k.e.name).into_owned());
                     return true;
                 }
-                clean(k, sure, done);
+                clean(k, false, done);
                 !k.kids.is_empty()
             });
+        }
+        fn count(n: &Node, s: &mut Sum) {
+            s.files += !n.e.dir as u64;
+            n.kids.iter().for_each(|k| count(k, s));
         }
         let mut done = (0, vec![]);
         self.with(&Spot { share: share.into(), path: vec![BIN.into()] }, |n| {

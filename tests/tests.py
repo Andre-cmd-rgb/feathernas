@@ -760,6 +760,28 @@ def files_on_the_page(s, n, b):
     thing("back", "Trip")
     check(set(names()) == {"bild.bin", "Second", "Trip"} and "two.bin" in names("Trip"), f"put back: {names()}")
 
+    # A share that somebody has set up by hand outside of the data disks: its bin is a folder in Windows, and the list does without it. A folder
+    # with nearly the same name is one like any other, beside our bin
+    n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/before; mkdir -p '/tmp/hand/Recycle bin' && echo old > '/tmp/hand/Recycle bin/old.txt' && chown -R feather-files:feather-files /tmp/hand && "
+         "printf '\\n[Hand]\\n\\tpath = /tmp/hand\\n\\tread only = no\\n\\tvalid users = robin\\n' >> /etc/ksmbd/ksmbd.conf && ksmbd.control --reload && /usr/lib/feather/feather-ctl status publish && "
+         f"mkdir '{base}/RECYCLE BIN' && echo mine > '{base}/RECYCLE BIN/doc' && chown -R feather-files:feather-files '{base}/RECYCLE BIN'; sleep 1")
+    out = n.smb("ls; put src.bin new.bin; del new.bin; del \"Recycle bin/old.txt\"; ls \"Recycle bin/*\"", user=f"robin%{PW}", share="Hand")
+    check(n.code == 0 and "Recycle bin" in out and "new.bin" in out.split("putting")[1] and n.sh("ls '/tmp/hand/Recycle bin'") == "new.bin", f"a bin that Windows sees: {out}")
+    check(not any(isinstance(x, list) and x[1].startswith("Hand") for x in ask("bin")), "the bin of a share by hand is in the list")
+    out = n.smb("ls; get \"RECYCLE BIN/doc\" back.bin; put src.bin \"RECYCLE BIN/new\"; rename \"RECYCLE BIN\" Mine; ls Mine/*", **share)
+    check(n.code == 0 and "NT_STATUS" not in out and "RECYCLE BIN" in out and "Recycle bin" not in out and "new" in names("Mine"), f"a folder with other capitals: {out}")
+    n.sh("cat /tmp/before > /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/feather-ctl status publish; rm -r /tmp/hand")
+    # The process that notes who it was has ended: both start again, and only one deletion has no name
+    marks = "for p in $(pidof feather-ctl); do tr '\\0' ' ' < /proc/$p/cmdline | grep -q ' marks' && echo $p; done; true"
+    pid = n.sh(marks)
+    n.sh(f"kill {pid}")
+    ask("del", "Mine", "doc", how="bin")
+    check(n.wait(lambda: n.sh(marks) not in ("", pid) and n.sh("/usr/lib/feather/feather-ctl files ping; echo $?") == "0", 30, 1), "it does not start again")
+    ask("del", "Mine", "new", how="bin")
+    there = deleted()
+    check(there["Mine/doc"][4:] == [] and there["Mine/new"][4:] == ["robin"], f"with and without a name: {there}")
+    ask("del", "", "Mine", how="gone")
+
     # More than 2 GB, which a program with 32 bits only can open if it says so
     n.sh(f"dd if=/dev/zero of='{base}/large' bs=1 count=0 seek=2500M 2> /dev/null; printf end >> '{base}/large'; chown feather-files:feather-files '{base}/large'")
     check(names()["large"][3] == 2_621_440_003 and get("", "large", Range="bytes=2621440000-") == (206, b"end"), "a file with more than 2 GB")

@@ -109,7 +109,13 @@ pub fn run(env: &Env) -> Res<String> {
         *busy.1.wait_while(busy.0.lock().unwrap(), |n| *n >= MAX_THREADS).unwrap() += 1;
         let (env, mine) = (env.clone(), busy.clone());
         let done = move || {
-            *mine.0.lock().unwrap() -= 1;
+            let mut n = mine.0.lock().unwrap();
+            *n -= 1;
+            if *n == 0 && marks::is_gone() {
+                log!("feather-ctl files: starts again, because it cannot note any more who deletes something");
+                std::process::exit(1);
+            }
+            drop(n);
             mine.1.notify_one();
         };
         let r = std::thread::Builder::new().stack_size(STACK).spawn({
@@ -150,7 +156,7 @@ pub fn answer(env: &Env, s: UnixStream) {
         Err(e) => return log!("feather-ctl files: bad request: {e}"),
     };
     // Nobody has to wait for these, and they can keep a disk busy for a long time
-    if matches!(ask.word, Word::Count | Word::Walk | Word::Delete | Word::Rules) {
+    if matches!(ask.word, Word::Count | Word::Walk | Word::Delete | Word::Rules | Word::Deleted) {
         kernel::step_back(true);
     }
     let r = work(env, &ask, &mut t);
@@ -271,10 +277,11 @@ fn reachable(path: &[u8]) -> Do<()> {
     if (path.is_empty() || good_path(path)) && first(path) != LOST { Ok(()) } else { Err(GONE.into()) }
 }
 
-/// A path that may be made, renamed or deleted. Windows would take `recycle bin` for the recycle bin
+/// A path that may be made, renamed or deleted. A folder `recycle bin` in other letters is one like any other. Beside a recycle bin,
+/// nothing can get such a name, because names in other letters are taken as well
 fn changeable(path: &[u8]) -> Do<()> {
     reachable(path)?;
-    if path.is_empty() || path.eq_ignore_ascii_case(BIN.as_bytes()) {
+    if path.is_empty() || path == BIN.as_bytes() {
         return Err("The recycle bin and the shared folder itself stay as they are.".into());
     }
     Ok(())
@@ -842,6 +849,25 @@ fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
     tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, events: vec![] })
 }
 
+/// What is in a folder was not deleted any more, once it is back
+struct Forgetter;
+
+impl Visitor for Forgetter {
+    fn enter(&mut self, d: &Dir, _: &[u8], below: &mut Below) -> Do<()> {
+        let mut buf = vec![0; PORTION];
+        while let Some(v) = d.next(&mut buf)? {
+            let names: Vec<&[u8]> = v.iter().map(|x| x.2).collect();
+            for (n, _) in names.iter().zip(marks::of(d, &names)).filter(|x| x.1.is_some()) {
+                marks::clear(d, n);
+            }
+            for (_, _, n) in v.iter().filter(|(_, kind, n)| is_folder(d, *kind, n)) {
+                below.push(n)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Deletes for good
 struct Cleaner<'a> {
     t: &'a mut Talk,
@@ -962,9 +988,10 @@ impl Visitor for Packer<'_> {
 // --- Recycle bin ------------------------------------------------------------------------------
 
 /// Finds the folder in `d` that stands for one with this name, or the name for a new one. With `like`, only a folder counts
-/// that is open to exactly the same people: else a file could become visible to more people by being deleted.
-fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>) -> io::Result<(Name, Option<Dir>)> {
-    let name = spelled(d, name, true)?.unwrap_or(name.to_vec());
+/// that is open to exactly the same people: else a file could become visible to more people by being deleted. `top`: this is the shared
+/// folder itself, and its recycle bin does not stand for a folder with this name in other letters.
+fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>, top: bool) -> io::Result<(Name, Option<Dir>)> {
+    let name = spelled(d, name, true)?.filter(|n| !top || n != BIN.as_bytes()).unwrap_or(name.to_vec());
     for n in 1..=1000 {
         let try_ = numbered(&name, n, true);
         match d.stat(&try_) {
@@ -1003,7 +1030,7 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
             let root = kernel::my_uid() == 0;
             let mine = root || like.uid == kernel::my_uid();
             all.push(like.clone());
-            let (name, found) = same_folder(&at, name, Some(&like))?;
+            let (name, found) = same_folder(&at, name, Some(&like), false)?;
             there = join(&there, &name);
             if there.len() > MAX_PATH {
                 return Ok(None);
@@ -1093,7 +1120,7 @@ impl Mover<'_> {
                 break used.free(new, |n| from.0.rename(name, to.0, n)).inspect_err(|_| not_moved())?;
             }
             let like = from.0.dir(name)?.access()?;
-            match same_folder(to.0, new, Some(&like).filter(|_| self.strict))? {
+            match same_folder(to.0, new, Some(&like).filter(|_| self.strict), to.1.is_empty())? {
                 (n, Some(d)) => {
                     if !self.strict && !self.sure && like.uid != kernel::my_uid() && d.access()? != like {
                         return Err(Fail::Ask(MORE_OPEN.into()));
@@ -1114,6 +1141,10 @@ impl Mover<'_> {
         };
         if self.who.is_none() {
             marks::clear(to.0, &now);
+            // Else the tidying would believe them when an older version deletes all of it again
+            if s.is_dir() {
+                tour(&to.0.dir(&now)?, &mut Forgetter)?;
+            }
         }
         self.told(join(to.1, &now), join(from.1, name), s.ino)?;
         Ok((now, false))

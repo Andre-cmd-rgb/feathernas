@@ -7,7 +7,7 @@ use feather_common::files::{how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN}
 use feather_common::json::Json;
 use feather_common::kernel::stat_open;
 use feather_common::rules::{self, Folder, People};
-use feather_common::shares::{Access, Level};
+use feather_common::shares::{inside_data, Access, Level};
 use feather_common::util::{hex, read_small};
 use feather_common::{log, Res};
 use std::fs::File;
@@ -248,7 +248,8 @@ impl Store for NasFiles {
         if me.is_empty() || state.get("owner").as_str() != Some(me) {
             return vec![];
         }
-        state.get("shares").items().iter().filter_map(|s| s.get("name").as_str().map(String::from)).collect()
+        // One that was set up by hand outside of the data disks has no recycle bin for the page. Its people see it in Windows
+        state.get("shares").items().iter().filter(|s| s.get("path").as_str().is_some_and(inside_data)).filter_map(|s| s.get("name").as_str().map(String::from)).collect()
     }
 
     fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()> {

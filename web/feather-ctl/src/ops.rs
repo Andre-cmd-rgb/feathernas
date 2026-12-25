@@ -54,11 +54,15 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::FolderSame { share, path } => folders::set(env, share, path, None),
         Cmd::BinPrepare { share, path } => folders::prepare_bin(env, share, path),
         Cmd::ShareBin { name, on } => bin_switch(env, name, *on),
-        Cmd::ShareEmptyBin { name, sure } => bin_empty(env, vec![bin_path(env, name)?], *sure),
-        Cmd::BinEmpty { sure } => {
+        Cmd::ShareEmptyBin { name, sure } => bin_empty(env, vec![(name.clone(), bin_path(env, name)?)], if *sure { Ruled::Too } else { Ruled::Stay }),
+        Cmd::BinEmpty { sure } if !sure.is_empty() => {
+            // Before the first one is touched: all of them have to be there
+            bin_empty(env, sure.iter().map(|n| Ok((n.clone(), bin_path(env, n)?))).collect::<Res<_>>()?, Ruled::Only)
+        }
+        Cmd::BinEmpty { .. } => {
             let all = shares::list(&load(env)?, &[]);
             // One that was set up by hand has no recycle bin of ours
-            bin_empty(env, all.iter().filter_map(|s| bin_path(env, &s.name).ok()).collect(), *sure)
+            bin_empty(env, all.iter().filter_map(|s| Some((s.name.clone(), bin_path(env, &s.name).ok()?))).collect(), Ruled::Stay)
         }
         Cmd::UserAdd { name, access } => user_add(env, name, secrets[0], access),
         Cmd::UserRemove { name } => user_remove(env, name),
@@ -359,13 +363,33 @@ fn has_bin(env: &Env) -> bool {
     env.has("/sys/module/ksmbd/parameters/recycle_bin") || Settings::load(&env.root).recycle_bin
 }
 
+/// Clients do not see a recycle bin with this attribute, see `kernel/patches/shares/README.md`
+#[cfg(target_os = "linux")]
+fn hide(bin: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(p) = std::ffi::CString::new(bin.as_os_str().as_bytes()) else { return };
+    let name = c"trusted.feather-hidden".as_ptr();
+    // SAFETY: both texts end with a zero byte, and the value has one byte.
+    unsafe {
+        if libc::lgetxattr(p.as_ptr(), name, std::ptr::null_mut(), 0) < 0 && libc::lsetxattr(p.as_ptr(), name, b"1".as_ptr().cast(), 1, 0) < 0 {
+            let e = std::io::Error::last_os_error();
+            // On a file system or for a user that cannot have it, Windows shows the folder. Nothing else is different
+            if !matches!(e.raw_os_error(), Some(libc::EPERM | libc::EOPNOTSUPP | libc::EROFS)) {
+                feather_common::log!("feather-ctl: the recycle bin stays visible: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn hide(_: &Path) {}
+
 /// Where a share is on the disk. Only for shares in the data area
 pub fn share_folder(env: &Env, name: &str) -> Res<PathBuf> {
     let c = load(env)?;
     shares::find(&c, name)?;
     let path = c.get(name, "path").unwrap_or("");
-    let inside = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|p| p.starts_with('/')));
-    if !inside || path.contains("/..") {
+    if !shares::inside_data(path) {
         return Err("This folder was set up by hand, so the page cannot change it.".into());
     }
     Ok(env.path(path))
@@ -404,26 +428,34 @@ fn bin_switch(env: &Env, name: &str, on: bool) -> Res<String> {
     }
 }
 
-fn bin_empty(env: &Env, mut bins: Vec<PathBuf>, sure: bool) -> Res<String> {
-    bins.retain(|p| is_real_dir(p));
+/// `bins`: names of the shared folders and where their bins are. The result has the question for the page and the names that it is about.
+/// The page may be another one by then, or another person's, so it must not have to remember them
+fn bin_empty(env: &Env, mut bins: Vec<(String, PathBuf)>, ruled: Ruled) -> Res<String> {
+    bins.retain(|b| is_real_dir(&b.1));
     if bins.is_empty() {
         return Ok(String::new());
     }
     let (account, _) = owner(env)?;
     job::start(env, "bin", "Emptying the recycle bin", move |_, _| {
-        let mut done = Emptied { account, rules_too: sure, ..Emptied::default() };
+        let mut done = Emptied { account, ruled, ..Emptied::default() };
         // One that cannot be read does not stop the others
-        let mut r = Ok(());
-        for p in &bins {
+        let (mut r, mut about) = (Ok(()), vec![]);
+        for (name, p) in &bins {
+            let before = done.with_rules.len();
             r = empty(p, None, MAX_DEPTH, &mut done).and(r);
+            if done.with_rules.len() > before {
+                about.push(Json::str(name));
+            }
         }
         r.map_err(|e| failed("recycle bin", &e))?;
-        let (n, left) = (done.files, bins.iter().any(|p| fs::read_dir(p).is_ok_and(|mut d| d.next().is_some())));
+        let (n, left) = (done.files, bins.iter().any(|b| fs::read_dir(&b.1).is_ok_and(|mut d| d.next().is_some())));
         if !done.with_rules.is_empty() {
             let (which, ask) = done.question();
-            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask) }));
+            return Ok((format!("{} deleted from the recycle bin. {which}", files(n)), obj! { "ask": Json::str(ask), "bins": Json::Arr(about) }));
         }
-        let text = if left {
+        let text = if ruled == Ruled::Only {
+            format!("{} deleted from the recycle bin.", files(n))
+        } else if left {
             format!("{} deleted from the recycle bin. The rest could not be deleted.", files(n))
         } else {
             format!("The recycle bin is empty. {} deleted.", files(n))
@@ -481,10 +513,8 @@ fn renew_all(dir: &Path, depth: u32, account: u32, up: Option<marks::Event>) -> 
     }
     // Later than its time of change, so that this is done only once
     f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now() + 5))?;
-    if let Some(e) = event {
-        let _ = marks::set(&f, b"", Some(e.mark()));
-    }
-    Ok(())
+    let seen = marks::Mark { who: 0, day: 0, at: marks::seconds() };
+    marks::set(&f, b"", Some(event.map_or(seen, |e| e.mark())))
 }
 
 /// The time of now, but the person and the day stay
@@ -496,19 +526,25 @@ fn renew_file(dir: &fs::File, name: &[u8], p: &Path, event: Option<marks::Event>
     renew(p)?;
     // A day from a clock that was wrong is none
     let day = if day < CLOCK_IS_RIGHT as i64 { 0 } else { day.try_into().unwrap_or(0) };
-    let m = marks::Mark { who, day, at: marks::seconds() };
-    // It waits its 30 days also without a name
-    let _ = marks::set(dir, name, Some(m).filter(|m| m.who > 0 || m.day > 0));
-    Ok(())
+    // Without a name as well: from here on it is known how long it has been here
+    marks::set(dir, name, Some(marks::Mark { who, day, at: marks::seconds() }))
 }
 
-/// Whether a folder was moved into the bin as a whole, and nobody has told that to the files in it yet
+/// Whether the tidying sees this folder for the first time. Nothing tells for certain how long the things in it have been there: it may
+/// have come here as a whole, and their times are from before. So they get new ones
 #[cfg(target_os = "linux")]
-fn moved(dir: &Path) -> bool {
+fn is_new(dir: &Path) -> bool {
     let Ok((f, _)) = hold(dir) else { return false };
     let Ok(s) = stat_open(&f) else { return false };
-    // Moving a folder changes its time of change only, adding and removing files both times. The mark is still right after that
-    s.changed > s.time || marks::get(&f, b"").is_some_and(|m| m.counts(&s) && m.day == m.at)
+    marks::get(&f, b"").filter(|m| m.counts(&s)).is_none_or(|m| m.day == m.at)
+}
+
+/// Whether somebody has noted when this file came here, or the tidying itself
+#[cfg(target_os = "linux")]
+fn is_noted(dir: &fs::File, name: &[u8], p: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let s = fs::File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(p).and_then(|f| stat_open(&f));
+    s.is_ok_and(|s| marks::get(dir, name).is_some_and(|m| m.counts(&s)))
 }
 
 /// Folders inside folders. Each level keeps two files open, and nobody has that many
@@ -520,13 +556,29 @@ fn has_rules(m: &fs::Metadata, account: u32) -> bool {
     std::os::unix::fs::MetadataExt::uid(m) != account
 }
 
+/// What `empty` does with folders that have rules of their own
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Ruled {
+    /// They stay, and are named
+    #[default]
+    Stay,
+    /// Deleted like all the rest
+    Too,
+    /// Nothing else is deleted. For a yes to the question about them: it may come hours later, and what was deleted since then
+    /// was not part of it
+    Only,
+}
+
 /// What `empty` may do and has done
 #[derive(Default)]
 pub struct Emptied {
     /// User that owns all shared files
     pub account: u32,
-    /// Delete folders with rules of their own as well
-    pub rules_too: bool,
+    pub ruled: Ruled,
+    /// Now in a folder with rules
+    pub inside: bool,
+    /// Files and folders
+    pub gone: u64,
     pub files: u64,
     /// These are still there
     pub with_rules: Vec<String>,
@@ -564,33 +616,60 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     let (_held, here) = hold(dir)?;
     // The open folder, not its name: that may belong to another one by now
     #[cfg(unix)]
-    if !done.rules_too && has_rules(&_held.metadata()?, done.account) {
+    let own = has_rules(&_held.metadata()?, done.account);
+    #[cfg(not(unix))]
+    let own = false;
+    if own && done.ruled == Ruled::Stay {
         done.with_rules.push(dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
         return Ok(());
     }
-    for e in fs::read_dir(&here)?.flatten() {
+    let all = fs::read_dir(&here)?;
+    let around = done.inside;
+    done.inside |= own;
+    let only = done.ruled == Ruled::Only;
+    for e in all.flatten() {
         if job::stopped() {
+            done.inside = around;
             return Err(std::io::Error::other("stopped"));
         }
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
             #[cfg(target_os = "linux")]
-            if older.is_some() && depth > 0 && !has_rules(&m, done.account) && moved(&p) && renew_all(&p, depth - 1, done.account, None).is_err() {
+            if older.is_some() && depth > 0 && !has_rules(&m, done.account) && is_new(&p) && renew_all(&p, depth - 1, done.account, None).is_err() {
                 continue;
             }
+            let before = done.gone;
             if depth > 0 {
                 let _ = empty(&p, older, depth - 1, done);
             }
+            #[cfg(unix)]
+            let own = has_rules(&m, done.account);
+            // An empty folder that somebody has deleted is a thing of its own
+            if only && !done.inside && !own && done.gone == before {
+                continue;
+            }
             // Fails if something is left inside, which is right
-            let _ = fs::remove_dir(&p);
+            match fs::remove_dir(&p) {
+                Ok(()) => done.gone += 1,
+                Err(_) if only && own => done.with_rules.push(e.file_name().to_string_lossy().into_owned()),
+                Err(_) => {}
+            }
+            continue;
+        }
+        if only && !done.inside {
             continue;
         }
         // Moving a file into the bin sets its change time
         #[cfg(unix)]
         let ctime = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
+        #[cfg(target_os = "linux")]
+        let noted = is_noted(&_held, std::os::unix::ffi::OsStrExt::as_bytes(&*e.file_name()), &p);
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let noted = true;
+        // What is unsure stays, and its 30 days begin now
         #[cfg(unix)]
-        if older.is_some() && ctime < CLOCK_IS_RIGHT && m.is_file() {
+        if older.is_some() && (ctime < CLOCK_IS_RIGHT || !noted) && m.is_file() {
             #[cfg(target_os = "linux")]
             let _ = renew_file(&_held, std::os::unix::ffi::OsStrExt::as_bytes(&*e.file_name()), &p, None);
             #[cfg(not(target_os = "linux"))]
@@ -603,8 +682,10 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let keep = older.is_some();
         if !keep && fs::remove_file(&p).is_ok() {
             done.files += 1;
+            done.gone += 1;
         }
     }
+    done.inside = around;
     Ok(())
 }
 
@@ -1121,9 +1202,14 @@ pub fn publish(env: &Env) -> Res<()> {
     let net = env.read(WANTED).or_else(|| env.read(NET)).unwrap_or_default();
     let net = Net::parse(&net).words();
     let list = shares::list(&c, &users).into_iter().map(|s| {
-        let bin = is_real_dir(&env.path(&s.path).join(BIN));
+        // Only what the page can show. A bin of a share that was set up by hand somewhere else is a folder in Windows, as it always was
+        let bin = shares::inside_data(&s.path).then(|| env.path(&s.path).join(BIN)).filter(|p| is_real_dir(p));
+        if let Some(p) = &bin {
+            hide(p);
+        }
+        let bin = bin.is_some();
         let Json::Obj(mut o) = s.json() else { return Json::Null };
-        o.push(("bin".into(), Json::Bool(bin && !s.path.is_empty())));
+        o.push(("bin".into(), Json::Bool(bin)));
         Json::Obj(o)
     });
     let state = obj! {

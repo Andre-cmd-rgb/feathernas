@@ -134,7 +134,7 @@ def look(c, rnd):
 
 def main():
     global end
-    srv(f"rm -rf {DATA}/Rules/[!R]*; dmesg -C")
+    srv(f"rm -rf {DATA}/Rules/[!R]*; setfattr -n trusted.feather-hidden -v 1 '{DATA}/Rules/{S.BIN}'; dmesg -C", check=False)
     for t in TOPS:
         for d in (f"{t}/Closed", f"{t}/sub/Closed"):
             make(f"Rules/{d}", "in/x")

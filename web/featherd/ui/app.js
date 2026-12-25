@@ -790,9 +790,10 @@ function strip() {
     job = null;
     if (none) return;
     // Folders with rules of their own are not deleted from the recycle bin without a yes. The question waits until somebody has time for it
-    const ask = j.name === 'bin' && j.result?.ask, more = ask && ['Delete as well', () => {
+    // The NAS says which bins it is about: this may be another page than the one that has begun, or the same after a reload
+    const { ask, bins } = j.name === 'bin' && j.result || {}, more = ask && bins?.length && ['Delete as well', () => {
       store.set('seen', j.at);
-      sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, 'sure'), true);
+      sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', ...bins]), true);
     }];
     const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
       : say(j.text, j.state === 'failed' ? 'bad' : ask ? 'info' : 'good', true, more);
@@ -2093,18 +2094,13 @@ function folderWho(r) {
     });
   });
 }
-// What was emptied last: all of the recycle bin, or that of one shared folder
-let emptying = ['bin', 'empty'];
-async function emptyBin(shut, ...sure) {
-  const r = await change([...emptying, ...sure]);
+async function emptyBin(shut, words) {
+  const r = await change(words);
   if (!r.ok) return r.text;
   shut();
   poll();
 }
-const askEmpty = (words, which, shut) => { sure('Empty the recycle bin?', which + ' will be gone for good.', 'Empty it', close => {
-  emptying = words;
-  return emptyBin(() => { close(); shut?.(); });
-}, true); };
+const askEmpty = (words, which, shut) => { sure('Empty the recycle bin?', which + ' will be gone for good.', 'Empty it', close => emptyBin(() => { close(); shut?.(); }, words), true); };
 const emptyAll = () => askEmpty(['bin', 'empty'], 'All deleted files');
 const binWindow = f => dialog('Recycle bin of ' + f.name, shut => {
   const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the recycle bin.' + (conf.conf.can_rules ? ' Files from folders with rules of their own stay until you empty the bin.' : ''), f.bin);
