@@ -1,6 +1,7 @@
 //! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
 //! security policy with the hashes of script and style. No other tools are needed. The page Downloads is a second script, which
-//! the first one loads when somebody opens it. Its hash is in the same policy, so nothing else could run in its place.
+//! the first one loads when somebody opens it. Its hash is in the same policy, so nothing else could run in its place,
+//! and in its name, so that a page never gets the one of another version.
 
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path};
@@ -81,14 +82,17 @@ fn second() -> String {
 fn main() {
     let css = tight(&slim(&read("app.css"), "/*"));
     assert!(!css.contains("*/"), "each line of a comment in app.css begins with /*, or the rule after it is lost");
+    let more = second();
+    let name: String = Sha256::digest(more.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
     let js = slim(&read("app.js"), "//");
+    assert_eq!(js.matches("@MORE@").count(), 1);
+    let js = js.replace("@MORE@", &name);
     assert!(!css.contains("</") && !js.contains("</"), "this would end the tag early");
     let html = slim(&read("index.html"), "<!--");
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
 
     let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
-    let more = second();
     let policy = format!(
         "default-src 'none'; script-src 'sha256-{}' 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; img-src data:; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types second",
@@ -97,7 +101,7 @@ fn main() {
         hash(&css)
     );
     let tag = pack(&more, &out.join("downloads.gz"));
-    fs::write(out.join("downloads.rs"), format!("(include_bytes!(\"downloads.gz\"), {tag:?})")).unwrap();
+    fs::write(out.join("downloads.rs"), format!("(include_bytes!(\"downloads.gz\"), {tag:?}, \"/downloads-{name}.js\")")).unwrap();
 
     fs::write(out.join("policy.txt"), policy).unwrap();
 
