@@ -112,7 +112,6 @@ html {
   --r: .4286rem;
   --rail: 14rem;
   --side: 22rem;
-  --max: 86rem;
   --tall: 2.2858rem;
   --fast: 130ms;
   --slow: 190ms;
@@ -208,7 +207,6 @@ body > .sr { top: 0; }
 /* The empty end of a page. It gives way before a scroll bar comes, see "snug" */
 #app > * { --below: var(--end, 16px); }
 /* The menu is at the left edge on every page, so it stays where it is from one to the next */
-/* Beside it a page has its largest width. Only the files take the whole window */
 .shell { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 0 1.143rem; min-height: 100vh; min-height: 100dvh; padding: 0 1.143rem 0 .5715rem; }
 .rail { position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding: .8572rem 0; }
 .brand { display: flex; align-items: center; gap: .7143rem; padding: 0 .5715rem; min-height: 2.8572rem; min-width: 0; color: inherit; text-decoration: none; font: 600 1.143rem/1.2 var(--display); }
@@ -226,15 +224,14 @@ body > .sr { top: 0; }
 .you .pic { margin-left: auto; color: var(--soft); width: 1rem; height: 1rem; }
 .face { display: grid; place-items: center; flex: none; width: 1.8572rem; height: 1.8572rem; border-radius: 50%; font: 600 .857rem/1 var(--display); text-transform: uppercase; background: color-mix(in oklab, var(--tint, var(--g1)) 34%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint, var(--g1)) 55%, transparent); }
 main { display: flex; flex-direction: column; min-width: 0; transition: opacity .2s; }
-.shell > main { max-width: var(--max); padding: .8572rem 0 var(--below); }
+.shell > main { padding: .8572rem 0 var(--below); }
 .away main { opacity: .55; }
 /* The first line is as tall on every page, so nothing moves when one goes from page to page */
 .top { display: flex; align-items: center; justify-content: space-between; gap: .5715rem 1.143rem; min-height: 2.8572rem; margin: 0 0 .8572rem; }
 .top > div { min-width: 0; display: flex; align-items: center; gap: .85rem; }
 .top p { color: var(--soft); margin-top: .1rem; max-width: 75ch; }
-.two { display: grid; grid-template-columns: minmax(0, 1fr) var(--side); gap: var(--gap); align-items: start; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) var(--side); gap: var(--gap); }
 .col { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
-.col.stay { position: sticky; top: .8572rem; }
 
 /* --- Card --- */
 .card { position: relative; min-width: 0; padding: var(--pad); border-radius: var(--R); background: var(--card); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), var(--lift); }
@@ -245,14 +242,9 @@ main { display: flex; flex-direction: column; min-width: 0; transition: opacity 
 /* A number that one sees first. There is one in a card */
 .num { font: 600 2rem/1.1 var(--display); letter-spacing: -.02em; white-space: nowrap; }
 .num small { font: 500 1rem/1 var(--display); letter-spacing: 0; margin-left: .3rem; }
-.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4286rem 1.143rem; font-size: .929rem; }
-.facts dt { color: var(--soft); }
-.facts dd { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card > .facts, .card > div > .facts { margin-top: .9rem; }
 .head + p { margin-top: .6rem; }
 .head + .meter { margin: .9rem 0 .2rem; }
-.card > .btn { margin-top: 1.1rem; }
-.card > .btn.quiet { margin: .7rem 0 -.5rem -1.05rem; }
+.card > .btn { margin-top: .8572rem; }
 
 /* --- Rows: name and explanation, value, what one can do. The line starts where the text starts --- */
 .rows > * { position: relative; display: flex; align-items: center; gap: .8572rem; min-height: 2.8572rem; padding: .4286rem 0; width: 100%; text-align: left; }
@@ -262,7 +254,6 @@ main { display: flex; flex-direction: column; min-width: 0; transition: opacity 
 .rows .grow > * { display: block; }
 b.grow { font-weight: 400; }
 .value { color: var(--soft); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rows:has(.dir) > * { --from: 3.2rem; }
 .rows .enter { width: 1.05rem; height: 1.05rem; color: var(--soft); margin-left: -.35rem; transition: transform var(--fast) var(--ease), color var(--fast); }
 .rows > button { transition: background var(--fast); }
 .rows > button:hover { background: color-mix(in srgb, var(--fill) 55%, transparent); }
@@ -289,7 +280,7 @@ b.grow { font-weight: 400; }
 /* Nothing there yet: what it is for, and the first step */
 .empty { display: grid; justify-items: center; gap: .35rem; padding: 3rem 1.5rem 3.2rem; text-align: center; color: var(--soft); }
 .empty .pic { width: 2.2rem; height: 2.2rem; margin-bottom: .4rem; stroke-width: 1.2; }
-.empty b { display: block; color: var(--text); font: 600 1.2rem/1.4 var(--display); }
+.empty b { display: block; color: var(--text); font: 600 1.143rem/1.4 var(--display); }
 .empty .btn { margin-top: 1rem; }
 
 /* --- Buttons --- */
@@ -425,7 +416,7 @@ dialog.menu::backdrop { background: none; }
 
 /* --- Messages and progress --- */
 /* At the lower right, below the side part and as wide as it is */
-#toasts { position: fixed; z-index: 3; inset: auto 0 1.143rem; width: auto; max-width: calc(var(--rail) + var(--max) + 5rem); height: auto; margin: 0; padding: 0 1.5rem; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; pointer-events: none; }
+#toasts { position: fixed; z-index: 3; inset: auto 0 1.143rem; width: auto; max-width: none; height: auto; margin: 0; padding: 0 1.5rem; border: 0; background: none; color: inherit; overflow: visible; display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: .75rem; width: min(var(--side), 100%); padding: .4286rem .5715rem .4286rem .8572rem; min-height: 2.8572rem; overflow-wrap: anywhere; background: var(--card); border-radius: var(--R); box-shadow: var(--float); animation: rise var(--slow) var(--ease); }
 .toast > div { flex: 1; min-width: 0; padding-right: .5rem; }
 /* It never changes its height, else "Cancel" would move away from under the finger */
@@ -460,52 +451,55 @@ dialog.menu::backdrop { background: none; }
 .part > h2 { padding: 0 var(--pad) .5rem; color: var(--soft); font-size: .929rem; }
 .part + .part { margin-top: .6rem; }
 .part .card { padding: .25rem 0; }
-.part .rows > * { --from: calc(var(--pad) + 3rem); padding: .55rem var(--pad); min-height: 3.6rem; }
-.part .rows > * > .pic:first-child { color: var(--soft); margin: 0 .425rem; }
+.part .rows > * { --from: calc(var(--pad) + 2.7143rem); padding: .4286rem var(--pad); min-height: 3.1429rem; }
+.part .rows > * > .pic:first-child { color: var(--soft); margin: 0 .2858rem; }
 .part .near { display: flex; gap: .35rem; }
 /* The NAS itself, beside its settings */
 .device { padding: 0; overflow: hidden; }
 .nas .copy { stroke-width: 1; }
 .device .who { position: relative; text-align: center; padding: 0 var(--pad) 1.1rem; }
-.device .who h2 { font: 600 1.4rem/1.25 var(--display); overflow-wrap: anywhere; }
-.device .facts { padding: 1.1rem var(--pad) 1.25rem; margin: 0; border-top: 1px solid var(--hair); }
+.device .who h2 { font: 600 1.143rem/1.3 var(--display); overflow-wrap: anywhere; }
+.device .props { padding: .5715rem var(--pad); border-top: 1px solid var(--hair); }
 
 /* --- Disks: the front of the NAS, open. Disk 1 is the left one there and here --- */
-.front { display: grid; grid-template-columns: 4.6rem 1fr 1fr; gap: .9rem; padding: .9rem; border-radius: calc(var(--R) + .35rem); background: linear-gradient(160deg, color-mix(in srgb, var(--metal), #fff 5%), var(--metal) 45%); }
-.panel { display: flex; flex-direction: column; align-items: center; gap: 1rem; padding: .7rem 0 .6rem; }
-.lamps { display: grid; gap: .95rem; margin-top: 1rem; }
+.front { display: grid; grid-template-columns: 5.7143rem minmax(0, 1fr) minmax(0, 1fr); container: front / inline-size; }
+.panel { display: flex; flex-direction: column; align-items: center; gap: .8572rem; padding: .5715rem 0 1rem; }
+.lamps { display: grid; gap: .8572rem; margin-top: .5715rem; }
 .lamps li, .panel .low { display: grid; justify-items: center; gap: .35rem; font-size: .857rem; line-height: 1.2; color: var(--soft); text-align: center; }
-.lamp { display: block; width: .6rem; height: .6rem; border-radius: 50%; background: var(--tone); box-shadow: 0 0 .7rem .1rem color-mix(in srgb, var(--tone) 60%, transparent); }
-.lamp.is-off { box-shadow: none; }
+.lamp { display: block; width: .5715rem; height: .5715rem; border-radius: 50%; background: var(--tone); }
+.panel .low { max-width: 4.6rem; }
 .port { display: grid; place-items: center; width: 1.05rem; height: 2.5rem; border-radius: .25rem; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--edge) 75%, transparent); }
 .port::before { content: ""; width: .3rem; height: 1.6rem; border-radius: 1px; background: color-mix(in srgb, var(--edge) 75%, transparent); }
-.panel .low { margin-top: auto; }
-.tray { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; padding: 0 1.35rem 1.2rem; border-radius: 1.1rem; background: linear-gradient(180deg, color-mix(in srgb, var(--card), var(--text) 3%), var(--card) 9rem); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), 0 .3rem .9rem rgb(0 0 0 / .13); }
+.tray { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 0 var(--pad) 1rem; border-left: 1px solid var(--hair); }
 /* The lever one pulls the disk out with */
-.lever { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 2.7rem; margin: 0 -1.35rem 1.15rem; padding: 0 1.35rem; border-bottom: 1px solid var(--hair); color: var(--soft); font-size: .857rem; }
-.lever::before { content: ""; flex: 1; order: 1; height: .7rem; background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--edge) 42%, transparent) 0 2px, transparent 2px 7px); mask: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent); }
+.lever { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 2.2858rem; margin: 0 calc(var(--pad) * -1) 1rem; padding: 0 var(--pad); border-bottom: 1px solid var(--hair); color: var(--soft); font-size: .857rem; }
+.lever::before { content: ""; flex: 1; order: 1; height: .5715rem; background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--edge) 34%, transparent) 0 1px, transparent 1px 6px); mask: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent); }
 .lever .lamp { order: 2; }
-.name { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .3rem .75rem; }
-.tray h2 { font: 600 1.4rem/1.2 var(--display); }
+.name { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .2858rem .75rem; }
+.tray h2 { font: 600 1.143rem/1.3 var(--display); }
 /* Temperature: the number, the last day beside it, and where it stands between cool and too hot */
-.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; gap: .55rem 1.5rem; margin-top: 1rem; padding: 1.05rem 0 .1rem; border-top: 1px solid var(--hair); }
-.heat .plot { height: 2.9rem; }
+.heat { display: grid; grid-template-columns: auto minmax(4rem, 1fr); align-items: center; gap: .4286rem 1.143rem; margin-top: 1rem; padding: 1rem 0 0; border-top: 1px solid var(--hair); }
+.heat .plot { height: 2.8572rem; }
 .scale { grid-column: 1 / -1; }
-.scale > div { position: relative; height: .45rem; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--g2) 55%, var(--fill)), var(--g1)); }
-.scale > div i { position: absolute; top: 50%; width: 1rem; height: 1rem; margin: -.5rem; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--card); }
+.scale > div { position: relative; height: .4286rem; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--g2) 55%, var(--fill)), var(--g1)); }
+.scale > div i { position: absolute; top: 50%; width: .8572rem; height: .8572rem; margin: -.4286rem; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--card); }
 .scale > p { display: flex; justify-content: space-between; margin-top: .4rem; font-size: .857rem; color: var(--soft); }
-.tray .facts { gap: .6rem 1rem; margin-top: 1.15rem; }
-.tray .facts dd { white-space: normal; overflow-wrap: anywhere; }
-.tray .end { display: flex; align-items: center; justify-content: space-between; gap: .4rem .75rem; margin-top: auto; padding-top: 1rem; min-height: 3rem; }
-.tray .end .btn { margin-right: -.85rem; }
-.tray.bad { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--bad) 75%, transparent), 0 0 2.5rem color-mix(in srgb, var(--bad) 18%, transparent); }
-.tray.vacant { background: repeating-linear-gradient(180deg, transparent 0 .7rem, color-mix(in srgb, var(--edge) 9%, transparent) .7rem calc(.7rem + 1px)), color-mix(in srgb, var(--metal), var(--page) 35%); }
-.void { margin: auto; padding: 2rem 0; max-width: 15rem; text-align: center; color: var(--soft); }
-.void .pic { width: 2.2rem; height: 2.2rem; margin: 0 auto .6rem; stroke-width: 1.2; }
-.void b { display: block; color: var(--text); font: 600 1.2rem/1.4 var(--display); }
+.tray .props { margin-top: .5715rem; }
+.tray .end { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: .4rem .8572rem; margin-top: .5715rem; min-height: 2rem; }
+.tray.bad .lever { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--text); }
+/* Much room: what is known at the left, how warm it is at the right */
+@container front (min-width: 84rem) {
+  .tray:not(.vacant) { display: grid; grid-template: auto auto auto 1fr / minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--pad); }
+  .tray .lever { grid-column: 1 / -1; }
+  .tray > .name, .tray > .props, .tray > .end { grid-column: 1; align-self: start; }
+  .tray .heat { grid-area: 2 / 2 / 5 / 3; align-self: start; margin: 0; padding: 0; border: 0; }
+}
+.void { margin: auto; padding: 2rem 0; max-width: 17rem; text-align: center; color: var(--soft); }
+.void .pic { width: 2rem; height: 2rem; margin: 0 auto .4rem; stroke-width: 1.2; }
+.void b { display: block; color: var(--text); font: 600 1.143rem/1.4 var(--display); }
 .void .meter { margin-top: 1.1rem; }
-.couple { display: flex; align-items: center; gap: .9rem; }
-.couple svg { width: 3.2rem; height: 2.3rem; }
+.couple { display: flex; align-items: center; gap: .8572rem; margin-bottom: .5715rem; }
+.couple svg { width: 2.7143rem; height: 1.95rem; }
 .couple rect { fill: color-mix(in oklab, var(--g1) 20%, var(--card)); stroke: var(--down); stroke-width: 1.5; }
 .couple rect + rect { fill: color-mix(in oklab, var(--g2) 22%, var(--card)); stroke: var(--up); }
 .couple small { display: block; }
@@ -525,54 +519,43 @@ details[open] > summary .pic { transform: rotate(180deg); }
 
 /* --- Home. The numbers are what one reads, the curves only go with them. Nothing grows with the window --- */
 /* A warning takes the place of the title. Nothing is said when nothing is wrong */
-.at-home .top { min-height: 4.2rem; margin: -.3rem 0 1.3rem .3rem; }
-.at-home .top > div { gap: 1.25rem; }
-.at-home h1 { font-size: 2.15rem; letter-spacing: -.022em; }
-.at-home .top p { font-size: 1.067rem; margin-top: .2rem; }
-.at-home .top svg { width: 3rem; height: 3rem; border-radius: 50%; box-shadow: 0 0 0 .4rem color-mix(in srgb, var(--tone) 13%, transparent), 0 0 2.6rem .5rem color-mix(in srgb, var(--tone) 26%, transparent); }
-.at-home .top .is-warn { border-radius: 0; box-shadow: none; filter: drop-shadow(0 0 1rem color-mix(in srgb, var(--tone) 45%, transparent)); }
 /* A warning is the only thing with red or orange: a sign, what it is, and what to do */
-.alarms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: var(--gap); margin-bottom: var(--gap); }
-.alarm { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.1rem 1rem 1.25rem; border-radius: var(--R); background: color-mix(in oklab, var(--tone) 15%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 60%, transparent), var(--lift); }
+.alarms { display: grid; gap: var(--gap); margin-bottom: var(--gap); }
+.alarm { --mild: color-mix(in oklab, var(--tone) 9%, var(--card)); display: flex; align-items: center; gap: .8572rem; min-width: 0; padding: .5715rem .5715rem .5715rem 1.143rem; border-radius: var(--R); background: var(--mild); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 40%, transparent); }
 .alarm > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.alarm small { display: block; color: inherit; }
-.alarm .btn { background: var(--tone); color: var(--card); font-weight: 600; box-shadow: none; }
-.alarm .btn:hover { background: color-mix(in srgb, var(--tone), var(--text) 12%); }
-.alarm.is-info .btn { background: color-mix(in srgb, var(--up) 26%, var(--card)); color: var(--text); }
-.home { grid-template: "net store" auto "vals store" auto "dirs dirs" auto / minmax(0, 1fr) var(--side); align-items: stretch; }
-.flow { grid-area: net; display: grid; grid-template: auto 11.9rem / 11.5rem minmax(0, 1fr); gap: .3rem 1rem; padding-bottom: .7rem; }
+.alarm small { display: block; }
+.home { grid-template: "net store" auto "vals store" auto "dirs store" minmax(11rem, 1fr) / minmax(0, 1fr) var(--side); }
+.flow { grid-area: net; display: grid; grid-template: auto 10.5rem / 9rem minmax(0, 1fr); gap: .3rem 1rem; padding-bottom: .5715rem; }
 .flow .head { grid-column: 1 / -1; }
 .speeds { display: grid; align-content: center; gap: .9rem; padding-bottom: 1.4rem; }
 .speeds p > span { display: flex; align-items: center; gap: .1rem; color: var(--soft); font-size: .929rem; margin-bottom: .1rem; }
 .speeds .num { display: block; }
 .vitals { container-type: inline-size; grid-area: vals; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
-.storage { grid-area: store; display: flex; flex-direction: column; overflow: hidden; }
-.storage .scene { flex: 1; min-height: 9.5rem; margin: .3rem calc(var(--pad) * -1) 0; padding: 0; }
+.storage { grid-area: store; overflow: hidden; }
+.storage .scene { margin: 0 calc(var(--pad) * -1); padding: 1.7143rem 0 1.143rem; }
 .store { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .6rem; }
 .storage .meter { position: relative; margin: .9rem 0 1rem; }
 .safe { display: flex; gap: .6rem; color: var(--soft); font-size: .929rem; }
 .safe.yes .pic { color: var(--good); }
 .copying { font-size: .929rem; }
 .copying .meter { height: .4rem; margin: .45rem 0 .5rem; }
-.folders { grid-area: dirs; padding-bottom: .75rem; }
-/* The folders next to each other, as many as fit. The whole row opens one, not only its name */
-.folders .rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0 1rem; margin: .35rem -.6rem 0; }
-.folders .rows > * { max-width: 32rem; padding: .4rem .6rem; border-radius: var(--r); transition: background var(--fast); }
-.folders .rows > ::before { display: none; }
-.folders .rows > :hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
-.folders .grow { color: inherit; text-decoration: none; }
-.folders .grow > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folders .grow::after { content: ""; position: absolute; inset: 0; border-radius: var(--r); }
-.folders .grow:focus-visible { outline: 0; }
-.folders .grow:focus-visible::after { outline: 2px solid var(--main); outline-offset: -2px; }
-.folders .btn { position: relative; z-index: 1; }
+/* The folders as in Folders. The whole row opens one, not only its name. Many of them scroll, never the page */
+.folders { grid-area: dirs; }
+.folders .list { margin: .2858rem calc(var(--pad) * -1) 0; padding-bottom: 0; }
+.folders .file { position: relative; }
+.folders .where { max-width: 100%; }
+.go { min-width: 0; color: inherit; text-decoration: none; outline: none; }
+.go b { display: block; }
+.go::after { content: ""; position: absolute; inset: 0; border-radius: .2858rem; }
+.go:focus-visible::after { outline: 2px solid var(--main); outline-offset: -2px; }
+.folders .sign { position: relative; z-index: 1; }
 .forth { display: inline-flex; align-items: center; gap: .15rem; margin: -.3rem -.6rem -.3rem 0; padding: .3rem .4rem .3rem .65rem; border-radius: 99px; font-size: .929rem; text-decoration: none; transition: background var(--fast); }
 .forth:hover { background: var(--fill); }
 .forth .pic { width: 1rem; height: 1rem; transition: transform var(--fast) var(--ease); }
 .forth:hover .pic { transform: translateX(2px); }
 
 /* A ring: from violet to pink along the way, a soft track, the number in the middle. A press opens its curve */
-.vital { --under: var(--card); display: flex; align-items: center; gap: 1.05rem; padding: 1.05rem 1.1rem; text-align: left; transition: background var(--fast); }
+.vital { --under: var(--card); display: flex; align-items: center; gap: 1.143rem; padding: 1rem 1.143rem; text-align: left; transition: background var(--fast); }
 .vital:is(:hover, [aria-expanded=true]) { --under: color-mix(in srgb, var(--fill) 45%, var(--card)); background: var(--under); }
 .vital:active .ring { transform: scale(.97); }
 .ring { width: 5.1rem; height: 5.1rem; transition: transform var(--fast) var(--ease); }
@@ -599,7 +582,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
   .says:has(.key) small { text-align: left; }
 }
 /* The curve of one ring, just below it */
-.menu.peek { width: 26rem; padding: 1.05rem 1.2rem .95rem; border-radius: 1.3rem; }
+.menu.peek { width: 26rem; padding: .8572rem 1.143rem; border-radius: var(--R); }
 .peek > .head { padding: 0; }
 .peek > .head h2 { font-size: 1rem; }
 .peek .plot { height: 9.5rem; margin: .7rem 0 .45rem; }
@@ -640,8 +623,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 /* --- Folders. One surface that fills the window: the list, and at its right what is selected. If there are more files than fit, */
 /* the list scrolls, never the page --- */
 .shell:has(.files) { height: 100vh; height: 100dvh; min-height: 0; }
-.shell:has(.files) > main { max-width: none; min-height: 0; }
-body:has(.files) #toasts { max-width: none; }
+.shell:has(.files) > main { min-height: 0; }
 .files { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .split { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--side); padding: 0; overflow: hidden; }
 .path { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .2858rem; min-width: 0; font: 600 1.429rem/1.2 var(--display); letter-spacing: -.01em; }
@@ -673,12 +655,7 @@ body:has(.files) #toasts { max-width: none; }
 .dots { display: none; }
 /* Copying an address: its sign comes with the mouse */
 @media (hover: hover) { .file:not(:hover, [aria-selected=true]) .sign:not(:focus-visible, .done) { opacity: 0; } }
-.dir { display: grid; place-items: center; flex: none; width: 2.3rem; height: 2.3rem; border-radius: .7rem; background: color-mix(in oklab, var(--g1) 17%, var(--card)); }
-.dir .pic:not(.fold) { color: var(--soft); }
-@media (min-width: 700px) {
-  /* As high in every step, so the NAS and "Next" stay where they are */
-  .step { min-height: max(29rem, min(36.2rem, 100dvh - 11rem)) !important; }
-}
+
 .seek { width: 15rem; min-height: var(--tall); padding-left: .7143rem; }
 .seek input { padding-left: .5rem; }
 .seek .pic { width: 1.143rem; height: 1.143rem; color: var(--soft); }
@@ -716,6 +693,7 @@ body:has(.files) #toasts { max-width: none; }
 .named .pic { margin-top: .0715rem; }
 .split .addr { min-height: 2rem; font-size: .929rem; padding: 0 0 0 1.8572rem; margin-right: -.4286rem; background: none; }
 .split .addr code { color: var(--soft); }
+.named + .soft { margin-top: .4286rem; }
 /* What one can do: one bar, as quiet as the rest */
 .deeds { display: flex; margin: .8572rem 0; border-radius: var(--r); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edge) 32%, transparent); }
 .deeds:empty { display: none; }
@@ -736,8 +714,8 @@ body:has(.files) #toasts { max-width: none; }
 .props button > * { position: relative; }
 .props .pic { width: 1rem; height: 1rem; color: var(--soft); }
 .split .side > small { display: block; margin-top: .5715rem; }
-.side > .face { width: 4.4rem; height: 4.4rem; margin: 0 auto .8rem; font-size: 1.7rem; }
-.side > h2 { margin: 0; font: 600 1.143rem/1.3 var(--display); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+/* A person has a face for a sign, and the line below begins where the name does */
+.named:has(.face) { align-items: center; }
 .side .rows { margin: .6rem 0 1rem; }
 .own { border-bottom: 1px solid var(--hair); margin-bottom: .5rem; padding-bottom: .5rem; }
 .toast :is(b, small) { display: block; }
@@ -745,21 +723,29 @@ body:has(.files) #toasts { max-width: none; }
 
 /* --- People: who may do what, as one picture --- */
 .table { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
+table { border-collapse: collapse; }
 th { font-weight: 400; text-align: left; padding: 0; }
-thead th { padding: .3rem .25rem .8rem; vertical-align: bottom; }
-thead th:first-child { padding: 0 0 1.3rem; font-weight: 600; font-size: .857rem; }
-thead button { display: grid; justify-items: center; gap: .4rem; width: 5rem; margin: 0 auto; padding: .45rem .3rem; border-radius: 1rem; font-size: .857rem; transition: background var(--fast); }
+thead th { padding: 0 .1429rem; }
+thead th:first-child { padding: 0; color: var(--soft); font-size: .857rem; }
+thead button { display: flex; align-items: center; gap: .5715rem; width: 100%; height: 2.2858rem; padding: 0 .5715rem; border-radius: .2858rem; transition: background var(--fast); }
+thead .face { width: 1.5715rem; height: 1.5715rem; font-size: .857rem; }
 thead button:hover { background: var(--fill); }
 thead button[aria-pressed=true] { background: var(--pick); font-weight: 600; }
-thead button span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-tbody tr { border-top: 1px solid var(--hair); }
-tbody th { width: 100%; max-width: 1px; padding: .35rem 1rem .35rem 0; }
-tbody th > span { display: flex; align-items: center; gap: .8rem; }
+thead button span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signs thead button { flex-direction: column; justify-content: center; gap: .2858rem; width: 5.1429rem; height: 3.7143rem; margin: 0 auto; font-size: .857rem; }
+.signs thead button span:last-child { max-width: 100%; }
+tbody th { width: 24rem; max-width: 24rem; min-width: 9rem; padding: 0 1rem 0 0; }
+tbody th > span { display: flex; align-items: center; gap: .8572rem; }
+tbody th .fold { flex: none; }
 tbody th b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
-td { padding: .28rem .25rem; text-align: center; }
-td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-radius: .75rem; font-size: .929rem; }
-.may { display: grid; place-items: center; width: 2.6rem; height: 2.1rem; margin: 0 auto; border-radius: .75rem; color: var(--edge); transition: background var(--fast), transform var(--fast) var(--ease); }
+td { padding: .1429rem; text-align: center; }
+td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-size: .929rem; }
+/* In a list a choice is a value. Its frame comes with the mouse and the keyboard */
+.col :is(td, .rows) .pick:not(.may) { padding: 0 .5715rem; background: none; }
+.col :is(td, .rows) .pick:not(.may, [aria-expanded=true]) { box-shadow: none; }
+.col :is(td, .rows) .pick:not(.may):hover { background: var(--fill); }
+.col .pick[aria-label$="No access"] { color: var(--soft); }
+.may { display: grid; place-items: center; width: 2.5715rem; height: 2rem; margin: 0 auto; border-radius: var(--r); color: var(--edge); transition: background var(--fast), transform var(--fast) var(--ease); }
 .may:hover { background: var(--fill); }
 .may:active { transform: scale(.94); }
 .may .pic { width: 1.1rem; height: 1.1rem; }
@@ -767,14 +753,8 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 .may.read { background: color-mix(in oklab, var(--up) 24%, var(--card)); color: var(--up); }
 .keys { display: flex; flex-wrap: wrap; gap: .4rem 1.6rem; margin-top: 1rem; color: var(--soft); font-size: .857rem; }
 .keys span { display: inline-flex; align-items: center; gap: .5rem; }
-.keys .may { width: 1.9rem; height: 1.5rem; border-radius: .5rem; margin: 0; }
+.keys .may { width: 1.7143rem; height: 1.4286rem; border-radius: .2858rem; margin: 0; }
 .keys .pic { width: .9rem; height: .9rem; }
-/* The next step, where the list ends */
-.next { display: flex; align-items: center; gap: 1.1rem; width: 100%; padding: 1.15rem 1.35rem; border: 1.5px dashed color-mix(in srgb, var(--edge) 50%, transparent); border-radius: var(--R); transition: background var(--fast), border-color var(--fast); }
-.next:hover { background: color-mix(in srgb, var(--fill) 45%, transparent); border-color: var(--main); }
-.next .dir { border-radius: 50%; color: var(--main); }
-.next small { display: block; }
-
 /* --- Signing in and setup --- */
 .alone { min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; padding: 1.5rem 1rem var(--below); }
 .alone .card { width: min(25rem, 100%); padding: 0 2rem 2rem; overflow: hidden; }
@@ -785,20 +765,20 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 /* Its place is always free, so nothing jumps */
 .alone p.error { display: flex; min-height: 1.45em; margin-top: .5rem; color: var(--bad); font-size: .929rem; text-align: left; }
 .alone form { margin-top: 1.4rem; }
-.alone form .btn.main { width: 100%; min-height: 2.8rem; margin-top: .5rem; }
+.alone form .btn.main { width: 100%; min-height: max(2.5715rem, var(--tall)); margin-top: .5rem; }
 .alone form + p { margin-top: 1.2rem; }
 @media (max-height: 600px) { .alone .scene { display: none; } .alone .card { padding-top: 1.75rem; } }
-.setup { max-width: 66rem; margin: 0 auto; padding: 4vh 1.5rem var(--below); }
-.setup .brand { margin-bottom: 1.25rem; }
-.stages { display: flex; gap: .25rem; flex-wrap: wrap; margin: 0 0 1.25rem; }
-.stages button { background: none; border: 0; border-radius: 99px; min-height: 2.1rem; padding: 0 .8rem; color: var(--soft); }
+.setup { display: flex; flex-direction: column; justify-content: center; max-width: 66rem; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 1.143rem 1.5rem var(--below); }
+.setup .brand { margin-bottom: .8572rem; }
+.stages { display: flex; gap: .25rem; flex-wrap: wrap; margin: 0 0 .8572rem; }
+.stages button { background: none; border: 0; border-radius: var(--r); min-height: 2.2858rem; padding: 0 .8rem; color: var(--soft); }
 .stages button:enabled { color: var(--text); }
 .stages button:enabled:hover { background: var(--fill); }
 .stages button:disabled { cursor: default; }
 .stages button[aria-current] { background: var(--open); color: var(--text); font-weight: 600; box-shadow: var(--rim); }
 /* What to do at the left, and at the right the NAS as it stands there, with its real lights */
-.step { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; min-height: 29rem; padding: 0; overflow: hidden; }
-.step > :first-child { display: flex; flex-direction: column; min-width: 0; padding: 1.75rem; }
+.step { display: grid; grid-template-columns: minmax(0, 1fr) var(--side); min-height: 29rem; padding: 0; overflow: hidden; }
+.step > :first-child { display: flex; flex-direction: column; min-width: 0; padding: 1.7143rem; }
 .step > .scene { --tall-box: 14rem; }
 .step form { display: flex; flex-direction: column; flex: 1; }
 .step h1 + p { color: var(--soft); margin-top: .25rem; }
@@ -824,10 +804,62 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 
 
 /* --- By width --- */
+/* Every page is one surface that fills the window, as Folders is: lines between its parts, no cards on it. Phones keep their cards */
+@media (min-width: 700px) {
+  .shell > main { min-height: 100vh; min-height: 100dvh; }
+  .top > div > div:has(> h1) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .8572rem; }
+  .top p { margin: 0; }
+  .two { flex: 1; gap: 0; border-radius: var(--R); overflow: clip; background: var(--card); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), var(--lift); }
+  .two .card { border-radius: 0; background: none; box-shadow: none; }
+  .two .col { gap: 0; }
+  .two .vital:is(:hover, [aria-expanded=true]) { background: var(--under); }
+  .two > :last-child:not(:first-child), .step > .scene, .vital + .vital { border-left: 1px solid var(--hair); }
+  .two > .col:last-child > .card + .card, .vitals, .folders { border-top: 1px solid var(--hair); }
+  .vitals { gap: 0; }
+  .home .storage { border-left: 1px solid var(--hair); }
+  .home > .folders:last-child { border-left: 0; }
+  .home .head { min-height: 1.8572rem; }
+  .folders .file { padding: 0 .8572rem; }
+  /* One line for each, and one frame around all */
+  .alarms { gap: 1px; border-radius: var(--R); overflow: hidden; background: var(--line); box-shadow: 0 0 0 1px var(--line); }
+  .alarm { min-height: 2.8572rem; padding-block: .2858rem; border-radius: 0; box-shadow: none; }
+  .alarm > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5715rem; }
+  .people > .col > .card { flex: 1; display: flex; flex-direction: column; padding: .5715rem .2858rem 0 1.143rem; }
+  .people .sum { justify-content: flex-start; margin: auto -.2858rem 0 -1.143rem; }
+  .people .keys { margin-bottom: 1rem; }
+  .people .rows { max-width: 40rem; }
+  .people .rows > * { min-height: 2.5715rem; padding: 0; }
+  .people .rows > ::before { display: none; }
+  .part + .part { margin: 0; border-top: 1px solid var(--hair); }
+  .part > h2 { padding: 1rem var(--pad) 0; }
+  .part .rows { max-width: 64rem; }
+  /* As high in every step, so the NAS and "Next" stay where they are. What is left is for the name and the steps above */
+  .step { min-height: max(29rem, min(36.2rem, 100dvh - 11.5rem)) !important; }
+}
+@media (min-width: 1200px) {
+  .alarms { grid-template-columns: 1fr 1fr; }
+  .alarm:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .folders { display: flex; flex-direction: column; min-height: 11rem; }
+  /* It takes the room that is there and asks for none, so many folders do not make the page longer */
+  .folders .list { flex: 1 1 0; height: 0; margin-bottom: calc(var(--pad) * -1); }
+  .part { display: grid; grid-template-columns: 8rem minmax(0, 1fr); }
+  .part .rows > * { padding-left: 0; --from: 2.7143rem; }
+}
+@media (min-width: 1700px) {
+  .home { grid-template: "net vals store" auto "dirs dirs store" minmax(11rem, 1fr) / minmax(0, 1fr) minmax(0, 1fr) var(--side); }
+  .vitals { border-top: 0; border-left: 1px solid var(--hair); }
+  /* What belongs to the person and the network, and beside it what belongs to the machine */
+  .settings > .col:first-child { position: relative; display: grid; grid: auto-flow auto / 1fr 1fr; grid-template-rows: auto auto auto 1fr; }
+  .settings > .col:first-child::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 1px; background: var(--hair); }
+  .settings .part:nth-child(n + 4) { grid-column: 2; }
+  .settings .part:nth-child(4) { grid-row: 1; border-top: 0; }
+  .settings .part:nth-child(5) { grid-row: 2; }
+}
 @media (max-width: 1199px) {
   .two { grid-template-columns: minmax(0, 1fr); }
   .home { grid-template: "net" auto "vals" auto "store" auto "dirs" auto / minmax(0, 1fr); }
-  .col.stay { position: static; }
+  /* More than these are in Folders */
+  .folders .file:nth-child(n + 5) { display: none; }
   /* No side part for what is selected: the menu of a row has it */
   .split { grid-template-columns: minmax(0, 1fr); }
   .split > .side { display: none; }
@@ -838,9 +870,13 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
 }
 @media (min-width: 700px) and (max-width: 1199px) {
   .shell { --rail: 12rem; gap: 0 1.25rem; padding: 0 1.25rem; }
-  .two > .col:last-of-type:not(:first-child) { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-  .device { display: grid; grid-column: 1 / -1; grid-template: auto auto / 1fr 1fr; }
-  .device .facts { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
+  .two:not(.people) { grid-auto-rows: max-content; }
+  .two > :last-child:not(:first-child), .home .storage { border-left: 0; border-top: 1px solid var(--hair); }
+  .device { display: grid; grid-template: auto auto / 1fr 1fr; }
+  .device .props { grid-area: 1 / 2 / 3 / 3; align-content: center; border: 0; }
+  .file .where { display: none; }
+  .folders .first .file { --cols: 1.2858rem minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+  .folders .file .where { display: flex; }
 }
 @media (max-width: 699px) {
   /* 16 px at least: below that, iPhones zoom into every field */
@@ -860,12 +896,6 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .top:not(:has(> div:first-child > svg)) { display: grid; grid-template: minmax(2.75rem, auto) auto / minmax(0, 1fr) auto; gap: .1rem 1rem; min-height: 0; }
   .top:not(:has(> div:first-child > svg)) > div:first-child, .top:not(:has(> div:first-child > svg)) > div:first-child > div { display: contents; }
   .top:not(:has(> div:first-child > svg)) p { grid-area: 2 / 1 / 3 / 3; }
-  .at-home .top { margin: .3rem 0 1.1rem .3rem; }
-  .at-home .top > div { gap: 1.05rem; }
-  .at-home h1 { font-size: 1.75rem; }
-  .at-home .top p { font-size: 1rem; margin-top: 0; }
-  .at-home .top svg { width: 2.6rem; height: 2.6rem; }
-  .alarm { gap: .8rem; padding: .85rem .9rem .85rem 1rem; }
   .alarms { gap: .5rem; }
   .flow { grid-template: auto auto 10rem / minmax(0, 1fr); }
   .speeds { grid-auto-flow: column; justify-content: start; gap: 1.5rem; padding: .2rem 0 .3rem; }
@@ -886,14 +916,15 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .device { display: grid; grid-template-columns: 7rem 1fr; align-items: center; }
   .device .scene { padding: .9rem 0; --tall-box: 5.6rem; }
   .device .who { text-align: left; padding: 0 1rem 0 .6rem; }
-  .device .facts { display: none; }
+  .device .props { display: none; }
   .part .rows > :has(.looks), .part .rows > :has(.acts > * + *) { flex-wrap: wrap; }
   .looks { margin: .4rem 0; width: 100%; }
   .look { flex: 1; width: auto; }
-  .part .acts { margin-left: 3rem; }
-  .front { grid-template-columns: 1fr; gap: .8rem; padding: .8rem; }
-  .panel { flex-direction: row; padding: .1rem .5rem; }
-  .lamps { display: flex; gap: 1.3rem; margin: 0 auto 0 .4rem; }
+  .part .acts { margin-left: auto; }
+  .front { grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+  .tray { border: 0; border-radius: var(--R); overflow: hidden; background: var(--card); box-shadow: inset 0 0 0 1px var(--hair), inset 0 1px 0 var(--shine), var(--lift); }
+  .panel { flex-direction: row; padding: 0 .2rem; }
+  .lamps { display: flex; gap: 1.3rem; margin: 0; }
   .lamps li { grid-auto-flow: column; align-items: center; }
   .panel .low { display: none; }
   .toast.work small:not(:empty) { min-height: 2lh; white-space: normal; }
@@ -922,7 +953,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .step > :first-child { flex: 1; padding: 0; }
   .step:not(:has(.press)) > .scene { display: none; }
   .step > .scene { --tall-box: 11rem; }
-  .setup { padding: 1rem 1rem var(--below); overflow-x: clip; }
+  .setup { justify-content: flex-start; padding: 1rem 1rem var(--below); overflow-x: clip; }
   .stages { gap: 0; margin: 0 -.5rem 1.25rem; }
   .stages button { padding: 0 .55rem; font-size: .857rem; }
   .step { min-height: min(30rem, 100dvh - 9rem); }
@@ -946,12 +977,21 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.3rem; border-ra
   .file .who, .sum { display: none; }
   .first .file .who { display: block; grid-area: 2 / 2; margin: 0; }
   .pane:has(.heads)::before { content: none !important; }
-  tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); max-width: 7.8rem; min-width: 7.8rem; }
+  table { width: 100%; }
+  tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); width: 100%; max-width: 7.8rem; min-width: 7.8rem; }
   /* Three people fit, more can be pushed to the side */
   thead th + th, td { padding-inline: .05rem; }
-  thead button { width: 4rem; }
+  .signs thead button { width: 4rem; }
+  .people .sum { display: block; height: auto; border: 0; margin-top: 1rem; padding: 0; }
+  .folders .list { margin-inline: -.6rem; padding: 0; }
+  .folders .go { grid-column: 2; }
+  .folders .file .where { display: flex; grid-area: 1 / 3 / 3 / 4; }
+  .folders .where code { display: none; }
   .two > .side { display: none; }
-  .props > div { min-height: 2.75rem; font-size: 1rem; }
+  .props > div { font-size: 1rem; }
+  .props > :has(button) { min-height: 2.75rem; }
+  .may { height: 2.75rem; }
+  .keys .may { height: 1.4286rem; }
   .file .when { grid-area: 2 / 2; }
   .file .size { grid-area: 2 / 2; }
   .file .dots { display: inline-flex; grid-area: 1 / 3 / 3 / 4; }

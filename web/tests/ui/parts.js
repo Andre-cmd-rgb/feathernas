@@ -6,7 +6,7 @@ async function test() {
 	const copying = () => $('.storage').innerText.replace(/\s+/g, ' ');
 	ok(/First copy of your disks 31 % 2 hours left\. After that, one disk can fail\./.test(copying()) && !$('.safe').checkVisibility(), 'the first copy is shown with the time it needs', copying());
 	// Nothing is wrong: no sign, no card, and no praise either. A screen reader hears it
-	const calm = () => $('h1').textContent === 'Home' && !$('.top svg') && !$('main').matches('.at-home') && !all('.alarm:not(.is-info)').length && $('main p.sr')?.textContent === 'Nothing needs your attention';
+	const calm = () => $('h1').textContent === 'Home' && !$('.top svg') && !all('.alarm:not(.is-info)').length && $('main p.sr')?.textContent === 'Nothing needs your attention';
 	ok(calm() && !all('.alarm').length && !/fine|has been on/i.test($('main').innerText), 'and nothing is wrong, so nothing is said', $('main').innerText.slice(0, 200));
 	const node = $('.ring'), before = asked.length;
 	await wait(5000);
@@ -194,7 +194,7 @@ async function test() {
 	for (const p of Object.keys(PAGES)) { await go(p); if (W.scrollWidth > W.clientWidth || all('main *').some(e => e.getBoundingClientRect().right > W.clientWidth + 1 && e.checkVisibility() && !e.closest('.table'))) out.push(p); }
 	ok(!out.length, 'no page is wider than the window, also with long names', out);
 	await go('home');
-	const rows = all('.folders .rows > *'); ok(rows.length === 4 && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth), 'many folders and long names keep Home short', rows.map(r => r.getBoundingClientRect().height));
+	const rows = all('.folders .file').filter(r => r.checkVisibility()); ok(rows.length === (innerWidth < 1200 ? 4 : 8) && /All 8/.test($('.folders .head').textContent) && rows.every(r => r.getBoundingClientRect().height < 80 && r.querySelector('.sign').getBoundingClientRect().right <= innerWidth) && (phone || W.scrollHeight <= innerHeight), 'many folders and long names keep Home short', [W.scrollHeight, ...rows.map(r => r.getBoundingClientRect().height)]);
 	await go('folders'); ok($('#seek').checkVisibility() === false && $('#connect').checkVisibility(), 'eight folders need no search, and a button says how to get there'); if (phone) ok(W.scrollHeight <= innerHeight && $('#files').scrollHeight <= $('#files').clientHeight + 1, 'on a phone they fit', [W.scrollHeight, $('#files').scrollHeight, $('#files').clientHeight]);
 	nas.state.conf.shares = Array.from({ length: 30 }, (_, i) => ({ ...photos, name: 'Folder ' + i, access: { robin: 'write' } })); nas.live.rev = '6b'; await wait(2500);
 	const field = $('.seek').getBoundingClientRect(); ok(field.left > 0 && field.width > 150 && field.right < $('#add-folder').getBoundingClientRect().left && inWindow($('#add-folder')), 'the search stands beside the button', [field.left, field.right]);
@@ -203,13 +203,13 @@ async function test() {
 
 	nas.state.conf.shares = [photos]; nas.live.rev = '7'; await go('people'); await wait(2500);
 	ok(phone || W.scrollHeight <= innerHeight, 'a short page does not scroll', [W.scrollHeight, innerHeight]);
-	// Nothing grows with the window: the graph is small on every screen, and a large one shows more background
+	// Nothing grows with the window: the graph is small on every screen, and a large one has more room for the list
 	await go('home'); const rem = parseFloat(getComputedStyle(W).fontSize), plot = $('#net').clientHeight, whole = $('main').getBoundingClientRect(), left = $('.rail').getBoundingClientRect().left;
 	ok(plot > 9 * rem && plot < 13 * rem && near($('.ring').getBoundingClientRect().height, 5.1 * rem), 'the graph and the rings have their size on every screen', [plot / rem, $('.ring').getBoundingClientRect().height / rem]);
-	if (innerWidth >= 1700) ok(W.scrollHeight <= innerHeight && whole.width <= 83 * rem + 1 && all('main p, main small').every(e => e.getBoundingClientRect().width < 1000), 'on a large screen the page keeps its size', [whole.width / rem, left]);
-	// But the files get all of it, down to the lower edge, and the menu stays where it is on every page
+	if (innerWidth >= 1700) ok($('.vitals').getBoundingClientRect().top === $('.flow').getBoundingClientRect().top, 'on a large screen the rings stand beside the graph', [whole.width / rem, left]);
+	// Every page is one surface down to the lower edge, and the menu stays where it is
 	if (!phone) {
-		const menu = []; for (const p of Object.keys(PAGES)) { await go(p); menu.push($('.rail').getBoundingClientRect().left); } ok(new Set(menu).size === 1 && menu[0] < 2 * rem, 'the menu is at the left edge on every page', menu);
+		const menu = [], short = []; for (const p of Object.keys(PAGES)) { await go(p); menu.push($('.rail').getBoundingClientRect().left); const r = $('.two, .split').getBoundingClientRect(); if (innerWidth - r.right > 45 || innerHeight - r.bottom > 45) short.push([p, r.right, r.bottom]); } ok(!short.length, 'every page fills the window', short); ok(new Set(menu).size === 1 && menu[0] < 2 * rem, 'the menu is at the left edge on every page', menu);
 		nas.files = () => [{ can: 'write', bin: true, free: 5e11, rights: { own: false, from: '', access: {}, shut: {}, rules: null, unknown: 0 } }, ['d', 'Old', 1798106400, 0], ['f', 'a.jpg', 1798106400, 5], { ok: true }];
 		for (const p of ['folders', 'folders/Photos']) { await go(p); await wait(300); const card = $('.pane').getBoundingClientRect(), end = $('.files').getBoundingClientRect().right, row = $('.file[role=option]'), size = row.querySelector('.size') || row.querySelector('.who'); ok(innerWidth - end < 45 && innerHeight - card.bottom < 45 && W.scrollHeight <= innerHeight, p + ' fills the window and does not scroll', [innerWidth - end, innerHeight - card.bottom, W.scrollHeight]); ok(size.getBoundingClientRect().left - row.querySelector('b').getBoundingClientRect().left < 80 * rem, p + ': what belongs together stands together', size.getBoundingClientRect().left); }
 	}
