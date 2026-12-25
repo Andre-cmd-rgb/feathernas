@@ -1282,8 +1282,8 @@ function storage() {
   });
   return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
 }
-// When a stick is copied: [what the NAS stores, in the settings, what it means]. The button on the front always works, as the one here
-const USB = [['plugged', 'As soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.'], ['button', 'Only with the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.']];
+// When a stick is copied: [what the NAS stores, the choice, what it means, in the Settings: short, or a phone has no room for the title]. The button on the front always works, as the one here
+const USB = [['plugged', 'As soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.', 'By itself'], ['button', 'Only with the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.', 'By button']];
 const usbNow = () => USB.find(u => u[0] === conf?.conf?.usb) || USB[0];
 function sticks() {
   const all = (conf?.disks || []).filter(d => d.usb && d.bytes), last = conf?.usb, self = usbNow()[0] === 'plugged';
@@ -2444,7 +2444,7 @@ function settings() {
       c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress)),
 
     section('USB sticks',
-      entry('usb', 'usb-when', 'Copy a stick to the NAS', 'Only what is new on it', usbNow()[1], changeUsb)),
+      entry('usb', 'usb-when', 'Copy a stick to the NAS', 'Only what is new on it', usbNow()[3], changeUsb)),
 
     section('Updates',
       u.version && line(pic('newer'), h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
