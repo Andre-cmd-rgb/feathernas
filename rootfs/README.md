@@ -58,7 +58,7 @@ disks' own timers are ignored by some models and restarted by every SMART query.
 while a disk is awake.
 
 **Mirror halves are never merged after they were used separately.** Each half records whether it ran alone. If
-both did, the one used most is started, the other stays untouched and a person decides.
+both did, the one used last is started, the other stays untouched and a person decides.
 
 **No connection tracking in the firewall.** It would cost CPU time on every packet. The rules let in new
 connections only on the ports in use and only from private addresses.
