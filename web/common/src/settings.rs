@@ -88,7 +88,8 @@ impl Net {
         let bad = "That is not a complete address. Example: 192.168.1.20/24";
         let (a, p) = address.split_once('/').ok_or(bad)?;
         let address: Ipv4Addr = a.parse().map_err(|_| bad)?;
-        let prefix: u8 = p.parse().ok().filter(|p| (8..=30).contains(p) && *p != 31).ok_or(bad)?;
+        let length = "The length of the network part is a number from 8 to 30. At almost every home it is 24.";
+        let prefix: u8 = p.parse().ok().filter(|p| (8..=30).contains(p)).ok_or(length)?;
         let opt = |s: &str| if s == "-" { Ok(None) } else { s.parse::<Ipv4Addr>().map(Some) };
         let gateway = opt(gateway).map_err(|_| "The router address is not right.")?;
         let dns = opt(dns).map_err(|_| "The name server address is not right.")?;
@@ -103,7 +104,10 @@ impl Net {
             return Err("That address is reserved in its network. Choose another last number.".into());
         }
         if let Some(g) = gateway {
-            if u32::from(g) & mask != n & mask || g == address {
+            if g == address {
+                return Err("The router has an address of its own. It cannot be that of the NAS.".into());
+            }
+            if u32::from(g) & mask != n & mask {
                 return Err("The router must be in the same network as the NAS.".into());
             }
         }
@@ -187,5 +191,8 @@ mod tests {
         ] {
             assert!(Net::fixed(a, g, d).is_err(), "{a} {g} {d}");
         }
+        // It names the field that is wrong
+        assert!(Net::fixed("192.168.1.20/99", "-", "-").unwrap_err().contains("length"));
+        assert!(Net::fixed("192.168.1.20/24", "192.168.1.20", "-").unwrap_err().contains("of its own"));
     }
 }
