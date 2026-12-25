@@ -5,6 +5,7 @@ Runs without root. Nothing leaves the emulator: QEMU's user network only passes 
 (restrict=on), and the other computers on the cable are raw Ethernet frames made in this file. In
 particular the address 169.254.100.100 of the emulated NAS is never contacted through the real network.
 """
+import gzip
 import hashlib
 import io
 import itertools
@@ -63,7 +64,8 @@ def mark(mac=MAC):
 def settings_block(files, number=1, owner=None):
     """files: {path: (content, mode)}. owner: the mark, None as in version 2026.12.24.4"""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as t:
+    # Without the time of now: the same files on both disks are the same block, as after an installation
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as z, tarfile.open(fileobj=z, mode="w", format=tarfile.USTAR_FORMAT) as t:
         for path, (content, mode) in files.items():
             i = tarfile.TarInfo(path)
             i.size, i.mode = len(content), mode

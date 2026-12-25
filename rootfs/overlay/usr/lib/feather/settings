@@ -229,7 +229,9 @@ load() {
 				(umask 022; mkdir -p "/$(dirname "$f")")
 				if [ -d "$tmp/files/$f" ]; then cp -a "$tmp/files/$f/." "/$f/"; else cp -a "$tmp/files/$f" "/$f"; fi
 			done
-			cat /etc/feather/stored-before >> $run/settings.known 2> /dev/null
+			# The oldest first, because "save" keeps the last 100
+			cat /etc/feather/stored-before $run/settings.known 2> /dev/null | awk '{ at[$0] = NR; line[NR] = $0 } END { for (i = 1; i <= NR; i++) if (at[line[i]] == i) print line[i] }' > $tmp/known
+			mv $tmp/known $run/settings.known
 			rm -f /etc/feather/stored-before
 			state=loaded
 			# Without a mark yet: not "stored", so the next save adds it. The same if one of our places has only older ones: it

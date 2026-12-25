@@ -388,6 +388,19 @@ def two_disks():
     n.bays("sda", "sdb")
     check("  for twelve starts", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n), n.read("etc/feather/stored-before")), ("loaded", 0, [b"more 11"] * 2, "", None))
     n.close()
+    n = Nas("qts", 2)                                   # a NAS whose list is full
+    first = block(1798000100, dict(ADMIN, **{"etc/feather/value": b"full", "etc/feather/stored-before": "".join("%d %021x\n" % (1798000000 + i, i) for i in range(100)).encode()}))
+    n.put("sda", 0, first)
+    n.put("sdb", 0, first)
+    n.bays("sda")
+    for i in range(3):
+        n.restart()
+        n.set("more %d" % i)
+    n.bays("sda", "sdb")
+    check("  with a full list", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n)), ("loaded", 0, [b"more 2"] * 2, ""))
+    lines = n.blocks("sda")[-1][2]["etc/feather/stored-before"].splitlines()
+    check("  which stays short, the newest last", (len(lines), lines == sorted(set(lines))), (100, True))
+    n.close()
     n = ready("qts", 2)                                 # cannot be read back, although it is there
     n.power(bad=["sda", "sdb"])
     n.set("two")
