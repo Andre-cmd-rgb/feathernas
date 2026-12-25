@@ -72,6 +72,13 @@ jobs:
       - name: Tool for disks, signatures and USB sticks
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks.sh "Tool for disks, signatures and USB sticks" tool
+      - name: Two halves of a mirror, every order of events
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: 5
+        run: |
+          command -v busybox > /dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends busybox-static > /dev/null; }
+          bash .github/scripts/checks.sh "Two halves of a mirror" halves
 
   # The same source, patches and settings give the same kernel: once is enough. A job of its own, so that a new one does not wait
   # for the other checks
