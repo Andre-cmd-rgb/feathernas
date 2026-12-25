@@ -2070,7 +2070,7 @@ const askTaken = (item, more, bin) => new Promise(done => {
   const d = dialog('There is already ' + safe(item.name) + (item.dir === F.path ? '' : ' in ' + safe(item.dir.at(-1))), shut => {
     const all = more > 0 && toggle(more > 1 ? 'The same for the other ' + num(more, 0) : 'The same for the other one', more > 1 && 'Everything that is there already');
     const go = (text, how, cls) => button(text, () => { done([how, !!all && all.input.checked]); shut(); }, cls);
-    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).toLowerCase() + '.'),
+    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).replace(/^[TY]/, c => c.toLowerCase()) + '.'),
       h('p', { class: 'soft' }, item.folder ? 'The other one is a folder, so it cannot be replaced.' : bin ? 'If you replace it, the old one goes to the recycle bin.' : 'If you replace it, the old one is gone for good. This folder has no recycle bin.'), all),
       h('div', { class: 'foot' }, go('Skip', 'skip'), !item.folder && go('Replace', bin ? 'replace' : 'gone', bin ? '' : 'bad'), go('Keep both', 'both', 'main'))];
   });
