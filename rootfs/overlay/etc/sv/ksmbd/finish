@@ -17,6 +17,11 @@ if [ "${1:-0}" = 1 ]; then
 else
 	rm -f $again
 fi
-# After a crash the kernel side is still busy with the old process
-ksmbd.control --shutdown > $log 2>&1
+# After a crash the kernel side is still busy with the old process. "ksmbd.control --shutdown" would tell it to let go, but calls it an
+# error that mountd has ended already, as it always has here. If the kernel waits for a new one anyway ("startup"), it is not told: it
+# writes a line each time, and a file server that cannot start would push everything else out of the log
+{
+	read -r _ state _ < /sys/class/ksmbd-control/stats
+	[ "${state:-}" = startup ] || printf hard > /sys/class/ksmbd-control/kill_server
+} 2> $log
 sleep $pause
