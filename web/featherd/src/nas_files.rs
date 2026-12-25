@@ -110,7 +110,7 @@ impl NasFiles {
         })
     }
 
-    /// Puts a finished download into its folder. The answer is its number on the disk, and the name that it got there
+    /// One step of putting a finished download into its folder. The answer is its number on the disk, and the name that it got there
     pub fn place(&self, a: &Ask) -> Res<(u64, Vec<u8>)> {
         let b = self.simple(a)?;
         let (n, name) = b.split_first_chunk().ok_or(AWAY)?;
