@@ -96,6 +96,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   that was behind, updates do not shorten the 30 days.
 - If another device got the first login during the setup, press the copy button five times quickly. The login is deleted, and you
   can choose yours. Accounts, access to the folders and the settings are then as they were before that login. No file is touched.
+- **The NAS looks for its settings on both disks**, and the newest win. If they are lost, it says so, and that your files are still there. It
+  no longer looks like a new NAS that offers to erase the disks: that needs the words ERASE MY FILES then.
+- `settings forget` over SSH is a clean start: no login, people, folders or keys after the next restart. The files on the disks stay.
+- If the two disks have different settings because each was used alone, the last change wins, and the page says so.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If the cable was loose for a moment, the NAS keeps its address and copies go on, also while the router is off, after the router was
   restarted, or if there are two routers. Plugged straight into a PC, it also stays there.

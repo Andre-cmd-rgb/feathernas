@@ -40,8 +40,15 @@ They are stored as a block of 64 KB: 512 bytes
 
 **Nobody tells the system where its settings are.** It looks in all these places at every start, whatever has started it, and the highest valid
 number with our mark wins. A place that has older ones, because of a power cut or because it was not there, gets the newest at the next `save`, and
-every start calls that. The number goes on by one with each change. A NAS without any settings begins with the time in seconds, so a disk from an
-earlier life of the same NAS, which has the same mark, can never win when it comes back.
+every start calls that. The number is the time in seconds, or one more than the last one if the clock is not set or is behind. So if each of two disks was
+used alone for a while, the last change wins, and a disk from an earlier life of the same NAS, which has the same mark, does not win when it comes back.
+
+**Nothing is overwritten without a word:**
+- `/run/feather/settings.known` has the first line of every block that this start has loaded or written. If a disk of ours has something else and older,
+  it gets the newest settings, and the page says so: `/etc/feather/notes/settings-<disk>`, until somebody has read it.
+- A disk that comes after the start and has a **higher** number is not written, and nothing is stored until the restart: alert `settings-late`.
+- `FEATHER2` and higher are for formats of later versions. This version does not read them, does not write over them, and says so: alert
+  `settings-newer`. Only `take` and `forget` go over them, because then a person has decided.
 
 `/run/feather/settings` says how the start went:
 
@@ -49,7 +56,7 @@ earlier life of the same NAS, which has the same mark, can never win when it com
 |---|---|
 | `loaded` | settings found and in use |
 | `new` | a place for them, and nothing of ours: first start, or the start after `settings forget` |
-| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the next start: as long as it is there, the page says that the files are still on the disks, and the helper erases disks with our data only after the words ERASE MY FILES |
+| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block, a block of a newer version or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the first start after the disks are in use again or the setup is finished (`/etc/feather/lost` remembers it over a restart): as long as it is there, the page says that the files are still on the disks, and the helper erases disks with our data only after the words ERASE MY FILES |
 | `nowhere` | no place to store them yet: changes are lost at a restart until the disks are set up |
 | `forgotten` | `settings forget` was called. Nothing is stored any more, restart the NAS |
 
