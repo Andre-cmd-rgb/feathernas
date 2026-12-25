@@ -3416,7 +3416,26 @@ def moving(s):
     note("Into another network while the old lease still runs", arrives(n, *other, replug(n, [router])))
     check(not near.who_has(*home), "the address of the old network is still there")
     # The lease still runs, so the address stays as well. A PC without a router only has 169.254...
-    note("From the router straight to a PC", arrives(n, *pc, replug(n, [])))
+    since = replug(n, [])
+    check(n.wait(lambda: near.who_has(*pc, 1), 60, 0), "no address for a PC")
+    note("From the router straight to a PC", f"{time.time() - since:.0f} s")
+    # The name service is started anew just now. Before its first word nobody would hear the question
+    start = len(near.udp)
+    check(n.wait(lambda: any(u[1] == 5353 for u in near.udp[start:]), 20, 0.1), "the name service says nothing")
+    # The PC asks once and then only listens. The name service repeats what it has said, in the first seconds and again before the 120 s
+    # of an answer are over, and each time the PC forgets every address that is not there again
+    start, heard = len(near.udp), []
+    ask_name(near, pc[1])
+    for second in range(130):
+        time.sleep(1)
+        new = [[x for x in (pc[0], other[0]) if emu.ip4(x) in a] for a in name_answers(near, start)]
+        heard += [(second + 1, x) for x in new[len(heard):]]
+    heard = [(when, x) for when, x in heard if x]
+    first = next((i for i, (_, x) in enumerate(heard) if pc[0] in x), None)
+    check(first is not None and heard[first][0] <= 5, f"no answer with the address for a PC: {heard}")
+    check(any(when < 15 for when, _ in heard[first + 1:]) and heard[-1][0] > 100, f"nothing was repeated, this test proves nothing: {heard}")
+    check(all(pc[0] in x for _, x in heard[first:]), f"asked once, then the PC loses the address again: {heard}")
+    arrives(n, *pc, since)
     # A PC that asks again says what it knows: the address of the router, from before or from the first seconds here. That is no
     # reason to keep quiet about the one that it can reach. If it knows both, nobody has to say anything
     start = len(near.udp)
@@ -3450,6 +3469,7 @@ def moving(s):
     start = len(near.udp)
     ask_name(near, home[1])
     check(n.wait(lambda: name_answers(near, start), 5, 0.2), "no answer for a PC in the normal network")
+    time.sleep(10)
     check(not any(emu.ip4(pc[0]) in a for a in name_answers(near, start)), "a PC in the normal network gets 169.254.100.100")
     n.sh("ip addr del 169.254.100.100/16 dev eth0; sv restart mdns")
     left = n.sh("ip route; cat /etc/resolv.conf")
