@@ -67,7 +67,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), tidy (the daily tidying of the recycle bins, now), status publish, people apply";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -91,6 +91,10 @@ fn main() -> ExitCode {
         ["files"] => files::run(&env),
         #[cfg(target_os = "linux")]
         ["files", "ping"] => files::ping(&env),
+        ["tidy"] => {
+            ops::tidy_bins(&env);
+            Ok(String::new())
+        }
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["people", "apply"] => ops::start_people(&env),
         ["admin", "code"] => ops::admin_code(&env),
