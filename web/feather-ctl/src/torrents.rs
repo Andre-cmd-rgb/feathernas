@@ -242,9 +242,10 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
         })?,
         Do::Gone { id } => change(env, id, |e| {
             if matches!(e.stage, Stage::Taken | Stage::Ready) {
-                (e.stage, e.ino, e.dir, e.gone) = (Stage::Taken, 0, 0, true);
+                (e.stage, e.ino, e.dir, e.gone, e.kept) = (Stage::Taken, 0, 0, true, false);
             }
         })?,
+        Do::Kept { id, on } => change(env, id, |e| e.kept = *on && e.stage == Stage::Ready)?,
         // Where it really is, also if somebody has chosen another folder in the meantime
         Do::Placed { id, size, ino, name, share, path } => change(env, id, |e| {
             (e.stage, e.place, e.size, e.finished) = (Stage::Ready, name.clone(), *size, now());

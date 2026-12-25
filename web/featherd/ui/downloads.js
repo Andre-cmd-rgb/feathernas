@@ -250,14 +250,16 @@
     checking: d => ['disks', 'Is compared with what is on the disk: ' + Math.floor(d.percent) + ' %'],
     moving: () => ['folders', 'Goes into its folder'],
     shared: d => ['check', 'Ready. ' + part(d.given || 0, d.size) + ' given back' + (d.until ? ', for ' + span(Math.max(60, d.until - Date.now() / 1000)) + ' at most' : '')],
-    ready: d => ['check', 'Ready' + (d.finished ? ', ' + when(d.finished).replace(/^[TY]/, c => c.toLowerCase()) : '')],
+    ready: d => d.error ? ['disks', d.error] : ['check', 'Ready' + (d.finished ? ', ' + when(d.finished).replace(/^[TY]/, c => c.toLowerCase()) : '')],
     problem: d => ['close', d.error || 'Something is wrong with it.'],
   };
   function row(id) {
     const sign = h('span', { class: 'dir' }), name = h('b'), text = h('small', { class: 'says' }), fast = h('p', { class: 'speed' }), bar = meter(''), folder = h('span');
     let d, was = '';
     const finished = () => ['ready', 'shared'].includes(d.state);
-    const stop = button('', () => just(['paused', 'problem'].includes(d.state) ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
+    // The NAS keeps a copy of its own, because the owner has renamed or moved something of it
+    const second = () => d.state === 'ready' && !!d.error;
+    const stop = button('', () => second() ? free(d) : just(['paused', 'problem'].includes(d.state) ? 'go' : 'pause', { id }), 'sign', { id: 'stop-' + id }), gone = button(pic('bin'), () => { remove(d); }, 'sign', { id: 'gone-' + id });
     const place = button([pic('folders', 'fold'), folder], () => { finished() ? visit([d.share, ...split(d.path)]) : picker([d.share, d.path], async ([share, ...path]) => { const r = await order('folder', { id, share, path: path.join('/') }); return r.ok ? '' : r.text; }); }, '', { id: 'place-' + id });
     const el = h('div', { class: 'load' }, sign, h('div', { class: 'grow' }, name, text), bar, fast, place, h('div', { class: 'near' }, stop, gone));
     for (const b of [stop, gone, place]) b.tabIndex = -1;
@@ -268,15 +270,15 @@
       const [p, t, still] = waits ? ['before', 'Waits' + (d.have ? ' at ' + part(d.have, d.size) : ''), true] : (SAYS[d.state] || SAYS.problem)(d);
       // Where it goes is only said if it is another folder than usual
       const other = d.share !== loads.set.share || d.path !== loads.set.path;
-      const key = [d.state, p, title, d.share, d.path, other, stuck, takes(), works()].join('\n');
+      const key = [d.state, d.error, p, title, d.share, d.path, other, stuck, takes(), works()].join('\n');
       if (key !== was) {
         was = key;
         fill(sign, pic(p));
         name.textContent = title;
         bar.setAttribute('aria-label', title);
         el.className = 'load' + (finished() ? ' done' : '') + (still ? ' still' : '') + (bad ? ' trouble' : '');
-        const [act, says] = { paused: ['play', 'Go on with '], problem: ['again', 'Try again with '] }[d.state] || ['pause', 'Pause '];
-        stop.hidden = !works() || !['looking', 'loading', 'waiting', 'paused', 'problem'].includes(d.state);
+        const [act, says] = { paused: ['play', 'Go on with '], problem: ['again', 'Try again with '], ready: ['close', 'Delete the second copy of '] }[d.state] || ['pause', 'Pause '];
+        stop.hidden = !works() || !second() && !['looking', 'loading', 'waiting', 'paused', 'problem'].includes(d.state);
         fill(stop, pic(act));
         stop.setAttribute('aria-label', says + title);
         gone.setAttribute('aria-label', 'Remove ' + title);
@@ -294,13 +296,22 @@
     };
     return el;
   }
+  const free = d => dialog('Delete the second copy of ' + safe(d.name) + '?', shut => form(h('div', { class: 'body' },
+    h('p', {}, 'The NAS has kept ' + bytes(d.size) + ' for itself, because some of the files are not where they were, or have another name. Look into your folder first: is there all that you want? Then this copy only takes space.')), windowFoot(shut, submit('Delete', 'danger')), async () => {
+    const r = await order('free', { id: d.id });
+    if (!r.ok) return r.text;
+    shut();
+  }), '.foot .btn');
   // A half one is always gone. Of a ready one, the files can stay
   const remove = d => {
+    let sure = false;
     const ready = ['ready', 'shared'].includes(d.state), files = h('input', { type: 'checkbox', role: 'switch' });
     dialog('Remove ' + safe(d.name) + '?', shut => form(h('div', { class: 'body' }, ready ? [h('p', {}, 'It is taken off this list' + (d.state === 'shared' ? ', and is no longer shared with others.' : '.')),
       h('label', { class: 'row' }, h('span', {}, h('b', {}, 'Its files as well'), h('small', {}, bytes(d.size) + ' go into the recycle bin' + (d.files > 1 ? ', also what you have put into this folder yourself' : ''))), files)]
-      : h('p', {}, d.have ? 'It is not ready yet. The ' + bytes(d.have) + ' that are loaded are gone then.' : 'It has not begun yet.')), windowFoot(shut, submit('Remove', ready || !d.have ? 'main' : 'danger')), async () => {
-      const r = await order('remove', { id: d.id, files: ready && !files.checked ? 'no' : 'yes' });
+      : h('p', {}, !d.have ? 'It has not begun yet.' : d.have >= d.size ? 'It is not in its folder. All ' + bytes(d.have) + ' that the NAS has loaded are gone then.' : 'It is not ready yet. The ' + bytes(d.have) + ' that are loaded are gone then.')), windowFoot(shut, submit('Remove', ready || !d.have ? 'main' : 'danger')), async () => {
+      const r = await order('remove', { id: d.id, files: ready && !files.checked ? 'no' : 'yes', ...(sure ? { sure: 'yes' } : {}) });
+      // It may be the last copy. The same button once more, with another word, is the answer
+      if (r.ask) { sure = true; const b = document.querySelector('dialog .foot [type=submit]'); if (b) { b.textContent = 'Remove anyway'; b.className = 'btn danger'; } }
       if (!r.ok) return r.text;
       shut();
       // Its row is gone, so go on at the next one
