@@ -39,7 +39,7 @@ KINDS = [
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|qts|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
-    ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
+    ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
     ("page", r"web/featherd/(ui/|build\.rs$)"),
@@ -63,6 +63,9 @@ CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
+# These wait in real time or do one thing very often. On try/ they get a run of their own (long.yml), which a new push does not end.
+# On main and in a release they are in the same run as all others
+LONG = {"way_back", "fifteen_minutes", "idle", "idle_new", "many_files", "sleep"}
 TESTS = {
     "no_disks": (125, "boot settings network web start"),
     "built_in_key": (43, "settings"),
@@ -218,7 +221,7 @@ def keys():
         about, path = line.split("\t", 1)
         files.setdefault(kind(path), []).append(f"{about} {path}")
     # The container has the emulator and the tools of the tests
-    boxes = sorted(set(re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, ".github/workflows/image.yml"), encoding="utf-8").read())))
+    boxes = sorted({box for name in ("image", "long") for box in re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, f".github/workflows/{name}.yml"), encoding="utf-8").read())})
     # What starts and judges the tests, in tests.py: main() and all that it uses. The names of tests in there are only names
     runner = code_of("main", {n: part for n, part in parts.items() if n not in tests})
     if "def main(" not in runner:
@@ -294,9 +297,15 @@ def plan(out, sources):
             p["unchanged"][name] = before
         else:
             chosen.append(name)
+    # name -> the run that does it now, or nothing if it has to be started
+    p["long"] = {}
+    if not everything:
+        now = {tuple(x.split(":", 2)[:2]): x.split(":", 2)[2] for x in os.environ.get("LONG_RUNNING", "").split()}
+        p["long"] = {n: now.get((n, want[n][:8]), "") for n in chosen if n in LONG}
+        chosen = [n for n in chosen if n not in LONG]
     p["apart"] = [n for n in chosen if n in APART]
-    p["seconds"] = {n: seconds(n, known) for n in chosen}
-    p["rank"] = ranks(chosen)
+    p["seconds"] = {n: seconds(n, known) for n in [*chosen, *p["long"]]}
+    p["rank"] = ranks([*chosen, *p["long"]])
     mine = sorted((n for n in chosen if n not in APART), key=lambda n: (p["rank"][n], -p["seconds"][n]))
     # What may be red first (see ranks), then the longest, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
     total = sum(p["seconds"][n] for n in mine)
@@ -309,14 +318,16 @@ def plan(out, sources):
     p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged")
+    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
+    for name, url in p["long"].items():
+        print(f"  long       {name}" + (f", runs already: {url}" if url else ""))
     for name in chosen:
         print(f"  run        {name}" + (", first: " + ("red the last time", "other code than on main")[p["rank"][name]] if p["rank"][name] < 2 else ""))
     for name, r in p["unchanged"].items():
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\n")
+            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\n")
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
@@ -336,7 +347,7 @@ def run(p, job, image, work, out):
         with open(p, encoding="utf-8") as f:
             p = json.load(f)
     image, work, out = os.path.abspath(image), os.path.abspath(work), os.path.abspath(out)
-    names = p["apart"] if job == "apart" else p["jobs"][job]
+    names = p["apart"] if job == "apart" else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
     out, width = os.path.join(out, job), lanes()
     print(f"{len(names)} tests, {width} at a time", flush=True)
     os.makedirs(out, exist_ok=True)
@@ -438,20 +449,41 @@ def ast_attributes(source):
 
 # --- One report ---
 
+def results(p, folder, results_file):
+    """All results that came, and for the next runs a file with what has passed. A test that skips something has not passed"""
+    done, passed = {}, {n: list(r) for n, r in p["known"].items()}
+    for path in glob.glob(os.path.join(folder, "*", "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                done.update({r["name"]: r for r in json.load(f)})
+        except ValueError as e:  # half a file, from a run that was ended
+            print(f"{path}: {e}", file=sys.stderr)
+    for name, r in done.items():
+        if r["ok"] and not any("SKIPPED" in str(v) for _, v in r["notes"]):
+            passed[name] = [{"key": p["keys"][name], "run": os.environ.get("GITHUB_RUN_ID", p["run"]), "commit": p["commit"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
+    with open(results_file, "w", encoding="utf-8") as f:
+        json.dump({"commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
+    return done
+
+
+def keep(plan_file, folder, results_file):
+    """For a run of long tests: only the results, there is no report"""
+    with open(plan_file, encoding="utf-8") as f:
+        p = json.load(f)
+    done = results(p, folder, results_file)
+    print(f"{len(done)} results kept")
+
+
 def report(plan_file, folder, report_file, results_file):
     with open(plan_file, encoding="utf-8") as f:
         p = json.load(f)
-    done = {}
-    for path in glob.glob(os.path.join(folder, "*", "*.json")):
-        with open(path, encoding="utf-8") as f:
-            done.update({r["name"]: r for r in json.load(f)})
+    done = results(p, folder, results_file)
 
     def cell(x):
         return str(x).replace("|", "\\|").replace("\n", " / ")
 
     link = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', 'Andre-cmd-rgb/feathernas')}/actions/runs/"
-    failed, untested, unchanged, ok, notes = [], [], [], [], []
-    passed = {n: list(r) for n, r in p["known"].items()}
+    failed, untested, unchanged, ok, still, notes = [], [], [], [], [], []
     for name, title in p["titles"].items():
         t = cell(title)
         r = done.get(name)
@@ -467,7 +499,6 @@ def report(plan_file, folder, report_file, results_file):
                 untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
             else:
                 ok.append(f"| {t} | ok | {r['seconds']} s |")
-                passed[name] = [{"key": p["keys"][name], "run": p["run"], "commit": p["commit"], "seconds": r["seconds"]}, *passed.get(name, [])][:4]
         elif name in p["same"]:
             s = p["same"][name]
             status.passed(name)
@@ -475,6 +506,8 @@ def report(plan_file, folder, report_file, results_file):
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
             unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
+        elif name in p["long"] and (p["long"][name] or os.environ.get("LONG_URL")):
+            still.append(f"| {t} | **still running** in [a run of its own]({p['long'][name] or os.environ['LONG_URL']}) | |")
         elif name in p["needs"]:
             untested.append(f"| {t} | **not tested**, needs a second image ({p['needs'][name]}) | |")
         else:
@@ -484,26 +517,25 @@ def report(plan_file, folder, report_file, results_file):
     result += f", {len(failed)} failed" if failed else ""
     result += f", {len(untested)} not tested" if untested else ""
     result += f", {len(unchanged)} not tested because nothing changed for them" if unchanged else ""
+    result += f", **{len(still)} long ones still running**: {os.environ.get('LONG_URL') or next(iter(p['long'].values()))}" if still else ""
     image = os.environ.get("IMAGE_NAME", "")
     out = ["# Emulator test report", "", f"Image: `{image}`, commit {p['commit'][:7]}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
            "QEMU `versatilepb` (ARM926, 256 MB). **Times and memory are emulator numbers.** They say nothing about the",
            "speed of the NAS. Board chips (Marvell SATA, network, crypto, clock, real fan) are not emulated.", "",
-           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, "",
+           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *still, *ok, *unchanged, "",
            "## Measured along the way", "", "| What | Value |", "|---|---|", *(f"| {cell(k)} | {cell(v)} |" for k, v in notes)]
     sizes = next(iter(glob.glob(os.path.join(os.path.dirname(report_file), "sizes.txt"))), None)
     if sizes:
         out += ["", "## Sizes in bytes", "", "```", open(sizes, encoding="utf-8").read().rstrip(), "```"]
     with open(report_file, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out) + "\n")
-    with open(results_file, "w", encoding="utf-8") as f:
-        json.dump({"commit": p["commit"], "run": p["run"], "passed": passed}, f, indent=1)
     print(result)
     sys.exit(bool(failed))
 
 
 def check():
     tests = set(functions()[1])
-    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH) - tests)]
+    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH | LONG) - tests)]
     print("\n".join(wrong) or f"{len(tests)} tests, all in the table")
     sys.exit(bool(wrong))
 
@@ -518,6 +550,8 @@ if __name__ == "__main__":
         some(*args[:3], args[3:])
     elif what == "report" and len(args) == 4:
         report(*args)
+    elif what == "keep" and len(args) == 3:
+        keep(*args)
     elif what == "check":
         check()
     else:
