@@ -1068,10 +1068,13 @@ pub fn asked_by_button(env: &Env) -> Res<String> {
         return later();
     }
     let Ok(_lock) = env.lock() else { return later() };
-    // Somebody else may have done it while we waited. Or five presses have deleted the login meanwhile: then nothing is copied, as a copy
-    // makes a folder, and all has to be as it was before
-    if !env.has(PRESS) || !env.has(ADMIN) {
+    // Five presses have deleted the login meanwhile: then nothing is copied, as a copy makes a folder, and all has to be as it was before
+    if !env.has(ADMIN) {
         forget_press(env);
+        return Ok(String::new());
+    }
+    // Somebody else has done it while we waited. That copy still needs what was wrong before it
+    if !env.has(PRESS) {
         return Ok(String::new());
     }
     let _ = fs::remove_file(env.path(PRESS));
@@ -1376,11 +1379,18 @@ fn and_keep(env: &Env, r: Res<String>) -> Res<String> {
 /// The image's `usb-copy` does the work. We make sure that the copies land in a folder that only the
 /// owner can open, and show the progress. `alone`: nobody has asked for it, only the sticks that are new
 fn usb_copy(env: &Env, alone: bool) -> Res<String> {
+    let cannot = |why: &str| {
+        // The press that it belonged to ends here. It must not wait for some good copy later
+        if !alone {
+            let _ = fs::remove_file(env.path(BEFORE));
+        }
+        Err(format!("{why}{NOT_YET}").into())
+    };
     if env.tool("usb-copy").is_none() {
-        return Err("This system cannot copy USB sticks. Do not empty the stick yet.".into());
+        return cannot("This system cannot copy USB sticks.");
     }
     if !env.is_mounted(DATA[0]) {
-        return Err("The disks are not ready yet, so nothing was copied. Do not empty the stick yet.".into());
+        return cannot("The disks are not ready yet, so nothing was copied.");
     }
     let copies = format!("{}/{COPIES}", DATA[0]);
     // By its place on the disk: the folder may have got another name

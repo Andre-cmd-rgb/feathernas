@@ -1735,6 +1735,33 @@ mod with_programs {
         assert_eq!(ops::plugged(&t.0).unwrap(), "Nothing new on K. You can take it out.");
     }
 
+    /// What was wrong with the copy before a press belongs to the copy that this press starts: no other call takes it away, and it goes with that
+    #[test]
+    fn what_was_wrong_before_stays_with_its_press() {
+        let t = Tree::new("before");
+        t.tool("/usr/sbin/ksmbd.adduser", FAKE_ADDUSER);
+        t.tool("/usr/lib/feather/usb-copy", "true");
+        push_button(&t).unwrap();
+        t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
+        let (press, before) = ("/run/feather/usb-press", "/run/feather/usb-before");
+        // Two at once, a second press or the look every half minute: the other one has the press already, and its copy is running
+        t.put(press, "");
+        t.put(before, "A was pulled out too early. Do not empty the stick yet.");
+        let lock = t.0.lock().unwrap();
+        let env = t.0.clone();
+        let second = std::thread::spawn(move || ops::asked_by_button(&env).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        fs::remove_file(t.0.path(press)).unwrap();
+        drop(lock);
+        assert_eq!(second.join().unwrap(), "");
+        assert!(t.0.has(before), "the copy that is running needs it at its end");
+        // The copy cannot even begin
+        t.put(press, "");
+        t.put("/proc/self/mountinfo", "");
+        assert!(ops::asked_by_button(&t.0).unwrap_err().contains("not ready yet"));
+        assert!(!t.0.has(before) && !t.0.has(press), "the next good copy would say an old sentence");
+    }
+
     /// Without the folder there is no copy. That must not end in silence, and not in a try every ten seconds either
     #[test]
     fn usb_without_a_folder() {
