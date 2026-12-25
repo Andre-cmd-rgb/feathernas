@@ -1347,6 +1347,133 @@ fn a_very_large_folder() {
 
 // --- Downloads ----------------------------------------------------------------------------------
 
+/// The answer of `Word::Place`: what it is, which folder, its path, and the name
+fn placed(b: &[u8]) -> (u64, u64, String, String) {
+    let (n, rest) = b.split_at(16);
+    let number = |b: &[u8]| u64::from_be_bytes(b.try_into().unwrap());
+    let (path, name) = std::str::from_utf8(rest).unwrap().split_once('\0').unwrap();
+    (number(&n[..8]), number(&n[8..]), path.into(), name.into())
+}
+
+/// Wherever it breaks off, and whatever the owner does before it goes on: once, complete, and never something of his. As a file and as a
+/// folder. `copy`: it is a file of its own there, as on another disk, and not a second name of the same one
+#[test]
+fn a_download_is_handed_over_once() {
+    for (copy, folder) in [(false, false), (false, true), (true, false), (true, true)] {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let n = Nas::new(&format!("once{}{}", u8::from(copy), u8::from(folder)));
+        fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
+        fs::write(n.0.root.join("etc/feather/torrents.network"), "open").unwrap();
+        let (from, name) = (format!(".feather/torrents/open/files/{id}"), "Album");
+        let files: &[&str] = if folder { &["Album/1.mp3", "Album/cover/2.jpg"] } else { &["Album"] };
+        let hidden = format!(".feather-{}", &id[..16]);
+        let begin = || {
+            let _ = (fs::remove_dir_all(n.at("Photos")), fs::remove_dir_all(n.at(&from)));
+            for f in files {
+                n.put(&format!("{from}/{f}"), "loaded");
+                // One that others could still write to is copied
+                fs::set_permissions(n.at(&format!("{from}/{f}")), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+            }
+            for d in ["Photos/In", "Photos/Other", "Photos/Recycle bin"] {
+                fs::create_dir_all(n.at(d)).unwrap();
+            }
+        };
+        let go = |flag: u8, number: u64, dir: u64| placed(&n.ask(&Ask { flag, number, names: vec![id.into(), dir.to_string().into()], ..ask(Word::Place, "Photos", "In") }).1.unwrap());
+        let mv = |a: &str, b: &str| fs::rename(n.at(&format!("Photos/{a}")), n.at(&format!("Photos/{b}"))).unwrap();
+        let gone = |p: &str| if n.at(p).is_dir() { fs::remove_dir_all(n.at(p)).unwrap() } else { fs::remove_file(n.at(p)).unwrap() };
+        // Where all of it is, and that there is no second one and no hidden rest
+        let once = |at: &str| {
+            let mut want: Vec<String> = files.iter().map(|f| f.replacen("Album", at, 1)).collect();
+            want.sort();
+            let mut have: Vec<String> = n.tree("Photos").into_iter().filter(|f| !f.ends_with('/')).collect();
+            have.sort();
+            assert_eq!(have, want, "copy {copy}, folder {folder}");
+            assert!(want.iter().all(|f| n.text(&format!("Photos/{f}")) == "loaded"));
+        };
+        let start = || {
+            begin();
+            let dir = go(step::WHERE, 0, 0).1;
+            (go(step::MAKE, 0, dir).0, dir)
+        };
+
+        // Hidden, and nobody has noted it. One time a part of it is missing
+        for damage in [false, true] {
+            let (_, dir) = start();
+            if damage {
+                gone(&format!("Photos/In/{hidden}{}", if folder { "/1.mp3" } else { "" }));
+            }
+            let what = go(step::MAKE, 0, dir).0;
+            assert_eq!(go(step::NAME, what, dir), (what, dir, "In".into(), name.into()));
+            once("In/Album");
+        }
+        // It has its name, and nobody has noted that. Renamed, and moved to another folder
+        let (what, dir) = start();
+        go(step::NAME, what, dir);
+        assert_eq!(go(step::NAME, what, dir), (what, dir, "In".into(), name.into()));
+        mv("In/Album", "In/Mine");
+        assert_eq!(go(step::NAME, what, dir), (what, dir, "In".into(), "Mine".into()));
+        mv("In/Mine", "Other/Mine");
+        assert_eq!(go(step::NAME, what, dir), (what, dir, "Other".into(), "Mine".into()));
+        assert_eq!((go(step::UNDO, what, dir).0, go(step::CHECK, what, dir).0), (what, 1));
+        once("Other/Mine");
+        // Thrown away by the owner: it is where he wants it
+        mv("Other/Mine", "Recycle bin/Mine");
+        assert_eq!(go(step::NAME, what, dir), (what, dir, "In".into(), name.into()));
+        once("Recycle bin/Mine");
+        // The folder has another name and place: hidden, and with its name
+        let (what, dir) = start();
+        mv("In", "Other/New");
+        assert_eq!(go(step::NAME, what, dir), (what, dir, "Other/New".into(), name.into()));
+        assert_eq!(go(step::NAME, what, dir).2, "Other/New");
+        once("Other/New/Album");
+        // The same, and the owner wants another folder: nothing hidden is left
+        let (what, dir) = start();
+        mv("In", "Other/New");
+        assert_eq!(go(step::UNDO, what, dir).0, 0);
+        assert_eq!(n.tree("Photos").iter().filter(|f| f.contains(".feather")).count(), 0);
+        // The folder is in the recycle bin, or gone, or there is another one with its name
+        for way in 0..3 {
+            let (what, dir) = start();
+            mv("In", "Recycle bin/In");
+            if way > 0 {
+                gone("Photos/Recycle bin/In");
+            }
+            if way > 1 {
+                n.put("Photos/In/of the owner.txt", "x");
+            }
+            assert_eq!(go(step::NAME, what, dir).0, 0, "{way}");
+            assert_eq!(go(step::MAKE, 0, dir).0, 0, "{way}");
+            assert_eq!(n.tree("Photos").iter().filter(|f| f.contains(".feather") || f.contains("Album")).count(), 0);
+        }
+        // It is deleted for good, and something new of the owner gets its number
+        let (what, dir) = start();
+        go(step::NAME, what, dir);
+        gone("Photos/In/Album");
+        let number = |p: &str| fs::metadata(n.at(p)).unwrap().ino();
+        let new = (0..300).map(|i| format!("Photos/In/new {i}")).find(|p| {
+            if folder { fs::create_dir(n.at(p)).unwrap() } else { fs::write(n.at(p), "of the owner").unwrap() }
+            number(p) & 0xffff_ffff == what >> 32
+        });
+        if new.is_none() {
+            eprintln!("this file system does not give a number to somebody else so soon");
+        }
+        for (flag, want) in [(step::NAME, 0), (step::UNDO, 0), (step::CHECK, 0)] {
+            assert_eq!(go(flag, what, dir).0, want, "copy {copy}, folder {folder}, step {flag}: {new:?}");
+        }
+        assert!(new.is_none_or(|p| n.at(&p).exists()));
+        // Before Transmission's own files go: is all of it there?
+        let (what, dir) = start();
+        go(step::NAME, what, dir);
+        assert_eq!(go(step::CHECK, what, dir).0, 1);
+        if folder {
+            gone("Photos/In/Album/cover/2.jpg");
+            assert_eq!(go(step::CHECK, what, dir).0, 2);
+        }
+        fs::remove_dir_all(n.at(&from)).unwrap();
+        assert_eq!(go(step::CHECK, what, dir).0, 1, "they are gone already");
+    }
+}
+
 #[test]
 fn finished_downloads() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1355,13 +1482,13 @@ fn finished_downloads() {
     // The answer begins with the number on the disk
     let go = |to: &str, flag: u8, number: u64| {
         let b = n.ask(&Ask { flag, number, names: vec![ID.into()], ..ask(Word::Place, "Photos", to) }).1?;
-        let (ino, name) = b.split_first_chunk().unwrap();
-        Ok::<_, String>((u64::from_be_bytes(*ino), String::from_utf8(name.to_vec()).unwrap()))
+        let (what, _, _, name) = placed(&b);
+        Ok::<_, String>((what, name))
     };
     let place = |to: &str| {
         let made = go(to, step::MAKE, 0)?.0;
         let (ino, name) = go(to, step::NAME, made)?;
-        assert_eq!((ino, ino), (made, fs::symlink_metadata(n.at("Photos").join(to).join(&name)).unwrap().ino()));
+        assert_eq!((ino, ino >> 32), (made, fs::symlink_metadata(n.at("Photos").join(to).join(&name)).unwrap().ino() & 0xffff_ffff));
         Ok::<_, String>(name)
     };
     fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
@@ -1413,9 +1540,9 @@ fn finished_downloads() {
     assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "my film.mkv".into()));
     assert_eq!(go("In", step::UNDO, ino).unwrap().0, ino);
     assert_eq!(films(), ["my film.mkv"]);
-    // Moved away since. And nothing of it anywhere: then it has to begin again
+    // Moved away since. And nothing of it anywhere: then the owner has to say what he wants
     fs::rename(n.at("Photos/In/my film.mkv"), n.at("Photos/mine.mkv")).unwrap();
-    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "film.mkv".into()));
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "mine.mkv".into()));
     fs::remove_file(n.at("Photos/mine.mkv")).unwrap();
     fs::remove_file(n.at("Photos/film (2).mkv")).unwrap();
     assert_eq!(go("In", step::NAME, ino).unwrap(), (0, String::new()));

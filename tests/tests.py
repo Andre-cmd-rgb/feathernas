@@ -3904,6 +3904,37 @@ def downloads_twice(s):
     w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
     w.same(twins, "/srv/data/Downloads")
     check(inside() == ["Handed over.bin", "Many files", "Twins"], f"{inside()}")
+
+    # It has its name, that is not in the list yet, and the power fails. Before the downloads go on, the owner deletes the folder for good
+    # and makes a new one, which gets the same number on the disk. That one is his
+    w.ok(do="set", after="none")
+    album = world.add(Torrent("Album", [("1.jpg", 90_000), ("2.jpg", 70_000)]))
+    w.upload(album)
+    own = f"{home}/files/{album.id}"
+    w.until(lambda: w.one(album)["state"] == "ready" and not n.ssh(f"ls {own}"), 200, "ready, and no longer shared")
+    w.same(album, "/srv/data/Downloads")
+    w.ok(do="remove", id=album.id, files="yes")
+    w.ok(do="set", after="long")
+    w.upload(album)
+    w.until(lambda: w.one(album)["state"] == "shared", 200, "the same once more")
+    w.ok(do="off")
+    w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
+    n.sh(f"""sed -i 's/\\("id":"{album.id}"[^}}]*"stage":"\\)ready/\\1taken/' {home}/list; grep -q taken {home}/list; sync""")
+    n.kill()
+    w.start()
+    n.sh("""cd /srv/data/Downloads; old=$(ls -di Album | awk '{print $1}'); rm -r Album
+        for i in $(seq 200); do mkdir "new $i"; [ "$(ls -di "new $i" | awk '{print $1}')" != "$old" ] || { mv "new $i" "My photos"; break; }; done
+        rmdir new* 2> /dev/null; echo mine > "My photos/me.jpg"; sync""")
+    w.ok(do="set", after="none")
+    w.ok(do="on")
+    w.until(lambda: w.one(album)["state"] == "problem", 200, "the folder of the owner was taken for the download")
+    e = w.one(album)
+    check("moved or deleted" in e["error"] and e["name"] == "Album" and n.sh(f"ls {own}/Album"), f"{e}")
+    w.ok(do="folder", id=album.id, share="Downloads", path="")
+    w.until(lambda: w.one(album)["state"] == "ready", 200, "not again after the owner has chosen")
+    w.same(album, "/srv/data/Downloads")
+    w.ok(do="remove", id=album.id, files="yes")
+    check(n.sh("cat '/srv/data/Downloads/My photos/me.jpg'") == "mine" and "Album" not in inside(), f"what belongs to the owner: {inside()}")
     note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
     w.end()
 

@@ -49,7 +49,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     }
     let r = match cmd {
         Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
-        Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)),
+        Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)).inspect(|_| torrents::renamed(env, old, new)),
         Cmd::ShareRemove { name } => edit(env, |c, _| shares::remove(c, name)),
         Cmd::ShareAccess { name, access } => {
             known_users(env, access)?;

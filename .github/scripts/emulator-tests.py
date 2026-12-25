@@ -137,7 +137,7 @@ TESTS = {
     "downloads": (810, "parts files web network shares"),
     "downloads_cut": (600, "parts files web network shares disks"),
     "downloads_lost": (500, "parts files web network shares disks watch"),
-    "downloads_twice": (600, "parts files web network shares disks"),
+    "downloads_twice": (800, "parts files web network shares disks"),
     "downloads_full": (450, "parts files web network shares disks"),
     "downloads_disk": (640, "parts files web network shares disks watch"),
     "downloads_many": (630, "parts files web network shares"),
