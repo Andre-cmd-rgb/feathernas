@@ -43,12 +43,18 @@ env_is_ours "$NEW" "$OLD" || die "$NEW $WHY"
 say "new settings: every stock variable unchanged, way back to QTS present"
 
 # The first start with new settings must end in QTS, so no image may be armed yet
-n=0
+# On a NAS where a version of ours was confirmed (marker "keep"), "probe" would switch off the second one. The flash alone does not
+# tell: it may hold the backup again, while the disks were out
+n=0 how=probe
+[ "$now_md5" = "$old_md5" ] || how=pause
+for d in $INTERNAL; do
+	case $(area_place $d) in swap | own) case $(flag_get $d keep) in FNK?) how=pause ;; esac ;; esac
+done
 for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
 	n=$((n + 1))
 	case "$(flag_get $d a) $(flag_get $d b) $(flag_get $d keep)" in
-	*+*) die "$d: an image is armed. Run \"sh arm.sh $([ "$now_md5" = "$old_md5" ] && echo probe || echo pause) --write\" first" ;;
+	*+*) die "$d: an image is armed. Run \"sh arm.sh $how --write\" first" ;;
 	*damaged*) die "$d: a marker is damaged" ;;
 	esac
 done

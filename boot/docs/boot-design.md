@@ -22,6 +22,8 @@ plan. There is no serial console, so every state has to lead somewhere useful by
 | `FNK-` | `boot-ctl rescue`, `arm.sh pause` | QTS once. U-Boot makes `FNK+` of it before it goes there |
 
 If the disks differ, `FNK-` wins. The other one may belong to another NAS, where nobody writes, or take no writes any more.
+The price: if the disk with `FNK-` itself takes no writes any more, U-Boot cannot make `FNK+` of it, and QTS comes again and again between
+starts that are not confirmed, for example after crashes. A confirmation does not end it. **Take that disk out.**
 
 So on a new installation unconfirmed starts go: first choice, second choice, QTS, first choice, ... From the first confirmation
 on they go: first, second, first, second, ... **Neither crashes nor power cuts bring QTS then.** As a
@@ -45,6 +47,9 @@ gets a copy of the running version, as the second choice.
 - The copy is written without its first sector and read back from every disk. Then comes the first sector, another
   comparison, and the marker last. So a power cut leaves an empty slot or a complete copy, and U-Boot starts nothing before
   the marker is there. The next start of the NAS finishes the work.
+- An installation over an older one (`write-boot-area.sh`) empties slot b in the end, so that the copy fits in. It does so only if the
+  markers and notes on every disk say that slot a was the last one that worked. In doubt b stays, also when the script runs again after a
+  power cut, and there is no copy until the next update.
 - It never goes over another image, also not over a damaged one. For a damaged one there is a note on the page, until
   the next update replaces it.
 - An update goes over the copy, and the version before stays as the way back, as without a copy. After an update that did
