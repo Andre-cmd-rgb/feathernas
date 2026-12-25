@@ -4,6 +4,7 @@ use crate::api::App;
 use crate::downloads::{name, words, Act, Done, Loads, Moment, NOT_NOW, OFF, RESERVE};
 use feather_common::json::Json;
 use feather_common::torrents::{self, After, Entry, Set, Stage};
+use feather_common::util::now;
 use feather_common::{obj, Res};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
@@ -42,10 +43,6 @@ impl Inner {
 }
 
 pub struct DemoLoads(Mutex<Inner>);
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
 
 impl One {
     fn now(&self) -> u64 {

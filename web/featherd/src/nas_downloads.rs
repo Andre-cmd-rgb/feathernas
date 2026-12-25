@@ -12,7 +12,7 @@ use feather_common::json::Json;
 #[cfg(target_os = "linux")]
 use feather_common::kernel::connect;
 use feather_common::torrents::{self, After, Do, Entry, Set, Stage, SOCKET, WORLD};
-use feather_common::util::read_small;
+use feather_common::util::{now, read_small};
 use feather_common::{log, obj, Res};
 use std::io::{self, Read, Write};
 #[cfg(not(target_os = "linux"))]
@@ -93,10 +93,6 @@ pub struct NasLoads {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn base64(d: &[u8]) -> String {
