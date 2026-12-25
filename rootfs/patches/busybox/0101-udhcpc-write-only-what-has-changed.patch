@@ -1,0 +1,106 @@
+udhcpc: write only what has changed
+
+Without a router it wrote "broadcasting discover" three times every 26 s. The log of the kernel has 16 KB: after an hour there was
+nothing else in it, and the messages of the disks and of the start were gone. Now each step is written once, and again after a
+lease was got or lost. A renewal with the same address from the same router is not written. Errors are, always.
+
+--- a/networking/udhcp/dhcpc.c
++++ b/networking/udhcp/dhcpc.c
+@@ -706,6 +706,16 @@
+ 	return raw_bcast_from_client_data_ifindex(packet, ciaddr);
+ }
+ 
++/* What the log has already. Without a router this would be written again every
++ * few seconds, for ever, and a small log would hold nothing else
++ */
++enum { TOLD_DISCOVER = 1, TOLD_SELECT = 2, TOLD_NAK = 4 };
++static struct {
++	smallint steps;
++	uint32_t select_ip, select_server;
++	uint32_t ip, server; /* of the lease */
++} told;
++
+ /* Broadcast a DHCP discover packet to the network, with an optionally requested IP */
+ /* NOINLINE: limit stack usage in caller */
+ static NOINLINE int send_discover(uint32_t requested)
+@@ -725,7 +735,9 @@
+ 	 */
+ 	add_client_options(&packet);
+ 
+-	bb_simple_info_msg("broadcasting discover");
++	if (!(told.steps & TOLD_DISCOVER))
++		bb_simple_info_msg("broadcasting discover");
++	told.steps |= TOLD_DISCOVER;
+ 	return raw_bcast_from_client_data_ifindex(&packet, INADDR_ANY);
+ }
+ 
+@@ -769,10 +781,14 @@
+ 	temp_addr.s_addr = server;
+ 	strcpy(server_str, inet_ntoa(temp_addr));
+ 	temp_addr.s_addr = requested;
+-	bb_info_msg("broadcasting select for %s, server %s",
++	if (!(told.steps & TOLD_SELECT) || told.select_ip != requested || told.select_server != server)
++		bb_info_msg("broadcasting select for %s, server %s",
+ 			inet_ntoa(temp_addr),
+ 			server_str
+-	);
++		);
++	told.steps |= TOLD_SELECT;
++	told.select_ip = requested;
++	told.select_server = server;
+ 	return raw_bcast_from_client_data_ifindex(&packet, INADDR_ANY);
+ }
+ 
+@@ -811,9 +827,9 @@
+ 	if (server) {
+ 		struct in_addr temp_addr;
+ 		temp_addr.s_addr = server;
+-		bb_info_msg("sending renew to server %s", inet_ntoa(temp_addr));
++		log1("sending renew to server %s", inet_ntoa(temp_addr));
+ 	} else {
+-		bb_simple_info_msg("broadcasting renew");
++		log1s("broadcasting renew");
+ 	}
+ 
+ 	return bcast_or_ucast(&packet, ciaddr, server);
+@@ -1544,6 +1560,7 @@
+ 				/* Timed out, enter init state */
+ 				change_listen_mode(LISTEN_NONE);
+ 				bb_simple_info_msg("lease lost, entering init state");
++				memset(&told, 0, sizeof(told));
+ 				d4_run_script_deconfig();
+ 				client_data.state = INIT_SELECTING;
+ 				client_data.first_secs = 0; /* make secs field count from 0 */
+@@ -1726,10 +1743,16 @@
+ 					lease_remaining = ntohl(lease);
+ 				}
+ 				/* Log message _before_ we sanitize lease */
+-				bb_info_msg("lease of %s obtained from %s, lease time %u%s",
+-					inet_ntoa(temp_addr), server_str, (unsigned)lease_remaining,
+-					temp ? "" : " (default)"
+-				);
++				/* A renewal is no news */
++				if (told.ip != packet.yiaddr || told.server != server_id) {
++					bb_info_msg("lease of %s obtained from %s, lease time %u%s",
++						inet_ntoa(temp_addr), server_str, (unsigned)lease_remaining,
++						temp ? "" : " (default)"
++					);
++					told.steps = 0;
++					told.ip = packet.yiaddr;
++					told.server = server_id;
++				}
+ 				/* paranoia: must not be too small and not prone to overflows */
+ 				/* NB: 60s leases _are_ used in real world
+ 				 * (temporary IPs while ISP modem initializes)
+@@ -1816,7 +1839,10 @@
+ 				}
+ 				/* return to init state */
+ 				change_listen_mode(LISTEN_NONE);
+-				bb_info_msg("received %s", "DHCP NAK");
++				if (!(told.steps & TOLD_NAK))
++					bb_info_msg("received %s", "DHCP NAK");
++				told.steps |= TOLD_NAK;
++				told.ip = 0;
+ 				d4_run_script(&packet, "nak");
+ 				if (client_data.state != REQUESTING)
+ 					d4_run_script_deconfig();

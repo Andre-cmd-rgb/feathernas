@@ -21,6 +21,8 @@ run)
 		# Asks for the address that it has: a router that was restarted may have forgotten it, and would give another one
 		old=''
 		[ ! -e $run/lease ] || read -r old _ < $run/lease
+		# With a router that gives nonsense it begins anew every 20 s. That is in the log once
+		[ ! -e $run/odd-router ] || exec > /dev/null 2>&1
 		exec udhcpc -f -i $if -s /usr/lib/feather/dhcp -t 3 -T 2 -A 20 -x "hostname:$(hostname)" ${old:+-r "${old%/*}"}
 	fi
 	ip addr flush dev $if
@@ -44,6 +46,7 @@ run)
 	done
 	;;
 plugged)
+	rm -f $run/odd-router # maybe another router now
 	# The router that has given us the address first. If the NAS began anew at once, a second router could be faster with another address,
 	# and copies would break off
 	if [ "$(get mode)" != fixed ] && [ -e $run/lease ]; then
