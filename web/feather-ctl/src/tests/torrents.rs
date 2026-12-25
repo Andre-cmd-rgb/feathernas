@@ -29,6 +29,12 @@ fn nothing_without_a_choice() {
     assert!(t.run("torrents|on", "").unwrap_err().contains("Choose first"));
     assert!(t.run(&format!("torrents|add|{A}|Films|"), "").is_err());
     assert!(!t.read(torrents::CONF).contains("on = yes"));
+    // And the page does not even show it, until there is a way
+    crate::torrents::publish(&t.0).unwrap();
+    assert_eq!(t.json("downloads"), Json::Null);
+    t.put(torrents::NETWORK, "open");
+    crate::torrents::publish(&t.0).unwrap();
+    assert_eq!((t.json("downloads").get("on").as_bool(), t.json("downloads").get("network").as_str()), (Some(false), Some("open")));
 }
 
 #[test]

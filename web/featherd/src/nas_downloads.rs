@@ -296,7 +296,7 @@ impl NasLoads {
             Stage::Loading if is_complete(t) => {
                 {
                     let mut m = lock(&self.mind);
-                    if m.check.iter().any(|i| *i == e.id) {
+                    if m.check.contains(&e.id) {
                         m.check.retain(|i| *i != e.id);
                         drop(m);
                         let _ = self.for_one("torrent_verify", &e.id);
@@ -575,6 +575,24 @@ mod tests {
         for (d, t) in [(&b""[..], ""), (b"f", "Zg=="), (b"fo", "Zm8="), (b"foo", "Zm9v"), (b"foob", "Zm9vYg=="), (b"\xff\xfe\xfd", "//79")] {
             assert_eq!(base64(d), t);
         }
+    }
+
+    #[test]
+    fn nothing_without_a_way() {
+        let root = std::env::temp_dir().join(format!("featherd-way-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("run/feather")).unwrap();
+        let set = feather_common::settings::Settings::default;
+        let app = App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set());
+        let ask = || (app.downloads().status, app.change_downloads("anna", b"do=on").status, app.loads().and_then(|l| l.loading()));
+        // `feather-ctl` has never written it, or says that there is no way
+        assert_eq!(ask(), (404, 404, None));
+        let list = root.join("run/feather/downloads.json");
+        std::fs::write(&list, "null").unwrap();
+        assert_eq!(ask(), (404, 404, None));
+        // Now there is one. Nobody is there to switch it on in this test
+        std::fs::write(&list, r#"{"on":false,"network":"open","set":{},"list":[]}"#).unwrap();
+        assert_eq!(ask(), (200, 400, None));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

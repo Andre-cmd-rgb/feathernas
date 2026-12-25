@@ -1,7 +1,7 @@
 //! The service: answers the web page over a Unix socket and does the monthly chores.
 
 use crate::env::{failed, now, Env};
-use crate::{again, clock, disks, job, ops};
+use crate::{again, clock, disks, job, ops, torrents};
 use feather_common::cmd::Cmd;
 use feather_common::util::wipe;
 use feather_common::{wire, Res};
@@ -41,6 +41,7 @@ pub fn run(env: &Env) -> Res<String> {
     }
     ops::read_versions(env);
     ops::publish(env)?;
+    torrents::publish(env)?;
     disks::publish_check(env);
     // Fails without the script or without disks, the page copes with both
     if let Err(e) = disks::scan(env) {
