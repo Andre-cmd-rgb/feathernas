@@ -7,7 +7,8 @@
 //! Deleted files go into the recycle bin in the same way as with ksmbd, see `kernel/patches/shares/README.md`.
 
 use crate::env::Env;
-use crate::ops::{ADMIN, CONF};
+use crate::marks;
+use crate::ops::{ADMIN, CLOCK_IS_RIGHT, CONF};
 use feather_common::conf::Conf;
 use feather_common::files::{how, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const WEB: &str = "feather";
 /// May do everything in folders with rules of their own
-const HELPER_GROUP: &str = "feather-owner";
+pub const HELPER_GROUP: &str = "feather-owner";
 /// As ksmbd makes them, see `create mask` and `directory mask` in ksmbd-global.conf
 const NEW_FILE: u32 = 0o664;
 const NEW_FOLDER: u32 = 0o775;
@@ -71,6 +72,10 @@ pub fn run(env: &Env) -> Res<String> {
     std::fs::set_permissions(&path, Permissions::from_mode(if web.is_some() { 0o660 } else { 0o600 })).map_err(failed)?;
     let web = env.id("/etc/passwd", WEB);
 
+    // It keeps a right that this program gives away in the next step. Without it everything works but the names
+    if let Err(e) = marks::start(env) {
+        log!("feather-ctl files: cannot note who deletes something: {e}");
+    }
     // On a PC, the memory of each thread alone reserves more addresses than this
     let memory = cfg!(target_arch = "arm").then_some(MEMORY);
     let limits = Limits { files: Some(256), memory };
@@ -429,7 +434,7 @@ impl News {
 /// What the page gets to know. Links, pipes and devices do not exist for it
 fn entry(name: &[u8], s: &Stat) -> Option<Found> {
     let size = if s.is_file() { s.size } else { 0 };
-    (s.is_dir() || s.is_file()).then(|| Found { dir: s.is_dir(), time: s.time.0, size, name: name.to_vec(), folder: None })
+    (s.is_dir() || s.is_file()).then(|| Found { dir: s.is_dir(), time: s.time.0, size, name: name.to_vec(), ..Found::default() })
 }
 
 /// Bytes that are free, and how many an upload may use. The same reserve as for copies of USB sticks
@@ -511,7 +516,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 changeable(&single(path, n)?)?;
             }
             if a.flag != 0 && !in_bin(path) {
-                return into_bin(&root, path, &a.names, t);
+                return into_bin(&root, path, &a.names, a.number.try_into().unwrap_or(0), t);
             }
             let d = root.dir(path)?;
             let mut c = Cleaner { t, sum: Sum::default(), news: News(Instant::now()) };
@@ -752,58 +757,81 @@ struct Thrown<'a> {
     news: News,
     sum: Sum,
     root: &'a Dir,
-    /// The folder that is one thing, its path, and what is known about it until now
-    whole: Option<Found>,
-    /// Folders on the way that were moved here as a whole, by the length of their path, and when. What is in them
-    /// still has the times from before
-    moved: Vec<(usize, i64)>,
+    /// The folder that is one thing, and what is known about it until now
+    whole: Option<Whole>,
+    /// What has happened to the folders on the way, by the length of their path
+    events: Vec<(usize, Option<marks::Event>)>,
+}
+
+struct Whole {
+    found: Found,
+    /// Several people have deleted what is in it
+    mixed: bool,
+    empty: bool,
 }
 
 impl Visitor for Thrown<'_> {
     fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
-        let s = stat_open(d)?;
-        // Only moving changes the one time and not the other, see `moved()` in `ops.rs`
-        if !path.is_empty() && s.changed > s.time {
-            let before = self.moved.last().map_or(i64::MIN, |m| m.1);
-            self.moved.push((path.len(), before.max(s.changed.0)));
+        if !path.is_empty() {
+            let up = self.events.last().and_then(|e| e.1);
+            self.events.push((path.len(), marks::event(marks::of(d, &[b""])[0], &stat_open(d)?, up)));
+            if self.whole.is_none() && !self.root.dir(path).is_ok_and(|d| stat_open(&d).is_ok()) {
+                self.whole = Some(Whole { found: Found { dir: true, name: path.to_vec(), ..Found::default() }, mixed: false, empty: true });
+            }
         }
-        if !path.is_empty() && self.whole.is_none() && !self.root.dir(path).is_ok_and(|d| stat_open(&d).is_ok()) {
-            self.whole = Some(Found { dir: true, name: path.to_vec(), ..Found::default() });
-        }
-        let moved = self.moved.last().map_or(i64::MIN, |m| m.1);
+        let event = self.events.last().and_then(|e| e.1);
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
+            let mut files = vec![];
             for (_, kind, n) in v {
                 if is_folder(d, kind, n) {
                     below.push(n)?;
-                    continue;
+                } else if let Some((s, e)) = d.stat(n).ok().and_then(|s| Some((s, entry(n, &s)?))) {
+                    files.push((n, s, e));
                 }
-                let Some(mut e) = d.stat(n).ok().and_then(|s| Some(Found { time: s.changed.0.max(moved), ..entry(n, &s)? })) else { continue };
+            }
+            let own = marks::of(d, &files.iter().map(|f| f.0).collect::<Vec<_>>());
+            for ((n, s, mut e), own) in files.into_iter().zip(own) {
+                (e.who, e.time) = marks::deleted(own, &s, event);
                 self.sum.files += 1;
                 if let Some(w) = &mut self.whole {
-                    w.size += e.size;
-                    w.time = w.time.max(e.time);
+                    w.mixed |= !w.empty && w.found.who != e.who;
+                    w.empty = false;
+                    w.found.who = e.who;
+                    w.found.size += e.size;
+                    w.found.time = w.found.time.max(e.time);
                 } else {
                     e.name = join(path, n);
+                    e.time = known(e.time);
                     self.t.say(&Say::Entry(e), None)?;
                 }
                 tell(self.t, &mut self.news, self.sum)?;
             }
         }
-        // Nothing in it says when that was
-        if let Some(w) = self.whole.as_mut().filter(|w| w.name == path && w.time == 0) {
-            w.time = moved.max(s.time.0);
+        // Nothing in it says who that was, or when
+        if let Some(w) = self.whole.as_mut().filter(|w| w.empty && w.found.name == path) {
+            (w.found.who, w.found.time) = match event {
+                Some(e) => (e.who, e.day),
+                None => (0, stat_open(d)?.time.0),
+            };
         }
         Ok(())
     }
 
     fn leave(&mut self, _: &Dir, path: &[u8]) -> Do<()> {
-        self.moved.retain(|m| m.0 < path.len());
-        if let Some(w) = self.whole.take_if(|w| w.name == path) {
-            self.t.say(&Say::Entry(w), None)?;
+        self.events.retain(|e| e.0 < path.len());
+        if let Some(mut w) = self.whole.take_if(|w| w.found.name == path) {
+            w.found.who = if w.mixed { 0 } else { w.found.who };
+            w.found.time = known(w.found.time);
+            self.t.say(&Say::Entry(w.found), None)?;
         }
         Ok(())
     }
+}
+
+/// If the clock was wrong, nobody knows when that was
+fn known(time: i64) -> i64 {
+    if time < CLOCK_IS_RIGHT as i64 { 0 } else { time }
 }
 
 fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
@@ -811,7 +839,7 @@ fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => return Ok(()),
         r => r?,
     };
-    tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, moved: vec![] })
+    tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, events: vec![] })
 }
 
 /// Deletes for good
@@ -1037,6 +1065,8 @@ struct Mover<'a> {
     strict: bool,
     /// Things may become visible to other people
     sure: bool,
+    /// The person who deletes them. `None`: they come back
+    who: Option<u32>,
 }
 
 impl Mover<'_> {
@@ -1049,9 +1079,18 @@ impl Mover<'_> {
     /// Moves one thing. If there is such a folder already, nothing is done and its name comes back
     fn one(&mut self, from: (&Dir, &[u8]), name: &[u8], to: (&Dir, &[u8]), new: &[u8], used: &mut Used) -> Do<(Name, bool)> {
         let s = from.0.stat(name)?;
+        // Before the move, so that nothing in the bin has a mark from another time. With a second name somewhere else, that one would
+        // say who has deleted this one
+        let mark = || match self.who {
+            Some(who) if s.is_dir() || s.links == 1 => marks::put(from.0, name, who),
+            Some(_) => marks::clear(from.0, name),
+            None => {}
+        };
+        let not_moved = || if self.who.is_some() { marks::clear(from.0, name) };
         let now = loop {
             if !s.is_dir() {
-                break used.free(new, |n| from.0.rename(name, to.0, n))?;
+                mark();
+                break used.free(new, |n| from.0.rename(name, to.0, n)).inspect_err(|_| not_moved())?;
             }
             let like = from.0.dir(name)?.access()?;
             match same_folder(to.0, new, Some(&like).filter(|_| self.strict))? {
@@ -1061,15 +1100,21 @@ impl Mover<'_> {
                     }
                     return Ok((n, true));
                 }
-                (n, None) => match from.0.rename(name, to.0, &n) {
-                    Err(e) if is(&e, libc::EEXIST) => {}
-                    r => {
-                        r?;
-                        break n;
+                (n, None) => {
+                    mark();
+                    match from.0.rename(name, to.0, &n) {
+                        Err(e) if is(&e, libc::EEXIST) => {}
+                        r => {
+                            r.inspect_err(|_| not_moved())?;
+                            break n;
+                        }
                     }
-                },
+                }
             }
         };
+        if self.who.is_none() {
+            marks::clear(to.0, &now);
+        }
         self.told(join(to.1, &now), join(from.1, name), s.ino)?;
         Ok((now, false))
     }
@@ -1111,11 +1156,11 @@ impl Mover<'_> {
     }
 }
 
-fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>> {
+fn into_bin(root: &Dir, path: &[u8], names: &[Name], who: u32, t: &mut Talk) -> Do<Vec<u8>> {
     let (to, there) = place_in_bin(root, path)?;
     let itself = !path.is_empty() && there == BIN.as_bytes();
     let (from, mut used) = (root.dir(path)?, Used::new(&to, false)?);
-    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false };
+    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false, who: Some(who) };
     for n in names {
         // A silent disk can take so long that the page has given up. Then nothing more is moved, nobody would hear of it
         if m.t.is_stopped() {
@@ -1180,7 +1225,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
     }
     let into = root.dir(home)?;
     let mut used = Used::new(&into, true)?;
-    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: false, sure };
+    let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: false, sure, who: None };
     for p in all.chunks(3) {
         let new = if p[1].is_empty() { &p[0] } else { &p[1] };
         // Something else may have this name by now
@@ -1255,6 +1300,7 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
     random(&mut b)?;
     let part = format!(".feather-{}", hex(&b)).into_bytes();
     d.name(f, &part)?;
+    let who = a.names.get(1).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()).unwrap_or(0);
     // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
     // and what we have then is exactly what was there, whatever somebody has saved a moment before
     let go = || -> Do<()> {
@@ -1264,7 +1310,14 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
         }
         let r = match &place {
             _ if !d.stat(&part)?.is_file() => Err(NO_FILE.into()),
-            Some(to) => Used::new(to, false)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from),
+            Some(to) => {
+                if d.stat(&part)?.links == 1 {
+                    marks::put(d, &part, who);
+                } else {
+                    marks::clear(d, &part);
+                }
+                Used::new(to, false)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from).inspect_err(|_| marks::clear(d, &part))
+            }
             // Gone for good only if it is the one that the person was asked about
             None if a.names.first().is_some_and(|m| *m != mark_of(d, &part)) => Err(CHANGED.into()),
             None => d.remove(&part, false).map_err(Fail::from),

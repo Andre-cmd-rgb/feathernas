@@ -164,6 +164,8 @@ fn less(had: &Access, has: &Access, lost: &mut Vec<String>) {
 /// So who could not get at something in there before cannot do it now either, whatever the new rules say.
 #[cfg(target_os = "linux")]
 fn close_in_bin(at: &Place, path: &str, new: &Access, lost: &mut Vec<String>) -> std::io::Result<()> {
+    use crate::marks;
+    use feather_common::kernel::stat_open;
     use feather_common::rules::Rights;
     use feather_common::shares::BIN;
     use std::io::{Error, ErrorKind};
@@ -203,7 +205,14 @@ fn close_in_bin(at: &Place, path: &str, new: &Access, lost: &mut Vec<String>) ->
         less(had, &left, lost);
         let list = rules::encode(&left, &at.people).map_err(|m| Error::new(ErrorKind::InvalidData, m.into_owned()))?;
         if !f.has_rules() || f.acl != list {
+            let event = marks::event(marks::get(&dir, b""), &stat_open(&dir)?, None);
             rules::set(&dir, &list)?;
+            // This has changed the time of the folder. It must not look as if somebody had deleted all of it just now
+            let _ = match event {
+                Some(e) => marks::set(&dir, b"", Some(e.mark())),
+                None => std::fs::File::open(format!("/proc/self/fd/{}/.", dir.as_raw_fd()))
+                    .and_then(|d| d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(crate::env::now() + 5))),
+            };
         }
     }
     Ok(())

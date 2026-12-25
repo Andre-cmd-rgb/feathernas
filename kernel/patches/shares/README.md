@@ -2,7 +2,7 @@
 
 What patches 15 to 17 do is in [rules.md](rules.md), and 18 is [below](#end-the-sessions-of-one-person). The rest of this page is about the recycle bin.
 
-19 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
+20 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. They also apply
 together with `dataplane` and `crypto`, every order gives the same source. ksmbd-tools stays as it is.
 Reviewed and tested on 24 December 2026, also with a real Windows 11 as the client, but only in the emulator. Patches 18 to 20 are newer
 and have not seen a real Windows yet.
@@ -19,6 +19,7 @@ source of 24 December 2026 nor a web search shows any work on it.
 | Where files go | `Recycle bin/<same path>`, then `name (2).ext`, `name (3).ext`, also if the name differs only in case |
 | Who sees it | nobody over the network (patch 19). The page has one list for the bins of all shares |
 | Time of deletion | ctime of the file |
+| Who it was | attribute `trusted.feather` of the file (patch 20), see below |
 
 The folder must have the same owner and mode as the share, `share bin NAME on` in the web helper does that.
 
@@ -28,6 +29,15 @@ with a bin and without one: making something with it or renaming to it is "acces
 Restoring and deleting for good is only on the page. ksmbd gives out no short names of its own (`RECYCL~1`) that would lead there, and it
 answers no requests to watch a folder (`CHANGE_NOTIFY`), so no names get out that way either.
 On the disk nothing is different. An older version shows the same bin as a folder again.
+If a share lies inside another one, its bin is a folder like any other in the outer one. The page does not make such shares.
+
+**Who has deleted something** is noted on the file just before it is moved, as three numbers of 32 bits, the highest byte first: the number of
+the person (the supplementary group with the highest number, see [rules.md](rules.md)), the time of the deletion, and when this was written. Only
+root can read or write such an attribute, so nobody can make one up from a PC, and a copy does not have it. A name is never a guess: if the note
+cannot be written, for example without any room on the disk, the file is deleted all the same and has none, also no old one. The same if
+the file has a second name somewhere. A name does not count either if the file was changed at another time than the note says, for example because an
+older version has deleted it again. The web helper writes the same for what is deleted on the page, on a whole folder only once.
+`web/feather-ctl/src/marks.rs` has all the rules.
 
 ## Every way to delete
 
@@ -102,6 +112,7 @@ On the disk nothing is different. An older version shows the same bin as a folde
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |
 | 18 | the connections of one person can be ended, and nobody else notices | new |
 | 19 | clients do not see the recycle bin | new |
+| 20 | a deleted file says who has deleted it, and when | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new

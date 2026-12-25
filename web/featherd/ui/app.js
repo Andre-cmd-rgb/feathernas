@@ -790,7 +790,7 @@ function strip() {
     job = null;
     if (none) return;
     // Folders with rules of their own are not deleted from the recycle bin without a yes. The question waits until somebody has time for it
-    const ask = j.name === 'bin' && j.result?.ask, more = ask && emptying && ['Delete as well', () => {
+    const ask = j.name === 'bin' && j.result?.ask, more = ask && ['Delete as well', () => {
       store.set('seen', j.at);
       sure('Delete for good?', ask, 'Delete', shut => emptyBin(shut, 'sure'), true);
     }];
@@ -1280,7 +1280,7 @@ function storage() {
 function sticks() {
   const all = (conf?.disks || []).filter(d => d.usb);
   return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
-    h('p', { class: 'soft' }, all.length ? shownAs(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick and press the copy button below it: everything on it is copied to the NAS.'),
+    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. The copy button on the front of the NAS does the same.' : 'Push in a USB stick and press the copy button below it: everything on it is copied to the NAS.'),
     all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
 }
 // A button that starts a job shows that it works until the job is over
@@ -1449,7 +1449,7 @@ const KINDS = { Picture: 'jpg jpeg png gif webp heic tif tiff bmp svg raw cr2 ne
   Text: 'txt md log csv', PDF: 'pdf', Document: 'doc docx odt rtf', Spreadsheet: 'xls xlsx ods', Presentation: 'ppt pptx odp', Archive: 'zip 7z rar tar gz', Program: 'exe msi apk dmg' };
 function kindOf(r) {
   if (r[0] === 's') return 'Shared folder';
-  if (r[0] === 'b') return 'Deleted files';
+  if (r[0] === 'b') return 'Recycle bin';
   if (r[0] === 'd') return 'Folder';
   const end = r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
   return Object.keys(KINDS).find(k => KINDS[k].split(' ').includes(end)) || (end ? end.toUpperCase() + ' file' : 'File');
@@ -1502,14 +1502,13 @@ const parts = names => {
 
 // `pick`: the names that are selected. Always a new set, never changed, so one can see whether somebody chose
 // something else in the meantime. `at`: the row with the frame. `fresh`: what has just been uploaded
-const F = { path: null, rows: [], head: {}, by: store.get('sort') || [1, 1], pick: new Set(), fresh: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
+const F = { path: null, rows: [], head: {}, by: [1, 1], pick: new Set(), fresh: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
 const inBin = () => F.path[0] === BIN;
 // The name that is shown. In the recycle bin two things can have the same one, so `r[1]` is the whole place there
 const shownAs = r => r[5] ?? r[1];
-const thrown = r => { const at = r[1].lastIndexOf('/'); return [...r.slice(0, 4), null, r[1].slice(at + 1), r[1].slice(0, at)]; };
-// What was deleted last comes first there, whatever is chosen for the other lists
-let binBy = [2, -1];
-const sorted = () => inBin() ? binBy : F.by;
+const thrown = r => { const at = r[1].lastIndexOf('/'); return [...r.slice(0, 4), null, r[1].slice(at + 1), r[1].slice(0, at), people().length > 1 && r[4]]; };
+// Only what this person has deleted, and the choice of one, new with each visit
+let deleter, byWhom;
 const canWrite = () => F.path.length > 0 && F.head.can === 'write';
 const picked = () => F.rows.filter(r => F.pick.has(r[1]));
 const hashOf = path => '#folders' + path.map(p => '/' + code(p)).join('');
@@ -1538,6 +1537,12 @@ function folders() {
     return filesView;
   }
   F.path = path;
+  // What was deleted last comes first there, whatever is chosen for the other lists
+  F.by = inBin() ? [2, -1] : store.get('sort') || [1, 1];
+  deleter = '';
+  byWhom = pick('Deleted by', [['', 'Everybody'], ...people().map(u => [u, u])], '');
+  byWhom.id = 'by';
+  byWhom.addEventListener('input', () => { deleter = byWhom.value; loadFiles(); });
   seek.value = '';
   F.pick = new Set();
   F.fresh = new Set();
@@ -1598,7 +1603,7 @@ async function loadFiles(select, was = F.pick) {
   else {
     drawFiles();
     let next = 0;
-    const bin = inBin(), r = await talk(bin ? 'bin' : 'list', bin ? null : path, {}, (all, head) => {
+    const bin = inBin(), r = await talk(bin ? 'bin' : 'list', bin ? null : path, deleter && { who: deleter }, (all, head) => {
       for (const x of all) if (Array.isArray(x)) got.push(bin ? thrown(x) : x);
       F.head = head;
       // All of it has to be read before one knows which are the newest
@@ -1623,7 +1628,7 @@ async function loadFiles(select, was = F.pick) {
 }
 // The frame stays with its name
 function sortFiles(at = framed()) {
-  const [by, way] = sorted(), rank = r => r[0] === 'b' ? 2 : r[0] === 'f' && !inBin() ? 1 : 0;
+  const [by, way] = F.by, rank = r => r[0] === 'b' ? 2 : r[0] === 'f' && !inBin() ? 1 : 0;
   F.rows.sort((a, b) => rank(a) - rank(b) || (by > 1 ? way * (a[by] - b[by]) : 0) || (by > 1 ? 1 : way) * order(shownAs(a), shownAs(b)) || order(a[1], b[1]));
   if (at !== undefined) F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === at));
 }
@@ -1647,34 +1652,35 @@ const whoSays = r => inBin() ? safe(r[6]) : r[0] === 's' ? (people().length > 1 
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
-  const [by, way] = sorted();
+  const title = top ? 'Folders' : bin ? 'Recycle bin' : safe(here());
   const step = (name, n) => [pic('next'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
-  fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), bin ? step('Recycle bin', path.length) : path.map((p, i) => step(p, i + 1)));
-  if (page === 'folders') setTitle(top ? 'Folders' : bin ? 'Recycle bin' : safe(here()));
+  fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), (bin ? [title] : path).map((p, i) => step(p, i + 1)));
+  if (page === 'folders') setTitle(title);
   // Whoever is typing stays there
   const several = shares().length > 12;
   seekBox.hidden = !several;
-  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, connect, adding] : bin ? rows.length > 0 && button('Empty', emptyAll, 'bad', { id: 'empty' }) : write && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
-  const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[by][+(way > 0)];
-  const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (by === n ? '. Now ' + now : ''), onclick: () => {
-    const next = [n, by === n ? -way : n === 1 ? 1 : -1];
-    if (bin) binBy = next; else store.set('sort', F.by = next);
+  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, connect, adding] : bin ? [people().length > 1 && byWhom, !deleter && !!rows.length && button('Empty', emptyAll, 'bad', { id: 'empty' })] : write && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
+  const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
+  const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
+    F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
+    if (!bin) store.set('sort', F.by);
     listBox.scrollTop = 0;
     if (!F.pick.size) F.at = 0;
     sortFiles();
     drawFiles();
-  } }, text, by === n && pic(way > 0 ? 'up' : 'down'));
+  } }, text, F.by[0] === n && pic(F.by[1] > 0 ? 'up' : 'down'));
+  for (const x of [heads, listBox]) x.classList.toggle('thrown', bin);
   heads.classList.toggle('first', top);
   listBox.classList.toggle('first', top);
   for (const x of [heads, listBox]) x.classList.toggle('same', !top && !rows.some(whoSays));
-  fill(heads, h('span'), col(1, 'Name'), top ? h('small', { class: 'where' }, 'Address') : [col(2, bin ? 'Deleted' : 'Changed', 'when'), col(3, 'Size', 'size')], h('small', { class: 'who' }, rows.some(whoSays) && (bin ? 'From' : 'Who can use it')), h('span', { class: 'dots' }));
-  const files = rows.filter(r => r[0] === 'f').length, dirs = rows.filter(r => r[0] === 's' || r[0] === 'd').length, free = freeHere();
+  fill(heads, h('span'), col(1, 'Name'), top ? h('small', { class: 'where' }, 'Address') : [col(2, bin ? 'Deleted' : 'Changed', 'when'), col(3, 'Size', 'size')], h('small', { class: 'who' }, rows.some(whoSays) && (bin ? 'From' : 'Who can use it')), bin && h('small', { class: 'by' }, rows.some(r => r[7]) && 'Deleted by'), h('span', { class: 'dots' }));
+  const many = c => rows.filter(r => c.includes(r[0])).length, files = many('f'), dirs = many('sd'), free = freeHere();
   // The empty list stays: it may have the focus while a folder is read
   heads.hidden = !rows.length;
   sum.hidden = !rows.length || F.part;
-  fill(sum, h('span', {}, bin && head.all > rows.length && rows.length > 999 ? 'The newest ' + num(rows.length, 0) + ' of ' + num(head.all, 0) : [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
-  listBox.setAttribute('aria-label', top ? 'Shared folders' : bin ? 'Recycle bin' : 'Files in ' + safe(here()));
-  fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…' + (bin && head.n ? ' ' + num(head.n, 0) : '')) : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
+  fill(sum, h('span', {}, head.all > 1000 ? 'The newest ' + num(rows.length, 0) + ' of ' + num(head.all, 0) : [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
+  listBox.setAttribute('aria-label', title);
+  fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…' + (head.n ? ' ' + num(head.n, 0) : '')) : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
     : top && seek.value ? [pic('find'), h('b', {}, 'No folder with this name')]
     : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
       : bin ? [pic('bin'), h('b', {}, 'Empty')]
@@ -1691,8 +1697,8 @@ function drawRows() {
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(shownAs(r))),
-    r[0] === 's' ? h('small', { class: 'where' }, h('code', {}, address(r[1])), copySign(address(r[1]))) : r[0] === 'b' ? h('small', { class: 'where' }) : [h('small', { class: 'when' }, when(r[2])), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
-    h('small', { class: 'who' }, whoSays(r) && [pic(inBin() ? 'folders' : 'people'), whoSays(r)]),
+    !F.path.length ? h('small', { class: 'where' }, r[4] && [h('code', {}, address(r[1])), copySign(address(r[1]))]) : [h('small', { class: 'when' }, r[2] ? when(r[2]) : ''), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
+    h('small', { class: 'who' }, whoSays(r) && [pic('people'), whoSays(r)]), inBin() && h('small', { class: 'by' }, r[7]),
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(shownAs(r)) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
   const real = rowsBox.firstChild?.getBoundingClientRect().height;
@@ -1731,7 +1737,7 @@ function selectNone() {
 }
 function openRow(r) {
   if (!r) return;
-  if (inBin()) return small() ? properties([r]) : undefined;
+  if (inBin()) return small() && properties([r]);
   if (r[0] === 'f') return download([r]);
   visit([...F.path, r[1]]);
 }
@@ -1818,7 +1824,7 @@ addEventListener('keydown', e => {
 // [text, what it does, key]. All of it is for `all`, the rows that were on the screen, whatever is selected later
 function deeds(all) {
   const r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite();
-  if (inBin()) return all.length ? [['Put back', () => putBack(all)], ['Delete', () => removeRows(all), 'Del']] : F.rows.length ? [['Empty', emptyAll]] : [];
+  if (inBin()) return all.length ? [['Put back', () => putBack(all)], ['Delete', () => removeRows(all), 'Del']] : [];
   if (one && r[0] === 'b') return [['Open', () => openRow(r), 'Enter'], ['Empty', emptyAll]];
   if (!all.length) return write ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? [] : [['Add a folder', addFolder]];
   if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', () => removeRows(all), 'Del']] : [])].filter(Boolean) : [];
@@ -1903,14 +1909,15 @@ const what = all => all.length === 1 ? safe(shownAs(all[0])) : count(all.length,
 // with one `id`, so one Undo is for all of it. The NAS may ask something, and may have to leave some things where they are
 async function moving(word, path, names, more, show, signal) {
   const all = { ok: true, undo: '', text: '', stopped: false, lost: false };
-  const key = word === 'back' || word === 'gone' ? 'thing' : 'name', bad = word === 'del' || word === 'gone';
+  // Without a path these are things in the recycle bin
+  const key = path ? 'name' : 'thing', back = /back|undo/.test(word);
   let before = 0;
   for (const name of names ? parts(names) : [[]]) {
     const go = extra => talk(word, path, { ...more, [key]: name, ...extra }, (_, now) => show(before + (now.n || 0)), signal);
     let r = await go();
     all.undo = r.undo || all.undo;
     if (r.ask) {
-      if (!await really(bad ? 'Delete for good?' : 'Put it back?', r.ask)) return { ...all, ok: false, text: !bad ? 'The rest stays in the recycle bin.' : before ? 'The rest was not deleted.' : 'Nothing was deleted.' };
+      if (!await really(back ? 'Put it back?' : 'Delete for good?', r.ask)) return { ...all, ok: false, text: back ? 'The rest stays in the recycle bin.' : before ? 'The rest was not deleted.' : 'Nothing was deleted.' };
       r = await go({ sure: 1 });
     }
     before += name.length;
@@ -1949,7 +1956,7 @@ function removeRows(all) {
     drawFiles();
     // One number for all of it, made here: so it can also be taken back after Cancel
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
-    const r = await moving(how === 'out' ? 'gone' : 'del', how === 'out' ? null : path, names, how === 'bin' ? { how, id } : how === 'out' ? {} : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
+    const r = await moving(out ? 'gone' : 'del', out ? null : path, names, how === 'bin' ? { how, id } : out ? {} : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
     b.end();
     const back = async () => {
       const now = begin(), b = busy('Putting back');
@@ -1966,7 +1973,7 @@ function removeRows(all) {
     if (!r.ok || path.length === 1 || F.path !== path) at.again();
   };
   if (F.head.bin) return go('bin');
-  return void sure('Delete ' + what(all) + ' for good?', inBin() ? [which(all), 'This cannot be undone.'] : [which(all), 'This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.'], 'Delete', shut => { shut(); go(out ? 'out' : 'gone'); }, true);
+  return void sure('Delete ' + what(all) + ' for good?', [which(all), ...out ? ['This cannot be undone.'] : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.']], 'Delete', shut => { shut(); go('gone'); }, true);
 }
 async function putBack(all) {
   const at = begin(), b = busy('Putting back');
@@ -2012,26 +2019,24 @@ function about(all, sheet) {
   const list = l => h('dl', { class: 'props' }, l.filter(x => x && x[1]).map(([k, v, go]) => h('div', {}, h('dt', {}, k),
     h('dd', {}, go ? h('button', { type: 'button', ...id(k), 'aria-label': k + ': ' + v, onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); } }, h('span', {}, v), pic('next')) : v))));
   // Nothing is selected: where one is
-  if (!all.length && inBin()) return named(['b'], 'Recycle bin');
-  if (!all.length) return !F.wrong && [F.path.length ? named(['d', here()], safe(here())) : h('div', { class: 'named' }, pic('nas'), h('h2', {}, host())), where(),
+  if (!all.length) return !F.wrong && !inBin() && [F.path.length ? named(['d', here()], safe(here())) : h('div', { class: 'named' }, pic('nas'), h('h2', {}, host())), where(),
     F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
-  const deed = h('div', { class: 'deeds' }, deeds(all).filter(d => ['Download', 'Rename', 'Delete', 'Remove', 'Put back', 'Empty'].includes(d[0]))
-    .map(([t, go]) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, ['Delete', 'Remove', 'Empty'].includes(t) ? 'bad' : '', id(t))));
+  const deed = h('div', { class: 'deeds' }, deeds(all).filter(d => !/^(Open|Who|Recycle)/.test(d[0]))
+    .map(([t, go]) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, /^(Del|Rem|Emp)/.test(t) ? 'bad' : '', id(t))));
   if (!one) {
     const files = all.filter(x => x[0] === 'f').length, dirs = all.length - files;
     return [named(r, all.length + ' selected'), deed, list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', (!dirs || inBin()) && bytes(all.reduce((a, x) => a + x[3], 0))]])];
   }
   if (r[0] === 'b') return [named(r, shownAs(r)), deed];
-  if (inBin()) return [named(r, safe(shownAs(r))), deed, list([['Kind', kindOf(r)], ['Size', bytes(r[3])], ['From', safe(r[6])], ['Deleted', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })]])];
-  const share = r[0] === 's', dir = r[0] !== 'f', inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
+  const share = r[0] === 's', bin = inBin(), dir = r[0] !== 'f' && !bin, inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
   if (dir) measure(path, s => {
     if (!s) return void (inside.textContent = size.textContent = '–');
     inside.textContent = (s.more ? 'More than ' : '') + count(s.files, 'file');
     size.textContent = bytes(s.bytes);
   });
   // The address of a shared folder stands in the list, if that has the room
-  return [named(r, safe(r[1])), (!share || sheet) && where(), deed,
-    list([!dir && ['Kind', kindOf(r)], ['Size', size], dir && ['Inside', inside], !share && ['Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })],
+  return [named(r, safe(shownAs(r))), !bin && (!share || sheet) && where(), deed,
+    list([!dir && ['Kind', kindOf(r)], ['Size', size], dir && ['Inside', inside], bin && ['From', safe(r[6])], bin && ['Deleted by', r[7]], !share && r[2] && [bin ? 'Deleted' : 'Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })],
       (share ? r[4].editable : ruled(r)) && ['Who can use it', whoIn(r), () => whoWindow(r)],
       share && r[4].editable && conf.conf.can_bin && ['Recycle bin', r[4].bin ? 'Keeps files 30 days' : 'Off', () => binWindow(r[4])]])];
 }
@@ -2088,25 +2093,22 @@ function folderWho(r) {
     });
   });
 }
-// What was emptied last: the recycle bin, or that of one shared folder
-let emptying = null;
+// What was emptied last: all of the recycle bin, or that of one shared folder
+let emptying = ['bin', 'empty'];
 async function emptyBin(shut, ...sure) {
   const r = await change([...emptying, ...sure]);
   if (!r.ok) return r.text;
   shut();
   poll();
 }
-const emptyAll = () => { sure('Empty the recycle bin?', 'All deleted files will be gone for good.', 'Empty it', close => {
-  emptying = ['bin', 'empty'];
-  return emptyBin(close);
+const askEmpty = (words, which, shut) => { sure('Empty the recycle bin?', which + ' will be gone for good.', 'Empty it', close => {
+  emptying = words;
+  return emptyBin(() => { close(); shut?.(); });
 }, true); };
+const emptyAll = () => askEmpty(['bin', 'empty'], 'All deleted files');
 const binWindow = f => dialog('Recycle bin of ' + f.name, shut => {
   const bin = toggle('Recycle bin', 'Deleted files wait 30 days in the recycle bin.' + (conf.conf.can_rules ? ' Files from folders with rules of their own stay until you empty the bin.' : ''), f.bin);
-  const gone = () => { sure('Empty the recycle bin?', 'The deleted files of ' + f.name + ' will be gone for good.', 'Empty it', close => {
-    emptying = ['share', 'empty-bin', f.name];
-    return emptyBin(() => { close(); shut(); });
-  }, true); };
-  return form(h('div', { class: 'body' }, bin, f.bin && button('Empty it now', gone)), windowFoot(shut, submit('Save')), () =>
+  return form(h('div', { class: 'body' }, bin, f.bin && button('Empty it now', () => askEmpty(['share', 'empty-bin', f.name], 'The deleted files of ' + f.name, shut))), windowFoot(shut, submit('Save')), () =>
     apply(shut, 'Saved.', ...(bin.input.checked !== f.bin ? [[['share', 'bin', f.name, bin.input.checked ? 'on' : 'off']]] : [])));
 });
 
@@ -2757,7 +2759,7 @@ function stepDisks(looked) {
 
   const same = b && a.bytes === b.bytes;
   const make = [...new Set(found.map(d => /^ST\d/.test(d.model) ? 'Seagate' : /^WD/.test(d.model) ? 'WD' : /^TOSHIBA|^HDW/.test(d.model) ? 'Toshiba' : ''))];
-  const what = !b ? 'One ' + shownAs(a.bytes) + ' disk found.' : same ? 'Two ' + shownAs(a.bytes) + (make.length === 1 && make[0] ? ' ' + make[0] : '') + ' disks found.' : 'Two disks found: ' + shownAs(a.bytes) + ' and ' + shownAs(b.bytes) + '.';
+  const what = !b ? 'One ' + label(a.bytes) + ' disk found.' : same ? 'Two ' + label(a.bytes) + (make.length === 1 && make[0] ? ' ' + make[0] : '') + ' disks found.' : 'Two disks found: ' + label(a.bytes) + ' and ' + label(b.bytes) + '.';
   const feel = inside().map(health);
   const well = feel.length && feel.every(x => x[0] === 'good') ? (b ? ' Both are healthy.' : ' It is healthy.') : '';
   const ill = inside().filter(d => ['warn', 'bad'].includes(health(d)[0]));

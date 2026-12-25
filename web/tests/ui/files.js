@@ -8,7 +8,7 @@ async function test() {
 		Large: Array.from({ length: 100000 }, (_, i) => `["f","IMG_${i}.jpg",${T0 - i},${i * 7919 % 100003}]`),
 	};
 	// What was deleted: the place where it was, when that happened, and its size
-	let thrown = [['f', 'Photos/2026/old.txt', T0 - 60, 5], ['d', 'Large/Trip', T0 - 4000, 7e6], ['f', 'Large/old.txt', T0 - 9e6, 3e9]], many = 0;
+	let thrown = [['f', 'Photos/2026/old.txt', T0 - 60, 5], ['d', 'Large/Trip', T0 - 4000, 7e6, 'dad'], ['f', 'Large/old.txt', 0, 3e9, 'robin']], many = 0;
 	const did = [], rights = {};
 	nas.state.conf.can_rules = true;
 	let gone = null, can = 'write', bin = true, taken = [], stopped = 0, slow = 0;
@@ -26,7 +26,7 @@ async function test() {
 			if (signal?.aborted) { stopped++; throw new DOMException('', 'AbortError'); }
 			return [{ files: 3, folders: 0, bytes: 10 }, { files: 312, folders: 2, bytes: 4e9, ok: true }];
 		}
-		if (word === 'bin') { await wait(slow); return [{ n: 1 }, ...thrown, { all: many || thrown.length }, { ok: true }]; }
+		if (word === 'bin') { await wait(slow); return [{ n: 1 }, ...thrown.filter(r => !q('who')[0] || r[4] === q('who')[0]), { all: many || thrown.length }, { ok: true }]; }
 		if (word === 'gone' || word === 'back') { const all = new Set(q('thing')); if (all.has('Large/Trip') && word === 'gone' && !q('sure').length) return [{ ok: false, ask: 'Trip has rules of its own. Delete it for good as well?', left: ['Trip'] }]; thrown = thrown.filter(r => !all.has(r[1])); return [{ n: 1 }, { ok: true }]; }
 		if (word === 'check') return [{ ok: true, taken, free: 5e11 }];
 		if (word === 'get') return [{ ok: true, id: 'abc' }];
@@ -111,10 +111,15 @@ async function test() {
 	did.length = 0; key('Enter'); await wait(200);
 	ok($('h1').textContent === 'Recycle bin' && names().join() === 'old.txt,Trip,old.txt' && did.join() === 'bin', 'one list for all of them, the newest first', [names(), did]);
 	if (!small) ok(all('.file[role=option]').map(x => x.querySelector('.who').textContent).join() === 'Photos/2026,Large,Large' && /Deleted/.test($('.heads').textContent) && /From/.test($('.heads').textContent) && !$('.files .same'), 'from which folder, and when', $('.heads').textContent);
+	if (!phone) ok(all('.file[role=option] .by').map(x => x.textContent).join() === ',dad,robin' && /Deleted by/.test($('.heads').textContent), 'and who it was, if that is known', all('.file[role=option] .by').map(x => x.textContent));
+	ok(all('.file[role=option] .when')[2].textContent === '', 'no day is better than a wrong one');
+	did.length = 0; $('#by').click(); await wait(50); all('.menu [role=option]').find(o => o.textContent === 'dad').click(); await wait(200);
+	ok(did.join() === 'bin who=dad' && names().join() === 'Trip' && !$('#empty'), 'only what one person has deleted. Emptying would delete more than that, so it is not offered', [did, names()]);
+	$('#by').click(); await wait(50); all('.menu [role=option]')[0].click(); await wait(200); ok(names().length === 3 && $('#empty'), 'and all of it again');
 	ok(!$('#upload') && !$('#new') && $('#empty') && at('Trip').querySelector('.size').textContent === bytes(7e6), 'also a folder has a size, and nothing can be put in');
-	if (!phone) { $('[aria-label^="Sort by name"]').click(); ok(names().join() === 'old.txt,old.txt,Trip', 'sorted by name'); $('[aria-label^="Sort by size"]').click(); ok(names().join() === 'old.txt,Trip,old.txt' && F.rows[0][1] === 'Large/old.txt', 'and by size'); $('[aria-label^="Sort by deleted"]').click(); ok(JSON.stringify(F.by) === '[1,1]', 'the other lists stay as they were sorted', F.by); }
+	if (!phone) { $('[aria-label^="Sort by name"]').click(); ok(names().join() === 'old.txt,old.txt,Trip', 'sorted by name'); $('[aria-label^="Sort by size"]').click(); ok(names().join() === 'old.txt,Trip,old.txt' && F.rows[0][1] === 'Large/old.txt', 'and by size'); $('[aria-label^="Sort by deleted"]').click(); $('[aria-label^="Sort by deleted"]').getAttribute('aria-label').includes('newest') || $('[aria-label^="Sort by deleted"]').click(); ok(JSON.stringify(store.get('sort')) === '[1,1]', 'the other lists stay as they were sorted', store.get('sort')); }
 	press('old.txt'); await wait(50); ok(picked() === 'Photos/2026/old.txt' && all('[aria-selected=true]').length === 1, 'two with one name are two things', picked());
-	if (!small) ok(/FromPhotos\/2026/.test($('.side').textContent) && !/Download|Rename/.test($('.side').textContent), 'its properties', $('.side').textContent);
+	if (!small) ok(/FromPhotos\/2026/.test($('.side').textContent) && !/Deleted by/.test($('.side').textContent) && !/Download|Rename/.test($('.side').textContent), 'its properties', $('.side').textContent);
 	did.length = 0; press('old.txt', { detail: 2 }); key('F2'); await wait(100); ok(!did.length, 'nothing in there is opened or renamed', did); all('dialog').forEach(d => d.shut?.()); await wait(50);
 	press('old.txt'); await menu('old.txt', 'Put back'); await wait(200); ok(did[0] === 'back thing=Photos%2F2026%2Fold.txt' && names().join() === 'Trip,old.txt' && /old\.txt is back where it was/.test($('#toasts').textContent), 'put back by its whole place', [did, names()]);
 	did.length = 0; press('Trip'); press('old.txt', { ctrlKey: true }); key('Delete'); await wait(50); ok(/Delete 2 things for good/.test($('dialog').textContent) && /Trip/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !did.length, 'for good only after a question', $('dialog').textContent);

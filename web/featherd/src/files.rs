@@ -15,7 +15,7 @@
 //! | `check` | `path` `name`... | which of these names are taken, and how much space is free |
 //! | `del` | `path` `name`... `how` `id` | `bin`: to the recycle bin, `gone`: for good. The same `id`: one Undo |
 //! | `undo` | `id` | takes back what `del` did |
-//! | `bin` | | what is in the recycle bins of all shared folders, the newest first |
+//! | `bin` | `who` | what is in the recycle bins of all shared folders, the newest first |
 //! | `back` | `thing`... | from the recycle bin to where it was |
 //! | `gone` | `thing`... | out of the recycle bin, for good |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
@@ -107,6 +107,8 @@ pub struct Entry {
     pub dir: bool,
     pub time: i64,
     pub size: u64,
+    /// Only in the recycle bin: who has deleted it, if that is known
+    pub who: Option<String>,
     /// Only for a folder with rules of its own. The others have those of the folder they are in
     pub rights: Option<Box<Rights>>,
 }
@@ -221,7 +223,7 @@ pub trait Store {
     /// All shared folders that this person may open, by name
     fn shares(&self, me: &str) -> Vec<String>;
     /// What this person may see in the recycle bin of a shared folder, in any order. The name is the path in there, the time is when
-    /// it was deleted. `None` now and then. Until `each` returns false
+    /// it was deleted, 0 if nobody knows it. `None` now and then. Until `each` returns false
     fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()>;
     /// In any order, until `each` returns false
     fn list(&self, at: &Spot, each: &mut dyn FnMut(&Entry) -> bool) -> Res<()>;
@@ -245,7 +247,8 @@ pub trait Store {
     fn open(&self, at: &Spot) -> Res<Opened>;
     /// Returns what could not be read, and why
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>>;
-    fn create<'a>(&'a self, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>>;
+    /// `me` puts the old one into the recycle bin, if one is replaced
+    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>>;
 }
 
 /// Work whose result is sent while it is done
@@ -256,7 +259,8 @@ pub enum Work {
     Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
     Undo { id: String, sure: bool },
     Back { moves: Moves, sure: bool },
-    Bin,
+    /// `who`: only what this person has deleted
+    Bin { who: String },
     Gone { moves: Moves, sure: bool },
     File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
@@ -345,11 +349,15 @@ fn keep<T>(m: &Mutex<VecDeque<T>>, t: T) {
     q.push_back(t);
 }
 
-/// `["d","Name",time,size,rights]`
+/// `["d","Name",time,size,rights]`, or in the recycle bin `["d","Share/Name",time,size,"who"]`
 fn line(e: &Entry, o: &mut String) {
     o.push_str(if e.dir { "[\"d\"," } else { "[\"f\"," });
     quote_name(&e.name, o);
     o.push_str(&format!(",{},{}", e.time, e.size));
+    if let Some(w) = &e.who {
+        o.push(',');
+        quote_name(w.as_bytes(), o);
+    }
     if let Some(r) = &e.rights {
         o.push(',');
         r.write(o);
@@ -417,12 +425,14 @@ struct Asked {
     to: Name,
     how: String,
     id: String,
+    who: String,
     sure: bool,
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
-        word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), sure: false,
+        word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), who: String::new(),
+        sure: false,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -437,6 +447,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "to" => a.to = Some(v).filter(|v| good_name(v))?,
             "how" => a.how = text(v)?,
             "id" => a.id = text(v).filter(|i| good_id(i))?,
+            "who" => a.who = text(v)?,
             "sure" => a.sure = v == b"1",
             _ => return None,
         }
@@ -542,7 +553,7 @@ impl App {
                 }
                 job(Work::Gone { moves: a.things, sure: a.sure })
             }
-            "bin" => job(Work::Bin),
+            "bin" => job(Work::Bin { who: a.who }),
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
                 let id = new_id()?;
@@ -628,7 +639,7 @@ impl App {
             if store.room(&into).is_some_and(|f| f < r.length) {
                 return Err("There is not enough space on the disk.".into());
             }
-            let mut file = store.create(&at, r.length, how)?;
+            let mut file = store.create(me, &at, r.length, how)?;
             let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
                 // A film can take longer than a session lives without a request
@@ -738,11 +749,11 @@ impl App {
                 let r = put_back(store, me, &moves, sure, o, &mut due).0;
                 o.write_all(end(Ok(r), None, "put back").as_bytes())
             }
-            Work::Bin => {
+            Work::Bin { who } => {
                 let (mut newest, mut n, mut wrong, mut stopped) = (vec![], 0u64, None, false);
                 for share in store.shares(me) {
                     let r = store.deleted(me, &share, &mut |e| {
-                        if let Some(e) = e {
+                        if let Some(e) = e.filter(|e| who.is_empty() || e.who.as_ref() == Some(&who)) {
                             n += 1;
                             newest.push((e.time, share.clone(), e));
                             if newest.len() >= 2 * MAX_DELETED {

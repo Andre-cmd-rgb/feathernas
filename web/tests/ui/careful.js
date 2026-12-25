@@ -217,11 +217,12 @@ async function test() {
 	});
 	await one('Emptying the recycle bin', async () => {
 		await go('folders'); press('Photos'); await wait(50); menu('Photos'); await wait(50); by('Recycle bin').click(); await wait(50); ok(/Files from folders with rules of their own stay until you empty the bin\./.test($('dialog').textContent), 'the window says what waits longer');
-		by('Empty it now').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos' && !$('dialog'), 'the first time only what has no rules', sent);
+		by('Empty it now').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos' && !$('dialog'), 'the bin of one folder', sent); sent.length = 0;
+		press('Recycle bin'); await wait(50); menu('Recycle bin'); await wait(50); by('Empty').click(); await wait(50); by('Empty it').click(); await wait(200); ok(sent.join() === 'bin empty' && !$('dialog'), 'the first time only what has no rules', sent);
 		nas.live.job = { name: 'bin', state: 'run', at: 77, text: 'Emptying the recycle bin' }; await go('folders/:bin'); await wait(2500); answer.bin = ['["d","Photos/Secret",' + T0 + ',0]\n{"all":1,"ok":true}'];
 		nas.live.job = { name: 'bin', state: 'done', at: 77, text: '1 file deleted from the recycle bin. Secret has rules of its own and is still there.', result: { ask: 'Secret has rules of its own for who can use it. Delete it for good as well?' } }; await wait(2500);
 		ok(/Secret has rules of its own and is still there/.test(said()) && !$('dialog') && all('.file b').map(b => b.textContent).join() === 'Secret', 'what is left is named, and the list is new', [said(), all('.file b').map(b => b.textContent)]);
-		sent.length = 0; by('Delete as well').click(); await wait(50); ok(/Delete it for good as well\?/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !sent.length, 'only a yes deletes it too'); by('Delete').click(); await wait(200); ok(sent.join() === 'share empty-bin Photos sure', 'and that is what is sent', sent); nas.live.job = null; await wait(2500);
+		sent.length = 0; by('Delete as well').click(); await wait(50); ok(/Delete it for good as well\?/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !sent.length, 'only a yes deletes it too'); by('Delete').click(); await wait(200); ok(sent.join() === 'bin empty sure', 'and that is what is sent', sent); nas.live.job = null; await wait(2500);
 	});
 	function picked2() { return F.rows.filter(r => F.pick.has(r[1])); }
 }

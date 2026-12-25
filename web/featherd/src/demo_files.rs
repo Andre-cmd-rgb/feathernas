@@ -25,8 +25,9 @@ struct Node {
     data: Vec<u8>,
     /// Rules of its own
     rules: Option<Access>,
-    /// When it was moved into the recycle bin
+    /// When it was moved into the recycle bin, and by whom
     deleted: i64,
+    who: Option<String>,
 }
 
 impl Node {
@@ -113,7 +114,12 @@ fn first_files() -> Vec<(String, Node)> {
         text(&"long name ".repeat(24), 3, "A very long name.\n"),
         dir("Empty", 3, vec![]),
     ];
+    let gone = |mut n: Node, days: i64, who: &str| {
+        (n.deleted, n.who) = (NOW - days * DAY, Some(who.to_string()));
+        n
+    };
     let photos_ = vec![
+        dir(BIN, 0, vec![gone(dir("Screenshots", 3, photos(3000, 9, 40)), 3, "dad"), gone(file("IMG_0903 (blurred).jpg", 200, 2_900_000), 5, "sam")]),
         dir("2024", 340, vec![dir("Norway", 480, photos(1, 312, 480)), dir("Birthday dad", 430, photos(320, 84, 430))]),
         dir("2025", 60, vec![dir("Garden", 210, photos(410, 41, 210)), dir("Lisbon", 95, photos(460, 268, 95)), file("Lisbon, best of.zip", 90, 412_000_000)]),
         dir("2026", 2, vec![dir("Christmas", 0, photos(900, 24, 0)), dir("New bike", 70, photos(740, 12, 70))]),
@@ -347,7 +353,7 @@ impl Store for DemoFiles {
                 }
                 let mut s = Sum { bytes: k.e.size, ..Default::default() };
                 k.sum(me, &mut s);
-                out.push(Entry { name, time: k.deleted.max(k.kids.iter().map(|k| k.deleted).max().unwrap_or(0)), size: s.bytes, dir: k.e.dir, rights: None });
+                out.push(Entry { name, time: k.deleted.max(k.kids.iter().map(|k| k.deleted).max().unwrap_or(0)), size: s.bytes, dir: k.e.dir, who: k.who.clone(), rights: None });
             }
         }
         let mut out = vec![];
@@ -433,7 +439,9 @@ impl Store for DemoFiles {
             return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), left: vec![] });
         }
         let mut out = self.pull(at, &all)?;
-        out.iter_mut().for_each(|n| n.deleted = self.now());
+        for n in &mut out {
+            (n.deleted, n.who) = (self.now(), Some(me.to_string()));
+        }
         let found: Vec<Name> = out.iter().map(|n| n.e.name.clone()).collect();
         let there: HashSet<&Name> = found.iter().collect();
         let left = names.iter().filter(|n| !there.contains(n)).map(|n| (n.clone(), GONE.to_string())).collect();
@@ -502,12 +510,12 @@ impl Store for DemoFiles {
         go(me, &top, &mut vec![], visit).map(|()| vec![])
     }
 
-    fn create<'a>(&'a self, at: &Spot, _: u64, _: How) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, me: &str, at: &Spot, _: u64, _: How) -> Res<Box<dyn Arriving + 'a>> {
         assert!(good_name(at.path.last().map_or(b"", |n| n)));
         if at.path[0].eq_ignore_ascii_case(BIN.as_bytes()) {
             return Err("Nothing can be uploaded into the recycle bin.".into());
         }
-        Ok(Box::new(Arrives { files: self, at: at.clone(), size: 0, data: vec![], start: Instant::now() }))
+        Ok(Box::new(Arrives { files: self, me: me.into(), at: at.clone(), size: 0, data: vec![], start: Instant::now() }))
     }
 }
 
@@ -525,6 +533,7 @@ fn content(n: &Node) -> Vec<u8> {
 
 struct Arrives<'a> {
     files: &'a DemoFiles,
+    me: String,
     at: Spot,
     size: u64,
     data: Vec<u8>,
@@ -560,7 +569,7 @@ impl Arriving for Arrives<'_> {
                 if !bin && how == How::Replace {
                     return Err("This folder has no recycle bin any more. Nothing was changed.".into());
                 }
-                self.files.delete("", &up, &[e.name], Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
+                self.files.delete(&self.me, &up, &[e.name], Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
             }
             _ => {}
         }
@@ -600,7 +609,7 @@ mod tests {
     }
 
     fn put(d: &DemoFiles, p: &str, how: How) -> Res<Done> {
-        let mut f = d.create(&at(p), 3, how)?;
+        let mut f = d.create("robin", &at(p), 3, how)?;
         f.write_all(b"new").unwrap();
         f.finish(how, None)
     }

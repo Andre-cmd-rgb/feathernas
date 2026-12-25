@@ -747,6 +747,8 @@ def files_on_the_page(s, n, b):
     ask("del", "", "Trip", how="bin")
     there = deleted()
     check("Trip" not in names() and there["Trip"][0] == "d" and there["Trip"][3] >= 5 * len(want) and {"Second/a.bin", "Second/b.bin"} <= set(there), f"a whole folder: {there}")
+    # The page and the file server both note who it was. robin is the owner, and the only person here
+    check(there["Trip"][4:] == ["robin"] and there["Second/a.bin"][4:] == ["robin"] and there["Second/b.bin"][4:] == ["robin"], f"who it was: {there}")
     # Windows sees nothing of it, and nobody gets the name
     out = n.smb("ls; recurse; ls", **share)
     check(n.code == 0 and "bild.bin" in out and "recycle" not in out.lower(), f"the bin over SMB: {out}")
@@ -1034,6 +1036,11 @@ def bin_days(s):
             j = json.loads(a.read().decode().strip().split("\n")[-1])
         check(j.get("ok") is True, f"{word} {path} {name}: {j}")
 
+    def listed():
+        r = urllib.request.Request(b.base + "/api/files", data=b"do=bin", headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        with urllib.request.urlopen(r, timeout=300) as a:
+            return a.read().decode()
+
     def smb(commands):
         out = n.smb(commands, user=f"robin%{PW}", share="Our photos")
         check(n.code == 0 and "NT_STATUS" not in out, f"{commands}: {out}")
@@ -1062,6 +1069,16 @@ def bin_days(s):
         check(there == all_, f"deleted less than 30 days ago, and only this is left: {there}")
     check(tidied(5, even=False) == all_, "a clock that has just jumped ahead has emptied the bin")
     check(tidied(0) == set(), "after more than 30 days they are still there")
+    # The clock is behind while something is deleted, by the page and over SMB. It waits its 30 days from the first tidying with the right
+    # time on. Who it was is known, the day is not
+    n.sh("date -u -s @1000000")
+    smb("mkdir Trip; mkdir Trip/deep; put x Trip/a.jpg; put x Trip/deep/b.jpg; put x early; del early")
+    page("del", "Our photos", "Trip", how="bin")
+    late = all_ | {"./early"}
+    check(tidied(0) == late and tidied(29) == late, "deleted with a wrong clock")
+    lines = [json.loads(x) for x in listed().split("\n") if x.startswith("[")]
+    check({(x[1], x[2], x[4]) for x in lines} == {("Our photos/Trip", 0, "robin"), ("Our photos/early", 0, "robin")}, f"the page says {lines}")
+    check(tidied(3) == set(), "after more than 30 days with the right clock they are still there")
     # Something is deleted from the same folder and beside it all the time, and still it gets empty
     smb("mkdir Used")
     for i in range(8):

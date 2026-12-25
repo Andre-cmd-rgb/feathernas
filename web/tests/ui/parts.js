@@ -132,11 +132,11 @@ async function test() {
 
 	// Questions before anything that cannot be undone
 	sent.length = 0;
-	await row('Pictures', 'Recycle bin'); by('Empty it now').click(); await wait(50);
-	ok(all('dialog').length === 2 && !sent.length && document.activeElement.textContent === 'Cancel', 'emptying the recycle bin asks first');
+	await go('folders'); await wait(50); (r => { for (const t of ['pointerdown', 'pointerup']) r.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: 'mouse' })); r.dispatchEvent(new MouseEvent('contextmenu', { clientX: r.getBoundingClientRect().left + 90, clientY: r.getBoundingClientRect().top + 9, bubbles: true, cancelable: true })); })(all('.file[role=option]').find(r => /^Recycle bin/.test(r.querySelector('b').textContent))); await wait(50); by('Empty').click(); await wait(50);
+	ok(all('dialog').length === 1 && !sent.length && document.activeElement.textContent === 'Cancel', 'emptying the recycle bin asks first');
 	nas.says = () => ({ ok: false, text: 'The disk is asleep.' });
 	by('Empty it').click(); await wait(100);
-	ok(all('dialog').length === 2 && /The disk is asleep/.test(all('dialog').pop().textContent), 'a mistake stays in the window');
+	ok(all('dialog').length === 1 && /The disk is asleep/.test(all('dialog').pop().textContent), 'a mistake stays in the window');
 	key('Escape'); key('Escape'); await wait(50);
 	await row('Pictures', 'Remove');
 	ok(/files stay on the disk/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !sent.some(s => /remove/.test(s)), 'removing a shared folder asks and says that its files stay');

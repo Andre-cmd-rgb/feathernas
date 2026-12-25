@@ -2,10 +2,14 @@
 //! again, whatever the web page did.
 
 use crate::env::{failed, now, Env};
+#[cfg(target_os = "linux")]
+use crate::marks;
 use crate::{again, clock, disks, folders, job};
 use feather_common::cmd::{secret_lines, Cmd};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
+#[cfg(target_os = "linux")]
+use feather_common::kernel::stat_open;
 use feather_common::settings::{self, Net, Settings};
 use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
 use feather_common::util::{files, random, same};
@@ -456,30 +460,55 @@ fn renew(p: &Path) -> std::io::Result<()> {
 }
 
 /// Somebody can also move a whole folder into the bin. Then only the folder itself gets a new time, and what
-/// is in it may look as if it had been deleted long ago. So that counts from now on.
-#[cfg(unix)]
-fn renew_all(dir: &Path, depth: u32, account: u32) -> std::io::Result<()> {
+/// is in it may look as if it had been deleted long ago. So that counts from now on. Who it was and on which day is noted on each
+/// file, because its own time does not say it any more.
+#[cfg(target_os = "linux")]
+fn renew_all(dir: &Path, depth: u32, account: u32, up: Option<marks::Event>) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
     let (f, here) = hold(dir)?;
+    let event = marks::event(marks::get(&f, b""), &stat_open(&f)?, up);
     for e in fs::read_dir(&here)? {
-        let p = here.join(e?.file_name());
+        let name = e?.file_name();
+        let p = here.join(&name);
         let m = fs::symlink_metadata(&p)?;
         if m.is_dir() && has_rules(&m, account) {
             continue;
         } else if m.is_dir() && depth > 0 {
-            renew_all(&p, depth - 1, account)?;
+            renew_all(&p, depth - 1, account, event)?;
         } else if m.is_file() {
-            renew(&p)?;
+            renew_file(&f, name.as_bytes(), &p, event)?;
         }
     }
     // Later than its time of change, so that this is done only once
-    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now() + 5))
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now() + 5))?;
+    if let Some(e) = event {
+        let _ = marks::set(&f, b"", Some(e.mark()));
+    }
+    Ok(())
 }
 
-/// Moving a folder changes its time of change only, adding and removing files both times
-#[cfg(unix)]
-fn moved(m: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (m.ctime(), m.ctime_nsec()) > (m.mtime(), m.mtime_nsec())
+/// The time of now, but the person and the day stay
+#[cfg(target_os = "linux")]
+fn renew_file(dir: &fs::File, name: &[u8], p: &Path, event: Option<marks::Event>) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let s = stat_open(&fs::File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(p)?)?;
+    let (who, day) = marks::deleted(marks::get(dir, name), &s, event);
+    renew(p)?;
+    // A day from a clock that was wrong is none
+    let day = if day < CLOCK_IS_RIGHT as i64 { 0 } else { day.try_into().unwrap_or(0) };
+    let m = marks::Mark { who, day, at: marks::seconds() };
+    // It waits its 30 days also without a name
+    let _ = marks::set(dir, name, Some(m).filter(|m| m.who > 0 || m.day > 0));
+    Ok(())
+}
+
+/// Whether a folder was moved into the bin as a whole, and nobody has told that to the files in it yet
+#[cfg(target_os = "linux")]
+fn moved(dir: &Path) -> bool {
+    let Ok((f, _)) = hold(dir) else { return false };
+    let Ok(s) = stat_open(&f) else { return false };
+    // Moving a folder changes its time of change only, adding and removing files both times. The mark is still right after that
+    s.changed > s.time || marks::get(&f, b"").is_some_and(|m| m.counts(&s) && m.day == m.at)
 }
 
 /// Folders inside folders. Each level keeps two files open, and nobody has that many
@@ -546,8 +575,8 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         if m.is_dir() {
-            #[cfg(unix)]
-            if older.is_some() && depth > 0 && moved(&m) && !has_rules(&m, done.account) && renew_all(&p, depth - 1, done.account).is_err() {
+            #[cfg(target_os = "linux")]
+            if older.is_some() && depth > 0 && !has_rules(&m, done.account) && moved(&p) && renew_all(&p, depth - 1, done.account, None).is_err() {
                 continue;
             }
             if depth > 0 {
@@ -562,6 +591,9 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let ctime = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
         #[cfg(unix)]
         if older.is_some() && ctime < CLOCK_IS_RIGHT && m.is_file() {
+            #[cfg(target_os = "linux")]
+            let _ = renew_file(&_held, std::os::unix::ffi::OsStrExt::as_bytes(&*e.file_name()), &p, None);
+            #[cfg(not(target_os = "linux"))]
             let _ = renew(&p);
             continue;
         }
