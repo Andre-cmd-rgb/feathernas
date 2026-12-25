@@ -517,7 +517,7 @@ impl Demo {
                 let all = Self::scan(i);
                 let hit = |d: &&Json| disks.iter().any(|x| d.get("dev").as_str() == Some(x));
                 let picked = all.get("disks").items().iter().filter(hit).cloned().collect();
-                Ok(obj! { "token": Json::Str(hex(&t)), "disks": Json::Arr(picked) }.text())
+                Ok(obj! { "token": Json::Str(hex(&t)), "word": Json::str(if i.lost { "ERASE MY FILES" } else { "ERASE" }), "disks": Json::Arr(picked) }.text())
             }
             Cmd::DisksCreate { token, .. } => {
                 if i.ready {

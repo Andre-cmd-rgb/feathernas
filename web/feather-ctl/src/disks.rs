@@ -6,7 +6,7 @@
 
 use crate::env::{failed, now, Env};
 use crate::job;
-use feather_common::cmd::Mode;
+use feather_common::cmd::{self, Mode};
 use feather_common::json::Json;
 use feather_common::settings::Settings;
 use feather_common::shares::DATA;
@@ -123,7 +123,14 @@ pub fn plan(env: &Env, mode: Mode, disks: &[String]) -> Res<String> {
         "disks": Json::Arr(picked.clone()),
     };
     env.write(PLAN, &j.text(), 0o600, None)?;
-    Ok(obj! { "token": Json::str(token), "disks": Json::Arr(picked) }.text())
+    let word = if has_files(env, &picked) { cmd::ERASE_FILES } else { cmd::ERASE };
+    Ok(obj! { "token": Json::str(token), "word": Json::str(word), "disks": Json::Arr(picked) }.text())
+}
+
+/// Is there a data area of ours that is not in use? Then one word is not enough to erase it. A NAS that has lost its settings looks like a new one
+fn has_files(env: &Env, disks: &[Json]) -> bool {
+    let lost = env.has(LOST);
+    disks.iter().any(|d| d.get("files").as_bool() == Some(true) || (lost && d.get("state").as_str() == Some("feather")))
 }
 
 pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
@@ -146,13 +153,9 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     if now_there != plan.get("disks").items() || disks.len() != mode.disks() || exact.len() != disks.len() {
         return Err("The disks have changed. Nothing was erased. Look at the list again.".into());
     }
-    // A NAS without settings looks like a new one, to people and to an older page. Its files are still there
-    if env.has(LOST) && !files && now_there.iter().any(|d| d.get("state").as_str() == Some("feather")) {
-        return Err("Only the settings of this NAS are lost. Your files are still on these disks, and nothing was erased. Use \"Keep my files\", or type ERASE MY FILES.".into());
-    }
-    // The same at any other time. The script asks once more
-    if !files && now_there.iter().any(|d| d.get("files").as_bool() == Some(true)) {
-        return Err("There are files of a featherNAS on these disks that are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES.".into());
+    // The script asks once more
+    if !files && has_files(env, now_there.as_slice()) {
+        return Err("Your files are still on these disks, and they are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES.".into());
     }
     let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
     job::start(env, "disks", what, move |env, _| {

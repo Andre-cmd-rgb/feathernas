@@ -1395,7 +1395,7 @@ mod with_programs {
         assert_eq!(t.calls().len(), 3);
         // Files of ours that are not in use: at any time, and also for a second copy
         t.put("/files", "true");
-        assert!(create(&t, "ERASE").unwrap_err().contains("not in use now"));
+        assert!(create(&t, "ERASE").unwrap_err().contains("ERASE MY FILES"));
         t.put("/data", "ok");
         t.put("/mode", "single");
         let repair = |word: &str| t.run(&format!("disks|create|{}|{word}", token(&t, "disks|plan|repair|sdb")), "\n");

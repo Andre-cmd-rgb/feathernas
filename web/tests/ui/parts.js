@@ -78,7 +78,7 @@ async function test() {
 		await say([kept, ...(failed ? ['Disk 2 (serial number ending in 1A2B) stopped working on 24 December. Do not erase it and do not throw it away: some files are only on it.'] : [])], []); await wait(1500);
 		const there = $('main').innerText, what = failed ? 'a disk to keep that has failed' : 'a disk to keep that was only loose';
 		ok(/^Keep disk 2$/.test($('h1').textContent) && all('.steps li').length === 3 && /^Shut the NAS down, take Disk 1 out .* uses Disk 2\.$/.test(all('.steps li')[1].innerText.trim()), what + ' has the steps of the message', there.slice(0, 500));
-		ok(!/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk') && !by('Try the old disk again'), what + ': nothing says the opposite', there.slice(0, 500));
+		ok(!/Pull out disk|are safe on|is not in use|not in use yet|only one copy/.test(there) && !by('Use this disk') && !by('Try the old disk again'), what + ': nothing says the opposite', there.slice(0, 500));
 		await go('home'); await wait(300);
 		ok(!/files are fine/.test($('main').innerText), what + ': Home does not say that the files are fine', $('main').innerText.slice(0, 400));
 		await go('disks'); await wait(300);
@@ -94,7 +94,7 @@ async function test() {
 		if (steps > 0) { nas.state.disks = both[0].slice(0, 1); nas.state.scan.disks = both[1].slice(0, 1); } else [nas.state.disks, nas.state.scan.disks] = both;
 		nas.live.rev += 'o'; await say([text], []); await wait(1500);
 		const there = $('main').innerText;
-		ok(title.test($('h1').textContent) && all('.steps li').length === (steps === -1 ? 0 : Math.abs(steps)) && !/Pull out disk|are safe on|is new|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
+		ok(title.test($('h1').textContent) && all('.steps li').length === (steps === -1 ? 0 : Math.abs(steps)) && !/Pull out disk|are safe on|is not in use|not in use yet|only one copy/.test(there) && !by('Use this disk'), 'and also: ' + text.slice(0, 60), there.slice(0, 600));
 		await go('home'); await wait(300); ok(!/files are fine|add it again/.test($('main').innerText), 'and Home: ' + text.slice(0, 60), $('main').innerText.slice(0, 400)); await go('disks'); await wait(300);
 	}
 	// The disk to keep is out, and an empty one is in its place: the steps ask for it, so it can also be used
@@ -185,7 +185,7 @@ async function test() {
 	ok(/files stay on the disk/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !sent.some(s => /remove/.test(s)), 'removing a shared folder asks and says that its files stay');
 	key('Escape'); await wait(50);
 	ok(!$('dialog'), 'Escape closes one window after the other');
-	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T1', disks: [{ ...disk(2), state: 'foreign', detail: 'ntfs' }] }) } : { ok: true, text: '' };
+	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T1', word: 'ERASE', disks: [{ ...disk(2), state: 'foreign', detail: 'ntfs' }] }) } : { ok: true, text: '' };
 	// What the monthly comparison has evened out is no fault
 	const work = nas.live.arrays[0].work; nas.live.arrays[0].work = null; nas.live.rev = '3b'; await go('disks'); await wait(2500);
 	ok(/compared every month/.test($('main').innerText) && !/evened out/.test($('main').innerText), 'nothing evened out, nothing said');
@@ -270,13 +270,13 @@ async function test() {
 	}
 	// The settings are lost, the files are not. This must not look like a new NAS
 	const id = '0123abcd:4567cdef:89ab0123:cdef4567', old = n => ({ ...disk(n), state: 'feather', detail: id, files: true });
-	Object.assign(nas.hello, { phase: 'claim', first_start: false, lost: true, user: null, token: null });
+	Object.assign(nas.hello, { phase: 'claim', first_start: false, lost: 'The settings of this NAS cannot be read. Your files are still on the disks, and nothing is erased.', user: null, token: null });
 	await start(); await wait(100);
-	ok($('h1').textContent === 'Create a new login' && /settings of this NAS cannot be read\. Your files are still on the disks, and nothing is erased\./.test($('main').innerText), 'lost settings: the page says that the files are still there', $('main').innerText);
+	ok(/settings of this NAS cannot be read\. Your files are still on the disks, and nothing is erased\./.test($('main').innerText), 'lost settings: the page says that the files are still there', $('main').innerText);
 	ok(W.scrollWidth <= W.clientWidth, 'and it fits');
 	Object.assign(nas.hello, { phase: 'setup', user: 'robin', token: 't' }); Object.assign(nas.state.conf, { ready: false, shares: [] });
 	nas.state.scan = { data: 'none', mode: '', looking: false, modes: ['mirror'], disks: [old(1), old(2)] };
-	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T2', disks: [old(1), old(2)] }) } : { ok: true, text: '' };
+	nas.says = a => a.startsWith('disks plan') ? { ok: true, text: JSON.stringify({ token: 'T2', word: 'ERASE MY FILES', disks: [old(1), old(2)] }) } : { ok: true, text: '' };
 	draft.erase = ''; draft.reach = 2; await start(); await wait(300); stepDisks(true); await wait(200);
 	const erase = by('Erase them and start over');
 	ok($('h1').textContent === 'These disks already have your files' && by('Keep my files') && !/Erase/.test($('main').innerText), 'and offers to keep them. Erasing is not in sight', $('main').innerText);
@@ -284,11 +284,11 @@ async function test() {
 	ok(/Type ERASE MY FILES/.test($('dialog[open]')?.innerText), 'who wants it all the same has to type more than one word', $('dialog[open]')?.innerText);
 	$('dialog[open]').close();
 	// A disk with files of its own beside the one in use: never "not in use yet", and no second copy is offered
-	Object.assign(nas.hello, { phase: 'ready', lost: false }); Object.assign(nas.state.conf, { ready: true });
+	Object.assign(nas.hello, { phase: 'ready', lost: '' }); Object.assign(nas.state.conf, { ready: true });
 	nas.live.arrays = []; nas.state.scan = { data: 'ok', mode: 'single', looking: false, modes: [], disks: [{ ...disk(1), state: 'member', detail: '' }, old(2)] };
 	const sent2 = []; nas.says = a => { sent2.push(a); return { ok: true, text: '' }; };
 	await start(); await go('disks'); await wait(300);
-	ok(/has files of a featherNAS that are not in use now/.test($('main').innerText) && !/not in use yet|second copy/.test($('main').innerText) && !by('Use this disk'), 'a disk with files of its own is not called free', $('main').innerText);
+	ok(/has files that are not in use/.test($('main').innerText) && !/not in use yet|second copy/.test($('main').innerText) && !by('Use this disk'), 'a disk with files of its own is not called free', $('main').innerText);
 	by('Open its files').click(); await wait(200);
 	ok(sent2.some(a => a.startsWith('disks adopt ' + id)), 'its files can be opened', sent2);
 }

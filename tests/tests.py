@@ -3499,7 +3499,7 @@ def settings_everywhere(s):
     n.start(image=s.image, settings="flash", disks=[s.a, s.b])
     s.up()
     hello = Browser(n).ask("/api/hello")[1]
-    check(state().endswith("\nloaded") and (hello["phase"], hello["lost"]) == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
+    check(state().endswith("\nloaded") and (hello["phase"], hello["lost"] != "") == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
     n.sh("/usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
     check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
     n.reboot()
