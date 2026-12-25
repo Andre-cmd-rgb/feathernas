@@ -279,6 +279,9 @@ class Lab:
 
     # --- The counter-check ---
 
+    def hole_now(self):
+        return self.n.ssh("ps | grep '[/]run/hole'; tail -n 5 /run/hole.log; inroom ip -o addr; inroom ip route; nft list chain ip feather forward; cat /proc/sys/net/ipv4/ip_forward /run/t/etc/resolv.conf")
+
     def break_it(self):
         """Takes a protection away. The recording has to show what comes of it.
         door     whoever starts the torrent program does not go through the door
@@ -296,6 +299,9 @@ class Lab:
             self.n.sh("sv restart vpn")
             self.put(HOLE.encode(), "/run/hole", 755)
             self.n.sh(f"setsid /run/hole {how} > /run/hole.log 2>&1 < /dev/null &")
+            if self.customer is not None:  # else there is no room yet
+                want = ["10.99.0.2/24", "default via 10.99.0.1 dev veth0"] + ["192.168.0.0/16 via 10.99.0.1"] * (how in ("names", "home"))
+                T.check(self.n.wait(lambda: all(w in self.hole_now() for w in want), 90, 1), f"the hole is not there: {self.hole_now()}")
         elif how == "private":
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
@@ -940,7 +946,7 @@ def broken(image, world, part, work, f, done):
             l.break_it()
         try:
             f(l)
-            r = "NOTHING FOUND: this case cannot fail"
+            r = "NOTHING FOUND: this case cannot fail. The hole: " + l.hole_now()
         except Leak as e:
             r = e
         except Exception as e:
@@ -953,7 +959,7 @@ def broken(image, world, part, work, f, done):
             except Exception as e2:
                 r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:900]}, and then {type(e2).__name__}: {str(e2)[:300]}"
         done[name] = isinstance(r, Leak)
-        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:900]}", flush=True)
+        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:2500]}", flush=True)
     except Exception as e:
         done[name] = False
         print(f"FAILED: {name} ({hole}) did not get that far: {type(e).__name__}: {str(e)[:1500]}", flush=True)
