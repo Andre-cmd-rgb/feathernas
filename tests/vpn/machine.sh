@@ -12,7 +12,7 @@ what=${1:-} times=${2:-1}
 case $what in test | broken) ;; *) sed -n '3,9s/^# *//p' "$0"; exit 2 ;; esac
 shift $(($# < 2 ? $# : 2))
 logs=$PWD/leak-logs
-mkdir -p "$logs" "$here/local"
+mkdir -p "$logs/failed" "$here/local"
 step() { echo "$(date +%T) $*"; }
 
 if [ ! -s "$here/local/base.image" ]; then
@@ -44,6 +44,8 @@ for i in $(seq "$times"); do
 	step "$what, $i of $times, $LABS labs"
 	bash "$here/run.sh" "$what" "$@" > "$logs/$what$i.log" 2>&1 || bad=1
 	grep -E "^(FAILED|ALL)" "$logs/$what$i.log" | cut -c1-600 || true
+	# What there is about a case that has failed: console, QEMU, its events
+	for f in "${WORK:-$HOME/.cache/feathernas/vpn}"/{run,broken}/failed; do [ ! -d "$f" ] || cp -R "$f/." "$logs/failed/"; done
 done
 echo "$(git -C "$repo" rev-parse --short HEAD 2> /dev/null || echo "?"), $what:"
 grep -HE "^(FAILED:|ALL)" "$logs/$what"[0-9]*.log | cut -c1-200 | sed "s,^$logs/,,"
