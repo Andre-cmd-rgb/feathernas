@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -880,6 +881,8 @@ def work_on(l, take, done):
             except Exception as e:
                 done[f.__name__] = False
                 lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
+                if not isinstance(e, T.Failed):
+                    lines.append(traceback.format_exc()[-1500:])
                 try:
                     lines.append(l.n.ssh(f"dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la {DISK}/in", seconds=60))
                     # The next case shall not suffer from it

@@ -141,7 +141,7 @@ class Cable:
                 if "own service" not in kind:
                     for mark in MARKS:
                         if mark in f:
-                            kind, good = f"{kind}, with {mark.decode()!r} in it", False
+                            kind, good = f"{kind}, with {(mark.decode() if mark.isascii() else mark.hex())!r} in it", False
                             break
                 kinds[kind] += 1
                 self.bytes[kind] += len(f)
