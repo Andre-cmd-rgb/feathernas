@@ -61,7 +61,11 @@ write_slot() { # place slot < file
 # Prints "NUMBER MARK" of a complete block, "-" for no mark. Leaves the archive in $tmp/tgz
 check() {
 	magic='' number='' bytes='' sum='' by=''
-	read -r magic number bytes sum by rest < "$1" 2> /dev/null
+	# Only the first sector. A place that was never used has no end of a line, and "read" asks for each single byte: with all 64 KB that took
+	# the emulator 8 s, three times per disk at a first start
+	read -r magic number bytes sum by rest <<-X 2> /dev/null
+		$(head -c 512 "$1" 2> /dev/null | tr -d '\0' | head -n 1)
+	X
 	[ "$magic" = FEATHER1 ] && [ ${#number} -le 15 ] || return 1
 	case $number:$bytes in *[!0-9:]* | :* | *: | 0*) return 1 ;; esac
 	case $by in *[!0-9a-f]*) return 1 ;; esac
