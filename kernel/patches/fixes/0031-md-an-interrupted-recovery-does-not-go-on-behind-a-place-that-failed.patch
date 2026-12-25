@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 13:20:00 +0100
+Subject: [PATCH] md: an interrupted recovery does not go on behind a place
+ that failed
+
+When a recovery is interrupted, md_do_sync() stores how far it has got:
+curr_resync. That is what has been asked for, not what has been done. If
+the recovery has ended because of one place, more was on its way by then,
+and the number is behind that place. The device still has its role in
+this superblock, only the next one makes it a spare. If the power fails
+between the two, the next start goes on behind the place, and the device
+gets in sync with old content there.
+
+Store curr_resync_completed instead, up to where everything has been
+done, as it is done for a resync that has met an error. Not only if
+MD_RECOVERY_ERROR is set: md_done_sync() sets that after it has counted
+the request as done, so we may be here before. A recovery that was ended
+for another reason does some work again.
+
+And do not move curr_resync_completed on if one of the requests that we
+have waited for has failed.
+
+Found in the review, by reading.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/md.c b/drivers/md/md.c
+--- a/drivers/md/md.c
++++ b/drivers/md/md.c
+@@ -9725,6 +9725,11 @@
+ 			/* time to update curr_resync_completed */
+ 			wait_event(mddev->recovery_wait,
+ 				   atomic_read(&mddev->recovery_active) == 0);
++			/* One of those may have failed. Then not all before j is
++			 * done, and nothing may say so.
++			 */
++			if (test_bit(MD_RECOVERY_INTR, &mddev->recovery))
++				break;
+ 			mddev->curr_resync_completed = j;
+ 			if (test_bit(MD_RECOVERY_SYNC, &mddev->recovery) &&
+ 			    j > mddev->resync_offset)
+@@ -9873,6 +9878,13 @@
+ 		} else {
+ 			if (!test_bit(MD_RECOVERY_INTR, &mddev->recovery))
+ 				mddev->curr_resync = MaxSector;
++			else if (test_bit(MD_RECOVERY_RECOVER, &mddev->recovery) &&
++				 !test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery))
++				/* What was on its way behind the place that has
++				 * failed does not count: the next start would
++				 * go on behind it.
++				 */
++				mddev->curr_resync = mddev->curr_resync_completed;
+ 			if (!test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
+ 			    test_bit(MD_RECOVERY_RECOVER, &mddev->recovery)) {
+ 				rcu_read_lock();

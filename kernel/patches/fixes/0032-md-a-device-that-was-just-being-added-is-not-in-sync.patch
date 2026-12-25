@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 13:30:00 +0100
+Subject: [PATCH] md: a device that was just being added is not in sync
+
+When a recovery begins, md_update_sb() writes the superblocks of all
+devices at the same time. If the power fails when the old device has
+stored its one ("the new device has place 1") and the new one has not
+(it still says spare, one event less), both are accepted at the next
+start: one event less is allowed. super_1_validate() then takes the role
+from the freshest superblock, but looks for MD_FEATURE_RECOVERY_OFFSET
+in the older one, where it is missing. So the empty new device counts as
+in sync. Reads come from it, and e2fsck "repairs" that mixture on both.
+
+A device that has no place by its own superblock is a spare, whatever
+the freshest one says. It is filled from the front then.
+
+Found in the review, by putting together the recorded writes of two
+disks at that moment.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+diff --git a/drivers/md/md.c b/drivers/md/md.c
+--- a/drivers/md/md.c
++++ b/drivers/md/md.c
+@@ -2169,6 +2169,21 @@
+ 		role = le16_to_cpu(freshest_sb->dev_roles[rdev->desc_nr]);
+ 		pr_debug("md: %s: rdev[%pg]: role=%d(0x%x) according to freshest %pg\n",
+ 			 mdname(mddev), rdev->bdev, role, role, freshest->bdev);
++
++		/*
++		 * The other way round, it was just being added: the freshest
++		 * superblock has a place for it already, and its own one still
++		 * says spare. How far it is filled is only in its own one, so
++		 * it would count as in sync, without any content. Whoever has
++		 * no place by its own superblock is a spare, and is filled from
++		 * the front.
++		 */
++		if (role < MD_DISK_ROLE_MAX &&
++		    le16_to_cpu(sb->dev_roles[rdev->desc_nr]) >= MD_DISK_ROLE_MAX) {
++			pr_warn("md: %s: %pg was just being added, it is a spare\n",
++				mdname(mddev), rdev->bdev);
++			role = MD_DISK_ROLE_SPARE;
++		}
+ 	} else {
+ 		role = le16_to_cpu(sb->dev_roles[rdev->desc_nr]);
+ 	}
