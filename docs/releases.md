@@ -15,7 +15,8 @@ what everybody may see.
 **How long it takes:** with all tests about 42 minutes from the push to the answer, 26 of them for everything but the tests that
 wait in real time. On a `try/` branch only the tests run that a change can matter for: 10 minutes for the page alone, up to 20 for
 most other things, because the longest of these tests takes 13. A release takes about an hour
-and a half. A new push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run.
+and a half. A new push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
+passed there still counts, if nothing has changed for it.
 
 **Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
 what, and which test depends on what.

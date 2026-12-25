@@ -466,11 +466,11 @@ def results(p, folder, results_file):
 
 
 def keep(plan_file, folder, results_file):
-    """For a run of long tests: only the results, there is no report"""
+    """For a run of long tests and for one that was ended early: only the results, there is no report"""
     with open(plan_file, encoding="utf-8") as f:
         p = json.load(f)
     done = results(p, folder, results_file)
-    print(f"{len(done)} results kept")
+    print(f"{len(done)} tests came to an end, {sum(r['ok'] for r in done.values())} of them passed")
 
 
 def report(plan_file, folder, report_file, results_file):
