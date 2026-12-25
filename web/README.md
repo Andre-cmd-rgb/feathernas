@@ -36,7 +36,8 @@ that tests itself.
 
 To run the unit tests as ARM code, build them with `cargo test --target armv5te-unknown-linux-musleabi
 --no-run` and start them with `qemu-arm-static`. The front end has no build tools: `featherd/build.rs` puts
-`ui/index.html`, `app.css` and `app.js` into one compressed file for each look.
+`ui/index.html`, `app.css` and `app.js` into one compressed file for each look. The font (`ui/fonts`) and the scripts that not every visit needs come on their
+own, with the hash of their content in the name, so a browser keeps them for good.
 
 ## Measured on 24 December 2026
 On a PC: size and memory on an emulated ARMv5 machine with Linux 6.18, times with `tests/e2e.sh`. **The times
@@ -50,7 +51,7 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time without visitors | below 0.2 % | see `tests/e2e.sh`. Only the numbers for the graphs, every 2 s |
 | Memory for the graphs | | 45 KB, always the same |
-| Whole page, one request | under 64 KB | 60 KB |
+| Whole page, one request | under 64 KB | 63 KB, and once 28 KB for the font |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that

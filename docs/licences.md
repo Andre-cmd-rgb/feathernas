@@ -29,6 +29,7 @@ and the licence texts of everything in this list, our patches, all settings, and
 | libgcc of GCC 14.4.0 | small helpers of the compiler | GPL-3.0 with the GCC exception |
 | Start scripts of Buildroot 2025.02.21 | a few files | GPL-2.0 or later |
 | Rust's standard library 1.100.1 | in the two web programs | MIT or Apache-2.0 |
+| Geist and Geist Mono, a part of their letters | the font of the web page | OFL-1.1, its text is [beside them](../web/featherd/ui/fonts/OFL.txt) |
 | Rust crates: scrypt, sha2, hmac, pbkdf2, salsa20, digest, cipher, block-buffer, crypto-common, hybrid-array, inout, typenum, cpufeatures, cfg-if, cmov, ctutils, libc | passwords, calls to Linux | MIT or Apache-2.0 |
 
 **In the part for Downloads**, which only a NAS loads where somebody switches it on. Its source is in `feathernas-torrents-NAME-sources.tar`:

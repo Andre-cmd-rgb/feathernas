@@ -135,10 +135,17 @@ fn sine(ms: u128, period: u64) -> u64 {
 
 // Bytes per second and processor in per cent at a moment, in milliseconds since the start of the demo
 fn to_pc(t: u128) -> u64 {
-    if (t / 1000 + 20) % 60 < 38 { 58_000_000 + 9_000 * sine(t, 9_000) } else { 300_000 + 900 * sine(t, 7_000) }
+    // A film, and later many small files
+    let film = copies(t + 130_000, 450, 0, 210) * (58_000 + 5 * sine(t, 9_000) + 3 * sine(t, 2_600));
+    film + copies(t + 130_000, 450, 285, 340) * (15_000 + 14 * sine(t, 11_000) + 4 * sine(t, 2_600)) + 150_000 + 250 * sine(t, 7_000)
 }
 fn to_nas(t: u128) -> u64 {
-    if (t / 1000 + 31) % 50 < 16 { 24_000_000 + 6_000 * sine(t, 5_000) } else { 2_000_000 + 2_000 * sine(t, 11_000) }
+    copies(t + 60_000, 390, 120, 262) * (31_000 + 4 * sine(t, 5_000) + 3 * sine(t, 13_000)) + 100_000 + 200 * sine(t, 11_000)
+}
+/// Something is copied from second `a` to `b` of every `round` seconds: 0 to 1000, with 4 seconds to get going and to end
+fn copies(t: u128, round: u64, a: u64, b: u64) -> u64 {
+    let p = t as u64 % (round * 1000);
+    p.saturating_sub(a * 1000).min((b * 1000).saturating_sub(p)).min(4000) / 4
 }
 fn busy(t: u128) -> u64 {
     24 + sine(t, 13_000) / 40

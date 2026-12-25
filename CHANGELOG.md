@@ -74,8 +74,9 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   your home. What a VPN does not hide: [docs/vpn.md](docs/vpn.md#what-it-does-not-hide).
 
 ### The page
-- **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
-  can be changed in the Settings at any time, for all devices at once.
+- **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The NAS stands in front of
+  hills, with the sun or the moon behind them. The setup asks for it, and it can be changed in the Settings at any time, for all devices at once.
+- **The page has a font of its own**, Geist. It comes from the NAS, never from the internet.
 - **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
   Explorer, and Home has the same list.
 - **New pages People, Disks and Settings.** People is a list of people, and each of them has the folders that they may open or change. A choice counts at once and can be

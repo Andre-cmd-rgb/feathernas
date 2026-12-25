@@ -69,7 +69,8 @@ proof, the first one in your network to open the page would own the NAS.
 needs help from outside. A warning that people learn to click away helps little. If you need a safe way,
 use SSH, see [web/README.md](../web/README.md#security).
 
-**No frameworks, no web fonts, nothing from other servers.** The page loads fast, works without the internet, and there
-is less that can break or be attacked.
+**No frameworks, nothing from other servers.** The page loads fast, works without the internet, and there
+is less that can break or be attacked. The font comes from the NAS itself: two files of 28 KB together, with only the letters of
+Western and Central Europe. A browser keeps them, and shows other letters in the font of the device.
 
 **IPv4 only.** Every home network has it. Leaving out IPv6 saves space and half of the attack surface.

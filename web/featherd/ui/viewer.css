@@ -31,7 +31,7 @@ dialog.viewer { width: calc(100% - 2rem); height: calc(100vh - 2rem); height: ca
 .read { place-self: stretch; overflow: auto; overscroll-behavior: contain; padding: 1.4286rem 1.143rem 2rem; touch-action: pan-y pinch-zoom; }
 .read:focus-visible { outline-offset: -2px; }
 .read > .soft { margin-bottom: 1rem; }
-.read pre { font: .929rem/1.6 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; tab-size: 4; }
+.read pre { font: .929rem/1.6 var(--mono); tab-size: 4; }
 .read :where(pre) { margin: 0; }
 .read > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -54,7 +54,7 @@ dialog.viewer { width: calc(100% - 2rem); height: calc(100vh - 2rem); height: ca
 .marked .task > input + p { margin-top: 0; }
 .marked blockquote { padding: .1rem 0 .1rem 1rem; border-left: 3px solid var(--line); color: var(--soft); }
 .marked hr { height: 1px; border: 0; background: var(--line); }
-.marked code { display: inline-block; max-width: 100%; padding: 0 .35em; border-radius: .2858rem; background: var(--fill); font: .9em/1.5 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.marked code { display: inline-block; max-width: 100%; padding: 0 .35em; border-radius: .2858rem; background: var(--fill); font: .9em/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .marked pre { overflow: auto; padding: .8572rem 1rem; border-radius: var(--r); background: var(--fill); }
 .marked .wide { overflow-x: auto; }
 .marked table { border-collapse: collapse; }

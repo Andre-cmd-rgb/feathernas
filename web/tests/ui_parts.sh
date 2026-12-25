@@ -13,7 +13,7 @@ find_browser "${1:-}"
 [ -n "$browser$PAGE" ] || { echo "SKIPPED: no browser"; exit 0; }
 page() { # test, style of the result
 	echo '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>'
-	cat featherd/ui/app.css
+	sed -E "s#/geist-@FONT@.woff2#data:font/woff2;base64,$(base64 -w0 featherd/ui/fonts/geist.woff2)#; s#/mono-@FONT@.woff2#data:font/woff2;base64,$(base64 -w0 featherd/ui/fonts/mono.woff2)#" featherd/ui/app.css
 	echo "</style><div id=\"app\"></div><pre id=\"log\" $2></pre><script>"
 	cat tests/ui/nas.js
 	echo '</script><script>'
