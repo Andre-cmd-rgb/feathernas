@@ -1913,6 +1913,8 @@ def hanging_request(s):
 
 @test("Five people and ten folders in random states: the page, its file list and smbclient say the same")
 def people(s):
+    # On 25 December 2026, in run 51728901314, a folder was refused to somebody who may open it, late in a long run of this test. It is not
+    # the reading of the accounts after a change (#31), because it came back with the same SEED when that was corrected: ask the lead first
     n = s.mirror()
     b, ctl = Browser(n), "/usr/lib/feather/feather-ctl "
     who = ("robin", "anna", "ben", "clara", "opa")
@@ -1932,6 +1934,24 @@ def people(s):
         out = n.smb("ls", user=f"{name}%{PW}", share="Photos")
         check((n.code == 0) == there and ("LOGON_FAILURE" in out) == (name == "Mallory"), f"{name}: {out}")
     check("LOGON_FAILURE" in n.smb("ls", user=f"Robin%{PW}x", share="Photos"), "a wrong password with a capital letter in the name")
+    # The rules of a folder inside go by the groups of a person, which the kernel asks for separately
+    b.do("share", "access", "Kids", "robin=write", "anna=read", "ben=read")
+    b.do("folder", "access", "Kids", "Own", "robin=write", "anna=write", "ben=none")
+    for name, may in (("anna", True), ("Anna", True), ("ANNA", True), ("Ben", False)):
+        out = n.smb("cd Own; ls", user=f"{name}%{PW}", share="Kids")
+        check((n.code == 0 and "NT_STATUS" not in out) == may, f"{name} in a folder with rules of its own: {out}")
+    b.do("folder", "same", "Kids", "Own")
+    b.do("share", "access", "Kids", "robin=write")
+    # A list that was written by hand has to name an account exactly, for the file server as on the page
+    n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/hand; sed -i '/^\\[z\\]/,/^$/s/valid users = robin$/valid users = robin Anna/' /etc/ksmbd/ksmbd.conf; grep -q 'robin Anna' /etc/ksmbd/ksmbd.conf; "
+         "ksmbd.control --reload; /usr/lib/feather/sharing; " + ctl + "look sunset")
+    says = {x["name"]: x["access"]["anna"] for x in b.ask("/api/state")[1]["conf"]["shares"]}["z"]
+    out = [n.smb("ls", user=f"{name}%{PW}", share="z") for name in ("anna", "Anna")]
+    check(says == "none" and all("tree connect failed: NT_STATUS_ACCESS_DENIED" in x for x in out), f"a list with Anna by hand: the page says {says}, smbclient {out}")
+    b.do("user", "remove", "anna")
+    check("LOGON_FAILURE" in n.smb("ls", user=f"anna%{PW}", share="z"), "anna is removed and still gets in")
+    n.sh("mv /tmp/hand /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/sharing")
+    b.do("user", "add", "anna", secret=PW)
 
     # Passwords: the same one on the page and over the network
     now = PW
