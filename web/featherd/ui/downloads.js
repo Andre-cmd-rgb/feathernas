@@ -51,6 +51,9 @@
         button(known ? 'Another way' : 'Set it up', () => { way = open() ? 'open' : 'vpn'; turn(true); }, known ? '' : 'main', { id: 'set-up' })))];
   };
 
+  // What the way without a VPN means. The same sentence wherever somebody can choose it
+  const SEEN = 'Everybody who loads the same thing sees the internet address of your home, and your provider sees that you use torrents.';
+
   // --- Setting it up: the way torrents go out ---
 
   const trip = (middle, names) => h('div', { class: 'trip', 'aria-hidden': 'true' }, ['nas', middle, 'people'].map((p, i) => [i > 0 && h('i'), h('div', {}, h('span', {}, pic(p)), names[i])]));
@@ -63,7 +66,7 @@
     const through = way === 'vpn', have = loads.vpn && loads.vpn.state !== 'off';
     const ways = choices('route', 'How should torrents go out?', [
       ['vpn', h('b', {}, 'Through your VPN', h('em', {}, 'Recommended')), h('small', {}, 'Others see an address of the VPN. If the VPN is not there, torrents wait.')],
-      ['open', h('b', {}, 'Through your normal network'), h('small', {}, 'Everybody who loads the same thing sees the internet address of your home, and your provider sees that you use torrents.')],
+      ['open', h('b', {}, 'Through your normal network'), h('small', {}, SEEN)],
     ], way, v => { way = v; frame(); main.querySelector('[name=route]:checked').focus(); });
     const next = !through ? h('div', {}, button('Switch on without VPN', goOut, '', { id: 'go' }))
       : have ? h('section', { class: 'card byfile' }, h('h2', {}, 'The NAS has a file for the VPN'), h('p', { class: 'soft' }, 'Torrents wait until the VPN is connected.'), button('Switch on', goOut, 'main', { id: 'go' }))
@@ -373,7 +376,7 @@
       close();
     };
     back ? sure('Use the VPN again?', ['Everything stops first. The list without the VPN stays for itself.', 'Torrents wait until the VPN is connected.'], 'Use the VPN', go)
-      : sure('Load torrents without the VPN?', ['Everybody who loads the same thing sees the internet address of your home, and your provider sees that you use torrents.', 'Everything stops first. The list with the VPN stays for itself, and comes back when you use the VPN again.'], 'Go without VPN', go, true);
+      : sure('Load torrents without the VPN?', [SEEN, 'Everything stops first. The list with the VPN stays for itself, and comes back when you use the VPN again.'], 'Go without VPN', go, true);
   };
 
   // --- Dropping and pasting, anywhere on the page ---
