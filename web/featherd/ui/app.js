@@ -121,7 +121,8 @@ const store = {
 
 // --- Talking to the NAS ----------------------------------------------------------------------------
 
-let me = {};       // answer of /api/hello
+// answer of /api/hello
+let me = {};
 let live = null, last = null, conf = null;
 class Gone extends Error {}
 const SILENT = 'The NAS does not answer. Try again.';
@@ -362,7 +363,8 @@ const segments = (name, title, options, value, change) => h('fieldset', { class:
 // --- Looks. The NAS keeps one for all devices, and the page already comes with it. The colours are at the top of app.css ---
 
 const LOOKS = ['sunset', 'midnight'];
-let want = '';     // what was clicked, until the NAS has stored it
+// what was clicked, until the NAS has stored it
+let want = '';
 function wear(look) {
   const root = document.documentElement;
   if (!look || (want && want !== look) || root.dataset.look === look) return;
@@ -684,7 +686,8 @@ function forget() {
 
 const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], people: ['People', persons], settings: ['Settings', settings] };
 let page = '';
-let tick = [];      // functions that follow the live numbers of the open page
+// functions that follow the live numbers of the open page
+let tick = [];
 let timer = 0, quiet = false, known = '';
 
 const main = h('main', { id: 'main', tabindex: -1 });
@@ -2769,7 +2772,7 @@ function stepFolder() {
   const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
   // Whoever the NAS knows already has a row: also those who were added here before the folder was refused, or the page was loaded again
   const may = {}, rows = h('div'), added = h('div'), all = h('fieldset', {}, rows, added), extra = [];
-  // The folder that the NAS was asked for
+  // The folder that got no answer
   let asked;
   // What was chosen for them stays when going back or loading again. If nobody knows it, they get nothing: it must never be more than was chosen
   const known = (u, level = draft.may?.[u] ?? (u === me.user ? 'write' : 'none')) => {
@@ -2817,8 +2820,8 @@ function stepFolder() {
     for (const u in may) if (!people().includes(u)) { may[u].closest('.row').remove(); delete may[u]; }
     // If an answer got lost, the folder may be there already
     const n = name.text(), there = asked === n && shares().some(f => f.name === n);
-    asked = n;
     const r = await change(['share', there ? 'access' : 'add', n, ...words(may)]);
+    if (r.lost) asked = n;
     if (!r.ok) return r.text;
     return finish(name.text());
   }));
