@@ -17,7 +17,9 @@ g() { flock "$tmp/lock" bash "$here/run-emu.sh" "do" "$*"; }
 smb() { local mode=$1 p=$2; shift 2; timeout $((${LIMIT:-300} * ${SLOW:-1})) smbclient //127.0.0.1/data -p "$p" -U test%test -m SMB3_11 --client-protection="$mode" -t $((120 * ${SLOW:-1})) -c "$*" 2>&1; }
 sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 bad() { echo "  FAILED: $*"; fail=1; }
-proxy() { python3 -I "$here/stallproxy.py" "$1" "$port" "$2" "$3" & proxypid=$!; sleep 0.5; }
+# On ports next to that of the machine, so that tests of several machines at the same time do not meet
+cutport=$((port + 1000)) stallport=$((port + 2000)) chopport=$((port + 3000))
+proxy() { python3 -I "$here/stallproxy.py" "$1" "$port" "$2" "$3" & proxypid=$!; sleep 0.5; kill -0 $proxypid 2> /dev/null || bad "no proxy on port $1, so this says nothing"; }
 clean() {
   g 'dmesg -c' > "$tmp/dmesg"
   if grep -E "BUG|WARNING|KASAN|Oops|Internal error|Unable to handle|possible .* (deadlock|recursion)|DMA-API|blocked for more than|refcount|Out of memory|use-after|list_(add|del) corruption" "$tmp/dmesg" > "$tmp/bugs"; then
@@ -137,22 +139,27 @@ t_overwrite() {
 }
 
 t_cut() {
+  local rc
   say "the connection breaks in the middle of an upload, 12 times"
   head -c $((24 * M)) /dev/urandom > "$tmp/cut"
   for m in $modes; do for n in 70000 1048700 3000001 9437300; do
-    proxy 10446 cut $n; smb "$m" 10446 "put $tmp/cut cut" > /dev/null; kill $proxypid; wait $proxypid 2>/dev/null
+    proxy "$cutport" cut $n; smb "$m" "$cutport" "put $tmp/cut cut" > /dev/null; kill $proxypid; wait $proxypid 2>/dev/null
   done; done
   # The server must still work, and must not keep the memory
-  smb off "$port" "put $tmp/cut cut; get cut $tmp/cutr" > /dev/null; [ "$(sum "$tmp/cut")" = "$(sum "$tmp/cutr")" ] || bad "server does not work afterwards"
+  smb off "$port" "put $tmp/cut cut; get cut $tmp/cutr" > "$tmp/log"; rc=$?
+  if ! cmp -s "$tmp/cut" "$tmp/cutr"; then
+    bad "the copy afterwards, smbclient returned $rc: $(grep -v '^ *$' "$tmp/log" | tr '\n' ';' | cut -c1-300)"
+    wrong_copy "$tmp/cut" "$tmp/cutr" cut "cut-$(date +%H%M%S)"
+  fi
   g 'rm -f /srv/data/cut; sync; echo 3 > /proc/sys/vm/drop_caches; sleep 2; grep -E "MemFree|Slab" /proc/meminfo'; clean
 }
 
 t_stall() {
   say "a client that stops reading for eight seconds, longer than the send timeout of ksmbd"
   head -c $((12 * M)) /dev/urandom > "$tmp/stall"; smb off "$port" "put $tmp/stall stall" > /dev/null
-  proxy 10447 stall 8
+  proxy "$stallport" stall 8
   for m in $modes; do
-    rm -f "$tmp/st"; out=$(smb "$m" 10447 "get stall $tmp/st")
+    rm -f "$tmp/st"; out=$(smb "$m" "$stallport" "get stall $tmp/st")
     if [ "$(sum "$tmp/stall")" = "$(sum "$tmp/st")" ]; then echo "  $m: complete"
     elif echo "$out" | grep -q NT_STATUS; then echo "  $m: ended with an error: $(echo "$out" | grep -o 'NT_STATUS[A-Z_]*' | head -1)"
     else bad "$m: wrong data without an error: $(echo "$out" | tail -1)"; fi
@@ -162,8 +169,8 @@ t_stall() {
 
 t_chop() {
   say "an upload in tiny TCP segments"
-  head -c $((2 * M + 77)) /dev/urandom > "$tmp/chop"; proxy 10448 chop 100
-  smb off 10448 "put $tmp/chop chop; get chop $tmp/chopr" > /dev/null
+  head -c $((2 * M + 77)) /dev/urandom > "$tmp/chop"; proxy "$chopport" chop 100
+  smb off "$chopport" "put $tmp/chop chop; get chop $tmp/chopr" > /dev/null
   [ "$(sum "$tmp/chop")" = "$(sum "$tmp/chopr")" ] || bad "wrong data"
   kill $proxypid; g 'rm -f /srv/data/chop'; clean
 }
