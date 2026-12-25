@@ -150,8 +150,14 @@ t_cut() {
   for m in $modes; do for n in 70000 1048700 3000001 9437300; do
     proxy "$cutport" cut $n; smb "$m" "$cutport" "put $tmp/cut cut" > /dev/null; kill $proxypid; wait $proxypid 2>/dev/null
   done; done
-  # The server must still work, and must not keep the memory
-  smb off "$port" "put $tmp/cut cut; get cut $tmp/cutr" > "$tmp/log"; rc=$?
+  # The server must still work, and must not keep the memory. It first works off what it has got from the clients that are gone, and
+  # on a kernel with checkers that can take longer than the 20 seconds that smbclient waits for a sign-in. That is an error in the
+  # sign-in and no fault, so with SLOW there are three tries
+  for r in 1 2 3; do
+    smb off "$port" "put $tmp/cut cut; get cut $tmp/cutr" > "$tmp/log"; rc=$?
+    [ "${SLOW:-1}" != 1 ] && grep -qE "(session setup|tree connect) failed: NT_STATUS_IO_TIMEOUT|negotiation .*timed out" "$tmp/log" || break
+    echo "  try $r: too late for a sign-in"
+  done
   if ! cmp -s "$tmp/cut" "$tmp/cutr"; then
     bad "the copy afterwards, smbclient returned $rc: $(grep -v '^ *$' "$tmp/log" | tr '\n' ';' | cut -c1-300)"
     wrong_copy "$tmp/cut" "$tmp/cutr" cut "cut-$(date +%H%M%S)"

@@ -14,3 +14,11 @@ How a mistake would be noticed:
 - 0001: the signature is made after the copy, so only comparing hashes finds a mistake in the copy itself.
 - 0002 and 0004: the chip checks the TCP checksum before the memory is read, so stale memory is found by the signature, or by a hash.
 - 0003: compare the hash after `echo 3 > /proc/sys/vm/drop_caches`.
+
+**0004 only for a PC that really sends large frames.** Each packet takes a whole page then, also an ordinary one, and TCP counts that
+memory. So it offers every other PC about half the window: 0.65 instead of 1.4 MB, seen in the emulator. A WRITE of 1 MB does not fit
+into it at once any more.
+
+**After a broken copy a sign-in can wait.** ksmbd works off what has arrived from the PC that is gone, in one queue for all, and the answer
+to a new PC stands behind it. That is so without this series too. It takes seconds only in an emulator with checkers, where it looks
+like a server that does not work, see `bench/transfer/emu/stress.sh`.

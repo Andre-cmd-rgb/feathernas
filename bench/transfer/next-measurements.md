@@ -120,7 +120,7 @@ files, and do not go on.**
 - a: also watch `echo 100000 > $P/sign_check` and `dmesg | grep -iE "bad smb2 signature|wrong signature"`, where nothing may be printed.
 - b: the 1024 buffers that are in the ring are used up first, that takes less than a second of a copy.
 - c: it may also be slower, because the disks are asked earlier and more often. Then it stays off.
-- d: only if the adapter of the PC can do large frames ("Jumbo Packet" in its properties) and any switch in between passes them. The
+- d: a PC with ordinary frames gets only half the window with it, so do not leave it on for one. Only if the adapter of the PC can do large frames ("Jumbo Packet" in its properties) and any switch in between passes them. The
   second and third command restart the port, the link is away for some seconds and SSH survives it. `ADDRESS` is the PC:
 
 ```
