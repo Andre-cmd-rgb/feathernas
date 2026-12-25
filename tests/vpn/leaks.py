@@ -881,7 +881,7 @@ def broken(image, world, part, work, f, done):
     l = Lab(image, world, part, folder)
     try:
         l.first()
-        if hole not in ("door", "tunnel", "ipv6"):
+        if hole not in ("door", "tunnel", "ipv6", "route"):
             l.customer = l.set_up("r1", "r2")
             if hole not in ("fall", "names", "home", "private"):
                 l.until("up", 500)
