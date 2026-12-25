@@ -528,6 +528,29 @@ def second_copy(s):
     check(status()["slot"] == "b", f"{status()}")
 
 
+@test("The disks are set up while the first version is just being copied: the copy is made all the same")
+def copy_and_setup(s):
+    n = s.fresh("copysetup")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    # A minute after somebody has confirmed the first start. That is when most people set up the disks
+    n.sh("SPARE_WAIT=1 /usr/lib/feather/boot-ctl good first")
+    check(n.wait(lambda: n.ssh("cat /run/feather/boot-ctl.lock"), 60, 0.5), "the copy does not begin: this proves nothing")
+    time.sleep(3)
+    n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+    t = time.time()
+    said = lambda: n.ssh("dmesg | grep -v 'Child\\|Pubkey\\|Exit (root)' | tail -40; ps | grep '[b]oot-ctl'")
+    check("is stopped: another boot-ctl has to write" in said(), f"the copy was not stopped, this proves nothing: {said()}")
+    check(n.wait(lambda: a.flag("b") == b.flag("b") == "FN2+", 400, 5), f"no second copy: {a.flag('b')!r} {b.flag('b')!r} {said()}")
+    note("Disks set up in the middle of the copy: it is there", f"{time.time() - t:.0f} s after the setup, emulator")
+    place = lambda d, slot: d.read(emu.L["AREA_LBA"] + emu.L["SLOT_" + slot], (len(s.image) + 511) // 512)[:len(s.image)]
+    check(all(place(d, x) == s.image for d in (a, b) for x in "ab"), "the copy differs")
+    check(n.sh("cat /run/feather/notes/spare 2> /dev/null || true") == "", "a message, although nothing is wrong")
+
+
 # --- The page, as a browser uses it ---
 
 class Browser:

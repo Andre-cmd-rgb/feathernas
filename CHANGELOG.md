@@ -100,6 +100,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   for it, when you pull out both disks, or when the start program cannot read a disk because it is dying. A NAS that was installed with a test version before v1.0.0 keeps the old order until you change it, see
   [Newer settings for an installed NAS](docs/install.md#newer-settings-for-an-installed-nas). A minute after the first confirmation the NAS
   also stores a second copy of its system.
+- The second copy of the system on the disks is now also made if the disks are set up right after the first start was confirmed.
 - The start program in the flash memory (U-Boot) can no longer be written while featherNAS runs, not even by a wrong command.
 - Updates have a name, such as v1.0.0. The page shows it with the day it was built.
 - The page warns if the NAS has not been able to look for updates for two weeks.
