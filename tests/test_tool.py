@@ -30,6 +30,7 @@ BAD_DISK = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 struct dirent *__real_readdir(DIR *dir);
 struct dirent *__wrap_readdir(DIR *dir)
@@ -40,6 +41,12 @@ struct dirent *__wrap_readdir(DIR *dir)
 	if (!e || !getenv("HIDE") || strcmp(e->d_name, "shy")) return e;
 	snprintf(want, sizeof want, ",%d,", ++met);
 	return strstr(getenv("HIDE"), want) ? __real_readdir(dir) : e;
+}
+int __real_fstatat(int fd, const char *name, struct stat *st, int flags);
+int __wrap_fstatat(int fd, const char *name, struct stat *st, int flags)
+{
+	if (!strncmp(name, "lazy", 4)) sleep(2);
+	return __real_fstatat(fd, name, st, flags);
 }
 ssize_t __real_pread(int fd, void *p, size_t n, off_t at);
 ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
@@ -68,7 +75,7 @@ def build(tar):
     bad = os.path.join(work, "bad.c")
     with open(bad, "w") as f:
         f.write(BAD_DISK)
-    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread,--wrap=readdir"])):
+    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread,--wrap=readdir,--wrap=fstatat"])):
         subprocess.run(["gcc", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Wno-format-truncation", "-Werror", "-std=gnu11", uid, *more, f"-I{m}", f"-I{m}/optional", "-o", out,
                         f"{SRC}/tool.c", f"{SRC}/usb.c", *wrap, f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
 
@@ -532,6 +539,13 @@ def goes_wrong():
         put(f"{a}/bad{i}", b"x")
     j = s.copy(one, program=tool + "-bad", SLOW="1")
     assert j["state"] == "failed" and "hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    # Or one that needs ever so long for each name
+    lazy = Sticks("lazy")
+    for i in range(20):
+        put(f"{lazy.stick('a')}/lazy{i}", b"x")
+    began = time.time()
+    j = lazy.copy((lazy.stick("a"), "l", "LAZY"), program=tool + "-bad")
+    assert j["state"] == "failed" and "hardly be read" in j["message"] and "Do not empty" in j["message"] and time.time() - began < 15, j
     # Killed at any moment: every file on the NAS is whole, and the next copy brings the rest
     put(f"{a}/large", os.urandom(40 << 20))
     for i in range(400):
