@@ -12,6 +12,9 @@ use std::time::Duration;
 
 const SOCKET: &str = "/run/feather/ctl.sock";
 const BUTTON: &str = "button";
+/// Before Transmission starts, and after it has ended
+pub const BEGIN: &str = "torrents-begin";
+pub const END: &str = "torrents-end";
 
 pub fn run(env: &Env) -> Res<String> {
     job::use_background();
@@ -82,8 +85,13 @@ fn answer(env: &Env, mut s: UnixStream) {
         Err(e) => return feather_common::log!("feather-ctl: bad request: {e}"),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let res = if args == [BUTTON] && uid != web {
+    let own = args.first().filter(|_| args.len() == 1 && uid != web);
+    let res = if own == Some(&BUTTON) {
         ops::button(env)
+    } else if own == Some(&BEGIN) {
+        torrents::begin(env)
+    } else if own == Some(&END) {
+        torrents::end(env)
     } else {
         Cmd::parse(&args).and_then(|c| {
             // Secrets are never part of the arguments
@@ -109,9 +117,13 @@ fn answer(env: &Env, mut s: UnixStream) {
 
 /// Passes a button press on to the running service. `None` if there is none.
 pub fn ask_button(env: &Env) -> Option<Res<String>> {
+    ask(env, BUTTON)
+}
+
+pub fn ask(env: &Env, word: &str) -> Option<Res<String>> {
     let mut s = UnixStream::connect(env.path(SOCKET)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
-    wire::send_request(&mut s, &[BUTTON.to_string()], "").ok()?;
+    wire::send_request(&mut s, &[word.to_string()], "").ok()?;
     let (ok, text) = wire::read_answer(&mut s).ok()?;
     Some(if ok { Ok(text) } else { Err(text.into()) })
 }

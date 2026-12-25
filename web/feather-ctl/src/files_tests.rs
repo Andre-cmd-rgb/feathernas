@@ -2,7 +2,7 @@
 
 use crate::env::Env;
 use crate::files::answer;
-use feather_common::files::{how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
+use feather_common::files::{how, step, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -847,11 +847,15 @@ fn finished_downloads() {
     let n = Nas::new("place");
     let from = format!(".feather/torrents/open/files/{ID}");
     // The answer begins with the number on the disk
-    let place = |to: &str| {
-        let b = n.ask(&Ask { names: vec![ID.into()], ..ask(Word::Place, "Photos", to) }).1?;
+    let go = |to: &str, flag: u8, number: u64| {
+        let b = n.ask(&Ask { flag, number, names: vec![ID.into()], ..ask(Word::Place, "Photos", to) }).1?;
         let (ino, name) = b.split_first_chunk().unwrap();
-        let name = String::from_utf8(name.to_vec()).unwrap();
-        assert_eq!(u64::from_be_bytes(*ino), fs::symlink_metadata(n.at("Photos").join(to).join(&name)).unwrap().ino());
+        Ok::<_, String>((u64::from_be_bytes(*ino), String::from_utf8(name.to_vec()).unwrap()))
+    };
+    let place = |to: &str| {
+        let made = go(to, step::MAKE, 0)?.0;
+        let (ino, name) = go(to, step::NAME, made)?;
+        assert_eq!((ino, ino), (made, fs::symlink_metadata(n.at("Photos").join(to).join(&name)).unwrap().ino()));
         Ok::<_, String>(name)
     };
     fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
@@ -888,6 +892,32 @@ fn finished_downloads() {
     n.put("Photos/film.mkv", "another");
     assert_eq!(place("").unwrap(), "film (2).mkv");
     assert_eq!((n.text("Photos/film (2).mkv").as_str(), n.text("Photos/film.mkv").as_str()), ("film", "another"));
+
+    fs::set_permissions(n.at(&format!("{from}/film.mkv")), fs::Permissions::from_mode(0o664)).unwrap();
+    // Whatever breaks off in between, it is there once. The first step has not come to the list: again from the beginning
+    let hidden = n.at(&format!("Photos/In/.feather-{}", &ID[..16]));
+    let films = || n.tree("Photos/In").into_iter().filter(|f| f.contains("film")).collect::<Vec<_>>();
+    go("In", step::MAKE, 0).unwrap();
+    assert!(films().is_empty() && hidden.exists(), "nobody sees it before");
+    let (ino, _) = go("In", step::MAKE, 0).unwrap();
+    // The name has not come to the list: what is there already is only named, also if somebody has renamed it
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "film.mkv".into()));
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "film.mkv".into()));
+    fs::rename(n.at("Photos/In/film.mkv"), n.at("Photos/In/my film.mkv")).unwrap();
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "my film.mkv".into()));
+    assert_eq!(go("In", step::UNDO, ino).unwrap().0, ino);
+    assert_eq!(films(), ["my film.mkv"]);
+    // Moved away since. And nothing of it anywhere: then it has to begin again
+    fs::rename(n.at("Photos/In/my film.mkv"), n.at("Photos/mine.mkv")).unwrap();
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (ino, "film.mkv".into()));
+    fs::remove_file(n.at("Photos/mine.mkv")).unwrap();
+    fs::remove_file(n.at("Photos/film (2).mkv")).unwrap();
+    assert_eq!(go("In", step::NAME, ino).unwrap(), (0, String::new()));
+    // Another folder was chosen before it had its name
+    let (ino, _) = go("In", step::MAKE, 0).unwrap();
+    assert_eq!(go("In", step::UNDO, ino).unwrap().0, 0);
+    assert!(!hidden.exists() && films().is_empty());
+    assert_eq!(place("").unwrap(), "film (2).mkv");
 
     // Something that is still open for writing gets a file of its own, which stays as it is
     let film = n.at(&format!("{from}/film.mkv"));

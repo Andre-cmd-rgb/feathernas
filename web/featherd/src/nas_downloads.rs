@@ -7,7 +7,7 @@ use crate::downloads::{fault, has_given, is_complete, number, reason, words, Act
 use crate::files::{Delete, Spot};
 use crate::undo::Moves;
 use feather_common::cmd::Cmd;
-use feather_common::files::{Ask, Word};
+use feather_common::files::{step, Ask, Word};
 use feather_common::json::Json;
 #[cfg(target_os = "linux")]
 use feather_common::kernel::connect;
@@ -51,6 +51,8 @@ struct Mind {
     asked: Vec<String>,
     /// What `WENT` said then
     start: String,
+    /// The disk has refused them more than once. Their next check waits since then, so that a bad disk is not written to all the time
+    rest: Vec<(String, Instant)>,
     /// To be paused when their check is over
     halt: Vec<String>,
     /// On our list with a link, and not in Transmission at the last look
@@ -104,6 +106,10 @@ fn base64(d: &[u8]) -> String {
 #[cfg(not(target_os = "linux"))]
 fn connect(path: &Path) -> io::Result<UnixStream> {
     UnixStream::connect(path)
+}
+
+fn place(e: &Entry, step: u8) -> Ask {
+    Ask { word: Word::Place, flag: step, share: e.share.clone().into(), path: e.path.clone().into(), names: vec![e.id.clone().into()], ..Default::default() }
 }
 
 /// Each has a folder of its own. If Transmission does not say where, that is no reason to move anything
@@ -318,6 +324,9 @@ impl NasLoads {
                 true
             }
             Stage::Loading if e.check => {
+                if e.fault > 1 && self.rests(&e.id) {
+                    return false;
+                }
                 self.compare(app, t, &e.id);
                 true
             }
@@ -330,10 +339,8 @@ impl NasLoads {
                 }
                 false
             }
-            Stage::Loading if is_complete(t) => {
-                self.tell(app, Do::Take { id: e.id.clone() });
-                true
-            }
+            Stage::Taking => self.take(app, e),
+            Stage::Loading if is_complete(t) => self.take(app, e),
             Stage::Taken => {
                 self.put_away(app, t, e);
                 true
@@ -344,6 +351,29 @@ impl NasLoads {
             }
             _ => false,
         }
+    }
+
+    fn take(&self, app: &App, e: &Entry) -> bool {
+        let r = app.run(&Cmd::Torrents(Do::Take { id: e.id.clone() }), "");
+        let mut m = lock(&self.mind);
+        m.trouble.retain(|(id, ..)| *id != e.id);
+        if let Err(why) = r {
+            m.trouble.push((e.id.clone(), format!("It is complete, but not safe on the disk yet. {why}"), Instant::now()));
+        }
+        true
+    }
+
+    /// Whether its check has to wait a little longer
+    fn rests(&self, id: &str) -> bool {
+        let mut m = self.this_start();
+        if m.asked.iter().any(|i| i == id) {
+            return false;
+        }
+        if let Some((_, since)) = m.rest.iter().find(|(i, _)| i == id) {
+            return since.elapsed() < AGAIN;
+        }
+        m.rest.push((id.into(), Instant::now()));
+        true
     }
 
     fn tell(&self, app: &App, d: Do) -> bool {
@@ -371,16 +401,31 @@ impl NasLoads {
         let go = move || {
             let Some(sys) = app.system() else { return };
             let me = &sys.loads;
-            let ask = Ask { word: Word::Place, share: e.share.clone().into(), path: e.path.clone().into(), names: vec![e.id.clone().into()], ..Default::default() };
-            let r = sys.files.place(&ask).and_then(|(ino, n)| Ok((ino, String::from_utf8(n).map_err(|_| "The name is not text.")?)));
-            let r = r.and_then(|(ino, name)| {
-                app.run(&Cmd::Torrents(Do::Placed { id: e.id.clone(), size, ino, name, share: e.share.clone(), path: e.path.clone() }), "")
-            });
+            // Its number stands in the list before it gets its name. So the next try finds it, whatever breaks off here
+            let go = || -> Res<()> {
+                let mut ino = e.ino;
+                if ino == 0 {
+                    ino = sys.files.place(&place(&e, step::MAKE))?.0;
+                    // Others may be changing something for a while, and a large copy shall not be made for nothing
+                    if !(0..6).any(|_| me.tell(&app, Do::Staged { id: e.id.clone(), ino })) {
+                        return Ok(());
+                    }
+                }
+                let (ino, name) = sys.files.place(&Ask { number: ino, ..place(&e, step::NAME) })?;
+                me.tell(&app, if ino == 0 {
+                    Do::Staged { id: e.id.clone(), ino }
+                } else {
+                    let name = String::from_utf8(name).map_err(|_| "The name is not text.")?;
+                    Do::Placed { id: e.id.clone(), size, ino, name, share: e.share.clone(), path: e.path.clone() }
+                });
+                Ok(())
+            };
+            let r = go();
             let mut m = lock(&me.mind);
             m.moving = None;
             m.trouble.retain(|(id, ..)| *id != e.id);
             match r {
-                Ok(_) => {}
+                Ok(()) => {}
                 Err(why) => {
                     log!("featherd: a finished download stays outside of its folder: {why}");
                     m.trouble.push((e.id.clone(), format!("It is complete, but cannot go into its folder. {why} Choose another one."), Instant::now()));
@@ -450,7 +495,9 @@ impl NasLoads {
 
     fn check(&self, id: &str) -> Res<()> {
         self.for_one("torrent_verify", id)?;
-        self.this_start().asked.push(id.into());
+        let mut m = self.this_start();
+        m.rest.retain(|(i, _)| i != id);
+        m.asked.push(id.into());
         Ok(())
     }
 
@@ -572,6 +619,10 @@ impl NasLoads {
         if self.ask_or_gone()?.is_some_and(|a| a.iter().any(|t| t.get("hash_string").as_str() == Some(id))) {
             self.drop_one(id)?;
         }
+        if let Some(s) = app.system().filter(|_| e.stage == Stage::Taken) {
+            // Half of it may lie in the folder already, where nobody sees it
+            let _ = s.files.place(&Ask { number: e.ino, ..place(&e, step::UNDO) });
+        }
         let mut remark = String::new();
         if e.stage == Stage::Ready && files {
             let at = Spot::new(&e.share, e.path.as_bytes());
@@ -636,6 +687,9 @@ impl Loads for NasLoads {
                 lock(&self.mind).halt.retain(|i| id.as_ref().is_some_and(|id| id != i));
                 // What has stopped with a fault goes on from what is really on the disk
                 let list = self.list();
+                for e in list.iter().filter(|e| e.check && e.fault > 0 && id.as_ref().is_none_or(|i| *i == e.id)) {
+                    self.check(&e.id)?;
+                }
                 let mine = |t: &Json| list.iter().any(|e| e.stage != Stage::Ready && id.as_ref().is_none_or(|i| *i == e.id) && t.get("hash_string").as_str() == Some(&e.id));
                 for t in self.ask_all().iter().flatten().filter(|t| number(t, "error") == 3 && mine(t)) {
                     self.for_one("torrent_verify", t.get("hash_string").as_str().unwrap_or(""))?;
@@ -656,6 +710,13 @@ impl Loads for NasLoads {
                 // It is on its way into the old one, and nobody could say afterwards where it is
                 if lock(&self.mind).moving.as_deref() == Some(&id) {
                     return Err(MOVING.into());
+                }
+                if let Some((e, s)) = self.list().iter().find(|e| e.id == id && e.stage == Stage::Taken).zip(app.system()) {
+                    // It is there, only our list does not say so yet. If the old folder cannot be reached any more, nothing is in the way
+                    if s.files.place(&Ask { number: e.ino, ..place(e, step::UNDO) }).is_ok_and(|(ino, _)| ino != 0) {
+                        self.poke();
+                        return Err(MOVING.into());
+                    }
                 }
                 helper(Do::Add { id: id.clone(), share, path, link: String::new() })?;
                 lock(&self.mind).trouble.retain(|(i, ..)| *i != id);
@@ -809,6 +870,31 @@ mod tests {
         // A minute later an empty answer is the truth
         std::fs::write(root.join("proc/uptime"), "161.00 90.00\n").unwrap();
         assert!(!me.still_reads());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The first check after a refusal begins at once, the next ones wait, or a bad disk would be written to without an end
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_bad_disk_gets_a_rest() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let root = std::env::temp_dir().join(format!("featherd-rest-{}", std::process::id()));
+        let heard = made_up(&root, &[&format!(r#"{{"hash_string":"{id}","status":6,"size_when_done":9,"left_until_done":0,"download_dir":"/files/{id}"}}"#)]);
+        std::fs::create_dir_all(root.join("run/feather")).unwrap();
+        let set = feather_common::settings::Settings::default;
+        let app = Arc::new(App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set()));
+        let me = &app.system().unwrap().loads;
+        let checks = || lock(&heard).iter().filter(|m| *m == "torrent_verify").count();
+        for (fault, want) in [(2, 0), (1, 1)] {
+            let list = format!(r#"{{"on":true,"network":"open","set":{{}},"list":[{{"id":"{id}","share":"Films","path":"","stage":"loading","check":true,"fault":{fault}}}]}}"#);
+            std::fs::write(root.join("run/feather/downloads.json"), list).unwrap();
+            me.round(&app);
+            me.round(&app);
+            assert_eq!(checks(), want, "fault {fault}");
+        }
+        // "Try again" does not wait
+        me.act(&app, "anna", Act::Go(Some(id.into()))).unwrap();
+        assert_eq!(checks(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

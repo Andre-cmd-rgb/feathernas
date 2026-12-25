@@ -87,13 +87,16 @@ ended)
 	# It was only waiting for the disks or the program. That says nothing about how Transmission has ended the last time
 	[ -e $run/torrents.went ] || exit 0
 	rm $run/torrents.went
-	# First everything that it has loaded and written down, then the word that this can be believed
-	if [ "${2:-}" = 0 ]; then sync; echo no > "$home/running"; exit 0; fi
+	# First everything that it has loaded and written down, then the word that this can be believed. Not if the disk has lost something
+	# in the meantime, and that could not be noted
+	sync
+	$lib/feather-ctl torrents end && good=1 || good=
+	if [ "${2:-}" = 0 ]; then [ -z "$good" ] || echo no > "$home/running"; exit 0; fi
 	[ "$(conf on)" = yes ] || exit 0
 	why=$(tail -n 1 $log 2> /dev/null | tr -cd ' -~' | tr -d '"\\')
 	case $(wc -l < $log):$why in
 	1:[A-Z]*.) # one sentence of our own program: it did not start at all, because something that it needs is not there
-		echo no > "$home/running"
+		[ -z "$good" ] || echo no > "$home/running"
 		say waiting "$why"
 		: > $run/torrents.starts ;;
 	*) echo "the program for the downloads has ended (${2:-})" ;;

@@ -261,7 +261,7 @@
   const remove = d => {
     const ready = ['ready', 'shared'].includes(d.state), files = h('input', { type: 'checkbox', role: 'switch' });
     dialog('Remove ' + safe(d.name) + '?', shut => form(h('div', { class: 'body' }, ready ? [h('p', {}, 'It is taken off this list' + (d.state === 'shared' ? ', and is no longer shared with others.' : '.')),
-      h('label', { class: 'row' }, h('span', {}, h('b', {}, 'Its files as well'), h('small', {}, bytes(d.size) + ' go into the recycle bin')), files)]
+      h('label', { class: 'row' }, h('span', {}, h('b', {}, 'Its files as well'), h('small', {}, bytes(d.size) + ' go into the recycle bin' + (d.files > 1 ? ', also what you have put into this folder yourself' : ''))), files)]
       : h('p', {}, d.have ? 'It is not ready yet. The ' + bytes(d.have) + ' that are loaded are gone then.' : 'It has not begun yet.')), windowFoot(shut, submit('Remove', ready || !d.have ? 'main' : 'danger')), async () => {
       const r = await order('remove', { id: d.id, files: ready && !files.checked ? 'no' : 'yes' });
       if (!r.ok) return r.text;

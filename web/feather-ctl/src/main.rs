@@ -78,7 +78,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply, torrents publish|prepare|enter, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), status publish, people apply, torrents publish|prepare|enter|end, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -111,6 +111,8 @@ fn main() -> ExitCode {
         ["torrents", "publish"] => torrents::publish(&env).map(|()| String::new()),
         #[cfg(target_os = "linux")]
         ["torrents", "prepare"] => torrents::prepare(&env),
+        #[cfg(unix)]
+        ["torrents", "end"] => serve::ask(&env, serve::END).unwrap_or(Err("The service ctl does not answer.".into())),
         #[cfg(target_os = "linux")]
         ["torrents", "enter"] => torrents::enter(&env),
         ["admin", "code"] => ops::admin_code(&env),
