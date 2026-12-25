@@ -1042,14 +1042,14 @@ def other_numbers(l):
     l.silent("two other servers")
 
 
-def seen_now(l, what):
-    """The numbers that others see from now on, in the torrent and in the DHT"""
+def seen_now(l, what, both=True):
+    """The numbers that others see from now on, in the torrent and in the DHT. both=False: the first of them is enough"""
     l.world.py("KNOWN.clear()")
     since = l.world.now()
 
     def of(kind):
         return {x["id"] for x in l.world.notes(kind, since) if x.get("id")}
-    T.check(l.n.wait(lambda: of("tracker") and of("dht"), 250, 3), f"{what}: no numbers are seen: {of('tracker')} {of('dht')}")
+    T.check(l.n.wait(lambda: of("tracker") and of("dht") if both else of("tracker") or of("dht"), 250 if both else 900, 3), f"{what}: no numbers are seen: {of('tracker')} {of('dht')}")
     time.sleep(10 * SLOW)
     n = of("tracker") | of("dht")
     T.note(f"numbers, {what}", sorted(i[-8:] for i in n))
@@ -1103,6 +1103,32 @@ def other_address(l):
 
 
 @case("numbers")
+def silent_then_another_address(l):
+    """The server falls silent and is called again without an answer. Only then its name leads to another address"""
+    l.ready()
+    l.cable.names = re.compile(wire.SYSTEM_NAMES.pattern + r"|vpn\.other\.example")
+    l.set_up("r3", names=False, end="vpn.other.example:51820")
+    l.until("up", 300)
+    if l.hole:
+        l.n.sh("sv -w 20 restart torrents")
+    first = seen_now(l, "before the silence")
+    l.world.relay("r3", False)
+    # The kernel begins at zero with each call, so from the second one on it does not say any more that this server has ever answered
+    T.check(l.n.wait(lambda: l.n.ssh("cat /run/feather/vpn/server").endswith(" met"), 600, 3), "it is not called again")
+    T.check(l.state().get("state") != "up", l.state())
+    time.sleep(70 * SLOW)
+    l.world.py("NAMES.update({'vpn.other.example': SECOND})")
+    l.world.relay("r3", True)
+    T.check(l.n.wait(lambda: "198.51.100.14" in l.n.ssh("nft list set ip feather tunnel") and l.state().get("state") == "up", 600, 1), l.state())
+    second = seen_now(l, "at the other address", both=False)
+    l.world.py("NAMES.update({'vpn.other.example': RELAYS['r3'][0]})")
+    if again := first & second:
+        raise Leak(f"known again behind another address: {again}")
+    l.silent("silence, and then another address")
+    l.cable.names = wire.SYSTEM_NAMES
+
+
+@case("numbers")
 def start_before_another_server(l):
     """The server changes in the moment in which the torrent program has chosen its numbers, but is not there yet"""
     l.ready()
@@ -1123,7 +1149,7 @@ def start_before_another_server(l):
 
 
 # Only the real service has what these are about
-REAL = (way_while_it_loads, way_at_the_start, other_numbers, other_address, start_before_another_server)
+REAL = (way_while_it_loads, way_at_the_start, other_numbers, other_address, silent_then_another_address, start_before_another_server)
 
 
 @case(None)

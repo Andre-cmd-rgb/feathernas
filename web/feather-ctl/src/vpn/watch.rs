@@ -181,6 +181,9 @@ fn plain_state(state: &str, text: &str) -> Json {
     obj! { "state": Json::str(state), "text": Json::str(text) }
 }
 
+/// Stands behind the mark if the server has answered since the torrent program has its numbers
+const MET: &str = " met";
+
 /// One line for what others can see of the way out: our key, and the server with its key and address
 fn mark(t: &Tunnel, to: &Peer) -> String {
     let text = format!("{} {} {}", t.private.text(), to.public.text(), to.at);
@@ -195,9 +198,15 @@ fn quiet(env: &Env) -> Option<fs::File> {
     env.try_lock("torrents").ok().flatten().filter(|_| programs(env).is_empty())
 }
 
-/// Does the tunnel lead away from somebody who has seen the numbers of the torrent program? `met`: the server until now has answered
+/// Has anybody behind the mark that stands there now seen the numbers of the torrent program? `answered`: what the kernel says since the
+/// last call. A server that is called again begins at zero there, so what was seen once stays written down next to the mark
+fn met(env: &Env, answered: bool) -> bool {
+    env.read(super::SERVER).is_some_and(|s| answered || s.ends_with(MET))
+}
+
+/// Does the tunnel lead away from somebody who has seen them?
 fn leads_away(env: &Env, to: &str, met: bool) -> bool {
-    met && env.read(super::SERVER).is_some_and(|s| s != to)
+    met && env.read(super::SERVER).is_some_and(|s| s.split_whitespace().next() != Some(to))
 }
 
 /// Ends or starts the torrent program, for a reason that is not its own. So it does not count as one of its many starts
@@ -258,7 +267,7 @@ impl Watch<'_> {
         // From here on the server until now cannot answer any more, so what the kernel says about it stays true
         wall::answers(env, None)?;
         let s = self.room.status().map_err(odd)?;
-        let met = !matches!(&s.peers[..], [p] if p.handshake == 0);
+        let met = met(env, !matches!(&s.peers[..], [p] if p.handshake == 0));
         let to = mark(&self.t, &peer);
         let away = leads_away(env, &to, met);
         let mut none = quiet(env);
@@ -280,7 +289,8 @@ impl Watch<'_> {
                 }
             }
             // Before the first packet can go there
-            env.write(super::SERVER, &to, 0o600, None)?;
+            let same = env.read(super::SERVER).is_some_and(|s| s.split_whitespace().next() == Some(&to));
+            env.write(super::SERVER, &if met && same { to + MET } else { to }, 0o600, None)?;
             wall::answers(env, Some((peer.at, s.port)))?;
             self.room.set_peer(Some(&peer)).map_err(odd)?;
             Ok(())
@@ -349,7 +359,7 @@ impl Watch<'_> {
         let t = Instant::now();
         let peer = Peer { public: p.public.clone(), shared: x.shared.clone(), at };
         // Always there already, or something odd has happened. Then the program gets new numbers
-        if self.env.read(super::SERVER).as_deref() != Some(&mark(&self.t, &peer)) {
+        if self.env.read(super::SERVER).unwrap_or_default().split_whitespace().next() != Some(&mark(&self.t, &peer)) {
             return false;
         }
         self.at = Some(At { peer, name: x.name.clone(), since: t, up: None, handshake: 0, fresh: t, received: 0, heard: t, known: true });
@@ -603,6 +613,12 @@ mod tests {
             assert!(leads_away(&env, &mark(t, &p), true));
             assert!(!leads_away(&env, &mark(t, &p), false), "the one until now has never answered, so there is nothing to hide");
         }
+        // It has answered once, and is called again: the kernel knows nothing of the first time, but the note does
+        assert!(met(&env, true) && !met(&env, false));
+        env.write(SERVER, &(now.clone() + MET), 0o600, None).unwrap();
+        assert!(met(&env, false) && !leads_away(&env, &now, true));
+        assert!(leads_away(&env, &mark(&mine, &peer(9, "193.32.127.67:51820")), met(&env, false)));
+        assert_eq!(super::super::seen_as(&env, Way::Vpn).unwrap().trim(), now, "for the numbers it is the same");
         // A start between its preparation and the program holds the lock, and there is no process of its user yet
         assert!(quiet(&env).is_some());
         let begun = env.try_lock("torrents").unwrap().unwrap();

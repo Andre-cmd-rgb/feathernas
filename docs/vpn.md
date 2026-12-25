@@ -119,7 +119,7 @@ the leak in the recording:
 | the tunnel is not in the room but in the normal network | the file server |
 | a kernel without IPv6 | IPv6 |
 | the way can be changed only while Downloads is off, and is read once for each start | the way while the program is unpacked, the way in the last step |
-| before another server, address or key the program ends, and the next one has new numbers | other numbers, another address or key, another server during a start |
+| before another server, address or key the program ends, and the next one has new numbers | other numbers, another address or key, another address after a silence, another server during a start |
 
 `tests/vpn/escape.c` is a torrent program that was taken over: it tries every way out that we could think of.
 `parts/torrents/ask/test_ask.py`: good and bad certificates. `tests/test_tool.py`: the seal of the page. `tests/vpn/test_page.py`: files and zips in

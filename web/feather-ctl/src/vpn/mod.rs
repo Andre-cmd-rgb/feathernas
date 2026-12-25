@@ -167,7 +167,7 @@ fn off(env: &Env) -> Res<Option<std::fs::File>> {
 /// What the torrent program could be known by belongs to this key and this server. `None`: nobody has seen it yet
 pub fn seen_as(env: &Env, way: Way) -> Option<String> {
     let id = env.read(IDENTITY).unwrap_or_default();
-    let server = if way == Way::Vpn { env.read(SERVER)? } else { String::new() };
+    let server = if way == Way::Vpn { env.read(SERVER)?.split_whitespace().next()?.to_string() } else { String::new() };
     Some(format!("{} {}", id.trim(), server.trim()))
 }
 
