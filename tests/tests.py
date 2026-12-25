@@ -2963,9 +2963,11 @@ def split(s):
     check(st["missing"] == 1, f"the two halves were merged: {st}")
     files = n.sh("cd /srv/data/Files; ls a.txt b1.txt 2>/dev/null || true").split()
     check(len(files) == 1, f"files of both sides: {files}")
-    check(n.wait(lambda: "was used alone for a while and has files that" in n.ssh("cat /run/feather/alerts/mirror"), 60), "no message for the owner")
+    check(n.wait(lambda: "were used without each other, so each may have files that the other one does not have. Do not erase" in n.ssh("cat /run/feather/alerts/mirror"), 60), "no message for the owner")
     lost = "sda" if files == ["b1.txt"] else "sdb"
-    n.sh(f"/usr/lib/feather/disks replace {lost}", seconds=200)
+    n.ssh(f"/usr/lib/feather/disks replace {lost}", seconds=200)
+    check(n.code == 1 and "may have files that the disk in use does not have" in n.err, f"it can be erased without the owner: {n.err}")
+    n.sh(f"/usr/lib/feather/disks replace {lost} erase-the-only-copy", seconds=200)
     s.synced()
     check(s.status()["state"] == "ok", f"{s.status()}")
     n.is_mirror = True
@@ -5378,7 +5380,7 @@ def single_to_mirror(s):
         n.reboot()
     n.start(image=s.image, settings="flash", disks=disks)
     s.up()
-    check(n.wait(lambda: "was used alone for a while and has files that" in alerts(n) or "was used longer than" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"{s.status()} {alerts(n)}")
+    check(n.wait(lambda: "were used without each other, so each may have files" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"{s.status()} {alerts(n)}")
 
 
 def kept_by_partner(s, ways):
@@ -6544,6 +6546,374 @@ def begin_bad_disk(s):
     refused("The same disk, answering again", "[ $(/usr/lib/feather/disks list | grep -o '\"name\"' | wc -l) = 1 ] && echo as planned", "did not answer when the NAS started")
 
 
+# --- Two halves that were used without each other: which one was used last? ---
+
+def alone(s, disk, name, times=0, **k):
+    """The NAS with this disk only, in the bay where it belongs. A file is saved, and the start is confirmed"""
+    n, was = s.nas, (disk.last() or {"count": 0})["count"]
+    s.boot([disk if d is disk else None for d in (s.a, s.b)], **k)
+    s.up()
+    n.sh(f"echo {name} > /srv/data/Files/{name}.txt; sync")
+    if times:
+        use(n, times)
+    confirmed(s, disk, was)
+
+
+def confirmed(s, disk, was=0):
+    """The disk itself knows that this start was good"""
+    check(s.nas.wait(lambda: (disk.last() or {"count": 0})["count"] > was, 60, 2), f"the disk does not say that it was used: {was} {disk.last()}")
+
+
+def in_use(n):
+    """Which of these files are there"""
+    return {x.removesuffix(".txt") for x in n.sh("ls /srv/data/Files").split() if x.endswith(".txt")}
+
+
+def parted(n, left, used, sure=True):
+    """The message if both may have files that the other one does not have. left, used: 0 or 1. sure: the NAS knows which one was used last"""
+    names = disk_names(n)
+    which = f"It uses {short(names[used])} now, which was used last." if sure else f"The NAS cannot tell which one was used last. It uses {short(names[used])} now."
+    return (f"mirror: {names[left]} and {names[used]} were used without each other, so each may have files that the other one does not have. Do not erase either of them. {which} "
+            f"1. To see the files on {short(names[left])}, shut the NAS down, take {short(names[used])} out and start it again. 2. Copy what you need to another computer. "
+            f"3. Shut the NAS down, put {short(names[used])} back, and a new disk in the place of {short(names[left])}.")
+
+
+def must_stay(s, left, text, what):
+    """The page says it, and neither "Try again" nor "Replace" touches the disk that is left out. left: 0 or 1"""
+    n, dev = s.nas, ("sda", "sdb")[left]
+    check(n.wait(lambda: text in alerts(n), 60, 3), f"{what}: {alerts(n)}")
+    check("which erases it" not in alerts(n) and "Replace it" not in alerts(n), f"{what}: it is offered for erasing: {alerts(n)}")
+    keep = {d["name"]: d["keep"] for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]}
+    check(sorted(keep.values()) == [False, True] and (keep.get(dev) or dev not in keep), f"{what}: the page would offer to use it as a new disk: {keep}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=200)
+    n.ssh(f"/usr/lib/feather/disks replace {dev if dev in keep else next(d for d in keep if keep[d])}", seconds=200)
+    check(n.code == 1 and "may have files that the disk in use does not have" in n.err, f"{what}: \"Replace\" would erase it: {n.code} {n.err}")
+    check(s.status()["missing"] == 1 and text in alerts(n), f"{what}: {s.status()} {alerts(n)}")
+
+
+@test("The older half was used more often than the newer one: the newest files are in use, also after the newer one got a new partner, at each start")
+def older_used_more(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "older", 60)
+    n.reboot()
+    alone(s, s.b, "newest")
+    n.reboot()
+    before = s.a.digest(AREA_END)
+    check(s.a.md_events() > s.b.md_events() + 20, f"the older one has no higher number, this test proves nothing: {s.a.md_events()} {s.b.md_events()}")
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {"newest"}, f"the older files are in use: {in_use(n)} {alerts(n)}")
+    must_stay(s, 0, parted(n, 0, 1), "both were used alone")
+    n.reboot()
+    check(s.a.digest(AREA_END) == before, "the disk that was left out was written")
+    # The newer one gets a new partner. From then on it says "AA": md has forgotten that it was ever alone. The old one still names it
+    new = s.disk("new.img")
+    s.boot([new, s.b])
+    s.up()
+    n.sh("/usr/lib/feather/disks replace sda", seconds=300)
+    s.synced()
+    n.sh("echo later > /srv/data/Files/later.txt; sync")
+    n.reboot()
+    check(s.a.md_events() > s.b.md_events(), f"the older one has no higher number, this test proves nothing: {s.a.md_events()} {s.b.md_events()}")
+    for what in ("the first start", "the second one", "the third one"):
+        s.boot([s.a, s.b])
+        s.up()
+        check(in_use(n) == {"newest", "later"}, f"{what}: the older files are in use: {in_use(n)} {alerts(n)}")
+        must_stay(s, 0, parted(n, 0, 1), what)
+        n.reboot()
+        check(s.a.digest(AREA_END) == before, f"{what}: the disk that was left out was written")
+    # And the two that belong together find each other again
+    s.boot([new, s.b])
+    s.up()
+    check(n.wait(lambda: s.status()["missing"] == 0 and "mirror:" not in alerts(n), 120, 3), f"{s.status()} {alerts(n)}")
+
+
+@test("The NAS runs with the older half when the newer one is put in: nobody can erase the newer one, and after a restart it is in use")
+def newer_comes_late(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "older", 60)
+    n.reboot()
+    alone(s, s.b, "newest")
+    n.reboot()
+    before, was = s.b.digest(AREA_END), s.a.last()["count"]
+    s.boot([s.a, None], late=s.b)
+    s.up()
+    confirmed(s, s.a, was)
+    n.plug()
+    names = lambda: [n.sh(f"/usr/lib/feather/disk-name known {d}") for d in n.sh("ls /sys/block | grep '^sd'").split()]
+    check(n.wait(lambda: "mirror: " in alerts(n), 90, 3), alerts(n))
+    first, second = names()
+    text = f"mirror: {second} was used later than {first}, the disk in use, and may have newer files. Do not erase it. Restart the NAS, then it uses {short(second)}."
+    must_stay(s, 1, text, "put in while it runs")
+    use(n, 20)
+    n.reboot()
+    check(s.b.digest(AREA_END) == before, "the newer one was written")
+    before = s.a.digest(AREA_END)
+    for what in ("the next start", "one more start"):
+        s.boot([s.a, s.b])
+        s.up()
+        check(in_use(n) == {"newest"}, f"{what}: not the one that the message has named: {in_use(n)} {alerts(n)}")
+        must_stay(s, 0, parted(n, 0, 1), what)
+        n.reboot()
+        check(s.a.digest(AREA_END) == before, f"{what}: the other one was written")
+
+
+@test("A half that must stay is used alone, but that start is never confirmed: it must stay all the same, and only the owner can say otherwise")
+def stays_protected(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "first")
+    n.reboot()
+    alone(s, s.b, "second", clock="2000-01-01T00:00:00")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    got = in_use(n)
+    check(got in ({"first"}, {"second"}), f"mixed: {got}")
+    used = 0 if got == {"first"} else 1
+    left, disks = 1 - used, (s.a, s.b)
+    must_stay(s, left, parted(n, left, used, False), "at the start")
+    n.reboot()
+    # As the message says: the other one alone. But the power goes before that start is confirmed
+    s.boot([d if d is disks[left] else None for d in disks])
+    check(n.reachable() and n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 60, 1), "no files")
+    n.sh("echo lost > /srv/data/Files/lost.txt; sync")
+    check(n.ssh("ls /run/feather/healthy 2> /dev/null") == "", "it was confirmed, this test proves nothing")
+    n.kill()
+    alone(s, disks[used], "more")
+    n.reboot()
+    before = disks[left].digest(AREA_END)
+    for what in ("both again", "one more start"):
+        s.boot([s.a, s.b])
+        s.up()
+        check(in_use(n) == got | {"more"}, f"{what}: {in_use(n)} {alerts(n)}")
+        must_stay(s, left, parted(n, left, used), what)
+        n.reboot()
+        check(disks[left].digest(AREA_END) == before, f"{what}: the disk that was left out was written")
+    s.boot([s.a, s.b])
+    s.up()
+    n.sh(f"/usr/lib/feather/disks replace {('sda', 'sdb')[left]} erase-the-only-copy", seconds=300)
+    s.synced()
+    check(s.status()["state"] == "ok" and in_use(n) == got | {"more"} and n.wait(lambda: alerts(n) == "", 60, 3), f"{s.status()} {alerts(n)}")
+
+
+@test("The newest half gives no answer at one start: the page says that the files may be older, and the newest half can never be erased because of it")
+def newest_silent(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "older")
+    n.reboot()
+    alone(s, s.b, "newest", 30)
+    n.reboot()
+    before, was = s.b.digest(AREA_END), s.a.last()["count"]
+    s.boot([s.a, s.b], odd={1: {"silent": True}})
+    s.up()
+    check(in_use(n) == {"older"}, f"{in_use(n)}")
+    check(n.wait(lambda: "mirror: The other disk does not answer. It may have been used last, so what you see now may be older files." in alerts(n), 90, 3), alerts(n))
+    confirmed(s, s.a, was)
+    n.fault(1)
+    n.reboot()
+    # That start counts for which one is in use, and for nothing else
+    for what in ("it answers again", "one more start"):
+        s.boot([s.a, s.b])
+        s.up()
+        check(in_use(n) == {"older"}, f"{what}: {in_use(n)} {alerts(n)}")
+        must_stay(s, 1, parted(n, 1, 0), what)
+        n.reboot()
+        check(s.b.digest(AREA_END) == before, f"{what}: the newest one was written")
+    # And one start with it alone brings its files back
+    alone(s, s.b, "back")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {"newest", "back"}, f"{in_use(n)} {alerts(n)}")
+    must_stay(s, 0, parted(n, 0, 1), "after a start with it alone")
+
+
+@test("The clock was in the year 2000 while one half was used alone: nobody can tell which one is newer, the same one is in use at each start, and one start alone changes it")
+def clock_of_2000(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "first")
+    n.reboot()
+    alone(s, s.b, "second", 30, clock="2000-01-01T00:00:00")
+    check(n.sh("date +%Y") == "2000", "the clock is right, this test proves nothing")
+    n.reboot()
+    disks, names = (s.a, s.b), ("first", "second")
+    s.boot([s.a, s.b])
+    s.up()
+    got = in_use(n)
+    check(len(got) == 1, f"mixed: {got}")
+    used = names.index(got.pop())
+    left = 1 - used
+    must_stay(s, left, parted(n, left, used, False), "at the start")
+    n.reboot()
+    before = disks[left].digest(AREA_END)
+    s.boot([s.a, s.b], clock="2000-01-01T00:00:00")
+    s.up()
+    check(in_use(n) == {names[used]}, f"one more start uses the other one: {in_use(n)}")
+    must_stay(s, left, parted(n, left, used), "one more start, with the wrong clock")
+    n.reboot()
+    check(disks[left].digest(AREA_END) == before, "the disk that was left out was written")
+    # Then somebody looks at the other one, also with the wrong clock. That counts
+    alone(s, disks[left], "looked", clock="2000-01-01T00:00:00")
+    check(in_use(n) == {names[left], "looked"}, f"{in_use(n)}")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {names[left], "looked"}, f"not the one that was used last: {in_use(n)} {alerts(n)}")
+    must_stay(s, used, parted(n, used, left), "after somebody has looked")
+
+
+@test("Both halves were used alone before there were notes about it: the way out that the page names works, with one start")
+def way_out_after_update(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    disks, names = (s.a, s.b), ("first", "second")
+    for d, name in zip(disks, names):
+        alone(s, d, name)
+        n.reboot()
+    for d in disks:
+        d.partner("")
+    s.boot([s.a, s.b])
+    s.up()
+    got = in_use(n)
+    check(len(got) == 1, f"mixed: {got}")
+    used = names.index(got.pop())
+    left = 1 - used
+    must_stay(s, left, parted(n, left, used, False), "after the update")
+    confirmed(s, disks[used])
+    n.reboot()
+    alone(s, disks[left], "looked")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {names[left], "looked"}, f"not the one that was used last: {in_use(n)} {alerts(n)}")
+    must_stay(s, used, parted(n, used, left), "after somebody has looked")
+
+
+@test("A disk was out during the update to the first version with notes, and was never used alone: the mirror can be made whole with it")
+def out_during_update(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "newest", 5)
+    n.reboot()
+    for d in (s.a, s.b):
+        d.partner("")
+    before = s.b.digest(AREA_END)
+    for what in ("the first start", "one more start"):
+        s.boot([s.a, s.b])
+        s.up()
+        confirmed(s, s.a)
+        check(in_use(n) == {"newest"}, f"{what}: {in_use(n)} {alerts(n)}")
+        check(n.wait(lambda: f"mirror: {disk_names(n)[1]} has your files as they were on" in alerts(n), 60, 3), f"{what}: {alerts(n)}")
+        n.reboot()
+        check(s.b.digest(AREA_END) == before, f"{what}: it was written without being asked")
+    s.boot([s.a, s.b])
+    s.up()
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    s.synced()
+    check(s.status()["state"] == "ok" and in_use(n) == {"newest"} and n.wait(lambda: alerts(n) == "", 60, 3), f"{s.status()} {alerts(n)}")
+
+
+@test("The battery of the clock is empty at the start with both halves: the newest one is in use, and the time is written as soon as the clock is right")
+def clock_at_start(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "older", 60)
+    n.reboot()
+    alone(s, s.b, "newest")
+    n.reboot()
+    check(s.a.md_events() > s.b.md_events() + 20, f"the older one has no higher number, this test proves nothing: {s.a.md_events()} {s.b.md_events()}")
+    before, was = s.a.digest(AREA_END), s.b.last()
+    s.boot([s.a, s.b], clock="2000-01-01T00:00:00")
+    s.up()
+    check(in_use(n) == {"newest"}, f"the older one is in use: {in_use(n)} {alerts(n)}")
+    must_stay(s, 0, parted(n, 0, 1, False), "with the wrong clock")
+    confirmed(s, s.b, was["count"])
+    now = s.b.last()
+    check(now["time"] == 0, f"a time from the wrong clock was noted: {now}")
+    n.sh(f"date -u -s @{int(time.time())}; /usr/lib/feather/event step")  # what ntpd does
+    check(n.wait(lambda: s.b.last()["time"] >= n.began, 60, 2) and s.b.last()["count"] == now["count"], f"the time is not written anew: {now} {s.b.last()}")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {"newest"}, f"one more start: {in_use(n)} {alerts(n)}")
+    must_stay(s, 0, parted(n, 0, 1), "one more start")
+    n.reboot()
+    check(s.a.digest(AREA_END) == before, "the disk that was left out was written")
+
+
+@test("The clock was years ahead while one half was used alone: one start with that disk alone and the right clock is enough")
+def clock_ahead(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "first")
+    n.reboot()
+    alone(s, s.b, "second", clock="2031-01-01T00:00:00")
+    check(s.b.last()["time"] > time.time() + 1e8, f"the clock was not ahead, this test proves nothing: {s.b.last()}")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    got = in_use(n)
+    check(got in ({"first"}, {"second"}), f"mixed: {got}")
+    used = 0 if got == {"first"} else 1
+    must_stay(s, 1 - used, parted(n, 1 - used, used, False), "at the start")
+    n.reboot()
+    alone(s, s.b, "looked")
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(in_use(n) == {"second", "looked"}, f"not the one that was used last: {in_use(n)} {alerts(n)}")
+    must_stay(s, 0, parted(n, 0, 1), "after a start with it alone")
+
+
+@test("Twenty starts with the older half that were never confirmed: it is not the newest one because of them")
+def twenty_starts(s):
+    n = s.mirror()
+    s.synced()
+    n.reboot()
+    n.is_mirror = False
+    alone(s, s.a, "newest")
+    n.reboot()
+    for i in range(20):
+        s.boot([None, s.b])
+        check(n.reachable() and n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 60, 1), f"start {i + 1}: no files")
+        check(n.ssh("ls /run/feather/healthy 2> /dev/null") == "", f"start {i + 1} was confirmed, this test proves nothing")
+        n.kill()
+    check(s.b.md_events() > s.a.md_events(), f"the older one has no higher number, this test proves nothing: {s.a.md_events()} {s.b.md_events()}")
+    before = s.b.digest(AREA_END)
+    for what in ("both are in", "one more start"):
+        s.boot([s.a, s.b])
+        s.up()
+        check(in_use(n) == {"newest"}, f"{what}: the older one is in use: {in_use(n)} {alerts(n)}")
+        state = n.sh("mdadm --examine /dev/sdb2 | sed -n 's/.*Array State : \\([^ ]*\\).*/\\1/p'")
+        check(state != "AA", f"{what}: the half that was used alone does not say so: {state}")
+        must_stay(s, 1, parted(n, 1, 0), what)
+        n.reboot()
+        check(s.b.digest(AREA_END) == before, f"{what}: the disk that was left out was written")
+
+
 @test("A disk has failed: try again and replace work at once. Then the good one is pulled out by mistake: nothing is lost")
 def good_disk_pulled(s):
     n = s.mirror()
@@ -6592,18 +6962,18 @@ def good_disk_pulled(s):
     check(n.wait(lambda: "mirror: " in alerts(n), 150, 3), alerts(n))
     first, second = disk_names(n)
     check("HER0" in first and "HER1" in second, f"{first}, {second}")
-    check(f"mirror: {first} was used longer than {second} and has files that {short(second)} does not have. Restart the NAS, then it uses {short(first)}. Do not erase it." in alerts(n), alerts(n))
+    check(f"mirror: {first} was used later than {second}, the disk in use, and may have newer files. Do not erase it. Restart the NAS, then it uses {short(first)}." in alerts(n), alerts(n))
     good = n.sh("for d in /sys/block/sd*; do d=${d##*/}; [ -e /sys/block/md0/slaves/${d}2 ] || echo $d; done")
     n.ssh(f"/usr/lib/feather/disks replace {good}", seconds=120)
-    check(n.code == 1 and f"{first} was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses {short(first)}." in n.err, f"the disk with the newest files would be erased: {n.code} {n.err}")
+    check(n.code == 1 and f"{first} may have files that the disk in use does not have. Put a new disk in its place." in n.err, f"the disk with the newest files would be erased: {n.code} {n.err}")
     n.reboot()
     s.boot([s.a, s.b], odd=True)
     s.up()
     check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "after a restart the NAS uses the wrong disk")
-    check(n.wait(lambda: f"mirror: {second} was used alone for a while and has files that {first}, the disk in use, does not have. To see them, shut the NAS down, take {short(first)} out" in alerts(n), 60, 3), alerts(n))
+    # Disk 2 was used alone after disk 1, for a moment. So only the owner can say that nobody needs what is on it
+    must_stay(s, 1, parted(n, 1, 0), "after the restart")
     note("Both disks were used alone", alerts(n))
-    # Somebody has read that and needs nothing from it
-    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    n.sh("/usr/lib/feather/disks replace sdb erase-the-only-copy", seconds=300)
     s.synced()
     check(s.status()["state"] == "ok" and n.wait(lambda: alerts(n) == "", 60, 3), f"{s.status()} {alerts(n)}")
     check(n.sh("sha256sum /srv/data/Files/newest.bin").startswith(want), "newest.bin after replacing disk 2")
@@ -6644,7 +7014,7 @@ def failed_alone(s):
     check(n.sh("sha256sum /srv/data/Files/weeks.bin 2> /dev/null || true").startswith(want), f"the files of those weeks are gone from view: {alerts(n)}")
     check(n.wait(lambda: "mirror: " in alerts(n), 60, 3), alerts(n))
     first, second = disk_names(n)
-    check(f"mirror: {first} was used alone for a while and has files that {second}, the disk in use, does not have" in alerts(n), alerts(n))
+    check(parted(n, 0, 1) in alerts(n), alerts(n))
     check("Replace" not in alerts(n) and "put that one in" not in alerts(n) and "has started with" not in notes(n), alerts(n) + notes(n))
     note("The failed disk was used for a long time, then the other one is back", alerts(n))
 

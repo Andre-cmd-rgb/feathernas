@@ -121,8 +121,9 @@ Which disk of a mirror is used, when they are not the same any more:
 | a disk did not do its work, and the kernel has thrown it out | it **never** comes back by itself, also not after a restart. `/etc/feather/failed-disks` (a setting) has its serial number, the alert `failed-<disk>` names it, only `retry` or `replace` takes it again |
 | the same, and then the good disk is pulled out by mistake | nothing is started from the failed one, and no new setup is offered. The alert `data` asks for the good one, and with it everything goes on |
 | the NAS starts with the failed disk only | it is used. The alert says that newer files may be on the other one, and never "replace it" |
-| both disks were used alone, one after the other | nothing is ever put together. The one that was used longer (`Events` in the papers of md) is in use. The alert `mirror` says which one that is, that the other one has files of its own, and how to look at them. `replace` erases that one, after the question on the page |
-| the one that was used longer appears while the NAS runs | the alert asks for a restart, then it is in use. Until then `replace` refuses to erase it |
+| both disks were used alone, one after the other | nothing is ever put together. The one that was used last is in use, see "Two halves that do not belong together" below. The alert `mirror` says which one that is, that the other one may have files of its own, and how to look at them. `replace` refuses to erase that one |
+| the one that was used last appears while the NAS runs | the alert asks for a restart, then it is in use. `replace` refuses to erase it |
+| nobody can tell which one was used last | the alert says so, and the same one is in use at each start. Once the NAS was started with the other one alone, that one is in use |
 
 **A disk that is there but does not answer** would hold up everything that asks it, for minutes. So the script `bays` asks each new disk
 first, all at the same time: one block within 15 s, then eight more within 5 s. Who cannot do that gets a line `DISK NUMBER` in `/run/feather/silent` (`NUMBER`: the
@@ -352,6 +353,20 @@ other disk is left as it is, the page says so, and only "Replace" erases it. If 
 during a filling (`filling` in that file) and the new disk is not there, the one in use gets `-`, for good. A disk that it does not name changes nothing. RAID 0 and single disks have no such note.
 A half that knows that it was alone (not `AA`) is always started alone, and its partner is taken back afterwards, by the bitmap. Both can have the same number of `Events`, if
 one was lost a moment before the other: md would take both for complete then, and what is missing on one would stay missing.
+**Two halves that do not belong together** raise two questions, and only the second one may cost files.
+**1. Which one is in use:** the one that was used last. Not the one with more `Events`: that number and md's `Update Time` also grow with starts that never get anywhere. So there is a second
+line in the same sector: `last OWN COUNT TIME NEXT [HALF COUNT OWN-COUNT]... CHECKSUM`. `healthy` calls `disks confirmed` when a start is good, and `watch` calls `disks whole` when a new disk is filled. Then `COUNT` goes up on each half in use, by two if
+it is alone, and `TIME` is written, `-` if the clock is wrong. For up to five others that this one has met there is the `COUNT` of both at that time. In this order: if one says `AA` and names the other one, that other one, because it has everything; `NEXT` (a half that was used later came while
+this one was in use, and the message has promised the next start to it); only one of the two was confirmed since they have met: that one; none of them: the same as the last time; the later `TIME`, if they are more than
+30 s apart; the one that was alone while the other one says `AA`, if they name each other; the later or only known `TIME`; more `Events`; the name. So nothing changes from one start to the next unless somebody uses
+one of them alone. The clock begins in 2000 when its battery is empty. As soon as a time server has answered, `event` calls `disks clock`, and the `TIME` of this start is written anew.
+**2. Whether the other one may be erased** (`keep` in `disks list`, the words "add it again as a new disk", and "Replace"): only if it is proven that the disk in use has everything that is on it. It says `AA`, it was
+never without a partner, and that partner was the disk in use: its own note names it. From the time before the notes: md's table in its superblock, if both have the numbers 0 and 1 from the beginning, which md never gives to another disk.
+Counts and times are no proof: a loose cable or a silent disk at one start makes the older half the last one, too. So a half that was used alone always stays, whatever happens later, and only
+`disks replace sdX erase-the-only-copy` over SSH erases it. The page says how to look at it, and to put a new disk in its place. A half that was only being filled can never be used, "Replace" still takes it.
+What was on the disk in use before the start is kept in `/run/feather/disks-before`: a half that is put in later is compared with that. If the disk in use was alone before and the other one is silent, the
+alert `mirror` says that older files may be shown. The start program (`boot/`) never looks at any of this: it takes its system from either disk, and only `disks` decides about the files.
+`tests/test_halves.py` runs these decisions through every order of up to five events. Before a change of them is merged, run it with `ALL=1` and five steps, about ten minutes. Versions without the second line drop it when they write the first one: then the times and counts are not known, nothing else.
 **After a power cut** one disk can have what was just being written, and the other one not. Both there: md evens it out, by the bitmap. One missing at the next start: our patch
 `fixes/0028` keeps the marks in the bitmap until it is back. A new disk was being filled: if md's papers do not say `clean`, the filling begins at the front again. The source is always
 the complete one. A normal restart goes on where the filling was.
