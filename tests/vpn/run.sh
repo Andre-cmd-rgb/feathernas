@@ -27,7 +27,7 @@ programs() {
 		cp dist/feather-ctl dist/featherd "$W/part/"
 		# The same without its looks into the room and at the processes: what is left if the test makes a hole. Never in an image
 		rm -rf "$W/blind" && mkdir -p "$W/blind"
-		cp -r Cargo.toml Cargo.lock .cargo build.sh common feather-ctl featherd "$W/blind/"
+		cp -R Cargo.toml Cargo.lock .cargo build.sh common feather-ctl featherd "$W/blind/"
 		patch -s -d "$W/blind" -p2 < "$here/blind.patch"
 		CARGO_TARGET_DIR=$W/blind-target cargo build --manifest-path "$W/blind/Cargo.toml" --config "$repo/web/.cargo/config.toml" --release --locked --target armv5te-unknown-linux-musleabi -p feather-ctl
 		cp "$W/blind-target/armv5te-unknown-linux-musleabi/release/feather-ctl" "$W/part/feather-ctl-blind"
