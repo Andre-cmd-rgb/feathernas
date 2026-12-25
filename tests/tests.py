@@ -3400,7 +3400,7 @@ def update_server(s):
 
 
 def torrents_part(s, version, key="sign.key"):
-    """The part "torrents", signed with a key of the tests"""
+    """The part "torrents", signed with a key of the tests. A NAS takes none that is older than its own system"""
     path = os.path.join(s.work, f"torrents-{version}.part")
     key = os.path.join(s.work, key)
     if not os.path.exists(key):
@@ -3502,7 +3502,7 @@ class Loads:
     def switch_on(self):
         """With the way that nobody can choose on the page yet"""
         self.n.sh("echo open > /etc/feather/torrents.network; " + CTL + "torrents publish")
-        self.offer["/feathernas-torrents.part"] = torrents_part(self.s, "2027.01.01")
+        self.offer["/feathernas-torrents.part"] = torrents_part(self.s, "2098.01.01")
         self.key = open(os.path.join(self.s.work, "sign.key.pub")).read()
         self.n.sh(f"echo {self.key} > /etc/feather-update.pub")
         self.ok(do="on")
@@ -3531,7 +3531,7 @@ def downloads(s):
     check((v["state"], v["network"], v["list"]) == ("off", "open", []), f"with a way: {v}")
     # Signed by somebody else, then an update in place of a part, then the real one
     n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
-    offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2098.01.01")
     pub = w.key = open(os.path.join(s.work, "sign.key.pub")).read()
     ok(do="on")
     until(lambda: view()["state"] == "failed" and "not from featherNAS" in view()["text"], 60, "a part with a wrong signature")
@@ -3554,7 +3554,7 @@ def downloads(s):
     offer["/feathernas-torrents.part"] = make_update(s, s.image, "2099.03.01")
     ok(do="on")
     until(lambda: view()["state"] == "failed", 90, "an update in place of a part")
-    offer["/feathernas-torrents.part"] = torrents_part(s, "2027.01.01")
+    offer["/feathernas-torrents.part"] = torrents_part(s, "2098.01.01")
     t0 = time.time()
     ok(do="on")
     until(lambda: view()["state"] == "on", 120, "switched on")
@@ -3682,7 +3682,7 @@ def downloads(s):
         open(os.path.join(s.work, "x.part"), "wb").write(torrents_part(s, v))
         n.ssh("cat > /tmp/x.part; /usr/lib/feather/part put torrents /tmp/x.part", data=open(os.path.join(s.work, "x.part"), "rb").read())
         check((n.code == 0) == (v == own), f"part {v} for system {own}: {n.code} {n.err}")
-    n.sh("cp '/srv/data/.feather/parts/torrents-2027.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
+    n.sh("cp '/srv/data/.feather/parts/torrents-2098.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
     # While it is unpacked there is none
     until(lambda: n.ssh("cat /run/feather/part/torrents/VERSION") == own, 90, "the wrong one of two parts")
     until(lambda: n.ssh("pidof transmission-daemon") and view()["state"] == "on", 90, "with two parts")
