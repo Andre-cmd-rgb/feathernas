@@ -64,6 +64,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   be read in the first seconds after it was put in is tried again, and named on the page if it stays out.
 - **Replace also works when the disk in use has a spot that it could not store.** Until now each new disk was refused then
   ("cannot be added"). Only that spot stays empty on the new disk, and the page says so.
+- **A disk that was loose for a moment while nothing was written** is used again by itself. Until now the page said that all is well, with only one disk in use.
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
 - **A dying disk** that refuses whole files no longer makes all copies stand still for minutes. The NAS goes on with the other one. A single bad
   spot can still take a while.

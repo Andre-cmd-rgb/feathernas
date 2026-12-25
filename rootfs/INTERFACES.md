@@ -287,6 +287,7 @@ holds it any more, so a disk that is swapped in the middle is never written. `di
 its papers on both disks at the same time, and one step less is fine for it. If the power fails when only the old one has them, the empty disk looked complete, and the start "repaired" that
 mixture on both. Now `fixes/0032` takes a disk that calls itself a spare for one, `disks start` never puts such a disk together with the complete one, and if the note says that a person
 has ordered it, the filling begins again from the front by itself.
+**md does not see that a disk is gone before it writes to it.** So `disks changed` tells it (`drop_gone`). Otherwise a disk that is back under another name would stay outside, with the state `ok`.
 **A disk that must be kept is remembered** in `/etc/feather/kept-disks`, `SERIAL TIME KIND`: when it was last used, and `whole` or `part`. "Replace" and `disks setup` refuse it, and a new setup is not offered for it. Only the word
 `erase-the-only-copy` at the end of these two commands, over SSH, erases it. If it is not in the NAS, the alert `kept` names it. It is over when that disk is
 in use itself or erased. When another one has taken its place, a note says it once more, and the entry stays (`told`): it may come back.

@@ -113,6 +113,7 @@ TESTS = {
     "split": (327, "disks watch settings web"),
     "replace": (400, "disks watch web board"),
     "replace_beside_spot": (450, "boot disks watch"),
+    "loose_and_quiet": (300, "disks watch"),
     "replace_cut": (900, "boot disks watch"),
     "replace_cut_spot": (1000, "boot disks watch"),
     "back_cut": (1500, "boot disks watch"),
