@@ -1450,6 +1450,8 @@ function when(t) {
   return ago === 0 || ago === 1 ? (ago ? 'Yesterday, ' : 'Today, ') + new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : dayOf(t, new Date(t * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' });
 }
 
+// Ends as soon as somebody has given up
+const until = signal => new Promise((_, no) => { const end = () => no(new DOMException('', 'AbortError')); signal?.aborted ? end() : signal?.addEventListener('abort', end); });
 // Asks for something about files. The answer comes in lines while the NAS works: lists go to `each`, the rest is joined
 async function talk(word, path, more = {}, each, signal, again) {
   const used = me.token;
@@ -1458,7 +1460,7 @@ async function talk(word, path, more = {}, each, signal, again) {
   try {
     const r = await fetch('/api/files', { method: 'POST', body, headers: { 'X-Feather-Token': me.token }, cache: 'no-store', credentials: 'same-origin', signal });
     if (r.status === 401) { signedOut(); return { ok: false, text: SIGN_IN }; }
-    if (r.status === 403 && !again && await renew(used)) return talk(word, path, more, each, signal, true);
+    if (r.status === 403 && !again && await Promise.race([renew(used), until(signal)])) return talk(word, path, more, each, signal, true);
     const from = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = '';
     for (;;) {
@@ -1471,7 +1473,7 @@ async function talk(word, path, more = {}, each, signal, again) {
       if (done) break;
     }
   } catch (e) {
-    return { ...end, ok: false, text: SILENT, lost: true, stopped: e.name === 'AbortError' };
+    return { ...end, ok: false, text: SILENT, lost: true, stopped: e.name === 'AbortError' || !!signal?.aborted };
   }
   return 'ok' in end ? end : { ...end, ok: false, text: SILENT, lost: true };
 }
