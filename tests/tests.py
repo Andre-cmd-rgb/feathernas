@@ -1511,10 +1511,11 @@ def folder_rules(s):
     n.smb("cd Private; setmode a.bin +r; chmod 777 a.bin", **who["marc"])
     check(n.sh("stat -c '%u %a' /srv/data/Family/Private /srv/data/Family/Private/a.bin").split("\n")[0] == "0 770", "rights changed over SMB")
     # Copies to a closed folder, as the button on the front makes them
-    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /run/feather/usb.json /srv/data/Family/Private /tmp/stick id new stick")
+    n.sh("mkdir -p /tmp/stick/deep; echo hi > /tmp/stick/deep/x.txt; /usr/lib/feather/feather-tool copy /run/feather/usb.json /srv/data/Family/Private /tmp/stick id new stick; [ $? = 1 ]")
     n.sh(ctl + "folder access Family Private anna=write")
     works("anna", "cd Private; cd stick; cd Files; cd deep; get x.txt back.txt; del x.txt", "uses the copy")
     fails("marc", "cd Private; cd stick; ls", "sees the copy")
+    check('"state":"doubt"' in n.sh("cat /run/feather/usb.json"), "a folder that is no USB stick cannot be proven to be copied")
     # The folder around it goes into the bin as a whole. Nothing empties it without a question
     n.sh(ctl + "folder same Family Private")
     works("anna", "mkdir Around; rename Private Around/Private", "puts it into another folder")
@@ -5437,7 +5438,7 @@ def usb_honest(n, stick, files, told, what):
     missing = [f for f in want if f not in got]
     check(not wrong, f"{what}: not the content of the stick: {wrong[:5]}")
     check(told["ok"] is not True or not missing, f"{what}: {len(missing)} files are missing, and it says {told}")
-    check(told["ok"] or "Do not empty" in told["text"], f"{what}: {told}")
+    check(told["ok"] or told["text"].endswith("Do not empty the stick yet."), f"{what}: {told}")
     return len(missing)
 
 
@@ -5633,7 +5634,7 @@ def usb_trouble(s):
     size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", p], capture_output=True, text=True, check=True).stdout).group(1))
     n.sh(f"rm -rf '{COPIES}/LARGE'")
     at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=int(out[len(out) // 2]) * (size // 512)), 600)
-    check((j["state"], j["failed"], j["files"]) == ("doubt", 1, 311) and not told["ok"] and "Could not be copied: 5.bin. Do not empty the stick yet." in told["text"], f"bad spot: {j} {told}")
+    check((j["state"], j["failed"], j["files"]) == ("doubt", 1, 311) and not told["ok"] and "Could not be copied from LARGE: 5.bin." in told["text"], f"bad spot: {j} {told}")
     check(n.ssh(f"ls '{COPIES}/LARGE/Files/deep/5.bin'") == "", "half a file")
     whole("bad spot")
     n.pull_stick(at)
@@ -5694,7 +5695,7 @@ def usb_trouble(s):
             f.seek((1 + sum(sizes[:i])) << 20)
             f.write(open(x, "rb").read() if x else b"no file system")
     at, j, told = usb_after(n, lambda: n.plug_stick(many, serial="PARTS"))
-    check(j["files"] == 4 and j["failed"] == 1 and "partition 3" in told["text"] and "P4" not in n.sh(f"ls '{COPIES}'"), f"partitions: {j} {told}")
+    check(j["files"] == 4 and not told["ok"] and "Partition 3 of" in told["text"] and "P4" not in n.sh(f"ls '{COPIES}'"), f"partitions: {j} {told}")
     usb_same(n, "P1", small)
     usb_same(n, "P2", small)
     n.pull_stick(at)
@@ -6036,6 +6037,67 @@ def usb_damaged(s):
     n.pull_stick(at)
 
 
+@test("Two USB sticks at once, and two partitions of one: what is wrong with one of them does not concern the other one")
+def usb_two(s):
+    n = usb_nas(s, s.mirror())
+    d = {}
+    for name, much, size in (("first", 6, 12 << 20), ("second", 20, 40000)):
+        d[name] = os.path.join(n.work, name)
+        os.makedirs(f"{d[name]}/DCIM")
+        for i in range(much):
+            rnd_file(f"{d[name]}/DCIM/{i}.bin", size, 100 * len(name) + i)
+    first, second = stick_image(n, "firsts", d["first"], "vfat", mb=100), stick_image(n, "seconds", d["second"], "vfat")
+
+    def together(order, then=None, **k):
+        """Both at once: the copy only begins when the second one is there"""
+        n.sh("echo button > /etc/feather/usb")
+        at = {}
+        for p in order:
+            at[p] = n.plug_stick(p, serial="A" if p == first else "B", **(k if p == first else {}))
+            check(n.wait(lambda: len(n.sh(PACK + "usb-sticks").split()) == len(at), 30), "the stick is not there")
+        n.sh("echo plugged > /etc/feather/usb; (" + PACK + "usb-plugged > /dev/null 2>&1 &)")
+        if then:
+            then(at)
+        return at
+    for order in ((first, second), (second, first)):
+        def pull(at):
+            check(n.wait(lambda: n.ssh(f"ls '{COPIES}/FIRSTS/Files/DCIM' 2> /dev/null") or (usb_state(n).get("bytes") or 0) > 9 << 20, 200, 0.1), f"nothing is copied: {usb_state(n)}")
+            n.pull_stick(at[first])
+        at, j, told = usb_after(n, lambda: together(order, pull), 600)
+        check(usb_honest(n, "SECONDS", d["second"], {"ok": True}, "the one that stayed") == 0, f"the one that stayed: {j} {told}")
+        check(not told["ok"] and "FIRSTS was pulled out too early" in told["text"] and "SECONDS was" not in told["text"], f"{j} {told}")
+        n.pull_stick(at[second])
+        # Now the rest of the first one, alone
+        again, j, told = usb_after(n, lambda: n.plug_stick(first, serial="A"), 600)
+        check(told["ok"] and usb_honest(n, "FIRSTS", d["first"], told, "the rest") == 0, f"{j} {told}")
+        n.pull_stick(again)
+        n.sh(f"rm -rf '{COPIES}/FIRSTS' '{COPIES}/SECONDS'")
+        # One with a bad spot in a folder
+        at, j, told = usb_after(n, lambda: together(order, bad=sector_of(first, "DCIM")[0]), 600)
+        check(usb_honest(n, "SECONDS", d["second"], {"ok": True}, "the good one") == 0, f"the good one: {j} {told}")
+        check(not told["ok"] and "Not everything on FIRSTS" in told["text"] and "SECONDS could" not in told["text"], f"{j} {told}")
+        n.pull_stick(at[first])
+        n.pull_stick(at[second])
+        n.sh(f"rm -rf '{COPIES}/FIRSTS' '{COPIES}/SECONDS'")
+    # Two partitions: one is good, the first sector of the other one is damaged. Its size says nothing about what was in it
+    data = open(second, "rb").read()
+    torn = b"\xff" * 512 + data[512:]
+    for good, bad in ((1, 2), (2, 1)):
+        image = os.path.join(n.work, "both.usb")
+        with open(image, "wb") as f:
+            f.truncate(100 << 20)
+        subprocess.run(["sfdisk", "-q", image], input=f"label: dos\nstart={2048}, size={2048 * 48}, type=c\nstart={2048 * 49}, size={2048 * 48}, type=c\n", text=True, check=True)
+        with open(image, "r+b") as f:
+            for k in (1, 2):
+                f.seek((1 if k == 1 else 49) << 20)
+                f.write(data if k == good else torn)
+        at, j, told = usb_after(n, lambda: n.plug_stick(image, serial=f"BOTH{good}"))
+        check(not told["ok"] and f"Partition {bad} of" in told["text"], f"partition {bad} is damaged: {j} {told}")
+        check(usb_honest(n, "SECONDS", d["second"], {"ok": True}, "the good partition") == 0, f"the good partition: {j} {told}")
+        n.pull_stick(at)
+        n.sh(f"rm -rf '{COPIES}/SECONDS'")
+
+
 @test("USB sticks: somebody works with the copy while it is compared, a card that cannot be closed, small partitions that cannot be read")
 def usb_around(s):
     n = usb_nas(s, s.mirror())
@@ -6103,7 +6165,7 @@ def usb_around(s):
                 f.seek(a << 20)
                 f.write(content)
         at, j, told = usb_after(n, lambda: n.plug_stick(image, serial="TABLE"))
-        check(told["ok"] is (named is None) and (named or "") in told["text"], f"{what}: {j} {told}")
+        check(told["ok"] is (named is None) and (named or "") in told["text"].lower(), f"{what}: {j} {told}")
         n.pull_stick(at)
 
 

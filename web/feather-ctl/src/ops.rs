@@ -1330,10 +1330,10 @@ fn and_keep(env: &Env, r: Res<String>) -> Res<String> {
 /// owner can open, and show the progress. `alone`: nobody has asked for it, only the sticks that are new
 fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if env.tool("usb-copy").is_none() {
-        return Err("This system cannot copy USB sticks.".into());
+        return Err("This system cannot copy USB sticks. Do not empty the stick yet.".into());
     }
     if !env.is_mounted(DATA[0]) {
-        return Err("The disks are not ready yet.".into());
+        return Err("The disks are not ready yet, so nothing was copied. Do not empty the stick yet.".into());
     }
     let copies = format!("{}/{COPIES}", DATA[0]);
     // By its place on the disk: the folder may have got another name
