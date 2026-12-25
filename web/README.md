@@ -50,7 +50,7 @@ say nothing about the NAS**, whose processor is much slower.
 | Memory of `feather-ctl files` | | 0.92 MB, a quarter of it its own |
 | Processor time without visitors | below 0.2 % | see `tests/e2e.sh`. Only the numbers for the graphs, every 2 s |
 | Memory for the graphs | | 45 KB, always the same |
-| Whole page, one request | under 48 KB | 44 KB |
+| Whole page, one request | under 60 KB | 58 KB |
 | Live numbers, once per second | | 0.35 KB, 2 ms in the emulator |
 
 Checking a password can take up to 32 MB on a fast machine: the cost is chosen when the password is set, so that
@@ -88,8 +88,9 @@ together. Nothing of the browser's own is used for dropdowns, ticks, questions o
   `app.css` and its name in `LOOKS`, there and in `app.js`.
 - Text has a contrast of at least 4.5 to 1, borders and signs of 3 to 1, in both looks. A test in `page.rs` checks the colours, and
   `tests/ui/looks.js` measures all text on every page.
-- Up to 699 pixels the pages are at the bottom, up to 1119 above, on wider screens at the side. From 1700 on, the page is as
-  wide as the window. Its parts stay small, and Home fills the window without scrolling.
+- Up to 699 pixels the pages are at the bottom, on wider screens at the side. From 700 on, every page
+  is one surface that fills the window (`.two`, in Folders `.split`), with lines between its parts. Phones have cards. The graphs stay small on
+  every screen, and Home does not scroll on a PC: many folders scroll in their list.
 - **The graphs are never empty.** `featherd` writes the numbers down all the time (`featherd/src/past.rs`): every 2 seconds for 10 minutes,
   and for each minute of 24 hours the mean and the highest value. Two rings of a fixed size in memory, filled from `/proc` and
   `/run/feather`, so no disk is asked: how warm one is comes from the last look of the NAS, and not at all while it sleeps. They begin again when the NAS or `featherd` starts. The page gets them with its first

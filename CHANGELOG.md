@@ -8,7 +8,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
   can be changed in the Settings at any time, for all devices at once.
-- **Folders fill the window**, as in the Explorer, also on a large monitor.
+- **Every page fills the window**, also on a large monitor: one quiet surface with lines instead of boxes. Folders is a list as in the
+  Explorer, and Home has the same list.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the
   last 10 minutes or 24 hours, also right after the page was opened. Processor, memory and temperature are rings, and a press on one
