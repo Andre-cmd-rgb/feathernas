@@ -92,6 +92,12 @@ async function test() {
 		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} abort() {} send() { setTimeout(() => this.onerror(), 900); } }; nas.away = true; upload([{ dir: F.path, name: 'a.mp4', file: new File(['x'], 'a.mp4') }]).catch(() => {}); await wait(5000); nas.away = false; nas.silent = true; await wait(16000); ok(/Trying again/.test(said()), 'without power the page says so', said());
 		await nas.restart(100); nas.silent = false; await wait(20000); ok($('input[type=password]') && !/Trying again/.test(said()) && !document.body.matches('.away'), 'after it the sign-in does not say that the NAS does not answer', [said(), document.body.className]); window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
 	});
+	await one('cancel', async () => {
+		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest, tokens = [];
+		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader(k, v) { if (k === 'X-Feather-Token') this.token = v; } abort() {} send() { tokens.push(this.token); setTimeout(() => { const good = this.token === nas.hello.token; this.status = good ? 200 : 403; this.responseText = JSON.stringify(good ? { ok: true, name: 'a.mp4' } : { ok: false, text: 'This page is out of date.' }); this.onload(); }, 50); } };
+		nas.hello.token = 'fourth'; nas.slow = 1500; upload([{ dir: F.path, name: 'a.mp4', file: new File(['x'], 'a.mp4') }]).catch(() => {}); await wait(2300); const b = by('Cancel', $('#toasts')); b?.click(); await wait(2500); nas.slow = 0; await wait(1700);
+		ok(b && tokens.length === 1 && /Stopped/.test(said()), 'Cancel counts, also while the page asks for a new token', [!!b, tokens, said()]); window.XMLHttpRequest = real; await change(['look', 'sunset']);
+	});
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
 	});

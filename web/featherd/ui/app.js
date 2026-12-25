@@ -2066,7 +2066,7 @@ const addFolder = () => dialog('Add a folder', shut => {
 
 // --- Uploading ---
 
-const up = { list: [], xhr: null };
+const up = { list: [], xhr: null, stopped: false };
 addEventListener('beforeunload', e => { if (up.xhr) e.preventDefault(); });
 
 // What to do with a name that is taken. Closing the window means: leave all of it
@@ -2124,23 +2124,24 @@ async function upload(items, at = begin()) {
   for (const x of items) if (x.how !== 'skip') up.list.push(x);
   if (up.xhr || !up.list.length) return;
 
-  let done = 0, n = 0, stopped = false, wrong = '';
+  let done = 0, n = 0, wrong = '';
+  up.stopped = false;
   const start = Date.now(), names = [], fresh = {};
-  const b = busy('Uploading', () => { stopped = true; up.xhr?.abort(); });
-  while (up.list.length && !stopped && !wrong) {
+  const b = busy('Uploading', () => { up.stopped = true; up.xhr?.abort(); });
+  while (up.list.length && !up.stopped && !wrong) {
     const x = up.list.shift(), all = () => done + x.file.size + up.list.reduce((a, y) => a + y.file.size, 0);
     n++;
     const r = await sendFile(x, sent => {
       const whole = all(), at = done + sent, t = (Date.now() - start) / 1000, more = up.list.length;
       b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
     });
-    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
+    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
   const rest = up.list.length;
   up.list = [];
   up.xhr = null;
   b.end();
-  if (stopped) say('Stopped. What was complete is on the NAS.', 'info');
+  if (up.stopped) say('Stopped. What was complete is on the NAS.', 'info');
   else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'more file') + (rest > 1 ? ' were' : ' was') + ' not uploaded either.' : ''), 'bad');
   else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
   // Whatever folder is open now: is there something new in it, or below it?
@@ -2161,7 +2162,7 @@ const sendFile = (x, tell, again) => new Promise(done => {
   q.upload.onprogress = e => tell(e.loaded);
   q.onload = async () => {
     if (q.status === 401) signedOut();
-    if (q.status === 403 && !again && await renew(used)) return done(sendFile(x, tell, true));
+    if (q.status === 403 && !again && await renew(used) && !up.stopped) return done(sendFile(x, tell, true));
     try { done(JSON.parse(q.responseText)); } catch { done({ ok: false, text: SILENT }); }
   };
   q.onerror = q.onabort = () => done({ ok: false, text: 'The upload of ' + safe(x.name) + ' was cut off.' });
