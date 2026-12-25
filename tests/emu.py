@@ -422,7 +422,8 @@ class Neighbour(threading.Thread):
         return sorted(p for s, p in self.syn_ack if s == src)
 
     def ask_udp(self, src, sport, dst, dport, data, match, wait=4, mac=None):
-        """Sends a datagram, returns the first answer that contains match."""
+        """Sends a datagram, returns the first answer that contains match, or all of them if it is a tuple."""
+        match = match if isinstance(match, tuple) else (match,)
         self.mine.add(src)
         first = int(dst.split(".")[0])
         if 224 <= first < 240:
@@ -434,7 +435,7 @@ class Neighbour(threading.Thread):
             end = time.time() + wait
             while time.time() < end:
                 for a in self.udp[start:]:
-                    if a[1] == dport and match in a[4]:
+                    if a[1] == dport and all(x in a[4] for x in match):
                         return a
                 time.sleep(0.1)
         return None
