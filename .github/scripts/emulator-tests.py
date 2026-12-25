@@ -38,7 +38,7 @@ KINDS = [
     # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
     ("installer", r"boot/qts/|docs/install\.md$"),
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves)\.py|serve_for_windows\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
@@ -126,6 +126,13 @@ TESTS = {
     "late_disk": (289, "disks settings web"),
     "extra_disk": (264, "disks web"),
     "foreign_settings": (637, "boot disks settings network web"),
+    "old_mark": (700, "boot disks settings web"),
+    "late_area": (300, "boot disks settings"),
+    "unclear_disk": (560, "disks settings web"),
+    "two_pairs": (330, "disks settings"),
+    "separate_again": (700, "boot disks settings web"),
+    "tried_disk": (900, "boot disks settings web"),
+    "settings_everywhere": (1000, "boot disks settings network web"),
     "moved_disks": (274, "boot disks settings network web shares"),
     "no_address": (296, "boot settings network web"),
     "late_settings": (148, "boot disks settings web"),
@@ -182,8 +189,8 @@ TESTS = {
     "single_to_mirror": (500, "disks watch settings"),
     "vanished": (98, "disks watch shares"),
     "vanished_apart": (150, "disks watch settings shares"),
-    "failed_disk": (664, "disks watch web installer"),
-    "begin_bad_disk": (369, "disks watch installer"),
+    "failed_disk": (664, "disks settings watch web installer"),
+    "begin_bad_disk": (369, "disks settings watch installer"),
     "bay_names": (420, "disks watch web settings"),
     "good_disk_pulled": (486, "disks watch web shares"),
     "older_used_more": (800, "boot disks watch settings start"),

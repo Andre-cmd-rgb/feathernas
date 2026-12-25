@@ -32,13 +32,73 @@ returns when it is stored and read back; does nothing if nothing changed). Limit
 - `/etc/ksmbd/ksmbd.conf`, `/etc/ksmbd/ksmbdpwd.db`, `/etc/ksmbd/ksmbd.subauth` (random identifier of this server)
 - `/etc/dropbear/` (host key), `/root/.ssh/authorized_keys`, `/etc/hostname`
 
-They are stored in the boot area of every disk, as a block of 64 KB: 512 bytes
-`FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes. Two places are used in
-turn, odd numbers in `SETTINGS_1` and even ones in `SETTINGS_0` of `boot/layout.conf`. The highest valid number with our
-mark wins.
+They are stored as a block of 64 KB: 512 bytes
+`FEATHER1 <number> <bytes> <sha256> <mark>\n` padded with zeros, then a gzip tar of at most 65024 bytes. **All places hold the same:**
+- the boot area of every disk, in `SETTINGS_1` (odd numbers) and `SETTINGS_0` (even ones) of `boot/layout.conf`
+- the flash memory, if our system is installed there (stage 2): the partition `settings`, even numbers at its start, odd ones at its middle. It
+  counts only if the partition `head` begins with `FLASH_MAGIC`. Before that, QNAP's files are in that place, and nobody writes there
 
-`/run/feather/settings` says how the start went: `loaded`, `new` (first start) or `nowhere` (no place
-to store them yet: changes are lost at restart until the disks are set up).
+**Nobody tells the system where its settings are.** It looks in all these places at every start, whatever has started it, and the highest valid
+number with our mark wins. A place that has older ones, because of a power cut or because it was not there, gets the newest at the next `save`, and
+every start calls that. The number is the time in seconds, or one more than the last one if the clock is not set or is behind. So if each of two disks was
+used alone for a while, the last change wins, and a disk from an earlier life of the same NAS, which has the same mark, does not win when it comes back.
+
+A disk without a boot area is asked for it only once: `/run/feather/no-area` has a line `DISK NUMBER` for each. Whatever makes a boot area while the system
+runs has to remove that file, as `boot-ctl disk` does.
+
+**Nothing is overwritten without a word:**
+- Each block carries what came before it (`etc/feather/stored-before`, in use as `/run/feather/settings.known`; the lines are explained in the script):
+  the last 100 blocks, and by serial number what was stored last on each disk. An older block that is in there is only an earlier state, and is
+  replaced silently, however long the disk was away. One that is not was made while that disk was used without the others: it gets the newest settings as
+  well, and the page says so, `/etc/feather/notes/settings-<disk>`, until somebody has read it. The note also names people that
+  only that disk had, and the folders in the data area that nobody shares: the files in use can be from the one disk and the settings from the other.
+- One exception is silent: after an update from a version without this list, blocks with a lower number that have no list either.
+- **Other files:** if a disk has settings that name another data area than the one in use (`uuid`, `uuid2` in `data.conf`), time does not decide in
+  silence. The later settings are in use, the disk is not written, and there is the alert `other-files-<disk>`, until a person starts the NAS
+  with that disk alone or erases it. Example: a new disk that was only tried out in this NAS, and then one of the family's mirror beside it.
+  If such a disk comes after the start, nobody has to restart: those in use stay in use, and get the higher number at once. Only a NAS without any data
+  area waits for the restart (`settings-late`).
+- **Before a person's choice replaces the settings of a disk** (`disks adopt`), `settings facts` takes over what it knows about disks and files (below),
+  and a note names its people and its old name. The choice (`settings take`) holds until both blocks of that disk are written.
+- `forget` settles what was on the disks that were there at that moment; their serial numbers are in the block. A disk that comes later is treated as
+  above. If it has no files, it gets the new settings, with a note, and nothing else of it is taken over.
+- **A block that cannot be read is not an empty one.** `save` does not write to a disk of which it could not read both blocks once in this start: alert
+  `settings-unread-<disk>`. If the place of the boot area itself cannot be read, nobody knows whose disk it is: it has no line in `/run/feather/foreign`,
+  nobody writes to it, and it is asked again each time. The alert is the same.
+- As long as not every place has taken a store, no state counts as stored, and the next `save` writes again.
+- **Six facts are taken over from such a block**, because they are about disks and files and no matter of taste: `failed-disks`, `disks-refused` with
+  the word in its second line (if both have one, the worse one counts: `filling`, then no word, then `itself` and `gone`), the wish `compare`,
+  `kept-disks`, `catching-up`, and the unread `notes/`. Everything else comes from the newest block only. A disk that a person has tried again or replaced, or that is part of a complete mirror, is in
+  `/etc/feather/failures-settled` ("SERIAL TIME"): a mark from before that time is not taken over. A change in this file alone
+  is not stored, it goes with the next one: every store wears the flash memory. `mirror-check` is not taken over, the halves have changed since.
+- **The name of a disk is no proof.** `save`, `take`, `forget` and `facts` open every disk before they look whose it is, and hold it until the end: the
+  kernel gives its name to nobody else meanwhile. Right before each write, `diskseq` has to be the one that was judged in this run.
+- `save` always writes the older of the two blocks of each disk, never its newest. So a power cut loses neither settings nor facts.
+- A disk that comes after the start and has a **higher** number, unknown to this start, is not written: alert `settings-late`. Until the restart the other
+  places still get changes, with numbers below that one, and `disks setup`, `adopt` and `replace` are refused: the newer settings would know nothing of it.
+- If something was changed and no place can take it, `save` ends with 1 and there is the alert `settings`. Only before the disks are set up
+  (`nowhere`) it says nothing.
+- `FEATHER2` and higher are for formats of later versions. This version still reads the `FEATHER1` block next to it, but does not write there, and says
+  so: alert `settings-newer`. Only `take` and `forget` go over them, because then a person has decided.
+  **No version may write a new format before its start is confirmed** (`/run/feather/healthy`): if it is taken back, the version before needs its settings.
+
+`/run/feather/settings` says how the start went:
+
+| | Means |
+|---|---|
+| `loaded` | settings found and in use |
+| `new` | a place for them, and nothing of ours: first start, or the start after `settings forget` |
+| `lost` | none can be read, but there were some: our system is in the flash memory, or a disk has a damaged block, a block of a newer version or a data area of ours. There is the alert `settings-lost`, and **nothing is stored by itself** until a person has made a new login (`/etc/feather/admin`). Otherwise the next start would look like a new NAS. `/run/feather/settings.lost` exists until the first start after the disks are in use again or the setup is finished (`/etc/feather/lost` remembers it over a restart): as long as it is there, the page says that the files are still on the disks, and the helper erases disks with our data only after the words ERASE MY FILES |
+| `nowhere` | no place to store them yet: changes are lost at a restart until the disks are set up |
+| `forgetting` | `settings forget` has begun, or was ended in the middle. The next `save` looks whether one of its blocks is complete: then it is `forgotten`, otherwise as before |
+| `forgotten` | `settings forget` was called. Nothing is stored any more, restart the NAS |
+
+**`settings forget`** is the clean start for a NAS that gets a new owner or a new beginning. It writes a block with the highest number and nothing in it
+into every place, first into the flash memory, and then once more, so that no old password is left. As soon as the first one is complete, no power cut
+and no disk that was there can bring the old login back. That the two halves of a mirror may differ (`compare`, `disks-refused`) is kept. One limit: a disk that was used while the clock was wrong and far in the future, and
+was not there during `forget`, has a higher number, and wins. Files on the disks stay. Exit code 1 if a place could not be written.
+Before that it asks every disk in the background, for half a minute at most. If one does not answer, has failed or is not in use, it says "Nothing was done"
+and why, with exit code 1. The same if the settings of a disk cannot be read, or belong to other files. A disk that dies while it stores is waited for a minute at most.
 
 **Disks of another featherNAS.** The mark in a settings block is the first 32 hex digits of the SHA-256 of
 `featherNAS settings <address of the network port>\n`.
@@ -90,12 +150,13 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 
 | Command | Does |
 |---|---|
-| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","failed":0,"keep":false}]}` |
+| `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","files":false,"failed":0,"keep":false}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
-| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing |
+| `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |
+| `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are opened together if both name each other at `PARTNER` (see below). Otherwise, or if one of them comes later, `adopt` with its uuid adds it to a single disk. A pair that an older version has made gets these notes at the next start with both |
 | `disks replace sdb` | **ERASES** sdb and makes it the second half |
 | `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
@@ -108,6 +169,7 @@ the Disks page opens.
 cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
+`unknown` (it is not proven that it has no files of ours: its table or the place of md's papers cannot be read, or they are wiped and there is still something behind them. `files` is true, and there is the alert `unclear-<disk>`),
 `foreign` (`detail` says what is on it, for example `QNAP system`, `ntfs`, `ext4 swap`).
 `keep`: true if this disk has files that the one in use could not store. Never say "pull it out" or offer to erase it then: the alert `mirror` has the steps.
 `failed`: 0, or the unix time at which this disk had stopped working. Also for a `member` that md has just thrown out. `disks faulty`, which `watch` calls
@@ -430,8 +492,7 @@ disks there is only the uImage.
 | Word on the kernel's command line | Meaning |
 |---|---|
 | `feather.slot=a` or `b`, `feather.disk=0` or `1` | which image was started, and from which bay |
-| `feather.settings=disk` | the settings are in the boot area of the disks |
-| `feather.settings=mtd:<name>` | the settings are in this flash partition, 64 KB at its start and 64 KB at its middle. For stage 2, used in no image yet |
+| `feather.settings=...` | only older versions read it. This one looks for its settings itself |
 | `feather.pic=/dev/ttyS1` | serial port of the board controller, only for the emulator |
 
 What happens, in this order:

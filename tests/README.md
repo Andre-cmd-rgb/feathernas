@@ -22,6 +22,7 @@ disks and the log of a failed test stay in `~/.cache/feathernas/tests/failed-NAM
 | `odd_disk.py` | a disk that falls silent, gets slow or reports errors |
 | `test_halves.py` | which half of a mirror is used, and which one may be erased: the real script with made-up disks, in every order of up to five events. Part of `make check` |
 | `test_tool.py` | the C program for disks, signatures and USB sticks, on the PC and with the address sanitizer. Part of `make check` |
+| `test_settings.py` | the script `settings` on files instead of disks and flash memory, with a power cut at every write. Part of `make check` |
 | `serve_for_windows.py` | offers the emulated NAS to a real Windows 11 |
 | `qemu-extra.config` | kernel settings that only these tests need |
 
