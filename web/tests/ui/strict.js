@@ -97,6 +97,7 @@ async function test() {
 	await one('Tab in a menu', async () => {
 		await go('settings'); const you = $('.you'); you.focus(); you.click(); await wait(50); const kept = key('Tab'); await wait(50); ok(kept && !$('.menu') && document.activeElement === you, 'Tab closes a menu, and the keyboard is not lost', document.activeElement.tagName);
 	});
+	await one('voice', async () => { say('Something new'); await wait(300); const v = $('[role=status].sr'); ok(v.textContent === 'Something new', 'a screen reader hears a message', v.textContent); await wait(11000); ok(!v.textContent, 'and does not find it at the end of the page later', v.textContent); });
 	await one('steps', () => windows([350, 360, 390], async ({ W, run }, name) => { run("me.phase = 'setup'; stepName()"); await wait(200); const top = shown(W, '.stages li').map(e => e.getBoundingClientRect().top); ok(top.length === 5 && new Set(top).size === 1 && W.document.documentElement.scrollWidth <= W.innerWidth, name + 'the five steps of the setup are one line', top); }));
 	await one('delete', async () => {
 		nas.files = () => [head({ bin: false }), ...similar(3), ['f', 'x'.repeat(200) + ' the end.jpg', T0, 5], { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(300);
