@@ -28,9 +28,14 @@ At its end it names what it could not test. GitHub runs the same on every pull r
 | `kernel/patches/` | the tests named in the README of that series |
 | only `web/` | nothing else. `cargo test` in `web/` also works on Windows and macOS |
 
+**If the page looks different now**, `make pictures` makes the pictures of the README again, about a minute with Chrome or Chromium. They show
+only the made-up data of the demo. Look at them before you commit them, and whether their descriptions in the README still fit.
+`make pictures TO=/tmp/pictures` leaves the present ones alone.
+
 If you could try it on a real NAS, say so. That is worth more than all tests in the emulator.
 
-Everything that people notice gets a line in [CHANGELOG.md](CHANGELOG.md), under "Next".
+Everything that people notice gets a line in [CHANGELOG.md](CHANGELOG.md), in the part at the top. If that one is published already, make
+a new one above it, called "Next".
 
 ## Style
 [.editorconfig](.editorconfig) has the white space. Otherwise: write like the code around it. It is compact on purpose.

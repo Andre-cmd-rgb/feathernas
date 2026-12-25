@@ -7,7 +7,7 @@ WORK ?= $(HOME)/.cache/feathernas
 SERIES ?= crypto dataplane shares
 export WORK
 
-.PHONY: help check image test web rootfs kernel kernel-qemu
+.PHONY: help check image test pictures web rootfs kernel kernel-qemu
 # The steps share folders, and each one uses all processors by itself
 .NOTPARALLEL:
 
@@ -15,6 +15,7 @@ help:
 	@echo 'make check    the quick checks: minutes, no root, no NAS'
 	@echo 'make image    the image for the NAS, in $(WORK)/out'
 	@echo 'make test     starts an image in the emulator and tests it. One test: make test T=smb'
+	@echo 'make pictures pictures of the README again, from made-up data. Needs Chrome or Chromium'
 	@echo
 	@echo 'Parts of "image": make web, make rootfs, make kernel'
 	@echo 'Other patches in the kernel: make image SERIES="crypto dataplane", or SERIES= for none'
@@ -27,6 +28,13 @@ image: web rootfs kernel
 
 test: web kernel-qemu
 	KERNEL_SRC=$(WORK)/linux KERNEL_QEMU=$(WORK)/kernel-qemu tests/run.sh $(T)
+
+# TO: another folder, to look at them first
+TO ?= docs/images
+pictures:
+	cd web && cargo build --locked -p featherd
+	mkdir -p $(TO)
+	web/tests/pictures.py web/target/debug/featherd $(TO) $(BROWSER)
 
 web:
 	web/build.sh
