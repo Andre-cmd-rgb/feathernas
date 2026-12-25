@@ -2354,7 +2354,9 @@ function persons() {
     h('div', { class: 'two people' }, h('div', { class: 'col' },
       h('section', { class: 'card' }, alone || h('div', { class: 'table' }, table), !own.length && h('p', {}, h('a', { href: '#folders' }, 'Make your first folder')),
         signs && own.length > 0 && h('div', { class: 'keys' }, LEVELS.map(([k, t]) => h('span', {}, h('i', { class: 'may ' + k }, pic(k)), t)).reverse()),
-        h('p', { class: 'sum' }, 'Each person opens the folders with their own name and password.'))),
+        h('p', { class: 'sum' }, 'Each person opens the folders with their own name and password.'),
+        // The table says "Cannot open the folder", and that is only so over the network
+        own.some(f => levelOf(f, me.user) === 'none') && h('p', { class: 'sum', id: 'owner-looks' }, 'On this page you can look into every folder, also without access.'))),
     !small() && h('aside', { class: 'card side', 'aria-label': chosen }, card(chosen)))];
 }
 // One person, beside the table or in a window
