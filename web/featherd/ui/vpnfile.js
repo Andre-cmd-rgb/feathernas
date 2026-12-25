@@ -1,8 +1,8 @@
 // vpnFiles(files): reads the WireGuard files that somebody has chosen or dropped, one, several, or a zip as Mullvad makes it for a
 // whole country. All of that happens here in the browser, so the NAS never has to open a zip. Returns
 //   countries   [[code, name, how many], ...], empty if the names of the files do not say it
-//   text(code)  what goes to the NAS with "vpn file", sealed: only the lines that describe the tunnel, 32 servers at most, and fewer if they
-//               would not fit into one request.
+//   text(code)  [text, servers in it, servers in the files]. The text goes to the NAS with "vpn file", sealed: only the lines that
+//               describe the tunnel, 32 servers at most, and fewer if they would not fit into one request.
 //               With more than one country, the page asks for one first
 // Throws an Error with a sentence for the page. Whether a file is any good decides the NAS.
 const vpnFiles = async files => {
@@ -67,7 +67,7 @@ const vpnFiles = async files => {
           if (own !== last) out += '[Interface]\n' + (last = own);
           out += '[Peer]\n' + (name && '#' + name + '\n') + peer;
         }
-        if (most < 2 || new TextEncoder().encode(out).length <= 5500) return out;
+        if (most < 2 || new TextEncoder().encode(out).length <= 5500) return [out, most, all.length];
       }
     },
   };
