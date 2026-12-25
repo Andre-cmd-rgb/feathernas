@@ -526,7 +526,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                 return into_bin(&root, path, &a.names, a.number.try_into().unwrap_or(0), t);
             }
             let d = root.dir(path)?;
-            let mut c = Cleaner { t, sum: Sum::default(), news: News(Instant::now()) };
+            let seen = if in_bin(path) { a.number } else { 0 };
+            let mut c = Cleaner { t, sum: Sum::default(), news: News(Instant::now()), seen, newer: false };
             for n in &a.names {
                 let r = c.gone(&d, n);
                 left(c.t, &mut false, n, r)?;
@@ -645,6 +646,10 @@ trait Visitor {
     fn leave(&mut self, _top: &Dir, _path: &[u8]) -> Do<()> {
         Ok(())
     }
+    /// A folder that is not open to this program: somebody has made it by hand
+    fn closed(&mut self, _path: &[u8], e: io::Error) -> Do<()> {
+        Err(e.into())
+    }
 }
 
 /// Counts what is kept in mind, over all threads. Gives it back when it is dropped
@@ -715,6 +720,7 @@ fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
             }
             // Somebody else has removed it
             Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => v.closed(&deeper, e)?,
             Err(e) => return Err(e.into()),
         }
     }
@@ -825,6 +831,15 @@ impl Visitor for Thrown<'_> {
         Ok(())
     }
 
+    /// One of them must not hide all the others. Who has deleted what is in it cannot be seen
+    fn closed(&mut self, path: &[u8], _: io::Error) -> Do<()> {
+        match &mut self.whole {
+            Some(w) => (w.mixed, w.empty) = (true, false),
+            None => self.t.say(&Say::Entry(Found { dir: true, name: path.to_vec(), ..Found::default() }), None)?,
+        }
+        Ok(())
+    }
+
     fn leave(&mut self, _: &Dir, path: &[u8]) -> Do<()> {
         self.events.retain(|e| e.0 < path.len());
         if let Some(mut w) = self.whole.take_if(|w| w.found.name == path) {
@@ -853,6 +868,10 @@ fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
 struct Forgetter;
 
 impl Visitor for Forgetter {
+    fn closed(&mut self, _: &[u8], _: io::Error) -> Do<()> {
+        Ok(())
+    }
+
     fn enter(&mut self, d: &Dir, _: &[u8], below: &mut Below) -> Do<()> {
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
@@ -873,17 +892,36 @@ struct Cleaner<'a> {
     t: &'a mut Talk,
     sum: Sum,
     news: News,
+    /// When the list was read that somebody has chosen from, in milliseconds since 1970. What has come or changed since then stays: nobody
+    /// has seen it there. 0: everything goes
+    seen: u64,
+    /// Something has stayed for that reason
+    newer: bool,
 }
 
 impl Cleaner<'_> {
     fn gone(&mut self, d: &Dir, name: &[u8]) -> Do<()> {
-        if !d.stat(name)?.is_dir() {
+        const NEWER: Msg = Msg::Borrowed("Something has been put there since this list was read, and that is still there. Look at the new list.");
+        self.newer = false;
+        let s = d.stat(name)?;
+        if self.is_newer(&s) {
+            return Err(Fail::No(NEWER));
+        }
+        if !s.is_dir() {
             d.remove(name, false)?;
             return self.one();
         }
         tour(&d.dir(name)?, self)?;
+        if self.newer {
+            return Err(Fail::No(NEWER));
+        }
         d.remove(name, true)?;
         self.one()
+    }
+
+    fn is_newer(&self, s: &Stat) -> bool {
+        let changed = s.changed.0.saturating_mul(1000).saturating_add(i64::from(s.changed.1 / 1_000_000));
+        self.seen > 0 && u64::try_from(changed).is_ok_and(|c| c >= self.seen)
     }
 
     fn one(&mut self) -> Do<()> {
@@ -897,6 +935,11 @@ impl Visitor for Cleaner<'_> {
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
             for (_, kind, n) in v {
+                // Before anything in it is deleted, because that changes the time of a folder
+                if self.seen > 0 && d.stat(n).is_ok_and(|s| self.is_newer(&s)) {
+                    self.newer = true;
+                    continue;
+                }
                 if is_folder(d, kind, n) {
                     below.push(n)?;
                     continue;
@@ -913,6 +956,7 @@ impl Visitor for Cleaner<'_> {
     fn leave(&mut self, top: &Dir, path: &[u8]) -> Do<()> {
         let (up, name) = split(path);
         match top.dir(up)?.remove(name, true) {
+            Err(e) if self.newer && is(&e, libc::ENOTEMPTY) => Ok(()),
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -1143,7 +1187,10 @@ impl Mover<'_> {
             marks::clear(to.0, &now);
             // Else the tidying would believe them when an older version deletes all of it again
             if s.is_dir() {
-                tour(&to.0.dir(&now)?, &mut Forgetter)?;
+                // It is back already, so nothing here may say that it is not
+                if to.0.dir(&now).map_err(Fail::from).and_then(|d| tour(&d, &mut Forgetter)).is_err() {
+                    log!("feather-ctl files: not every note was taken away from what is back");
+                }
             }
         }
         self.told(join(to.1, &now), join(from.1, name), s.ino)?;

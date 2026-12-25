@@ -26,7 +26,7 @@ async function test() {
 			if (signal?.aborted) { stopped++; throw new DOMException('', 'AbortError'); }
 			return [{ files: 3, folders: 0, bytes: 10 }, { files: 312, folders: 2, bytes: 4e9, ok: true }];
 		}
-		if (word === 'bin') { await wait(slow); return [{ n: 1 }, ...thrown.filter(r => !q('who')[0] || r[4] === q('who')[0]), { all: many || thrown.length }, { ok: true }]; }
+		if (word === 'bin') { await wait(slow); return [{ n: 1 }, ...thrown.filter(r => !q('who')[0] || r[4] === q('who')[0]), { all: many || thrown.length, now: 1234 }, { ok: true }]; }
 		if (word === 'gone' || word === 'back') { const all = new Set(q('thing')); if (all.has('Large/Trip') && word === 'gone' && !q('sure').length) return [{ ok: false, ask: 'Trip has rules of its own. Delete it for good as well?', left: ['Trip'] }]; thrown = thrown.filter(r => !all.has(r[1])); return [{ n: 1 }, { ok: true }]; }
 		if (word === 'check') return [{ ok: true, taken, free: 5e11 }];
 		if (word === 'get') return [{ ok: true, id: 'abc' }];
@@ -124,7 +124,7 @@ async function test() {
 	press('old.txt'); await menu('old.txt', 'Put back'); await wait(200); ok(did[0] === 'back thing=Photos%2F2026%2Fold.txt' && names().join() === 'Trip,old.txt' && /old\.txt is back where it was/.test($('#toasts').textContent), 'put back by its whole place', [did, names()]);
 	did.length = 0; press('Trip'); press('old.txt', { ctrlKey: true }); key('Delete'); await wait(50); ok(/Delete 2 things for good/.test($('dialog').textContent) && /Trip/.test($('dialog').textContent) && document.activeElement.textContent === 'Cancel' && !did.length, 'for good only after a question', $('dialog').textContent);
 	by('Delete').click(); await wait(200); ok(/Trip has rules of its own/.test($('dialog').textContent), 'and a second one for a folder with rules'); by('Yes').click(); await wait(300);
-	ok(did[1] === 'gone thing=Large%2FTrip thing=Large%2Fold.txt sure=1' && !names().length && /Empty/.test($('.nothing').textContent) && !$('#empty'), 'then it is empty, and there is nothing to empty', [did, $('.nothing').textContent]);
+	ok(did[1] === 'gone seen=1234 thing=Large%2FTrip thing=Large%2Fold.txt sure=1' && !names().length && /Empty/.test($('.nothing').textContent) && !$('#empty'), 'then it is empty, and there is nothing to empty', [did, $('.nothing').textContent]);
 	thrown = Array.from({ length: 1000 }, (_, i) => ['f', 'Photos/x/' + i + '.jpg', T0 - i, 5]); many = 100000; await loadFiles(); await wait(100);
 	if (!phone) ok(/The newest 1,000 of 100,000/.test($('.sum').textContent), 'of very many only the newest', $('.sum').textContent);
 	sent.length = 0; by('Empty').click(); await wait(50); ok(/All deleted files will be gone for good/.test($('dialog').textContent), 'emptying asks'); by('Empty it').click(); await wait(200); ok(sent.join() === 'bin empty' && !$('dialog'), 'all of them', sent); many = 0;

@@ -588,7 +588,7 @@ impl Arriving for Arrives<'_> {
                 if !bin && how == How::Replace {
                     return Err("This folder has no recycle bin any more. Nothing was changed.".into());
                 }
-                self.files.delete(&self.me, &up, &[e.name], Delete { bin, sure: true }, &mut Moves::default(), &mut |_| true)?;
+                self.files.delete(&self.me, &up, &[e.name], Delete { bin, sure: true, seen: 0 }, &mut Moves::default(), &mut |_| true)?;
             }
             _ => {}
         }
@@ -635,7 +635,7 @@ mod tests {
 
     fn delete(d: &DemoFiles, p: &str, names: &[&str], bin: bool) -> (Res<Report>, Moves) {
         let (names, mut m) = (names.iter().map(|n| n.as_bytes().to_vec()).collect::<Vec<_>>(), Moves::default());
-        (d.delete("robin", &at(p), &names, Delete { bin, sure: true }, &mut m, &mut |_| true), m)
+        (d.delete("robin", &at(p), &names, Delete { bin, sure: true, seen: 0 }, &mut m, &mut |_| true), m)
     }
 
     fn back(d: &DemoFiles, m: &Moves) -> Report {

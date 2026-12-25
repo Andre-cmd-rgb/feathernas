@@ -1945,7 +1945,7 @@ function removeRows(all) {
     return sure('Remove ' + f.name + '?', ['Nobody will be able to open it any more.', 'Its files stay on the disk. Add a folder named ' + f.path.split('/').pop() + ' to get them back.'], 'Remove', shut =>
       apply(shut, f.name + ' is removed.', [['share', 'remove', f.name]]), true);
   }
-  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin();
+  const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = out && F.head.now || 0;
   const go = async how => {
     const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
@@ -1957,7 +1957,7 @@ function removeRows(all) {
     drawFiles();
     // One number for all of it, made here: so it can also be taken back after Cancel
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join('');
-    const r = await moving(out ? 'gone' : 'del', out ? null : path, names, how === 'bin' ? { how, id } : out ? {} : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
+    const r = await moving(out ? 'gone' : 'del', out ? null : path, names, how === 'bin' ? { how, id } : out ? { seen } : { how }, n => b.set(null, 'Deleting', n && count(n, 'file')), stop.signal);
     b.end();
     const back = async () => {
       const now = begin(), b = busy('Putting back');

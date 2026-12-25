@@ -188,6 +188,8 @@ pub struct Delete {
     pub bin: bool,
     /// Also folders with rules of their own
     pub sure: bool,
+    /// Out of the recycle bin: only what was there at that time, in milliseconds since 1970. 0: everything
+    pub seen: u64,
 }
 
 /// What came of a deletion or of its opposite
@@ -236,11 +238,11 @@ pub trait Store {
     /// `tell` gets how many are done, and stops the work if it returns false
     fn delete(&self, me: &str, at: &Spot, names: &[Name], how: Delete, moves: &mut Moves, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report>;
     /// Deletes these things in a folder of the recycle bin for good. `tell` as above
-    fn empty(&self, me: &str, at: &Spot, names: &[Name], sure: bool, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
+    fn empty(&self, me: &str, at: &Spot, names: &[Name], sure: bool, seen: u64, tell: &mut dyn FnMut(u64) -> bool) -> Res<Report> {
         if self.level(me, at)? != Level::Write {
             return Err(ONLY_ALL.into());
         }
-        self.delete(me, at, names, Delete { bin: false, sure }, &mut Moves::default(), tell)
+        self.delete(me, at, names, Delete { bin: false, sure, seen }, &mut Moves::default(), tell)
     }
     /// Back to where they were, or beside it if a name is taken again
     fn restore(&self, me: &str, what: &Portion, sure: bool) -> Res<Report>;
@@ -261,7 +263,7 @@ pub enum Work {
     Back { moves: Moves, sure: bool },
     /// `who`: only what this person has deleted
     Bin { who: String },
-    Gone { moves: Moves, sure: bool },
+    Gone { moves: Moves, sure: bool, seen: u64 },
     File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
 }
@@ -427,12 +429,13 @@ struct Asked {
     id: String,
     who: String,
     sure: bool,
+    seen: u64,
 }
 
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
         word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), who: String::new(),
-        sure: false,
+        sure: false, seen: 0,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
@@ -449,6 +452,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "id" => a.id = text(v).filter(|i| good_id(i))?,
             "who" => a.who = text(v)?,
             "sure" => a.sure = v == b"1",
+            "seen" => a.seen = text(v)?.parse().ok()?,
             _ => return None,
         }
     }
@@ -539,7 +543,7 @@ impl App {
                     _ => return Err(OLD_PAGE.into()),
                 };
                 let id = self.kept.undo.start(if a.id.is_empty() { new_id()? } else { a.id });
-                job(Work::Delete { at: a.at, names: a.names, how: Delete { bin, sure: a.sure }, id })
+                job(Work::Delete { at: a.at, names: a.names, how: Delete { bin, sure: a.sure, seen: 0 }, id })
             }
             "back" => {
                 if a.things.is_empty() {
@@ -551,7 +555,7 @@ impl App {
                 if a.things.is_empty() {
                     return Err(OLD_PAGE.into());
                 }
-                job(Work::Gone { moves: a.things, sure: a.sure })
+                job(Work::Gone { moves: a.things, sure: a.sure, seen: a.seen })
             }
             "bin" => job(Work::Bin { who: a.who }),
             "get" => {
@@ -751,6 +755,8 @@ impl App {
             }
             Work::Bin { who } => {
                 let (mut newest, mut n, mut wrong, mut stopped) = (vec![], 0u64, None, false);
+                // Before the first thing is read: what comes while this goes on may not be in the list
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
                 for share in store.shares(me) {
                     let r = store.deleted(me, &share, &mut |e| {
                         if let Some(e) = e.filter(|e| who.is_empty() || e.who.as_ref() == Some(&who)) {
@@ -777,14 +783,14 @@ impl App {
                     line(&e, &mut s);
                     o.write_all(s.as_bytes())?;
                 }
-                writeln!(o, "{{\"all\":{n}}}")?;
+                writeln!(o, "{{\"all\":{n},\"now\":{now}}}")?;
                 o.write_all(said(wrong.map_or(Ok(()), Err)).as_bytes())
             }
-            Work::Gone { moves, sure } => {
+            Work::Gone { moves, sure, seen } => {
                 let (mut all, mut n, mut stopped) = (Report::default(), 0, false);
                 for p in moves.portions() {
                     let names: Vec<Name> = p.names.into_iter().map(|[now, ..]| now).collect();
-                    let r = if stopped { Err("Stopped.".into()) } else { store.empty(me, &Spot::new(&p.share, &p.now), &names, sure, &mut |k| {
+                    let r = if stopped { Err("Stopped.".into()) } else { store.empty(me, &Spot::new(&p.share, &p.now), &names, sure, seen, &mut |k| {
                         stopped = due() && (o.is_gone() || writeln!(o, "{{\"n\":{}}}", n + k).and_then(|()| o.flush()).is_err());
                         !stopped
                     }) };

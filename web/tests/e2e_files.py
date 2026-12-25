@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
 e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, re, socket, struct, sys, time, zipfile
+import hashlib, io, json, os, re, shutil, socket, struct, sys, time, zipfile
 
 port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
@@ -116,6 +116,11 @@ def binned(word, *things, **more):
 
 def last(a):
     return a.lines()[-1]
+
+
+def last_but(a):
+    """The line before the last one"""
+    return a.lines()[-2]
 
 
 def ls(*where):
@@ -416,6 +421,29 @@ ask("del", names=["Old"], how="bin")
 ask("del", "2026", names=["kept.txt"], how="bin")
 r = last(binned("gone", ["2026", "kept.txt"], ["Old"], ["2026", "nothing"]))
 ok(r["ok"] is False and r["left"] == ["nothing"] and not os.path.exists(on_disk("Recycle bin", "Old")) and not {SHARE + "/Old", SHARE + "/2026/kept.txt"} & set(deleted()), "gone for good, and what was not there is named", r)
+# From a list that is not new any more
+put(b"1", "2026", "listed", "a"), put(b"1", "2026", "listed", "b")
+ours()
+ask("del", "2026", "listed", names=["a"], how="bin")
+time.sleep(0.1)
+seen = last_but(send("POST", "/api/files", b"do=bin"))["now"]
+time.sleep(0.1)
+ask("del", "2026", "listed", names=["b"], how="bin")
+r = last(binned("gone", ["2026", "listed", "a"], ["2026", "listed", "b"], seen=str(seen)))
+ok(r["ok"] is False and r["left"] == ["b"] and "since this list was read" in r["text"], "only what was in the list is deleted for good", r)
+ask("del", "2026", names=["listed"], how="gone")
+r = last(binned("gone", ["2026", "listed"]))
+ok(r["ok"], "and a request without a time takes all of it", r)
+# A folder that the helper may not open. The page does not delete it, so somebody has moved it there by hand
+put(b"1", "Mixed", "a"), put(b"1", "Mixed", "closed", "x")
+ours()
+os.chmod(on_disk("Mixed", "closed"), 0o700), os.chown(on_disk("Mixed", "closed"), 0, 0)
+os.rename(on_disk("Mixed"), on_disk("Recycle bin", "Mixed"))
+r = send("POST", "/api/files", b"do=bin")
+ok(last(r)["ok"] and SHARE + "/Mixed" in deleted(), "it does not hide the others in the list", r.lines())
+r = last(binned("back", ["Mixed"]))
+ok(r["ok"] and os.path.exists(on_disk("Mixed", "a")), "it is back, and the page says so", r)
+shutil.rmtree(on_disk("Mixed"))
 ask("del", "2026", names=["deep"], how="gone")
 ok(not any(b"deep" in p for p in tree()), "for good")
 ok(last(ask("del", names=["Recycle bin"], how="gone"))["ok"] is False and os.path.isdir(on_disk("Recycle bin")), "the bin itself stays")
