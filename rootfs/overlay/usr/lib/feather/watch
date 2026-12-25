@@ -406,19 +406,26 @@ caught_up() {
 # "disks" is only told once that a disk has come. If its partitions are not known at that moment, or cannot be read, nobody would look again. So ask
 # again, with longer and longer pauses, and in the end say it
 left_out() {
-	local m d out
+	local m d out f
 	m=/sys/block/md0/md out=''
-	if [ "$(value $m/level) $(value $m/degraded) $(value $m/sync_action)" = "raid1 1 idle" ] &&
-		! ls $alerts | grep -q -e '^mirror$' -e '^catching$' -e '^failed-' -e '^silent-' -e '^readonly$' -e '^data$'; then
+	for f in "$alerts/mirror" "$alerts/catching" "$alerts/readonly" "$alerts/data" "$alerts"/failed-* "$alerts"/silent-*; do
+		[ -e "$f" ] || continue
+		left='' # somebody says why
+		tell out ""
+		return
+	done
+	if [ "$(value $m/level) $(value $m/degraded) $(value $m/sync_action)" = "raid1 1 idle" ]; then
 		for d in /sys/block/sd*; do # not "bays": it remembers what it has found, and that may be wrong for the same reason
 			case $(readlink -f "$d") in */usb*) continue ;; esac
 			d=${d##*/}
 			[ "$d" != 'sd*' ] || continue
-			ls "/sys/block/md0/slaves" | grep -q "^$d[0-9]*\$" || out="$out $d-$(value "/sys/block/$d/diskseq")"
+			for f in "/sys/block/md0/slaves/$d"*; do [ ! -e "$f" ] || continue 2; done # there are only sda to sdz here
+			out="$out $d-$(value "/sys/block/$d/diskseq")"
 		done
 	fi
 	if [ -z "$out" ]; then
-		left='' tell out ""
+		left=''
+		tell out ""
 		return
 	elif [ "$out" != "$left" ]; then left=$out left_tries=0 left_next=$(($(up) + every / 2)); fi # another one
 	[ "$left_tries" -lt 5 ] && [ "$(up)" -ge "$left_next" ] || return 0
