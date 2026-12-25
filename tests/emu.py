@@ -138,6 +138,17 @@ class Disk:
             self.write(at, bytes(b))
         return old
 
+    def md_halves(self, new):
+        """How many disks the array has, as this one says. For a disk that was not reached any more when the number changed"""
+        at = L["AREA_LBA"] + L["AREA_SECTORS"] + 8
+        b = bytearray(self.read(at, 8))
+        assert b[:4] == b"\xfc\x4e\x2b\xa9", "there is no superblock"
+        size = 256 + 2 * int.from_bytes(b[220:224], "little")
+        b[92:96] = new.to_bytes(4, "little")
+        total = sum(int.from_bytes(b[i:min(i + 4, size)], "little") for i in range(0, size, 4) if i != 216)
+        b[216:220] = ((total & 0xffffffff) + (total >> 32) & 0xffffffff).to_bytes(4, "little")
+        self.write(at, bytes(b))
+
     # Boot area, see boot/layout.conf
     def make_area(self, image=None, slot="a", settings=None, confirmed=False):
         """As boot/qts/write-boot-area.sh leaves it: inside QNAP's swap partition, on a disk that QTS uses."""

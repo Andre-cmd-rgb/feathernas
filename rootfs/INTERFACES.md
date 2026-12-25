@@ -264,6 +264,14 @@ one was lost a moment before the other: md would take both for complete then, an
 **After a power cut** one disk can have what was just being written, and the other one not. Both there: md evens it out, by the bitmap. One missing at the next start: our patch
 `fixes/0028` keeps the marks in the bitmap until it is back. A new disk was being filled: if md's papers do not say `clean`, the filling begins at the front again. The source is always
 the complete one. A normal restart goes on where the filling was.
+**A disk that has something which the one in use could not store is not taken back by itself.** What a disk has refused is on md's list of bad blocks, and the other one has it. If the first
+one is then used alone and the other one comes back, md would note "bad" for these places on that one as well, and nobody could read them any more. So the page says what to do, and
+"Replace" refuses to erase it. It would be nicer to copy these places from the other one. But an entry does not say where it comes from: versions up to v18 also noted what a disk refused
+while it was alone, and a read error on the good disk while the other one catches up looks the same. Then the other one only has older content. If both have the same entry, nothing is lost, and
+it is taken back as always.
+**Known, and left as it is:** both disks refuse the same write while a comparison evens something out (`repair`). md then moves the mark for "not the same from here on" to where the
+comparison was. The place is still compared, because `watch` stores the wish for it. Only if the NAS is restarted in the 20 s before `watch` has looked, the two can stay different there until the
+monthly comparison. The write had failed.
 **One gap is known:** versions up to v17 do not write these notes. Whoever goes back to one of them and replaces a disk there has two disks that still name each other,
 although they have parted. If the disk in use then fails, the old one is used alone and the failed one comes back, it is filled from the old one, and what was saved on it
 since the replacement is lost. v17 itself does the same. md knows better: a table in its superblock (`dev_roles` at 256, own number `dev_number` at 160) says who was there
