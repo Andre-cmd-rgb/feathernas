@@ -578,7 +578,7 @@ class Nas:
             if d:
                 drive, more = f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap", ""
                 if odd:
-                    self.fault(i)
+                    self.fault(i, **({"cache": True} if odd == "cache" else {}))
                     self.odd.append(subprocess.Popen([sys.executable, f"{HERE}/odd_disk.py", d.path, f"{run}/disk{i}.sock", f"{self.work}/fault{i}"]))
                     while not os.path.exists(f"{run}/disk{i}.sock"):
                         time.sleep(0.05)
@@ -662,6 +662,21 @@ class Nas:
             json.dump(what, f)
         os.rename(p + ".new", p)
 
+    def cut_power(self, number):
+        """Started with odd="cache": the power fails, and the disks lose a part of what they have only in their caches. -> [lost, not flushed]"""
+        marks = [f"{self.work}/fault{i}.cut" for i in range(len(self.odd))]
+        for i in range(len(self.odd)):
+            self.fault(i, cut=number * 10 + i)
+        end = time.time() + 20
+        while not all(os.path.exists(m) and open(m).read() for m in marks):
+            assert time.time() < end, "the disks do not say what they have lost"
+            time.sleep(0.02)
+        self.kill()
+        got = [[int(x) for x in open(m).read().split()] for m in marks]
+        for m in marks:
+            os.unlink(m)
+        return [sum(x) for x in zip(*got)]
+
     def plug(self):
         self.command("device_add", driver="scsi-hd", bus="late.0", drive="late0", id="latedisk", vendor="ATA", product="LATE-DISK", serial="LATE", rotation_rate=7200)
 
@@ -674,6 +689,17 @@ class Nas:
             file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": False}]}
         self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": file})
         self.command("device_add", driver="usb-storage", bus="usb.0", drive=name, id="usb-" + name, serial=serial, removable=True)
+        return name
+
+    def plug_reader(self, path=None):
+        """A card reader, with this card or empty. -> what card() needs"""
+        self.sticks += 1
+        name = f"reader{self.sticks}"
+        self.command("device_add", driver="usb-bot", bus="usb.0", id="usb-" + name, serial="READER")
+        if path:
+            self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": path}})
+            self.command("device_add", driver="scsi-hd", bus=f"usb-{name}.0", drive=name, id="card-" + name, vendor="Generic", product="Card Reader", removable=True)
+        self.command("qom-set", path=f"/machine/peripheral/usb-{name}", property="attached", value=True)
         return name
 
     def pull_stick(self, name):

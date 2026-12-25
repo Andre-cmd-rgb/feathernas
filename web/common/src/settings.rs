@@ -19,7 +19,7 @@ pub fn look(stored: Option<&str>) -> &'static str {
 }
 
 /// When a USB stick is copied. The button on the front always works. The first one is the standard
-pub const USB: [&str; 3] = ["plugged", "button", "never"];
+pub const USB: [&str; 2] = ["plugged", "button"];
 
 pub fn usb(stored: Option<&str>) -> &'static str {
     USB.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&USB[0])
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn usb_sticks() {
-        assert_eq!((usb(None), usb(Some("never\n")), usb(Some("x"))), ("plugged", "never", "plugged"));
+        assert_eq!((usb(None), usb(Some("button\n")), usb(Some("never"))), ("plugged", "button", "plugged"));
     }
 
     #[test]
