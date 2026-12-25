@@ -29,8 +29,9 @@ def inputs():
     rows = subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "ls-tree", "-r", "HEAD"], check=True, capture_output=True, text=True).stdout.splitlines()
     files = [r for r in rows if re.match(FILES, r.split("\t", 1)[1])]
     with open(os.path.join(REPO, ".github/workflows/image.yml"), encoding="utf-8") as f:
-        job = re.search(r"^  browsers:\n(?:(?:   .*)?\n)+", f.read(), re.M)
-    if not job or "container: mcr" not in job[0] or not any(r.endswith("/app.js") for r in files):
+        job = re.search(r"^  browsers:\n(?:(?! {0,2}[^\s#]).*\n)+", f.read(), re.M)
+    # From its container to its last step, which puts the result aside
+    if not job or "container: mcr" not in job[0] or "name: page-${{ matrix.browser }}" not in job[0] or not any(r.endswith("/app.js") for r in files):
         sys.exit("pages.py: the page or the job \"browsers\" in image.yml is not where it was")
     return "\n".join(files) + "\n" + job[0]
 
@@ -44,7 +45,7 @@ def plan():
         if why in ("", "this is main"):
             try:
                 before = next(iter(artifacts.find(f"page-{name}-{key}")), None)
-            except (OSError, KeyError, ValueError) as e:  # then it runs, that only takes longer
+            except (OSError, KeyError, TypeError, ValueError) as e:  # then it runs, that only takes longer
                 print(f"page-{name}-{key}: {e}", file=sys.stderr)
         if before:
             number = before["workflow_run"]["id"]
