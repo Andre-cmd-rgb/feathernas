@@ -2,7 +2,7 @@
 # The page in a real browser. Its own code and style run against a made-up NAS (tests/ui/nas.js), in a wide window,
 # as on a phone and on a large screen. Nothing is shown and nothing leaves this computer: the page is a local file.
 #   tests/ui_parts.sh [BROWSER]     Chrome, Chromium or Edge; found by itself if it is in a usual place
-#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason), pages (the frame, Settings, Disks), strict (small tablets and phones, long names, People with many folders), silent (the NAS does not answer, two tabs, uploads that stop), first (the first setup, people)
+#   TEST=files tests/ui_parts.sh    only one of the tests in tests/ui: parts (buttons, windows, Home ...), files (Folders), careful (nothing may get lost there), restart (of the NAS, while the page is open), looks (both, dark and light, in four windows), past (what the graphs show), bars (no scroll bar without a reason), pages (the frame, Settings, Disks), strict (small tablets and phones, long names, People with many folders), silent (the NAS does not answer, two tabs, uploads that stop), first (the first setup, people), downloads
 #   PAGE=FILE TEST=files tests/ui_parts.sh     only writes the test page. Open it in any browser, the result is at the bottom
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,6 +18,11 @@ page() { # test, style of the result
 	cat tests/ui/nas.js
 	echo '</script><script>'
 	cat featherd/ui/app.js
+	# The script of the page Downloads, which comes later. nas.js hands it out
+	echo '</script><style type="text/plain" id="second-css">'
+	cat featherd/ui/downloads.css
+	echo '</style><script type="text/plain" id="second">'
+	for f in seal vpnfile downloads; do [ ! -e "featherd/ui/$f.js" ] || cat "featherd/ui/$f.js"; done
 	echo '</script><script>'
 	cat tests/ui/help.js "tests/ui/$1.js"
 	echo '</script>'
@@ -30,7 +35,7 @@ bad=0
 echo '<pre id="o"></pre><script>o.textContent = "frame " + (1280 - innerWidth) + " " + (800 - innerHeight) + " end"</script>' > "$t/frame.html"
 dump "$t/frame.html" "$t/dom" 1000 --user-data-dir="$(win "$t/profile-frame")" --window-size=1280,800 || { echo "FAILED: the browser does not start"; exit 1; }
 read -r _ across down _ < <(grep -o 'frame [0-9]* [0-9]* end' "$t/dom")
-for test in ${TEST:-parts files careful restart looks past bars pages strict silent first}; do
+for test in ${TEST:-parts files careful restart looks past bars pages strict silent first downloads}; do
 	page "$test" hidden > "$t/$test.html"
 	for size in 1280,800 500,740 2560,1440; do
 		dump "$t/$test.html" "$t/dom" 180000 --user-data-dir="$(win "$t/profile-$size")" --window-size="$((${size%,*} + across)),$((${size#*,} + down))" || { echo "FAILED: the browser does not start"; exit 1; }

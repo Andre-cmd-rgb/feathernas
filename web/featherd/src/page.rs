@@ -5,7 +5,9 @@ use feather_common::settings;
 
 /// Look, page and ETag. They only differ in the first lines, but this way nothing has to be put together here
 const PAGES: &[(&str, &[u8], &str)] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
-/// Content-Security-Policy with the hashes of our one script and one style sheet
+/// The script of the page Downloads, its ETag and its name. The page asks for it when somebody opens Downloads for the first time
+const SECOND: (&[u8], &str, &str) = include!(concat!(env!("OUT_DIR"), "/downloads.rs"));
+/// Content-Security-Policy with the hashes of our two scripts and one style sheet
 const POLICY: &str = include_str!(concat!(env!("OUT_DIR"), "/policy.txt"));
 
 /// `look` is what the NAS has stored.
@@ -21,6 +23,20 @@ pub fn answer(r: &Request, look: Option<&str>) -> Response {
         return Response { status: 304, headers, ..Default::default() };
     }
     Response { status: 200, kind: "text/html; charset=utf-8", headers, body: (*page).into(), ..Default::default() }
+}
+
+/// `/downloads-CONTENT.js`, `None` for the name of another version. There is nothing secret in it, so like the page it needs no session
+pub fn second(r: &Request) -> Option<Response> {
+    let (body, etag, name) = SECOND;
+    if r.path != name {
+        return None;
+    }
+    let headers = format!("ETag: {etag}\r\nCache-Control: max-age=31536000, immutable\r\n");
+    if r.known.as_deref() == Some(etag) {
+        return Some(Response { status: 304, headers, ..Default::default() });
+    }
+    let headers = headers + "Content-Encoding: gzip\r\n";
+    Some(Response { status: 200, kind: "text/javascript; charset=utf-8", headers, body: body.into(), ..Default::default() })
 }
 
 #[cfg(test)]
@@ -106,6 +122,20 @@ mod tests {
             // Whoever has another look in the cache gets the new one
             assert!(settings::LOOKS.iter().all(|l| *l == look || answer(&r, Some(l)).status == 200));
         }
+    }
+
+    #[test]
+    fn second_script() {
+        assert_eq!(POLICY.matches("'sha256-").count(), 3);
+        assert!(POLICY.ends_with("trusted-types second"));
+        let ask = |path: &str, known: Option<&str>| second(&Request { path: path.into(), known: known.map(Into::into), ..Default::default() });
+        let a = ask(SECOND.2, None).unwrap();
+        assert_eq!((a.status, a.kind, &a.body[..2]), (200, "text/javascript; charset=utf-8", &[0x1f, 0x8b][..]));
+        assert!(a.body.len() < 20_000, "it has {}", a.body.len());
+        let a = ask(SECOND.2, Some(SECOND.1)).unwrap();
+        assert_eq!((a.status, a.body.len()), (304, 0));
+        // The name of another version gets nothing, never this one
+        assert!(ask("/downloads.js", None).is_none() && ask("/downloads-0000000000000000.js", None).is_none());
     }
 
     /// A look that is missing here would be shown as another one

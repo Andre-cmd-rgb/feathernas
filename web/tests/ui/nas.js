@@ -44,7 +44,14 @@ nas.restart = async time => {
 	Object.assign(nas, { ms: 0, away: false, out: true });
 	Object.assign(nas.live, { up: 40, cpu: [1, 10], job: null, rev: nas.live.rev + 'r', net: { ...nas.live.net, rx: 0, tx: 0 } });
 };
+// Downloads as in web/README.md: a test puts the answer here. null: a system without them. `load`: what was asked for, returns the answer
+nas.loads = null;
+nas.second = 200;
+nas.load = () => ({ ok: true, text: '' });
 window.fetch = async (url, o) => {
+	// `second`: the status of its script, 0 if the NAS does not answer
+	if (url.startsWith('/downloads-') && nas.second !== 200) { asked.push('second'); if (!nas.second) throw new TypeError('Failed to fetch'); return { ok: false, status: nas.second, text: async () => '' }; }
+	if (url.startsWith('/downloads-')) return { ok: true, status: 200, text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
@@ -55,6 +62,7 @@ window.fetch = async (url, o) => {
 	if (nas.out && !['hello', 'button', 'login'].includes(path)) return { status: 401, ok: false, json: async () => ({ ok: false, text: 'Sign in first.' }) };
 	// Somebody has signed in again in another tab: this page has a cookie that counts, and an old token
 	if (nas.newer && ['do', 'files', 'logout'].includes(path) && o.headers?.['X-Feather-Token'] !== nas.hello.token) return { status: 403, ok: false, json: async () => ({ ok: false, text: 'This page is out of date. Load it again.' }) };
+	if (path === 'torrent') return { status: 200, ok: true, json: async () => nas.load({ do: 'file', name: o.body.name, to: o.headers['X-Feather-File'] }) };
 	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
 	return { status: 200, ok: true, json: async () => {
 		if (path === 'login' && nas.wrong) return { ok: false, text: 'Name or password is wrong.' };
@@ -63,7 +71,8 @@ window.fetch = async (url, o) => {
 		if (path === 'button') return { ok: true, id: 'me', button: 'waiting' };
 		if (path.startsWith('past')) return T.past(path === 'past/day' ? nas.day : nas.short, path === 'past/day' ? 60000 : 2000);
 		if (path === 'live') { nas.ms += 1000; nas.each(); return { ms: nas.ms, ...copy(nas.live) }; }
-		if (path === 'state') return { ...copy(nas.state), now: nas.state.now + nas.ms };
+		if (path === 'downloads') return !nas.loads ? { ok: false, text: 'There is nothing here.' } : o.body ? nas.load(Object.fromEntries(o.body)) : copy(nas.loads);
+		if (path === 'state') return { ...copy(nas.state), downloads: !!nas.loads, now: nas.state.now + nas.ms };
 		const f = new URLSearchParams(o.body), a = f.getAll('a').join(' ');
 		sent.push([a, ...f.getAll('s')].join(' | '));
 		return nas.says(a);

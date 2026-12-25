@@ -53,6 +53,7 @@ const LINES = {
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
   link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.600a3 3 0 0 0-4.200-4.200L10 5.800M11.500 8.500a3 3 0 0 0-4.200 0l-2.600 2.600a3 3 0 0 0 4.200 4.200L10 14.200',
+  downloads: 'M10 3v9.5M6 8.8l4 4 4-4M3.5 14v1.5A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5V14',
   find: 'M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.3 13.3L17 17',
   shield: 'M10 2.8l6 2.2v4.5c0 3.7-2.5 6.3-6 7.7-3.5-1.4-6-4-6-7.7V5zM7.3 10l2 2 3.5-3.8',
   trend: 'M3 13.5l4.2-4.2 3 3L17 5.5M12.8 5.5H17v4.2',
@@ -674,7 +675,7 @@ const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/
 // Everything that is known ends with the sign-in. Every restart of the NAS ends that as well, and after it the NAS counts from 0
 // again, numbers its disks anew and cannot take back any more what was deleted. The page may have been open all the time
 function forget() {
-  conf = live = last = null;
+  conf = live = last = loads = null;
   known = page = '';
   tick = [];
   flow.length = days.length = 0;
@@ -692,7 +693,9 @@ function forget() {
 
 // --- Frame ------------------------------------------------------------------------------------------------
 
-const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], people: ['People', persons], settings: ['Settings', settings] };
+const PAGES = { home: ['Home', home], disks: ['Disks', disks], folders: ['Folders', folders], downloads: ['Downloads', torrents], people: ['People', persons], settings: ['Settings', settings] };
+// A system without downloads says nothing about them, and has no such page
+const pages = () => Object.entries(PAGES).filter(([k]) => k !== 'downloads' || conf?.downloads);
 let page = '';
 // functions that follow the live numbers of the open page
 let tick = [];
@@ -700,7 +703,16 @@ let timer = 0, quiet = false, known = '';
 
 const main = h('main', { id: 'main', tabindex: -1 });
 const bar = h('header', { class: 'rail' });
-const run = () => { tick.forEach(f => f()); lens?.(); };
+// How many downloads are loading, in the menu
+const loading = h('i', { hidden: true });
+const run = () => {
+  const n = live?.loading;
+  loading.hidden = !n;
+  loading.textContent = n || '';
+  loading.setAttribute('aria-label', ', ' + n + ' loading');
+  tick.forEach(f => f());
+  lens?.();
+};
 
 const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 9, fill: 'url(#arc)' }),
   s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
@@ -751,7 +763,7 @@ function keepTable() {
 
 function frame() {
   // `#folders/Photos/2026` is a place in the page Folders
-  const asked = location.hash.slice(1).split('/')[0], now = Object.hasOwn(PAGES, asked) ? asked : 'home';
+  const asked = location.hash.slice(1).split('/')[0], now = pages().some(([k]) => k === asked) ? asked : 'home';
   const fresh = !main.isConnected, moved = fresh || now !== page;
   // The list of files looks after itself, so that it does not lose its place
   if (!moved && now === 'folders') { folders(); return strip(); }
@@ -759,13 +771,14 @@ function frame() {
   main.className = '';
   tick = [];
   setTitle(PAGES[page][0]);
-  if (fresh || bar.host !== host()) {
-    bar.host = host();
+  const shown = host() + !!conf?.downloads;
+  if (fresh || bar.now !== shown) {
+    bar.now = shown;
     const you = h('button', { type: 'button', class: 'you', 'aria-haspopup': 'menu', 'aria-label': me.user + ', menu', onclick: () => {
       you.setAttribute('aria-expanded', 'true');
       menu(me.user, [['Change password', changePassword, '', 'key'], ['Sign out', signOut, '', 'leave']], you, you.getBoundingClientRect());
     } }, face(me.user), h('b', {}, me.user), pic('both'));
-    fill(bar, brand(host(), '#home'), h('nav', { 'aria-label': 'Pages' }, Object.entries(PAGES).map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t))), you);
+    fill(bar, brand(host(), '#home'), h('nav', { 'aria-label': 'Pages' }, pages().map(([k, [t]]) => h('a', { id: 'nav-' + k, href: '#' + k }, pic(k), t, k === 'downloads' && loading))), you);
   }
   bar.querySelectorAll('nav a').forEach(a => a.id === 'nav-' + page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   // Only what is inside the page is drawn again, and the focus stays where it was
@@ -844,6 +857,7 @@ async function poll() {
     if (missed) flow.splice(0, flow.length, ...missed);
     note();
     daily();
+    if (page === 'downloads') await askLoads();
     offline(false);
     if (me.phase === 'ready') {
       const over = old?.job?.state === 'run' && live.job?.state !== 'run';
@@ -2336,6 +2350,44 @@ function land(e) {
 addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = land(e) ? 'copy' : 'none'; });
 addEventListener('drop', e => { e.preventDefault(); const to = land(e); land(); if (to) dropped(e.dataTransfer, to); });
 listBox.addEventListener('paste', e => { if (canWrite() && e.clipboardData.files.length) upload([...e.clipboardData.files].map(file => ({ dir: F.path, name: file.name, file }))); });
+
+// --- Downloads ---
+
+// What the NAS said last about them: web/README.md. The page itself is a script of its own, downloads.js, which comes when somebody
+// opens it. The rules of this page know what is in it, anything else would not run
+let loads = null, downloads = null, second = null;
+async function askLoads() {
+  const now = await ask('downloads');
+  loads = now.state ? now : null;
+}
+const trust = window.trustedTypes?.createPolicy('second', { createScript: t => t });
+// Its name has its content in it (build.rs), so nobody gets one from before an update out of a cache. `missed` says why it did not come
+const MORE = '/downloads-@MORE@.js';
+let missed = '';
+const fetchMore = async () => {
+  let r;
+  missed = '';
+  try { r = await fetch(MORE); if (r.ok) r.code = await r.text(); } catch { r = null; }
+  if (r?.ok) {
+    const el = h('script');
+    el.text = trust ? trust.createScript(r.code) : r.code;
+    document.head.append(el);
+  }
+  if (downloads) return run();
+  second = null;
+  // Not there, or refused by the rules of this page: the NAS has another version by now
+  missed = !r || r.status >= 500 ? 'gone' : 'old';
+  if (page === 'downloads') frame();
+};
+function torrents() {
+  if (downloads && loads) return downloads();
+  if (missed === 'old') return [head('Downloads'), empty('downloads', 'This page is from before an update', 'Load it again to see your downloads.', button('Load the page again', () => location.reload(), 'main'))];
+  if (missed) return [head('Downloads'), empty('downloads', 'Downloads could not be opened', 'The NAS does not answer. What it is loading goes on without this page.', button('Try again', () => { missed = ''; frame(); }, 'main'))];
+  // Both come in their own time
+  tick.push(() => { if (downloads && loads) queueMicrotask(frame); });
+  second ||= fetchMore();
+  return [head('Downloads'), h('section', { class: 'card empty' }, 'Loading…')];
+}
 
 // --- People ---
 

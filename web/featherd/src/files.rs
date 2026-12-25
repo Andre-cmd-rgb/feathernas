@@ -94,7 +94,7 @@ impl Spot {
     }
 }
 
-fn spot(path: &[u8]) -> Option<Spot> {
+pub fn spot(path: &[u8]) -> Option<Spot> {
     let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
     let share = std::str::from_utf8(&path[..end]).ok().filter(|s| good_name(s.as_bytes()))?;
     let rest = path.get(end + 1..);
@@ -494,7 +494,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
 }
 
 impl App {
-    fn can(&self, me: &str, at: &Spot, need: Level) -> Res<&dyn Store> {
+    pub fn can(&self, me: &str, at: &Spot, need: Level) -> Res<&dyn Store> {
         let store = self.store().ok_or("The files are not available.")?;
         // It has words of its own
         if at.in_bin() {

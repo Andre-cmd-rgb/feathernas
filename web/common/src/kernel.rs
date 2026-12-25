@@ -186,6 +186,13 @@ impl Dir {
         ret(r).map(drop)
     }
 
+    /// Gives a file a second name, also in another folder of the same disk. Never replaces anything.
+    pub fn link(&self, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+        let (name, new) = (one(name)?, one(new)?);
+        // SAFETY: both names end with a zero byte.
+        ret(unsafe { libc::linkat(self.as_raw_fd(), name.as_ptr(), to.as_raw_fd(), new.as_ptr(), 0) }.into()).map(drop)
+    }
+
     /// Gives a file from `unnamed` its name. Never replaces anything.
     pub fn name(&self, f: &File, name: &[u8]) -> io::Result<()> {
         let (from, name) = (text(format!("/proc/self/fd/{}", f.as_raw_fd()).as_bytes())?, one(name)?);
@@ -310,6 +317,46 @@ pub fn send_file(to: &impl AsRawFd, from: &File, at: &mut u64, most: u64) -> io:
     let n = ret(unsafe { libc::sendfile(to.as_raw_fd(), from.as_raw_fd(), &mut place, most.min(1 << 20) as usize) } as libc::c_long)?;
     *at += n as u64;
     Ok(n as u64)
+}
+
+/// Connects to exactly this socket, and never to what a link with its name leads to
+pub fn connect(path: &Path) -> io::Result<UnixStream> {
+    let name = text(path.as_os_str().as_encoded_bytes())?;
+    // Not with the standard library: with musl, its mask takes O_PATH away.
+    // SAFETY: `name` ends with a zero byte, and nobody else has the new descriptor.
+    let f = unsafe { OwnedFd::from_raw_fd(ret(libc::open(name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).into())? as RawFd) };
+    if stat_open(&f)?.mode & 0o170_000 != 0o140_000 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    UnixStream::connect(format!("/proc/self/fd/{}", f.as_raw_fd()))
+}
+
+/// Whether somebody has this file open for writing. The kernel only gives a lease for reading if nobody has. Works for the owner of
+/// the file and for root
+pub fn is_written(f: &File) -> io::Result<bool> {
+    // SAFETY: no pointers. The signal comes if somebody wants to write in this short moment, and would end us.
+    let lease = |kind: libc::c_int| unsafe {
+        libc::signal(libc::SIGIO, libc::SIG_IGN);
+        ret(libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, kind).into())
+    };
+    match lease(libc::F_RDLCK as libc::c_int) {
+        Ok(_) => lease(libc::F_UNLCK as libc::c_int).map(|_| false),
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Everything on this disk is written. An error if anything, whoever wrote it, was lost since `f` was opened: the kernel remembers that
+/// for each open file by itself, so nobody else can have heard of it in our place
+pub fn sync_disk(f: &File) -> io::Result<()> {
+    // SAFETY: no pointers.
+    ret(unsafe { libc::syncfs(f.as_raw_fd()) }.into()).map(drop)
+}
+
+/// Whoever reads this file next gets what is on the disk, and not what is still in memory. Only for what is written already
+pub fn forget(f: &File) {
+    // SAFETY: no pointers.
+    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
 }
 
 /// Says that this thread will read a file from here to its end, so the disk can read further ahead.
@@ -503,21 +550,33 @@ pub fn become_user_who_marks(root: &Path, user: &str, also: &str) -> Result<(), 
         return Err(format!("cannot keep the right to write attributes: {}", io::Error::last_os_error()));
     }
     // Without this it would be a program with nearly all rights of root
-    filter(&MARKS_ONLY, false).map_err(|e| format!("no seccomp: {e}"))
+    filter(&MARKS_ONLY, false, false).map_err(|e| format!("no seccomp: {e}"))
 }
 
 /// From here on the kernel refuses these calls, for this program and all of its threads.
 pub fn refuse_the_rest() -> io::Result<()> {
-    filter(&REFUSED, true)
+    filter(&REFUSED, true, false)
 }
 
-/// `refuse`: these calls and no others. Else all others
-fn filter(calls: &[libc::c_long], refuse: bool) -> io::Result<()> {
+/// `refuse`: these calls and no others. Else only these. `network`, together with `refuse`: only sockets of the usual kinds, nothing that
+/// speaks with the kernel or below IP
+fn filter(calls: &[libc::c_long], refuse: bool, network: bool) -> io::Result<()> {
     let step = |code: u32, jt: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf: 0, k };
     // Reads the number of the call and compares it with one after the other. The last two lines are the answers
     let mut p = vec![step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0)];
+    // With `network`, six more lines at the end look at what kind of socket it is: jump over them, or go on
     for (i, n) in calls.iter().enumerate() {
-        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (calls.len() - i) as u8, *n as u32));
+        p.push(step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, (calls.len() - i + if network { 6 } else { 0 }) as u8, *n as u32));
+    }
+    if network {
+        let not = |k: u32, jt: u8, jf: u8| libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16, jt, jf, k };
+        p.push(not(libc::SYS_socket as u32, 0, 5));
+        // The low half of the first argument. All our processors keep it in front
+        p.push(step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 16));
+        p.push(not(libc::AF_INET as u32, 3, 0));
+        p.push(not(libc::AF_UNIX as u32, 2, 0));
+        p.push(not(libc::AF_INET6 as u32, 1, 0));
+        p.push(step(libc::BPF_RET | libc::BPF_K, 0, libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32));
     }
     let (yes, no) = (libc::SECCOMP_RET_ALLOW, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
     p.push(step(libc::BPF_RET | libc::BPF_K, 0, if refuse { yes } else { no }));
@@ -525,6 +584,84 @@ fn filter(calls: &[libc::c_long], refuse: bool) -> io::Result<()> {
     let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
     // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
     ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
+}
+
+/// Everything that a foreign program gets to see and may do. For Transmission, which speaks with strangers
+pub struct World<'a> {
+    /// The folder that becomes `/`
+    pub root: std::path::PathBuf,
+    pub uid: u32,
+    pub gid: u32,
+    pub files: u32,
+    /// Bytes of addresses. If it wants more, it ends, and nothing else on the NAS has to
+    pub memory: u32,
+    /// Files in this world that it writes itself before it becomes the program, with the rights of the program
+    pub own: &'a [(&'a str, &'a str)],
+}
+
+/// The calls that it never needs. Starting programs is not among them, because it is one that has to be started, but in its
+/// world there is no other
+const REFUSED_WORLD: [libc::c_long; 24] = [
+    libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_process_vm_writev, libc::SYS_pidfd_open, libc::SYS_pidfd_getfd,
+    libc::SYS_mount, libc::SYS_umount2, libc::SYS_fsopen, libc::SYS_move_mount, libc::SYS_open_tree, libc::SYS_chroot, libc::SYS_unshare,
+    libc::SYS_setns, libc::SYS_bpf, libc::SYS_perf_event_open, libc::SYS_userfaultfd, libc::SYS_io_uring_setup, libc::SYS_keyctl,
+    libc::SYS_add_key, libc::SYS_request_key, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_kexec_load, libc::SYS_personality,
+];
+
+impl World<'_> {
+    /// This process becomes the program. Only returns if something does not work, and then nothing has started
+    pub fn become_program(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Error {
+        match self.go(program, args, vars) {
+            Err(e) => e,
+            Ok(()) => io::ErrorKind::Other.into(),
+        }
+    }
+
+    fn go(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Result<()> {
+        let c = |r: libc::c_int| ret(r.into()).map(drop);
+        step_back(true);
+        let root = text(self.root.as_os_str().as_encoded_bytes())?;
+        let limit = |what, n: u32| {
+            let l = libc::rlimit { rlim_cur: n.into(), rlim_max: n.into() };
+            // SAFETY: the pointer is to `l`.
+            c(unsafe { libc::setrlimit(what, &l) })
+        };
+        limit(libc::RLIMIT_CORE, 0)?;
+        limit(libc::RLIMIT_NOFILE, self.files)?;
+        limit(libc::RLIMIT_AS, self.memory)?;
+        let groups = [self.gid];
+        // SAFETY: all texts end with a zero byte, `groups` has one entry.
+        unsafe {
+            c(libc::chroot(root.as_ptr()))?;
+            c(libc::chdir(c"/".as_ptr()))?;
+            c(libc::setgroups(1, groups.as_ptr()))?;
+            c(libc::setgid(self.gid))?;
+            c(libc::setuid(self.uid))?;
+            if libc::setuid(0) == 0 || libc::getuid() == 0 {
+                return Err(io::Error::other("still has the rights of root"));
+            }
+            libc::umask(0o022);
+            c(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+        }
+        for (path, text) in self.own {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let mut f = std::fs::OpenOptions::new();
+            std::os::unix::fs::OpenOptionsExt::mode(f.write(true).create_new(true), 0o600);
+            io::Write::write_all(&mut f.open(path)?, text.as_bytes())?;
+        }
+        limit(libc::RLIMIT_NPROC, 32)?;
+        // Without it, this is the only barrier that is missing. The emulator for single programs has none
+        if let Err(e) = filter(&REFUSED_WORLD, true, true) {
+            crate::log!("torrents: runs without seccomp: {e}");
+        }
+        let list = |l: &[&CStr]| l.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
+        let (args, vars) = (list(args), list(vars));
+        // SAFETY: both lists end with a null pointer, and their texts live longer than this call.
+        c(unsafe { libc::execve(program.as_ptr(), args.as_ptr(), vars.as_ptr()) })
+    }
 }
 
 /// Files get exactly the mode that is asked for, however the process was started.
@@ -571,6 +708,30 @@ mod tests {
     }
 
     #[test]
+    fn connects_to_a_socket_only() {
+        let t = Temp::new("connect");
+        let _s = std::os::unix::net::UnixListener::bind(t.0.join("s")).unwrap();
+        connect(&t.0.join("s")).unwrap();
+        symlink(t.0.join("s"), t.0.join("link")).unwrap();
+        fs::write(t.0.join("file"), "x").unwrap();
+        for n in ["link", "file", "nothing"] {
+            assert!(connect(&t.0.join(n)).is_err(), "{n}");
+        }
+    }
+
+    #[test]
+    fn open_for_writing() {
+        let t = Temp::new("written");
+        fs::write(t.0.join("f"), "x").unwrap();
+        let f = File::open(t.0.join("f")).unwrap();
+        assert!(!is_written(&f).unwrap());
+        let w = fs::OpenOptions::new().append(true).open(t.0.join("f")).unwrap();
+        assert!(is_written(&f).unwrap());
+        drop(w);
+        assert!(!is_written(&f).unwrap());
+    }
+
+    #[test]
     fn nothing_leads_out() {
         let t = Temp::new("out");
         fs::create_dir_all(t.0.join("share/a/b")).unwrap();
@@ -614,6 +775,10 @@ mod tests {
         assert_eq!((d.stat(b"y").unwrap().size, d.stat(b"x\xff").unwrap().size), (3, 5));
         assert_ne!(d.stat(b"y").unwrap().mark(), s.mark().iter().map(|b| b ^ 1).collect::<Vec<_>>());
         assert_eq!(d.stat(b"y").unwrap().mark(), s.mark());
+        // The number is in the upper half, and without a time of birth it is nothing at all
+        assert_eq!(s.id() >> 32, s.ino & 0xffff_ffff);
+        assert_ne!(Stat { born: (s.born.0, s.born.1 ^ 1), ..s }.id(), s.id());
+        assert_eq!(Stat { born: (0, 0), ..s }.id(), 0);
         // Without a time of birth the number still counts, or two files of the same size and time would look alike
         let unknown = Stat { born: (0, 0), ..s };
         assert_ne!(Stat { ino: s.ino + 1, ..unknown }.mark(), unknown.mark());

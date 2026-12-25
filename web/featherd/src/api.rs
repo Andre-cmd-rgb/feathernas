@@ -11,12 +11,14 @@
 //! | `POST /api/do`, `/api/logout` | same origin, session, token | one change |
 //! | `POST /api/files`, `/api/put` | same origin, session, token | files in the shared folders, see `files.rs` |
 //! | `GET /get/ID` | session | a download that was prepared with `/api/files` |
+//! | `/api/downloads`, `/api/torrent` | the same | torrents, see `downloads.rs` |
 
 use crate::auth::{self, Button, Claim, Sessions, Throttle};
 #[cfg(any(test, not(target_arch = "arm")))]
 use crate::demo::Demo;
 use crate::files::{Kept, Store};
-use crate::http::{form, Conn, Method, Request, Response, FILES, PUT};
+use crate::downloads;
+use crate::http::{form, Conn, Method, Request, Response, FILES, PUT, TORRENT};
 use crate::past::{Past, STEP};
 use crate::sys::Sys;
 use crate::{os, page};
@@ -111,6 +113,25 @@ impl App {
         }
     }
 
+    // --- Downloads, see downloads.rs ---------------------------------------------------------------
+
+    pub fn loads(&self) -> Option<&dyn crate::downloads::Loads> {
+        match &self.source {
+            #[cfg(target_os = "linux")]
+            Source::System(s) => Some(&s.loads),
+            #[cfg(not(target_os = "linux"))]
+            Source::System(_) => None,
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => Some(&d.loads),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn system(&self) -> Option<&Sys> {
+        #[allow(irrefutable_let_patterns)]
+        if let Source::System(s) = &self.source { Some(s) } else { None }
+    }
+
     /// Who the login of the page belongs to
     pub fn me(&self) -> String {
         self.conf().get("owner").as_str().unwrap_or("").to_string()
@@ -156,6 +177,14 @@ impl App {
         }
     }
 
+    #[cfg(any(test, not(target_arch = "arm")))]
+    pub fn demo_vpn(&self) -> Option<(&'static str, Json)> {
+        match &self.source {
+            Source::Demo(d) => d.vpn(),
+            Source::System(_) => None,
+        }
+    }
+
     fn conf(&self) -> Json {
         match &self.source {
             Source::System(s) => s.json("state"),
@@ -164,7 +193,7 @@ impl App {
         }
     }
 
-    fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
+    pub fn run(&self, cmd: &Cmd, stdin: &str) -> Res<String> {
         match &self.source {
             Source::System(s) => os::ask(&s.root, cmd, stdin),
             #[cfg(any(test, not(target_arch = "arm")))]
@@ -216,6 +245,9 @@ impl App {
         if get && r.path == "/" {
             return (page::answer(r, conf.get("look").as_str()), false);
         }
+        if let Some(a) = if get { page::second(r) } else { None } {
+            return (a, false);
+        }
         // Newer browsers say where a request comes from
         if r.fetch_site.as_deref().is_some_and(|s| s != "same-origin") {
             return (say(403, "This request came from another page."), false);
@@ -230,15 +262,27 @@ impl App {
             ("/api/button", false, _) => self.button(r, ip, &conf),
             ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
             ("/api/login", false, _) => self.login(r, ip, local, &conf),
-            ("/api/live" | "/api/past" | "/api/past/day" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT, _, None) => say(401, "Sign in first."),
+            ("/api/live" | "/api/past" | "/api/past/day" | "/api/state" | "/api/do" | "/api/logout" | FILES | PUT | TORRENT | downloads::GET, _, None) => say(401, "Sign in first."),
             ("/api/live", true, _) => {
                 self.keep_address(&conf, local);
-                Response::json(200, self.live().text())
+                let mut live = self.live();
+                // For the menu: how many downloads are loading
+                if let (Json::Obj(o), Some(n)) = (&mut live, self.loads().and_then(|l| l.loading())) {
+                    o.push(("loading".into(), Json::num(n)));
+                }
+                Response::json(200, live.text())
             }
             ("/api/past", true, _) => Response::json(200, self.past(false).text()),
             ("/api/past/day", true, _) => Response::json(200, self.past(true).text()),
-            ("/api/state", true, _) => Response::json(200, self.state().text()),
-            ("/api/do" | "/api/logout" | FILES | PUT, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
+            ("/api/state", true, _) => {
+                let mut state = self.state();
+                // Else the page has no "Downloads" in its menu, and does not ask for any
+                if let (Json::Obj(o), true) = (&mut state, self.loads().is_some_and(|l| l.there())) {
+                    o.push(("downloads".into(), Json::Bool(true)));
+                }
+                Response::json(200, state.text())
+            }
+            ("/api/do" | "/api/logout" | FILES | PUT | TORRENT | downloads::GET, false, Some(t)) if !auth::good_token(r.token.as_deref(), &t) => {
                 say(403, "This page is out of date. Load it again.")
             }
             (FILES, false, _) => self.files(me, ip, &r.body),
@@ -249,6 +293,11 @@ impl App {
             }
             (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, ip, &p[5..], r),
             ("/api/do", false, _) => self.change(r, ip),
+            // Downloads
+            (downloads::GET, true, _) => self.downloads(),
+            (downloads::GET, false, _) => self.change_downloads(me, &r.body),
+            (TORRENT, false, _) => conn.map_or_else(|| say(400, "Load the page again."), |c| self.torrent_file(me, r, c)),
+
             ("/api/logout", false, _) => {
                 lock(&self.sessions).close(r.cookie.as_deref());
                 let mut a = say(200, "");
@@ -463,6 +512,8 @@ impl App {
             Ok(Cmd::AdminSetup { .. }) => return say(403, "This NAS already has an owner."),
             // Here a yes always belongs to a question, see `bin empty sure`. Only a page from before an update sends this
             Ok(Cmd::ShareEmptyBin { sure: true, .. }) => return say(400, "Load the page again."),
+            // The others are only for the page program itself, see nas_downloads.rs
+            Ok(Cmd::Torrents(d)) if !d.for_the_page() => return say(403, "This is not for the page."),
             Ok(c) => c,
             Err(e) => return say(400, &e),
         };

@@ -1,0 +1,2 @@
+source "$BR2_EXTERNAL_FEATHER_TORRENTS_PATH/package/transmission-feather/Config.in"
+source "$BR2_EXTERNAL_FEATHER_TORRENTS_PATH/package/feather-ask/Config.in"

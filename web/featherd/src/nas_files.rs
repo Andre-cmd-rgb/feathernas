@@ -70,6 +70,14 @@ fn entry(f: feather_common::files::Found) -> Entry {
     Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, ..Entry::default() }
 }
 
+/// The answer to one step of the hand-over of a download
+pub struct Placed {
+    pub what: u64,
+    pub dir: u64,
+    pub path: Vec<u8>,
+    pub name: Vec<u8>,
+}
+
 impl NasFiles {
     pub fn new(root: &Path) -> NasFiles {
         NasFiles { root: root.into() }
@@ -115,6 +123,21 @@ impl NasFiles {
             }
             true
         })
+    }
+
+    /// One step of putting a finished download into its folder, see `step`
+    pub fn place(&self, a: &Ask) -> Res<Placed> {
+        let b = self.simple(a)?;
+        let (what, rest) = b.split_first_chunk().ok_or(AWAY)?;
+        let (dir, rest) = rest.split_first_chunk().ok_or(AWAY)?;
+        let mut words = rest.splitn(2, |b| *b == 0).map(<[u8]>::to_vec);
+        let (path, name) = (words.next().unwrap_or_default(), words.next().ok_or(AWAY)?);
+        Ok(Placed { what: u64::from_be_bytes(*what), dir: u64::from_be_bytes(*dir), path, name })
+    }
+
+    /// Which one this is on its disk (`Stat::id`), `None` if it is not there. It stays the same with another name
+    pub fn number(&self, at: &Spot) -> Option<u64> {
+        self.simple(&question(Word::Look, at)).ok()?.try_into().ok().map(u64::from_be_bytes)
     }
 
     fn simple(&self, a: &Ask) -> Res<Vec<u8>> {

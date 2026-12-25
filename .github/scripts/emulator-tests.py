@@ -45,6 +45,9 @@ KINDS = [
     ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
+    # Downloads: the signed part, its scripts and service, and their side of the web programs
+    ("parts", r"parts/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/(part|torrents)$|etc/sv/torrents/)|web/(common|feather-ctl)/src/(torrents|world)\.rs$"
+              r"|web/featherd/src/(nas_)?downloads\.rs$"),
     ("page", r"web/featherd/(ui/|build\.rs$)"),
     ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
     ("web", r"web/|rootfs/overlay/etc/sv/(web|ctl)/"),
@@ -139,6 +142,13 @@ TESTS = {
     "late_settings": (148, "boot disks settings web"),
     "update": (583, "boot disks settings update start"),
     "update_server": (330, "update web settings"),
+    "downloads": (810, "parts files web network shares"),
+    "downloads_cut": (600, "parts files web network shares disks"),
+    "downloads_lost": (500, "parts files web network shares disks watch"),
+    "downloads_twice": (800, "parts files web network shares disks"),
+    "downloads_full": (450, "parts files web network shares disks"),
+    "downloads_disk": (640, "parts files web network shares disks watch"),
+    "downloads_many": (630, "parts files web network shares"),
     "update_between": (340, "boot settings update shares"),
     "flash_copies": (560, "boot settings update start web"),
     "flash_cuts": (420, "boot settings update start"),
@@ -419,9 +429,11 @@ def plan(out, sources):
         p["long"] = {n: now.get((n, want[n][:8]), "") for n in chosen if n in LONG}
         chosen = [n for n in chosen if n not in LONG]
     p["apart"] = [n for n in chosen if n in APART]
+    # These wait for the part "torrents", which takes long when it has changed. All others do not
+    p["torrents"] = [n for n in chosen if p["needs"].get(n) == "TORRENTS_IMAGE"]
     p["seconds"] = {n: seconds(n, known) for n in [*chosen, *p["long"]]}
     p["rank"] = ranks([*chosen, *p["long"]])
-    mine = sorted((n for n in chosen if n not in APART), key=lambda n: (p["rank"][n], -p["seconds"][n]))
+    mine = sorted((n for n in chosen if n not in APART and n not in p["torrents"]), key=lambda n: (p["rank"][n], -p["seconds"][n]))
     # What may be red first (see ranks), then the longest, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
     total = sum(p["seconds"][n] for n in mine)
     count = max(1, min(MOST, -(-total // (AIM * LANES)))) if mine else 0
@@ -433,7 +445,7 @@ def plan(out, sources):
     p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{' and one for the older versions' if p['apart'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
+    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{', one for the older versions' if p['apart'] else ''}{', one for the downloads' if p['torrents'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
     for name, url in p["long"].items():
         print(f"  long       {name}" + (f", runs already: {url}" if url else ""))
     for name in chosen:
@@ -442,7 +454,7 @@ def plan(out, sources):
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
+            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\ntorrents={'true' if p['torrents'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
@@ -462,7 +474,7 @@ def run(p, job, image, work, out):
         with open(p, encoding="utf-8") as f:
             p = json.load(f)
     image, work, out = os.path.abspath(image), os.path.abspath(work), os.path.abspath(out)
-    names = p["apart"] if job == "apart" else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
+    names = p[job] if job in ("apart", "torrents") else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
     out, width = os.path.join(out, job), lanes()
     print(f"{len(names)} tests, {width} at a time", flush=True)
     os.makedirs(out, exist_ok=True)

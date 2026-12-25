@@ -1,7 +1,7 @@
 //! The service: answers the web page over a Unix socket and does the monthly chores.
 
 use crate::env::{failed, now, Env};
-use crate::{again, clock, disks, job, ops};
+use crate::{again, clock, disks, job, ops, torrents};
 use feather_common::cmd::Cmd;
 use feather_common::util::wipe;
 use feather_common::{wire, Res};
@@ -13,8 +13,13 @@ use std::time::Duration;
 const SOCKET: &str = "/run/feather/ctl.sock";
 /// Only for root. A press must not wait behind everything that the page wants
 const BUTTON: &str = "/run/feather/button.sock";
+/// The same: whoever switches the downloads off keeps the first one busy until Transmission has ended, and the end of it asks here
+const DOWNLOADS: &str = "/run/feather/ctl-downloads.sock";
 /// A USB stick has come. Only for root as well, and not for the web page
 pub const PLUGGED: &str = "plugged";
+/// Before Transmission starts, and after it has ended
+pub const BEGIN: &str = "torrents-begin";
+pub const END: &str = "torrents-end";
 
 pub fn run(env: &Env) -> Res<String> {
     job::use_background();
@@ -35,12 +40,18 @@ pub fn run(env: &Env) -> Res<String> {
     let button = UnixListener::bind(&path).map_err(|e| failed(BUTTON, &e))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| failed(BUTTON, &e))?;
 
+    let path = env.path(DOWNLOADS);
+    let _ = std::fs::remove_file(&path);
+    let own = UnixListener::bind(&path).map_err(|e| failed(DOWNLOADS, &e))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| failed(DOWNLOADS, &e))?;
+
     if !env.has("/etc/feather/admin") {
         // For the console. Also readable later with `feather-ctl admin code`
         println!("{}", ops::admin_code(env)?);
     }
     ops::read_versions(env);
     ops::publish(env)?;
+    torrents::publish(env)?;
     disks::publish_check(env);
     // Fails without the script or without disks, the page copes with both
     if let Err(e) = disks::scan(env) {
@@ -49,7 +60,11 @@ pub fn run(env: &Env) -> Res<String> {
     let env2 = env.clone();
     std::thread::spawn(move || chores(&env2));
 
-    listen(env, &listener, &button, env.id("/etc/passwd", "feather"))
+    let web = env.id("/etc/passwd", "feather");
+    let env2 = env.clone();
+    std::thread::spawn(move || own.incoming().flatten().for_each(|s| answer(&env2, web, s)));
+
+    listen(env, &listener, &button, web)
 }
 
 /// One request after the other: changes are rare and must not overlap. The button comes first
@@ -147,19 +162,40 @@ fn answer(env: &Env, web: Option<u32>, mut s: UnixStream) {
     if args == [PLUGGED] && uid != web {
         return say(s, &ops::plugged(env));
     }
-    let res = Cmd::parse(&args).and_then(|c| {
-        if uid == web && !env.has(ops::ADMIN) && !without_owner(&c) {
-            return Err("This NAS has no owner yet.".into());
-        }
-        // Secrets are never part of the arguments
-        if !matches!(c, Cmd::DisksCreate { .. }) {
-            let line = c.args().join(" ").replace(char::is_control, "?");
-            feather_common::log!("feather-ctl: {line}");
-        }
-        ops::run(env, &c, &stdin)
-    });
+    // Not for the page
+    let own = args.first().filter(|_| args.len() == 1 && uid != web);
+    let res = if own == Some(&BEGIN) {
+        torrents::begin(env)
+    } else if own == Some(&END) {
+        torrents::end(env)
+    } else {
+        Cmd::parse(&args).and_then(|c| run_one(env, &c, uid == web, &stdin))
+    };
     wipe(stdin);
     say(s, &res);
+}
+
+fn run_one(env: &Env, c: &Cmd, web: bool, stdin: &str) -> Res<String> {
+    if web && !env.has(ops::ADMIN) && !without_owner(c) {
+        return Err("This NAS has no owner yet.".into());
+    }
+    // Secrets are never part of the arguments
+    if !matches!(c, Cmd::DisksCreate { .. }) {
+        // What somebody loads is nobody's business, also not in the log
+        let words = if matches!(c, Cmd::Torrents(_)) { 2 } else { usize::MAX };
+        let line = c.args().into_iter().take(words).collect::<Vec<_>>().join(" ").replace(char::is_control, "?");
+        feather_common::log!("feather-ctl: {line}");
+    }
+    ops::run(env, c, stdin)
+}
+
+/// `BEGIN` or `END`, for the running service. `None` if there is none
+pub fn ask_downloads(env: &Env, word: &str) -> Option<Res<String>> {
+    let mut s = UnixStream::connect(env.path(DOWNLOADS)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+    wire::send_request(&mut s, &[word.to_string()], "").ok()?;
+    let (ok, text) = wire::read_answer(&mut s).ok()?;
+    Some(if ok { Ok(text) } else { Err(text.into()) })
 }
 
 /// Passes a button press on to the running service. `None` if there is none. Once it was passed on, nobody else may do it too.

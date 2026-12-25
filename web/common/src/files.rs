@@ -30,7 +30,7 @@ const PIECE: usize = 16 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Word {
-    /// One entry
+    /// One entry. The answer is its number on the disk, 8 bytes
     #[default]
     Look,
     /// Every entry of a folder
@@ -74,12 +74,16 @@ pub enum Word {
     /// Where these things in a folder of the recycle bin were: `Entry` with the path of the folder, then one for each name. `dir` of the
     /// first one: that is not certain
     Home,
+    /// Puts a finished download into this folder, see `torrents.rs` and `step`. The number of the question is what `MAKE` has answered
+    /// (`Stat::id`), the names are the number of the torrent, and what `WHERE` has answered. The answer: 8 bytes with what it is, 8 with
+    /// which folder it is in, and then the path of that folder, a zero byte and its name
+    Place,
 }
 
-const WORDS: [Word; 17] = [
+const WORDS: [Word; 18] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
-    Word::Deleted, Word::Home,
+    Word::Deleted, Word::Home, Word::Place,
 ];
 
 /// What `Finish` does if the name is taken
@@ -90,6 +94,21 @@ pub mod how {
     pub const BOTH: u8 = 2;
     /// The old one is gone for good, unless there is a recycle bin after all
     pub const GONE: u8 = 3;
+}
+
+/// The steps of `Word::Place`. After `WHERE` and `MAKE`, somebody notes the answer. So it never gets there twice, whatever breaks off, and
+/// also if the owner renames or moves it or its folder in the meantime. If the folder is gone, the answer is only zeros
+pub mod step {
+    /// Which folder this is
+    pub const WHERE: u8 = 3;
+    /// Whether Transmission can throw its own files away: 1 = all of them are there, 2 = some are missing, 0 = nothing of it is there
+    pub const CHECK: u8 = 4;
+    /// All of it is in the folder, under a hidden name
+    pub const MAKE: u8 = 0;
+    /// It gets its real name, if it has not got it already. 0: it is not in this shared folder any more
+    pub const NAME: u8 = 1;
+    /// What still has the hidden name is deleted. 0, or what it is if it has its real name already
+    pub const UNDO: u8 = 2;
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
