@@ -244,6 +244,31 @@ def ip4(a):
     return socket.inet_aton(a)
 
 
+class Router:
+    """A DHCP server on the cable. gives: its address for the NAS. knows: others that it confirms if the NAS asks for them.
+    after: so many seconds pass before each answer. gateway, mask, seconds: what it says, right or not"""
+
+    def __init__(self, gives, server, knows=(), after=0, gateway=None, mask="255.255.255.0", seconds=3600):
+        self.gives, self.server, self.knows, self.after = gives, server, set(knows), after
+        self.gateway, self.mask, self.seconds = gateway or server, mask, seconds
+
+    def answer(self, kind, m, options):
+        """The answer to a packet of the NAS, or None"""
+        if options.get(54, ip4(self.server)) != ip4(self.server):
+            return None  # it has chosen another server
+        wants = socket.inet_ntoa(options.get(50) or m[12:16])
+        ip = wants if wants in self.knows else self.gives
+        if kind == 3 and wants != ip:
+            say, ip = 6, "0.0.0.0"  # "that address is not yours"
+        else:
+            say = 2 if kind == 1 else 5
+        head = b"\x02\x01\x06\x00" + m[4:8] + bytes(8) + ip4(ip) + ip4(self.server) + bytes(4) + m[28:44] + bytes(192) + b"\x63\x82\x53\x63"
+        head += bytes([53, 1, say, 54, 4]) + ip4(self.server)
+        if say != 6:
+            head += b"\x33\x04" + struct.pack(">I", self.seconds) + b"\x01\x04" + ip4(self.mask) + b"\x03\x04" + ip4(self.gateway) + b"\x06\x04" + ip4(self.server)
+        return head + b"\xff"
+
+
 class Neighbour(threading.Thread):
     """Answers ARP for the addresses it uses, can be a DHCP server, scans ports from any source."""
     MAC = b"\x52\x54\x00\xaa\xbb\xcc"
@@ -256,7 +281,8 @@ class Neighbour(threading.Thread):
         self.conn = None
         self.arp = {}                 # ip -> mac of the NAS
         self.mine = set()             # addresses we answer for
-        self.lease = None             # address to give out, None = no DHCP server
+        self.lease = None             # address to give out and our own, None = no DHCP server
+        self.routers = []             # more DHCP servers, see Router
         self.syn_ack, self.reset, self.udp = set(), set(), []
         self.discovers = 0
         self.open = {}                # half or fully open TCP connections: (our address, our port) -> their port
@@ -309,24 +335,31 @@ class Neighbour(threading.Thread):
             elif f[23] == 17:
                 sport, dport = struct.unpack(">HH", p[:4])
                 if dport == 67:
-                    self.dhcp(f[6:12], p[8:])
+                    self.dhcp(p[8:], dst)
                 elif self.clock is not None and dst in self.mine and dport in (53, 123):
                     self.serve(f[6:12], src, sport, dst, dport, p[8:])
                 else:
                     self.udp.append((src, sport, dst, dport, p[8:]))
 
-    def dhcp(self, mac, m):
-        kind = m[m.index(b"\x63\x82\x53\x63") + 4:]
-        kind = kind[kind.index(b"\x35\x01") + 2]
+    def dhcp(self, m, to):
+        options, rest = {}, m[m.index(b"\x63\x82\x53\x63") + 4:]
+        while rest and rest[0] != 255:
+            options[rest[0]] = rest[2:2 + rest[1]]
+            rest = rest[2 + rest[1]:] if rest[0] else rest[1:]
+        kind = options[53][0]
         self.discovers += kind == 1
-        if not self.lease:
-            return
-        ip, server = self.lease
-        self.mine.add(server)
-        reply = (b"\x02\x01\x06\x00" + m[4:8] + bytes(8) + ip4(ip) + ip4(server) + bytes(4) + m[28:44] + bytes(192) + b"\x63\x82\x53\x63"
-                 + bytes([53, 1, 2 if kind == 1 else 5]) + b"\x36\x04" + ip4(server) + b"\x33\x04\x00\x00\x0e\x10\x01\x04\xff\xff\xff\x00\x03\x04"
-                 + ip4(server) + b"\x06\x04" + ip4(server) + b"\xff")
-        self.send_ip(b"\xff" * 6, server, "255.255.255.255", 17, struct.pack(">HHHH", 67, 68, 8 + len(reply), 0) + reply)
+        for r in ([Router(*self.lease)] if self.lease else []) + self.routers:
+            # A renewal goes to one server only. It does not reach the one of another network
+            reply = r.answer(kind, m, options) if kind in (1, 3) and to in ("255.255.255.255", r.server) else None
+            if reply:
+                self.mine.add(r.server)
+                threading.Timer(r.after, self.say_dhcp, (r, reply)).start()
+
+    def say_dhcp(self, r, reply):
+        try:
+            self.send_ip(b"\xff" * 6, r.server, "255.255.255.255", 17, struct.pack(">HHHH", 67, 68, 8 + len(reply), 0) + reply)
+        except OSError:  # the NAS is gone
+            pass
 
     def serve(self, mac, src, sport, dst, dport, m):
         if dport == 53:  # every name is this computer

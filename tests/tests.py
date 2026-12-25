@@ -3283,6 +3283,245 @@ def fixed(s):
     check(knows_its_name(n.near, ("10.0.2.15", "10.0.2.77")), f"with a fixed address the NAS is not found by its name: {n.sh('dmesg | grep conflicting | tail -3')}")
 
 
+# --- From one network to another. All seconds are those of the emulator ---
+
+def not_found(near, me, pc):
+    """What does not work for a PC with the address pc that looks for the NAS at the address me? By its name in three ways, page, file server, SSH"""
+    q = lambda name: struct.pack(">HHHHHH", 7, 0, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\x01\0\x01"
+    probe = (b'<?xml version="1.0"?><soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+             b'xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof"><soap:Header>'
+             b'<wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To><wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>'
+             b'<wsa:MessageID>urn:uuid:0a6dc791-2be6-4991-9af1-454778a1917a</wsa:MessageID></soap:Header><soap:Body><wsd:Probe><wsd:Types>wsdp:Device</wsd:Types>'
+             b'</wsd:Probe></soap:Body></soap:Envelope>')
+    wrong = [] if near.ask_udp(pc, 5353, "224.0.0.251", 5353, q("feathernas.local"), emu.ip4(me), wait=2) else ["mDNS"]
+    wrong += [] if near.ask_udp(pc, 50123, "224.0.0.252", 5355, q("feathernas"), emu.ip4(me), wait=2) else ["LLMNR"]
+    a = near.ask_udp(pc, 50124, "239.255.255.250", 3702, probe, b"ProbeMatches", wait=2)
+    wrong += [] if a and a[0] == me else ["WS-Discovery"]
+    got = near.scan(me, pc, [22, 80, 445])
+    return wrong + [f"port {p}" for p in (22, 80, 445) if p not in got]
+
+
+def replug(n, routers, qemu=False, out=3):
+    """Takes the cable out and puts it in where these routers are. qemu: also the one that QEMU has, 10.0.2.2"""
+    n.link("nic", False)
+    time.sleep(out)
+    n.link("user", qemu)
+    n.near.routers = routers
+    n.near.mine.clear()
+    n.near.arp.clear()
+    n.link("nic", True)
+    return time.time()
+
+
+def arrives(n, me, pc, since, seconds=60):
+    """-> seconds until the NAS has this address, and until everything is found there"""
+    check(n.wait(lambda: n.near.who_has(me, pc, 1), seconds, 0), f"the NAS does not take {me}; {n.console()[-700:]}")
+    has, wrong = time.time() - since, []
+    n.wait(lambda: not wrong.__setitem__(slice(None), not_found(n.near, me, pc)) and not wrong, 40, 1)
+    check(not wrong, f"at {me}, a PC at {pc} does not find: {', '.join(wrong)}")
+    return f"{has:.0f} s, all found after {time.time() - since:.0f} s"
+
+
+def longest_gap(near, me, pc, seconds):
+    """The longest time without an answer at this address"""
+    longest, last, end = 0, time.time(), time.time() + seconds
+    while time.time() < end:
+        if near.who_has(me, pc, 1):
+            last = time.time()
+        longest = max(longest, time.time() - last)
+    return longest
+
+
+@test("A copy goes on while the cable flickers")
+def copy_flicker(s):
+    n = s.mirror()
+    src = os.path.join(n.work, "long.bin")
+    want = rnd_file(src, 160 << 20, 21)
+    before = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50; pidof mdnsd")
+    got = []
+    copy = threading.Thread(target=lambda: got.append((n.smb("put long.bin", seconds=900), n.code)))
+    copy.start()
+    time.sleep(3)
+    cuts = 0
+    for out in (0.3, 3, 1, 6):
+        if copy.is_alive():
+            n.link("nic", False)
+            time.sleep(out)
+            n.link("nic", True)
+            time.sleep(4)
+            cuts += copy.is_alive()
+    copy.join()
+    check(cuts >= 2, f"the copy was over after {cuts} cuts, this test proves nothing")
+    check(got[0][1] == 0, f"the copy broke off: {got[0][0]}")
+    check(n.sh("sha256sum /srv/data/Files/long.bin", seconds=200).startswith(want), "the copy is not the same")
+    after = n.sh("ip -4 -o addr show dev eth0 | cut -c1-50; pidof mdnsd")
+    check(before == after, f"address and name service: {before}, then {after}")
+    note("Cable out during a copy", f"{cuts} times, the longest for 6 s. The copy went on and is the same")
+
+
+@test("Into the network of another router, straight to a PC, and back: found each time, by its name as well")
+def moving(s):
+    n = s.mirror()
+    near = n.near
+    home, other, pc = ("10.0.2.15", "10.0.2.77"), ("192.168.77.20", "192.168.77.9"), ("169.254.100.100", "169.254.7.7")
+    check(near.who_has(*home) and not_found(near, *home) == [], "not even found before the move")
+    router = emu.Router(other[0], "192.168.77.1")
+    note("Into another network while the old lease still runs", arrives(n, *other, replug(n, [router])))
+    check(not near.who_has(*home), "the address of the old network is still there")
+    # The lease still runs, so the address stays as well. A PC without a router only has 169.254...
+    note("From the router straight to a PC", arrives(n, *pc, replug(n, [])))
+    replug(n, [])
+    gap = longest_gap(near, *pc, 30)
+    note("Straight at a PC, cable out for 3 s: then away for", f"{gap:.0f} s")
+    check(gap < 5, f"away for {gap:.0f} s after the cable was out for a moment")
+    note("From the PC back to that router", arrives(n, *other, replug(n, [router])))
+    check(not near.who_has(*pc), "169.254.100.100 is still there although a router has given an address")
+    note("Back into the first network", arrives(n, *home, replug(n, [], qemu=True)))
+    check(not near.who_has(*other), "the address of the second network is still there")
+    check(n.reachable(60), "no login after all the moves")
+    # The way out leads through the router of this network, and the clock asks there
+    check("via 10.0.2.2" in n.sh("ip route show default") and n.sh("ip route show default | wc -l") == "1", "default route: " + n.sh("ip route"))
+    check("10.0.2.3" in n.sh("cat /etc/resolv.conf"), "DNS: " + n.sh("cat /etc/resolv.conf"))
+
+
+@test("Straight at a PC without any lease: a flickering cable does not take the address away")
+def straight(s):
+    n = s.mirror()
+    pc = ("169.254.100.100", "169.254.7.7")
+    router = emu.Router("192.168.77.20", "192.168.77.1", seconds=30)
+    arrives(n, "192.168.77.20", "192.168.77.9", replug(n, [router]))
+    replug(n, [])
+    check(n.wait(lambda: n.near.who_has(*pc, 1), 60, 0), "no address for a PC")
+    check(n.wait(lambda: not n.near.who_has("192.168.77.20", "192.168.77.9", 1), 90), "the lease is over, and the address is still there")
+    t = replug(n, [])
+    gap = longest_gap(n.near, *pc, 30)
+    note("Straight at a PC, no lease, cable out for 3 s: then away for", f"{gap:.0f} s")
+    check(gap < 5, f"away for {gap:.0f} s")
+    arrives(n, *pc, t)
+    # Another device has it: then the NAS takes the next one
+    n.near.arp.clear()
+    n.link("nic", False)
+    time.sleep(3)
+    n.near.mine.add(pc[0])
+    n.link("nic", True)
+    check(n.wait(lambda: n.near.who_has("169.254.100.101", pc[1], 1), 60, 0), "169.254.100.100 is taken, and the NAS has no other address")
+    check(not n.near.who_has(*pc), "two computers with the same address")
+
+
+@test("Two routers, and one that has forgotten the NAS: it keeps its address")
+def two_routers(s):
+    n = s.mirror()
+    near = n.near
+    me = ("192.168.77.20", "192.168.77.9")
+    ours = emu.Router(me[0], "192.168.77.1")
+    arrives(n, *me, replug(n, [ours]))
+    # A second one is there now and answers faster
+    ours.after = 0.7
+    t = replug(n, [ours, emu.Router("10.0.9.5", "10.0.9.1")])
+    gap = longest_gap(near, *me, 40)
+    check(gap < 5, f"two routers: the address was away for {gap:.0f} s after {time.time() - t:.0f} s")
+    check(not near.who_has("10.0.9.5", "10.0.9.9"), "two routers: the NAS has gone over to the other one, copies break off")
+    # It was restarted, has forgotten who had which address, and gives another one unless somebody asks for the old one
+    replug(n, [emu.Router("192.168.77.21", "192.168.77.1", knows=[me[0]])])
+    gap = longest_gap(near, *me, 40)
+    check(gap < 5, f"restarted router: the address was away for {gap:.0f} s")
+    note("Two routers, and a router that has forgotten the NAS", "the address stays")
+    # It says that the address belongs to somebody else now
+    note("The router wants another address for the NAS", arrives(n, "192.168.77.22", me[1], replug(n, [emu.Router("192.168.77.22", "192.168.77.1")])))
+    check(not near.who_has(*me), "two addresses in the same network")
+
+
+@test("Routers that answer slowly, and many short leases in a row")
+def slow_routers(s):
+    n = s.mirror()
+    near = n.near
+    me = ("192.168.77.20", "192.168.77.9")
+    # Some look for two seconds whether anybody else has the address. After 6 s without an offer the NAS takes 169.254.100.100
+    for slow in (3, 5):
+        note(f"A router that takes {slow} s for each answer", arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1", after=slow)]), 120))
+        arrives(n, "10.0.9.5", "10.0.9.9", replug(n, [emu.Router("10.0.9.5", "10.0.9.1")]))
+    # Many leases in a row, each for 30 s. The shortest that udhcpc takes seriously, so 0 means the same
+    for seconds in (30, 0):
+        arrives(n, *me, replug(n, [emu.Router(me[0], "192.168.77.1", seconds=seconds)]))
+        gap = longest_gap(near, *me, 50)
+        check(gap < 3, f"leases of {seconds} s: the address was away for {gap:.0f} s")
+
+
+@test("A router that talks nonsense: the NAS stays reachable and takes the next good address")
+def odd_routers(s):
+    n = s.mirror()
+    near = n.near
+    me, pc = ("192.168.77.20", "192.168.77.9"), ("169.254.100.100", "169.254.7.7")
+    wrong = []
+    for what in ({"gives": "0.0.0.0"}, {"gives": "127.0.0.1"}, {"gives": "255.255.255.255"}, {"gives": "224.0.0.5"}, {"gives": "192.168.77.1"}, {"mask": "0.0.0.0"}, {"mask": "255.255.255.255"}, {"gateway": "10.99.0.1"}):
+        replug(n, [emu.Router(**{"gives": me[0], "server": "192.168.77.1", **what})])
+        t = time.time()
+        # With a usable address the NAS may take it. Otherwise it has to be there for a PC
+        if not n.wait(lambda: (near.who_has(*pc, 1) if "gives" in what else near.who_has(*me, 1)), 40, 0):
+            wrong.append(f"{what}: no address after {time.time() - t:.0f} s")
+        # And a good router is there again
+        near.routers = [emu.Router(me[0], "192.168.77.1")]
+        if not n.wait(lambda: near.who_has(*me, 1), 60, 0):
+            wrong.append(f"{what}: a good router does not help within 60 s")
+    check(not wrong, "; ".join(wrong))
+    replug(n, [], qemu=True)
+    check(n.reachable(90), "not reachable after all the nonsense")
+
+
+@test("The internet comes long after the router: then the clock is set soon")
+def late_internet(s):
+    n = s.mirror()
+    near = n.near
+    # The neighbour is the DNS and the time server. It is silent, like a router whose line is not up yet
+    near.mine.add("10.0.2.77")
+    n.sh("echo nameserver 10.0.2.77 > /etc/resolv.conf; sv restart time")
+    # The worst moment for it to come: right after the NAS has asked in vain
+    time.sleep(200)
+    asked = lambda: sum(u[3] == 53 for u in near.udp)
+    before = asked()
+    check(n.wait(lambda: asked() > before, 300), "the NAS does not ask for the time servers any more")
+    while before != asked():
+        before = asked()
+        time.sleep(12)
+    near.clock = 86400 * 3
+    t = time.time()
+    check(n.wait(lambda: int(n.sh("date +%s")) - time.time() > 86400 * 2, 600, 2), "the clock was not set")
+    took = time.time() - t
+    note("From the internet to the right time, after some minutes without", f"{took:.0f} s")
+    check(took < 100, f"the clock was set only {took:.0f} s after the internet was there")
+
+
+@test("A fixed address is never given up, and the page says when another device has it too")
+def fixed_taken(s):
+    n = s.mirror()
+    near = n.near
+    me = ("10.0.2.15", "10.0.2.77")
+    n.sh("printf 'mode = fixed\\naddress = 10.0.2.15/24\\ngateway = 10.0.2.2\\ndns = -\\n' > /etc/feather/network; "
+         "(sleep 1; /usr/lib/feather/network apply) > /dev/null 2>&1 < /dev/null &")
+    check(n.wait(lambda: "fixed address 10.0.2.15" in n.ssh("dmesg"), 40) and n.reachable(60), "the fixed address is not used")
+    n.sh("/usr/lib/feather/network confirm")
+    alerts = lambda: n.ssh("cat /run/feather/alerts/* 2> /dev/null", seconds=30)
+    check(alerts() == "", f"before: {alerts()}")
+    replug(n, [], qemu=True)
+    gap = longest_gap(near, *me, 20)
+    check(gap < 5, f"cable out for a moment: away for {gap:.0f} s")
+    # What the page shows while SSH may end at the other device
+    n.sh("(while sleep 1; do cat /run/feather/alerts/* 2> /dev/null; done > /tmp/said) > /dev/null 2>&1 < /dev/null &")
+    near.mine.add(me[0])
+    t = time.time()
+    red = n.wait(lambda: n.pic.last("status") == "status-red", 150, 0.5)
+    took = time.time() - t
+    gap = longest_gap(near, *me, 15)
+    near.mine.discard(me[0])
+    check(n.reachable(120), "not reachable after the other device has gone")
+    said = sorted(set(n.sh("cat /tmp/said").splitlines()))
+    check(gap < 5, f"the NAS has given up its fixed address, away for {gap:.0f} s")
+    check(red and len(said) == 1 and me[0] in said[0], f"another device has the address, and the page says: {said}")
+    note("Another device takes the fixed address", f"on the page after {took:.0f} s: {said[0]}")
+    check(n.wait(lambda: alerts() == "", 150, 3), "the other device is gone, the message is not")
+    check(near.who_has(*me) and not_found(near, *me) == [], "not found any more")
+
+
 # --- USB ---
 
 @test("USB copy button: FAT, exFAT, NTFS, ext4, links ignored, nothing overwritten")
