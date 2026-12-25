@@ -621,7 +621,7 @@ mod tests {
         assert_eq!((j.get("speed_limit_down").as_u64(), j.get("speed_limit_down_enabled").as_bool(), j.get("speed_limit_up_enabled").as_bool()), (Some(7), Some(true), Some(false)));
         // Inside of the VPN
         assert_eq!(j.get("encryption").as_str(), Some("allowed"));
-        for k in ["port_forwarding_enabled", "lpd_enabled", "script_torrent_done_enabled"] {
+        for k in ["port_forwarding_enabled", "lpd_enabled", "script_torrent_done_enabled", "rename_partial_files", "start_added_torrents"] {
             assert_eq!(j.get(k).as_bool(), Some(false), "{k}");
         }
     }
