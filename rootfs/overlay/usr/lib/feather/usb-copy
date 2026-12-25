@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck disable=SC2046,SC2155 # the zone has no spaces, and there is always one
 # Brings what is new on the USB sticks to the NAS. Each file system has a folder of its own, see usb.c of feather-tool.
-#   usb-copy          all that are plugged in
-#   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing
+#   usb-copy          all that are plugged in, and everything on them is compared with the NAS
+#   usb-copy new      only those that nobody has looked at since they were plugged in. Without any, it does nothing. Files with the same size and
+#                     time are not compared, unless the stick cannot be told from others
+#   usb-copy pressed  how "usb-copy new" goes on if somebody has pressed the button meanwhile: like the first one
+#   usb-copy refused  feather-ctl cannot let them be copied, and has said why: the long beep, and no other try until they are plugged in again
 # Progress and result for the web page: /run/feather/usb.json. The sticks are only read and can be pulled out as soon as the light
 # at the USB port stops blinking. /run/feather/usb-seen: a line "DISK NUMBER" for each one that is done, see "usb-plugged".
 set -u
@@ -11,7 +14,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin TZ=$(cat /etc/TZ 2> /dev/null || echo 
 exec > /dev/kmsg 2>&1
 lib=/usr/lib/feather run=/run/feather only=${1:-} seen=/run/feather/usb-seen
 exec 9> $run/usb.lock
-if [ "$only" = new ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
+if [ -n "$only" ]; then flock 9; else flock -n 9 || { echo "usb: already copying"; exit 1; }; fi
+[ "$only" != pressed ] || only=''
 pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; } # nothing is said any more when the NAS stops
 stop() { # message
 	printf '{"state":"failed","message":"%s"}\n' "$1" > $run/usb.json.new
@@ -21,7 +25,18 @@ stop() { # message
 	exit 1
 }
 in=$run/usbstick
-closed() { for x in "$in"/*; do ! mountpoint -q "$x" || umount "$x" || umount -l "$x"; rmdir "$x" 2> /dev/null; done; }
+is_open() { grep -q "^[^ ]* $1 " /proc/mounts; } # "mountpoint" says no as well when the top folder is damaged
+closed() {
+	for x in "$in"/*; do
+		[ -e "$x" ] || is_open "$x" || continue
+		umount "$x" 2> /dev/null || ! is_open "$x" || umount -l "$x"
+		if is_open "$x"; then
+			echo "usb: $x cannot be closed, its place is not used again"
+			mkdir -p $run/notes
+			echo "A USB stick could not be closed. If the next one cannot be read, restart the NAS." > $run/notes/usb-open
+		else rmdir "$x" 2> /dev/null; fi
+	done
+}
 closed # after a copy that was killed
 
 sticks='' names=''
@@ -31,15 +46,17 @@ for d in $($lib/usb-sticks ${only:+new}); do
 	p=$(for x in "/sys/block/$d/$d"[0-9]*; do [ ! -e "$x" ] || echo "${x##*/}"; done)
 	sticks="$sticks ${p:-$d}"
 done
+# Whoever has pressed the button hears it each time
+[ "$only" != refused ] || { printf %s "$names" >> $seen; pic usb-8hz; sleep 1; pic usb-off beep-long; exit 0; }
 [ -n "$sticks" ] || { [ -z "$only" ] || exit 0; stop "There is no USB stick."; }
 # Also when it does not work: nobody wants to hear the same every ten seconds
 done_with() { printf %s "$names" >> $seen; }
 
-mountpoint -q /srv/data || stop "The disks are not set up yet."
-[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied."; }
+mountpoint -q /srv/data || stop "The disks are not set up yet, so nothing was copied. Do not empty the stick yet."
+[ ! -e $run/alerts/readonly ] || { done_with; stop "The disks of the NAS can only be read right now, so the stick was not copied. Do not empty the stick yet."; }
 to=$(sed -n 's/^usb_copy_to *= *//p' /etc/feather/board.conf | tail -n 1)
 to=${to:-USB copies}
-case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid." ;; esac
+case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid, so nothing was copied. Do not empty the stick yet." ;; esac
 
 pic usb-8hz
 usb_id() { # disk -> maker, kind and serial number of the stick itself
@@ -48,21 +65,32 @@ usb_id() { # disk -> maker, kind and serial number of the stick itself
 	cat "$x/idVendor" "$x/idProduct" "$x/serial" 2> /dev/null | tr -c 'A-Za-z0-9\n' _ | tr '\n' ' ' | cut -c1-120
 }
 mkdir -p $in
-set -- # FROM IDENTITY NAME of each file system
+# Can another one look exactly like this one? A stick without a serial number, or a card: the reader has the number, not the card
+twins() { # disk
+	x=$(readlink -f "/sys/block/$1/device")
+	[ "$(find "${x%/target*}/" -name block -type d 2> /dev/null | grep -c .)" -lt 2 ] || return 0 # a reader for several cards
+	case $(cat "/sys/block/$1/device/vendor" "/sys/block/$1/device/model" | tr '[:upper:]\n' '[:lower:] ') in *card* | *reader* | *sd/mmc* | *multi* | *"storage device"* | *massstorage*) return 0 ;; esac
+	while [ "$x" != / ] && [ -n "$x" ] && [ ! -e "$x/idVendor" ]; do x=${x%/*}; done
+	[ -z "$(tr -d ' 0\n' < "$x/serial" 2> /dev/null)" ]
+}
+set -- # FROM IDENTITY HOW NAME of each file system
 for p in $sticks; do
 	d=${p%%[0-9]*} n=${p##*[a-z]}
 	blockdev --setro "/dev/$p" # whatever a file system may do when it is opened
-	mkdir -p "$in/$p"
+	at=$in/$p
+	while is_open "$at"; do at=${at}_; done
+	mkdir -p "$at"
 	for fs in vfat exfat ntfs3 ext4; do
 		o=ro,nosuid,nodev,noexec
 		case $fs in vfat) o=$o,utf8=1,tz=UTC ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload,errors=remount-ro ;; esac
-		mount -t $fs -o $o "/dev/$p" "$in/$p" 2> /dev/null && break
+		echo "usb: opening $p" # what the kernel says after the last of these is about this file system, see hear() in usb.c
+		mount -t $fs -o $o "/dev/$p" "$at" 2> /dev/null && break
 	done
 	size=$(cat "/sys/class/block/$p/size")
-	if ! mountpoint -q "$in/$p"; then
+	if ! is_open "$at"; then
 		echo "usb: $p has no file system that can be read"
-		# Small parts belong to a system and hold no files of a person. 256 MB
-		[ "$size" -lt 524288 ] || set -- "$@" - - "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
+		# Sticks from Windows, a Mac or Linux have parts that hold no files of a person. Their type says so, never their size
+		$lib/feather-tool idle "/dev/$d" "${n:-0}" || set -- "$@" - - new "Partition ${n:-1} of $(sed 's/ *$//' "/sys/block/$d/device/model")"
 		continue
 	fi
 	about=$(blkid "/dev/$p")
@@ -70,15 +98,36 @@ for p in $sticks; do
 	label=$(echo "$about" | sed -n 's/^[^ ]* LABEL="\(.*\)" UUID=.*/\1/p')
 	[ -n "$label" ] || label=$(sed 's/ *$//' "/sys/block/$d/device/model")
 	# The name of the file system alone is not enough: copied sticks, and many cheap new ones, all have the same
-	set -- "$@" "$in/$p" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" "$label"
+	how=all
+	[ -z "$only" ] || twins "$d" || how=new
+	set -- "$@" "$at" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
 done
+# The kernel says nothing when it leaves out a partition, because the list of them is damaged
+echo "$names" | while read -r d _; do [ -z "$d" ] || $lib/feather-tool parts "/dev/$d" "/sys/block/$d" || echo "$d"; done > $run/usb-parts
+while read -r d; do set -- "$@" - parts new "$(sed 's/ *$//' "/sys/block/$d/device/model")"; done < $run/usb-parts
 rc=1
 case " $* " in
 *" $in/"*) $lib/feather-tool copy $run/usb.json "/srv/data/$to" "$@" && rc=0 ;;
-*) closed; done_with; stop "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work." ;;
+*) closed; done_with; stop "The USB stick cannot be read, so nothing was copied. FAT, exFAT, NTFS and ext4 work. Do not empty the stick yet." ;;
 esac
 closed
 done_with
+# The button was pressed while this was running (feather-ctl). It wants more than the copy by itself does: everything compared, for all that is plugged
+# in. So nobody hears that all is well before that. If one of these sticks is gone, what is known about it is said first, and feather-ctl
+# goes on with the press for the others. If it was the button already, it is the same press, unless another stick has come
+if [ -e $run/usb-press ]; then
+	now=$(for d in $($lib/usb-sticks); do echo "$d $(cat "/sys/block/$d/diskseq")"; done)
+	inside() { # all lines of the first one in the second one?
+		echo "$1" | while read -r l; do [ -z "$l" ] || echo "$2" | grep -qxF "$l" || echo no; done | grep -q . && return 1
+		return 0
+	}
+	if [ "$only" = new ] && inside "$names" "$now"; then
+		mv $run/usb-press $run/usb-press-done
+		rm -f $run/usb.json # it says "done", which would stay if the next one dies at once
+		exec "$0" pressed
+	fi
+	if [ -z "$now" ] || { [ -z "$only" ] && inside "$now" "$names"; }; then rm -f $run/usb-press; fi
+fi
 [ $rc -eq 0 ] || { pic usb-off beep-long; exit 1; } # feather-tool has written the reason
-pic usb-off beep-short
+if [ -e $run/usb-before ]; then pic usb-off beep-long; else pic usb-off beep-short; fi # the copy just before this one was not good, see ops.rs
 echo "usb: done, the stick can be pulled out"

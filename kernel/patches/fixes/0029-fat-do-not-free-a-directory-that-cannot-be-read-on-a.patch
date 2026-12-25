@@ -1,0 +1,55 @@
+From 0409e6afc639a86caf7336be36487ef733d1a92e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:17:57 +0000
+Subject: [PATCH 29/30] fat: do not free a directory that cannot be read on a
+ read-only mount
+
+fat_fill_inode() takes the number of links of a directory from
+fat_subdirs(), which reads the directory. If its first blocks cannot be
+read, that is 0, the lookup fails, and fat_evict_inode() takes the inode for
+a deleted one: it marks the clusters of the directory as free, in every copy
+of the table. That also happens when the file system is mounted read-only.
+So a stick with one bad spot in a directory lost this directory for good as
+soon as somebody looked at it, although a computer might still have read it
+the next time.
+
+Free nothing on a read-only mount.
+
+Seen in the emulator with the test "Two USB sticks at once": the entry of
+DCIM in both tables was 0 after a copy, and nothing else had changed.
+Without this patch and the next one the test says that the NAS has written
+to the stick.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSesqZTcD6cVkMLfnn
+---
+ fs/fat/inode.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/fs/fat/inode.c b/fs/fat/inode.c
+index 1a951df..3eeade5 100644
+--- a/fs/fat/inode.c
++++ b/fs/fat/inode.c
+@@ -655,11 +655,17 @@ static void fat_free_eofblocks(struct inode *inode)
+ static void fat_evict_inode(struct inode *inode)
+ {
+ 	truncate_inode_pages_final(&inode->i_data);
+-	if (!inode->i_nlink) {
++	if (sb_rdonly(inode->i_sb)) {
++		/*
++		 * Nothing was deleted here. A directory that cannot be read has
++		 * no links either, see fat_subdirs(): do not free its clusters.
++		 */
++	} else if (!inode->i_nlink) {
+ 		inode->i_size = 0;
+ 		fat_truncate_blocks(inode, 0);
+-	} else
++	} else {
+ 		fat_free_eofblocks(inode);
++	}
+ 
+ 	invalidate_inode_buffers(inode);
+ 	clear_inode(inode);
+-- 
+2.43.0
+

@@ -517,6 +517,7 @@ class Nas:
         self.usb = []         # images of sticks that are plugged in when it starts
         self.usb_ports = False  # True: also without them, for plug_stick()
         self.sticks = 0
+        self.only_read = {}   # stick -> its image, and when that was written to for the last time
         self.odd = []
         self.console_path = None
 
@@ -578,7 +579,7 @@ class Nas:
             if d:
                 drive, more = f"if=none,id=d{i},file={d.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap", ""
                 if odd:
-                    self.fault(i)
+                    self.fault(i, **({"cache": True} if odd == "cache" else {}))
                     self.odd.append(subprocess.Popen([sys.executable, f"{HERE}/odd_disk.py", d.path, f"{run}/disk{i}.sock", f"{self.work}/fault{i}"]))
                     while not os.path.exists(f"{run}/disk{i}.sock"):
                         time.sleep(0.05)
@@ -589,6 +590,7 @@ class Nas:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb or self.usb_ports:
             q += ["-device", "usb-ehci,id=usb"]
+        self.only_read = {f"first{i}": (path, os.stat(path).st_mtime_ns) for i, path in enumerate(self.usb)}
         for i, path in enumerate(self.usb):  # they can be written to, so a test can see that nobody does. The first is the one of plug_stick()
             q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i or ''},id=first{i}"]
         if nic:
@@ -662,24 +664,73 @@ class Nas:
             json.dump(what, f)
         os.rename(p + ".new", p)
 
+    def cut_power(self, number):
+        """Started with odd="cache": the power fails, and the disks lose a part of what they have only in their caches. -> [lost, not flushed]"""
+        marks = [f"{self.work}/fault{i}.cut" for i in range(len(self.odd))]
+        for i in range(len(self.odd)):
+            self.fault(i, cut=number * 10 + i)
+        end = time.time() + 20
+        while not all(os.path.exists(m) and open(m).read() for m in marks):
+            assert time.time() < end, "the disks do not say what they have lost"
+            time.sleep(0.02)
+        self.kill()
+        got = [[int(x) for x in open(m).read().split()] for m in marks]
+        for m in marks:
+            os.unlink(m)
+        return [sum(x) for x in zip(*got)]
+
     def plug(self):
         self.command("device_add", driver="scsi-hd", bus="late.0", drive="late0", id="latedisk", vendor="ATA", product="LATE-DISK", serial="LATE", rotation_rate=7200)
 
-    def plug_stick(self, path, serial="STICK", bad=None):
-        """A USB stick, while it runs. bad: a sector (512 bytes) that cannot be read. -> what pull_stick() needs"""
+    def plug_stick(self, path, serial="STICK", bad=None, times=None):
+        """A USB stick, while it runs. bad: a sector (512 bytes) that cannot be read, or only not the first times
+        (Linux itself asks six times). -> what pull_stick() needs"""
         self.sticks += 1
         name = f"stick{self.sticks}"
+        self.only_read[name] = path, os.stat(path).st_mtime_ns
         file = {"driver": "file", "filename": path}
         if bad is not None:
-            file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": False}]}
+            file = {"driver": "blkdebug", "image": file, "inject-error": [{"event": "none", "iotype": "read", "errno": 5, "sector": bad, "once": bool(times)}] * (times or 1)}
         self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": file})
         self.command("device_add", driver="usb-storage", bus="usb.0", drive=name, id="usb-" + name, serial=serial, removable=True)
         return name
+
+    def plug_reader(self, path):
+        """A card reader with this card. -> what card() and pull_stick() need"""
+        self.sticks += 1
+        name = f"reader{self.sticks}"
+        self.only_read[name] = path, os.stat(path).st_mtime_ns
+        self.command("device_add", driver="usb-bot", bus="usb.0", id="usb-" + name, serial="READER")
+        self.command("blockdev-add", **{"driver": "raw", "node-name": name, "file": {"driver": "file", "filename": path}})
+        self.command("device_add", driver="scsi-hd", bus=f"usb-{name}.0", drive=name, id="card-" + name, vendor="Generic", product="Card Reader", removable=True)
+        self.command("qom-set", path=f"/machine/peripheral/usb-{name}", property="attached", value=True)
+        return name
+
+    def card(self, reader, path=None):
+        """Takes the card out of the reader and puts this one in, if there is one"""
+        if path:
+            self.sticks += 1
+            self.command("blockdev-add", **{"driver": "raw", "node-name": f"card{self.sticks}", "file": {"driver": "file", "filename": path}})
+        self.command("blockdev-open-tray", id="card-" + reader, force=True)
+        self.command("blockdev-remove-medium", id="card-" + reader)
+        self.untouched()
+        self.only_read.pop(reader, None)
+        if path:
+            self.command("blockdev-insert-medium", id="card-" + reader, **{"node-name": f"card{self.sticks}"})
+            self.command("blockdev-close-tray", id="card-" + reader)
+            self.only_read[reader] = path, os.stat(path).st_mtime_ns
+
+    def untouched(self):
+        """Nothing has written to a stick since it was plugged in, whatever is wrong with it"""
+        for path, then in self.only_read.values():
+            assert os.stat(path).st_mtime_ns == then, f"the NAS has written to the stick {os.path.basename(path)}"
 
     def pull_stick(self, name):
         before = self.events.count("DEVICE_DELETED")
         self.command("device_del", id=name if name.startswith("first") else "usb-" + name)
         assert self.wait(lambda: self.events.count("DEVICE_DELETED") > before, 20, 0.05), "the stick is still there"
+        self.untouched()
+        self.only_read.pop(name, None)
         if not name.startswith("first"):
             self.command("blockdev-del", **{"node-name": name})
 

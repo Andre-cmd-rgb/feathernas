@@ -21,14 +21,37 @@ os.environ["PATH"] += ":/usr/sbin:/sbin"
 
 MARK = "user.feather-usb"
 # Reading goes wrong as the variables say. FLIP=N: the Nth time that something is read back from the NAS, one bit is different.
-# SLOW=1: files called "bad..." answer after a second, with an error
+# SLOW=1: files called "bad..." answer after a second, with an error. HIDE=2,3: the second and third time that a folder is listed, the
+# file "shy" is not in the list, and nobody says so: this is how FAT shows a block that it cannot read
 BAD_DISK = r"""
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+struct dirent *__real_readdir(DIR *dir);
+struct dirent *__wrap_readdir(DIR *dir)
+{
+	static int met;
+	char want[12];
+	struct dirent *e = __real_readdir(dir);
+	if (!e || !getenv("HIDE") || strcmp(e->d_name, "shy")) return e;
+	snprintf(want, sizeof want, ",%d,", ++met);
+	return strstr(getenv("HIDE"), want) ? __real_readdir(dir) : e;
+}
+int __real_fstatat(int fd, const char *name, struct stat *st, int flags);
+int __wrap_fstatat(int fd, const char *name, struct stat *st, int flags)
+{
+	char link[40], path[4096] = "";
+	snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+	// BROKEN=1: the file system of the NAS is damaged at the file "torn"
+	if (getenv("BROKEN") && !strcmp(name, "torn") && readlink(link, path, sizeof path - 1) > 0 && strstr(path, "/Files")) return errno = EUCLEAN, -1;
+	if (!strncmp(name, "lazy", 4)) sleep(2);
+	return __real_fstatat(fd, name, st, flags);
+}
 ssize_t __real_pread(int fd, void *p, size_t n, off_t at);
 ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
 {
@@ -43,8 +66,16 @@ ssize_t __wrap_pread(int fd, void *p, size_t n, off_t at)
 """
 
 
+PACKAGES = {"mkfs.vfat": "dosfstools", "mkfs.exfat": "exfatprogs", "mkntfs": "ntfs-3g", "mke2fs": "e2fsprogs", "sfdisk": "fdisk"}
+
+
 def run(*a, **k):
-    return subprocess.run(a, capture_output=True, text=True, **k)
+    try:
+        return subprocess.run(a, capture_output=True, text=True, **k)
+    except FileNotFoundError:
+        if a[0] not in PACKAGES:
+            raise
+        raise SystemExit(f"FAILED: {a[0]} is not on this computer. On Debian and Ubuntu it is in the package {PACKAGES[a[0]]}") from None
 
 
 def build(tar):
@@ -52,11 +83,11 @@ def build(tar):
     m = os.path.join(work, "src")
     uid = f"-DFILES_UID={os.getuid()}"
     # Only root may use the attribute of the NAS, and nobody waits half an hour for a bad stick here
-    more = [f"-DIDENTITY=\"{MARK}\"", "-DPATIENCE=2"]
+    more = [f"-DIDENTITY=\"{MARK}\"", "-DPATIENCE=2", "-DFOLDERS=true"]
     bad = os.path.join(work, "bad.c")
     with open(bad, "w") as f:
         f.write(BAD_DISK)
-    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread"])):
+    for out, wrap in ((tool, []), (tool + "-bad", [bad, "-Wl,--wrap=pread,--wrap=readdir,--wrap=fstatat"])):
         subprocess.run(["gcc", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-Wno-format-truncation", "-Werror", "-std=gnu11", uid, *more, f"-I{m}", f"-I{m}/optional", "-o", out,
                         f"{SRC}/tool.c", f"{SRC}/usb.c", *wrap, f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
 
@@ -178,13 +209,14 @@ class Sticks:
         os.makedirs(f"{self.dir}/{name}", exist_ok=True)
         return f"{self.dir}/{name}"
 
-    def copy(self, *sticks, program=None, **env):
+    def copy(self, *sticks, program=None, how="new", **env):
         """sticks: (folder, identity, name). -> what the page gets"""
-        args = [x for s in sticks for x in s]
+        args = [x for folder, identity, name in sticks for x in (folder, identity, how, name)]
         x = run(program or tool, "copy", self.status, self.nas, *args, env=dict(os.environ, TZ="UTC0", **env))
         assert "Sanitizer" not in x.stderr and "runtime error" not in x.stderr, x.stderr
         j = json.load(open(self.status, encoding="utf-8"))
-        assert (x.returncode == 0) == (j["state"] == "done" and not j["failed"]), (x, j)
+        assert (x.returncode == 0) == (j["state"] == "done") and (j["state"] != "done" or not (j["failed"] or j["message"])), (x, j)
+        assert (j["state"] == "done") == (not j["message"]) and (j["state"] == "done" or j["message"].endswith(" Do not empty the stick yet.")), j
         return j
 
     def older(self, stick):
@@ -262,11 +294,12 @@ def copy():
     assert before[f"{home}/Files/deep/big"] == os.stat(f"{home}/Files/deep/big").st_ino, "copied again without a reason"
     assert len(s.older("KINGSTON")) == was + 1 and ("deep/new", b"new") in s.older("KINGSTON")
     # A large one with a change at its end. And somebody has worked with the copy on the NAS: that is kept as well
-    put(f"{a}/deep/big", big[:-1] + b"!", 1_700_000_900)
+    other = big[:-1] + bytes([big[-1] ^ 1])  # certainly not the same
+    put(f"{a}/deep/big", other, 1_700_000_900)
     put(f"{home}/Files/deep/new", b"written on the NAS", 1_700_000_901)
     j = s.copy(one)
     assert counts(j)[:2] == (0, 2) and {("deep/big", big), ("deep/new", b"written on the NAS")} <= set(s.older("KINGSTON")), j
-    assert open(f"{home}/Files/deep/big", "rb").read() == big[:-1] + b"!"
+    assert open(f"{home}/Files/deep/big", "rb").read() == other
     # Deleted on the NAS: it comes again
     os.unlink(f"{home}/Files/deep/new")
     assert counts(s.copy(one))[:2] == (1, 0)
@@ -301,7 +334,13 @@ def whose_stick():
     before = os.listdir(s.nas)
     assert counts(s.copy((s.stick("c"), "c", "EMPTY"))) == (0,) * 5 and before == os.listdir(s.nas)
     j = s.copy((a, "id a", "A"), ("-", "", "partition 2"))
-    assert j["state"] == "done" and j["failed"] == 1 and j["message"] == "Could not be copied: partition 2.", j
+    assert j["state"] == "doubt" and j["message"] == "partition 2 cannot be read, so nothing was copied from it. Do not empty the stick yet.", j
+    # More than it can look after at once: the rest is named
+    many = [(s.stick(f"m{i}"), f"many {i}", f"M{i}") for i in range(34)]
+    for folder, _, name in many:
+        put(f"{folder}/x", name.encode())
+    j = s.copy(*many)
+    assert j["state"] == "doubt" and j["files"] == 32 and all(f"M{i} was not copied, because this is too much at once." in j["message"] for i in (32, 33)), j
 
 
 def hostile():
@@ -328,7 +367,7 @@ def hostile():
     deep = f"{a}/" + "/".join(["n"] * 70)
     put(f"{deep}/x", b"x")
     j = s.copy(one)
-    assert j["failed"] == 1 and j["state"] == "done" and "Could not be copied: n." in j["message"], j
+    assert j["failed"] == 1 and j["state"] == "doubt" and "Could not be copied from H: n." in j["message"], j
     shutil.rmtree(f"{a}/n")
     # Sparse files stay sparse, and their holes are neither read nor counted
     with open(f"{a}/huge", "wb") as f:
@@ -360,8 +399,393 @@ def hostile():
         os.utime(f"{a}/f", (5, 5))
         put(f"{a}/zz", b"after them")
         j = s.copy(one)
-        assert j["state"] == "done" and j["failed"] == 8 and "ä" in j["message"] and j["message"].endswith(" and 3 more."), j
+        assert j["state"] == "doubt" and j["failed"] == 8 and "ä" in j["message"] and " and 3 more. " in j["message"], j
         assert open(f"{s.nas}/H/Files/f").read() == "f" and open(f"{s.nas}/H/Files/zz").read() == "after them"
+
+
+def not_new_but_different():
+    s = Sticks("clock")
+    a = s.stick("a")
+    one = (a, "c", "CAMERA")
+    never, future = 315_532_800, int(time.time()) + 90000  # 1980-01-01, and a clock that is ahead
+    for name, t in (("REC001.WAV", never), ("ahead", future), ("container", 1_700_000_000)):
+        put(f"{a}/{name}", b"first " + bytes(3 << 20), t)
+    assert counts(s.copy(one)) == (3, 0, 0, 0, 0)
+    ino = os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino
+    j = s.copy(one)
+    assert counts(j) == (0, 0, 3, 0, 0) and j["state"] == "done" and ino == os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino, j
+    # Clocks that begin in another year, in any time zone. A day later it is a time like any other
+    s2 = Sticks("newyear")
+    b, two = s2.stick("b"), (s2.stick("b"), "n", "N")
+    times = {"midnight": 1_420_070_400, "2 January": 1_420_070_400 + 47 * 3600, "in New York": 1_420_070_400 - 13 * 3600, "in Tokyo": 1_420_070_400 + 59 * 3600, "4 January": 1_420_070_400 + 73 * 3600, "December": 1_420_070_400 - 36 * 3600}
+    for text in (b"first", b"other"):
+        for name, t in times.items():
+            put(f"{b}/{name}", text, t)
+        j = s2.copy(two)
+    assert counts(j) == (0, 4, 2, 0, 0) and sorted(n for n, _ in s2.older("N")) == sorted(["midnight", "2 January", "in New York", "in Tokyo"]), j
+    # The next recording has the same name, size and time
+    for name, t in (("REC001.WAV", never), ("ahead", future), ("container", 1_700_000_000)):
+        put(f"{a}/{name}", b"other " + bytes(3 << 20), t)
+    j = s.copy(one)
+    assert counts(j) == (0, 2, 1, 0, 0) and j["state"] == "done", j
+    assert sorted(n for n, _ in s.older("CAMERA")) == ["REC001.WAV", "ahead"] and all(c.startswith(b"first") for _, c in s.older("CAMERA"))
+    # A container that keeps its time is only found when everything is compared: with the button
+    j = s.copy(one, how="all")
+    assert counts(j) == (0, 1, 2, 0, 0) and open(f"{s.nas}/CAMERA/Files/container", "rb").read(6) == b"other ", j
+    assert counts(s.copy(one, how="all")) == (0, 0, 3, 0, 0)
+    # Rescued files after a repair are files. An empty lost+found is nothing
+    os.makedirs(f"{a}/lost+found")
+    s.copy(one)
+    assert "lost+found" not in os.listdir(f"{s.nas}/CAMERA/Files")
+    put(f"{a}/lost+found/#123", b"rescued")
+    assert s.copy(one)["files"] == 1 and open(f"{s.nas}/CAMERA/Files/lost+found/#123").read() == "rescued"
+
+
+def every_one_is_compared():
+    """With "all", or a clock that was never set: a file that the round of copying has missed was not compared, whatever its size and time say"""
+    for how, t in (("all", 1_700_000_000), ("new", 315_532_800)):
+        for hide, done in ((",2,", True), (",2,4,6,", False), ("", True)):
+            s = Sticks(f"met{how}{len(hide)}")
+            a = s.stick("a")
+            for name in ("a", "b", "shy"):
+                put(f"{a}/{name}", b"first", t)
+            assert s.copy((a, "m", "MET"))["state"] == "done"
+            put(f"{a}/shy", b"other", t)
+            j = s.copy((a, "m", "MET"), program=tool + "-bad", how=how, HIDE=hide)
+            new = open(f"{s.nas}/MET/Files/shy", "rb").read() == b"other"
+            assert (j["state"] == "done", new) == (done, done), (how, hide, new, j)
+    # Times that the NAS cannot store: an empty field on NTFS is 1601. That is no reason for doubt
+    s = Sticks("1601")
+    a = tempfile.mkdtemp(dir="/dev/shm")  # ext4 cannot store them on the stick either
+    os.utime(a, (-11_644_473_600, -11_644_473_600))
+    assert os.stat(a).st_mtime == -11_644_473_600, "this computer cannot show it"
+    put(f"{a}/timeless", b"x")
+    put(f"{a}/other", b"y")
+    os.utime(f"{a}/timeless", (-11_644_473_600, -11_644_473_600))
+    for new in (2, 0):
+        j = s.copy((a, "t", "T"))
+        assert j["state"] == "done" and j["files"] == new, j
+    shutil.rmtree(a)
+
+
+def not_complete():
+    """A folder that looks shorter than it is, now and then or from some time on, without any error. If it is shorter each time, only the
+    disk and the kernel know: see usb_fat in tests.py"""
+    for hide, state, there in ((",1,", "done", True), (",2,", "done", True), (",2,3,", "done", True),
+                               (",2,4,", "done", True), ("," + ",".join(map(str, range(2, 40))) + ",", "doubt", False)):
+        s = Sticks("shy" + hide.replace(",", "-")[:9] + str(len(hide)))
+        a = s.stick("a")
+        for i in range(5):
+            put(f"{a}/d/{i}", b"%d" % i)
+        put(f"{a}/d/shy", b"shy")
+        j = s.copy((a, "s", "SHY"), program=tool + "-bad", HIDE=hide)
+        has = os.path.exists(f"{s.nas}/SHY/Files/d/shy")
+        assert has or j["state"] == "doubt", f"hidden at {hide}: a file is missing and it says {j}"
+        assert (j["state"], has) == (state, there), (hide, j)
+        assert j["state"] != "doubt" or "files may be missing on the NAS" in j["message"], (hide, j)
+
+
+def unclean():
+    def image(name, *command, mb=64):
+        p = f"{work}/{name}.img"
+        with open(p, "wb") as f:
+            f.truncate(mb << 20)
+        run(*command, p, check=True)
+        return p
+
+    def says(p):
+        x = run(tool, "unclean", p)
+        assert not x.stderr, x.stderr
+        return x.returncode
+
+    def patch(p, at, value):
+        with open(p, "r+b") as f:
+            f.seek(at)
+            old = f.read(len(value))
+            f.seek(at)
+            f.write(value)
+        return old
+
+    def flag(p, at, value, want):
+        assert says(p) == 0, p
+        old = patch(p, at, value)
+        assert says(p) == want, (p, at, says(p))
+        patch(p, at, old)
+        assert says(p) == 0, p
+    word = lambda p, at, n=2: int.from_bytes(open(p, "rb").read()[at:at + n], "little")
+    p = image("fat32", "mkfs.vfat", "-F", "32")
+    table = word(p, 14) * word(p, 11)
+    flag(p, 65, b"\1", 1)
+    flag(p, table + 4, (word(p, table + 4, 4) & ~(1 << 27)).to_bytes(4, "little"), 1)
+    p = image("fat16", "mkfs.vfat", "-F", "16")
+    flag(p, 37, b"\1", 1)
+    flag(p, word(p, 14) * word(p, 11) + 2, b"\xff\x7f", 1)
+    assert says(image("fat12", "mkfs.vfat", "-F", "12", mb=2)) == 0
+    flag(image("exfat", "mkfs.exfat"), 106, b"\2", 1)
+    p = image("ext4", "mke2fs", "-q", "-F", "-t", "ext4")
+    flag(p, 1024 + 96, (word(p, 1024 + 96, 4) | 4).to_bytes(4, "little"), 2)
+    flag(p, 1024 + 58, b"\3\0", 1)
+    p = image("ntfs", "mkntfs", "-q", "-F")
+    raw = open(p, "rb").read()
+    cluster = word(p, 11) * raw[13]
+    mft = word(p, 48, 8) * cluster
+    attribute = lambda n, kind: next(i for i in range(mft + n * 1024 + word(p, mft + n * 1024 + 20), mft + n * 1024 + 1000, 8) if raw[i:i + 4] == kind.to_bytes(4, "little"))
+    v = attribute(3, 0x70)
+    flag(p, v + word(p, v + 20) + 10, b"\1\0", 1)
+    a = attribute(2, 0x80)
+    run_at = a + word(p, a + 32)
+    few, much = raw[run_at] & 15, raw[run_at] >> 4
+    log = int.from_bytes(raw[run_at + 1 + few:run_at + 1 + few + much], "little") * cluster
+    page = lambda lsn, used, flags: b"RSTR" + bytes(20) + (48).to_bytes(2, "little") + bytes(22) + lsn.to_bytes(8, "little") + bytes(4) + used.to_bytes(2, "little") + flags.to_bytes(2, "little")
+    for first, second, want in (((5, 0, 0), None, 1), ((5, 0, 2), None, 0), ((5, 0xffff, 0), None, 0), ((5, 0, 0), (9, 0xffff, 0), 0), ((9, 0, 0), (5, 0, 2), 1), ((5, 0, 2), (9, 0, 0), 1)):
+        old = patch(p, log, page(*first)), patch(p, log + 4096, page(*second) if second else b"\xff" * 64)
+        assert says(p) == want, (first, second, says(p))
+        patch(p, log, old[0]), patch(p, log + 4096, old[1])
+    # Damaged in any place: no crash, and never "refused"
+    r = random.Random(4)
+    for _ in range(150):
+        at = mft + 2048 + r.randrange(2048) if r.random() < .8 else r.randrange(90)
+        old = patch(p, at, bytes([r.randrange(256)]))
+        x = run(tool, "unclean", p)
+        assert x.returncode in (0, 1) and not x.stderr, (at, x)
+        patch(p, at, old)
+
+
+def idle():
+    """Partitions that cannot be read: is anything of a person in there?"""
+    p = f"{work}/parts"
+    guid = {"Microsoft reserved": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "recovery": "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "dynamic disks": "5808C8AA-7E8F-42E0-85D2-E1E90434CFB3",
+            "BIOS boot": "21686148-6449-6E6F-744E-656564454649", "EFI": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "Apple boot": "426F6F74-0000-11AA-AA11-00306543ECAC",
+            "PowerPC boot": "9E1A2D38-C612-4316-AA26-8B49521E5A8B", "swap": "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"}
+    data = ["EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "CA7D7CCB-63ED-4C53-861C-1742536059CC"]  # Windows, Linux, LUKS
+    for label, kinds, others in (("gpt", list(guid.values()), data), ("dos", ["5", "82", "ef"], ["83"]), ("dos", ["ab", "41"], ["7", "c"])):
+        with open(p, "wb") as f:
+            f.truncate(64 << 20)
+        run("sfdisk", "-q", p, input=f"label: {label}\n" + "".join(f"size=2048, type={k}\n" for k in kinds + others), check=True)
+        for i in range(1, len(kinds + others) + 2):
+            x = run(tool, "idle", p, str(i))
+            assert x.returncode == (0 if i <= len(kinds) else 1) and not x.stderr, (label, i, x)
+        # What is in it counts only if its kind says nothing
+        for i in (1, len(kinds) + 1):
+            for content, want in ((bytes(3 << 20), 0), (bytes((3 << 20) - 1) + b"x", 0 if i == 1 else 1)):
+                with open(f"{p}{i}", "wb") as f:
+                    f.write(content)
+                assert run(tool, "idle", p, str(i)).returncode == want, (label, i, len(content))
+            os.unlink(f"{p}{i}")
+    r = random.Random(6)
+    good = open(p, "rb").read(1 << 20)
+    for _ in range(100):
+        with open(p, "r+b") as f:
+            f.write(good[:446] + r.randbytes(64) + good[510:512] + r.randbytes(1024))
+        x = run(tool, "idle", p, str(r.randrange(200)))
+        assert x.returncode in (0, 1) and not x.stderr, x
+
+
+def table():
+    """Is every partition of the table there? The kernel leaves some out without a word"""
+    p, sys_ = f"{work}/table", f"{work}/sys/sdx"
+
+    def make(text):
+        with open(p, "wb") as f:
+            f.truncate(200 << 20)
+        run("sfdisk", "-q", p, input=text, check=True)
+        parts = json.loads(run("sfdisk", "-J", p, check=True).stdout)["partitiontable"]["partitions"]
+        shutil.rmtree(sys_, ignore_errors=True)
+        for x in parts:
+            n = x["node"][len(p):]
+            os.makedirs(f"{sys_}/sdx{n}")
+            put(f"{sys_}/sdx{n}/start", b"%d\n" % x["start"])
+            put(f"{sys_}/sdx{n}/size", b"%d\n" % (2 if x["type"] in ("5", "f", "85") else x["size"]))
+        return parts
+
+    def shorter(sectors):
+        """The disk ends earlier than the table says. The kernel cuts what goes over the end, and leaves out what begins behind it"""
+        with open(p, "r+b") as f:
+            f.truncate(sectors * 512)
+        for d in os.listdir(sys_):
+            start, size = (int(open(f"{sys_}/{d}/{f}").read()) for f in ("start", "size"))
+            if start >= sectors:
+                shutil.rmtree(f"{sys_}/{d}")
+            elif start + size > sectors:
+                put(f"{sys_}/{d}/size", b"%d\n" % (sectors - start))
+
+    def good():
+        x = run(tool, "parts", p, sys_)
+        assert x.returncode in (0, 1) and not x.stderr, x
+        return x.returncode == 0
+
+    def change(at, data):
+        """-> what brings it back"""
+        with open(p, "r+b") as f:
+            f.seek(at)
+            old = f.read(len(data))
+            f.seek(at)
+            f.write(data)
+        return at, old
+
+    def inside(kind, logical):
+        return f"label: dos\n1 : size=20480, type=c\n2 : size=300000, type={kind}\n" + "".join(f"{5 + i} : size=8192, type=c\n" for i in range(logical))
+    os.makedirs(sys_)
+    put(p, bytes(1 << 20))
+    assert good(), "no table at all"
+    for kind in ("5", "f", "85"):
+        for logical in range(1, 7):
+            parts = make(inside(kind, logical))
+            assert len(parts) == 2 + logical and good(), (kind, logical)
+            # One of them is not there, or is another one
+            for x in parts:
+                n = x["node"][len(p):]
+                os.rename(f"{sys_}/sdx{n}", f"{sys_}/away")
+                assert not good(), (kind, logical, n)
+                os.rename(f"{sys_}/away", f"{sys_}/sdx{n}")
+                put(f"{sys_}/sdx{n}/start", b"%d\n" % (x["start"] + 1))
+                assert not good(), (kind, logical, n, "start")
+                put(f"{sys_}/sdx{n}/start", b"%d\n" % x["start"])
+            # Any link of the chain, also when the kernel shows all that is before it. A link lies before its partition
+            for i in range(logical):
+                first = parts[1]["start"]
+                at = first if i == 0 else next(s for s in range(parts[1 + i]["start"] + parts[1 + i]["size"], parts[2 + i]["start"]) if sector(p, s)[510:] == b"\x55\xaa")
+                back = change(at * 512, bytes(512))
+                gone = [f"{sys_}/sdx{5 + k}" for k in range(i, logical)]
+                for g in gone:
+                    os.rename(g, g + ".away")
+                assert not good(), (kind, logical, i)
+                for g in gone:
+                    os.rename(g + ".away", g)
+                change(*back)
+            if logical > 1:  # a ring
+                second = sector(p, parts[1]["start"])
+                back = change(parts[1]["start"] * 512, second[:462 + 8] + bytes(4) + second[462 + 12:])
+                assert not good(), "a ring"
+                change(*back)
+            assert good()
+    # A table that says more than there is
+    for text, last in (("label: dos\n1 : start=2048, size=300000, type=c\n", 1), (inside("5", 3), 7)):
+        x = make(text)[-1]
+        shorter(x["start"] + x["size"] - 2048)
+        assert good(), f"cut at the end: {x}"
+        put(f"{sys_}/sdx{last}/size", b"%d\n" % (x["size"] - 2049))
+        assert not good(), "cut, but not there"
+        x = make(text)[-1]
+        shorter(x["start"] - 1)
+        assert not good(), f"begins behind the end: {x}"
+    # The size of a partition was a power of two, and one bit is wrong
+    parts = make("label: dos\n1 : start=2048, size=16384, type=c\n2 : start=24576, size=350000, type=5\n5 : start=26624, size=16384, type=c\n6 : start=126624, size=32768, type=c\n")
+    link = next(s for s in range(26624 + 16384, 126624) if sector(p, s)[510:] == b"\x55\xaa")
+    for at, gone in ((446, ["1"]), (24576 * 512 + 446, ["5", "6"]), (link * 512 + 446, ["6"]), (24576 * 512 + 462, ["6"])):
+        back = change(at + 12, bytes(4))
+        for g in gone:
+            os.rename(f"{sys_}/sdx{g}", f"{sys_}/away{g}")
+        assert not good(), (at, gone)
+        for g in gone:
+            os.rename(f"{sys_}/away{g}", f"{sys_}/sdx{g}")
+        change(*back)
+    assert good()
+    # The way to a link leads to a partition itself. The kernel takes its first sector for the end of the chain
+    for kind in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
+        parts = make("label: dos\n1 : start=2048, size=20480, type=c\n2 : start=24576, size=350000, type=5\n" + "".join(f"{5 + i} : start={26624 + 100000 * i}, size=90000, type=c\n" for i in range(3)))
+        with open(f"{p}.fs", "wb") as f:
+            f.truncate(90000 * 512)
+        run(kind, *(["-F", "-q"] if kind == "mkntfs" else []), f"{p}.fs", check=True)
+        begin = open(f"{p}.fs", "rb").read(512)
+        # One wrong bit in the main table: this is no partition with others inside
+        first = parts[1]["start"] * 512
+        back = change(first, begin)
+        gone = [f"{sys_}/sdx{k}" for k in (5, 6, 7)]
+        for g in gone:
+            os.rename(g, f"{g}.away")
+        assert not good(), f"{kind} as the first link"
+        change(*back)
+        # One that is really empty, and one that only looks so
+        back = change(first, bytes(510) + b"\x55\xaa")
+        assert good(), "nothing inside"
+        change(first + 90, b"NTLDR is missing")
+        assert not good(), "there was something else"
+        change(first, bytes(512))
+        change(*back)
+        for g in gone:
+            os.rename(f"{g}.away", g)
+        for x in parts[2:]:
+            change(x["start"] * 512, begin)
+        assert good(), kind
+        # In the second link: where the third one is
+        link = next(s for s in range(26624 + 90000, 26624 + 100000) if sector(p, s)[510:] == b"\x55\xaa")
+        third = int.from_bytes(sector(p, link)[470:474], "little")
+        for at, start, gone in ((link * 512 + 470, 26624 + 200000 - 24576, ["7"]), (24576 * 512 + 470, 26624 + 100000 - 24576, ["6", "7"])):
+            assert third
+            back = change(at, start.to_bytes(4, "little"))
+            for g in gone:
+                os.rename(f"{sys_}/sdx{g}", f"{sys_}/away{g}")
+            assert not good(), (kind, gone)
+            for g in gone:
+                os.rename(f"{sys_}/away{g}", f"{sys_}/sdx{g}")
+            change(*back)
+        # A link that is empty and the last one
+        back = change(link * 512 + 446, bytes(64))
+        os.rename(f"{sys_}/sdx6", f"{sys_}/away6")
+        os.rename(f"{sys_}/sdx7", f"{sys_}/away7")
+        assert not good(), "an empty link"
+        change(*back)
+    # GPT, and a table of four
+    parts = make("label: gpt\n" + "size=8192\n" * 5)
+    assert good()
+    os.rename(f"{sys_}/sdx3", f"{sys_}/away")
+    assert not good()
+    os.rename(f"{sys_}/away", f"{sys_}/sdx3")
+    end = os.path.getsize(p)
+    for at, want in ((512 + 60, False), (1024 + 128 * 2 + 33, False), (1024 + 128 * 90, False), (512, False), (end - 512 + 60, True), (end - 33 * 512 + 5, True)):
+        back = change(at, bytes([sector(p, at // 512)[at % 512] ^ 1]))
+        assert good() is want, at
+        change(*back)
+    make("label: dos\n" + "size=8192, type=7\n" * 4)
+    assert good()
+    os.rename(f"{sys_}/sdx4", f"{sys_}/away")
+    assert not good()
+    os.rename(f"{sys_}/away", f"{sys_}/sdx4")
+    # The boot sector of a stick without a table
+    for name in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
+        with open(p, "wb") as f:
+            f.truncate(64 << 20)
+        run(name, *(["-F", "-q"] if name == "mkntfs" else []), p, check=True)
+        assert good(), name
+    # Nonsense
+    r = random.Random(8)
+    for text in (inside("5", 3), "label: gpt\n" + "size=8192\n" * 5):
+        parts = make(text)
+        places = [446, 512, 1024] + [x["start"] * 512 + 446 for x in parts]
+        for _ in range(150):
+            back = change(r.choice(places) + r.randrange(60), r.randbytes(r.choice((1, 4, 30))))
+            good()
+            change(*back)
+        assert good()
+
+
+def sector(path, n):
+    with open(path, "rb") as f:
+        f.seek(n * 512)
+        return f.read(512)
+
+
+def moved():
+    """The folder of the stick is deleted on the page while it is copied: that means moved to the recycle bin"""
+    s = Sticks("moved")
+    a = s.stick("a")
+    for i in range(3000):
+        put(f"{a}/{i % 10}/{i}", b"%d" % i * 500)
+    one = (a, "vfat 1", "W")
+    os.makedirs(f"{s.dir}/bin")
+    for to, want in ((f"{s.dir}/bin/W", "doubt"), (f"{s.nas}/Another name", "done")):
+        p = subprocess.Popen([tool, "copy", s.status, s.nas, a, "vfat 1", "new", "W"], stderr=subprocess.DEVNULL)
+        while not os.path.isdir(f"{s.nas}/W/Files/3"):
+            assert p.poll() is None, "it was done too early"
+        os.rename(f"{s.nas}/W", to)
+        assert p.poll() is None, "it was done before, so this shows nothing"
+        p.wait()
+        j = json.load(open(s.status))
+        assert j["state"] == want and ("recycle bin" in j["message"]) is (want == "doubt"), j
+    # With everything there it is the same
+    j = s.copy(one)
+    assert j["state"] == "done" and counts(j)[0] == 0, j
 
 
 def many():
@@ -397,7 +821,35 @@ def goes_wrong():
     for i in range(9):
         put(f"{a}/bad{i}", b"x")
     j = s.copy(one, program=tool + "-bad", SLOW="1")
-    assert j["state"] == "failed" and "hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    assert j["state"] == "doubt" and "W can hardly be read" in j["message"] and 3 <= j["failed"] <= 5, j
+    # One stick has nothing to do with the other one, in any order
+    for order in (1, -1):
+        two = Sticks(f"two{order}")
+        for i in range(5):
+            put(f"{two.stick('ill')}/bad{i}", b"x")
+            put(f"{two.stick('well')}/{i}", b"%d" % i)
+        j = two.copy(*[(two.stick("ill"), "i", "ILL"), (two.stick("well"), "w", "WELL")][::order], program=tool + "-bad", SLOW="1")
+        assert run("diff", "-r", two.stick("well"), f"{two.nas}/WELL/Files").returncode == 0 and j["files"] == 5, j
+        assert j["state"] == "doubt" and "ILL can hardly be read" in j["message"] and "WELL" not in j["message"], j
+        j = two.copy(*[("-", "", "Partition 1 of X"), (two.stick("well"), "w", "WELL")][::order])
+        assert j["state"] == "doubt" and "WELL" not in j["message"], j
+        assert two.copy((two.stick("well"), "w", "WELL"))["state"] == "done"
+    # The NAS cannot look at its own copy. That is no "nothing new"
+    torn = Sticks("torn")
+    third = (torn.stick("a"), "t", "TORN")
+    put(f"{torn.stick('a')}/torn", b"first")
+    assert torn.copy(third)["state"] == "done"
+    for content, t in ((b"first", 1_700_000_000), (b"other", 1_700_000_100)):
+        put(f"{torn.stick('a')}/torn", content, t)
+        j = torn.copy(third, program=tool + "-bad", BROKEN="1")
+        assert j["state"] == "failed" and "The NAS has a problem with its files" in j["message"], j
+    # Or one that needs ever so long for each name
+    lazy = Sticks("lazy")
+    for i in range(20):
+        put(f"{lazy.stick('a')}/lazy{i}", b"x")
+    began = time.time()
+    j = lazy.copy((lazy.stick("a"), "l", "LAZY"), program=tool + "-bad")
+    assert j["state"] == "doubt" and "LAZY can hardly be read" in j["message"] and time.time() - began < 15, j
     # Killed at any moment: every file on the NAS is whole, and the next copy brings the rest
     put(f"{a}/large", os.urandom(40 << 20))
     for i in range(400):
@@ -413,14 +865,15 @@ def goes_wrong():
             for f in files:
                 p = os.path.join(d, f)
                 assert open(p, "rb").read() == open(os.path.join(a, os.path.relpath(p, f"{s.nas}/W/Files")), "rb").read(), f"{p} is not whole"
-        assert s.copy(one)["state"] == "done" and run("diff", "-r", a, f"{s.nas}/W/Files").returncode == 0
+        j = s.copy(one)
+        assert j["state"] == "done" and os.listdir(s.nas) == ["W"] and run("diff", "-r", a, f"{s.nas}/W/Files").returncode == 0, (j, os.listdir(s.nas))
         shutil.rmtree(s.nas)
 
 
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()

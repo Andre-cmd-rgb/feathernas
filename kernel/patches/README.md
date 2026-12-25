@@ -30,6 +30,15 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 | 26 | a request that ends without an answer gives its credits back | 4a0b782661 |
 | 27 | the answer to a cancelled lock grants credits like any other | ours |
 
+## USB sticks are only read
+Both are ours. Without them, "read-only" was a wish: a stick with a spot in a folder that cannot be read lost this folder for good when the
+NAS looked at it.
+
+| Patch | Better |
+|---|---|
+| 29 | FAT does not take a folder that cannot be read for a deleted one, and frees nothing on a file system that is only read |
+| 30 | a write to a device that `blockdev --setro` has set read-only is refused. Linux only gives a warning |
+
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured

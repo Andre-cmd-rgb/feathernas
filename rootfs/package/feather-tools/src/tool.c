@@ -10,7 +10,7 @@
 //                                              name of the release (empty = none), one per line
 //   feather-tool unpack KEYFILE IMAGE OUT      checks an update and writes the part that is started to a
 //                                              new file OUT. What is checked is what was written
-//   feather-tool copy STATUS TO FROM ID NAME   brings what is new on a USB stick to the NAS, see usb.c
+//   feather-tool copy STATUS TO FROM ID HOW NAME   brings what is new on a USB stick to the NAS, see usb.c
 //
 // KEYFILE holds public keys, one per line, 64 hex digits each. A signature from any of them is good.
 //
@@ -34,6 +34,9 @@
 #include "monocypher-ed25519.h"
 
 int usb_copy(int argc, char **argv); // usb.c
+int usb_unclean(const char *device);
+int usb_idle(const char *disk, const char *number);
+int usb_parts(const char *disk, const char *sys);
 
 #define RUN_DIR "/run/feather"
 #define SECTOR 512
@@ -492,8 +495,11 @@ int main(int argc, char **argv)
 	if (argc == 7 && !strcmp(c, "partition")) return cmd_partition(argv + 2);
 	if (argc == 4 && !strcmp(c, "verify")) return cmd_verify(argv[2], argv[3], false, NULL);
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
-	if (argc >= 7 && argc % 3 == 1 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
+	if (argc >= 8 && argc % 4 == 0 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
+	if (argc == 3 && !strcmp(c, "unclean")) return usb_unclean(argv[2]);
+	if (argc == 4 && !strcmp(c, "idle")) return usb_idle(argv[2], argv[3]);
+	if (argc == 4 && !strcmp(c, "parts")) return usb_parts(argv[2], argv[3]);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
-	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy STATUS TO FROM ID NAME...\n");
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy STATUS TO FROM ID HOW NAME... | unclean DEVICE | idle DISK NUMBER\n");
 	return 2;
 }

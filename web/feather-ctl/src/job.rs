@@ -51,6 +51,12 @@ where
             }
         }
         drop(lock);
+        if in_service() {
+            // Somebody has pressed the button meanwhile
+            if let Err(e) = crate::ops::asked_by_button(&job.env) {
+                feather_common::log!("feather-ctl: button: {e}");
+            }
+        }
         r
     };
     if in_service() {

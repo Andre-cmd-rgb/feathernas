@@ -1049,8 +1049,33 @@ pub fn button(env: &Env, at: u64, drop_waiting: &dyn Fn()) -> Res<String> {
     if again::pressed(env, at) {
         return again::start_over(env, at, drop_waiting);
     }
-    let _lock = env.lock()?;
-    and_keep(env, usb_copy(env, false))
+    env.write(PRESS, "", 0o644, None)?;
+    asked_by_button(env)
+}
+
+/// Does what the last press of the button wanted. Something else may be running: then the press stays, and this is called again when
+/// that has ended (`job::start`), or at the latest within half a minute (`serve::chores`). `usb-copy new` looks at it as well before
+/// anybody hears that all is well, because the copy by itself compares less than the button.
+pub fn asked_by_button(env: &Env) -> Res<String> {
+    if !env.has(PRESS) {
+        return Ok(String::new());
+    }
+    let later = || {
+        feather_common::log!("feather-ctl: the copy button waits for: {}", job::running(env));
+        Ok(String::new())
+    };
+    if job::busy(env) {
+        return later();
+    }
+    let Ok(_lock) = env.lock() else { return later() };
+    let _ = fs::remove_file(env.path(PRESS));
+    let r = usb_copy(env, false);
+    if r.is_err() && job::busy(env) {
+        // Something has begun just now
+        env.write(PRESS, "", 0o644, None)?;
+        return later();
+    }
+    and_keep(env, r)
 }
 
 fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
@@ -1306,6 +1331,13 @@ fn rescue(env: &Env) -> Res<String> {
 const COPIES: &str = "USB copies";
 
 const USB: &str = "/etc/feather/usb";
+/// The button was pressed, and nobody has done anything about it yet. "usb-copy new" makes the second out of it when it has
+const PRESS: &str = "/run/feather/usb-press";
+const PRESS_DONE: &str = "/run/feather/usb-press-done";
+/// What was wrong with the copy before that press. "usb-copy" gives no good beep then
+const BEFORE: &str = "/run/feather/usb-before";
+const NOT_YET: &str = " Do not empty the stick yet.";
+const NOT_COPIED: &str = "The USB stick could not be copied. Plug it in again. Do not empty the stick yet.";
 
 /// A stick was plugged in. Quiet if it is not to be copied by itself, and as long as something else runs: the script
 /// `usb-plugged` asks again. It also looks whether this start is good and the disks can be written to.
@@ -1330,21 +1362,30 @@ fn and_keep(env: &Env, r: Res<String>) -> Res<String> {
 /// owner can open, and show the progress. `alone`: nobody has asked for it, only the sticks that are new
 fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if env.tool("usb-copy").is_none() {
-        return Err("This system cannot copy USB sticks.".into());
+        return Err("This system cannot copy USB sticks. Do not empty the stick yet.".into());
     }
     if !env.is_mounted(DATA[0]) {
-        return Err("The disks are not ready yet.".into());
+        return Err("The disks are not ready yet, so nothing was copied. Do not empty the stick yet.".into());
     }
     let copies = format!("{}/{COPIES}", DATA[0]);
     // By its place on the disk: the folder may have got another name
     if !shares::list(&load(env)?, &[]).iter().any(|s| s.path == copies) {
         let all = users(env);
         let owner = admin(env).map(|a| a.0).filter(|n| all.contains(n));
-        share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect())?;
+        let made = share_add(env, COPIES, 0, &owner.map(|o| (o, Level::Write)).into_iter().collect());
+        if let Err(e) = made {
+            // Whoever has plugged it in waits for the light and the beep, and reads the page later. Another try would end in the same way
+            let line = format!("The folder \"{COPIES}\" cannot be made, so the USB stick was not copied: {} Do not empty the stick yet.", e.trim_end());
+            said_last(env, false, &line);
+            let _ = fs::remove_file(env.path(BEFORE));
+            env.run("usb-copy", &["refused"], Duration::from_secs(60));
+            return Err(line.into());
+        }
     }
     job::start(env, "usb", "Looking at the USB stick", move |env, job| {
         let state = |env: &Env| env.read("/run/feather/usb.json").and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
         let _ = fs::remove_file(env.path("/run/feather/usb.json"));
+        let _ = fs::remove_file(env.path(PRESS_DONE));
         // It was about a stick that was not copied
         let _ = fs::remove_file(env.path("/run/feather/notes/usb"));
         let worker = {
@@ -1358,29 +1399,55 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
             if let (Some("copying"), Some(n), Some(all @ 1..)) = (j.get("state").as_str(), j.get("bytes").as_u64(), j.get("total").as_u64()) {
                 job.step(&format!("Copying {}", stick(&j)), Some((n / 1024 * 100 / (all / 1024).max(1)).min(99) as u32));
             }
+            // How long it takes to look at everything once more is not known
+            if j.get("state").as_str() == Some("checking") {
+                job.step(&format!("Checking that everything on {} was copied", stick(&j)), None);
+            }
         }
         let r = worker.join().ok().flatten();
         let j = state(env);
+        // The button was pressed meanwhile, and everything was compared because of that
+        let alone = alone && !env.has(PRESS_DONE);
         // Nobody has waited for a stick that was looked at already
         if j == Json::Null && alone && r.as_ref().is_some_and(|r| r.ok()) {
             return Ok((String::new(), Json::Null));
         }
         let said = match &r {
             // The script itself has a reason
-            Some(r) if j == Json::Null => Err(r.why("The USB stick could not be copied. Plug it in again.")),
-            _ => usb_result(&j),
+            Some(r) if j == Json::Null => Err(r.why(NOT_COPIED)),
+            // "done" stands there, and then the script has died
+            r => usb_result(&j).and_then(|s| if r.as_ref().is_some_and(|r| r.ok()) { Ok(s) } else { Err(NOT_COPIED.into()) }),
         };
+        // The copy before this one has ended badly, and only the button that somebody had pressed meanwhile has started this one, at once.
+        // So nobody has had the time to read about it, and that it is well now is only half of the truth
+        let before = env.read(BEFORE);
+        let _ = fs::remove_file(env.path(BEFORE));
+        let said = match before {
+            Some(bad) => {
+                let now = said.unwrap_or_else(|e| e.to_string());
+                Err(format!("{} {}{NOT_YET}", bad.trim_end().trim_end_matches(NOT_YET), now.trim_end_matches(NOT_YET)).into())
+            }
+            None => said,
+        };
+        if let (Err(e), true) = (&said, env.has(PRESS)) {
+            let _ = env.write(BEFORE, e, 0o644, None);
+        }
         let line = said.as_ref().map_or_else(|e| e.to_string(), |s| s.clone());
-        let last = obj! { "at": Json::num(now()), "ok": Json::Bool(said.is_ok()), "text": Json::str(&line) };
-        let _ = env.publish("/run/feather/usb-last.json", &last.text());
+        said_last(env, said.is_ok(), &line);
         let nothing = j.get("files").as_u64() == Some(0) && j.get("changed").as_u64() == Some(0);
         match said {
             // Whoever has pressed the button wants to hear it. For the others it stands on the page Disks
-            Ok(_) if alone && nothing => Ok((String::new(), Json::Null)),
+            Ok(_) if alone && nothing && j.get("skipped").as_u64() == Some(0) => Ok((String::new(), Json::Null)),
             Ok(text) => Ok((text + " You can take it out.", Json::Null)),
             Err(e) => Err(e),
         }
     })
+}
+
+/// The line on the page Disks
+fn said_last(env: &Env, ok: bool, line: &str) {
+    let last = obj! { "at": Json::num(now()), "ok": Json::Bool(ok), "text": Json::str(line) };
+    let _ = env.publish("/run/feather/usb-last.json", &last.text());
 }
 
 /// The name of a stick as in `usb.json`
@@ -1391,9 +1458,9 @@ fn stick(j: &Json) -> String {
 /// One or two sentences about a copy that has ended
 fn usb_result(j: &Json) -> Res<String> {
     let said = j.get("message").as_str().unwrap_or("");
-    if j.get("state").as_str() != Some("done") {
-        let why = "The USB stick could not be copied. Plug it in again.";
-        return Err(if said.is_empty() || j.get("state").as_str() != Some("failed") { why } else { said }.to_string().into());
+    let state = j.get("state").as_str().unwrap_or("");
+    if state != "done" && state != "doubt" {
+        return Err(if said.is_empty() || state != "failed" { NOT_COPIED } else { said }.to_string().into());
     }
     let n = |k: &str| j.get(k).as_u64().unwrap_or(0);
     let text = match (n("files"), n("changed"), n("same")) {
@@ -1403,8 +1470,18 @@ fn usb_result(j: &Json) -> Res<String> {
         (0, changed, _) => format!("Copied from {}: {} changed.", stick(j), files(changed)),
         (new, changed, _) => format!("Copied from {}: {} new, {changed} changed.", stick(j), files(new)),
     };
-    // What could not be read. Everything else is on the NAS
-    if n("failed") > 0 { Err(format!("{text} {said} Plug it in again to try once more.").into()) } else { Ok(text) }
+    // Something may be missing. The message says what, and not to empty the stick yet
+    if state == "doubt" || n("failed") > 0 {
+        // Not "nothing new": nobody knows
+        let some = n("files") + n("changed") > 0;
+        return Err(if some { format!("{text} {said}") } else { said.to_string() }.into());
+    }
+    let links = match n("skipped") {
+        0 => String::new(),
+        1 => " One link was left out.".into(),
+        n => format!(" {n} links were left out."),
+    };
+    Ok(text + &links)
 }
 
 // --- What the web page may know --------------------------------------------------------------
