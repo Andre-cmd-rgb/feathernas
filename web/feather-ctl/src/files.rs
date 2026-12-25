@@ -1033,9 +1033,15 @@ fn into_bin(root: &Dir, path: &[u8], names: &[Name], t: &mut Talk) -> Do<Vec<u8>
     let (from, mut used) = (root.dir(path)?, Used::new(&to, false)?);
     let mut m = Mover { t, news: News(Instant::now()), moves: 0, strict: true, sure: false };
     for n in names {
+        // A silent disk can take so long that the page has given up. Then nothing more is moved, nobody would hear of it
+        if m.t.is_stopped() {
+            return Err(Fail::Stopped);
+        }
         let r = m.all((&from, path), n, (&to, &there), n, &mut used).map(drop);
         left(m.t, &mut false, n, r)?;
     }
+    // First the page hears what was moved. A disk that is silent can take longer than it waits, and it could not offer Undo
+    t.flush()?;
     // The last change of each move is in this folder, and the journal writes everything before it as well
     from.sync()?;
     Ok(vec![])
@@ -1091,6 +1097,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
         }
         p = above;
     }
+    t.flush()?;
     from.sync()?;
     Ok(vec![])
 }
