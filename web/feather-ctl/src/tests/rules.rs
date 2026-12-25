@@ -492,6 +492,21 @@ fn a_yes_is_only_for_what_was_asked() {
     assert!(!at("Films/Private").exists() && !at("Films/Around").exists());
     assert!(at("Films/new.txt").exists() && at("Films/Trip/new.txt").exists() && at("Films/Empty").exists(), "nobody was asked about these");
     assert!(at("Photos/Screenshots/c").exists() && at("Docs/Secret/d").exists(), "nor about the other folders");
+    // A new folder gets the number of one that was deleted after the question. Even if no time tells that, it is another one. The disk
+    // gives a number away again only after a while, so the test writes the new one down, and a time that is a day later
+    put("Films/Old/o", true);
+    run("share|empty-bin|Films");
+    let number = |p: &str| std::os::unix::fs::MetadataExt::ino(&fs::metadata(at(p)).unwrap()).to_string();
+    let (old, asked) = (number("Films/Old"), t.read("/run/feather/bin-asked"));
+    put("Films/New/n", true);
+    let new = number("Films/New");
+    fs::remove_dir_all(at("Films/Old")).unwrap();
+    let (start, line) = asked.trim().split_once('\n').unwrap();
+    let w: Vec<&str> = line.split(' ').collect();
+    assert!(w.len() == 4 && w[1] == old && w[2] != "0", "{asked}");
+    t.put("/run/feather/bin-asked", &format!("{start}\n{} {new} {} {}\n", w[0], w[2], w[3].parse::<i64>().unwrap() + 86_400_000_000_000));
+    assert!(run("bin|empty|sure|Films").starts_with("0 files deleted"), "nobody was asked about this one");
+    assert_eq!(run("bin|empty|sure|Films"), "1 file deleted from the recycle bin.");
     // All of them: only those that have such a folder are named
     put("Films/Private/a", true);
     run("bin|empty");
