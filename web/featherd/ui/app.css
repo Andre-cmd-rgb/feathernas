@@ -549,7 +549,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .go::after { content: ""; position: absolute; inset: 0; border-radius: .2858rem; }
 .go:focus-visible::after { outline: 2px solid var(--main); outline-offset: -2px; }
 .folders .sign { position: relative; z-index: 1; }
-.forth { display: inline-flex; align-items: center; gap: .15rem; margin: -.3rem -.6rem -.3rem 0; padding: .3rem .4rem .3rem .65rem; border-radius: 99px; font-size: .929rem; text-decoration: none; transition: background var(--fast); }
+.forth { display: inline-flex; align-items: center; gap: .15rem; margin: -.3rem -.6rem -.3rem 0; padding: .3rem .4rem .3rem .65rem; border-radius: var(--r); font-size: .929rem; text-decoration: none; transition: background var(--fast); }
 .forth:hover { background: var(--fill); }
 .forth .pic { width: 1rem; height: 1rem; transition: transform var(--fast) var(--ease); }
 .forth:hover .pic { transform: translateX(2px); }
@@ -636,7 +636,7 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: .2858rem 0 .2858rem .2858rem; outline: none; user-select: none; -webkit-user-select: none; }
 /* Name, when, how large, and who only where it differs. The numbers stand near the names, on every screen */
 .file { --cols: 1.2858rem minmax(0, 1fr) 7.5rem 5rem minmax(0, 13rem); display: grid; grid-template-columns: var(--cols); align-items: center; gap: 0 .8572rem; height: 2.5715rem; padding: 0 .8572rem; border-radius: .2858rem; }
-.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(0, 1fr); }
+.first .file, .first.file { --cols: 1.2858rem minmax(0, 20rem) minmax(0, 24rem) minmax(8rem, 1fr); }
 @media (min-width: 1700px) { .file { --cols: 1.2858rem minmax(0, 48rem) 9rem 6rem minmax(0, 1fr); } }
 .file > .pic { color: var(--soft); }
 .fold { color: var(--down); fill: color-mix(in srgb, currentColor 30%, transparent); }
@@ -828,6 +828,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .people .sum { justify-content: flex-start; margin: auto -.2858rem 0 -1.143rem; }
   .people .keys { margin-bottom: 1rem; }
   .people .rows { max-width: 40rem; }
+  .people > .col h2 { height: 2.2858rem; margin: 0; color: var(--soft); font-weight: 400; font-size: .857rem; line-height: 2.2858rem; }
   .people .rows > * { min-height: 2.5715rem; padding: 0; }
   .people .rows > ::before { display: none; }
   .part + .part { margin: 0; border-top: 1px solid var(--hair); }
