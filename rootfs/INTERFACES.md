@@ -318,6 +318,7 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | The room | `/run/feather/vpn/net`, a network namespace as a file. In it are `lo` and `wg0` and nothing else. It is there before the tunnel is, and stays the same when server or key change |
 | Name servers for the torrent program | `/run/feather/vpn/resolv.conf`, there before the room |
 | `/run/feather/vpn/identity` | changes with key, account and provider. The torrents then throw away their number in the DHT |
+| `/run/feather/vpn/tunnel-of` | the same for the tunnel that is in the room now. If they differ, the service takes the old tunnel away before anything else |
 | How it is | `/run/feather/vpn.json`: `state` (`off`, `clock` = waits for the right time, `connecting`, `up`, `down`), `text`, `provider` (`mullvad`, `other`), `server`, `servers` (how many the file has), `country`, `city` and `address` (what others see), `checked` (when that was asked), `since`, `handshake`, `device` (what the provider calls this key), `made` (when the file came). Everything but `state` and `text` may be missing or null |
 | The one door | `world::enter()`: whoever starts the torrent program calls it as root, right before `chroot` and the change of the user. It puts the thread into the room, or loads the firewall rules for the way without VPN, or refuses |
 | Files in the torrents part | `/run/feather/part/torrents/ask/`: `ask` (TLS), `roots.crt` |
