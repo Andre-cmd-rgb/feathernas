@@ -1,7 +1,7 @@
 //! The file helper on a real file system, asked in the same way as by `featherd`. As root on ext4 nothing is skipped.
 
 use crate::env::Env;
-use crate::files::answer;
+use crate::files::{answer, is_it};
 use feather_common::files::{how, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
@@ -796,6 +796,13 @@ fn undo_knows_what_it_was() {
     assert_eq!(left(&back(ino(&one))), [("a".to_string(), GONE.to_string())]);
     assert!(!n.has("Photos/a"));
     assert_eq!((left(&back(ino(&two))), n.text("Photos/a").as_str()), (vec![], "two"));
+    // A file system that does not know the time of birth: nobody can say that it is the same one
+    n.delete("Photos", "", &["a"], true).1.unwrap();
+    assert_eq!(left(&back(b"0".to_vec())), [("a".to_string(), GONE.to_string())]);
+    let s = feather_common::kernel::stat_open(&fs::File::open(n.at("Photos/Recycle bin/a")).unwrap()).unwrap();
+    assert!(is_it(&s, s.id().to_string().as_bytes()) && !is_it(&s, b"0"));
+    let unknown = feather_common::kernel::Stat { born: (0, 0), ..s };
+    assert!(unknown.id() == 0 && !is_it(&unknown, b"0"));
 
     // As soon as nobody has it open any more, the next new thing gets its number on the disk. That one is not what was moved
     for (folder, x) in [(false, "x"), (true, "y")] {

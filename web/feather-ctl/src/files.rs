@@ -605,8 +605,15 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
 }
 
 /// Nothing has no mark
+/// Whether this is what somebody has noted. If the time of birth is not known, nobody can say so
+pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
+    s.id() != 0 && s.id().to_string().as_bytes() == noted
+}
+
+/// Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
-    d.stat(name).map_or(vec![], |s| s.mark())
+    static ANOTHER: AtomicUsize = AtomicUsize::new(0);
+    d.stat(name).map_or(vec![], |s| if s.id() != 0 { s.mark() } else { [s.mark(), ANOTHER.fetch_add(1, Relaxed).to_be_bytes().to_vec()].concat() })
 }
 
 /// Damaged means closed, as for the kernel
@@ -1307,7 +1314,7 @@ fn restore(root: &Dir, path: &[u8], home: &[u8], all: &[Name], sure: bool, t: &m
     for p in all.chunks(3) {
         let new = if p[1].is_empty() { &p[0] } else { &p[1] };
         // Something else may have this name by now
-        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| s.id().to_string().as_bytes() == p[2]);
+        let same = p[2].is_empty() || from.stat(&p[0]).is_ok_and(|s| is_it(&s, &p[2]));
         let r = if same { m.all((&from, path), &p[0], (&into, home), new, &mut used).map(drop) } else { Err(GONE.into()) };
         left(m.t, &mut asked, &p[0], r)?;
     }
