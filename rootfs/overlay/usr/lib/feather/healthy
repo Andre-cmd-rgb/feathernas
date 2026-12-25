@@ -51,5 +51,6 @@ if slot && ! /usr/lib/feather/boot-ctl good; then
 	fi
 fi
 date +%s > $run/healthy
+/usr/lib/feather/disks confirmed
 # Remembers the state of the versions while the disks are awake, so that nobody has to wake them for it later
 /usr/lib/feather/update status > /dev/null

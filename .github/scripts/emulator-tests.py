@@ -38,7 +38,7 @@ KINDS = [
     # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
     ("installer", r"boot/qts/|docs/install\.md$"),
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_tool\.py|serve_for_windows\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves)\.py|serve_for_windows\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
@@ -180,6 +180,16 @@ TESTS = {
     "begin_bad_disk": (369, "disks watch installer"),
     "bay_names": (420, "disks watch web settings"),
     "good_disk_pulled": (486, "disks watch web shares"),
+    "older_used_more": (800, "boot disks watch settings start"),
+    "newer_comes_late": (700, "boot disks watch settings start"),
+    "clock_of_2000": (800, "boot disks watch settings start"),
+    "twenty_starts": (1500, "boot disks watch settings start"),
+    "stays_protected": (700, "boot disks watch settings start"),
+    "newest_silent": (650, "boot disks watch settings start"),
+    "way_out_after_update": (600, "boot disks watch settings start"),
+    "out_during_update": (550, "boot disks watch settings start"),
+    "clock_at_start": (600, "boot disks watch settings start network"),
+    "clock_ahead": (550, "boot disks watch settings start"),
     "failed_alone": (463, "disks watch web shares"),
     "separate_pulled": (127, "disks watch shares"),
     "separate_dying": (900, "disks watch board settings"),

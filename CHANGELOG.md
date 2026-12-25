@@ -52,6 +52,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   at the next start or was just being filled. Now it is copied again.
 - **A file that only the other disk has stays readable.** If a disk could not store or read a place, and the other one came back after it was loose
   or missing, the good content could be lost on both. Now the NAS looks first, leaves such a disk as it is, and the page says step by step what to do.
+- **The newest files are in use, not the disk that was used more often,** when the two disks of a mirror were used without each other. It is the same one at
+  each start. The other one can only be erased from the page if everything on it is certainly on the disk in use as well.
 - **No repair over places that cannot be read.** If only one disk was in use and could not be read at an important place, the check at the start
   could delete files that were still on it. Now everything is opened for reading only, and the page says what to do.
 - **A disk that has stopped working** stays out until you decide, also after a restart. The page names it and offers to try it again or
