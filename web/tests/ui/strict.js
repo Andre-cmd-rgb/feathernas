@@ -6,6 +6,8 @@ async function test() {
 	const own = { own: true, from: 'x', access: { dad: 'read', robin: 'write' }, shut: {}, rules: {}, unknown: 0 };
 	const cut = e => e.scrollWidth > e.clientWidth, shown = (W, q) => [...W.document.querySelectorAll(q)].filter(e => e.checkVisibility());
 	const similar = n => Array.from({ length: n }, (_, i) => ['f', '2026-08-14 Holiday 000' + i + '.jpg', T0, 5e6]);
+	// Goes on as soon as it is so, at the latest after so many seconds
+	const until = async (yes, seconds) => { for (let i = 0; i < seconds * 5 && !yes(); i++) await wait(200); };
 	nas.live.arrays[0].work = null;
 	await wait(500);
 
@@ -19,16 +21,19 @@ async function test() {
 		const with2 = shown(W, '.file[role=option] b')[0].clientWidth; ok(with2 >= (w < 900 ? 160 : 200), name + 'also if a folder has rules of its own', with2); ok(line(), name + 'and a row is still one line'); const who = shown(W, '.file[role=option] .who')[0]; ok(/dad/.test(who.textContent) && who.getBoundingClientRect().width > 15, name + 'and that can be seen', who.textContent);
 		run('rowMenu(1, { clientX: 300, clientY: 200 })'); await wait(100); const title = shown(W, '.menu > b')[0]; ok(title && title.textContent === '2026-08-14 Holiday 0000.jpg' && !cut(title), name + 'the menu says the whole name of what it is about', title?.textContent);
 	}));
-	await one('dates', () => windows([744, 1280], async ({ W, nas, open }, name) => {
-		const t = new Date(); t.setDate(t.getDate() - 1); t.setHours(20, 48); nas.files = () => [head(), ['f', 'a.jpg', t / 1000, 5e6], { ok: true }]; await open('folders/Photos'); await wait(200);
-		// Fonts differ: 109 pixels are the widest of those that were tried
-		const e = shown(W, '.file[role=option] .when')[0]; ok(/^Yesterday, 20:48$/.test(e.textContent) && e.clientWidth >= 109, name + 'Yesterday, with the time, fits', [e.textContent, e.clientWidth]);
-	}));
-	await one('scale', () => windows([700, 744, 820, 900, 1024, 1200, 1280, 1366], async ({ W, nas, open }, name) => {
-		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, (_, i) => { const p = [0, 0, 0, 0, 50, 21 + (i > 700), 22]; return [p, p]; }).flat(); await open('disks'); await wait(2300);
-		const near = shown(W, '.scale > p').flatMap(p => { const r = [...p.children].filter(e => e.textContent).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); return [...x.getClientRects()]; }); return r.flatMap((a, i) => r.slice(i + 1).flatMap(b => a.flatMap(p => b.filter(q => p.top < q.bottom - 2 && q.top < p.bottom - 2 && p.left < q.right + 7 && q.left < p.right + 7).map(q => [p.left, p.right, q.left, q.right]))).concat(a.length > 1 ? ['two lines'] : [])); });
-		ok(shown(W, '.scale > p').length === 2 && /21 to 22/.test(shown(W, '.scale')[0].textContent) && !near.length, name + 'the numbers below the temperature do not touch', near);
-	}));
+	// At the same time, they do not need the keyboard
+	await Promise.all([
+		one('dates', () => windows([744, 1280], async ({ W, nas, open }, name) => {
+			const t = new Date(); t.setDate(t.getDate() - 1); t.setHours(20, 48); nas.files = () => [head(), ['f', 'a.jpg', t / 1000, 5e6], { ok: true }]; await open('folders/Photos'); await wait(200);
+			// Fonts differ: 109 pixels are the widest of those that were tried
+			const e = shown(W, '.file[role=option] .when')[0]; ok(/^Yesterday, 20:48$/.test(e.textContent) && e.clientWidth >= 109, name + 'Yesterday, with the time, fits', [e.textContent, e.clientWidth]);
+		})),
+		one('scale', () => windows([700, 744, 820, 900, 1024, 1200, 1280, 1366], async ({ W, nas, open }, name) => {
+			nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, (_, i) => { const p = [0, 0, 0, 0, 50, 21 + (i > 700), 22]; return [p, p]; }).flat(); await open('disks'); await wait(2300);
+			const near = shown(W, '.scale > p').flatMap(p => { const r = [...p.children].filter(e => e.textContent).map(e => { const x = W.document.createRange(); x.selectNodeContents(e); return [...x.getClientRects()]; }); return r.flatMap((a, i) => r.slice(i + 1).flatMap(b => a.flatMap(p => b.filter(q => p.top < q.bottom - 2 && q.top < p.bottom - 2 && p.left < q.right + 7 && q.left < p.right + 7).map(q => [p.left, p.right, q.left, q.right]))).concat(a.length > 1 ? ['two lines'] : [])); });
+			ok(shown(W, '.scale > p').length === 2 && /21 to 22/.test(shown(W, '.scale')[0].textContent) && !near.length, name + 'the numbers below the temperature do not touch', near);
+		})),
+	]);
 	await one('always the same', async () => {
 		nas.ms = 9e7; nas.day = Array.from({ length: 1440 }, () => [0, 0, 0, 0, 50, 31, 31]).flatMap(p => [p, p]); days.length = 0; dayAt = 0; await go('disks'); await wait(2500); const t = $('.scale').textContent; ok(/31 °C in 24 hours/.test(t) && !/31 to 31/.test(t), 'a temperature that was always the same is one number', t);
 	});
@@ -45,9 +50,10 @@ async function test() {
 		ok(D.documentElement.scrollWidth <= D.documentElement.clientWidth, name + 'nothing is wider than the window');
 	}));
 	await one('people, the place', () => windows([390, 744, 1280], async ({ W, nas, open }, name) => {
-		family(nas, 40, many); await wait(2300); await open('people'); const D = W.document, box = () => D.querySelector('.table'), row = n => [...D.querySelectorAll('tbody tr')].find(r => r.querySelector('b').textContent === n), y = n => Math.round(row(n).getBoundingClientRect().top - box().getBoundingClientRect().top), last = 'Rechnungen und Versicherungen 49', near = 'Rechnungen und Versicherungen 47';
+		family(nas, 40, many); await wait(2300); await open('people'); ok(W.document.documentElement.scrollHeight <= W.document.documentElement.clientHeight, name + 'only the table scrolls, not the page around it', [W.document.documentElement.scrollHeight, W.document.documentElement.clientHeight]); const D = W.document, box = () => D.querySelector('.table'), row = n => [...D.querySelectorAll('tbody tr')].find(r => r.querySelector('b').textContent === n), y = n => Math.round(row(n).getBoundingClientRect().top - box().getBoundingClientRect().top), last = 'Rechnungen und Versicherungen 49', near = 'Rechnungen und Versicherungen 47';
 		nas.says = a => { const [w, x] = a.split(' '); if (w === 'share' && x === 'access') { const f = nas.state.conf.shares.find(s => a.startsWith('share access ' + s.name + ' ')); f.access = Object.fromEntries(a.slice(('share access ' + f.name + ' ').length).split(' ').map(p => p.split('='))); } return { ok: true, text: '' }; };
 		box().scrollTop = 9999; box().scrollLeft = 9999; await wait(100); const [top, left, at] = [box().scrollTop, box().scrollLeft, y(last)], old = box();
+		row(last).querySelector('td:last-child button').click(); await wait(150); const now = () => [box().scrollTop, box().scrollLeft].join(), was0 = [top, left].join(), one = now(); D.querySelector('.menu').shut(); await wait(150); ok(old === box() && one === was0 && now() === was0, name + 'opening and closing the choices moves nothing', [was0, one, now()]);
 		row(last).querySelector('td:last-child button').click(); await wait(150); [...D.querySelectorAll('[role=option]')].find(o => o.textContent.startsWith('Can open')).click(); await wait(700);
 		ok(old !== box() && top > 200 && Math.abs(box().scrollTop - top) < 2 && box().scrollLeft === left && Math.abs(y(last) - at) < 2 && nas.state.conf.shares.at(-1).access.tv === 'read', name + 'after a choice in the last folder the table stays where it was', [box().scrollTop, top, box().scrollLeft, left]);
 		box().scrollTop = top - 60; await wait(50); const before = [y(near), box().scrollLeft], was = box(); nas.state.conf.shares.unshift({ ...nas.state.conf.shares[0], name: 'Another one' }); nas.live.rev += 'e'; await wait(2600);
@@ -63,18 +69,21 @@ async function test() {
 		}
 		ok(!bad.length, name + 'with the arrow keys one always sees all of the button', [bad.length, ...bad.slice(0, 3)]);
 	}));
-	await one('three people', () => windows([700, 744, 800, 820, 1280], async ({ W, nas, open }, name) => {
-		family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await open('people'); const e = W.document.querySelector('.table'); ok(e.scrollWidth <= e.clientWidth, name + 'three people fit', [e.scrollWidth, e.clientWidth]);
-	}));
-	await one('many folders', () => windows([700, 744, 900, 1280], async ({ W, nas, open }, name) => {
-		family(nas, 40, many); await wait(2300); await open('folders'); const l = shown(W, '.files > .top h1, .files > .top .seek, .files > .top button').map(e => e.getBoundingClientRect()), mid = l.map(r => (r.top + r.bottom) / 2); ok(l.length === 4 && Math.max(...mid) - Math.min(...mid) < 3 && l[0].height < 30 && l.every(r => r.right <= W.innerWidth), name + 'the title and the buttons are one line', mid);
-	}));
-	await one('settings', () => windows([320, 360, 390, 430], async ({ W, nas, open }, name) => {
-		nas.state.conf.release = 'v0.9.0'; nas.state.conf.other_version = '2026.11.30'; nas.state.update = { checked: 1798000000 }; nas.live.rev += 's'; await wait(2300); await open('settings');
-		// A word that is broken needs more lines than there are words
-		const bad = shown(W, '.part .grow > *').filter(e => { const x = W.document.createRange(), words = e.textContent.split(/[ -]/).length; x.selectNodeContents(e); return new Set([...x.getClientRects()].map(r => Math.round(r.top))).size > Math.max(1, Math.ceil(words * .7)); }).map(e => e.textContent); ok(!bad.length, name + 'no word is broken into pieces', bad);
-		ok(shown(W, '.part button').every(b => b.getBoundingClientRect().right <= W.innerWidth), name + 'and every button is on the screen');
-	}));
+	// At the same time, they do not need the keyboard
+	await Promise.all([
+		one('three people', () => windows([700, 744, 800, 820, 1280], async ({ W, nas, open }, name) => {
+			family(nas, 3, ['dad', 'robin', 'sam']); await wait(2300); await open('people'); const e = W.document.querySelector('.table'); ok(e.scrollWidth <= e.clientWidth, name + 'three people fit', [e.scrollWidth, e.clientWidth]);
+		})),
+		one('many folders', () => windows([700, 744, 900, 1280], async ({ W, nas, open }, name) => {
+			family(nas, 40, many); await wait(2300); await open('folders'); const l = shown(W, '.files > .top h1, .files > .top .seek, .files > .top button').map(e => e.getBoundingClientRect()), mid = l.map(r => (r.top + r.bottom) / 2); ok(l.length === 4 && Math.max(...mid) - Math.min(...mid) < 3 && l[0].height < 30 && l.every(r => r.right <= W.innerWidth), name + 'the title and the buttons are one line', mid);
+		})),
+		one('settings', () => windows([320, 360, 390, 430], async ({ W, nas, open }, name) => {
+			nas.state.conf.release = 'v0.9.0'; nas.state.conf.other_version = '2026.11.30'; nas.state.update = { checked: 1798000000 }; nas.live.rev += 's'; await wait(2300); await open('settings');
+			// A word that is broken needs more lines than there are words
+			const bad = shown(W, '.part .grow > *').filter(e => { const x = W.document.createRange(), words = e.textContent.split(/[ -]/).length; x.selectNodeContents(e); return new Set([...x.getClientRects()].map(r => Math.round(r.top))).size > Math.max(1, Math.ceil(words * .7)); }).map(e => e.textContent); ok(!bad.length, name + 'no word is broken into pieces', bad);
+			ok(shown(W, '.part button').every(b => b.getBoundingClientRect().right <= W.innerWidth), name + 'and every button is on the screen');
+		})),
+	]);
 	await one('old and new', async () => {
 		nas.state.conf.built = 1000; nas.state.update = { version: '2027.1.3.1', release: 'v0.9.1', notes: 'x', checked: 1 }; nas.live.rev += 'o'; await wait(2300); await go('settings'); ok(/New: v0\.9\.1/.test($('main').textContent) && !/look for an update/.test($('main').textContent), 'nobody is told to look for an update that is there already'); nas.state.update = {}; nas.live.rev += 'o'; await wait(2300); ok(/look for an update/.test($('main').textContent), 'but else one is');
 	});
@@ -84,7 +93,7 @@ async function test() {
 	});
 	const said = () => $('#toasts').textContent, clear = () => all('#toasts .toast').forEach(t => t.remove());
 	await one('silent', async () => {
-		await go('home'); clear(); nas.silent = true; await wait(21000); ok(/does not answer/.test(said()), 'a NAS that says nothing at all is noticed, and no old numbers are shown as if it was there', said()); nas.silent = false; await wait(20000); ok(!/does not answer/.test(said()), 'and when it is back, the page goes on', said());
+		await go('home'); clear(); nas.silent = true; await until(() => /does not answer/.test(said()), 21); ok(/does not answer/.test(said()), 'a NAS that says nothing at all is noticed, and no old numbers are shown as if it was there', said()); nas.silent = false; await until(() => !/does not answer/.test(said()), 20); ok(!/does not answer/.test(said()), 'and when it is back, the page goes on', said());
 	});
 	await one('a folder that did not come', async () => {
 		nas.files = () => [head(), ...similar(2), { ok: true }]; const real = nas.files; nas.files = (_, signal) => new Promise((_, no) => signal.addEventListener('abort', () => no(new DOMException('', 'AbortError')))); await go('folders'); await go('folders/Photos'); nas.away = true; await wait(3000); nas.files = real; nas.away = false; await wait(3000); ok(all('.file[role=option]').length === 2, 'a folder that was being read when the NAS went away is read again', $('main').innerText);
@@ -95,7 +104,7 @@ async function test() {
 	});
 	await one('asleep while it restarts', () => windows([1000], async ({ W, nas, run }, name) => {
 		const was = W.document, app = was.querySelector('#app'); run("leaving('The NAS restarts', '', true)"); await wait(4000); ok(W.document.contains(app) && /restarts/.test(app.textContent), name + 'as long as it is still there, the page waits');
-		let again = false; W.addEventListener('pagehide', () => { again = true; }); nas.out = true; await wait(8000); ok(again, name + 'a phone that has slept while the NAS restarted comes back by itself');
+		let again = false; W.addEventListener('pagehide', () => { again = true; }); nas.out = true; await until(() => again, 8); ok(again, name + 'a phone that has slept while the NAS restarted comes back by itself');
 	}));
 	await one('uploads that fail', async () => {
 		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200);
@@ -109,7 +118,7 @@ async function test() {
 	await one('power cut', async () => {
 		nas.files = () => [head(), ...similar(2), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest;
 		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} abort() {} send() { setTimeout(() => this.onerror(), 900); } }; nas.away = true; upload([{ dir: F.path, name: 'a.mp4', file: new File(['x'], 'a.mp4') }]).catch(() => {}); await wait(5000); nas.away = false; nas.silent = true; await wait(16000); ok(/Trying again/.test(said()), 'without power the page says so', said());
-		await nas.restart(100); nas.silent = false; await wait(20000); ok($('input[type=password]') && !/Trying again/.test(said()) && !document.body.matches('.away'), 'after it the sign-in does not say that the NAS does not answer', [said(), document.body.className]); window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
+		await nas.restart(100); nas.silent = false; await until(() => $('input[type=password]'), 20); await wait(300); ok($('input[type=password]') && !/Trying again/.test(said()) && !document.body.matches('.away'), 'after it the sign-in does not say that the NAS does not answer', [said(), document.body.className]); window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
 	});
 	await one('cancel', async () => {
 		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest, tokens = [];
@@ -120,6 +129,10 @@ async function test() {
 	await one('another month', async () => {
 		askTaken({ name: 'a.jpg', dir: F.path || [], file: new File(['x'], 'a.jpg', { lastModified: new Date(2024, 0, 18).getTime() }) }, 0, true); await wait(50); ok(/changed 18 Jan 2024/.test($('dialog').textContent), 'months have a capital letter', $('dialog').textContent); key('Escape'); await wait(50);
 	});
+	await one('a menu, the place', () => windows([390, 744, 1280], async ({ W, nas, open, run }, name) => {
+		nas.files = () => [head(), ...Array.from({ length: 200 }, (_, i) => ['f', 'IMG_' + (i + 1000) + '.jpg', T0, 5e6]), { ok: true }]; await open('folders/Photos'); await wait(300); const l = W.document.getElementById('files'); l.scrollTop = 99999; await wait(150); const top = l.scrollTop, at = [];
+		run('rowMenu(198, { clientX: 200, clientY: 300 })'); await wait(150); at.push(l.scrollTop); run('closeAll()'); await wait(150); at.push(l.scrollTop); run('newFolder()'); await wait(150); at.push(l.scrollTop); run('closeAll()'); await wait(150); at.push(l.scrollTop); ok(top > 1000 && at.every(x => Math.abs(x - top) < 2), name + 'nor does a menu or a window move the files behind it', [top, at]);
+	}));
 	await one('Tab in a menu', async () => {
 		await go('settings'); const you = $('.you'); you.focus(); you.click(); await wait(50); const kept = key('Tab'); await wait(50); ok(kept && !$('.menu') && document.activeElement === you, 'Tab closes a menu, and the keyboard is not lost', document.activeElement.tagName);
 	});
