@@ -298,7 +298,8 @@ class Lab:
             self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
         elif how == "tunnel":
             self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; (sleep 3; ip route add 192.168.77.20 dev wg0) > /dev/null 2>&1 < /dev/null &")
-            time.sleep(6)
+            # From now on nobody at the PC gets an answer from the NAS over the cable, and that is how we know that it is done
+            T.check(self.n.wait(lambda: self.n.ssh("echo here", seconds=30) != "here", 90, 1), "the hole for the file server is not there")
 
     def add(self):
         t = self.world.sh("base64 -w0 /run/leaktest.torrent")
