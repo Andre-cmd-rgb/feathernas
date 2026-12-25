@@ -30,7 +30,7 @@ bad=0
 echo '<pre id="o"></pre><script>o.textContent = "frame " + (1280 - innerWidth) + " " + (800 - innerHeight) + " end"</script>' > "$t/frame.html"
 dump "$t/frame.html" "$t/dom" 1000 --user-data-dir="$(win "$t/profile-frame")" --window-size=1280,800 || { echo "FAILED: the browser does not start"; exit 1; }
 read -r _ across down _ < <(grep -o 'frame [0-9]* [0-9]* end' "$t/dom")
-for test in ${TEST:-parts files careful restart looks past bars pages strict}; do
+for test in ${TEST:-parts files careful restart looks past bars pages strict silent}; do
 	page "$test" hidden > "$t/$test.html"
 	for size in 1280,800 500,740 2560,1440; do
 		dump "$t/$test.html" "$t/dom" 180000 --user-data-dir="$(win "$t/profile-$size")" --window-size="$((${size%,*} + across)),$((${size#*,} + down))" || { echo "FAILED: the browser does not start"; exit 1; }
