@@ -8,9 +8,10 @@
 #      python   pyflakes finds no mistakes
 #      boot     boot/tests, as far as they need no files from a NAS of your own
 #      tool     the C programs of the image: compiler warnings, tests/test_tool.py
+#      halves   the decisions about the two halves of a mirror, in every order of events (tests/test_halves.py)
 #      web      the tests of the web page and its helper
 # What cannot run here gives a line "NOT TESTED: ..." with the reason. That is no failure, but the end repeats it.
-# Packages on Debian 13: shellcheck pyflakes3 gcc fdisk dosfstools curl, and Rust for "web".
+# Packages on Debian 13: shellcheck pyflakes3 gcc fdisk dosfstools busybox curl, and Rust for "web".
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo" || exit
@@ -92,6 +93,11 @@ check_tool() {
 	python3 tests/test_tool.py "$tar" || bad "tests/test_tool.py"
 }
 
+check_halves() { # STEPS=5: more orders of events, some minutes
+	command -v busybox > /dev/null || { not_tested "tests/test_halves.py, BusyBox is missing"; return; }
+	python3 tests/test_halves.py ${STEPS:-} || bad "tests/test_halves.py"
+}
+
 check_web() {
 	command -v cargo > /dev/null || { not_tested "web page and helper, Rust is missing"; return; }
 	local log
@@ -102,11 +108,11 @@ check_web() {
 	rm -f "$log"
 }
 
-[ $# -gt 0 ] || set -- files shell python boot tool web
+[ $# -gt 0 ] || set -- files shell python boot tool halves web
 for part; do
 	case $part in
-	files | shell | python | boot | tool | web) echo "== $part"; "check_$part" ;;
-	*) sed -n '3,14s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+	files | shell | python | boot | tool | halves | web) echo "== $part"; "check_$part" ;;
+	*) sed -n '3,15s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 	esac
 done
 echo

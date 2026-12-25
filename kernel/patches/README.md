@@ -43,7 +43,8 @@ NAS looked at it.
 | 33 | FAT does not take a folder that cannot be read for a deleted one, and frees nothing on a file system that is only read |
 | 34 | a write to a device that `blockdev --setro` has set read-only is refused. Linux only gives a warning |
 
-`crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
+`crypto` and `dataplane` are independent of each other and can be left out one by one. So can `shares`, but its last two patches need
+`dataplane` before them.
 
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured
 numbers are in [docs/measurements.md](../../docs/measurements.md).
