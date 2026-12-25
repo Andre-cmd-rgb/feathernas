@@ -2083,7 +2083,8 @@ const addFolder = () => dialog('Add a folder', shut => {
 
 // --- Uploading ---
 
-const up = { list: [], xhr: null, stopped: false };
+// `mine`: the names that this page is sending or has sent, and when that was done
+const up = { list: [], xhr: null, stopped: false, mine: new Map() };
 addEventListener('beforeunload', e => { if (up.xhr) e.preventDefault(); });
 
 // What to do with a name that is taken. Closing the window means: leave all of it
@@ -2107,7 +2108,7 @@ async function upload(items, at = begin()) {
     items = items.filter(x => !why(x));
   }
   if (!items.length) return;
-  const dirs = new Map();
+  const dirs = new Map(), began = performance.now();
   for (const x of items) {
     const k = x.dir.join('/');
     if (!dirs.has(k)) dirs.set(k, []);
@@ -2138,12 +2139,12 @@ async function upload(items, at = begin()) {
       if (same) how = now;
     } else x.how = how;
   }
-  // Two of them can have the same name for the NAS, in other capitals. The second must not take the place of the first
-  const mine = new Set();
+  // Two of them can have the same name for the NAS, also in other capitals, or one is still on its way from before. The question was
+  // about another file, so the second must not take the place of the first
   for (const x of items) if (x.how !== 'skip') {
-    const k = [...x.dir, x.name].join('/').toLowerCase();
-    if (mine.has(k)) x.how = 'both';
-    mine.add(k);
+    x.key = [...x.dir, x.name].join('/').toLowerCase();
+    if (up.mine.get(x.key) >= began) x.how = 'both';
+    up.mine.set(x.key, Infinity);
     up.list.push(x);
   }
   if (up.xhr || !up.list.length) return;
@@ -2159,9 +2160,11 @@ async function upload(items, at = begin()) {
       const whole = all(), at = done + sent, t = (Date.now() - start) / 1000, more = up.list.length;
       b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
     });
+    up.mine.set(x.key, performance.now());
     if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
   const rest = up.list.length;
+  for (const x of up.list) up.mine.delete(x.key);
   up.list = [];
   up.xhr = null;
   b.end();
