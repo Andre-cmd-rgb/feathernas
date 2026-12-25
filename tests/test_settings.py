@@ -351,7 +351,7 @@ def two_disks():
             n.bays("sda")
             check("only the disk with the older ones", (n.restart(), n.text("etc/feather/value")), ("loaded", "older"))
             n.bays("sda", "sdb")
-            check("  the newer one comes late: it stays, with a message", (n.set("changed"), "came late" in n.text("run/feather/alerts/settings-late"), values(n, "sda", "sdb")), (1, True, [b"older", b"newer"]))
+            check("  the newer one comes late: it stays, with a message", (n.set("changed"), "came late" in n.text("run/feather/alerts/settings-late"), values(n, "sda", "sdb")), (1, True, [b"changed", b"newer"]))
         check("each disk was used alone: the last change wins", (n.restart(), n.text("etc/feather/value"), n.text("run/feather/alerts/settings-late")), ("loaded", "newer", ""))
         check("  both have it, and the page says so", (n.run("save"), values(n, "sda", "sdb"), NOTE in notes(n)), (0, [b"newer"] * 2, True))
         check("  also after a restart", (n.restart(), NOTE in notes(n)), ("loaded", True))
@@ -381,12 +381,88 @@ def two_disks():
     n.set("four")
     n.bays("sda", "sdb")
     check("  for two, while the NAS was running", (n.set("five"), values(n, "sda", "sdb"), notes(n)), (0, [b"five"] * 2, ""))
+    for i in range(12):                                 # also over many restarts: it has nothing that the others do not know
+        n.bays("sda")
+        assert n.restart() == "loaded"
+        n.set("more %d" % i)
+    n.bays("sda", "sdb")
+    check("  for twelve starts", (n.restart(), n.run("save"), values(n, "sda", "sdb"), notes(n), n.read("etc/feather/stored-before")), ("loaded", 0, [b"more 11"] * 2, "", None))
     n.close()
     n = ready("qts", 2)                                 # cannot be read back, although it is there
     n.power(bad=["sda", "sdb"])
     n.set("two")
     n.power()
     check("after a failed save the next one works", (n.set("three"), values(n, "sda", "sdb"), n.text("run/feather/alerts/settings")), (0, [b"three"] * 2, ""))
+    n.close()
+
+
+def facts():
+    """What a disk knows about failures is not lost when the settings of the other one win. What was settled does not come back"""
+    refused, dead, note = "1798150000\n", "SERIAL9 1798140000\n", "Files may be missing.\n"
+
+    def apart(late):
+        """Both have the same. Then sdb is used alone and fails, and sda is used alone after that"""
+        n = ready("qts", 2)
+        n.set("two")
+        n.bays("sdb")
+        n.restart()
+        n.write("etc/feather/disks-refused", refused)
+        n.write("etc/feather/failed-disks", dead)
+        n.write("etc/feather/notes/repaired", note)
+        n.set("on sdb")
+        n.bays("sda")
+        n.restart()
+        assert n.text("etc/feather/failed-disks") == ""
+        n.write("etc/feather/failed-disks", "SERIAL1 1798160000\n")
+        time.sleep(1.1)                                 # its number is the time
+        n.set("on sda")
+        n.set("last")
+        n.bays("sda", "sdb")
+        if not late:
+            assert n.restart() == "loaded"
+        return n
+
+    got = lambda n: (n.text("etc/feather/value"), n.text("etc/feather/disks-refused"), sorted(n.text("etc/feather/failed-disks").split(chr(10))), n.text("etc/feather/notes/repaired"))
+    want = "last", refused.strip(), ["SERIAL1 1798160000", "SERIAL9 1798140000"], note.strip()
+    for late in False, True:
+        n = apart(late)
+        check("facts about failures are taken over" + (", from a disk that comes later" if late else ""), (n.run("save"), got(n)), (0, want))
+        check("  the page can read them", {os.stat(f"{n.t}/etc/feather/{f}").st_mode & 0o55 for f in ("notes", "notes/repaired", "notes/settings-sdb")}, {0o55, 0o44})
+        n.run("save")
+        check("  and are there after a restart", (n.restart(), got(n)), ("loaded", want))
+        n.close()
+    base = apart(False)
+    for k in 1, 2:
+        for how in HOW:
+            n = base.copy()
+            n.power(k, how)
+            check(f"facts: cut at write {k} ({how})", n.run("save"), "off")
+            n.restart()
+            n.run("save")
+            check("  nothing is lost", got(n), want)
+            n.close()
+    base.close()
+    # An older state of the same settings brings back nothing that a person has settled since
+    n = ready("qts", 2)
+    n.write("etc/feather/disks-refused", refused)
+    n.write("etc/feather/failed-disks", dead)
+    n.set("two")
+    n.bays("sda")
+    for f in "disks-refused", "failed-disks":
+        os.remove(f"{n.t}/etc/feather/{f}")
+    n.set("settled")
+    n.bays("sda", "sdb")
+    check("what is settled stays settled", (n.restart(), n.run("save"), n.text("etc/feather/disks-refused"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, "", "", None))
+    n.close()
+    # This start has the older settings, the newer ones come late, and then a disk fails
+    n = ready("qts", 2)
+    n.set("two")
+    n.bays("sda")
+    n.restart()
+    n.put("sdb", 0, block(int(time.time()) // 2 * 2 + 1000, dict(ADMIN, **{"etc/feather/value": b"newer"})))
+    n.bays("sda", "sdb")
+    n.write("etc/feather/failed-disks", dead)
+    check("a failure while newer settings wait for the restart", (n.run("save"), n.restart(), n.text("etc/feather/value"), n.run("save"), n.text("etc/feather/failed-disks")), (1, "loaded", "newer", 0, dead.strip()))
     n.close()
 
 
@@ -549,7 +625,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (cuts, forget, two_disks, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (cuts, forget, two_disks, facts, newer_version, where_it_looks, newest, lost, refused) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

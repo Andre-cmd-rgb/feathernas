@@ -391,7 +391,7 @@ def first_button(s):
         files["etc/feather/setup-done"] = (b"", 0o644)
         files["etc/feather/admin"] = (saved["etc/feather/admin"], 0o644)  # the page is not root and has to read it
         files["root/.ssh/authorized_keys"] = (s.pub, 0o600)
-        d.make_area(s.image, "a", settings_block(files, 9, mark()))
+        d.make_area(s.image, "a", settings_block(files, int(time.time()) + 1000, mark()))  # above what is there already
         for x in ("INFO_a", "INFO_b"):
             d.write(emu.L["AREA_LBA"] + emu.L[x], bytes(512))
     n.start(disks=[a, b])
@@ -837,11 +837,12 @@ def extra_disk(s):
     check(n.ended() == "off", "did not switch off")
     check(before == (c.digest(), u.digest()), "an extra disk was changed")
     n.usb = []
-    # The same data area without any settings: only offered, not used, until somebody adopts it
+    # The same data area in another NAS, which has its own settings: only offered, not used, until somebody adopts it. (In the same NAS its settings
+    # would be found on the disks, and it would simply go on)
     n = s.fresh("adopt")
     n.seed_flash(s.seed())
     before = a.digest(), b.digest()
-    n.start(image=s.image, settings="flash", disks=[a, b])
+    n.start(image=s.image, settings="flash", disks=[a, b], mac=emu.OTHER_MAC)
     s.up()
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     check([x["state"] for x in d["disks"]] == ["feather", "feather"] and d["data"] == "none", f"{d}")
@@ -849,7 +850,7 @@ def extra_disk(s):
     n.ssh("poweroff")
     n.ended()
     check(before == (a.digest(), b.digest()), "a featherNAS disk was changed without being asked")
-    n.start(image=s.image, settings="flash", disks=[a, b])
+    n.start(image=s.image, settings="flash", disks=[a, b], mac=emu.OTHER_MAC)
     s.up()
     n.sh(f"/usr/lib/feather/disks adopt {uuid}", seconds=300)
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "adopt")
