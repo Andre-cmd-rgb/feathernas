@@ -4,8 +4,8 @@ async function test() {
 	const paths = (id, cls = ':not(.area)') => all(`#${id} path${cls}`).map(p => p.getAttribute('d'));
 	const points = d => d.replace('Z', '').split(/[ML]/).slice(1).map(x => x.trim().split(' ').map(Number));
 	const line = (id = 'net', n = 0) => points(paths(id)[n] || ''), box = () => $('#net').clientWidth;
-	// From one end to the other, without a hole
-	const full = l => { const step = (box() - 12) / (l.length - 1); return l.length > 2 && l[0][0] < 4 + step && l.at(-1)[0] > box() - 14 - step && l.every(([x], i) => !i || (x > l[i - 1][0] && x - l[i - 1][0] < Math.max(6, 3 * step))); };
+	// From one end to the other, without a hole. The numbers have 32 pixels beside it
+	const full = l => { const step = (box() - 44) / (l.length - 1); return l.length > 2 && l[0][0] >= 32 && l[0][0] < 36 + step && l.at(-1)[0] > box() - 14 - step && l.every(([x], i) => !i || (x > l[i - 1][0] && x - l[i - 1][0] < Math.max(6, 3 * step))); };
 	const top = id => Math.max(...all(`#${id} .much`).map(t => parseFloat(t.textContent)));
 	// A ring opens its curve
 	const curve = async k => { $('#ring-' + k).focus(); $('#ring-' + k).click(); await wait(150); }, shut = async () => { key('Escape'); await wait(80); };
@@ -32,7 +32,7 @@ async function test() {
 		ok(line().length >= 1438 && full(line()), 'a whole day', [line().length, line()[0], line().at(-1)]); ok(top('net') === 120, 'a short copy counts with its highest speed', top('net'));
 		const high = points(paths('net', '.high')[0]), peak = Math.min(...high.map(p => p[1])), mean = Math.min(...line().map(p => p[1])); ok(peak < mean - 20, 'and can be seen above the mean', [peak, mean]);
 		ok(/^\d\d:00$/.test(all('#net text[text-anchor=middle]')[0]?.textContent), 'the hours of the clock', all('#net text').map(t => t.textContent)); await curve('cpu'); ok(paths('cpu').length === 2 && $('#range-cpu-86400').checked, 'nothing is drawn where nothing is known', paths('cpu').length); await shut();
-		const r = $('#net').getBoundingClientRect(); $('#net').dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + (r.width - 12) * 1141 / 1440 })); ok(/\d\d:\d\d/.test($('#net .tip').textContent) && /up to 111 MB\/s/.test($('#net .tip').textContent), 'the mouse tells the time, the mean and the highest', $('#net .tip').textContent);
+		const r = $('#net').getBoundingClientRect(); $('#net').dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 32 + (r.width - 44) * 1141 / 1440 })); ok(/\d\d:\d\d/.test($('#net .tip').textContent) && /up to 111 MB\/s/.test($('#net .tip').textContent), 'the mouse tells the time, the mean and the highest', $('#net .tip').textContent);
 		$('#net').dispatchEvent(new PointerEvent('pointerleave')); await wait(2500); ok(asked.slice(before).filter(p => p === 'past/day').length === 1, 'not again before a minute is over'); nas.ms += 7e4; await wait(2500); ok(asked.slice(before).filter(p => p === 'past/day').length === 2, 'then once more', asked.slice(before));
 		choose('net', '10 minutes');
 	});

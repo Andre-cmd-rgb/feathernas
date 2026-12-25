@@ -62,7 +62,7 @@ fn pack(text: &str, to: &Path) -> String {
     let mut gz = vec![];
     zopfli::compress(zopfli::Options::default(), zopfli::Format::Gzip, text.as_bytes(), &mut gz).unwrap();
     fs::write(to, &gz).unwrap();
-    format!("\"{}\"", Sha256::digest(&gz)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("\"{}\"", name_of(&gz))
 }
 
 /// The scripts that are loaded later: the name, what the styles are called in it, and its files. The styles are `NAME.css`.
@@ -71,6 +71,14 @@ const MORE: [(&str, &str, &[&str]); 2] = [
     ("downloads", "SECOND", &["seal.js", "vpnfile.js", "downloads.js"]),
     ("viewer", "VIEWER", &["viewer.js"]),
 ];
+
+/// The fonts in `ui/fonts`. The page is the same on every device with them, and also without the internet
+const FONTS: [&str; 2] = ["geist", "mono"];
+
+/// The beginning of what a file is called by: its content
+fn name_of(content: &[u8]) -> String {
+    Sha256::digest(content)[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// One of them, with its styles as a text in it
 fn script(name: &str, styles: &str, files: &[&str]) -> String {
@@ -88,7 +96,7 @@ fn script(name: &str, styles: &str, files: &[&str]) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=ui");
-    let css = tight(&slim(&read("app.css"), "/*"));
+    let mut css = tight(&slim(&read("app.css"), "/*"));
     assert!(!css.contains("*/"), "each line of a comment in app.css begins with /*, or the rule after it is lost");
     let mut js = slim(&read("app.js"), "//");
     let html = slim(&read("index.html"), "<!--");
@@ -99,20 +107,31 @@ fn main() {
     let (mut hashes, mut list) = (String::new(), String::from("&["));
     for (name, styles, files) in MORE {
         let text = script(name, styles, files);
-        let content: String = Sha256::digest(text.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
-        let (before, after) = (format!("/{name}-@MORE@.js"), format!("/{name}-{content}.js"));
+        let (before, after) = (format!("/{name}-@MORE@.js"), format!("/{name}-{}.js", name_of(text.as_bytes())));
         assert_eq!(js.matches(&before).count(), 1, "app.js has to name {before} once");
         js = js.replace(&before, &after);
         hashes += &format!(" 'sha256-{}'", hash(&text));
         let tag = pack(&text, &out.join(format!("{name}.gz")));
         list += &format!("(include_bytes!(\"{name}.gz\"), {tag:?}, {after:?}), ");
     }
+    let mut html = html;
+    for name in FONTS {
+        let font = fs::read(format!("ui/fonts/{name}.woff2")).unwrap();
+        let (before, content) = (format!("/{name}-@FONT@.woff2"), name_of(&font));
+        let after = format!("/{name}-{content}.woff2");
+        assert_eq!(css.matches(&before).count(), 1, "app.css has to name {before} once");
+        css = css.replace(&before, &after);
+        html = html.replace(&before, &after);
+        fs::write(out.join(format!("{name}.woff2")), &font).unwrap();
+        list += &format!("(include_bytes!(\"{name}.woff2\"), {:?}, {after:?}), ", format!("\"{content}\""));
+    }
     fs::write(out.join("more.rs"), list + "]").unwrap();
+    assert!(!css.contains("@FONT@") && !html.contains("@FONT@"));
     assert!(!js.contains("@MORE@") && !css.contains("</") && !js.contains("</"), "this would end the tag early");
 
-    // Pictures and videos may only come from the NAS. The page shows nothing from anywhere else
+    // Pictures, videos and fonts may only come from the NAS. The page shows nothing from anywhere else
     let policy = format!(
-        "default-src 'none'; script-src 'sha256-{}'{hashes}; style-src 'sha256-{}'; connect-src 'self'; img-src 'self' data:; media-src 'self'; \
+        "default-src 'none'; script-src 'sha256-{}'{hashes}; style-src 'sha256-{}'; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types second",
         hash(&js),
         hash(&css)

@@ -5,8 +5,8 @@ use feather_common::settings;
 
 /// Look, page and ETag. They only differ in the first lines, but this way nothing has to be put together here
 const PAGES: &[(&str, &[u8], &str)] = include!(concat!(env!("OUT_DIR"), "/pages.rs"));
-/// The scripts of the page Downloads and of the viewer, each with its ETag and its name. The page asks for one of them when
-/// somebody needs it for the first time
+/// The scripts of the page Downloads and of the viewer, and the fonts, each with its ETag and its name. The page asks for one of
+/// them when somebody needs it for the first time
 const MORE: &[(&[u8], &str, &str)] = include!(concat!(env!("OUT_DIR"), "/more.rs"));
 /// Content-Security-Policy with the hashes of our three scripts and one style sheet
 const POLICY: &str = include_str!(concat!(env!("OUT_DIR"), "/policy.txt"));
@@ -26,13 +26,17 @@ pub fn answer(r: &Request, look: Option<&str>) -> Response {
     Response { status: 200, kind: "text/html; charset=utf-8", headers, body: (*page).into(), ..Default::default() }
 }
 
-/// `/downloads-CONTENT.js` and `/viewer-CONTENT.js`, `None` for the name of another version. There is nothing secret in them, so like
-/// the page they need no session
+/// `/downloads-CONTENT.js`, `/viewer-CONTENT.js` and the fonts, `None` for the name of another version. There is nothing secret in
+/// them, so like the page they need no session
 pub fn second(r: &Request) -> Option<Response> {
     let (body, etag, _) = *MORE.iter().find(|m| r.path == m.2)?;
     let headers = format!("ETag: {etag}\r\nCache-Control: max-age=31536000, immutable\r\n");
     if r.known.as_deref() == Some(etag) {
         return Some(Response { status: 304, headers, ..Default::default() });
+    }
+    // They are packed already
+    if r.path.ends_with(".woff2") {
+        return Some(Response { status: 200, kind: "font/woff2", headers, body: body.into(), ..Default::default() });
     }
     let headers = headers + "Content-Encoding: gzip\r\n";
     Some(Response { status: 200, kind: "text/javascript; charset=utf-8", headers, body: body.into(), ..Default::default() })
@@ -128,10 +132,10 @@ mod tests {
     fn scripts_for_later() {
         // The page, Downloads, the viewer and the styles
         assert_eq!(POLICY.matches("'sha256-").count(), 4);
-        assert!(POLICY.contains("; connect-src 'self'; img-src 'self' data:; media-src 'self'; base-uri 'none'; "), "{POLICY}");
+        assert!(POLICY.contains("; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; base-uri 'none'; "), "{POLICY}");
         assert!(POLICY.starts_with("default-src 'none'; ") && POLICY.ends_with("trusted-types second"));
         let ask = |path: &str, known: Option<&str>| second(&Request { path: path.into(), known: known.map(Into::into), ..Default::default() });
-        assert_eq!(MORE.len(), 2);
+        assert_eq!(MORE.len(), 4);
         for (n, start) in ["/downloads-", "/viewer-"].iter().enumerate() {
             let (body, etag, name) = MORE[n];
             assert!(name.starts_with(start) && include_str!("../ui/app.js").contains(&format!("'{start}@MORE@.js'")), "{name}");
@@ -143,6 +147,17 @@ mod tests {
             assert_eq!((a.status, a.body.len()), (304, 0));
             // The name of another version gets nothing, never this one
             assert!(ask(&format!("{start}0000000000000000.js"), None).is_none() && ask(&start.replace('-', ".js"), None).is_none());
+        }
+    }
+
+    #[test]
+    fn fonts() {
+        for (body, etag, name) in &MORE[2..] {
+            let ask = |known: Option<&str>| second(&Request { path: (*name).into(), known: known.map(Into::into), ..Default::default() }).unwrap();
+            let a = ask(None);
+            assert_eq!((a.status, a.kind, &a.body[..4]), (200, "font/woff2", &b"wOF2"[..]));
+            assert!(!a.headers.contains("gzip") && body.len() < 24_000, "{name} has {}", body.len());
+            assert_eq!(ask(Some(etag)).status, 304);
         }
     }
 

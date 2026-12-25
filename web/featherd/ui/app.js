@@ -717,7 +717,7 @@ const run = () => {
   lens?.();
 };
 
-const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' }, s('rect', { width: 32, height: 32, rx: 8 }),
+const logo = () => s('svg', { class: 'logo', viewBox: '0 0 32 32', 'aria-hidden': 'true' },
   s('path', { d: 'M8 25L20 11M10 22c-1-8 4-15 15-16 0 11-6 17-14 16', fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
 const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href }, logo(), h('span', {}, name), me.demo && h('span', { class: 'tag' }, 'Demo'));
 // Whoever is signed in comes first
@@ -920,7 +920,7 @@ const speed = b => (b < 5e4 ? '0' : b < 9.95e6 ? (b / 1e6).toFixed(1) : num(b / 
 // Colours that run from one into another. CSS cannot make them for a line, so they are here once and take the tokens
 const stops = (a, b) => [s('stop', { offset: 0, class: a }), s('stop', { offset: 1, class: b })];
 const blend = (id, a, b, down) => s('linearGradient', { id, x1: 0, y1: 0, x2: down ? 0 : 1, y2: 1 }, stops(a, b));
-document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1)));
+document.body.append(s('svg', { class: 'blends', width: 0, height: 0, 'aria-hidden': 'true' }, blend('arc', 'g2', 'g1'), blend('a1', 'd1', 'off', 1), blend('a2', 'u1', 'off', 1), blend('shell', 'm1', 'm2', 1), blend('rim', 'm3', 'm4')));
 
 // A value as a ring, and what belongs to it. A press opens its curve. `read` returns { text, unit, share, hot, more, lines }: in the
 // middle, how far round from 0 to 1, a second part behind it, and two lines beside it. `limit`: from there on it is too much
@@ -1041,7 +1041,7 @@ function home() {
     tick.push(() => { const v = flow.at(-1)?.[k]; n.textContent = v == null ? '–' : speed(v).split(' ')[0]; });
     return h('p', {}, h('span', {}, h('i', { class: key }), name), h('b', { class: 'num' }, n, h('small', {}, 'MB/s')));
   });
-  const net = plot('net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], { high: p => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= p) || Math.ceil(p / 1e8) * 1e8, tag: v => String(v / 1e6), unit: ' MB/s' });
+  const net = plot('net', 'Network speed', [['tx', 'To your PC', speed], ['rx', 'To the NAS', speed]], { high: p => [4e6, 8e6, 20e6, 40e6, 80e6, 120e6, 200e6, 400e6].find(t => t >= p) || Math.ceil(p / 1e8) * 1e8, tag: v => String(v / 1e6), unit: '' });
   tick.push(net.draw);
   return [top, list, h('div', { class: 'two home' },
     h('section', { class: 'card flow' }, h('div', { class: 'head' }, h('h2', {}, 'Network'), segments('range-net', 'How far back', RANGES, range, reachBack)), h('div', { class: 'speeds' }, speeds), net),
@@ -1051,17 +1051,17 @@ function home() {
         if (!live?.cpu) return null;
         const all = flow.filter(f => f.cpu != null).map(f => f.cpu), now = calm();
         return { text: whole(now), unit: '%', share: now, lines: ['Average ' + cent(all.reduce((a, b) => a + b, 0) / (all.length || 1)), 'in 10 minutes'] };
-      }, { high: above([.2, .5, .8, 1]), tag: whole, unit: ' %', say: cent, mean: 13000 }),
+      }, { high: above([.2, .5, .8, 1]), tag: whole, unit: '%', say: cent, mean: 13000 }),
       ring('mem', 'Memory', () => {
         const [used, all, files] = live?.memory || [];
         // What programs do not need keeps files that were read. Without this, memory looks unused
         return all && { text: whole(used / all), unit: '%', share: used / all, more: files && files / all, lines: files ? [mb(used) + ' programs', mb(files) + ' recent files'] : [mb(used) + ' of ' + mb(all)] };
-      }, { high: above([.3, .5, .8, 1]), tag: whole, unit: ' %', say: cent }),
+      }, { high: above([.3, .5, .8, 1]), tag: whole, unit: '%', say: cent }),
       ring('chip', 'Temperature', () => {
         if (!live?.chip) return null;
         const d = inside().filter(d => d.health?.temp), fan = !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) && 'Look at the fan';
         return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: fan ? [d.length ? 'Disks ' + and(d.map(x => x.health.temp + '°')) : 'Processor', fan] : d.length ? d.map(x => bayName(x) + ': ' + x.health.temp + '°') : ['Processor'] };
-      }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: ' °C', say: degrees }, 80 / 90)),
+      }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: '°', say: degrees }, 80 / 90)),
     h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
       shares().length ? h('div', { class: 'list first' }, shares().map((f, n) => h('div', { class: 'file' }, pic('folders', 'fold'), h('a', { class: 'go', id: 'folder-' + n, href: hashOf([f.name]) }, h('b', {}, f.name)),
         h('small', { class: 'where' }, road([f.name]), copyRoad(f.name, 'copy-' + n)), h('small', { class: 'who' }, whoOpens(f)))))
@@ -1080,8 +1080,8 @@ function stored() {
     bar.set(all ? used / all * 100 : 0).classList.toggle('hot', used / all > .9);
   });
   put(how, { class: 'safe' + (safe ? ' yes' : '') }, [safe ? pic('shield') : icon(a?.working < a?.places ? 'warn' : 'info', '1.15rem'), h('span', {}, layout(conf?.scan || {}))]);
-  return h('section', { class: 'card storage' }, h('div', { class: 'head' }, h('h2', {}, 'Storage'), h('a', { class: 'forth', href: '#disks' }, 'Disks', pic('next'))), scene(),
-    h('div', { class: 'store' }, much, of), bar, how, work);
+  return h('section', { class: 'card storage' }, h('div', { class: 'head' }, h('h2', {}, 'Storage'), h('a', { class: 'forth', href: '#disks' }, 'Disks', pic('next'))),
+    h('div', { class: 'store' }, much, of), bar, how, work, scene());
 }
 
 // Names and values that follow the live numbers. What the NAS does not know is not there
@@ -1111,7 +1111,10 @@ function scene(lights) {
       lamp(lights || (redLight() ? 'bad' : 'good'), 18.5, 24, 2.3), lamp(lights || (live?.net?.link === 0 ? 'off' : 'good'), 18.5, 34, 2.3),
       s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
   });
-  return h('div', { class: 'scene' }, box);
+  // It stands in a landscape, with the sun or the moon behind the hills
+  const hill = (c, d) => s('path', { class: c, d: d + 'V120H0z' });
+  return h('div', { class: 'scene' }, s('svg', { class: 'land', viewBox: '0 0 340 120', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    hill('far', 'M0 52C34 30 66 26 104 46s74 30 122 8 78-32 114-14'), hill('mid', 'M0 82c46-26 88-18 132-2s88 10 124-8 56-14 84-8'), hill('near', 'M0 106c56-14 118-18 176-12s112 6 164-4')), box);
 }
 
 // How far back the graphs go, in seconds. All of them the same
@@ -1129,7 +1132,7 @@ function reachBack(v) {
 // is shown, `high` gets the greatest value. `tag` writes a number at the side. `mean`: each point is the mean of so many ms around it
 function plot(id, label, lines, { low = 0, high, tag, unit, mean }) {
   const svg = s('svg', { role: 'img' }), tip = h('div', { class: 'tip', hidden: true }), box = h('div', { id, class: 'plot' }, svg, tip);
-  const R = 12, T = 20, B = 25;
+  const L = 32, R = 12, T = 8, B = 25;
   let aim = null;
   const around = (list, k) => { let a = 0, b = 0, sum = 0, n = 0; return list.map(f => {
     for (; b < list.length && list[b].at <= f.at + mean; b++) if (list[b][k] != null) { sum += list[b][k]; n++; }
@@ -1146,7 +1149,7 @@ function plot(id, label, lines, { low = 0, high, tag, unit, mean }) {
     if (mean && !day) seen = around(seen, lines[0][0]);
     box.seen = seen;
     const most = high(Math.max(low, ...seen.flatMap(f => lines.map(l => (f.top || f)[l[0]] ?? low))));
-    const at = ago => (W - R) * (1 - ago / range), x = f => at((end - f.at) / 1000), y = v => T + (H - T - B) * (1 - (Math.max(low, v) - low) / (most - low)), floor = y(low);
+    const at = ago => L + (W - L - R) * (1 - ago / range), x = f => at((end - f.at) / 1000), y = v => T + (H - T - B) * (1 - (Math.max(low, v) - low) / (most - low)), floor = y(low);
     const go = (points, v) => points.map((f, i) => (i ? 'L' : 'M') + x(f).toFixed(1) + ' ' + y(v(f)).toFixed(1)).join('');
     const drawn = [], lights = [];
     lines.forEach(([k], i) => {
@@ -1179,8 +1182,8 @@ function plot(id, label, lines, { low = 0, high, tag, unit, mean }) {
       const w = tip.offsetWidth;
       tip.style.left = Math.max(0, Math.min(W - w, x(f) + 12 + w > W ? x(f) - 12 - w : x(f) + 12)) + 'px';
     }
-    svg.replaceChildren(...[1, .5, 0].flatMap(p => { const v = low + (most - low) * p, to = Math.round(y(v)) + .5; return [s('line', { x1: 0, x2: W, y1: to, y2: to }), ...(p ? [s('text', { class: 'much', x: 0, y: to - 6 }, tag(v) + (p === 1 ? unit : ''))] : [])]; }),
-      ...drawn, ...times.map(([ago, t]) => below(at(ago), 'middle', t)), below(0, 'start', name + ' ago'), below(W, 'end', 'now'), ...lights, ...mark);
+    svg.replaceChildren(...[1, .5, 0].flatMap(p => { const v = low + (most - low) * p, to = Math.round(y(v)) + .5; return [s('line', { x1: L, x2: W, y1: to, y2: to }), s('text', { class: 'much', x: 0, y: to + 4 }, tag(v) + unit)]; }),
+      ...drawn, ...times.map(([ago, t]) => below(at(ago), 'middle', t)), below(L, 'start', name + ' ago'), below(W, 'end', 'now'), ...lights, ...mark);
   };
   const point = e => { aim = e.clientX - box.getBoundingClientRect().left; box.draw(); };
   box.addEventListener('pointermove', point);
@@ -1650,6 +1653,7 @@ const fileIcon = r => {
   p.removeAttribute('aria-hidden');
   p.setAttribute('role', 'img');
   p.setAttribute('aria-label', kind);
+  p.dataset.kind = kind;
   return p;
 };
 const freeHere = () => F.path.length && !inBin() ? F.head.free : (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0);
@@ -2502,9 +2506,9 @@ function settings() {
       c.can_rescue && line(pic('nas'), 'QNAP system', 'Starts the original system one time', opener('rescue', 'Start it', () =>
         sure('Start the QNAP system once?', ['This page and your folders are gone until the next restart. After that, featherNAS starts again.', QNAP_PAGE], 'Start the QNAP system', () => power(['rescue-once'], false)))))),
 
-  h('div', { class: 'col' }, h('section', { class: 'card device' }, scene(), h('div', { class: 'who' }, h('h2', {}, host()), mood), follow([
+  h('div', { class: 'col' }, h('section', { class: 'card device' }, h('div', { class: 'who' }, h('h2', {}, host()), mood), follow([
     ['On for', () => live && span(live.up)], ['Network cable', cable], ['Sent', () => live?.net && space(live.net.tx)], ['Received', () => live?.net && space(live.net.rx)],
-    ['Temperature', () => live?.chip && live.chip + ' °C'], ['Version', () => c.release || c.version]]))))];
+    ['Temperature', () => live?.chip && live.chip + ' °C'], ['Version', () => c.release || c.version]]), scene())))];
 }
 
 // Where the system is, if it lives in the flash memory. What is damaged is among the notes
@@ -2571,7 +2575,7 @@ async function power(args, back) {
 // A page with only a few words
 function door(lights, ...kids) {
   tick = [];
-  show(h('main', { class: 'alone' }, h('section', { class: 'card' }, scene(lights), kids)));
+  show(h('main', { class: 'alone' }, h('section', { class: 'card' }, scene(lights), h('div', { class: 'words' }, kids))));
   run();
 }
 function plain(title, text, ...more) {
