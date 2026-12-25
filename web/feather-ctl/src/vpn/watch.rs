@@ -458,6 +458,11 @@ fn vpn(env: &Env) -> Res<()> {
             std::thread::sleep(Duration::from_secs(15));
         }
     };
+    // The tunnel of another key ends now, and not only when the clock is right
+    let whose = super::who(Some(&t));
+    if env.read(super::TUNNEL_OF).as_deref() != Some(&whose) {
+        room.no_tunnel().map_err(odd)?;
+    }
     let began = Instant::now();
     let mut w = Watch {
         env, room, t, at: None, tried: vec![], fails: 0, anew: false, began: None, asked: 0, state: "", text: String::new(), said: String::new(),
@@ -470,6 +475,7 @@ fn vpn(env: &Env) -> Res<()> {
     }
     let before = w.room.status().ok().and_then(|s| s.public);
     w.room.tunnel(&w.t.private, w.t.address, w.t.dns, w.t.mtu).map_err(odd)?;
+    env.write(super::TUNNEL_OF, &whose, 0o600, None)?;
     let s = w.room.status().map_err(odd)?;
     // With another key, the last handshake says nothing
     if before != s.public || !w.take_over(&s) {

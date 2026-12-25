@@ -773,9 +773,16 @@ def off_in_the_middle(l):
 def another_file(l):
     """A new file while torrents load: another key, without a gap. Then the NAS forgets it, and torrents stay silent"""
     l.ready()
-    old, who = l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), l.n.sh("cat /run/feather/vpn/identity")
+    key, who = l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), l.n.sh("cat /run/feather/vpn/identity")
+    before = l.world.py(f"CUSTOMERS[{l.customer}]['public']")
     l.customer = l.set_up("r3")
-    T.check(old != l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), "the same key")
+    # Nobody goes on with the old key, not even for a moment
+    used = lambda: l.world.sh(f"for r in r1 r2 r3; do ip netns exec $r wg show wg0 transfer; done | grep -F '{before}' | cut -f2")  # what they have received
+    time.sleep(3)
+    old = used()
+    time.sleep(15)
+    T.check(old == used(), f"the old key is still in use: {old} -> {used()}")
+    T.check(key != l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), "the same key")
     T.check(l.until("up", 400)["server"] == "bb-sou-wg-001", l.state())
     T.check(who != l.n.sh("cat /run/feather/vpn/identity"), "the same identity")
     l.flows(400)
