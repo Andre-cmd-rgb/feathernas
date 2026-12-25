@@ -250,7 +250,7 @@ main { display: flex; flex-direction: column; min-width: 0; transition: opacity 
 .rows > * { position: relative; display: flex; align-items: center; gap: .8572rem; min-height: 2.8572rem; padding: .4286rem 0; width: 100%; text-align: left; }
 .rows > * + *::before { content: ""; position: absolute; top: 0; left: var(--from, 0); right: 0; height: 1px; background: var(--hair); }
 .grow { flex: 1; min-width: 0; }
-.rows .grow { overflow-wrap: anywhere; }
+.rows .grow { overflow-wrap: break-word; }
 .rows .grow > * { display: block; }
 b.grow { font-weight: 400; }
 .value { color: var(--soft); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -945,7 +945,9 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .device .scene { padding: .9rem 0; --tall-box: 5.6rem; }
   .device .who { text-align: left; padding: 0 1rem 0 .6rem; }
   .device .props { display: none; }
-  .part .rows > :has(.looks), .part .rows > :has(.acts > * + *) { flex-wrap: wrap; }
+  /* If the words have no room beside the buttons, the buttons go below them */
+  .part .rows > :has(.acts) { flex-wrap: wrap; }
+  .part .rows > :has(.acts) > .grow { flex-basis: 9.5rem; }
   .looks { margin: .4rem 0; width: 100%; }
   .look { flex: 1; width: auto; }
   .part .acts { margin-left: auto; }
