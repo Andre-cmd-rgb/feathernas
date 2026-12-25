@@ -454,7 +454,7 @@ jobs:
           [ ! -s older/before.uimg ] || export OTHER_IMAGE=$PWD/older/before.uimg
           bash .github/scripts/image.sh test plan/plan.json "$JOB" for-tests result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ always() }} # also if a push ends this run, see the job "ended"
         with:
           name: tested-${{ env.JOB }}
           path: result/
@@ -501,6 +501,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/status.py start plan/plan.json | tee -a "$GITHUB_OUTPUT"
+
+  # A push has ended this run. What had passed until then counts for the next one, if nothing has changed for it
+  ended:
+    name: Keep what has passed
+    needs: [plan, build, test, path]
+    if: ${{ always() && needs.build.result == 'success' && contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plan
+          path: plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tested-*
+          path: result
+          merge-multiple: true
+      - name: Keep the results
+        run: |
+          mkdir -p results
+          python3 .github/scripts/emulator-tests.py keep plan/plan.json result results/results.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results
+          path: results/
+          retention-days: 90
 
   result:
     name: Report and image
