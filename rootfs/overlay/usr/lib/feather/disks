@@ -9,7 +9,7 @@
 #                                  needs a second word, erase-the-only-copy
 #   disks check                    compares both halves of the mirror completely
 #   disks retry                    takes a disk back that had stopped working
-#   disks start | stop | changed | faulty | ended | whole | again | parted   for the system itself
+#   disks start | stop | changed | faulty | ended | whole | again | parted | confirmed | clock   for the system itself
 # Rule: a disk is only ever written to when it is named in "setup" or "replace", or when it belongs
 # to the data area in /etc/feather/data.conf.
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -111,8 +111,8 @@ say_failed() { # one message for each such disk that is there
 			if [ "$(halves "$uuid" | grep -c .)" -gt 1 ]; then text="$text and may do so again. It is the disk in use. Copy everything important to another computer."
 			else text="$text, and it is the only disk in use now. Newer files may be on the other disk: put that one in and restart the NAS. If you do not have it any more, copy everything important to another computer."; fi
 		elif kept_on "$d"; then text="$($lib/disk-name "$d") stopped working on $(stamp "$t" '%e %B'). Do not erase it and do not throw it away: some files are only on it."
-		elif [ -z "$(own_files "$d")" ]; then text="$($lib/disk-name "$d") stopped working on $(stamp "$t" '%e %B'). Replace it, or try it again."
-		fi # else "differs" says what to do. Nobody shall replace a disk that has files of its own
+		elif [ -z "$(must_stay "$d")" ]; then text="$($lib/disk-name "$d") stopped working on $(stamp "$t" '%e %B'). Replace it, or try it again."
+		fi # else "readd" says what to do. Nobody shall replace a disk that has files of its own
 		if [ -n "$text" ]; then alert "failed-$d" "$text"; else rm -f "/run/feather/alerts/failed-$d"; fi
 	done
 	for f in /run/feather/alerts/failed-*; do echo "$bays" | grep -qx "${f##*/failed-}" || rm -f "$f"; done
@@ -124,27 +124,6 @@ working() { # disk: does the data area use it?
 	return 1
 }
 
-# --- Two halves with different files ---
-# "AA" on the papers of a half: it has never run without the other one, so the other one has everything that it has. Anything
-# else: it was used alone, and has files that are nowhere else. How often it was written to ("Events") says which one was used more
-own_files() { # disk -> its half, if it was used alone. Not one that was only being filled: it is never used, and "replace" is the way out
-	for p in $(halves "$uuid"); do
-		[ "${p%%[0-9]*}" != "$1" ] || [ "$(examine "/dev/$p" 'Array State')" = AA ] || half_filled "$p" || echo "$p"
-	done
-}
-used_more() { # half: more than the disk that is in use now?
-	for x in /sys/block/md0/slaves/*; do
-		[ "$(examine "/dev/$1" Events)" -gt "$(examine "/dev/${x##*/}" Events)" ] 2> /dev/null && return 0
-	done
-	return 1
-}
-differs() { # half that is not in use
-	p=$1 this=$($lib/disk-name "${1%%[0-9]*}") that='the other disk'
-	for x in /sys/block/md0/slaves/*; do [ ! -e "$x" ] || { x=${x##*/} that=$($lib/disk-name "${x%%[0-9]*}"); }; done
-	# The serial number once is enough
-	if used_more "$p"; then alert mirror "$this was used longer than $that and has files that ${that%% (*} does not have. Restart the NAS, then it uses ${this%% (*}. Do not erase it."
-	else alert mirror "$this was used alone for a while and has files that $that, the disk in use, does not have. To see them, shut the NAS down, take ${that%% (*} out and start it again. If you need nothing from ${this%% (*} any more, add it again as a new disk, which erases it."; fi
-}
 forget_failed() { # disk
 	[ -n "$(gave_up "$1")" ] || return 0
 	sed -i "/^$($lib/disk-name serial "$1") /d" $failed
@@ -179,11 +158,30 @@ note_of() { # half -> "OTHER TIME". OTHER: "-" = nobody, "?" = damaged, or not a
 	if [ "${7:-}" = "$(check_sum "$2 $3 ${4:-} ${5:-} ${6:-}")" ] && [ "$3 $4" = "$(examine "/dev/$1" 'Array UUID') $(own_name "$1")" ]; then echo "$5 $6"
 	else echo "? 0"; fi
 }
-note() { # half other time. On the disk when it comes back
-	line="partner $(examine "/dev/$1" 'Array UUID') $(own_name "$1") $2 $3"
-	echo "$line $(check_sum "$line")" | dd of="/dev/${1%%[0-9]*}" bs=4096 seek=$(((AREA_LBA + PARTNER) / 8)) conv=sync,notrunc,fsync 2> /dev/null
-}
-pair() { note "$1" "$(own_name "$2")" "$(date +%s)" && note "$2" "$(own_name "$1")" "$(date +%s)"; } # new-half old-half
+# In brackets, so that its variables are not those of whoever calls it. The same below
+note() ( # half other time [last]. On the disk when it comes back. Both lines are in one sector, so a power cut leaves the old ones or the new ones
+	[ $# -gt 3 ] || set -- "$@" "$(last_of "$1")"
+	own=$(own_name "$1") to=/dev/${1%%[0-9]*}
+	# Pulled out just now: "dd" would make a file with the name of the disk, and that would hide the disk when it comes back
+	[ -n "$own" ] && [ -b "$to" ] || return 1
+	line="partner $(examine "/dev/$1" 'Array UUID') $own $2 $3"
+	line="$line $(check_sum "$line")"
+	if [ -n "$4" ]; then
+		more="last $own $4"
+		line="$line
+$more $(check_sum "$more")"
+	fi
+	echo "$line" | dd of="$to" bs=4096 count=1 seek=$(((AREA_LBA + PARTNER) / 8)) conv=sync,notrunc,fsync 2> /dev/null || return 1
+	[ ! -f "$to" ] || { rm -f "$to"; return 1; }
+)
+pair() ( # new-half old-half. What the old one knows about others, the new one knows as well
+	set -- "$1" "$2" $(last_of "$2")
+	[ $# -gt 2 ] || set -- "$1" "$2" 0 - -
+	new=$1 old=$2 count=$3 when=$4
+	shift 5
+	note "$new" "$(own_name "$old")" "$(date +%s)" "$count $when - $(met "$(own_name "$old")" "$count" "$count" "$@")" &&
+		note "$old" "$(own_name "$new")" "$(date +%s)" "$count $when - $(met "$(own_name "$new")" "$count" "$count" "$@")"
+)
 # While "replace" adds a disk, the old one has "new:SERIAL" as its partner. They only become a pair when the new one has a place in the mirror by its own
 # papers as well. If the power fails in between, everybody knows that a person has ordered it, and that nothing on it counts. md writes its papers on
 # both disks at the same time. If only the old one has them, the empty one looked complete, and the start "repaired" that mixture on both (fixes/0032)
@@ -398,8 +396,166 @@ kept_on() { # disk: is its half such a one?
 	done
 	return 1
 }
-kept_word() { if kept_on "$1"; then echo true; else echo false; fi; } # for "known": also while the disk sleeps
+kept_word() { if kept_on "$1" || [ -n "$(must_stay "$1")" ]; then echo true; else echo false; fi; } # for "known": also while the disk sleeps
 in_mirror() { for m in /sys/block/md0/md/dev-*; do ! grep -qs in_sync "$m/state" || echo "${m##*dev-}"; done | head -n 1; } # the complete half in use
+
+# --- Two halves that went different ways ---
+# Two questions, and only the second one may cost files.
+# 1. Which one is used? The one that was used last. md's number says how often one was written to, not when, and it also grows with starts that
+# never get anywhere. So there is a second line behind the note about the partner: "last OWN COUNT TIME NEXT [HALF COUNT OWN-COUNT]... CHECKSUM".
+# COUNT goes up with each start that is confirmed. For each other half that this one has met: the COUNT of both at that time. So if only one
+# of them was used since, that is the newest one, without any clock. TIME, of the last confirmed start, only counts if both were used since: the
+# clock begins in the year 2000 when its battery is empty. NEXT: the next start shall take that half, it came while this one was in use.
+# As long as nobody uses one of them alone, the answer is the same at each start.
+# 2. May the other one be erased? Only if it is proven that the one in use has everything that is on it, see "proven". The times and counts are
+# no proof: a loose cable makes the older one the last one, too
+
+last_of() ( # half -> "COUNT TIME NEXT [HALF COUNT OWN-COUNT]...", or nothing
+	line=$(dd if="/dev/${1%%[0-9]*}" bs=4096 skip=$(((AREA_LBA + PARTNER) / 8)) count=1 2> /dev/null | tr -d '\0' | sed -n 2p)
+	case $line in "last $(own_name "$1") "*) ;; *) return 0 ;; esac
+	[ "${line##* }" != "$(check_sum "${line% *}")" ] || echo "${line% *}" | cut -d' ' -f3-
+)
+met() { # half its-count own-count [HALF COUNT OWN-COUNT]... -> the same list with this one at its front. There is room for five
+	echo "$*" | awk '{ out = $1 " " $2 " " $3; n = 1; for (i = 4; i + 2 <= NF; i += 3) if ($i != $1 && n++ < 5) out = out " " $i " " $(i + 1) " " $(i + 2); print out }'
+}
+papers() ( # half -> "HALF STATE EVENTS PARTNER COUNT TIME NEXT [HALF COUNT OWN-COUNT]...", "-" for what is not known
+	name=$(own_name "$1") state=$(examine "/dev/$1" 'Array State') events=$(examine "/dev/$1" Events) mate=$(note_of "$1") last=$(last_of "$1")
+	mate=${mate%% *}
+	echo "${name:--} ${state:--} ${events:-0} ${mate:--} ${last:-- - -}"
+)
+clock_set() { [ "$(date +%s)" -ge 1798000000 ]; }
+choose() { # papers of one, papers of the other -> "first" or "second", and "sure" if that one was certainly used last
+	now=$(date +%s)
+	printf '%s\n%s\n' "$1" "$2" | awk -v now="$now" '
+		function say(who, how) { print who == 1 ? "first" : "second", how; done = 1; exit }
+		function possible(t) { return t ~ /^[0-9]+$/ && t >= 1798000000 && (now < 1798000000 || t <= now + 30) ? t : 0 }
+		{
+			name[NR] = $1; state[NR] = $2; events[NR] = $3; mate[NR] = $4; count[NR] = $5; time[NR] = possible($6); next_[NR] = $7
+			for (i = 8; i + 2 <= NF; i += 3) { theirs[NR, $i] = $(i + 1); own[NR, $i] = $(i + 2) }
+		}
+		END {
+			if (done) exit
+			# One was never without its partner, and that is the other one: that one has everything that is on it, see "proven"
+			if (state[1] == "AA" && state[2] != "AA" && mate[1] == name[2] && events[1] <= events[2] + 1) say(2, "sure")
+			if (state[2] == "AA" && state[1] != "AA" && mate[2] == name[1] && events[2] <= events[1] + 1) say(1, "sure")
+			a = next_[1] == name[2]; b = next_[2] == name[1]
+			if (a != b) say(a ? 2 : 1, "sure")
+			# When have they met last? Whoever of them has noted the higher counts. Both the same: they were running together
+			a = (1, name[2]) in own; b = (2, name[1]) in own
+			if (a && b) {
+				x = theirs[1, name[2]] + own[1, name[2]]; y = theirs[2, name[1]] + own[2, name[1]]
+				if (x > y) b = 0; else if (y > x) a = 0
+			}
+			if (a) { c1 = own[1, name[2]]; c2 = theirs[1, name[2]] } else if (b) { c1 = theirs[2, name[1]]; c2 = own[2, name[1]] }
+			later = time[1] && time[2] ? time[1] - time[2] : 0
+			clear = now >= 1798000000 && (later > 30 || later < -30) # a start needs more than 30 s until it is confirmed, so less is no answer
+			# Less than was noted: the power failed before that one got it, so it was not used since. No line, but there was one: it is lost
+			if ((a || b) && (count[1] != "-" || !c1) && (count[2] != "-" || !c2)) {
+				one = count[1] + 0 > c1; two = count[2] + 0 > c2
+				if (one != two) say(one ? 1 : 2, "sure")
+				if (!one && a != b) say(a ? 1 : 2, "sure") # it was in use when they met, and the other one was not used since
+			}
+			if (clear) say(later > 0 ? 1 : 2, "sure")
+			# One had never been alone, and the other one, its partner, has: that one has everything and more. Only if they still name each other
+			if (mate[1] == name[2] && mate[2] == name[1] && (state[1] == "AA") != (state[2] == "AA")) say(state[1] == "AA" ? 2 : 1, "sure")
+			if (later) say(later > 0 ? 1 : 2, "-")
+			if ((count[1] + 0 > 0) != (count[2] + 0 > 0)) say(count[1] + 0 > 0 ? 1 : 2, "-") # only one had a confirmed start since there are such notes
+			if (!time[1] != !time[2]) say(time[1] ? 1 : 2, "-")
+			if (events[1] + 0 != events[2] + 0) say(events[1] + 0 > events[2] + 0 ? 1 : 2, "-")
+			say(name[1] < name[2] ? 1 : 2, "-") # always the same one, whichever bay it is in
+		}'
+}
+in_sync() { for m in /sys/block/md0/md/dev-*; do ! grep -qs in_sync "$m/state" || echo "${m##*dev-}"; done; } 2> /dev/null
+before() ( # halves: how they were before this start. The first time counts
+	for h; do grep -q "^$(own_name "$h") " $run/disks-before 2> /dev/null || papers "$h" >> $run/disks-before; done
+)
+standing() ( # complete half that is not in use -> "second" if it was used later than the one in use, as that was before this start. And "sure", as "choose"
+	inside=$(own_name "$(in_mirror)")
+	ours=$(grep "^${inside:-?} " $run/disks-before 2> /dev/null) || ours=$(papers "$(in_mirror)")
+	# A disk that has stopped working is not taken as long as there is another one, see "start_array"
+	[ -z "$(gave_up "${1%%[0-9]*}")" ] || [ "$(examine "/dev/$1" 'Array State')" != AA ] || { echo "first -"; return; }
+	choose "$ours" "$(papers "$1")"
+)
+met_now() ( # half that is not in use [next]: the one in use notes that they have met, and maybe that the next start shall take the other one
+	theirs=$(last_of "$1") name=$(own_name "$1")
+	theirs=${theirs%% *}
+	for h in $(in_sync); do
+		was=$(last_of "$h")
+		set -- "$1" "${2:-}" ${was:-0 - -}
+		count=$3 when=$4 take=$5
+		[ -z "$2" ] || take=$name
+		[ "$2" ] || [ "$take" != "$name" ] || take=-
+		x=$1 y=$2
+		shift 5
+		case " $* " in *" $name ${theirs:-0} "*) list=$* ;; *) list=$(met "$name" "${theirs:-0}" "$count" "$@") ;; esac
+		[ "$count $when $take $list" = "$was" ] || set_last "$h" "$count $when $take $list"
+		set -- "$x" "$y"
+	done
+)
+set_last() ( # half last: the note about the partner stays as it is
+	set -- "$1" "$2" $(note_of "$1")
+	note "$1" "${3:-?}" "${4:-0}" "$2"
+)
+confirm() ( # this start is good, or somebody has chosen the disk in use: from now on it counts as used
+	[ "$mode" = mirror ] && running md0 && [ ! -e $run/only-read-md0 ] || return 0
+	inside=$(in_sync) best=-1 list='' took=- time=- again=''
+	! clock_set || time=$(date +%s)
+	for h in $inside; do # what the one with the highest count knows, the others know as well
+		was=$(last_of "$h")
+		[ "${was%% *}" -le $best ] 2> /dev/null || [ -z "$was" ] || best=${was%% *} list=$(echo "$was" | cut -s -d' ' -f4-) took=$(echo "$was" | cut -d' ' -f3)
+	done
+	[ $best -ge 0 ] || best=0 # none has such a line yet
+	# Once for each start. A second time only writes the time anew, if the clock was wrong before
+	for h in $inside; do ! grep -qx "$(own_name "$h")" $run/counted 2> /dev/null || again=1; done
+	# By two if it is alone, and of two, the one with the lower count gets its note first: if the power fails after it, the other one is only one
+	# behind what this note says about it. So also then, a start alone is more than that
+	[ -n "$again" ] || case $inside in *[!a-z0-9]*) best=$((best + 1)) ;; *) best=$((best + 2)) ;; esac
+	present=''
+	for q in $(halves "$uuid"); do
+		present="$present $(own_name "$q")"
+		! echo "$inside" | grep -qx "$q" || continue
+		half_filled "$q" && continue
+		theirs=$(last_of "$q") theirs=${theirs%% *}
+		list=$(met "$(own_name "$q")" "${theirs:-0}" $best $list)
+	done
+	case " $present " in *" $took "*) ;; *) took=- ;; esac
+	for h in $(for q in $inside; do echo "$(last_of "$q" | cut -d' ' -f1) $q"; done | sort -n | sed 's/.* //'); do
+		mine=$list
+		for q in $inside; do [ "$q" = "$h" ] || mine=$(met "$(own_name "$q")" $best $best $list); done
+		! set_last "$h" "$best $time $took${mine:+ $mine}" || own_name "$h" >> $run/counted
+	done
+)
+opened_late() { [ -z "${opened:-}" ] || [ ! -e $run/healthy ] || confirm; } # "healthy" was earlier. Not at every event: that would wake the disks
+
+# "AA" on the papers of a half: it was never used without its partner, so that one has everything that is on it, also years later. But it does not say who
+# the partner was, and "AA" also comes back when a half gets a new partner. So the half must name the one in use itself. From the time before there
+# were notes: md's own table on it, if both have the numbers from the beginning, 0 and 1. md never gives those to another disk. A half that was used
+# alone, for whatever reason, has files of its own. Then only the owner can say that nobody needs them
+proven() ( # half-in-use other-half: is everything that is on the other one also on the one in use?
+	[ "$(examine "/dev/$2" 'Array State')" = AA ] && ! half_filled "$2" || return 1
+	[ "$(examine "/dev/$2" Events)" -le $(($(examine "/dev/$1" Events) + 1)) ] || return 1
+	set -- "$1" "$2" $(note_of "$2")
+	if [ $# -gt 2 ]; then [ "$3" = "$(own_name "$1")" ]; return; fi
+	set -- $(md_numbers "$1") - $(md_numbers "$2")
+	[ "${1:-9}" -lt 2 ] && x=$1 || return 1
+	while [ "$1" != - ]; do shift; done
+	[ "${2:-9}" = $((1 - x)) ] && [ "$3 $4" = "0 1" ] && [ $# = 4 ]
+)
+md_numbers() { # half -> its own number, and the numbers of all that were in use when its papers were written
+	dd if="/dev/$1" bs=512 skip=8 count=2 2> /dev/null | od -An -v -tu2 | awk '
+		{ for (i = 1; i <= NF; i++) v[n++] = $i }
+		END { if (n < 512) exit; out = v[80]; for (i = 0; i < v[110] && i < 384; i++) if (v[128 + i] < 65000) out = out " " i; print out }'
+}
+must_stay() ( # disk -> its half, if it may have something that the one in use does not have. Not one that was only being filled: it is never used, and
+	# "replace" is the way out
+	inside=$(in_mirror)
+	[ -n "$inside" ] || return 0 # nothing to compare it with. "setup" has rules of its own
+	for q in $(halves "$uuid"); do
+		[ "${q%%[0-9]*}" = "$1" ] && [ "$q" != "$inside" ] && ! half_filled "$q" || continue
+		if [ "$mode" = single ] && [ "$(examine "/dev/$q" 'Array State')" = AA ]; then continue; fi
+		proven "$inside" "$q" || echo "$q"
+	done
+)
 assemble() { # device uuid
 	# Only one half, and it does not know whether the other one went on without it. A disk that failed could not even store
 	# that it did. So say how old it is. Not if the other one is there and only comes later ("back"): that one has nothing newer
@@ -443,6 +599,7 @@ start_array() { # device uuid
 	# other one was not there, it has files of its own and counts like any other
 	present=$(echo "$members" | wc -w)
 	if [ "$mode" = mirror ]; then
+		before $members
 		better=''
 		for p in $members; do
 			[ -n "$(gave_up "${p%%[0-9]*}")" ] && [ "$(examine "/dev/$p" 'Array State')" = AA ] || better="$better $p"
@@ -455,7 +612,7 @@ start_array() { # device uuid
 		fi
 		[ -z "$better" ] || members=$(echo $better) # without the space at its front: it becomes a part of names
 	fi
-	# Two that do not belong together are never merged. Take the complete one, or the one that was used most, and leave the other untouched
+	# Two that do not belong together are never merged. Take the complete one, or the one that was used last, and leave the other untouched
 	other='' back=''
 	if [ "$mode" = mirror ] && [ "$(echo "$members" | wc -w)" = 2 ]; then
 		members=$(echo $members)
@@ -463,7 +620,11 @@ start_array() { # device uuid
 		if half_filled "$members" || { ! half_filled "$other" && newer "$other" "$members"; }; then
 			p=$other other=$members members=$p
 		fi
-		if ! belongs "$members" "$other"; then echo "$other does not belong to $members, starting without it"
+		if ! belongs "$members" "$other"; then
+			if ! half_filled "$members" && ! half_filled "$other"; then
+				case $(choose "$(papers "$members")" "$(papers "$other")") in second*) p=$other other=$members members=$p ;; esac
+			fi
+			echo "$other does not belong to $members, starting without it"
 		elif half_filled "$other" && ! rested "$members" "$other"; then
 			# The power failed in the middle of the filling. md would go on where it was, but what was just being written before that place may only
 			# be on the complete one. "readd" begins at the front
@@ -766,8 +927,24 @@ readd() {
 			[ "${1:-}" = - ] || set -- - "$(cat $run/used-before 2> /dev/null)"
 			if [ -n "$2" ]; then when="after $(stamp "$2")"; else when=last; fi
 			if half_filled "$p"; then alert mirror "$($lib/disk-name "${p%%[0-9]*}") was being filled and has only a part of your files. Files that were saved $when may be only there. If you do not miss any, add it again as a new disk, which erases it."
-			elif [ "$(examine "/dev/$p" 'Array State')" != AA ]; then differs "$p"
-			else alert mirror "$($lib/disk-name "${p%%[0-9]*}") has your files as they were on $(stamp "$(last_used "$p")"). If you need those: shut the NAS down, take $($lib/disk-name "${that%%[0-9]*}") out and start it again. If not, add it again as a new disk, which erases it."; fi
+			else
+				this=$($lib/disk-name "${p%%[0-9]*}") here=$($lib/disk-name "${that%%[0-9]*}")
+				if proven "$that" "$p"; then
+					met_now "$p"
+					alert mirror "$this has your files as they were on $(stamp "$(last_used "$p")"). If you need those: shut the NAS down, take $here out and start it again. If not, add it again as a new disk, which erases it."
+				else
+					stands=$(standing "$p")
+					case $stands in
+					"second sure")
+						met_now "$p" next
+						alert mirror "$this was used later than $here, the disk in use, and may have newer files. Do not erase it. Restart the NAS, then it uses ${this%% (*}." ;;
+					*)
+						met_now "$p"
+						case $stands in *sure) which="It uses ${here%% (*} now, which was used last." ;; *) which="The NAS cannot tell which one was used last. It uses ${here%% (*} now." ;; esac
+						alert mirror "$this and $here were used without each other, so each may have files that the other one does not have. Do not erase either of them. $which 1. To see the files on ${this%% (*}, shut the NAS down, take ${here%% (*} out and start it again. 2. Copy what you need to another computer. 3. Shut the NAS down, put ${here%% (*} back, and a new disk in the place of ${this%% (*}." ;;
+					esac
+				fi
+			fi
 		elif keeps "$that" "$p"; then
 			remember_kept "$p"
 			! keeps "$p" "$that" || remember_kept "$that"
@@ -791,6 +968,13 @@ readd() {
 			alert mirror "$($lib/disk-name "${p%%[0-9]*}") cannot be used in the mirror any more. Add it again as a new disk, or replace it."
 		fi
 	done
+	# The one that is in use was alone before, and the other one is there but silent. That one may be the newest
+	if [ -z "$there" ] && [ -s $run/silent ]; then
+		case $(grep "^$(own_name "$(in_mirror)") " $run/disks-before 2> /dev/null | cut -d' ' -f2) in
+		'' | AA) ;;
+		*) told=1 && alert mirror "The other disk does not answer. It may have been used last, so what you see now may be older files." ;;
+		esac
+	fi
 	[ -n "$told" ] || rm -f $alerts/mirror
 	[ -n "$there" ] || rm -f /run/feather/source-read /run/feather/source-bad # it is not here now: what comes back later is a new case
 }
@@ -850,7 +1034,7 @@ list() {
 	for d in $bays; do
 		set -- $(known "$d" describe)
 		state=$1; shift
-		keep=false # it has files that the one in use could not store. The page then has other steps, and never says "pull it out"
+		keep=false # it has files that the one in use could not store, or maybe newer ones. The page then has other steps, and never says "pull it out"
 		[ "$mode" != mirror ] || [ "$state" = member ] || keep=$(known "$d" kept_word)
 		[ "$state" = member ] || [ "$keep" = true ] || free=$((free + 1)) # "setup" refuses such a disk
 		t='' # a disk in use is not "failed", whatever it did before. One that md has thrown out just now is, also while it is still a member
@@ -988,6 +1172,8 @@ setup() {
 	mountpoint -q /srv/data || fail "The new data area cannot be used."
 	for d; do forget_failed "$d"; done
 	say_failed
+	before $(in_sync)
+	confirm
 	serve
 	$lib/settings save
 }
@@ -1009,6 +1195,8 @@ adopt() {
 	$lib/settings take $list
 	for d in $list; do forget_failed "$d"; done
 	say_failed
+	readd
+	confirm
 	serve
 	$lib/settings save
 }
@@ -1019,10 +1207,8 @@ replace() {
 	running md0 || fail "The data area is not running."
 	[ ! -e $run/only-read-md0 ] || fail "The disk with your files is opened for reading only, so no other one can be filled from it. Copy your files to another computer first."
 	[ "$mode" = single ] || degraded md0 || fail "The mirror is complete."
-	# Not the one that has more. After a restart it is in use, and then the other one can be erased
-	for p in $(own_files "$1"); do
-		name=$($lib/disk-name "$1")
-		! used_more "$p" || fail "$name was used longer than the disk in use and has files that are nowhere else. Restart the NAS first, then it uses ${name%% (*}."
+	for p in $([ "${2:-}" = erase-the-only-copy ] || must_stay "$1"); do
+		fail "$($lib/disk-name "$1") may have files that the disk in use does not have. Put a new disk in its place."
 	done
 	for p in $(halves "$uuid"); do
 		[ "${p%%[0-9]*}" = "$1" ] && [ "${2:-}" != erase-the-only-copy ] && [ -n "$(unfinished "$p")" ] || continue
@@ -1033,13 +1219,16 @@ replace() {
 	plan "$1"
 	[ $n2 -ge "$need" ] || n2=$((($(cat "/sys/block/$1/size") - 2048 - s2) / 2048 * 2048))
 	[ $n2 -ge "$need" ] || fail "$1 is smaller than the disk in use."
-	# First of all it must be known on the disk in use that it goes on without its old partner, and with whom
+	confirm # somebody has chosen it
+	# Then it must be known on the disk in use that it goes on without its old partner, and with whom
 	that=$(in_mirror)
 	note "$that" "new:$($lib/disk-name serial "$1")" "$(date +%s)" || fail "$($lib/disk-name "${that%%[0-9]*}"), the disk with your files, cannot be written. Copy your files to another computer first."
 	partition "$1" "$need"
 	forget_kept "$1"
 	forget_failed "$1"
 	add_new "$that" "${1}2" || fail "$1 cannot be added."
+	rm -f /run/feather/disks-before
+	before "$that"
 	if [ "$mode" = single ]; then
 		mode=mirror
 		remember
@@ -1091,11 +1280,17 @@ retry) flock 8; (retry); code=$?; say_kept; exit $code ;;
 faulty) flock -n 8 || exit 0; note_failed; exec 8>&-; tell_page ;;
 source) read_source "$1" ;; # hours, so without the lock
 again) flock -n 8 || exit 0; again "${1:-1}"; say_kept; exec 8>&-; tell_page ;;
-whole) flock 8; readd; say_kept ;; # "watch" has seen that the mirror is complete again
+whole) flock 8; readd; say_kept; [ ! -e $run/healthy ] || confirm ;; # "watch" has seen that the mirror is complete again: the new one was used as well
 ended) flock 8; ended; readd; say_kept; exec 8>&-; tell_page ;;
 parted) parted ;; # not after somebody who may be waiting for that disk
-start) flock 8; start; readd; say_kept ;;
-changed) flock 8; let_go; start; readd; say_kept ;;
+start) flock 8; start; readd; say_kept; opened_late ;;
+changed) flock 8; let_go; start; readd; say_kept; opened_late ;;
+confirmed) flock 8; confirm ;; # "healthy" calls it
+clock) # it has just become right: what was confirmed with the wrong one gets its time now
+	flock 8
+	readd
+	say_kept
+	[ ! -e $run/healthy ] || confirm ;;
 stop) stop md0 md1 ;;
 check)
 	[ "$mode" = mirror ] && running md0 && ! degraded md0 && [ "$(attr md0 sync_action)" = idle ] || exit 0
