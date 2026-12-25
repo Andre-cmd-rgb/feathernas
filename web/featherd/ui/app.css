@@ -1064,6 +1064,7 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .toast.acts > div { flex: 1 1 0; min-width: 60%; }
   .toast.acts > .btn:not(.round) { order: 1; margin-left: auto; }
 }
+@media (max-width: 359px) { .rail nav a { font-size: .68rem; } }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop { transition: none !important; animation: none !important; }
   /* Nothing moves, but what is at work can be told from what is finished */
