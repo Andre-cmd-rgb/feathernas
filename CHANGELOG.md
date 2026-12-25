@@ -12,8 +12,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   Explorer, and Home has the same list.
 - The page only speaks up when there is something to say. No "Everything is fine" any more.
 - **Easier on small tablets and phones:** names of files have room, the question before deleting shows the whole names, and with many
-  folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the first ones that one sees
-  stay where they are, so that a right does not go to the wrong person.
+  folders the names of the people stay in sight. If somebody adds or removes a person or a folder elsewhere, the table mostly stays
+  where it is.
 - A NAS without power is noticed within 15 seconds. The page also comes back by itself on a phone that slept during a restart, goes on
   after signing in again in another tab, and says which file an upload has stopped at.
 - **The graphs are never empty again.** The NAS writes the numbers down by itself, all the time and in memory only. A switch shows the

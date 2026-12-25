@@ -711,8 +711,9 @@ function show(...kids) {
 }
 
 // The table of people is made new after each choice, and when something has changed elsewhere. The first folder and the first person that
-// can be seen stay where they are, or the next ones that are still there. So what comes or goes before them moves nothing under the
-// finger. What comes between those that can be seen does move the ones after it
+// can be seen stay where they are, or the next ones that are still there. So what comes or goes before them does not move them.
+// It cannot hold everything: what comes between those that can be seen moves the ones after it, at the left edge the column of whoever is
+// signed in moves, and where there is nothing to scroll, nothing is held
 function keepTable() {
   const box = main.querySelector('.table');
   if (!box) return null;
