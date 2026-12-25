@@ -5,10 +5,28 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 
 | Folder | What it does | Status |
 |---|---|---|
-| `fixes/` | Makes ksmbd work with Windows 11: correct signatures on every reply, unsigned requests refused when signing is required, no freeze when two PCs use the same file | in every kernel |
+| `fixes/` | Makes ksmbd work with Windows 11: correct signatures on every reply, unsigned requests refused when signing is required, no freeze when two PCs use the same file. 14 to 25: corrections of ksmbd that Linux has and 6.18.71 does not have yet, see below | in every kernel |
 | `crypto/` | Signs large SMB3 messages with the chip's crypto engine instead of the CPU. More in [bench/crypto](../../bench/crypto/README.md) | reviewed, runs on the NAS |
 | [`dataplane/`](dataplane/README.md) | Fewer memory copies when reading and writing files, network driver and cache fixes. Encrypted SMB needs it on this CPU | reviewed, runs on the NAS |
 | [`shares/`](shares/README.md) | Recycle bin for deleted files, [rules for single folders](shares/rules.md), and fixes for deleting and renaming | reviewed and loaded on the NAS up to patch 13, bin not tried there. The rules have only run in the emulator |
+
+## Corrections of ksmbd from newer Linux
+6.18.71 is the newest 6.18, but its file server lacks some corrections that Linux itself (mainline) has. These are in `fixes/`, each with
+the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at that patch: then delete it here.
+
+| Patch | Better | Mainline |
+|---|---|---|
+| 14 | a lock request that ends without the lock wakes whoever waits behind it | e023192d5b |
+| 15 | an encrypted request needs a session with keys | 0d72130b48 |
+| 16 | 64 logins on one connection at most | the limit of dc6aa1ba8b |
+| 17 | a waiting request can be cancelled by its MessageId | the part about it of d12168084c |
+| 18 | a login only replaces an earlier one of the same account | 5bb02246fb |
+| 19, 20 | keys of accounts are compared with their length, and a short one is refused | e9c86c5885, 7b1a5b0913 |
+| 21 | no connection if both sides remember another negotiation | 3d93907677 |
+| 22 | which parts of a file are used is only told to who may read it | 3c707d4b3f |
+| 23 | search patterns look at the name only, not at what is behind it in memory | f2b2f3791c |
+| 24 | in a compound, each request has its own signature | 5d59dbe0a9 |
+| 25 | a connection without a login ends after 20 s, and makes room if all places are taken | ours |
 
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 

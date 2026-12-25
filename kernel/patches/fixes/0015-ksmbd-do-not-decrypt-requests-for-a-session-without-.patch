@@ -1,0 +1,39 @@
+From 66e8e35937b08e5258c2a958f9475d6657cc9ac5 Mon Sep 17 00:00:00 2001
+From: Michail Andreas Michalopoulos <mike.michalo@gmail.com>
+Date: Wed, 2 Dec 2026 18:12:41 +0100
+Subject: [PATCH 15/25] ksmbd: do not decrypt requests for a session without
+ encryption keys
+
+commit 0d72130b482b6c0c15092dac3f03073a265eeb4f upstream.
+
+Only a session that has agreed on encryption has keys for it. For any
+other one, refuse an encrypted request. So a session that requires
+signing only gets requests with a signature or a real encryption.
+
+[feathernas: backport to 6.18, where ksmbd_session_lookup_all() already looks
+at the state of the session]
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Michail Andreas Michalopoulos <mike.michalo@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/auth.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/fs/smb/server/auth.c b/fs/smb/server/auth.c
+index 698fb83ee4..63a4bbed0e 100644
+--- a/fs/smb/server/auth.c
++++ b/fs/smb/server/auth.c
+@@ -738,6 +738,12 @@ static int ksmbd_get_encryption_key(struct ksmbd_work *work, __u64 ses_id,
+ 	if (!sess)
+ 		return -EINVAL;
+ 
++	/* Without encryption, a session has no keys. All zeroes is not one */
++	if (!enc && !sess->enc) {
++		ksmbd_user_session_put(sess);
++		return -EINVAL;
++	}
++
+ 	ses_enc_key = enc ? sess->smb3encryptionkey :
+ 		sess->smb3decryptionkey;
+ 	memcpy(key, ses_enc_key, SMB3_ENC_DEC_KEY_SIZE);

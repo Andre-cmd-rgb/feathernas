@@ -1,0 +1,158 @@
+From 837c8ccccbaf0e9dcad84314b0198b4ecbf38440 Mon Sep 17 00:00:00 2001
+From: Piyus Kedia <piyus@iiitd.ac.in>
+Date: Sun, 6 Dec 2026 01:27:45 +0530
+Subject: [PATCH 23/25] ksmbd: do not read past a directory entry name in
+ __query_dir()
+
+commit f2b2f3791c807c3c638d55f80e59e206f538b471 upstream.
+
+The file system gives the names in a folder with their length, not with a
+zero at their end. Go by the length, so a search pattern finds the right
+names.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Kapil Vaswani <kapil@presceralabs.ai>
+Signed-off-by: Piyus Kedia <piyus@iiitd.ac.in>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/mgmt/share_config.c | 60 +++++++++++++++++++++++++++++++
+ fs/smb/server/mgmt/share_config.h |  2 ++
+ fs/smb/server/misc.c              |  7 ++--
+ fs/smb/server/smb2pdu.c           |  5 +--
+ 4 files changed, 68 insertions(+), 6 deletions(-)
+
+diff --git a/fs/smb/server/mgmt/share_config.c b/fs/smb/server/mgmt/share_config.c
+index 5fbc2235ab..3919807041 100644
+--- a/fs/smb/server/mgmt/share_config.c
++++ b/fs/smb/server/mgmt/share_config.c
+@@ -312,3 +312,63 @@ bool ksmbd_share_veto_filename(struct ksmbd_share_config *share,
+ 	}
+ 	return false;
+ }
++
++/*
++ * match_wildcard() bounded by @len: @name need not be NUL-terminated, as the
++ * names iterate_dir() passes to __query_dir() are not.
++ */
++static bool veto_match(const char *pattern, const char *name, size_t len)
++{
++	const char *end = name + len;
++	const char *s = name;
++	const char *p = pattern;
++	bool star = false;
++
++	while (s < end && *s) {
++		switch (*p) {
++		case '?':
++			s++;
++			p++;
++			break;
++		case '*':
++			star = true;
++			name = s;
++			if (!*++p)
++				return true;
++			pattern = p;
++			break;
++		default:
++			if (*s == *p) {
++				s++;
++				p++;
++			} else {
++				if (!star)
++					return false;
++				name++;
++				s = name;
++				p = pattern;
++			}
++			break;
++		}
++	}
++
++	while (*p == '*')
++		++p;
++	return !*p;
++}
++
++/*
++ * ksmbd_share_veto_filename() for a name of @len bytes that need not be
++ * NUL-terminated.
++ */
++bool ksmbd_share_veto_filename_len(struct ksmbd_share_config *share,
++				   const char *name, size_t len)
++{
++	struct ksmbd_veto_pattern *p;
++
++	list_for_each_entry(p, &share->veto_list, list) {
++		if (veto_match(p->pattern, name, len))
++			return true;
++	}
++	return false;
++}
+diff --git a/fs/smb/server/mgmt/share_config.h b/fs/smb/server/mgmt/share_config.h
+index baa9f9ed91..033e0eaf41 100644
+--- a/fs/smb/server/mgmt/share_config.h
++++ b/fs/smb/server/mgmt/share_config.h
+@@ -76,4 +76,6 @@ struct ksmbd_share_config *ksmbd_share_config_get(struct ksmbd_work *work,
+ 						  const char *name);
+ bool ksmbd_share_veto_filename(struct ksmbd_share_config *share,
+ 			       const char *filename);
++bool ksmbd_share_veto_filename_len(struct ksmbd_share_config *share,
++				   const char *name, size_t len);
+ #endif /* __SHARE_CONFIG_MANAGEMENT_H__ */
+diff --git a/fs/smb/server/misc.c b/fs/smb/server/misc.c
+index 867c9d3433..529f5e9aee 100644
+--- a/fs/smb/server/misc.c
++++ b/fs/smb/server/misc.c
+@@ -22,22 +22,22 @@
+  * TODO : implement consideration about DOS_DOT, DOS_QM and DOS_STAR
+  *
+  * @str:	string to compare with a pattern
+- * @len:	string length
++ * @len:	string length; @str need not be NUL-terminated
+  * @pattern:	pattern string which might include wildcard '*' and '?'
+  *
+  * Return:	0 if pattern matched with the string, otherwise non zero value
+  */
+ int match_pattern(const char *str, size_t len, const char *pattern)
+ {
++	const char *end = str + len;
+ 	const char *s = str;
+ 	const char *p = pattern;
+ 	bool star = false;
+ 
+-	while (*s && len) {
++	while (s < end && *s) {
+ 		switch (*p) {
+ 		case '?':
+ 			s++;
+-			len--;
+ 			p++;
+ 			break;
+ 		case '*':
+@@ -50,7 +50,6 @@ int match_pattern(const char *str, size_t len, const char *pattern)
+ 		default:
+ 			if (tolower(*s) == tolower(*p)) {
+ 				s++;
+-				len--;
+ 				p++;
+ 			} else {
+ 				if (!star)
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index bbab9d03b7..0d6e5fc37c 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -4568,10 +4568,11 @@ static bool __query_dir(struct dir_context *ctx, const char *name, int namlen,
+ 	d_info	= priv->d_info;
+ 
+ 	/* dot and dotdot entries are already reserved */
+-	if (!strcmp(".", name) || !strcmp("..", name))
++	if (is_dot_dotdot(name, namlen))
+ 		return true;
+ 	d_info->num_scan++;
+-	if (ksmbd_share_veto_filename(priv->work->tcon->share_conf, name))
++	if (ksmbd_share_veto_filename_len(priv->work->tcon->share_conf, name,
++					  namlen))
+ 		return true;
+ 	if (!match_pattern(name, namlen, priv->search_pattern))
+ 		return true;

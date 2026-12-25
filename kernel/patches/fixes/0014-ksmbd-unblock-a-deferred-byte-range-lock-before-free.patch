@@ -1,0 +1,53 @@
+From 1a92a181f382e155571e9bac5cf0dec4e07363c5 Mon Sep 17 00:00:00 2001
+From: Piyus Kedia <piyus@iiitd.ac.in>
+Date: Sat, 5 Dec 2026 10:00:38 +0530
+Subject: [PATCH 14/25] ksmbd: unblock a deferred byte-range lock before
+ freeing it
+
+commit e023192d5bd6d75c893b3f15cab746113ecc0e45 upstream.
+
+A request for a byte-range lock that has waited can have other requests
+queued behind it. If it ends without getting the lock, wake those before
+the lock is freed, on every way out of smb2_lock().
+
+[feathernas: backport to 6.18, which has smb2_free_lock() for this]
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Kapil Vaswani <kapil@presceralabs.ai>
+Signed-off-by: Piyus Kedia <piyus@iiitd.ac.in>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/smb2pdu.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 277dfc3ad5..c9e10ebde5 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -8186,7 +8186,7 @@ int smb2_lock(struct ksmbd_work *work)
+ 					smb2_send_interim_resp(work,
+ 							STATUS_CANCELLED);
+ 					release_async_work(work);
+-					locks_free_lock(flock);
++					smb2_free_lock(flock);
+ 					work->send_no_response = 1;
+ 					goto out;
+ 				}
+@@ -8196,7 +8196,7 @@ int smb2_lock(struct ksmbd_work *work)
+ 				if (work->state == KSMBD_WORK_ACTIVE)
+ 					goto retry;
+ 
+-				locks_free_lock(flock);
++				smb2_free_lock(flock);
+ 
+ 				rsp->hdr.Status =
+ 					STATUS_RANGE_NOT_LOCKED;
+@@ -8207,7 +8207,7 @@ int smb2_lock(struct ksmbd_work *work)
+ 				list_add(&smb_lock->llist, &rollback_list);
+ 				ksmbd_debug(SMB, "successful in taking lock\n");
+ 			} else {
+-				locks_free_lock(flock);
++				smb2_free_lock(flock);
+ 				kfree(smb_lock);
+ 				err = rc;
+ 				goto out;

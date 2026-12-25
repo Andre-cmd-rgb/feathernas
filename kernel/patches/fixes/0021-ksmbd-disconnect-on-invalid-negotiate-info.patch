@@ -1,0 +1,83 @@
+From 885fc07205c516593f317a76cfb690c19e8dac7a Mon Sep 17 00:00:00 2001
+From: Taigo Nakajima <noppe18@gmail.com>
+Date: Mon, 14 Dec 2026 00:09:19 +0900
+Subject: [PATCH 21/25] ksmbd: disconnect on invalid negotiate info
+
+commit 3d93907677ce82e9fb59a9987bd448682cbf5624 upstream.
+
+If the values of the negotiation are not the same on both sides, end the
+connection, as the specification says.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Taigo Nakajima <noppe18@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/smb2pdu.c | 22 ++++++++++++++++++----
+ 1 file changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 5f31109a6d..d718e9fb0b 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -8570,22 +8570,22 @@ static int fsctl_validate_negotiate_info(struct ksmbd_conn *conn,
+ 	dialect = ksmbd_lookup_dialect_by_id(neg_req->Dialects,
+ 					     neg_req->DialectCount);
+ 	if (dialect == BAD_PROT_ID || dialect != conn->dialect) {
+-		ret = -EINVAL;
++		ret = -ECONNABORTED;
+ 		goto err_out;
+ 	}
+ 
+ 	if (memcmp(neg_req->Guid, conn->ClientGUID, SMB2_CLIENT_GUID_SIZE)) {
+-		ret = -EINVAL;
++		ret = -ECONNABORTED;
+ 		goto err_out;
+ 	}
+ 
+ 	if (le16_to_cpu(neg_req->SecurityMode) != conn->cli_sec_mode) {
+-		ret = -EINVAL;
++		ret = -ECONNABORTED;
+ 		goto err_out;
+ 	}
+ 
+ 	if (le32_to_cpu(neg_req->Capabilities) != conn->cli_cap) {
+-		ret = -EINVAL;
++		ret = -ECONNABORTED;
+ 		goto err_out;
+ 	}
+ 
+@@ -8844,6 +8844,12 @@ int smb2_ioctl(struct ksmbd_work *work)
+ 			goto out;
+ 		}
+ 
++		/* MS-SMB2 3.3.5.15.12 ends the connection in these cases. */
++		if (conn->dialect == SMB311_PROT_ID ||
++		    le32_to_cpu(req->MaxOutputResponse) <
++		    sizeof(struct validate_negotiate_info_rsp))
++			goto abort_conn;
++
+ 		if (in_buf_len < offsetof(struct validate_negotiate_info_req,
+ 					  Dialects)) {
+ 			ret = -EINVAL;
+@@ -8859,6 +8865,8 @@ int smb2_ioctl(struct ksmbd_work *work)
+ 			(struct validate_negotiate_info_req *)buffer,
+ 			(struct validate_negotiate_info_rsp *)&rsp->Buffer[0],
+ 			in_buf_len);
++		if (ret == -ECONNABORTED)
++			goto abort_conn;
+ 		if (ret < 0)
+ 			goto out;
+ 
+@@ -9140,6 +9148,12 @@ int smb2_ioctl(struct ksmbd_work *work)
+ out2:
+ 	smb2_set_err_rsp(work);
+ 	return ret;
++
++abort_conn:
++	pr_err_ratelimited("Invalid negotiate info from client, disconnecting\n");
++	work->send_no_response = 1;
++	ksmbd_conn_abort(conn);
++	return -ECONNABORTED;
+ }
+ 
+ /**

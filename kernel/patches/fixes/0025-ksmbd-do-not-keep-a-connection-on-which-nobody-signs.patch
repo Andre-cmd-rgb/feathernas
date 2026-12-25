@@ -1,0 +1,165 @@
+From 44f70c2d5043df6e78d16cf1f4647b98d7132818 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 01:43:03 +0000
+Subject: [PATCH 25/25] ksmbd: do not keep a connection on which nobody signs
+ in
+
+"max connections" keeps the memory for clients small. But a connection counts
+as soon as it is open, and one that says nothing stayed for "deadtime"
+minutes. A few devices that open connections and forget them were enough,
+and nobody else could connect.
+
+- End a connection after 20 seconds without a login. Clients open a new one
+  when they need it.
+- If all places are taken, a new connection gets the place of one on which
+  nobody is signed in: the oldest one of the address that has the most of
+  them. So a device with many of them makes room itself, and a login that
+  is under way elsewhere goes on. Connections with a login or with open
+  files are never touched.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
+---
+ fs/smb/server/connection.c    | 60 +++++++++++++++++++++++++++++++++++
+ fs/smb/server/connection.h    |  4 +++
+ fs/smb/server/transport_tcp.c | 13 ++++++--
+ 3 files changed, 74 insertions(+), 3 deletions(-)
+
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index e8739b482b..a27a20b9dc 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -156,6 +156,8 @@ struct ksmbd_conn *ksmbd_conn_alloc(void)
+ 	atomic_set(&conn->req_running, 0);
+ 	atomic_set(&conn->r_count, 0);
+ 	atomic_set(&conn->refcnt, 1);
++	conn->born = jiffies;
++	conn->no_login_since = jiffies;
+ 	conn->total_credits = 1;
+ 	conn->outstanding_credits = 0;
+ 
+@@ -410,6 +412,57 @@ int ksmbd_conn_rdma_write(struct ksmbd_conn *conn,
+ 	return ret;
+ }
+ 
++static bool ksmbd_conn_waits_for_login(struct ksmbd_conn *conn)
++{
++	return !ksmbd_conn_good(conn) && !ksmbd_conn_exiting(conn) &&
++	       !ksmbd_conn_releasing(conn) &&
++	       !atomic_read(&conn->stats.open_files_count);
++}
++
++/**
++ * ksmbd_conn_make_room() - end a connection on which nobody is signed in
++ *
++ * For a new connection when there are as many as allowed. It takes the oldest one
++ * of the address that has the most of them, so that one device with many
++ * connections makes room itself, and does not push out others who are just
++ * signing in.
++ *
++ * Return:	true if there was one
++ */
++bool ksmbd_conn_make_room(void)
++{
++	struct ksmbd_conn *conn, *other, *found = NULL;
++	unsigned int count, most = 0;
++	int bkt, bkt2;
++
++	down_read(&conn_list_lock);
++	hash_for_each(conn_list, bkt, conn, hlist) {
++		if (!ksmbd_conn_waits_for_login(conn))
++			continue;
++		count = 0;
++		hash_for_each(conn_list, bkt2, other, hlist)
++			if (other->inet_hash == conn->inet_hash &&
++			    ksmbd_conn_waits_for_login(other))
++				count++;
++		if (count > most ||
++		    (count == most && time_before(conn->born, found->born))) {
++			most = count;
++			found = conn;
++		}
++	}
++	ksmbd_conn_get(found);
++	up_read(&conn_list_lock);
++	if (!found)
++		return false;
++
++	ksmbd_conn_abort(found);
++	ksmbd_conn_put(found);
++	return true;
++}
++
++/* How long a connection may exist without anybody signed in */
++#define KSMBD_LOGIN_TIME	(20 * HZ)
++
+ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
+ {
+ 	if (!ksmbd_server_running())
+@@ -424,6 +477,13 @@ bool ksmbd_conn_alive(struct ksmbd_conn *conn)
+ 	if (atomic_read(&conn->stats.open_files_count) > 0)
+ 		return true;
+ 
++	if (ksmbd_conn_good(conn)) {
++		conn->no_login_since = jiffies;
++	} else if (time_after(jiffies, conn->no_login_since + KSMBD_LOGIN_TIME)) {
++		ksmbd_debug(CONN, "Nobody has signed in\n");
++		return false;
++	}
++
+ 	/*
+ 	 * Stop current session if the time that get last request from client
+ 	 * is bigger than deadtime user configured and opening file count is
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+index d6c116875b..7393b10e11 100644
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -67,6 +67,9 @@ struct ksmbd_conn {
+ 	/* smb session 1 per user */
+ 	struct xarray			sessions;
+ 	unsigned long			last_active;
++	unsigned long			born;
++	/* Since when nobody is signed in here */
++	unsigned long			no_login_since;
+ 	/* How many request are running currently */
+ 	atomic_t			req_running;
+ 	/* References which are made for this Server object*/
+@@ -163,6 +166,7 @@ extern DECLARE_HASHTABLE(conn_list, CONN_HASH_BITS);
+ extern struct rw_semaphore conn_list_lock;
+ 
+ bool ksmbd_conn_alive(struct ksmbd_conn *conn);
++bool ksmbd_conn_make_room(void);
+ void ksmbd_conn_wait_idle(struct ksmbd_conn *conn);
+ int ksmbd_conn_wait_idle_sess(struct ksmbd_conn *curr_conn,
+ 			      struct ksmbd_session *sess);
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index 83ccf9224d..85363174bc 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -223,7 +223,7 @@ static int ksmbd_kthread_fn(void *p)
+ 	struct interface *iface = (struct interface *)p;
+ 	struct ksmbd_conn *conn;
+ 	int ret, inet_hash;
+-	unsigned int max_ip_conns;
++	unsigned int max_ip_conns, active;
+ 
+ 	while (!kthread_should_stop()) {
+ 		if (!iface->ksmbd_socket) {
+@@ -281,8 +281,15 @@ static int ksmbd_kthread_fn(void *p)
+ 		}
+ 
+ skip_max_ip_conns_limit:
+-		if (server_conf.max_connections &&
+-		    atomic_inc_return(&active_num_conn) > server_conf.max_connections) {
++		/*
++		 * If all places are taken, somebody who is not signed in has to
++		 * go.  That takes a moment, so there may be more for a short time.
++		 */
++		active = server_conf.max_connections ?
++			atomic_inc_return(&active_num_conn) : 0;
++		if (active > server_conf.max_connections &&
++		    (active > 2 * server_conf.max_connections ||
++		     !ksmbd_conn_make_room())) {
+ 			pr_info_ratelimited("Limit the maximum number of connections(%u)\n",
+ 					    atomic_read(&active_num_conn));
+ 			atomic_dec(&active_num_conn);
