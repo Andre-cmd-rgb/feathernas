@@ -51,6 +51,14 @@ fn classify(line: &str) -> Line<'_> {
     }
 }
 
+/// The name in a line that begins a section. Every look at a value asks all lines this, and the lists of names in the others are long
+fn section(line: &str) -> Option<&str> {
+    match line.trim_start_matches(space).starts_with('[').then(|| classify(line)) {
+        Some(Line::Section(n)) => Some(n),
+        _ => None,
+    }
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -97,7 +105,7 @@ impl Conf {
     pub fn sections(&self) -> Vec<&str> {
         let mut v: Vec<&str> = vec![];
         for l in &self.lines {
-            if let Line::Section(n) = classify(l) {
+            if let Some(n) = section(l) {
                 if !v.iter().any(|x| same_name(x, n)) {
                     v.push(n);
                 }
@@ -115,10 +123,10 @@ impl Conf {
         let mut inside = false;
         let mut v = vec![];
         for (i, l) in self.lines.iter().enumerate() {
-            match classify(l) {
-                Line::Section(n) => inside = same_name(n, section),
-                _ if inside => v.push(i),
-                _ => {}
+            match self::section(l) {
+                Some(n) => inside = same_name(n, section),
+                None if inside => v.push(i),
+                None => {}
             }
         }
         v
