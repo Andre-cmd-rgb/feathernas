@@ -1,6 +1,7 @@
 #!/bin/bash
 # shared.sh get NAME...      unpacks what an earlier run on any branch has built from exactly the same input. NAME = kind and key:
 #                            packages-KEY   the finished packages of the system and its compiler
+#                            toolchain-KEY  only the compiler, for a run that has to build the packages
 #                            kernels-KEY    the two kernels, finished
 #                            web-KEY        the web programs
 #                            ccache-WORK    compiled files of the kernels of the same work, only for ccache
@@ -55,6 +56,7 @@ put)
 			bash "$repo/.github/scripts/buildroot.sh" trim >&2
 			(cd "$WORK" && tar -I 'zstd -3 -T0' -cf "$to/$kind.tar.zst" br tree dl/feather-tools buildroot-*.tar.xz)
 			;;
+		toolchain) tar -C "$WORK" -I 'zstd -3 -T0' -cf "$to/$kind.tar.zst" br ;; # trimmed by the step before
 		kernels) bash "$repo/.github/scripts/kernels.sh" pack "$to/$kind.tar.zst" ;;
 		web) tar -C "$WEB_DIST" -I 'zstd -3' -cf "$to/$kind.tar.zst" . ;;
 		ccache) tar -C "$CCACHE_DIR" -I 'zstd -1 -T0' -cf "$to/$kind.tar.zst" . ;;
@@ -62,5 +64,5 @@ put)
 	done
 	ls -lh "$to"
 	;;
-*) sed -n '2,10s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,11s/^# *//p' "$0"; exit 2 ;;
 esac
