@@ -111,6 +111,9 @@ async function test() {
 		type(input('Password'), 'emils-second'); await finish(); ok(made.emil === 'emils-second' && by('Access for emil: Can change') && /reserved/.test(wrong()), 'the next Finish goes on, with the password that is there now', [made.emil, wrong()]);
 		await person('fritz', 'fritz-password'); nas.lose = 'user add fritz'; await finish(); by('Leave out').click(); await finish(); ok(by('Access for fritz: No access'), 'who is left out after a lost answer is in the list, without access', $('main').innerText);
 		await person('ben', 'bens-password'); type(input('Folder name'), 'Family');
+		// The owner has made it on another device, with other rights
+		conf.shares.push({ name: 'Family', editable: true, access: { robin: 'write', ben: 'none' } }); await finish(); await finish();
+		ok(/already a folder/.test(wrong()) && JSON.stringify(conf.shares[0].access) === '{"robin":"write","ben":"none"}' && h1() === 'Make your first folder', 'a folder that somebody else has made keeps its rights, however often Finish is pressed', [conf.shares, wrong(), h1()]); conf.shares.pop();
 		conf.users = conf.users.filter(u => u !== 'dora'); nas.lose = 'share add Family'; await finish();
 		ok(/does not answer/.test(wrong()) && !by('Access for dora: Can change') && by('Access for ben: Can change'), 'who was removed on another device leaves the list', [wrong(), $('main').innerText]);
 		await finish();
