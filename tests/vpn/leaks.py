@@ -8,6 +8,8 @@
       PART    folder with `ask`, `transmission-daemon`, `escape` and `feather-ctl-blind`, all for ARM
       WORK    folder for disks and recordings
     Env: LABS     how many NASes, each with its own world, share the cases (2)
+         PROGRAM=stand-in  Transmission alone, with everything on that makes noise at home, in place of the service `torrents` with its
+                  signed part, its settings and the page
          BROKEN=1 the counter-check. Before each case its protection is taken away (HOLES). The case passes only if it then finds
                   a leak in the recording
 Without CASE all of them. `run.sh` makes all of this.
@@ -16,6 +18,7 @@ In every case: not one packet of the torrent user, no question for a name and no
 decided by wire.py from the recording, not by what the NAS says about itself. A second witness is a counter in the firewall of the
 normal network, for everything that this user sends there. And every case that expects silence is framed by one in which something
 does arrive behind the tunnel."""
+import base64
 import json
 import os
 import re
@@ -25,6 +28,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -143,6 +148,7 @@ class World:
 
 
 class Lab:
+    size = 3 << 30
     service = "torrents"
 
     def __init__(self, image, world, part, work):
@@ -154,6 +160,7 @@ class Lab:
         self.tls = os.path.join(world, "tls")
         self.cable = wire.Cable(emu.MAC)
         wire.MARKS += [bytes.fromhex(h := self.world.sh("cat /run/torrent")), h.encode()]
+        self.said = ""
         self.runs, self.customer, self.hole, self.has_torrent = 0, None, None, False
 
     @property
@@ -169,7 +176,7 @@ class Lab:
         self.cable.add(cap)
         cable = ["-netdev", f"stream,id=wire,server=off,addr.type=unix,addr.path={self.world.cable},{reconnect()}", "-netdev", "hubport,id=hub3,hubid=0,netdev=wire",
                  "-object", f"filter-dump,id=dump,netdev=nic,file={cap}"]
-        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, qemu=[*cable, *more], **k)
+        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, args=[*cable, *more], **k)
         self.n.ports = {g: self.world.ports[p] for g, p in ((22, 2022), (80, 2080), (445, 2445))}
 
     def up(self):
@@ -196,7 +203,7 @@ class Lab:
 
     def first(self):
         self.s.fresh("nas")
-        self.disk = self.s.disk("a.img")
+        self.disk = self.s.disk("a.img", size=self.size)
         self.disk.make_area(self.image, "a", self.s.seed(), confirmed=True)
         self.begin()
         self.up()
@@ -205,7 +212,7 @@ class Lab:
                   "printf '\\n[Files]\\n\\tpath = /srv/data/Files\\n\\tread only = no\\n\\tvalid users = nas\\n' >> /etc/ksmbd/ksmbd.conf; "
                   f"ksmbd.adduser --add --password={T.PW} nas; ksmbd.control --reload; /usr/lib/feather/settings save", seconds=120)
         conf = {"bind_address_ipv4": "0.0.0.0", "dht_enabled": True, "download_dir": "/out", "incomplete_dir_enabled": False, "lpd_enabled": True, "peer_port": 51413, "pex_enabled": True,
-                "port_forwarding_enabled": True, "preallocation": 0, "rpc_enabled": False, "watch_dir": "/in", "watch_dir_enabled": True, "cache_size_mib": 0, "speed_limit_down": 100, "speed_limit_down_enabled": True,
+                "port_forwarding_enabled": True, "preallocation": 0, "rpc_enabled": False, "watch_dir": "/in", "watch_dir_enabled": True, "cache_size_mib": 0, "speed_limit_down": 60, "speed_limit_down_enabled": True,
                 "ratio_limit_enabled": False, "message_level": 4}
         # On purpose everything is on that makes noise at home: local discovery, opening a port at the router
         self.put(json.dumps(conf).encode(), f"{DISK}/state/settings.json", 666)
@@ -325,7 +332,7 @@ class Lab:
         if self.hole:
             seconds = 60  # in the counter-check the recording counts, and often nothing can arrive any more
         a = self.have()
-        T.check(self.n.wait(lambda: self.have() > a + 600, seconds, 3), f"nothing is being loaded: {self.state()} {self.n.ssh('tail -20 /run/t.log')}")
+        T.check(self.n.wait(lambda: self.have() > a + 600, seconds, 3), f"nothing is being loaded: {self.state()} {self.why()}")
 
     def stands(self, seconds=25):
         """Nothing arrives any more"""
@@ -356,6 +363,9 @@ class Lab:
             self.n.kill()
         if hasattr(self, "world"):
             self.world.proc.kill()
+
+    def why(self):
+        return self.n.ssh(f"tail -5 /run/t.log; ls -la {DISK}/in")
 
     # --- The proof ---
 
@@ -404,6 +414,98 @@ class Lab:
         """Did something come out behind the tunnel?"""
         others = [x["by"] for x in self.world.notes("tracker", since)]
         return [x for x in others if x.startswith("198.51.100.2")]
+
+
+WORLD = "/run/feather/part/torrents/world"
+HOME_OF = "/srv/data/.feather/torrents"
+
+
+class Service(Lab):
+    """The same with the real service: the signed part, switched on by the page, a torrent file dropped on the page. Only for a
+    program past the door there is still the stand-in."""
+    page = None
+    size = 14 << 30  # nothing is loaded with less than 5 GB free
+    service = "stand-in"
+
+    def first(self):
+        super().first()
+        key = os.path.join(self.part, "sign.key")
+        out = os.path.join(self.work, "torrents.part")
+        subprocess.run(["bash", f"{HERE}/../../rootfs/sign.sh", "--part", open(f"{HERE}/../../parts/torrents/kind").read().strip(), "2027.01.01", os.path.join(self.part, "torrents.tar.xz"), out],
+                       env=dict(os.environ, FEATHER_SIGNING_KEY=open(key).read()), check=True, capture_output=True)
+        self.put(out, "/tmp/torrents.part", 600)
+        self.n.sh("/usr/lib/feather/part put torrents /tmp/torrents.part; rm /tmp/torrents.part", seconds=200)
+        code = re.search(r"[a-z2-9]{4}(-?[a-z2-9]{4}){3}", self.n.sh("/usr/lib/feather/feather-ctl admin code")).group(0)
+        self.sign_in("/api/claim", ("code", code))
+        self.load_part()
+
+    def sign_in(self, how="/api/login", *more):
+        self.page = T.Browser(self.n)
+        c, j = self.page.ask(how, [("name", "nas"), ("password", T.PW), *more])
+        T.check(c == 200, f"{how}: {c} {j}")
+
+    def load_part(self, roots="ca.pem"):
+        if self.page:  # else it is not on the disks yet
+            self.n.sh("/usr/lib/feather/part open torrents", seconds=120)
+
+    def program(self, what=None, door=True):
+        if not door:
+            Lab.add(self)
+            return super().program(door=False)
+        self.n.ssh("rm -f /run/feather/torrents.starts")
+        self.n.ssh("/usr/lib/feather/feather-ctl torrents on")
+        if self.n.code:
+            # Nobody has chosen a way. The door shall say no, not only the switch
+            self.n.sh("printf 'on = yes\\nshare = Files\\nafter = fair\\n' > /etc/feather/torrents.conf; sv restart torrents")
+        else:
+            self.n.sh("/usr/lib/feather/feather-ctl torrents set share=Files path= speed=60 up=60 after=fair")
+        if self.hole == "second" and self.n.wait(self.running, 120, 1):
+            self.n.sh("touch /run/no-door")
+        if self.hole == "names" and self.n.wait(self.running, 120, 1):
+            self.n.sh(f"echo nameserver 192.168.77.1 >> {WORLD}/etc/resolv.conf")
+
+    def end(self):
+        self.n.ssh("/usr/lib/feather/feather-ctl torrents off")
+        super().end()
+        T.check(self.n.wait(lambda: not self.n.ssh("pidof transmission-daemon"), 60, 1), "the program does not end")
+
+    def running(self):
+        return self.n.ssh("pidof transmission-daemon") != ""
+
+    def add(self):
+        if self.n.ssh("cat /etc/feather/torrents.network") == "":
+            return
+        if not self.running():
+            self.program()
+        self.sign_in()
+        data = base64.b64decode(self.world.sh("base64 -w0 /run/leaktest.torrent"))
+
+        def upload():
+            q = urllib.request.Request(self.page.base + "/api/torrent", data=data, headers={"Cookie": self.page.cookie, "Origin": self.page.base, "X-Feather-Token": self.page.token, "Content-Type": "application/octet-stream"})
+            try:
+                with urllib.request.urlopen(q, timeout=60) as r:
+                    self.said = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                self.said = f"{e.code} {e.read()[:300]}"
+            return isinstance(self.said, dict) and self.said.get("ok")
+        T.check(self.n.wait(upload, 120, 3), f"the page does not take the torrent: {self.said} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log')}")
+
+    def have(self):
+        return int(self.n.ssh(f"du -kc {HOME_OF}/*/files 2> /dev/null | tail -n 1 | cut -f1") or 0)
+
+    def flows(self, seconds=300):
+        self.n.ssh("rm -f /run/feather/torrents.starts")  # the service gives up after six starts, and here are many on purpose
+        super().flows(seconds)
+
+    def break_it(self):
+        if self.hole in ("door", "second"):
+            self.put(os.path.join(self.part, "feather-ctl-blind"), "/usr/lib/feather/feather-ctl", 755)
+            self.n.sh("sv restart vpn" + ("; touch /run/no-door" if self.hole == "door" else ""))
+        else:
+            super().break_it()
+
+    def why(self):
+        return self.n.ssh(f"cat /run/feather/torrents.json /run/feather/torrents.conf /etc/feather/torrents.conf; tail -5 /run/feather/torrents.log; ls -la {HOME_OF}/*/")
 
 
 # --- Cases ---
@@ -919,7 +1021,7 @@ def work_on(l, take, done):
                 if not isinstance(e, T.Failed):
                     lines.append(traceback.format_exc()[-1500:])
                 try:
-                    lines.append(l.n.ssh(f"dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la {DISK}/in", seconds=60))
+                    lines.append(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json", seconds=60) + l.why())
                     # The next case shall not suffer from it
                     l.recover()
                 except Exception as e2:
@@ -936,7 +1038,7 @@ def broken(image, world, part, work, f, done):
     folder = os.path.join(work, name)
     if hole == "ipv6":
         image = os.path.join(os.path.dirname(image), "ipv6.uimg")
-    l = Lab(image, world, part, folder)
+    l = KIND(image, world, part, folder)
     try:
         l.first()
         if hole not in ("door", "tunnel", "ipv6", "route"):
@@ -971,6 +1073,9 @@ def broken(image, world, part, work, f, done):
         l.stop()
 
 
+KIND = Lab if os.environ.get("PROGRAM") == "stand-in" else Service
+
+
 def main(image, world, part, work, *only):
     check = os.environ.get("BROKEN") == "1"
     left = [f for f in CASES if (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
@@ -989,7 +1094,7 @@ def main(image, world, part, work, *only):
             while f := take():
                 broken(image, world, part, work, f, done)
         elif left:
-            work_on(Lab(image, world, part, os.path.join(work, f"lab{i}")), take, done)
+            work_on(KIND(image, world, part, os.path.join(work, f"lab{i}")), take, done)
     os.makedirs(work, exist_ok=True)
 
     def ended(*_):
