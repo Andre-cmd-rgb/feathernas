@@ -2028,7 +2028,7 @@ const whoWindow = r => r[0] === 's' ? shareWho(r[4])
   : /[\0-\x1f\x7f]|[\ud800-\udfff]/u.test([...F.path, r[1]].join('/')) ? say('Give this folder a name without strange signs first.', 'warn') : folderWho(r);
 // As on the page People: each choice counts at once. So a press beside the window may close it
 const shareWho = f => dialog('Who can use ' + f.name + '?', shut => [
-  h('div', { class: 'body', oninput: e => e.stopPropagation() }, folks().map(u => h('div', { class: 'row' }, h('span', { class: 'someone' }, face(u), u), cell(f, u).firstChild)), h('small', {}, 'Counts from the next time somebody connects.')),
+  h('div', { class: 'body', oninput: e => e.stopPropagation() }, folks().map(u => h('div', { class: 'row' }, h('span', { class: 'someone' }, face(u), u), cell(f, u).firstChild)), h('small', {}, 'Less counts at once and ends all copies of that person. More counts from the next time they connect.')),
   h('div', { class: 'foot' }, button('Done', shut, 'main'))]);
 // The fields of `now` are explained in web/README.md
 function folderWho(r) {
@@ -2274,6 +2274,7 @@ function allow(name, u, level, back) {
       if (page === 'people' && me.user) frame(); else document.getElementById('may ' + u + '/' + name)?.set(was);
       return say(r.text, 'warn');
     }
+    const more = LEVELS.findIndex(l => l[0] === level) > LEVELS.findIndex(l => l[0] === was);
     const self = u === me.user, may = { none: ' cannot open ', read: ' can open ', write: ' can change ' }[level];
     // In the window of one folder the dropdown is still there
     const undo = !back && page === 'people' && ['Undo', () => {
@@ -2281,7 +2282,7 @@ function allow(name, u, level, back) {
       if (page === 'people') frame();
     }, 10];
     if (r.text) return say(r.text, 'info', true, undo);
-    say((self ? 'You' : u) + may + name + (level === 'none' ? ' any more' : ''), 'good', false, undo, 'From the next time ' + (self ? 'you connect' : u + ' connects'));
+    say((self ? 'You' : u) + may + name + (level === 'none' ? ' any more' : ''), 'good', false, undo, more ? 'From the next time ' + (self ? 'you connect' : u + ' connects') : 'At once');
   });
 }
 function cell(f, u, sign) {

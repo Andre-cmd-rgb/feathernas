@@ -78,7 +78,7 @@ fn a_name_that_comes_back() {
     let _ = fs::remove_file(t.0.path("/calls"));
     t.run("user|remove|tom", "").unwrap();
     assert!(number(&t, "tom").is_none() && !t.read("/etc/group").contains("tom") && !t.read("/etc/passwd").contains("tom"));
-    assert_eq!(t.calls().last().unwrap(), "sv restart ksmbd", "nobody stays connected under a name that is gone");
+    assert_eq!(t.calls().last().unwrap(), "sv -w 45 restart ksmbd", "nobody stays connected under a name that is gone");
     t.run("user|add|tom", "12345678\n").unwrap();
     assert_ne!(number(&t, "tom").unwrap(), first);
     // The owner of the page is one of them
@@ -182,6 +182,48 @@ fn folders_on_the_disk() {
     assert!(t.json("job").get("result").get("ask").as_str().unwrap().ends_with("Delete them for good as well?"));
     assert_eq!(t.run("share|empty-bin|A|sure", "").unwrap(), "The recycle bin is empty. 1 file deleted.");
     assert_eq!(fs::read_dir(top.join(bin)).unwrap().count(), 0);
+}
+
+/// Rules of a folder count at once, but a file that is open already is looked at only once per second
+#[cfg(target_os = "linux")]
+#[test]
+fn who_is_shut_out_of_a_folder_is_disconnected() {
+    use feather_common::rules::FILES;
+    use std::os::unix::fs::chown;
+    // SAFETY: no preconditions.
+    if unsafe { libc::getuid() } != 0 {
+        println!("SKIPPED: needs root");
+        return;
+    }
+    const END: &str = "/sys/class/ksmbd-control/end_sessions";
+    let t = Tree::new("shutout");
+    t.put("/etc/passwd", "feather-files:x:1000:1000::/:/bin/false\n");
+    t.put("/etc/group", "feather-files:x:1000:\n");
+    t.put(KNOWS, "Y\n");
+    t.run("share|add|A|anna=write|marc=write", "").unwrap();
+    for d in ["Private", "Recycle bin", "Recycle bin/Private"] {
+        let d = t.0.path("/srv/data/A").join(d);
+        fs::create_dir_all(&d).unwrap();
+        chown(d, Some(FILES), Some(FILES)).unwrap();
+    }
+    t.put("/run/ksmbd.lock", "1");
+    t.tool("/usr/bin/sv", "echo \"$@\" >> $R/calls");
+    let who = |args: &str| {
+        t.put(END, "");
+        t.run(args, "").unwrap();
+        t.read(END)
+    };
+    assert_eq!(who("folder|access|A|Private|anna=write|marc=read"), "marc");
+    assert_eq!(who("folder|access|A|Private|anna=write|marc=read"), "", "nothing new");
+    assert_eq!(who("folder|access|A|Private|anna=write|marc=none"), "marc");
+    assert_eq!(who("folder|same|A|Private"), "", "marc gets more");
+    assert_eq!(who("folder|access|A|Private|marc=write"), "anna");
+    assert!(t.calls().is_empty(), "nobody else notices");
+    // Without rules of its own, a folder is what the one above it is
+    assert_eq!(who("folder|same|A|Private"), "");
+    t.run("share|access|A|anna=read|marc=write", "").unwrap();
+    assert_eq!(who("folder|access|A|Private|anna=write|marc=write"), "");
+    assert_eq!(who("folder|same|A|Private"), "anna");
 }
 
 /// Somebody who is shut out moves the folder around a closed one into the bin. It must not be deleted because of that
