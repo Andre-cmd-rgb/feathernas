@@ -3,7 +3,20 @@
 # ksmbd.mountd is two processes: the one that has just ended, and its worker that answers the kernel. A worker that hangs is
 # still there, and nothing but this ends it
 killall -q -9 ksmbd.mountd
-# After a crash the kernel side is still busy with the old process
 mountpoint -q /srv/data || exit 0
-ksmbd.control --shutdown > /dev/kmsg 2>&1
-sleep 1
+# It gives up with 1, for example because of a wrong line in ksmbd.conf, and would do so again at once. From the second time within a
+# minute on, nothing of this comes into the log ("run" looks at the same file), and after the fifth it waits 20 s between two tries
+again=/run/feather/ksmbd.again count=0 last=0 pause=1 log=/dev/kmsg
+now=$(cut -d. -f1 /proc/uptime)
+if [ "${1:-0}" = 1 ]; then
+	[ ! -s $again ] || read -r count last < $again
+	[ $((now - last)) -lt 60 ] || count=0
+	[ "$count" = 0 ] || log=/dev/null
+	[ "$count" -lt 5 ] || pause=20
+	echo "$((count + 1)) $now" > $again
+else
+	rm -f $again
+fi
+# After a crash the kernel side is still busy with the old process
+ksmbd.control --shutdown > $log 2>&1
+sleep $pause

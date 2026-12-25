@@ -7,9 +7,9 @@ exec 9> /run/feather/sharing.lock
 flock 9 # it answers only one at a time
 netstat -ltn 2> /dev/null | grep -q ':445 ' || exit 1
 # Not with the usual signal: ksmbd.control takes that one for "finished" and says that all is well
-list=$(timeout -s KILL 10 ksmbd.control --list 2> /dev/null)
-# Only the headline is a yes. ksmbd.control adds a line of its own to every answer, also to the empty one that means "I could not
+# If it does not end by itself, that is a no, whatever it has said before
+list=$(timeout -s KILL 10 ksmbd.control --list 2> /dev/null) || { rm -f /run/ksmbd.fifo.*; exit 1; }
+# Then only the headline is a yes. ksmbd.control adds a line of its own to every answer, also to the empty one that means "I could not
 # read the accounts or the folders again"
 case $list in *Name*Comment*) exit 0 ;; esac
-rm -f /run/ksmbd.fifo.*
 exit 1

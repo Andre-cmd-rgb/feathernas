@@ -1,0 +1,765 @@
+mountd: the log is not for single requests
+
+The kernel's log is small, and "watch" reads in it whether a disk has refused something. A line for each refused connection or each
+broken request would push that out, and anybody in the network could cause it. So:
+
+- Whatever belongs to one request, login or connection is for debugging only (-v).
+- A mistake in one of the files comes once for each time that they are read, however many lines have it. As long as a file cannot
+  be opened, each request makes the program try again. All these tries count as one.
+- A worker that ends again and again is started every 20 seconds, not every second.
+- With KSMBD_QUIET_SECONDS nothing is written for so long after the start. "run" sets it if the start before has just failed.
+
+--- a/include/tools.h
++++ b/include/tools.h
+@@ -119,6 +119,7 @@ extern int log_level;
+ G_GNUC_PRINTF(2, 3)
+ extern void __pr_log(int level, const char *fmt, ...);
+ extern void pr_logger_init(int flags);
++extern void pr_quiet(int seconds);
+ extern int set_log_level(int level);
+ 
+ #define pr_log(l, f, ...)				\
+@@ -138,6 +139,20 @@ extern int set_log_level(int level);
+ #define pr_err(f, ...)	\
+ 	pr_log(PR_ERROR, PRERR f, ##__VA_ARGS__)
+ 
++/*
++ * For a mistake in one of the files: at most once for each time that they are
++ * read, however many lines have it.  Only the thread that reads may use it
++ */
++extern int config_reading;
++#define pr_err_once(f, ...)				\
++	do {						\
++		static int told;			\
++							\
++		if (told != config_reading)		\
++			pr_err(f, ##__VA_ARGS__);	\
++		told = config_reading;			\
++	} while (0)
++
+ //---------------------------------------------------------------//
+ 
+ void pr_hex_dump(const void *mem, size_t sz);
+--- a/mountd/ipc.c
++++ b/mountd/ipc.c
+@@ -32,7 +32,7 @@ struct ksmbd_ipc_msg *ipc_msg_alloc(size_t sz)
+ 	size_t msg_sz = sz + sizeof(struct ksmbd_ipc_msg);
+ 
+ 	if (msg_sz > KSMBD_IPC_MAX_MESSAGE_SIZE) {
+-		pr_err("IPC message is too large: %zu\n", msg_sz);
++		pr_debug("IPC message is too large: %zu\n", msg_sz);
+ 		return NULL;
+ 	}
+ 
+@@ -81,7 +81,7 @@ static int nlink_msg_cb(struct nl_msg *msg, void *arg)
+ 	struct genlmsghdr *gnlh = genlmsg_hdr(nlmsg_hdr(msg));
+ 
+ 	if (gnlh->version != KSMBD_GENL_VERSION) {
+-		pr_err("IPC message version mistamtch: %d\n", gnlh->version);
++		pr_debug("IPC message version mistamtch: %d\n", gnlh->version);
+ 		return NL_SKIP;
+ 	}
+ 
+@@ -97,7 +97,7 @@ static int handle_unsupported_event(struct nl_cache_ops *unused,
+ 				    struct genl_info *info,
+ 				    void *arg)
+ {
+-	pr_err("Unsupported IPC event %d, ignore\n", cmd->c_id);
++	pr_debug("Unsupported IPC event %d, ignore\n", cmd->c_id);
+ 	return NL_SKIP;
+ }
+ 
+@@ -234,7 +234,7 @@ int ipc_process_event(const sigset_t *sigmask)
+ 
+ 	ret = nl_recvmsgs_default(sk);
+ 	if (ret < 0)
+-		pr_err("nl_recv() failed, check dmesg, error: %s\n",
++		pr_debug("nl_recv() failed, check dmesg, error: %s\n",
+ 		       nl_geterror(ret));
+ 	return ret;
+ }
+@@ -446,14 +446,14 @@ int ipc_msg_send(struct ksmbd_ipc_msg *msg)
+ 	hdr = genlmsg_put(nlmsg, getpid(), 0, ksmbd_family_ops.o_id,
+ 			  0, 0, msg->type, KSMBD_GENL_VERSION);
+ 	if (!hdr) {
+-		pr_err("genlmsg_put() has failed, aborting IPC send()\n");
++		pr_debug("genlmsg_put() has failed, aborting IPC send()\n");
+ 		goto out_error;
+ 	}
+ 
+ 	/* Use msg->type as attribute TYPE */
+ 	ret = nla_put(nlmsg, msg->type, msg->sz, msg->payload);
+ 	if (ret) {
+-		pr_err("nla_put() has failed, aborting IPC send()\n");
++		pr_debug("nla_put() has failed, aborting IPC send()\n");
+ 		goto out_error;
+ 	}
+ 
+@@ -466,7 +466,7 @@ int ipc_msg_send(struct ksmbd_ipc_msg *msg)
+ 	if (ret > 0)
+ 		ret = 0;
+ 	else
+-		pr_err("nl_send_auto() has failed: %d\n", ret);
++		pr_debug("nl_send_auto() has failed: %d\n", ret);
+ 
+ out_error:
+ 	if (nlmsg)
+--- a/mountd/mountd.c
++++ b/mountd/mountd.c
+@@ -335,7 +335,7 @@ static int manager_init(int nodetach)
+ {
+ 	int signo;
+ 	sigset_t sigset;
+-	int ret;
++	int ret, quick = 0;
+ 
+ 	for (signo = 1; signo < _NSIG; signo++) {
+ 		struct sigaction act = {
+@@ -401,10 +401,15 @@ static int manager_init(int nodetach)
+ 	}
+ 
+ 	for (;;) {
++		gint64 start = g_get_monotonic_time();
++
+ 		ret = worker_init();
++		if (g_get_monotonic_time() - start > G_USEC_PER_SEC * 60)
++			quick = 0;
+ 		switch (ret) {
+ 		case -ECHILD:
+-			sleep(1);
++			/* One that never gets far must not fill the log */
++			sleep(quick++ < 5 ? 1 : 20);
+ 			continue;
+ 		default:
+ 			pr_info("Terminated\n");
+@@ -424,6 +429,8 @@ int mountd_main(int argc, char **argv)
+ 	 * full buffer is more than that, and all lines in it would be lost
+ 	 */
+ 	setvbuf(stdout, NULL, _IOLBF, 0);
++	if (g_getenv("KSMBD_QUIET_SECONDS"))
++		pr_quiet(atoi(g_getenv("KSMBD_QUIET_SECONDS")));
+ 
+ 	while ((c = getopt_long(argc, argv, "p:n::C:P:vVh", opts, NULL)) != EOF)
+ 		switch (c) {
+--- a/mountd/rpc.c
++++ b/mountd/rpc.c
+@@ -240,7 +240,7 @@ static int try_realloc_payload(struct ksmbd_dcerpc *dce, size_t data_sz)
+ 		return 0;
+ 
+ 	if (dce->flags & KSMBD_DCERPC_FIXED_PAYLOAD_SZ) {
+-		pr_err("DCE RPC: fixed payload buffer overflow\n");
++		pr_debug("DCE RPC: fixed payload buffer overflow\n");
+ 		return -ENOMEM;
+ 	}
+ 
+@@ -339,7 +339,7 @@ int ndr_read_union_##name(struct ksmbd_dcerpc *dce, type *value)	\
+ 	if (ndr_read_##name(dce, &val2))				\
+ 		return -EINVAL;						\
+ 	if (val1 != val2) {						\
+-		pr_err("NDR: union representation mismatch %lu\n",	\
++		pr_debug("NDR: union representation mismatch %lu\n",	\
+ 				(unsigned long)val1);			\
+ 		return -EINVAL;						\
+ 	}								\
+@@ -622,7 +622,7 @@ static int __max_entries(struct ksmbd_dcerpc *dce, struct ksmbd_rpc_pipe *pipe)
+ 		return pipe->num_entries;
+ 
+ 	if (!dce->entry_size) {
+-		pr_err("No ->entry_size() callback was provided\n");
++		pr_debug("No ->entry_size() callback was provided\n");
+ 		return pipe->num_entries;
+ 	}
+ 
+@@ -724,7 +724,7 @@ int ndr_write_array_of_structs(struct ksmbd_rpc_pipe *pipe)
+ 		return KSMBD_RPC_EBAD_DATA;
+ 
+ 	if (max_entry_nr == 0) {
+-		pr_err("DCERPC: can't fit any data, buffer is too small\n");
++		pr_debug("DCERPC: can't fit any data, buffer is too small\n");
+ 		rpc_pipe_reset(pipe);
+ 		return KSMBD_RPC_EBAD_DATA;
+ 	}
+@@ -992,7 +992,7 @@ static int dcerpc_parse_bind_req(struct ksmbd_dcerpc *dce,
+ 		if (ndr_read_int8(dce, &ctx->num_syntaxes))
+ 			goto fail;
+ 		if (!ctx->num_syntaxes) {
+-			pr_err("BIND: zero syntaxes provided\n");
++			pr_debug("BIND: zero syntaxes provided\n");
+ 			goto fail;
+ 		}
+ 
+@@ -1212,7 +1212,7 @@ static int dcerpc_bind_return(struct ksmbd_rpc_pipe *pipe)
+ 	}
+ 
+ 	if (!ack) {
+-		pr_err("Unsupported transfer syntax\n");
++		pr_debug("Unsupported transfer syntax\n");
+ 		ret =  dcerpc_bind_nack_return(pipe);
+ 	} else {
+ 		ret = dcerpc_bind_ack_return(pipe);
+@@ -1252,7 +1252,7 @@ int rpc_read_request(struct ksmbd_rpc_command *req,
+ 
+ 	pipe = rpc_pipe_lookup(req->handle);
+ 	if (!pipe || !pipe->dce) {
+-		pr_err("RPC: no pipe or pipe has no associated DCE [%d]\n",
++		pr_debug("RPC: no pipe or pipe has no associated DCE [%d]\n",
+ 			req->handle);
+ 		return KSMBD_RPC_EBAD_FID;
+ 	}
+@@ -1298,7 +1298,7 @@ int rpc_write_request(struct ksmbd_rpc_command *req,
+ 		return KSMBD_RPC_OK;
+ 
+ 	if (pipe->num_entries)
+-		pr_err("RPC: A call on unflushed pipe. Pending %d\n",
++		pr_debug("RPC: A call on unflushed pipe. Pending %d\n",
+ 			pipe->num_entries);
+ 
+ 	dce = pipe->dce;
+@@ -1341,7 +1341,7 @@ int rpc_open_request(struct ksmbd_rpc_command *req,
+ 
+ 	pipe = rpc_pipe_lookup(req->handle);
+ 	if (pipe) {
+-		pr_err("RPC: pipe ID collision: %d\n", req->handle);
++		pr_debug("RPC: pipe ID collision: %d\n", req->handle);
+ 		return -EEXIST;
+ 	}
+ 
+@@ -1371,6 +1371,6 @@ int rpc_close_request(struct ksmbd_rpc_command *req,
+ 		return 0;
+ 	}
+ 
+-	pr_err("RPC: unknown pipe ID: %d\n", req->handle);
++	pr_debug("RPC: unknown pipe ID: %d\n", req->handle);
+ 	return KSMBD_RPC_OK;
+ }
+--- a/mountd/rpc_lsarpc.c
++++ b/mountd/rpc_lsarpc.c
+@@ -627,7 +627,7 @@ static int lsarpc_invoke(struct ksmbd_rpc_pipe *pipe)
+ 		ret = lsarpc_lookup_names3_invoke(pipe);
+ 		break;
+ 	default:
+-		pr_err("LSARPC: unsupported INVOKE method %d, alloc_hint : %d\n",
++		pr_debug("LSARPC: unsupported INVOKE method %d, alloc_hint : %d\n",
+ 		       pipe->dce->req_hdr.opnum, pipe->dce->req_hdr.alloc_hint);
+ 		break;
+ 	}
+@@ -665,7 +665,7 @@ static int lsarpc_return(struct ksmbd_rpc_pipe *pipe,
+ 		status = lsarpc_lookup_names3_return(pipe);
+ 		break;
+ 	default:
+-		pr_err("LSARPC: unsupported RETURN method %d\n",
++		pr_debug("LSARPC: unsupported RETURN method %d\n",
+ 			dce->req_hdr.opnum);
+ 		status = KSMBD_RPC_EBAD_FUNC;
+ 		break;
+--- a/mountd/rpc_samr.c
++++ b/mountd/rpc_samr.c
+@@ -915,7 +915,7 @@ static int samr_invoke(struct ksmbd_rpc_pipe *pipe)
+ 		ret = samr_close_invoke(pipe);
+ 		break;
+ 	default:
+-		pr_err("SAMR: unsupported INVOKE method %d\n",
++		pr_debug("SAMR: unsupported INVOKE method %d\n",
+ 		       pipe->dce->req_hdr.opnum);
+ 		break;
+ 	}
+@@ -974,7 +974,7 @@ static int samr_return(struct ksmbd_rpc_pipe *pipe,
+ 		status = samr_close_return(pipe);
+ 		break;
+ 	default:
+-		pr_err("SAMR: unsupported RETURN method %d\n",
++		pr_debug("SAMR: unsupported RETURN method %d\n",
+ 			dce->req_hdr.opnum);
+ 		status = KSMBD_RPC_EBAD_FUNC;
+ 		break;
+--- a/mountd/rpc_srvsvc.c
++++ b/mountd/rpc_srvsvc.c
+@@ -272,7 +272,7 @@ static int srvsvc_share_get_info_return(struct ksmbd_rpc_pipe *pipe)
+ 	} else if (dce->si_req.level == 1) {
+ 		dce->entry_rep = __share_entry_null_rep_ctr1;
+ 	} else {
+-		pr_err("Unsupported share info level (read): %d\n",
++		pr_debug("Unsupported share info level (read): %d\n",
+ 			dce->si_req.level);
+ 		dce->entry_rep = NULL;
+ 		return KSMBD_RPC_EINVALID_LEVEL;
+@@ -311,7 +311,7 @@ static int srvsvc_parse_share_info_req(struct ksmbd_dcerpc *dce,
+ 			return -EINVAL;
+ 		// it should be null
+ 		if (ptr != 0x00) {
+-			pr_err("SRVSVC: container array pointer is %x\n",
++			pr_debug("SRVSVC: container array pointer is %x\n",
+ 				ptr);
+ 			return -EINVAL;
+ 		}
+@@ -391,7 +391,7 @@ static int srvsvc_share_info_return(struct ksmbd_rpc_pipe *pipe)
+ 		dce->entry_rep = __share_entry_rep_ctr1;
+ 		dce->entry_data = __share_entry_data_ctr1;
+ 	} else {
+-		pr_err("Unsupported share info level (write): %d\n",
++		pr_debug("Unsupported share info level (write): %d\n",
+ 			dce->si_req.level);
+ 		rpc_pipe_reset(pipe);
+ 	}
+@@ -430,7 +430,7 @@ static int srvsvc_invoke(struct ksmbd_rpc_pipe *pipe)
+ 		ret = srvsvc_share_info_invoke(pipe);
+ 		break;
+ 	default:
+-		pr_err("SRVSVC: unsupported INVOKE method %d\n",
++		pr_debug("SRVSVC: unsupported INVOKE method %d\n",
+ 		       pipe->dce->req_hdr.opnum);
+ 		break;
+ 	}
+@@ -456,7 +456,7 @@ static int srvsvc_return(struct ksmbd_rpc_pipe *pipe,
+ 		ret = srvsvc_share_info_return(pipe);
+ 		break;
+ 	default:
+-		pr_err("SRVSVC: unsupported RETURN method %d\n",
++		pr_debug("SRVSVC: unsupported RETURN method %d\n",
+ 			dce->req_hdr.opnum);
+ 		ret = KSMBD_RPC_EBAD_FUNC;
+ 		break;
+--- a/mountd/rpc_wkssvc.c
++++ b/mountd/rpc_wkssvc.c
+@@ -91,7 +91,7 @@ static int wkssvc_netwksta_get_info_return(struct ksmbd_rpc_pipe *pipe)
+ 		return KSMBD_RPC_EBAD_DATA;
+ 
+ 	if (dce->wi_req.level != 100) {
+-		pr_err("Unsupported wksta info level (read): %d\n",
++		pr_debug("Unsupported wksta info level (read): %d\n",
+ 			dce->wi_req.level);
+ 		dce->entry_rep = NULL;
+ 		return KSMBD_RPC_EINVALID_LEVEL;
+@@ -125,7 +125,7 @@ static int wkssvc_netwksta_info_return(struct ksmbd_rpc_pipe *pipe)
+ 		dce->entry_rep = __netwksta_entry_rep_ctr100;
+ 		dce->entry_data = __netwksta_entry_data_ctr100;
+ 	} else {
+-		pr_err("Unsupported wksta info level (write): %d\n",
++		pr_debug("Unsupported wksta info level (write): %d\n",
+ 			dce->wi_req.level);
+ 		rpc_pipe_reset(pipe);
+ 	}
+@@ -219,7 +219,7 @@ static int wkssvc_return(struct ksmbd_rpc_pipe *pipe,
+ 		ret = wkssvc_netwksta_info_return(pipe);
+ 		break;
+ 	default:
+-		pr_err("WKSSVC: unsupported RETURN method %d\n",
++		pr_debug("WKSSVC: unsupported RETURN method %d\n",
+ 			dce->req_hdr.opnum);
+ 		ret = KSMBD_RPC_EBAD_FUNC;
+ 		break;
+--- a/mountd/worker.c
++++ b/mountd/worker.c
+@@ -26,7 +26,7 @@ static GThreadPool *pool;
+ 	({							\
+ 		int ret = 1;					\
+ 		if (((m)->sz != sizeof(t))) {			\
+-			pr_err("Bad message: %s\n", __func__);	\
++			pr_debug("Bad message: %s\n", __func__);	\
+ 			ret = 0;				\
+ 		}						\
+ 		ret;						\
+@@ -141,7 +141,7 @@ static int spnego_authen_request(struct ksmbd_ipc_msg *msg)
+ 			sizeof(login_req.account));
+ 	usm_handle_login_request(&login_req, &resp->login_response);
+ 	if (!(resp->login_response.status & KSMBD_USER_FLAG_OK)) {
+-		pr_info("Unable to login user `%s'\n", login_req.account);
++		pr_debug("Unable to login user `%s'\n", login_req.account);
+ 		goto out_free_auth;
+ 	}
+ 
+@@ -274,7 +274,7 @@ static int rpc_request(struct ksmbd_ipc_msg *msg)
+ 	resp = (struct ksmbd_rpc_command *)resp_msg->payload;
+ 
+ 	if ((req->flags & KSMBD_RPC_RAP_METHOD) == KSMBD_RPC_RAP_METHOD) {
+-		pr_err("RAP command is not supported yet %x\n", req->flags);
++		pr_debug("RAP command is not supported yet %x\n", req->flags);
+ 		ret = KSMBD_RPC_ENOTIMPLEMENTED;
+ 	} else if (req->flags & KSMBD_RPC_OPEN_METHOD) {
+ 		ret = rpc_open_request(req, resp);
+@@ -287,7 +287,7 @@ static int rpc_request(struct ksmbd_ipc_msg *msg)
+ 	} else if (req->flags & KSMBD_RPC_READ_METHOD) {
+ 		ret = rpc_read_request(req, resp, resp_msg->sz);
+ 	} else {
+-		pr_err("Unknown RPC method: %x\n", req->flags);
++		pr_debug("Unknown RPC method: %x\n", req->flags);
+ 		ret = KSMBD_RPC_ENOTIMPLEMENTED;
+ 	}
+ 
+@@ -344,7 +344,7 @@ static void worker_pool_fn(gpointer event, gpointer user_data)
+ 		break;
+ 
+ 	default:
+-		pr_err("Unknown IPC message type: %d\n", msg->type);
++		pr_debug("Unknown IPC message type: %d\n", msg->type);
+ 		break;
+ 	}
+ 
+--- a/tools/config_parser.c
++++ b/tools/config_parser.c
+@@ -203,7 +203,7 @@ static int process_smbconf_entry(char *entry)
+ 		return 0;
+ 	}
+ 
+-	pr_err("Invalid smbconf entry `%s'\n", entry);
++	pr_err_once("Invalid smbconf entry `%s'\n", entry);
+ 	return -EINVAL;
+ }
+ 
+@@ -224,7 +224,7 @@ static int __mmap_parse_file(const char *path, process_entry_fn *process_entry)
+ 
+ 	file = g_mapped_file_new_from_fd(fd, 0, &error);
+ 	if (error) {
+-		pr_err("%s\n", error->message);
++		pr_err_once("%s\n", error->message);
+ 		g_error_free(error);
+ 		ret = -EIO;
+ 		goto out_close;
+@@ -701,7 +701,7 @@ int cp_parse_smbconf(char *smbconf)
+ 		if (TOOL_IS_ADDSHARE) {
+ 			ret = set_conf_contents(smbconf, "");
+ 		} else if (TOOL_IS_MOUNTD) {
+-			pr_err("No configuration file\n");
++			pr_err_once("No configuration file\n");
+ 		} else {
+ 			ret = 0;
+ 			pr_info("No configuration file\n");
+@@ -798,7 +798,7 @@ static int process_pwddb_entry(char *entry)
+ 		 * One damaged line must not shut out all others.  When it starts,
+ 		 * there is nothing to keep, and only this account is out
+ 		 */
+-		pr_err("Invalid pwddb entry, this account is not read\n");
++		pr_err_once("Invalid pwddb entry, this account is not read\n");
+ 		if (delim && usm_user_name(entry, delim)) {
+ 			*delim = 0x00;
+ 			usm_reload_keep(entry);
+@@ -819,7 +819,7 @@ int cp_parse_pwddb(char *pwddb)
+ 			ret = set_conf_contents(pwddb, "");
+ 		} else {
+ 			ret = 0;
+-			pr_info("No user database\n");
++			pr_err_once("No user database\n");
+ 		}
+ 	}
+ 	return ret;
+--- a/tools/management/share.c
++++ b/tools/management/share.c
+@@ -402,7 +402,7 @@ static void add_users_map(struct ksmbd_share *share,
+ 			struct passwd *pe;
+ 
+ 			if (!ge) {
+-				pr_err("Can't get group file entry for `%s'\n",
++				pr_err_once("Can't get group file entry for `%s'\n",
+ 				       *pp + 1);
+ 				continue;
+ 			}
+@@ -430,7 +430,7 @@ static void add_users_map(struct ksmbd_share *share,
+ 
+ 		user = usm_lookup_user(*pp);
+ 		if (!user) {
+-			pr_info("No user `%s' for share `%s'\n",
++			pr_debug("No user `%s' for share `%s'\n",
+ 				*pp,
+ 				share->name);
+ 			continue;
+@@ -494,7 +494,7 @@ static void make_veto_list(struct ksmbd_share *share)
+ static int validate_comment(struct ksmbd_share *share)
+ {
+ 	if (!g_utf8_validate(share->comment, -1, NULL)) {
+-		pr_err("Comment is not UTF-8\n");
++		pr_err_once("Comment is not UTF-8\n");
+ 		return -EINVAL;
+ 	}
+ 	return 0;
+@@ -505,13 +505,13 @@ static int force_group(struct ksmbd_share *share, char *name)
+ 	struct group *e = getgrnam(name);
+ 
+ 	if (!e) {
+-		pr_err("Can't get group file entry for `%s'\n", name);
++		pr_err_once("Can't get group file entry for `%s'\n", name);
+ 		return -EINVAL;
+ 	}
+ 
+ 	share->force_gid = e->gr_gid;
+ 	if (share->force_gid == KSMBD_SHARE_INVALID_GID) {
+-		pr_err("Group `%s' is invalid\n", name);
++		pr_err_once("Group `%s' is invalid\n", name);
+ 		return -EINVAL;
+ 	}
+ 
+@@ -523,13 +523,13 @@ static int force_user(struct ksmbd_share *share, char *name)
+ 	struct passwd *e = getpwnam(name);
+ 
+ 	if (!e) {
+-		pr_err("Can't get password file entry for `%s'\n", name);
++		pr_err_once("Can't get password file entry for `%s'\n", name);
+ 		return -EINVAL;
+ 	}
+ 
+ 	share->force_uid = e->pw_uid;
+ 	if (share->force_uid == KSMBD_SHARE_INVALID_UID) {
+-		pr_err("User `%s' is invalid\n", name);
++		pr_err_once("User `%s' is invalid\n", name);
+ 		return -EINVAL;
+ 	}
+ 
+@@ -537,7 +537,7 @@ static int force_user(struct ksmbd_share *share, char *name)
+ 	if (share->force_gid == KSMBD_SHARE_INVALID_GID) {
+ 		share->force_gid = e->pw_gid;
+ 		if (share->force_gid == KSMBD_SHARE_INVALID_GID) {
+-			pr_err("Group `%s' is invalid\n", name);
++			pr_err_once("Group `%s' is invalid\n", name);
+ 			return -EINVAL;
+ 		}
+ 	}
+@@ -822,7 +822,7 @@ int shm_add_new_share(struct smbconf_group *group)
+ 		return -ENOMEM;
+ 
+ 	if (init_share_from_group(share, group)) {
+-		pr_err("Invalid new share `%s' [0x%" PRIXPTR "]\n",
++		pr_err_once("Invalid new share `%s' [0x%" PRIXPTR "]\n",
+ 		       share->name,
+ 		       (uintptr_t)share);
+ 		if (test_share_flag(share, KSMBD_SHARE_FLAG_PIPE))
+@@ -859,7 +859,7 @@ int shm_lookup_users_map(struct ksmbd_share *share,
+ 	int ret = -ENOENT;
+ 
+ 	if (map >= KSMBD_SHARE_USERS_MAX) {
+-		pr_err("Invalid users map index: %d\n", map);
++		pr_debug("Invalid users map index: %d\n", map);
+ 		return 0;
+ 	}
+ 
+@@ -886,7 +886,7 @@ int shm_lookup_hosts_map(struct ksmbd_share *share,
+ 	int ret = -ENOENT;
+ 
+ 	if (map >= KSMBD_SHARE_HOSTS_MAX) {
+-		pr_err("Invalid hosts map index: %d\n", map);
++		pr_debug("Invalid hosts map index: %d\n", map);
+ 		return 0;
+ 	}
+ 
+--- a/tools/management/spnego.c
++++ b/tools/management/spnego.c
+@@ -316,14 +316,14 @@ int spnego_handle_authen_request(struct ksmbd_spnego_authen_request *req,
+ 
+ 	if (decode_negTokenInit(req->spnego_blob, (int)req->spnego_blob_len,
+ 				&mech_type, &mech_token, &token_len)) {
+-		pr_info("Error decoding negTokenInit\n");
++		pr_debug("Error decoding negTokenInit\n");
+ 		return -EINVAL;
+ 	}
+ 
+ 	mech_ctx = get_mech(mech_type);
+ 	if (!mech_ctx) {
+ 		retval = -ENOTSUP;
+-		pr_info("No support for Kerberos 5\n");
++		pr_debug("No support for Kerberos 5\n");
+ 		goto out;
+ 	}
+ 
+@@ -331,7 +331,7 @@ int spnego_handle_authen_request(struct ksmbd_spnego_authen_request *req,
+ 				mech_token, token_len,
+ 				auth_out, encode_negTokenTarg)) {
+ 		retval = -EPERM;
+-		pr_info("Error authenticating\n");
++		pr_debug("Error authenticating\n");
+ 		goto out;
+ 	}
+ out:
+--- a/tools/management/spnego_krb5.c
++++ b/tools/management/spnego_krb5.c
+@@ -48,7 +48,7 @@ struct spnego_krb5_ctx {
+ #define pr_krb5_err(_context, _retval, _fmt, ...)		\
+ 	do {							\
+ 		const char *msg = krb5_get_error_message(_context, _retval);	\
+-		pr_err("%s: " _fmt, msg, ##__VA_ARGS__);	\
++		pr_debug("%s: " _fmt, msg, ##__VA_ARGS__);	\
+ 		krb5_free_error_message(_context, msg);		\
+ 	} while (0)
+ 
+@@ -303,7 +303,7 @@ static int handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
+ 		goto out_free_client;
+ 	}
+ 
+-	pr_info("Authenticated user `%s'\n", auth_out->user_name);
++	pr_debug("Authenticated user `%s'\n", auth_out->user_name);
+ 	retval = 0;
+ 
+ out_free_client:
+@@ -341,7 +341,7 @@ static int setup_krb5_ctx(struct spnego_mech_ctx *mech_ctx)
+ 	krb_retval = krb5_init_context(&krb5_ctx->context);
+ 	if (krb_retval) {
+ 		g_free(krb5_ctx);
+-		pr_err("while initializing krb5 context\n");
++		pr_debug("while initializing krb5 context\n");
+ 		return -EINVAL;
+ 	}
+ 
+--- a/tools/management/tree_conn.c
++++ b/tools/management/tree_conn.c
+@@ -65,7 +65,7 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
+ 	share = shm_lookup_share(req->share);
+ 	if (!share) {
+ 		resp->status = KSMBD_TREE_CONN_STATUS_NO_SHARE;
+-		pr_err("treecon: Unknown net share: %s\n", req->share);
++		pr_debug("treecon: Unknown net share: %s\n", req->share);
+ 		goto out_error;
+ 	}
+ 
+@@ -97,7 +97,7 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
+ 					   req->peer_addr);
+ 		if (ret == 0) {
+ 			resp->status = KSMBD_TREE_CONN_STATUS_HOST_DENIED;
+-			pr_err("treecon: Host denied: %s\n", req->peer_addr);
++			pr_debug("treecon: Host denied: %s\n", req->peer_addr);
+ 			goto out_error;
+ 		}
+ 	}
+@@ -142,7 +142,7 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
+ 	user = usm_lookup_user(req->account);
+ 	if (!user) {
+ 		resp->status = KSMBD_TREE_CONN_STATUS_NO_USER;
+-		pr_err("treecon: User `%s' not found\n", req->account);
++		pr_debug("treecon: User `%s' not found\n", req->account);
+ 		goto out_error;
+ 	}
+ 
+@@ -165,7 +165,7 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
+ 				   req->account);
+ 	if (ret == 0) {
+ 		resp->status = KSMBD_TREE_CONN_STATUS_INVALID_USER;
+-		pr_err("treecon: User is on invalid users list\n");
++		pr_debug("treecon: User is on invalid users list\n");
+ 		goto out_error;
+ 	}
+ 
+@@ -193,7 +193,7 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
+ 		goto bind;
+ 	if (ret == -ENOENT) {
+ 		resp->status = KSMBD_TREE_CONN_STATUS_INVALID_USER;
+-		pr_err("treecon: User is not on valid users list\n");
++		pr_debug("treecon: User is not on valid users list\n");
+ 		goto out_error;
+ 	}
+ 
+@@ -210,7 +210,7 @@ bind:
+ 
+ 	/* The session has no use for the account, and would never give it back */
+ 	if (sm_handle_tree_connect(req->session_id, NULL, conn))
+-		pr_err("treecon: Unable to bind tree connection\n");
++		pr_debug("treecon: Unable to bind tree connection\n");
+ 	put_ksmbd_user(user);
+ 
+ 	return 0;
+--- a/tools/management/user.c
++++ b/tools/management/user.c
+@@ -400,7 +400,7 @@ static int usm_copy_user_account(struct ksmbd_user *user,
+ 		memcpy(account, user->name, account_sz);
+ 		return 0;
+ 	}
+-	pr_err("Cannot copy user data, buffer overrun\n");
++	pr_debug("Cannot copy user data, buffer overrun\n");
+ 	return -ENOSPC;
+ }
+ 
+--- a/tools/tools.c
++++ b/tools/tools.c
+@@ -26,6 +26,7 @@
+ 
+ int log_level = PR_INFO;
+ int ksmbd_health_status;
++int config_reading = 1;
+ tool_main_fn *tool_main;
+ 
+ static int log_open;
+@@ -70,10 +71,21 @@ static void __pr_log_syslog(int level, const char *fmt, va_list list)
+ 
+ static logger __logger = __pr_log_stdio;
+ 
++/* Until then nothing is written.  For starts that fail again and again */
++static gint64 quiet_until;
++
++void pr_quiet(int seconds)
++{
++	quiet_until = g_get_monotonic_time() + seconds * G_USEC_PER_SEC;
++}
++
+ void __pr_log(int level, const char *fmt, ...)
+ {
+ 	va_list list;
+ 
++	if (quiet_until && g_get_monotonic_time() < quiet_until)
++		return;
++
+ 	va_start(list, fmt);
+ 	__logger(level, fmt, list);
+ 	va_end(list);
+@@ -179,12 +191,12 @@ gchar *ksmbd_gconvert(const gchar *str,
+ retry:
+ 	err = NULL;
+ 	if (from_codeset >= KSMBD_CHARSET_MAX) {
+-		pr_err("Unknown source codeset: %d\n", from_codeset);
++		pr_debug("Unknown source codeset: %d\n", from_codeset);
+ 		return NULL;
+ 	}
+ 
+ 	if (to_codeset >= KSMBD_CHARSET_MAX) {
+-		pr_err("Unknown target codeset: %d\n", to_codeset);
++		pr_debug("Unknown target codeset: %d\n", to_codeset);
+ 		return NULL;
+ 	}
+ 
+@@ -208,11 +220,11 @@ retry:
+ 			has_altname = 1;
+ 		}
+ 
+-		pr_info("%s\n", err->message);
++		pr_debug("%s\n", err->message);
+ 		g_error_free(err);
+ 
+ 		if (has_altname) {
+-			pr_info("Will try `%s' and `%s'\n",
++			pr_debug("Will try `%s' and `%s'\n",
+ 				ksmbd_conv_charsets[to_codeset],
+ 				ksmbd_conv_charsets[from_codeset]);
+ 			goto retry;
+@@ -277,12 +289,20 @@ int set_conf_contents(const char *conf, const char *contents)
+  */
+ static int reload_config(char *pwddb, char *smbconf)
+ {
++	static int again;
+ 	int users, shares;
+ 
++	/*
++	 * As long as a file cannot be opened, each request from the network leads
++	 * here.  That is one reading, and the log hears of it once
++	 */
++	if (!again)
++		config_reading++;
++
+ 	usm_reload_begin();
+ 	users = cp_parse_pwddb(pwddb);
+ 	if (users) {
+-		pr_err("Can't read `%s' again, the accounts stay as they were\n",
++		pr_err_once("Can't read `%s' again, the accounts stay as they were\n",
+ 		       pwddb);
+ 		/* Before the shares, which look for their users */
+ 		usm_reload_end(0);
+@@ -291,7 +311,7 @@ static int reload_config(char *pwddb, char *smbconf)
+ 	shm_reload_begin();
+ 	shares = cp_parse_smbconf(smbconf);
+ 	if (shares)
+-		pr_err("Can't read `%s' again, the shares stay as they were\n",
++		pr_err_once("Can't read `%s' again, the shares stay as they were\n",
+ 		       smbconf);
+ 
+ 	/*
+@@ -307,6 +327,7 @@ static int reload_config(char *pwddb, char *smbconf)
+ 	/* Damaged or not there: that does not get better by reading it again */
+ 	if (shares == -EINVAL || shares == -ENOENT)
+ 		shares = 0;
++	again = users || shares;
+ 	return users ?: shares;
+ }
+ 
