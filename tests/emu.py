@@ -30,6 +30,9 @@ SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a c
 # environment, and so to all scripts: GOOD_STEP and LOOK_WAIT, see "healthy" and "looking". tests.py says which test may have them, and the
 # kernel of these comes unpacked. U-Boot on the NAS has none of them, and everybody else who uses this file gets a start as on the NAS
 WAITS = ""
+# An archive with files that the kernel puts over those of the image, see .github/scripts/overlay.py.
+# A result with it says nothing about an image
+OVERLAY = os.environ.get("OVERLAY")
 SOCKETS = tempfile.mkdtemp(prefix="nas-")  # of the SSH connections. A short path: a socket may have 108 letters
 atexit.register(shutil.rmtree, SOCKETS, True)
 
@@ -549,6 +552,8 @@ class Nas:
                     drive = f"if=none,id=d{i},driver=raw,file.driver=nbd,file.server.type=unix,file.server.path={run}/disk{i}.sock,cache.writeback=on"
                     more = ",rerror=report,werror=report"
                 q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial=FEATHER{i},model=EMULATED-DISK,rotation_rate=7200{more}"]
+        if OVERLAY:
+            q += ["-initrd", os.path.abspath(OVERLAY)]
         if late:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb:
