@@ -317,51 +317,65 @@ jobs:
       NAME: ${{ matrix.version }}
     steps:
       - name: git for the checkout
-        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git python3 > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Folders and settings
         run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
-      - name: Compiler and tools
-        run: bash .github/scripts/deps.sh image
       - name: Which version?
         id: keys
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          bash .github/scripts/older.sh keys "$NAME" | tee -a "$GITHUB_OUTPUT"
-          bash .github/scripts/buildroot.sh keys >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/older.sh keys "$NAME" | tee -a "$GITHUB_OUTPUT"
+      # Finished, with exactly this kernel, from a run on any branch. Then nothing else is to do
+      - name: Did an earlier run make it?
+        id: get
+        if: ${{ !inputs.clean }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.keys.outputs.image }}
+        run: bash .github/scripts/older.sh get "$NAME" "$PWD/older" "$IMAGE" | tee -a "$GITHUB_OUTPUT"
+      - name: Compiler and tools
+        if: ${{ steps.get.outputs.have != 'true' }}
+        run: bash .github/scripts/deps.sh image
       # A published release is only fetched. Others are built once and kept
       - name: Its system from last time
         id: system
-        if: ${{ steps.keys.outputs.how == 'build' }}
+        if: ${{ steps.get.outputs.have != 'true' && steps.keys.outputs.how == 'build' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: older
           key: older-${{ steps.keys.outputs.key }}
+      - name: Has it to be built?
+        id: build
+        if: ${{ steps.get.outputs.have != 'true' && steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' }}
+        run: |
+          echo "yes=true" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/buildroot.sh keys >> "$GITHUB_OUTPUT"
       - name: Compiler for the NAS
-        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.build.outputs.yes == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/feathernas/br
-          key: toolchain-${{ steps.keys.outputs.toolchain }}
+          key: toolchain-${{ steps.build.outputs.toolchain }}
       - name: Rust
-        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.build.outputs.yes == 'true' }}
         run: bash .github/scripts/rust.sh
       - name: Its system
-        if: ${{ steps.system.outputs.cache-hit != 'true' }}
+        if: ${{ steps.get.outputs.have != 'true' && steps.system.outputs.cache-hit != 'true' }}
         env:
           LAST_RELEASE: ${{ steps.keys.outputs.release }}
         run: bash .github/scripts/older.sh system "$NAME" "$PWD/older"
       - name: Keep its system
-        if: ${{ steps.keys.outputs.how == 'build' && steps.system.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' }}
+        if: ${{ steps.build.outputs.yes == 'true' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: older
           key: older-${{ steps.keys.outputs.key }}
       - name: Compiled kernel files from last time
+        if: ${{ steps.get.outputs.have != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /root/ccache
@@ -370,14 +384,15 @@ jobs:
             ccache-image-
             ccache-board-
       - name: With the emulator's kernel
+        if: ${{ steps.get.outputs.have != 'true' }}
         env:
           LAST_RELEASE: ${{ steps.keys.outputs.release }}
         run: bash .github/scripts/older.sh emulator "$NAME" "$PWD/older"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: older-${{ matrix.version }}
+          name: older-${{ matrix.version }}-${{ steps.keys.outputs.image }}
           path: older/*.uimg
-          retention-days: 3
+          retention-days: 14
 
   # The page's own tests. WebKit is the engine of Safari on Macs and phones. In which browsers they have to run: pages.py.
   # A change of this job repeats them
