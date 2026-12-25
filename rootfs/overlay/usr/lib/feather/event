@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Called by feather-board when something was plugged in or out
+# Called by feather-board when something was plugged in or out, and by ntpd when it knows the time
 exec > /dev/kmsg 2>&1
 case $1 in
-link) sv restart net > /dev/null ;; # maybe another network now
+step | stratum) : > /run/feather/clock-right ;; # see the service "time"
+link) /usr/lib/feather/network plugged ;;
 disks)
 	/usr/lib/feather/settings judge # before anything may write to a new disk
 	/usr/lib/feather/disks changed

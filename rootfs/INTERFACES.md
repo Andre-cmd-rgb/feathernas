@@ -71,10 +71,13 @@ names of USB copies. None = UTC.
 | `/usr/lib/feather/network confirm` | keeps it and saves the settings. Call it when the page is opened under the new address. `/run/feather/network.good` exists while a trial runs |
 | `/usr/lib/feather/name apply` | reads `/etc/hostname`, tells the file server and the discovery services, saves the settings. Cuts running file copies |
 
-With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight into a PC always works.
+With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight into a PC always works. It never gives a fixed address
+up. If another device has it too, `/run/feather/alerts/address` says so, until that is over (it looks every 30 s).
 
-With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable was out for a moment, the NAS keeps that
-address as long as the lease runs and nobody else has it, also if the router does not answer. Then it has 169.254.100.100 as well.
+With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable comes in, the NAS first asks the router
+that has given the address (`network plugged`). If that one is silent for 2 s, it asks everybody, and also for the address that it has. It
+keeps that as long as the lease runs and nobody else has it, also if no router answers. Then it has 169.254.100.100 as well, and tells
+that address to a PC which looks for the NAS by its name and has such an address itself.
 
 ## Disks and first setup
 At the first start there may be no disk, blank disks, or disks with other people's data. The page must
