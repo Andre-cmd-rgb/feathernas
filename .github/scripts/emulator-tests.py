@@ -78,6 +78,7 @@ TESTS = {
     "first_button": (315, "boot settings web start board network"),
     "restart_twice": (657, "boot settings watch start"),
     "second_copy": (249, "boot disks settings start update"),
+    "copy_and_setup": (330, "boot disks settings"),
     "crash_report": (277, "boot web start"),
     "fifteen_minutes": (998, "boot start board"),
     "way_back": (2061, "boot watch settings start update network"),

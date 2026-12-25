@@ -57,7 +57,10 @@ gets a copy of the running version, as the second choice.
 - `boot-ctl state` does not call the copy another version, so the page does not offer to go back to it.
 - Before each of these steps the disk has stored the step before, also past its own cache. `boot-ctl` asks only the disks that
   it uses for this. A plain `sync` would wait for every disk of the NAS, also for one that is there but answers nothing.
-- Only one `boot-ctl` writes at a time. One that has to wait for a copy stops it first.
+- Only one `boot-ctl` writes at a time. One that has to wait for a copy stops it first, and starts it again a minute after it has ended.
+  A copy that finds another one writing tries again every minute, for half an hour. After `boot-ctl disk` there is always a new look,
+  because a copy that began while the disks got their partitions has not found them. None of this happens in a trial: it needs
+  a start that is confirmed. Usually a person confirms the first start and sets the disks up right after that, so this is no rare case.
 
 ## The boot area
 64 MB that end exactly at 1 GB (sector 1966080, 131072 sectors), numbers in `layout.conf`. In QNAP's layout
