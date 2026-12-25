@@ -63,7 +63,7 @@ those whose path is not inside `/srv/data/` or `/srv/data2/`: they are removed a
 `smb3 encryption` is `disabled` unless the kernel has the `dataplane` patches (`uname -r` contains `+dataplane`): without
 them, encrypted transfers are not safe on this processor.
 `/etc/feather/timezone` holds a POSIX time zone such as `CET-1CEST,M3.5.0,M10.5.0/3`. It is used for the
-names of USB copies. None = UTC.
+names of older versions from USB sticks. None = UTC.
 
 ## Network and name
 | Command | Does |
@@ -176,15 +176,48 @@ long as the NAS waits.
 Whoever makes folders in the data area as root: a folder that does not belong to `feather-files` counts as a folder with rules.
 Without an access list everybody can open it and nobody can change it, or nobody gets in, as its mode says.
 
-## Copy button and USB
-The button runs `/usr/lib/feather/feather-ctl button copy`. To start the copy, call
-**`/usr/lib/feather/usb-copy`** (returns when finished; run it in the background). It copies all sticks to a
-new folder `/srv/data/<usb_copy_to>/2026-12-24 15.04.05/`, with `usb_copy_to=USB copies` in
-`/etc/feather/board.conf`. Progress in `/run/feather/usb.json`:
-`{"state":"copying","files":12,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
-`copying`, `done` or `failed` (then `message` says why). `failed` counts files on the stick that could not be
-read; the copy goes on, and with `done` the `message` names the first five. `skipped` are links and devices.
-2 % of the disk, at most 4 GB, always stay free; the copy stops with a message before that.
+## Copy button and USB sticks
+A stick that is plugged in is copied by itself, if `/etc/feather/usb` (a setting) does not say something else: `plugged` (also if there is
+no such file), `button` or `never`. The page changes it with `feather-ctl usb when WORD`. The button works with each of them.
+
+| What | Does |
+|---|---|
+| `feather-board` | sees that a USB disk has come, or a card in a card reader, and calls `event usb` |
+| `/usr/lib/feather/usb-plugged` | waits until the setup is finished (`/etc/feather/setup-done`), `/run/feather/healthy` exists and the disks can be written to, as long as the stick is there. Then `feather-ctl usb plugged`. After a crash (`last-end`) it does not copy a stick that was plugged in at the start: the stick may be the reason. The note `usb` says so |
+| `/usr/lib/feather/feather-ctl button copy` | the button. Before there is an owner: the proof that somebody is at the NAS |
+| both | make the shared folder "USB copies" if it is not there, call `usb-copy`, and show the job on the page. `/run/feather/usb-last.json` has the line about the last copy: `{"at":<unix time>,"ok":true,"text":"Copied from KINGSTON: 12 files new, 3 changed."}` |
+| **`/usr/lib/feather/usb-copy`** | copies all sticks and returns when it is done. `usb-copy new`: only those that it was not at yet, as `/run/feather/usb-seen` knows (disk and `diskseq` of the kernel) |
+| `/usr/lib/feather/usb-sticks` | the names of the USB disks that are plugged in. `usb-sticks new`: as above |
+
+**On the disks.** `usb_copy_to=USB copies` in `/etc/feather/board.conf` is the folder below `/srv/data`. In it, each file system has one of its own:
+
+| | |
+|---|---|
+| `KINGSTON/Files/` | each file as it was on the stick the last time. What is deleted on the stick stays here: people empty the card of a camera after copying it |
+| `KINGSTON/Older versions/2026-12-25 15.04.05/` | what this copy has replaced, with the same folders around it, and the same rules on them |
+
+- **Which stick it is:** the attribute `trusted.feather-usb` of its folder. It holds the kind, identity and size of the file system, the number of the
+  partition, and maker, model and serial number of the stick. So the folder can be renamed. Two sticks with the same file system (copies
+  of one image, many cheap new ones) get two folders. The price: a card in another card reader is a new one and is copied completely again.
+  Two copies of one card in the same reader cannot be told apart. Then what is different goes to "Older versions", and nothing is lost.
+- **Not with hard links between dated folders.** All names of such a file are one file: whoever changes it in one folder changes it in all of
+  them, because the file server writes into the file. And a second name stays open for somebody who is shut out later, that is why
+  shares do not allow them ([rules.md](../kernel/patches/shares/rules.md)). It would also cost 100,000 new names each time for a stick with 100,000 files
+  on which nothing has changed.
+- **What counts as unchanged:** the same size and the same time. The same size with another time is compared. A program that changes a file and
+  sets size and time back is not noticed.
+- **A file counts as copied** only when it is on the disks, was read back from there, and is the same. Until then it has no name (`O_TMPFILE`), so
+  after a power cut or when the stick is pulled out there is no half file.
+- **Space:** first everything is counted. If it does not fit, nothing is copied. 2 % of the disk, at most 4 GB, always stay free.
+- **The stick** is opened for reading only, and the kernel refuses to write to it (`blockdev --setro`). FAT, exFAT, NTFS, ext4, and each partition.
+  Links and devices are skipped, and the folders at its top that Windows and macOS keep for themselves.
+- **Who may open it:** only the owner, until the owner gives "USB copies" to others on the page. A stick may belong to a guest or have private
+  things on it, and with the copy by itself nobody is asked. For a single stick, rules of its folder hold for its older versions as well.
+
+Progress in `/run/feather/usb.json`:
+`{"state":"copying","stick":"KINGSTON","files":12,"changed":3,"same":80,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
+`counting`, `copying`, `done` or `failed` (then `message` says why). `files` are new ones. `failed` counts what could not be copied; the
+rest is copied, and with `done` the `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
 
 ## Status files
 | File | Content |
@@ -195,6 +228,7 @@ read; the copy goes on, and with `done` the `message` names the first five. `ski
 | `/run/feather/notes/<name>` | like an alert, but without the red light: good to know, nothing is wrong now. `last-end`: "The NAS restarted by itself on 24 December at 11:23, because the system had crashed." Gone after the next normal restart |
 | `/etc/feather/notes/<name>` | the same, but a setting: it stays, also over restarts, until somebody has read it (`feather-ctl note read TEXT`). `repaired`: files may be missing after a repair of the data area |
 | `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
+| `/run/feather/notes/usb` | a stick was not copied by itself after a crash. Gone with the next copy |
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
 | `/run/feather/healthy` | exists once this start is confirmed good |
 | `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21` |

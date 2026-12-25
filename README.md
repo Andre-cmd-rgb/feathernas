@@ -66,13 +66,15 @@ hangs was noticed and started again. If a start is not confirmed, the NAS goes b
 - finding the NAS by its name
 - signed updates, with a way back to the version before
 - disks that sleep when nobody uses them, and a watchdog that restarts a system that hangs
+- USB sticks that are copied as soon as they are plugged in, only what is new on them, and the copy button on the front
+- the fan: which speed it is told to have at which temperature
 
 **Written, but not proven yet:**
 - copying from many computers at once
 - an installation with a published version, by somebody who only has the guide
 - weeks of normal use
 - what happens with real disks that die or are replaced: so far only with disks of the emulator that go wrong on command
-- the copy button for USB sticks, the fan control and the sleep of the disks: their tests in the emulator pass, but its buttons, fan and disks
+- USB sticks and the copy button, the fan control and the sleep of the disks: their tests in the emulator pass, but its buttons, fan and disks
   are not the real ones
 
 **Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
