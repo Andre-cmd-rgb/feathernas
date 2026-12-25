@@ -107,10 +107,10 @@ the leak in the recording:
 |---|---|
 | the door: the program starts in the normal network | nothing chosen, a torrent, every way out, the way without VPN |
 | the door, from the second start on | program and service killed |
-| the only way out: the room gets a second one, a cable into the normal network | room or tunnel deleted, wrong clock, another file or none |
+| the only way out: the room gets a second one, a cable into the normal network | room or tunnel deleted |
 | the same, and the route of the tunnel goes away as soon as it is not up. So behaves a VPN program without a kill switch | server gone, key refused, cable and address, restart and power cut, update and back, another server, files of others |
 | the same, with the router's name server | a silent name server |
-| the same, with a way into the home | partners at home |
+| the same, with a way into the home and to every private address, also that of the name server | partners at home, wrong clock, another file or none |
 | the unreachable private addresses | private addresses in the tunnel |
 | the tunnel is not in the room but in the normal network | the file server |
 | a kernel without IPv6 | IPv6 |
