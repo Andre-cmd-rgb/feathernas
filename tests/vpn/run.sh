@@ -11,6 +11,8 @@
 # Env: WORK    default ~/.cache/feathernas/vpn
 #      LOCAL   what this branch cannot make itself, default tests/vpn/local: base.image (emulator.uimg from the artifact for-tests of
 #              the workflow Image). run.sh service puts transmission-daemon, ask and cacert.pem there, about 30 minutes with 4 processors
+#      IMAGE   for test: another image than the one of this script, for example base.image as the workflow has built it. Its kernel has
+#              no second cable, so `broken` needs ours
 #      LABS    how many pairs of computers run side by side (2). Each needs two processors and 3 GB
 # Packages: .github/scripts/deps.sh test and image, libc6-dev-armel-cross debian-archive-keyring mmdebstrap qemu-system-x86, and rustup
 set -euo pipefail
@@ -120,8 +122,8 @@ build)
 	WORK=$W bash "$0" image more
 	;;
 look) fresh; python3 "$here/try_world.py" "$W/world" "$W/look" ;;
-test) fresh; python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/run" "$@" ;;
+test) fresh; python3 "$here/leaks.py" "${IMAGE:-$W/emulator.uimg}" "$W/world" "$W/part" "$W/run" "$@" ;;
 broken) fresh; BROKEN=1 python3 "$here/leaks.py" "$W/emulator.uimg" "$W/world" "$W/part" "$W/broken" "$@" ;;
 cost) fresh; python3 "$here/cost.py" "$W/emulator.uimg" "$W/plain.uimg" "$W/world" "$W/part" "$W/cost" ;;
-*) sed -n '3,18s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '3,20s/^# *//p' "$0"; exit 2 ;;
 esac
