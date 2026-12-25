@@ -34,7 +34,7 @@ def find(name, branches=()):
     rows = []
     for page in range(1, 6 if branches else 2):
         more = json.load(ask(f"{API}/actions/artifacts?per_page=100&page={page}&name={urllib.parse.quote(name)}"))["artifacts"]
-        rows += more
+        rows += [a for a in more if a["workflow_run"]]
         if len(more) < 100 or set(branches) <= {a["workflow_run"]["head_branch"] for a in rows}:
             break
     ours = [a for a in rows if not a["expired"] and a["name"] == name and a["workflow_run"]["head_repository_id"] == a["workflow_run"]["repository_id"]]
