@@ -13,7 +13,8 @@
 //!
 //! A jump is only seen at the next look, up to half a minute later. If the power goes in between, and the chip has the wrong time
 //! already, the jump counts as time that has passed. That needs a wrong time from the network and a power cut within this half minute.
-//! The same is true if the chip itself jumps ahead while the NAS is off, and no network corrects it within the first hour.
+//! The same is true if the chip itself jumps ahead while the NAS is off, by less than ten years, and no network corrects it within the
+//! first hour.
 
 use crate::env::{failed, Env};
 use crate::ops;
@@ -30,6 +31,8 @@ const AT_START: &str = "/run/feather/clock-at-start";
 const FIRST: u64 = ops::CLOCK_IS_RIGHT;
 const DAY: u64 = 86400;
 pub const IN_BIN: u64 = 30 * DAY;
+/// So long after the build of this system, the chip says something impossible: ten years
+const TOO_LATE: u64 = 3650 * DAY;
 /// Corrections up to this are no jump. In all, not each: many small ones count together
 const TOLERANCE: u64 = DAY;
 /// So long after a jump the clock counts as moving. If the NAS goes off in this time, it begins anew
@@ -67,13 +70,13 @@ impl Steady {
     }
 
     /// One look later. `at_start`: time and seconds since the start, before the network was there
-    /// `first`: an earlier time than this cannot be right
+    /// `first`: an earlier time than this cannot be right, and one long after it neither
     fn next(&self, boot: &str, up: u64, wall: u64, at_start: Option<(u64, u64)>, first: u64) -> Steady {
         let same = self.boot == boot;
         let passed = if same {
             up.saturating_sub(self.up)
         } else {
-            at_start.filter(|(clock, _)| *clock >= first).map_or(0, |(clock, then)| clock.saturating_add(up.saturating_sub(then)).saturating_sub(self.wall)).max(up)
+            at_start.filter(|(clock, _)| (first..first.saturating_add(TOO_LATE)).contains(clock)).map_or(0, |(clock, then)| clock.saturating_add(up.saturating_sub(then)).saturating_sub(self.wall)).max(up)
         };
         let real = self.real.saturating_add(passed);
         if wall < FIRST {
