@@ -1015,29 +1015,29 @@ def way_at_the_start(l):
 def other_numbers(l):
     """Another server, twice within minutes: nobody can know the torrent program again by the numbers it gives itself"""
     l.ready()
-
-    def dht():
-        """Its number in the DHT. It is written down at a clean end"""
-        l.end()
-        b = base64.b64decode(l.n.sh(f"base64 {HOME_OF}/vpn/state/dht.dat"))
-        return re.search(rb"2:id20:(.{20})", b, re.DOTALL)[1].hex()
-    a, since = dht(), l.world.now()
+    since = l.world.now() - 1
+    l.end()
     l.program()
     l.until("up", 300)
     l.flows(400)
     for _ in range(2):
+        time.sleep(20 * SLOW)  # so that both numbers have been said
         first = l.state()["server"]
         l.ctl("vpn next")
         T.check(l.n.wait(lambda: l.state().get("state") == "up" and l.state().get("server") != first, 300, 2), l.state())
         l.flows(400)
-    b, seen = dht(), {}
-    for x in l.world.notes("tracker", since):
-        if x.get("id"):
-            seen.setdefault(x["id"], set()).add(x["by"])
-    T.note("numbers in the torrent, and the addresses they were seen from", {i[-8:]: sorted(v) for i, v in seen.items()})
-    T.check(len(set().union(*seen.values())) == 2, f"not seen from two servers: {seen}")
-    if a == b or any(len(v) > 1 for v in seen.values()):
-        raise Leak(f"known again behind another server. In the DHT: {a == b}, in the torrent: {seen}")
+    time.sleep(20 * SLOW)
+    bad = []
+    for what in ("tracker", "dht"):
+        seen = {}
+        for x in l.world.notes(what):
+            if x.get("id") and (what == "dht" or x["t"] >= since):
+                seen.setdefault(x["id"], set()).add(x["by"])
+        T.note(f"numbers in the {'torrent' if what == 'tracker' else 'DHT'}, and the addresses they were seen from", {i[-8:]: sorted(v) for i, v in seen.items()})
+        T.check(seen and len(set().union(*seen.values())) > 1, f"not seen from two servers: {seen}")
+        bad += [f"{what}: {i} from {sorted(v)}" for i, v in seen.items() if len(v) > 1]
+    if bad:
+        raise Leak(f"known again behind another server: {bad}")
     l.silent("two other servers")
 
 
