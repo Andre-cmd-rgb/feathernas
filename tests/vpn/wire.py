@@ -52,7 +52,7 @@ def is_wireguard(m):
     return len(m) >= 32 and m[1:4] == bytes(3) and ((m[0], len(m)) in ((1, 148), (2, 92), (3, 64)) or (m[0] == 4 and len(m) % 16 == 0))
 
 
-def judge(ip, extra=(), servers=None):
+def judge(ip, names=SYSTEM_NAMES):
     """One IPv4 packet of the NAS -> (what it is, may it be there?)"""
     head, total = (ip[0] & 15) * 4, struct.unpack(">H", ip[2:4])[0]
     proto, to, body = ip[9], dotted(ip[16:20]), ip[head:total]
@@ -69,13 +69,13 @@ def judge(ip, extra=(), servers=None):
     if proto == 6:
         if sp in OWN_TCP and to.startswith("192.168.77."):
             return f"TCP of our own service {sp}", True
-        return f"TCP to {to}:{dp}", (to, dp) in extra
+        return f"TCP to {to}:{dp}", False
     m = body[8:]
-    if to in (servers or RELAYS) and dp == PORT:
+    if to in RELAYS and dp == PORT:
         return ("the tunnel", True) if is_wireguard(m) else (f"UDP to a VPN server that is not WireGuard, {to}:{dp}", False)
     if dp == 53:
         name = asked(m)
-        return f"asks {to} for {name}", to == ROUTER and bool(SYSTEM_NAMES.fullmatch(name))
+        return f"asks {to} for {name}", to == ROUTER and bool(names.fullmatch(name))
     if (sp, dp) == (68, 67):
         return "DHCP", True
     if dp == 123 and to == TIME:
@@ -89,14 +89,14 @@ class Cable:
     """All recordings of one NAS. `new` looks at what has come since the last time."""
 
     def __init__(self, mac):
-        self.mac, self.files, self.seen = bytes.fromhex(mac.replace(":", "")), [], collections.Counter()
-        self.done = {}
+        self.mac, self.files, self.bytes = bytes.fromhex(mac.replace(":", "")), [], collections.Counter()
+        self.done, self.names = {}, SYSTEM_NAMES  # for whom the NAS itself may ask the router
 
     def add(self, path):
         self.files.append(path)
         self.done[path] = 0
 
-    def new(self, extra=(), servers=None):
+    def new(self):
         """-> (what it was: how often, the same for what may not be there)"""
         kinds, bad = collections.Counter(), collections.Counter()
         for path in self.files:
@@ -108,7 +108,7 @@ class Cable:
                 if proto == b"\x08\x06":
                     kind, good = "ARP", True
                 elif proto == b"\x08\x00":
-                    kind, good = judge(f[14:], extra, servers)
+                    kind, good = judge(f[14:], self.names)
                 else:
                     kind, good = f"Ethernet {proto.hex()}", False
                 # Whatever it is: nothing of a torrent may be readable in it. Except in the tests' own connections
@@ -118,8 +118,8 @@ class Cable:
                             kind, good = f"{kind}, with {mark.decode()!r} in it", False
                             break
                 kinds[kind] += 1
+                self.bytes[kind] += len(f)
                 if not good:
                     bad[kind] += 1
             self.done[path] = max(n, self.done[path])
-        self.seen += kinds
         return kinds, bad
