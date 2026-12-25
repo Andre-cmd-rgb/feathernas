@@ -19,7 +19,8 @@ Both were seen in a test with this QTS version, see [qts.md](../boot/docs/qts.md
    QTS only comes when you ask for it, when no disk with featherNAS is there, or **when the start program cannot read a disk with
    featherNAS, for example because it is dying**. Then it comes back at every start: switch the NAS off, pull out the dying disk, and switch
    it on again. If you do not know which one it is, try with one disk alone, then with the other one alone, and
-   **stop as soon as featherNAS comes**: two disks that were both used alone no longer have the same files. Set nothing up on QNAP's page, the disks are full of files.
+   **stop as soon as featherNAS comes**: two disks that were both used alone no longer have the same files. If neither starts, try each
+   one in the other bay as well: the start program does not always see a disk that is alone in one of them. Set nothing up on QNAP's page, the disks are full of files.
 
 ### Wipe a QNAP disk on another computer
 This is for a disk that you want to **add** to a featherNAS later. **Do not wipe the disks for the installation itself**: the
@@ -83,6 +84,7 @@ the Explorer, `\\wsl.localhost\Debian\home` in the address bar shows the files o
 - The first time, `ssh` asks `Are you sure you want to continue connecting`. Type `yes`.
 - **A new window forgets `$NAS`, `$R` and `$IMAGE`.** Type the lines `export NAS=...`, `R=...` and `IMAGE=...` again, else the
   commands go nowhere. `echo $NAS` shows whether it is still there.
+- **Every block of commands goes to its folder by itself** (`cd ...`). If you give single commands of it, give its `cd` first.
 - The beginning of the line shows where you are. After `ssh admin@$NAS` it is the NAS, and `exit` brings you back to your PC.
 
 ## 1. Open a door into QTS
@@ -133,7 +135,7 @@ md5sum mtd?.bin
 ls -l
 ```
 
-The first command must print exactly this table. If not, stop: it is another box.
+The first thing printed must be exactly this table. If not, stop: it is another box.
 
 ```
 dev:    size   erasesize  name
@@ -146,7 +148,8 @@ mtd5: 00140000 00040000 "NAS Config"
 ```
 
 The two lists of checksums must be the same, line by line. Only `mtd5` may differ, if QTS has saved a setting in between:
-then `rm mtd5.bin` and give the last four commands again. The same helps if a copy was cut off. The sizes must be 524288, 2097152,
+then `rm ~/nas-backup/mtd5.bin` and give all commands of this step again: they only copy what is missing. The same helps if a copy
+was cut off. The sizes must be 524288, 2097152,
 9437184, 3145728, 262144 and 1310720 bytes.
 
 **Put a second copy of the folder somewhere else**, for example on a USB stick. It is your way back to QNAP. Keep it private: it holds the settings of
@@ -163,7 +166,7 @@ line. If there is nothing on that page yet, only [your own build](#your-own-buil
 ```sh
 R=v1.0.0
 git clone --branch $R https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas
-mkdir ~/feathernas-$R
+mkdir -p ~/feathernas-$R
 cd ~/feathernas-$R
 for f in feathernas-$R.uimg SHA256SUMS SHA256SUMS.sig update.pub.pem; do
     wget https://github.com/Andre-cmd-rgb/feathernas/releases/download/$R/$f
@@ -175,7 +178,8 @@ IMAGE=$PWD/feathernas-$R.uimg
 cd ~/feathernas
 ```
 
-If `git` says that `~/feathernas` exists already, rename the old folder first: `mv ~/feathernas ~/feathernas-old`. What it says about
+If `git` says that `~/feathernas` exists already, rename the old folder, `mv ~/feathernas ~/feathernas-old`, and give all
+commands of this block again. What it says about
 a "detached HEAD" is fine. The three checks must print one line of 64 letters and digits,
 `Signature Verified Successfully`, and `OK` behind the `.uimg` file. If one of them does not, throw the files away and tell us.
 
@@ -197,7 +201,7 @@ cat ~/.cache/feathernas/br/target/usr/share/feather/authorized_keys
 **Look at the [list for a release](releases.md#open-before-the-next-release) first.** As long as a box about the start program is open there, do not
 go further than step 7 with a system of your own: step 8 writes the new settings, and they should go to no NAS yet.
 
-If `~/feathernas` is there already, `git -C ~/feathernas pull` gets the newest state. The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
+If `~/feathernas` is there already, `git -C ~/feathernas pull` gets the newest state. Then go on with `cd ~/feathernas`. The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
 
 To see your system run before it goes on the NAS, `make test T=smb` starts one in an emulator. The image must stay below
 14 MB, and it has to unpack fast enough. That is only a question if you have changed the kernel, see
@@ -205,6 +209,7 @@ To see your system run before it goes on the NAS, `make test T=smb` starts one i
 
 ### Check it
 ```sh
+cd ~/feathernas
 python3 boot/pc/mkimage.py check "$IMAGE"
 python3 boot/pc/mkenv.py show ~/nas-backup/mtd4.bin
 ```
@@ -214,15 +219,16 @@ they are not the ones that QNAP delivers, step 4 refuses them.
 
 ## 4. Put everything on the NAS
 ```sh
+cd ~/feathernas
 sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle
 tar -C ~/nas-bundle -cf - . | ssh admin@$NAS 'mkdir -p /tmp/f && tar -C /tmp/f -xf -'
 ```
 
-The first command ends with `ready: ` and the folder. It only writes on the PC. The folder must not exist before, and it is as
-private as the backup. Keep it: `new.bin` in it is the new settings block, and `uninstall.sh` asks for it. The second command copies it
+`bundle.sh` ends with `ready: ` and the folder. It only writes on the PC. The folder must not exist before, and it is as
+private as the backup. Keep it: `new.bin` in it is the new settings block, and `uninstall.sh` asks for it. The `tar` command copies it
 to the NAS and says nothing if all is well.
 
-`/tmp` on the NAS is memory. **After every restart of QTS, run the second command again**, on the PC, and then the two below. This
+`/tmp` on the NAS is memory. **After every restart of QTS, run the `tar` command again**, on the PC, and then the two below. This
 is what "copy the bundle again" means from here on.
 
 Now log in. All commands of steps 5 to 10 run there, on the NAS:
@@ -234,6 +240,7 @@ cd /tmp/f
 
 ## 5. Check the NAS
 ```sh
+cd /tmp/f
 sh preflight.sh mtd4.bin
 ```
 
@@ -242,10 +249,10 @@ different:
 
 | NO ... | Then |
 |---|---|
-| `is damaged or missing, copy the bundle again` | the second command of step 4 again |
+| `is damaged or missing, copy the bundle again` | `exit`, then the `tar` command of step 4 again, and log in |
 | `QTS may still copy its swap mirror` | wait until QTS has run for three minutes |
 | `too much swap in use` | restart QTS, copy the bundle again |
-| `flash content = backup` | **step 8 was done before**, also long ago: stop, and go to [Installed before](#installed-before). Never replace `~/nas-backup/mtd4.bin` then, it is the only original. If step 8 was certainly never done, QTS has changed its settings since step 2: `mv ~/nas-backup/mtd4.bin ~/nas-backup/mtd4-old.bin`, then the last four commands of step 2 again, and a new bundle in another folder |
+| `flash content = backup` | **step 8 was done before**, also long ago: stop, and go to [Installed before](#installed-before). Never replace `~/nas-backup/mtd4.bin` then, it is the only original. If step 8 was certainly never done, QTS has changed its settings since step 2: `mv ~/nas-backup/mtd4.bin ~/nas-backup/mtd4-old.bin`, all on the PC, then all commands of step 2 again (they begin with `cd ~/nas-backup`), and step 4 with `~/nas-bundle-2` instead of `~/nas-bundle` in both commands. From then on that is your bundle |
 | anything else | stop. This NAS is not the one that the installer was made for |
 
 ## 6. Write the system to the disks
@@ -253,11 +260,12 @@ This writes to the disks, but not to your files: only to the unused end of QTS's
 first, then write:
 
 ```sh
+cd /tmp/f
 sh write-boot-area.sh image mtd4.bin
 sh write-boot-area.sh image mtd4.bin --write
 ```
 
-The first one ends with `DRY RUN finished`, the second one with `BOOT AREA VERIFIED on: sdb sda` (or the one disk that
+The dry run ends with `DRY RUN finished`, the one with `--write` with `BOOT AREA VERIFIED on: sdb sda` (or the one disk that
 you have). The place is about 1 GB from the start of each disk. The swap is off until the next restart. Nothing starts from there
 yet.
 
@@ -266,6 +274,7 @@ have a better disk. The same command can always run again, also after a power cu
 
 ## 7. Arrange a trial
 ```sh
+cd /tmp/f
 sh arm.sh probe --write
 ```
 
@@ -285,14 +294,15 @@ sda: image a FN1-, image b off, keep off
 The way back is `uninstall.sh`, with the copy of step 2. So go on only if:
 - the checksums of step 2 were the same, and a second copy of `~/nas-backup` lies somewhere else
 - steps 5 to 7 ended as they should
-- nobody unplugs the NAS during the second command
+- nobody unplugs the NAS during the command with `--write`
 
 ```sh
+cd /tmp/f
 sh write-uboot-env.sh new.bin mtd4.bin
 sh write-uboot-env.sh new.bin mtd4.bin --write
 ```
 
-The first one ends with `DRY RUN finished`, the second one with `FLASH VERIFIED`.
+The dry run ends with `DRY RUN finished`, the one with `--write` with `FLASH VERIFIED`.
 
 | It says | Then |
 |---|---|
@@ -301,7 +311,8 @@ The first one ends with `DRY RUN finished`, the second one with `FLASH VERIFIED`
 | `ROLLBACK FAILED` | do not switch the NAS off, and do not repeat it. Copy the output and ask. With damaged settings the start program uses its own, and those start QTS |
 
 If the power fails in this moment, the NAS starts QTS, perhaps under another address: look at the list of devices in your
-router, and at 169.254.100.100. Then `sh uninstall.sh mtd4.bin new.bin --write`, and begin again at step 5.
+router, and at 169.254.100.100. Copy the bundle again and log in (step 4). Then, in `/tmp/f`, `sh uninstall.sh mtd4.bin new.bin --write`, and
+begin again at step 5.
 
 ## 9. Restart into QTS
 ```sh
@@ -315,7 +326,7 @@ minutes. Then log in again and look at `uptime`: QTS sometimes ignores the first
 both disks and plug it in once more: then QTS starts from the flash memory, without your volumes. Put the disks back
 before the next start.
 
-When QTS has run for three minutes, copy the bundle again (the second command of step 4, on the PC), log in, and:
+When QTS has run for three minutes, copy the bundle again (the `tar` command of step 4, on the PC), log in, and:
 
 ```sh
 cd /tmp/f
@@ -333,6 +344,7 @@ Nothing is erased here. The way back is to do nothing: after 15 minutes QTS come
 phone, and stand next to the NAS.
 
 ```sh
+cd /tmp/f
 sh arm.sh on --write
 reboot
 ```
@@ -397,7 +409,7 @@ Do nothing for 30 minutes. Then QTS is back, in one of these ways. The times are
 | it runs, but sees no disk, or nobody confirms it | 20 minutes |
 | the programs that should do all that do not work | 30 minutes |
 
-Then wait three minutes, copy the bundle again, and run **`sh arm.sh off --write` first**. On its way to QTS the start
+Then wait three minutes, copy the bundle again, log in, `cd /tmp/f`, and run **`sh arm.sh off --write` first**. On its way to QTS the start
 program has made the next try ready, so without this any restart would begin the same thing again. The disks still hold
 QTS and all its files, so this is your normal QTS.
 
@@ -478,8 +490,15 @@ Files, folders, people and the login stay. QTS runs without its volumes then, an
 cable straight from the PC.
 
 1. On the PC, step 3 for the system that you want. Then a new bundle, with the **old** copy of the settings:
-   `sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle-new`. **Its scripts must come from the newest source, only the image
-   in it may be older.** So do not take the bundle of the installation: older scripts leave a marker on the disks, and a system that
+
+   ```sh
+   cd ~/feathernas
+   git checkout main && git pull
+   sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle-new
+   ```
+
+   **Its scripts must come from the newest source, only the image
+   in it may be older.** That is what the second line is for. So do not take the bundle of the installation: older scripts leave a marker on the disks, and a system that
    nobody confirms would then start again and again, without QTS in between.
 2. On the page of featherNAS: Settings, QNAP system, Start it. Look into the list of devices in your router for the address, or take
    169.254.100.100. **Do not set anything up on the page of QNAP.**
@@ -521,6 +540,11 @@ set nothing up there, unplug the NAS and plug it in again.
 ### Begin with nothing
 This needs a system with your SSH key. Without one, delete folders and people on the page.
 
+Before you begin:
+- **Take out every disk that is not in use**, above all one from an earlier featherNAS. Afterwards the NAS no longer knows which one it
+  was using. The page takes the first one that it finds, and offers to erase the other one.
+- **Replace a disk that has stopped working first**, on the page Disks. The NAS forgets that as well, and would trust it again.
+
 **Never do this if the disks were set up as Separate.** The NAS would forget that there is a second disk with files. The page then finds only
 those of the first one, calls the other one unused, and offers to take it as a second copy: **that erases everything on it.** The page Disks says
 how your disks work. So does this, after `ssh root@$NAS`:
@@ -536,16 +560,21 @@ grep '^mode=' /etc/feather/data.conf
 | `mode=stripe` (Big) | nobody has tried it. Copy all files to another computer first, as for `separate` |
 
 The commands below make the NAS forget its login, name, fixed address, folders and people. The old settings do not come back. They erase no
-files. For safety they do nothing at all, and print nothing, unless the disks are a mirror or a single disk:
+files. For safety they do nothing unless the disks are a mirror or a single disk, and if there is another disk with files of a featherNAS that is
+not in use:
 
 ```sh
-grep -E '^mode=(mirror|single)$' /etc/feather/data.conf && {
+disks=$(/usr/lib/feather/disks list)
+if grep -qE '^mode=(mirror|single)$' /etc/feather/data.conf &&
+    echo "$disks" | grep -q '"state":"member"' && ! echo "$disks" | grep -q '"state":"feather"'; then
     rm -rf /etc/feather/* /etc/hostname /etc/ksmbd/ksmbd.conf /etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.subauth
     /usr/lib/feather/settings save && reboot
-}
+else
+    echo "Nothing was done. Read again what comes before these commands."
+fi
 ```
 
-If your files are safe elsewhere and you want it for another layout, give the two lines in the middle by themselves.
+If your files are safe elsewhere and you want it for another layout, give the lines with `rm` and `reboot` by themselves.
 
 After the restart the page begins with the login, as in step 10, but without the 15 minutes. At the disks it says that they already have your
 files. With a mirror or a single disk, "Keep my files" goes on with them. **"Erase them and start over" erases everything on both disks**, after
@@ -577,9 +606,10 @@ It is the same single write as in step 8, with the same risk: if the power fails
 there. You need the folder `~/nas-backup` of step 2 and a cable straight from the PC to the NAS.
 
 1. **Update featherNAS first**, on its page, and let it start once. Only newer versions know the new order.
-2. Keep the bundle of the installation: the `new.bin` in it is the way back. Make another one with the new version, as in steps
-   3 and 4: `sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle-2`
-3. On the page: Settings, QNAP system, Start it. Wait until QTS has run for three minutes, copy the new bundle (step 4) and log in.
+2. Keep the bundle of the installation: the `new.bin` in it is the way back. Make another one with the new version: step 3, and then
+   `cd ~/feathernas`, `sh boot/pc/bundle.sh "$IMAGE" ~/nas-backup/mtd4.bin ~/nas-bundle-2`
+3. On the page: Settings, QNAP system, Start it. Wait until QTS has run for three minutes, copy the new bundle (the `tar`
+   command of step 4, with `~/nas-bundle-2`) and log in.
 4. ```sh
    cd /tmp/f
    sh arm.sh pause --write
@@ -607,8 +637,8 @@ cp ~/nas-bundle/new.bin ~/nas-bundle-2/first.bin
 Then steps 3 to 5 with that bundle, and with `first.bin` instead of `new.bin` in step 4. Or `uninstall.sh`, as below, which goes all
 the way back to QNAP.
 
-If the power fails during the write, QTS starts, perhaps under another address (see step 8). Then `sh uninstall.sh mtd4.bin
-new.bin --write`, and step 4 again. Your versions on the disks stay as they are.
+If the power fails during the write, QTS starts, perhaps under another address (see step 8). Copy the second bundle again, log in, and in
+`/tmp/f` give `sh uninstall.sh mtd4.bin new.bin --write`. Then step 4 again. Your versions on the disks stay as they are.
 
 This was tested with an imitation of the start program and of QTS. Nobody has done it on a real NAS yet.
 
@@ -638,4 +668,4 @@ another computer first, and open some of them there. Before step 12 all your old
 4. If the disks were erased, QTS now offers to set them up. This time that is what you want. **It erases the disks**, so look once
    more whether your files are safe.
 
-If you no longer have `new.bin`, `python3 boot/pc/mkenv.py make mtd4.bin new.bin` makes it again from the backup.
+If you no longer have the bundle, make it again on the PC, from the backup: step 3, then the first two commands of step 4.
