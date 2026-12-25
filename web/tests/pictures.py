@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the pictures of the README again: docs/images/{home,files,setup}-{light,dark}.png. "make pictures" builds the page and calls this.
+"""Makes the pictures of the README again: docs/images/{home,files,downloads,setup}-{light,dark}.png. "make pictures" builds the page and calls this.
 pictures.py FEATHERD FOLDER [BROWSER]      BROWSER: Chrome or Chromium, found by itself if it is in a usual place
 
 Everything in them is the made-up data of "featherd --demo". No NAS is asked, and nothing leaves this computer. Look at them
@@ -14,6 +14,7 @@ CLICK = "(() => { const b = [...document.querySelectorAll('button, .row, [role=r
 PICTURES = [
     ("home", "", (1320, 640), [LOGIN, SEEN % "'Photos'"]),
     ("files", "", (1320, 560), [LOGIN, SEEN % "'Photos'", "(location.hash = 'folders/Films', true)", SEEN % "'Holidays'", "PRESS Holidays", r"/37\sGB/.test(document.body.innerText)"]),
+    ("downloads", "", (1320, 640), [LOGIN, SEEN % "'Photos'", "(location.hash = 'downloads', true)", SEEN % "'Big Buck Bunny 4K'"]),
     ("setup", "setup", (990, 640), [LOGIN, CLICK % "'Next'", SEEN % "'Network cable'", CLICK % "'Next'", SEEN % "'How should your 2 disks work?'"]),
 ]
 

@@ -5,7 +5,7 @@ simple file server: shared folders for Windows, Mac and phones, and one small we
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
-  <img src="docs/images/home-light.png" width="640" alt="The home page: everything is fine, the network speed as a graph, processor, memory and temperature as rings, the NAS with its two disks and how much is free, three folders">
+  <img src="docs/images/home-light.png" width="640" alt="The home page: the network speed as a graph, processor, memory and temperature as rings, the NAS with its two disks and how much is free, and three folders with their addresses for Windows">
 </picture>
 
 *The page with made-up demo data. The speeds in the picture are not measurements.*
