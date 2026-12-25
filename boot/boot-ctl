@@ -13,7 +13,9 @@
 #   boot-ctl spare         puts a copy of this version into the second slot if that is empty. "good" does it later
 #   boot-ctl running       prints the slot that runs and the other one: a b. Nothing if it was not started from a disk
 # "boot-ctl -n ..." only prints what would be written.
-# If the system was started from the flash memory (stage 2), flash-ctl does all of this except bays and disk.
+#   boot-ctl armed         one line "DISK SLOT ID" for each disk with a confirmed version that starts next, complete and read back
+# If the system was started from the flash memory (stage 2), flash-ctl does all of this except bays, disk and armed. It also uses:
+# follow FILE, image FILE (the running version, from its disk), saved put|get FILE (the flash memory as it was before)
 #
 # How a start works: U-Boot takes the first armed marker (FN1+ = first choice, FN2+ = second choice), turns
 # it into "tried" (FN1- / FN2-) on both disks and only then starts the image. "good" arms it again.
@@ -305,12 +307,12 @@ WAITED=0
 usable() { # DISK COMMAND
 	local v
 	if silent "$1"; then
-		case $2 in good | write | try | spare | follow | rescue) echo "$1 is left alone: it does not answer" >&2 ;; esac
+		case $2 in good | write | try | spare | follow | saved | rescue) echo "$1 is left alone: it does not answer" >&2 ;; esac
 		return 1
 	fi
 	v=$(judged "$1")
 	case $2 in
-	good | write | try | spare | follow)
+	good | write | try | spare | follow | saved | armed)
 		while [ -z "$v" ] && [ $WAITED -lt 60 ]; do
 			$BB sleep 1
 			WAITED=$((WAITED + 1))
@@ -319,7 +321,7 @@ usable() { # DISK COMMAND
 	esac
 	case $2:$v in
 	*:own | good:borrowed | try:borrowed) return 0 ;;
-	good:* | write:* | try:* | spare:* | follow:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
+	good:* | write:* | try:* | spare:* | follow:* | saved:* | armed:*) echo "$1 is left alone: ${v:-nobody has looked at it yet}" >&2; return 1 ;;
 	*:foreign) return 1 ;;
 	esac
 }
@@ -622,6 +624,61 @@ follow_one() { # DISK FILE
 	case $was in FN1*) if [ "$(info "$1" "$o" confirmed)" = 1 ]; then mark "$1" "$o" FN2+; else mark "$1" "$o" off; fi ;; esac
 }
 
+armed() {
+	local d s
+	for d in $DISKS; do
+		for s in a b; do
+			[ "$(flag_get "$d" $s) $(info "$d" $s confirmed)" = "FN1+ 1" ] && slot_ok "$d" $s && echo "$d $s $($BB dd if="$T/first" bs=64 count=1 2> /dev/null | md5)"
+		done
+	done
+}
+
+image() { # FILE
+	need_run
+	slot_ok "$FROM" "$RUN" || die "the running version cannot be read back from $FROM: $WHY"
+	$BB mv "$T/slot" "$1"
+}
+
+# --- the flash memory as it was before our system went there ---
+saved_ok() { # DISK: is it complete? Leaves it in $T/saved
+	local sum
+	[ "$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$SAVED_MAGIC" ] || return 1
+	sum=$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 's/^sha256=//p')
+	disk_get "$1" "$SAVED" "$SAVED_SECTORS" > "$T/saved"
+	[ "$($BB sha256sum < "$T/saved" | $BB cut -c1-64)" = "${sum:-none}" ]
+}
+saved() { # get FILE: from the first disk that has it, prints which ones have. put FILE: onto every disk that has none, never over another one
+	local d have='' bad=''
+	case $1 in
+	get)
+		for d in $DISKS; do
+			saved_ok "$d" || continue
+			[ -n "$have" ] || $BB cp "$T/saved" "$2"
+			have="$have $d"
+		done
+		[ -n "$have" ] || return 1
+		echo "${have# }" ;;
+	put)
+		[ "$(bytes "$2")" = $((SAVED_SECTORS * 512)) ] || die "$2 is not the whole flash memory"
+		for d in $DISKS; do
+			saved_ok "$d" && continue
+			(
+				$BB dd if=/dev/zero of="$T/none" bs=512 count=1 2> /dev/null
+				disk_put "$d" "$SAVED_HEAD" 1 "$T/none" "nothing saved here"
+				[ "$WRITE" != 1 ] || fresh "$d"
+				disk_put "$d" "$SAVED" "$SAVED_SECTORS" "$2" "the flash memory as it is now"
+				[ "$WRITE" != 1 ] || fresh "$d"
+				{ $BB dd if=/dev/zero bs=512 count=1 2> /dev/null; } > "$T/name"
+				{ echo "$SAVED_MAGIC"; echo "sha256=$($BB sha256sum < "$2" | $BB cut -c1-64)"; } | $BB dd of="$T/name" conv=notrunc 2> /dev/null
+				disk_put "$d" "$SAVED_HEAD" 1 "$T/name" "it is complete"
+				[ "$WRITE" != 1 ] || { fresh "$d"; saved_ok "$d" || die "$d: the flash memory reads back differently"; }
+			) || bad="$bad $d"
+		done
+		[ -z "$bad" ] || die "it could not be saved on:$bad" ;;
+	*) return 2 ;;
+	esac
+}
+
 rescue() {
 	[ -n "$DISKS" ] || die "no disk with a boot area"
 	local d s w bad=
@@ -672,13 +729,14 @@ esac
 if [ "$WRITE" = 1 ]; then
 	case $1 in
 	good | rescue) lock 30 || echo "WARNING: another boot-ctl still writes" >&2 ;;
-	write | try | disk | follow) lock 30 || die "another boot-ctl still writes" ;;
+	write | try | disk | follow | saved) lock 30 || die "another boot-ctl still writes" ;;
 	esac
 fi
 case "$1 $#" in
-"good 1" | "state 1" | "rescue 1" | "spare 1") "$1" ;;
-"good 2" | "try 2" | "disk 2" | "follow 2" | "write 3") "$@" ;;
-*) $BB sed -n '3,14s/^#   //p' "$0" >&2; exit 2 ;;
+"good 1" | "state 1" | "rescue 1" | "spare 1" | "armed 1") "$1" ;;
+"good 2" | "try 2" | "disk 2" | "follow 2" | "image 2" | "write 3") "$@" ;;
+"saved 3") saved "$2" "$3" || exit 1 ;;
+*) $BB sed -n '3,15s/^#   //p' "$0" >&2; exit 2 ;;
 esac
 # What was written after the last marker. "spare" ends with one
 [ "$WRITE" != 1 ] || case $1 in

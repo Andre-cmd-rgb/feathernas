@@ -2,13 +2,14 @@
 # shellcheck shell=busybox disable=SC2034 # variables for the reader of this file
 # Our system in the flash memory: two copies, and which one is the first choice. Used by boot-ctl. Needs area.sh.
 # Written here like everything about the disks: only flash_put writes, only whole erase blocks, only in the partitions copy1, copy2
-# and choice, and it prints what it would do unless WRITE=1. U-Boot, its settings and the head are never written from here.
+# and choice, and it prints what it would do unless WRITE=1. The head, U-Boot's settings and the place for ours only with SETUP=1, for
+# the installation and the way back (common/setup.sh). U-Boot itself and QNAP's settings never: the kernel refuses that as well.
 #
 # The chip erases 256 KB at once, and a power cut can leave any mixture in such a block. So whatever matters has a block of its own, and
 # the first block of a copy, with its header, is erased first and written last: in between there is no system at that place.
 
 mtd() { $BB sed -n "s/^mtd\([0-9]*\): .*\"$1\"\$/\1/p" /proc/mtd 2> /dev/null; } # name -> number
-COPY_BLOCKS=$((FLASH_COPY_BYTES / FLASH_BLOCK))
+SETUP=
 
 flash_get() { # PART FIRST-BLOCK COUNT: from the chip itself, not from memory (mtd, not mtdblock)
 	$BB dd if="/dev/mtd$(mtd "$1")" bs="$FLASH_BLOCK" skip="$2" count="$3" 2> /dev/null
@@ -21,7 +22,7 @@ flash_ours() { # is our system installed there? Before that, QNAP's files are in
 
 flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one block, the rest stays erased) and compares it with the chip
 	local n
-	case $1 in copy1 | copy2 | choice) ;; *) die "flash_put: never $1" ;; esac
+	case $1:$SETUP in copy1:* | copy2:* | choice:* | settings:1 | head:1 | "U-Boot Config:1") ;; *) die "flash_put: never $1" ;; esac
 	n=$(mtd "$1")
 	[ -n "$n" ] || die "flash_put: there is no partition $1"
 	[ "$2" -ge 0 ] && [ "$2" -lt $(($($BB cat "/sys/class/mtd/mtd$n/size") / FLASH_BLOCK)) ] || die "flash_put: $1 has no block $2"
@@ -31,7 +32,7 @@ flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one
 		say "would write  flash $1, block $2  $4"
 		return 0
 	fi
-	flash_ours || die "flash_put: our system is not installed in the flash memory"
+	[ "$SETUP" = 1 ] || flash_ours || die "flash_put: our system is not installed in the flash memory"
 	# A shorter file is filled up with what an erased chip has
 	{ $BB cat "$3"; $BB dd if=/dev/zero bs="$FLASH_BLOCK" count=1 2> /dev/null | $BB tr '\000' '\377'; } | $BB dd of="$T/fblock" bs="$FLASH_BLOCK" count=1 iflag=fullblock 2> /dev/null
 	[ "$(bytes "$T/fblock")" = "$FLASH_BLOCK" ] || die "flash_put: no memory"
@@ -63,7 +64,7 @@ copy_state() { # good, empty (no system there) or damaged. Reads all of it, whic
 	if image_ok "$T/copy$1"; then echo good; else $BB rm -f "$T/copy$1"; echo damaged; fi
 }
 
-copy_write() { # 1|2 FILE. The caller has checked that nobody needs this copy
+copy_write() { # 1|2 FILE [wrong]. The caller has checked that nobody needs this copy. "wrong": one byte in piece 1 is, on purpose
 	local n i blocks
 	image_ok "$2" || die "$2: $WHY"
 	n=$(bytes "$2")
@@ -74,9 +75,15 @@ copy_write() { # 1|2 FILE. The caller has checked that nobody needs this copy
 	i=$((blocks - 1))
 	while [ $i -ge 0 ]; do
 		$BB dd if="$2" of="$T/piece" bs="$FLASH_BLOCK" skip=$i count=1 2> /dev/null
+		[ "$i:${3:-}" != 1:wrong ] || one_wrong "$T/piece"
 		flash_put "copy$1" $i "$T/piece" "$(copy_text $i $blocks)" || { echo "copy $1 could not be written, it is not used" >&2; return 1; }
 		i=$((i - 1))
 	done
+}
+one_wrong() { # FILE: the byte at 1000 is another one
+	local b
+	b=$($BB dd if="$1" bs=1 skip=1000 count=1 2> /dev/null | hex)
+	printf "\\x$([ "$b" = 5a ] && echo a5 || echo 5a)" | $BB dd of="$1" bs=1 seek=1000 conv=notrunc 2> /dev/null
 }
 copy_text() { [ "$1" = 0 ] && echo "the first piece, which makes it a system" || echo "piece $1 of $(($2 - 1))"; }
 

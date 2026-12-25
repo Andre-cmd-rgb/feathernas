@@ -73,11 +73,11 @@ esac
 exec busybox "$@"
 """, 0o755)
         os.symlink("/bin/busybox", self.t + "/run/shell")
-        move = lambda s: s.replace("BB=/bin/busybox", f"BB={self.t}/bb").replace("/proc/", self.t + "/proc/").replace("/sys/", self.t + "/sys/").replace("/etc/feather", self.t + "/etc/feather").replace(
+        move = lambda s: s.replace("BB=/bin/busybox", f"BB={self.t}/bb").replace("/proc/sys/", "/proc/SYS/").replace("/proc/", self.t + "/proc/").replace("/sys/", self.t + "/sys/").replace("/proc/SYS/", "/proc/sys/").replace("/etc/feather", self.t + "/etc/feather").replace(
             "/run/feather", self.t + "/run/feather").replace("T=/tmp/feather.$$", f"T={self.t}/tmp/feather.$$").replace("/dev/kmsg", "/dev/null").replace('[ -b "/dev/$1" ]', f'[ -e "{self.t}/dev/$1" ]')
-        for f in ("boot-ctl", "flash-ctl", "layout.conf"):
+        for f in ("boot-ctl", "flash-ctl", "layout.conf", "uboot-flash.txt"):
             self.put("lib/" + f, move(open(HERE + "/../" + f).read()), 0o755)
-        self.put("lib/functions", move(f"HERE={self.t}/lib\n" + open(HERE + "/../common/area.sh").read() + open(HERE + "/../common/flash.sh").read()))
+        self.put("lib/functions", move(f"HERE={self.t}/lib\n" + "".join(open(HERE + f"/../common/{f}.sh").read() for f in ("area", "flash", "setup"))))
         self.put("lib/settings", f"#!/bin/sh\ncp {self.t}/etc/feather/boot-flash {self.t}/stored\n", 0o755)      # what survives a restart
         # two bays, as the emulator of the whole system has them
         for i in range(disks):

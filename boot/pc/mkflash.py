@@ -10,6 +10,8 @@ button. Nothing in here can reach a flash chip, a NAS or the network.
   mkflash.py ram    DUMPDIR file.bin IMAGE        for the reset button: starts IMAGE from memory and writes nothing, if "autostart=yes" is
                                                   set. If it is not, U-Boot writes it, and it is a complete system
   mkflash.py look   flash.bin                     what is in such a file
+  mkflash.py names                                our variables for two copies, for boot/uboot-flash.txt: flash-ctl on the NAS makes the
+                                                  same block out of that file and the settings that are there
 
 DUMPDIR holds the backup, mtd0.bin to mtd5.bin. The results contain your own keys and addresses: keep them private.
 The design, and what is not proven: boot/docs/stage2-flash.md
@@ -94,6 +96,11 @@ def env_problem(new, stock):
     if new[int(L["ENV_BYTES"]):].strip(b"\xff"):
         return "there is something behind the settings"
     return None
+
+
+def names():
+    """everything that "env" adds, one "name=value" in each line"""
+    return "".join("%s=%s\n" % p for p in AUTO + [(n, v) for n, v in mkenv.script() if n != "fn_boot"] + script())
 
 
 def make_env(stock, two=True):
@@ -182,6 +189,8 @@ def main(a):
         wr(a[2], button_file(build(dump(a[1]), rd(a[3])) if len(a) == 4 else dump(a[1])))
     elif len(a) == 4 and a[0] == "ram":
         wr(a[2], button_file(build(dump(a[1]), rd(a[3])), ram=True))
+    elif a == ["names"]:
+        sys.stdout.write(names())
     elif len(a) == 2 and a[0] == "look":
         look(rd(a[1]))
     else:

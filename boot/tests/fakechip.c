@@ -66,6 +66,7 @@ int main(int argc, char **argv)
 	fclose(f);
 	if (!to) {
 		if (cached) wrong("read from the memory instead of the chip");
+		if (count < 0) count = (size + bs - 1) / bs;
 		f = in("chip", "r");
 		fseek(f, off + skip * bs, SEEK_SET);
 		for (long left = count * bs < size - skip * bs ? count * bs : size - skip * bs; left > 0;) {

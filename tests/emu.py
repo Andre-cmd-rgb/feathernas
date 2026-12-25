@@ -529,10 +529,8 @@ class Nas:
     def flash_loader(self):
         """What U-Boot does with the settings that are in the flash memory: "copy 1", "copy 2", "disk", "qts" or "nothing" """
         chip = self.chip()
-        env = chip[mkflash.ENV:mkflash.ENV + 4096]
-        kind = "none" if zlib.crc32(env[4:]) != struct.unpack("<I", env[:4])[0] or b"fn_boot=" not in env else "two" if b"fg_all=" in env else "one"
         armed = any(d and d.has_area() and d.flag(s) in ("FN1+", "FN2+") for d in self.disks for s in "ab")
-        what, self.mark = flash_model.starts(chip, self.mark, "armed" if armed else "", kind)
+        what, self.mark = flash_model.starts(chip, self.mark, "armed" if armed else "", flash_model.kind(chip))
         return what
 
     def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None):

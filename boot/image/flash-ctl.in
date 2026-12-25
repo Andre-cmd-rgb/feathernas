@@ -8,9 +8,12 @@
 #   flash-ctl running        prints the copy that runs and the other one: 1 2
 #   flash-ctl write 2 FILE   put a checked image into the copy that does not run, and compare it with the chip
 #   flash-ctl try 2          start it once. If it is not confirmed, the start after that uses the old one
-#   flash-ctl spare          repairs a damaged copy and brings the disks up to date. "good" does it later
+#   flash-ctl spare          repairs a damaged copy and brings the disks up to date. "good" does it later. "spare flash": not the disks
 #   flash-ctl copies         one line for each copy in the flash: "1 2026.12.24 good running first". Reads all of both
-# "flash-ctl -n ..." only prints what would be written.
+#   flash-ctl check          may our system go into the flash memory, and what is the next step? Writes nothing
+#   flash-ctl install        does this step, if --write is behind it. One step each time, see docs/stage2-flash.md
+#   flash-ctl back           the flash memory as it was before the installation, if --write is behind it. Needs a disk that starts
+# "flash-ctl -n ..." only prints what would be written. The last three work on every start, the others only after one from the flash.
 #
 # How a start works: U-Boot leaves a mark in the memory and starts the first choice. "good" takes the mark away. If the watchdog had to
 # restart the NAS instead, U-Boot finds its mark and takes the other copy, and after that the disks. See docs/stage2-flash.md
@@ -19,6 +22,8 @@ HERE=${0%/*}
 . "$HERE/area.sh" || exit 1
 # shellcheck source=../common/flash.sh
 . "$HERE/flash.sh" || exit 1
+# shellcheck source=../common/setup.sh
+. "$HERE/setup.sh" || exit 1
 WRITE=1
 say() { [ "$WRITE" = 1 ] || echo "$*"; }
 [ "$1" = -n ] && { WRITE=0; shift; }
@@ -28,10 +33,12 @@ VERSION=$($BB sed -n 's/^VERSION=//p' /etc/feather-release 2> /dev/null)
 RUN=$(word feather.flash)
 # U-Boot with lost settings starts copy 1 and says nothing. The reset button can also start us from the memory: then no copy may be this version
 case $RUN in 1 | 2) ;; *) RUN=1 ;; esac
-[ -z "$(word feather.slot)" ] && flash_ours || die "this system was not started from the flash memory"
-OTHER=$((3 - RUN))
+OTHER=$((3 - RUN)) FROM_FLASH=
+[ -n "$(word feather.slot)" ] || ! flash_ours || FROM_FLASH=1
+case $1 in check | install | back) ;; *) [ -n "$FROM_FLASH" ] || die "this system was not started from the flash memory" ;; esac
 
-# --- what must survive a restart, a setting: which versions were well, which one is on trial, which one has hung how often ---
+# --- what must survive a restart, a setting: which versions were well, which one is on trial, which one has hung how often, and
+# where the installation is ---
 KEPT=/etc/feather/boot-flash
 kept() { $BB sed -n "s/^$1=//p" $KEPT 2> /dev/null | $BB tail -n 1; }
 keep() { # NAME VALUE
@@ -96,6 +103,7 @@ good() {
 		fi
 	fi
 	[ "$(kept trial)" != "$h" ] || keep trial ""
+	[ "$RUN" != 1 ] || keep setup "" # the last step of the installation
 	[ "$WRITE" = 1 ] || return 0
 	$BB touch /run/feather/confirmed
 	[ "${SPARE_WAIT:-600}" = never ] ||
@@ -147,7 +155,13 @@ spare() {
 	$BB renice -n 19 -p $$ > /dev/null 2>&1
 	lock 0 || return 0 # somebody else is writing
 	h=$(id "$RUN")
+	look_at_uboot
 	was_well "$h" && own_copy || die "nothing is repaired"
+	if [ -n "$(kept setup)" ]; then # copy 1 is not there yet, or wrong on purpose
+		note "The installation in the flash memory is not finished yet. See: flash-ctl check"
+		tell "$1"
+		return 0
+	fi
 	case $(copy_state "$OTHER") in
 	good) note "" ;;
 	*)
@@ -169,7 +183,35 @@ spare() {
 		fi ;;
 	esac
 	# The disks get a version only after it was well. Nothing is written if they have it. Looked at after every start, because a disk may be new
-	$BB sh "$HERE/boot-ctl" follow "$T/copy$RUN"
+	[ "$1" = flash ] || $BB sh "$HERE/boot-ctl" follow "$T/copy$RUN"
+	tell "$1"
+}
+
+ALERTS=/run/feather/alerts
+look_at_uboot() { # a wrong bit there does nothing until the next power-on. Then nothing starts any more
+	if uboot_ok || uboot_ok; then $BB rm -f $ALERTS/uboot; else
+		echo "Do not switch the NAS off and do not restart it. The program that starts it is damaged, and nothing would start any more. Copy your files, then ask for help on the project page." > $ALERTS/uboot
+	fi
+	flash_get "$ENV" 0 1 > "$T/env"
+	if env_text "$T/env" > /dev/null; then $BB rm -f "${NOTE%/*}/uboot-settings"; else
+		$BB mkdir -p "${NOTE%/*}"
+		echo "The settings of the start program are damaged. The NAS still starts, but only from the first copy of the system." > "${NOTE%/*}/uboot-settings"
+	fi
+}
+
+# For the page: one line "PLACE STATE" for each copy, "1", "2" or the name of a disk. With "flash" the disks are not asked, what
+# was known about them stays
+TOLD=/run/feather/copies
+tell() { # [flash]
+	local i good=0
+	{
+		for i in 1 2; do echo "$i $(copy_state $i)"; done
+		if [ "$1" = flash ]; then $BB grep '^[a-z]' $TOLD 2> /dev/null; else $BB sh "$HERE/boot-ctl" armed 2> /dev/null | $BB sed 's/^\([a-z]*\) .*/\1 good/'; fi
+	} > "$T/told"
+	good=$($BB grep -c ' good$' "$T/told")
+	$BB cp "$T/told" $TOLD.new && $BB chmod 644 $TOLD.new && $BB mv $TOLD.new $TOLD
+	if [ "$good" -gt 1 ]; then $BB rm -f $ALERTS/one-copy
+	else echo "Only one good copy of the system is left, and no disk has one. If that one breaks too, the NAS does not start. Install an update, or put a disk in." > $ALERTS/one-copy; fi
 }
 
 copies() {
@@ -180,14 +222,19 @@ copies() {
 }
 
 if [ "$WRITE" = 1 ]; then
-	case $1 in good | write | try) lock 300 || die "another flash-ctl still writes" ;; esac
+	case $1 in good | write | try | install | back) lock 300 || die "another flash-ctl still writes" ;; esac
 fi
 case "$1 $#" in
-"good 1" | "state 1" | "copies 1" | "spare 1") "$1" ;;
+"install 1" | "back 1") WRITE=0; "$1" ;;
+"install 2" | "back 2") [ "$2" = --write ] || die "\"$1\" or \"$1 --write\""; "$1" ;;
+"check 1") check || exit 1 ;;
+"spare 2") spare flash ;;
+"spare 1") spare "" ;;
+"good 1" | "state 1" | "copies 1") "$1" ;;
 "try 2" | "write 3") "$@" ;;
 "running 1") echo "$RUN $OTHER" ;;
 "rescue 1") die "QNAP's system is not in the flash memory any more" ;;
-*) $BB sed -n '6,12s/^#   //p' "$0" >&2; exit 2 ;;
+*) $BB sed -n '6,15s/^#   //p' "$0" >&2; exit 2 ;;
 esac
 store
 exit 0

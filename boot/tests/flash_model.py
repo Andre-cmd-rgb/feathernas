@@ -2,13 +2,16 @@
 """What starts, if our system is in the flash memory? The same decisions as the U-Boot settings of pc/mkflash.py, written independently of
 them. test_flash.py compares both with the real U-Boot. Where that is not at hand (it is not ours to share), this alone answers."""
 import os
+import random
 import struct
 import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "pc")]
+import mkenv
 import mkflash as F
+import uboot_emu
 from mkenv import L
 
 LOAD = int(L["IMAGE_LOAD"])
@@ -23,6 +26,14 @@ def system(flash, n):
     if h[3] > F.COPY_MAX - 64 or zlib.crc32(flash[at + 64:at + 64 + h[3]]) != h[6] or h[7:11] != (5, 2, 2, 0):
         return ""
     return "ours" if (h[4], h[5]) == (LOAD, LOAD) else "qts"
+
+
+def kind(flash):
+    """whose settings U-Boot has, for starts()"""
+    b = flash[F.ENV:F.ENV + int(L["ENV_BYTES"])]
+    if struct.unpack("<I", b[:4])[0] != zlib.crc32(b[4:]) or b"\0bootcmd=run fn_boot\0" not in b.replace(b[:4], b"\0", 1):
+        return "none"
+    return "two" if b"\0fg_all=" in b else "one"
 
 
 def starts(flash, mark=b"", disks="", env="two"):
@@ -61,3 +72,23 @@ def starts(flash, mark=b"", disks="", env="two"):
     if good[second]:
         return name % second, F.SECOND
     return plain, mark
+
+
+# --- A flash memory for the tests ---
+
+def uboot(size=0x40000):
+    """a header as the boot ROM wants it, and something behind it with the sum at its end"""
+    body = random.Random(4).randbytes(size - 4)
+    body += struct.pack("<I", sum(struct.unpack("<%dI" % (len(body) // 4), body)) & 0xFFFFFFFF)
+    h = struct.pack("<BBHIIIIIBBHHBB", 0x5A, 0, 0, size, 0, 0x200, 0x600000, 0x600000, 0, 0, 0, 0, 0, 0)[:31]
+    return (h + bytes([sum(h) & 255])).ljust(0x200, b"\0") + body
+
+
+def stage1():
+    """a made-up flash memory as it is with our system on the disks"""
+    f = bytearray(random.Random(9).randbytes(F.SIZE))
+    f[:F.ENV] = uboot().ljust(F.ENV, b"\xff")
+    f[F.ENV:F.ENV + F.BLOCK] = mkenv.make(uboot_emu.env_block(uboot_emu.STOCK_ENV))[0]
+    qts = F.uimage(random.Random(7).randbytes(1500000), 0x8000, 0x8000, 2, "Linux of QNAP")
+    f[F.COPY[1]:F.COPY[1] + len(qts)] = qts
+    return bytes(f)

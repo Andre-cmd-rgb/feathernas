@@ -1,0 +1,44 @@
+autostart=yes
+fn_pat=mw.l 1000000 2b314e46 80;mw.l 1000200 2d314e46 80;mw.l 1000400 2b324e46 80;mw.l 1000600 2d324e46 80
+fn_l1=setenv fn_y 1000000;setenv fn_z 1000200
+fn_l2=setenv fn_y 1000400;setenv fn_z 1000600
+fn_a=setenv fn_s a;setenv fn_f 1e0008;setenv fn_i 1e0800
+fn_b=setenv fn_s b;setenv fn_f 1e0018;setenv fn_i 1e8000
+fn_0=ide device 0
+fn_1=ide device 1
+fn_p0=setenv fn_d 0;setenv fn_o 1
+fn_p1=setenv fn_d 1;setenv fn_o 0
+fn_ck=ide read 1000800 $(fn_f) 1;cmp.l $(fn_y) 1000800 80
+fn_ld=ide read 3000000 $(fn_i) 7000;iminfo 3000000
+fn_mk=ide write $(fn_z) $(fn_f) 1;ide read 1000800 $(fn_f) 1;cmp.l $(fn_z) 1000800 80
+fn_go=run fn_$(fn_o) fn_ck fn_mk;setenv bootargs console=ttyS0,115200 feather.slot=$(fn_s) feather.disk=$(fn_d) feather.settings=disk panic=10 watchdog.open_timeout=120;run fn_wd;bootm 3000000;run fn_wo
+fn_wd=mw.l f1020300 3;mw.l f1020324 ffffffff;mw.l f1020108 2;mw.l f1020300 13
+fn_wo=mw.l f1020300 3;mw.l f1020108 0
+fn_try=run fn_$(fn_d) fn_ck fn_ld fn_mk fn_go
+fn_all=run fn_a fn_p0 fn_try;run fn_a fn_p1 fn_try;run fn_b fn_p0 fn_try;run fn_b fn_p1 fn_try
+fn_ct=ide read 1000800 $(fn_f) 1;cmp.l $(fn_z) 1000800 80
+fn_ar=ide write $(fn_y) $(fn_f) 1
+fn_rb=run fn_0 fn_ct fn_ar;run fn_1 fn_ct fn_ar
+fn_ra=run fn_a fn_rb;run fn_b fn_rb
+fn_stock=setenv bootargs console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816;uart1 0x68;cp.l 0xf8200000 0x800000 0x80000;cp.l 0xf8400000 0xa00000 0x240000;bootm 0x800000
+fg_p=mw.l 1001000 31744e46 4;mw.l 1001010 32744e46 4;mw.l 1001020 72744e46 4;mw.l 1001030 32634e46 4;mw.l 1001040 2 2
+fg_1=setenv fg_c 1;setenv fg_q f8200000
+fg_2=setenv fg_c 2;setenv fg_q f8880000
+fg_o1=setenv fg_x 1;setenv fg_y 2;cp.l f8f80000 1001800 4
+fg_oc=cmp.l 1001800 1001030 4
+fg_o2=setenv fg_x 2;setenv fg_y 1
+fg_h=cp.l $(fg_q) 3000000 10;cmp.l 3000010 1001040 2
+fg_ld=cp.l $(fg_q) 3000000 1a0000;iminfo 3000000
+fg_go=setenv bootargs console=ttyS0,115200 feather.flash=$(fg_c) panic=10 watchdog.open_timeout=120;run fn_wd;bootm 3000000;run fn_wo
+fg_mf=mw.l 3f00000 31744e46 4
+fg_ms=mw.l 3f00000 32744e46 4
+fg_m0=mw.l 3f00000 0 4
+fg_if=cmp.l 3f00000 1001000 4
+fg_is=cmp.l 3f00000 1001010 4
+fg_it=cmp.l 3f00000 1001020 4
+fg_F=run fg_$(fg_x) fg_h fg_ld fg_mf fg_go
+fg_S=run fg_$(fg_y) fg_h fg_ld fg_ms fg_go
+fg_T=run fg_$(fg_y) fg_h fg_ld fg_go
+fg_no=setenv fg_a fg_m0;setenv fg_b fg_m0
+fg_all=setenv fg_a fg_F;setenv fg_b fg_S;run fg_is fg_no;run fg_it fg_m0 fg_T;run fg_if fg_S;run fg_if fg_no;run $(fg_a);run $(fg_b)
+fn_boot=uart1 0x68;run fg_p;run fg_o1 fg_oc fg_o2;run fg_all;run fn_pat;run fn_l1 fn_all;run fn_l2 fn_all;run fn_l1 fn_ra;run fn_l2 fn_ra;run fg_F;run fg_S;run fn_stock

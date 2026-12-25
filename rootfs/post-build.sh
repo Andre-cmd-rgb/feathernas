@@ -37,7 +37,7 @@ mkdir -p usr/lib/feather
 [ ! -s "$WEB_DIST/feather-ctl" ] || install -m 755 "$WEB_DIST/feather-ctl" usr/lib/feather/feather-ctl
 # Their configuration. "install" sets the mode, a copy would keep the one of an earlier build
 [ ! -d "$WEB_DIST/usr" ] || (cd "$WEB_DIST" && find usr -type f) | while read -r f; do install -D -m 644 "$WEB_DIST/$f" "$f"; done
-install -m 644 "$BOOT_DIR/layout.conf" usr/lib/feather/layout.conf
+install -m 644 "$BOOT_DIR/layout.conf" "$BOOT_DIR/uboot-flash.txt" usr/lib/feather/
 install -m 755 "$BOOT_DIR/boot-ctl" "$BOOT_DIR/flash-ctl" "$BOOT_DIR/image/rescue-once" "$BOOT_DIR/image/start-guard" usr/lib/feather/
 
 # Only programs that something here calls
