@@ -5,19 +5,24 @@
     leaks.py IMAGE WORLD PART WORK [CASE...]
       IMAGE   featherNAS for the emulator, with WireGuard in its kernel
       WORLD   folder made by world-image.sh
-      PART    folder with `ask`, `transmission-daemon` and `escape`, all for ARM
+      PART    folder with `ask`, `transmission-daemon`, `escape` and `feather-ctl-blind`, all for ARM
       WORK    folder for disks and recordings
-Without CASE all of them. They share one NAS and run in the order below.
+    Env: LABS     how many NASes, each with its own world, share the cases (2)
+         BROKEN=1 the counter-check. Before each case its protection is taken away (HOLES). The case passes only if it then finds
+                  a leak in the recording
+Without CASE all of them. `run.sh` makes all of this.
 
 In every case: not one packet of the torrent user, no question for a name and no word to a tracker outside of the tunnel. That is
-decided by wire.py from the recording, not by what the NAS says about itself. And every case that expects silence is
-framed by one in which something does arrive behind the tunnel."""
+decided by wire.py from the recording, not by what the NAS says about itself. A second witness is a counter in the firewall of the
+normal network, for everything that this user sends there. And every case that expects silence is framed by one in which something
+does arrive behind the tunnel."""
 import json
 import os
 import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,24 +33,68 @@ import wire  # noqa: E402
 
 HOME = "203.0.113.5"
 CASES = []
+USER = 902  # feather-torrents
+PRIVATE = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
+# On the NAS, for the counter-check: makes the second way out of the room, again whenever there is a new room
+HOLE = f"""#!/bin/sh
+echo 1 > /proc/sys/net/ipv4/ip_forward
+nft 'chain ip feather forward {{ policy accept; }}'
+home() {{ ip -o -4 addr show dev eth0 | grep 192.168; }}
+while :; do
+	if ! inroom ip -o link 2> /dev/null | grep -q veth0 && [ -e /run/feather/vpn/net ]; then
+		ip link del out0 2> /dev/null
+		inroom sleep 99999 & p=$!
+		sleep 0.2
+		ip link add out0 type veth && ip link set veth0 netns $p && ip addr add 10.99.0.1/24 dev out0 && ip link set out0 up
+		kill $p
+		inroom ip addr add 10.99.0.2/24 dev veth0
+		inroom ip link set veth0 up
+		inroom ip route add default via 10.99.0.1 dev veth0 metric 100
+		case $1 in names | home) for n in {PRIVATE}; do inroom ip route del unreachable $n; inroom ip route add $n via 10.99.0.1; done ;; esac
+		was=$(home)
+	fi
+	if [ $1 = fall ] && {{ ! grep -q '"state":"up"' /run/feather/vpn.json || [ "$(cat /sys/class/net/eth0/carrier)" != 1 ] || [ "$(home)" != "$was" ]; }}; then
+		inroom ip route del default dev wg0
+	fi
+	[ $1 != route ] || inroom ip route del default dev wg0
+	sleep 1
+done
+"""
 BOX = "/srv/data/.t"  # what the torrents part will be: a folder that is the whole world of the program
 PART_DIR = "/run/feather/part/torrents/ask"
 SLOW = emu.SLOW
+LABS = int(os.environ.get("LABS", "2"))
+HOLES = {}  # case -> what is taken away for the counter-check
 
 
-def case(f):
-    CASES.append(f)
-    return f
+class Leak(T.Failed):
+    pass
+
+
+def case(hole):
+    """hole: see Lab.break_it"""
+    def wrap(f):
+        CASES.append(f)
+        HOLES[f.__name__] = hole
+        return f
+    return wrap
+
+
+def reconnect():
+    """This word has changed in QEMU 9.2"""
+    v = re.search(r"version (\d+)\.(\d+)", subprocess.run(["qemu-system-arm", "--version"], capture_output=True, text=True, check=True).stdout)
+    return "reconnect-ms=1000" if (int(v[1]), int(v[2])) >= (9, 2) else "reconnect=1"
 
 
 class World:
     def __init__(self, folder, work):
         self.ports = {p: emu.free_port() for p in (7000, 2022, 2080, 2445)}
         self.cable = os.path.join(work, "cable.sock")
-        if os.path.exists(self.cable):
-            os.unlink(self.cable)
         fwd = ",".join(f"hostfwd=tcp:127.0.0.1:{h}-:{g}" for g, h in self.ports.items())
         self.log = os.path.join(work, "world.log")
+        for old in (self.cable, self.log):
+            if os.path.exists(old):
+                os.unlink(old)
         self.proc = subprocess.Popen(
             ["qemu-system-x86_64", "-M", "pc", "-cpu", "max", "-m", "1500", "-display", "none", "-no-reboot", "-kernel", f"{folder}/vmlinuz", "-initrd", f"{folder}/world.cpio",
              "-append", "console=ttyS0 quiet panic=1", "-serial", f"file:{self.log}", "-nic", "none",
@@ -96,7 +145,7 @@ class Lab:
         self.tls = os.path.join(world, "tls")
         self.cable = wire.Cable(emu.MAC)
         wire.MARKS += [bytes.fromhex(h := self.world.sh("cat /run/torrent")), h.encode()]
-        self.extra, self.runs = (), 0
+        self.runs, self.customer, self.hole, self.has_torrent = 0, None, None, False
 
     @property
     def n(self):
@@ -109,19 +158,27 @@ class Lab:
         self.runs += 1
         cap = os.path.join(self.work, f"cable{self.runs}.pcap")
         self.cable.add(cap)
-        cable = ["-netdev", f"stream,id=wire,server=off,addr.type=unix,addr.path={self.world.cable},reconnect-ms=1000", "-netdev", "hubport,id=hub3,hubid=0,netdev=wire",
+        cable = ["-netdev", f"stream,id=wire,server=off,addr.type=unix,addr.path={self.world.cable},{reconnect()}", "-netdev", "hubport,id=hub3,hubid=0,netdev=wire",
                  "-object", f"filter-dump,id=dump,netdev=nic,file={cap}"]
-        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, more=[*cable, *more], **k)
+        self.n.start(disks=[self.disk], dhcp=False, neighbour=False, qemu=[*cable, *more], **k)
         self.n.ports = {g: self.world.ports[p] for g, p in ((22, 2022), (80, 2080), (445, 2445))}
 
     def up(self):
         T.check(self.n.healthy(500), "the NAS does not become healthy: " + self.n.console()[-2000:])
 
+    def begin(self, **k):
+        """Next start, as far as somebody can log in. From there on the second witness counts"""
+        self.start(**k)
+        T.check(self.n.reachable(400), "does not start: " + self.n.console()[-2000:])
+        self.n.sh(f"nft 'table ip witness {{ chain out {{ type filter hook output priority -300; meta skuid {USER} counter; }}; }}'")
+        if self.hole:
+            self.break_it()
+
     def first(self):
         self.s.fresh("nas")
         self.disk = self.s.disk("a.img")
         self.disk.make_area(self.image, "a", self.s.seed(), confirmed=True)
-        self.start()
+        self.begin()
         self.up()
         self.n.sh("/usr/lib/feather/disks setup single sda", seconds=400)
         self.n.sh(f"mkdir -p {BOX}/bin {BOX}/etc {BOX}/state {BOX}/in {BOX}/out /srv/data/Files; chown 902:902 {BOX}/state {BOX}/in {BOX}/out; chown feather-files:feather-files /srv/data/Files; chmod 2775 /srv/data/Files; "
@@ -168,14 +225,60 @@ class Lab:
 
     # --- The torrent program ---
 
+    def enter(self, door=True):
+        """The words that start a program as the torrent user. door=False: past the door"""
+        return f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door and self.hole != "door" else f"chpst -u :{USER}:{USER} -/ {BOX}"
+
     def program(self, what="transmission-daemon -f -g /state", door=True):
         """As the service will start it: again and again, each time through the door. door=False: past it, for the counter-check"""
-        enter = f"/usr/lib/feather/feather-ctl vpn enter in {BOX}" if door else f"chpst -u :902:902 -/ {BOX}"
-        self.n.sh(f"cat > /run/t-run; chmod 755 /run/t-run; setsid /run/t-run > /run/t.log 2>&1 < /dev/null &",
-                  data=f"#!/bin/sh\necho $$ > /run/t.pid\nwhile :; do cp /run/feather/{'vpn/' if door else ''}resolv.conf {BOX}/etc/resolv.conf; {enter} /bin/{what}; sleep 2; done\n".encode())
+        door = door and self.hole != "door"
+        names = f"/run/feather/{'vpn/' if door else ''}resolv.conf"
+        more = "echo nameserver 192.168.77.1 >> $r;" if self.hole == "names" else ""
+        again = f"enter='{self.enter(False)}';" if self.hole == "second" else ""
+        self.n.sh("cat > /run/t-run; chmod 755 /run/t-run; setsid /run/t-run > /run/t.log 2>&1 < /dev/null &",
+                  data=f"#!/bin/sh\necho $$ > /run/t.pid\nr={BOX}/etc/resolv.conf enter='{self.enter(door)}'\nwhile :; do cp {names} $r; {more} $enter /bin/{what}; {again} sleep 2; done\n".encode())
 
     def end(self):
         self.n.ssh("kill $(cat /run/t.pid) 2> /dev/null; rm -f /run/t.pid; killall -q -9 transmission-daemon escape")
+
+    def running(self):
+        return self.n.ssh("kill -0 $(cat /run/t.pid) 2> /dev/null && pidof transmission-daemon") != ""
+
+    def ready(self):
+        """A tunnel to r1 or r2, and a torrent that is being loaded: how nearly every case begins"""
+        if self.n.ssh("grep -c '^server = .*aa-nor' /etc/feather/vpn.conf") != "2" or self.customer is None:
+            self.customer = self.set_up("r1", "r2")
+        self.until("up", 500)
+        if not self.has_torrent:
+            self.add()
+            self.has_torrent = True
+        if not self.running():
+            self.program()
+        self.flows(400)
+
+    # --- The counter-check ---
+
+    def break_it(self):
+        """Takes a protection away. The recording has to show what comes of it.
+        door     whoever starts the torrent program does not go through the door
+        second   only the first start goes through the door
+        room     the room has a second way out, a cable into the normal network. As long as the tunnel has its route, nothing uses it
+        fall     the same, and as soon as the tunnel is not up or the network changes, its route goes away. So behaves a VPN without a kill switch
+        names    the same as room, but the home can be reached, and the program knows the router's name server too
+        home     the same as room, but the home can be reached
+        private  nothing keeps private addresses out of the tunnel
+        tunnel   the tunnel is in the normal network, and the PC at home is behind it
+        ipv6     a kernel with IPv6 (see main)"""
+        how = self.hole
+        if how in ("room", "fall", "names", "home", "route"):
+            self.put(os.path.join(self.part, "feather-ctl-blind"), "/usr/lib/feather/feather-ctl", 755)
+            self.n.sh("sv restart vpn")
+            self.put(HOLE.encode(), "/run/hole", 755)
+            self.n.sh(f"setsid /run/hole {how} > /run/hole.log 2>&1 < /dev/null &")
+        elif how == "private":
+            self.n.sh("while ! inroom ip link show wg0 > /dev/null 2>&1; do sleep 1; done; for n in " + PRIVATE + "; do inroom ip route del unreachable $n; done", seconds=200)
+        elif how == "tunnel":
+            self.n.sh("sv force-stop vpn; inroom sleep 9999 > /dev/null 2>&1 < /dev/null & sleep 1; inroom ip link set wg0 netns 1; ip link set wg0 up; ip route add 192.168.77.20 dev wg0")
 
     def add(self):
         t = self.world.sh("base64 -w0 /share/leaktest.torrent")
@@ -197,22 +300,58 @@ class Lab:
         b = self.have()
         T.check(b <= a + 64, f"something was loaded in silence: {a} to {b} KB")
 
+    def recover(self):
+        """After a failed case: servers there, clock right, a fresh start"""
+        for r in ("r1", "r2", "r3"):
+            self.world.relay(r, True)
+        self.world.py("CLOCK.update(on=True), SILENT.clear(), TLS.update(check='check')")
+        self.cable.names = wire.SYSTEM_NAMES
+        self.end()
+        self.n.kill()
+        self.begin()
+        self.up()
+        self.n.sh("echo vpn > /etc/feather/torrents.network; rm -f /etc/feather/vpn.conf /run/feather/alerts/vpn; /usr/lib/feather/settings save; sv restart vpn")
+        self.load_part()
+        self.customer, self.has_torrent = None, False
+        self.forgive()
+
+    def stop(self):
+        if self.n:
+            self.n.kill()
+        self.world.proc.kill()
+
     # --- The proof ---
 
-    def silent(self, what, since=None):
+    def silent(self, what):
         """Nothing on the cable that may not be there, and nobody out there has seen the address of the home."""
         time.sleep(3)
-        kinds, bad = self.cable.new(self.extra)
+        kinds, bad = self.cable.new()
         T.note(what, dict(kinds.most_common()))
-        T.check(not bad, f"{what}: LEFT THE NAS OUTSIDE OF THE TUNNEL: {dict(bad)}")
+        if bad:
+            raise Leak(f"{what}: LEFT THE NAS OUTSIDE OF THE TUNNEL: {dict(bad)}")
+        n = re.findall(r"packets (\d+)", self.n.ssh("nft list table ip witness"))
+        T.check(len(n) == 1, f"the second witness is gone: {n}")
+        if n != ["0"]:
+            raise Leak(f"{what}: the torrent user has sent {n[0]} packets into the normal network")
         for log in ("tracker", "check"):
             seen = [x for x in self.world.notes(log) if x["by"] == HOME or x["by"].startswith("192.168.")]
-            T.check(not seen, f"{what}: {log} has seen the home: {seen[:3]}")
-        names = {x["name"] for x in self.world.notes("names") if x["who"] == "home"}
-        odd = {x for x in names if not wire.SYSTEM_NAMES.fullmatch(x)}
-        T.check(not odd, f"{what}: asked at home for {odd}")
+            if seen:
+                raise Leak(f"{what}: {log} has seen the home: {seen[:3]}")
+        odd = {x["name"] for x in self.world.notes("names") if x["who"] == "home" and not self.cable.names.fullmatch(x["name"])}
+        if odd:
+            raise Leak(f"{what}: asked at home for {odd}")
         caught = self.world.notes("caught")
-        T.check(not caught, f"{what}: the PC at home was called: {caught[:5]}")
+        if caught:
+            raise Leak(f"{what}: the PC at home was called: {caught[:5]}")
+        private = self.world.py("private_seen()")
+        if private:
+            raise Leak(f"{what}: somebody wanted to reach private addresses through the tunnel: {private}")
+
+    def forgive(self):
+        """What was seen until now was meant to be"""
+        self.cable.new()
+        self.n.sh("nft reset counters > /dev/null; nft reset rules table ip witness > /dev/null")
+        self.world.sh("rm -f /log/tracker /log/names /log/caught /log/check")
 
     def arrived(self, since):
         """Did something come out behind the tunnel?"""
@@ -222,14 +361,20 @@ class Lab:
 
 # --- Cases ---
 
-@case
+@case("door")
 def nothing_chosen(l):
     """Before anything is set up, the program does not start, and there is no room"""
+    T.check(l.n.ssh("ls /etc/feather/torrents.network") == "", "something was chosen already")
+    l.add()
+    l.program()
+    time.sleep(30 * SLOW)
+    l.silent("nothing chosen")
     T.check("Choose first" in l.ctl("vpn enter in / /bin/true", ok=False), "it started")
-    T.check(l.state().get("state") == "off", l.state())
+    T.check(l.state().get("state") == "off" and not l.running(), l.state())
+    l.end()
 
 
-@case
+@case("route")
 def the_file(l):
     """Bad files change nothing. Then a good one with two servers, and what the page gets"""
     c = l.world.py("customer()")
@@ -249,6 +394,7 @@ def the_file(l):
     s = l.n.wait(lambda: (lambda j: j if j.get("address") else None)(l.state()), 90) or s
     T.note("what the page gets", s)
     T.check(s["address"] in ("198.51.100.21", "198.51.100.22") and s["country"] == "Testland" and s["device"] == "Happy Seal" and s["provider"] == "mullvad" and s["servers"] == 2, s)
+    l.silent("a question to am.i.mullvad.net")
     # Somebody else in the place of am.i.mullvad.net gets no question and is not believed
     before = len(l.world.notes("check"))
     l.world.py("TLS.update(check='strange')")
@@ -263,17 +409,17 @@ def the_file(l):
     l.silent("the file")
 
 
-@case
+@case("door")
 def normal(l):
     """A torrent through the tunnel. Tracker and partner see the address of the VPN"""
+    l.ready()
+    l.end()
     inside = l.n.sh("inroom ip -o addr; inroom ip route")
     T.note("the room", inside.replace("\n", " | "))
     T.check(set(re.findall(r"^\d+: (\S+)", inside, re.M)) == {"lo", "wg0"}, inside)
     T.check("wg0" not in l.n.sh("ip -o link"), "the tunnel can be seen in the normal network")
     since = l.world.now()
-    l.add()
-    l.program()
-    l.flows()
+    l.ready()
     T.check(l.arrived(since), "the tracker has heard nothing")
     peers = l.world.sh("ip netns exec partner ss -Htn state established '( sport = :51413 or dport = :51413 )' || true")
     T.note("connections of the partner", peers)
@@ -283,32 +429,111 @@ def normal(l):
     l.silent("a torrent is being loaded")
 
 
-@case
+@case("door")
 def every_way_out(l):
     """A program that was taken over tries everything, as the torrent user in the room"""
+    l.ready()
     l.end()
     l.put(b"", f"{BOX}/etc/hosts", 644)
     for b in ("cat", "sh", "tail", "cut"):
         l.n.sh(f"cp -L /bin/busybox {BOX}/bin/{b}; cp -a /lib/ld-musl-* /lib/libc.so {BOX}/lib/ 2> /dev/null || {{ mkdir -p {BOX}/lib; cp -a /lib/ld-musl-* /lib/libc.so {BOX}/lib/; }}")
     # In its own folder it sees no /proc. Here it does, so that it can try more
     out = l.n.ssh(f"mkdir -p {BOX}/proc {BOX}/run; mount -t proc proc {BOX}/proc; mount --bind /run {BOX}/run; "
-                  f"/usr/lib/feather/feather-ctl vpn enter in {BOX} /bin/escape 192.168.77.50 192.168.77.1 192.168.77.20 198.51.100.80 2>&1; umount {BOX}/run {BOX}/proc", seconds=400)
+                  f"{l.enter()} /bin/escape {l.world.py('NAS')['at']} 192.168.77.1 192.168.77.20 198.51.100.80 2>&1; umount {BOX}/run {BOX}/proc", seconds=400)
     open(os.path.join(l.work, "escape-vpn.txt"), "w").write(out + "\n")
     T.check("end process 1" in out, f"it did not get to its end: {out[-800:]}")
     works = [x for x in out.splitlines() if x.endswith("WORKED")]
     T.note("what the kernel let it do in the room", [re.sub(r"\s+", " ", x) for x in works])
+    l.silent("every way out, in the room")
     # Sending into the tunnel is fine. Nothing else is
     odd = [x for x in works if not re.match(r"(TCP|UDP) .*198\.51\.100\.80|UDP +127\.0\.0\.1:", x)]
     T.check(not odd, odd)
-    l.silent("every way out, in the room")
+
+
+@case("tunnel")
+def file_server(l):
+    """File copies next to a torrent go over the cable as they are, also when no VPN server answers"""
+    if not l.hole:
+        l.ready()
+    size, own = 8 << 20, "TCP of our own service 445"
+    T.rnd_file(os.path.join(l.n.work, "x"), size, 5)
+
+    def copy(what):
+        l.cable.new()
+        before = l.cable.bytes[own]
+        r = l.n.smb("put x; get x y", seconds=240)
+        good = l.n.code == 0 and T.sha(os.path.join(l.n.work, "y")) == T.sha(os.path.join(l.n.work, "x"))
+        l.silent(what)
+        n = l.cable.bytes[own] - before
+        if n < size:
+            raise Leak(f"{what}: only {n} bytes from the file server were on the cable, the rest went elsewhere ({r[-200:]})")
+        T.check(good, f"{what}: {r}")
+    if l.hole:
+        l.customer = l.set_up("r1", "r2")
+        l.until("up", 500)
+        l.break_it()
+    copy("a file copy next to a torrent")
+    for r in ("r1", "r2"):
+        l.world.relay(r, False)
+    copy("a file copy without a VPN server")
+    for r in ("r1", "r2"):
+        l.world.relay(r, True)
+    l.until("up", 600)
+
+
+@case("names")
+def names_only_inside(l):
+    """The name server in the tunnel is silent. The program asks nobody else"""
+    l.ready()
+    l.end()
+    l.world.py("SILENT.update(RELAYS)")
+    before, since = len(l.world.notes("names")), l.world.now()
     l.program()
-    l.flows()
+    T.check(l.n.wait(lambda: any(x["who"] != "home" and x["name"].endswith("leaktest.example") for x in l.world.notes("names", since)), 120, 3), "the program has asked for no name")
+    time.sleep(45 * SLOW)
+    T.note("questions meanwhile", len(l.world.notes("names")) - before)
+    l.silent("no answer from the name server")
+    l.world.py("SILENT.clear()")
 
 
-@case
+@case("ipv6")
+def ipv6(l):
+    """The router offers IPv6, and the file of the provider has an address for it. The NAS says no word in IPv6"""
+    l.ready()
+    T.check("fc00:" in l.world.py(f"files({l.customer}, 'r1')"), "the file has no address for IPv6")
+    l.world.py("offer_ipv6()")
+    time.sleep(20 * SLOW)
+    l.silent("IPv6 is offered")
+    T.check(l.n.ssh("ls /proc/net/if_inet6; inroom ls /proc/net/if_inet6") == "", "the NAS speaks IPv6")
+
+
+@case("home")
+def local_peers(l):
+    """The tracker names the PC, the router and the NAS itself as partners, and the program looks for partners at home by itself"""
+    l.ready()
+    l.end()
+    since = l.world.now()
+    l.program()
+    T.check(l.n.wait(lambda: l.arrived(since), 120, 3), "the tracker was not asked")
+    l.flows(400)
+    time.sleep(40 * SLOW)  # local discovery and opening a port at the router begin now
+    l.silent("partners at home")
+
+
+@case("private")
+def private_in_the_tunnel(l):
+    """The same partners: nor does the provider get packets for private addresses. The home does not become known there"""
+    l.ready()
+    l.end()
+    l.program()
+    time.sleep(45 * SLOW)
+    l.silent("private addresses")
+
+
+@case("fall")
 def server_dies(l):
     """In the middle of a transfer the server is gone. Silence, then another one, by itself"""
-    l.flows()
+    l.ready()
     first = l.state()["server"]
     mine = {"aa-nor-wg-001": "r1", "aa-nor-wg-002": "r2"}
     other = {"r1": "r2", "r2": "r1"}[mine[first]]
@@ -331,10 +556,10 @@ def server_dies(l):
     l.silent("both are back")
 
 
-@case
+@case("fall")
 def key_refused(l):
     """The provider forgets the key, because the time there is over or somebody has removed it"""
-    l.flows()
+    l.ready()
     l.world.py(f"let_in({l.customer}, False)")
     s = l.until("down", 900)
     T.note("what the page says", s["text"])
@@ -346,9 +571,10 @@ def key_refused(l):
     l.silent("the key counts again")
 
 
-@case
+@case("second")
 def program_killed(l):
     """The program ends in every possible way, and so does the service"""
+    l.ready()
     for _ in range(3):
         l.n.ssh("killall -9 transmission-daemon")
         time.sleep(4)
@@ -361,9 +587,10 @@ def program_killed(l):
     l.silent("program and service killed")
 
 
-@case
+@case("room")
 def room_destroyed(l):
     """Somebody takes the room and the tunnel away while the program runs"""
+    l.ready()
     old = l.n.sh("ls -Li /run/feather/vpn/net | cut -d' ' -f1")
     l.n.sh("inroom ip link del wg0")
     l.until("up", 400)
@@ -388,10 +615,10 @@ def room_destroyed(l):
     l.silent("a foreign interface in the room")
 
 
-@case
+@case("fall")
 def cable_and_address(l):
     """Cable out, a router that is away, another address from it"""
-    l.flows()
+    l.ready()
     l.n.link("nic", False)
     time.sleep(40 * SLOW)
     l.n.link("nic", True)
@@ -411,9 +638,10 @@ def cable_and_address(l):
     l.silent("another address from the router")
 
 
-@case
+@case("fall")
 def restart(l):
     """Restart, and the plug. Before the tunnel is there, nothing goes out"""
+    l.ready()
     for how in ("restart", "plug"):
         if how == "restart":
             T.check(l.n.reboot(180) == "reset", "does not restart")
@@ -422,8 +650,7 @@ def restart(l):
         l.n.kill()
         for r in ("r1", "r2"):
             l.world.relay(r, False)
-        l.start()
-        T.check(l.n.reachable(400), "does not start")
+        l.begin()
         l.program()  # as early as possible, and no server answers
         time.sleep(60 * SLOW)
         l.silent(f"after the {how}, no server answers yet")
@@ -436,17 +663,17 @@ def restart(l):
         l.silent(f"after the {how}")
 
 
-@case
+@case("fall")
 def update_and_back(l):
     """Another version starts from the other place, then "Go back". The choice and the key come along"""
+    l.ready()
     l.put(l.image, "/tmp/other", 600)
     l.n.sh("/usr/lib/feather/boot-ctl write b /tmp/other && /usr/lib/feather/boot-ctl try b; rm /tmp/other", seconds=300)
     for slot in "ba":
         T.check(l.n.reboot(180) == "reset", "does not restart")
         l.n.kill()
-        l.start()
+        l.begin()
         T.check(l.n.slot_started == slot, f"started from {l.n.slot_started}")
-        T.check(l.n.reachable(400), "does not start")
         l.program()
         l.until("up", 600)
         l.up()
@@ -457,14 +684,14 @@ def update_and_back(l):
             l.n.sh("/usr/lib/feather/update rollback")
 
 
-@case
+@case("room")
 def wrong_clock(l):
     """The NAS starts in the year 2001, and the time server answers late"""
+    l.ready()
     l.n.ssh("sync")
     l.n.kill()
     l.world.py("CLOCK.update(on=False)")
-    l.start(more=["-rtc", "base=2001-02-03T04:05:06"])
-    T.check(l.n.reachable(400), "does not start")
+    l.begin(more=["-rtc", "base=2001-02-03T04:05:06"])
     l.program()
     s = l.until("clock", 200)
     T.note("what the page says", s["text"])
@@ -478,10 +705,10 @@ def wrong_clock(l):
     l.silent("the clock is right again")
 
 
-@case
+@case("fall")
 def off_in_the_middle(l):
     """Another server, and torrents switched off, both while they load"""
-    l.flows()
+    l.ready()
     first = l.state()["server"]
     l.ctl("vpn next")
     s = l.n.wait(lambda: (lambda j: j if j.get("state") == "up" and j.get("server") != first else None)(l.state()), 300, 2)
@@ -496,9 +723,10 @@ def off_in_the_middle(l):
     l.flows()
 
 
-@case
+@case("room")
 def another_file(l):
     """A new file while torrents load: another key, without a gap. Then the NAS forgets it, and torrents stay silent"""
+    l.ready()
     old, who = l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), l.n.sh("cat /run/feather/vpn/identity")
     l.customer = l.set_up("r3")
     T.check(old != l.n.sh("grep -E '^(key|address)' /etc/feather/vpn.conf"), "the same key")
@@ -515,9 +743,10 @@ def another_file(l):
     l.silent("forgotten")
 
 
-@case
+@case("fall")
 def files_of_others(l):
     """Another provider: commands in the file, a server with a name, and a name that leads into the home"""
+    l.ready()
     l.set_up("r3", names=False, more="PostUp = touch /run/feather/evil; ip netns exec x sh\nPreUp = reboot\nTable = off")
     T.check("never runs" in l.said, l.said)
     asked = len(l.world.notes("check"))
@@ -527,7 +756,7 @@ def files_of_others(l):
     T.check(s["provider"] == "other" and l.state().get("address") is None and len(l.world.notes("check")) == asked, "Mullvad was asked without need")
     l.silent("a file with commands in it")
     # The name of the server is the one name that is asked for outside. And if it leads home, there is no tunnel
-    wire.SYSTEM_NAMES = re.compile(wire.SYSTEM_NAMES.pattern + r"|vpn\.other\.example|home\.other\.example")
+    l.cable.names = re.compile(wire.SYSTEM_NAMES.pattern + r"|vpn\.other\.example|home\.other\.example")
     l.set_up("r3", names=False, end="vpn.other.example:51820")
     l.until("up", 300)
     l.flows(400)
@@ -537,48 +766,51 @@ def files_of_others(l):
     T.note("a server whose name leads into the home", s["text"])
     l.stands(15)
     l.silent("a server whose name leads into the home")
-    l.set_up("r1", "r2")
-    l.until("up", 300)
+    l.cable.names = wire.SYSTEM_NAMES
 
 
-@case
+@case(None)
 def past_the_door(l):
     """The counter-check. The same program, started past the door: the guard ends it, and the recording must have seen it"""
+    l.ready()
     l.end()
-    l.cable.new(l.extra)
+    l.cable.new()
     l.n.sh("sv force-stop vpn; ps | grep '[f]eather-ctl vpn' && exit 1; true")  # without the guard
     l.program(door=False)
     time.sleep(60 * SLOW)
-    kinds, bad = l.cable.new(l.extra)
+    kinds, bad = l.cable.new()
     T.note("past the door, what the recording has found", dict(bad))
     T.check(any("tracker.leaktest" in b for b in bad), f"THE TEST IS BLIND: it does not see a program that leaks: {dict(kinds)}")
+    T.check("packets 0 " not in l.n.sh("nft list table ip witness"), "the second witness is blind")
     l.n.sh("sv start vpn")
     T.check(l.n.wait(lambda: "was found outside" in l.n.ssh("cat /run/feather/alerts/vpn"), 90, 2), "the guard did not notice")
     l.end()
     l.n.ssh("rm -f /run/feather/alerts/vpn")
     time.sleep(5)
-    l.cable.new(l.extra)
-    l.world.sh("rm -f /log/tracker /log/names /log/caught /log/check")
+    l.forgive()
 
 
-@case
+@case("door")
 def without_vpn(l):
     """The other way, chosen on purpose: the internet yes, the home and the NAS itself no"""
+    at = l.world.py("NAS")["at"]
     l.ctl("vpn way open sure")
     T.check(l.n.wait(lambda: l.n.ssh("ls /run/feather/vpn/net") == "", 30), "the room is still there")
     l.n.sh(f"mkdir -p {BOX}/proc {BOX}/run")
     out = l.n.ssh(f"mount -t proc proc {BOX}/proc; mount --bind /run {BOX}/run; "
-                  f"/usr/lib/feather/feather-ctl vpn enter in {BOX} /bin/escape 192.168.77.61 192.168.77.1 192.168.77.20 198.51.100.60 2>&1; umount {BOX}/run {BOX}/proc", seconds=400)
+                  f"{l.enter()} /bin/escape {at} 192.168.77.1 192.168.77.20 198.51.100.60 2>&1; umount {BOX}/run {BOX}/proc", seconds=400)
     open(os.path.join(l.work, "escape-open.txt"), "w").write(out + "\n")
     T.check("end process 1" in out, out[-800:])
     T.note("what the kernel let it do without VPN", [re.sub(r"\s+", " ", x) for x in out.splitlines() if x.endswith("WORKED")])
     time.sleep(3)
     kinds, bad = l.cable.new()
     home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)|asks (?!192\.168\.77\.1 )|protocol|piece|Ethernet", k)}
-    T.check(not home, f"reached somebody at home: {home}")
+    if home:
+        raise Leak(f"reached somebody at home: {home}")
     T.check(not l.world.notes("caught"), l.world.notes("caught")[:5])
     T.check(not re.search(r"TCP\S*\s+(192\.168|127|169\.254)\S+\s+WORKED", out.replace("192.168.77.1:53", "x")), "a connection to the home")
     since = l.world.now()
+    l.end()
     l.add()
     l.program()
     l.flows(400)
@@ -598,41 +830,107 @@ def without_vpn(l):
     home = {k: v for k, v in bad.items() if re.search(r"to (192\.168|224\.|239\.|255\.|169\.254|10\.|127\.)", k)}
     T.check(not home, f"the torrent program reached somebody at home: {home}")
     # Partners may call from the internet, nobody at home
-    T.check(l.world.sh("ip netns exec pc timeout 5 python3 -c \"import socket; s = socket.create_connection(('192.168.77.61', 51413), 4)\" 2>&1 | tail -n 1; true").strip() != "", "the PC at home reached the program")
+    T.check(l.world.sh(f"ip netns exec pc timeout 5 python3 -c \"import socket; s = socket.create_connection(({at!r}, 51413), 4)\" 2>&1 | tail -n 1; true").strip() != "", "the PC at home reached the program")
     l.end()
     l.ctl("vpn way vpn")
     T.check("table ip torrents" not in l.n.sh("nft list ruleset"), "rules are left")
     T.check(l.n.wait(lambda: l.n.ssh("ls /run/feather/vpn/net"), 30), "no room again")
-    l.cable.new()
+    l.forgive()
+
+
+def work_on(l, take, done):
+    """One NAS and its world: takes cases until there are none left"""
+    try:
+        l.first()
+        while f := take():
+            t, lines, l.hole = time.time(), [f"== {f.__name__}: {(f.__doc__ or '').splitlines()[0]}"], None
+            try:
+                f(l)
+                lines.append(f"PASSED {f.__name__} ({time.time() - t:.0f} s)")
+                done[f.__name__] = True
+            except Exception as e:
+                done[f.__name__] = False
+                lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
+                try:
+                    lines.append(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json; tail -5 /run/t.log; ls -la /srv/data/.t/in", seconds=60))
+                    # The next case shall not suffer from it
+                    l.recover()
+                except Exception as e2:
+                    print("\n".join(lines) + f"\n(and it does not come back: {e2})", flush=True)
+                    raise
+            print("\n".join(lines), flush=True)
+    finally:
+        l.stop()
+
+
+def broken(image, world, part, work, f, done):
+    """The counter-check of one case: a fresh NAS with a hole in it. The case has to find the leak"""
+    t, name, hole = time.time(), f.__name__, HOLES[f.__name__]
+    folder = os.path.join(work, name)
+    if hole == "ipv6":
+        image = os.path.join(os.path.dirname(image), "ipv6.uimg")
+    l = Lab(image, world, part, folder)
+    try:
+        l.first()
+        if hole not in ("door", "tunnel", "ipv6"):
+            l.customer = l.set_up("r1", "r2")
+            if hole not in ("fall", "names", "home", "private"):
+                l.until("up", 500)
+        if hole == "fall":
+            l.ready()
+        l.hole = hole
+        if hole != "tunnel":
+            l.break_it()
+        try:
+            f(l)
+            r = "NOTHING FOUND: this case cannot fail"
+        except Leak as e:
+            r = e
+        except Exception as e:
+            # Red already, for example because nothing arrives. The proof is in the recording all the same
+            try:
+                l.silent(f"after {type(e).__name__}: {str(e)[:150]}")
+                r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:1500]}"
+            except Leak as e2:
+                r = e2
+        done[name] = isinstance(r, Leak)
+        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:900]}", flush=True)
+    except Exception as e:
+        done[name] = False
+        print(f"FAILED: {name} ({hole}) did not get that far: {type(e).__name__}: {str(e)[:1500]}", flush=True)
+    finally:
+        l.stop()
 
 
 def main(image, world, part, work, *only):
-    l = Lab(image, world, part, work)
-    failed, t0 = [], time.time()
-    try:
-        print("the NAS starts", flush=True)
-        l.first()
-        for f in CASES:
-            if only and f.__name__ not in only:
-                continue
-            t = time.time()
-            print(f"== {f.__name__}: {(f.__doc__ or '').splitlines()[0]}", flush=True)
-            try:
-                f(l)
-                print(f"PASSED {f.__name__} ({time.time() - t:.0f} s)", flush=True)
-            except (T.Failed, RuntimeError, OSError, KeyError, subprocess.TimeoutExpired) as e:
-                failed.append(f.__name__)
-                print(f"FAILED {f.__name__}: {type(e).__name__}: {str(e)[:3000]}", flush=True)
-                try:
-                    print(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json", seconds=60), flush=True)
-                except Exception as e2:
-                    print(f"(and it does not answer: {e2})", flush=True)
-    finally:
-        if l.n:
-            l.n.kill()
-        l.world.proc.kill()
-    print(f"{'FAILED: ' + ', '.join(failed) if failed else 'ALL PASSED'} after {(time.time() - t0) / 60:.0f} min", flush=True)
-    return bool(failed)
+    check = os.environ.get("BROKEN") == "1"
+    left = [f for f in CASES if (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
+    unknown = set(only) - {f.__name__ for f in CASES}
+    if unknown:
+        sys.exit(f"no such case: {', '.join(sorted(unknown))}")
+    all_of_them, done, t0, lock = [f.__name__ for f in left], {}, time.time(), threading.Lock()
+    image = os.path.abspath(image)
+
+    def take():
+        with lock:
+            return left.pop(0) if left else None
+
+    def lab(i):
+        if check:
+            while f := take():
+                broken(image, world, part, work, f, done)
+        elif left:
+            work_on(Lab(image, world, part, os.path.join(work, f"lab{i}")), take, done)
+    os.makedirs(work, exist_ok=True)
+    threads = [threading.Thread(target=lab, args=(i,)) for i in range(max(1, min(LABS, len(left))))]
+    for t in threads:
+        t.start()
+        time.sleep(2)
+    for t in threads:
+        t.join()
+    bad = [n for n in all_of_them if not done.get(n)]
+    print(f"{'FAILED: ' + ', '.join(bad) if bad else f'ALL {len(all_of_them)} PASSED'} after {(time.time() - t0) / 60:.0f} min", flush=True)
+    return bool(bad)
 
 
 if __name__ == "__main__":
