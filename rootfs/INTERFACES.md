@@ -16,7 +16,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 | Reload the file server after a config change | `/usr/sbin/ksmbd.control --reload`. It returns before the change counts; `/usr/lib/feather/sharing` waits for that. **If `ksmbd.conf` has a wrong line, the folders and rights of before stay in use**, also a right that was just taken away. Only the log says so (`dmesg`: "the shares stay as they were"). The page never writes such a file, so this can only happen by hand. New accounts count all the same. **At the next start of the file server, such a file shuts everybody out**, until it is corrected. A damaged line in `ksmbdpwd.db` keeps that account as it was, and shuts it out after the next start of the file server |
 | End the connections of one person | the name into `/sys/class/ksmbd-control/end_sessions`. Exists with the kernel series `shares`. See [there](../kernel/patches/shares/README.md#end-the-sessions-of-one-person) |
 | Restart, shut down | `/sbin/reboot`, `/sbin/poweroff` (clean: stops services, unmounts, stops the mirror). Within the first two minutes they also keep a version that was confirmed before as the one to start |
-| QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again |
+| QNAP's system once | `/usr/lib/feather/rescue-once`, then `/sbin/reboot`. It also makes `/run/feather/rescue`, which tells the stop script not to choose featherNAS again. Refused once featherNAS is in the flash memory: then QNAP's system is gone |
 | Helper scripts | `/usr/lib/feather/`. Exit 0 = done; else one plain sentence on stderr that may be shown |
 | Which disks are in the bays | `/usr/lib/feather/bays`: like `boot-ctl bays`, but does not wake sleeping disks |
 | What a disk is called | `/usr/lib/feather/disk-name sda`: "Disk 1 (serial number ending in 1A2B)". `swap_bays` in `/usr/share/feather/feather.conf`, then in `/etc/feather/feather.conf` (the last one wins) says which port is which bay. The page reads the same, in `web/common/src/settings.rs`. Nobody else may number the bays: somebody pulls out a disk because of it |
@@ -577,7 +577,7 @@ test compares them.
 | `write a FILE` | puts a checked uImage into slot a on all disks and reads it back. Refuses the running slot, and everything while the running version is on trial: the other slot is its way back |
 | `try b` | next start: b as first choice, the running one as second |
 | `good` | this start is confirmed: the running slot is armed again and is the first choice. From the first time on, U-Boot no longer goes to QTS when all tries are used up. If this start came from a disk that was away during an update, the newer version on the other disk becomes the first choice instead |
-| `rescue` | the next start is QTS, once. Use `rescue-once`, which also tells the stop script |
+| `rescue` | the next start is QTS, once, as long as it is in the flash memory. Use `rescue-once`, which also tells the stop script |
 | `state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: the version in the other slot |
 | `disk sdb` | copies the whole boot area to a disk that has none |
 | `running` | `a b`: this copy runs, and that is the other one. `1 2` in the flash memory. Nothing if it was started in another way. Does not read the disks |

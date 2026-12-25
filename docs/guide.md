@@ -250,7 +250,7 @@ without it.
 | Name of the NAS | afterwards the page and the folders are at a new address, and copies that are running stop |
 | Address | automatic is right for most homes. **After a change, open the new address within two minutes**, or the NAS goes back to the old one |
 | Power | "Restart", "Shut down". The power button on the front shuts down as well. Wait until the lights are out before you unplug it |
-| QNAP system | starts QNAP's own system once. [Read this first](install.md#two-ways-to-lose-everything), and set nothing up there |
+| QNAP system | only until the [last step of the installation](install.md#14-into-the-flash-memory): starts the old system once, for repairs. [Read this first](install.md#two-ways-to-lose-everything), and set nothing up there |
 
 **The clock** sets itself from the internet, there is nothing to choose. The page shows the time of your device. In the messages of the NAS itself it is world time (UTC).
 
@@ -268,7 +268,8 @@ The NAS starts again by itself when the power is back. If it does not, press the
 ## When something is wrong
 Look at the page first. It says in plain words what has happened and what to do.
 
-**If a page of QNAP appears, set nothing up there**, that erases the disks. Unplug the NAS and plug it in again. [More](install.md#two-ways-to-lose-everything).
+**If a page of QNAP appears, set nothing up there**, that erases the disks. Unplug the NAS and plug it in again.
+It can only appear until the last step of the installation. [More](install.md#two-ways-to-lose-everything).
 
 ### The status light
 | Light | Means |

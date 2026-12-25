@@ -1,19 +1,20 @@
 # Stage 2: the system in the flash memory
 
-**The software is there, but no real NAS has done it yet.** Nothing happens by itself: only
+This is the last step of the installation. It puts featherNAS into the flash memory, twice, in the place of QTS.
+**The software is finished, but no real NAS has done it yet.** Nothing happens by itself: only
 [`flash-ctl install --write`](#the-installation-one-step-at-a-time) writes, one step for each call, and only on a NAS that passes all its
-checks. Please leave it alone until the roadmap says that it has worked. A summary is in the [roadmap](../../docs/roadmap.md).
+checks. Please leave it alone until the [roadmap](../../docs/roadmap.md#the-last-step-into-the-flash-memory) says that it has worked.
 
 What is called "tested" here ran with the real U-Boot code of one TS-219P+ in an emulator, with files instead of a flash chip.
-**Nothing of it has been tried on a real NAS yet.**
 
-## What stage 2 would really bring
+## What stage 2 brings
 The image already runs from RAM in stage 1, so the disks can sleep and are free for data, except for 64 MB (and the unused first
-960 MB before it, 0.1 % of a 1 TB disk). Stage 2 adds two things:
+960 MB before it, 0.1 % of a 1 TB disk). Stage 2 adds:
 - the NAS also starts **without any disk**
 - a disk that hangs can no longer stop the start, because U-Boot does not ask the disks any more
+- QTS, which lets anybody in the network erase the disks, is gone. It only comes back from the owner's backup
 
-It is not faster. The price is that QTS as a rescue system is gone.
+It is not faster.
 
 ## The finding that makes it simple
 QNAP's boot command copies 2 MB from flash `0x200000` to RAM `0x800000`, then 9 MB from `0x400000` to `0xa00000`. Both ends meet,
@@ -104,12 +105,13 @@ The PC needs a small program that answers DHCP and TFTP. It exists, but it is no
 ## Options and risk
 | | What | Risk of a dead box | Remarks |
 |---|---|---|---|
-| **0** | Stay in stage 1 | **very low** | disks sleep, QTS as rescue |
+| 0 | Stay in stage 1 | **very low** | disks sleep, but QTS stays, and nothing starts without a disk |
 | A | One image in flash, trial and safety copy on the disks | low once the button is proven | no second change of the settings. Without a disk there is no second copy, and a hang right after U-Boot needs a hand |
 | **B** | **Two copies in flash**, the disks as a third | **low once the button is proven** | the settings change again |
 | C | Small permanent starter in flash that starts the real system (kexec) | medium | kexec is untested on this chip, starts take longer, and a mistake in the starter needs the button |
 
-**Recommendation:** stay with 0 until stage 1 has run cleanly for weeks. Then B, one step at a time, each one read back and compared:
+**Decided on 25 December 2026: B**, see [decisions](../../docs/decisions.md#installing-and-starting). It comes after stage 1 has run cleanly, one step at a time,
+each one read back and compared:
 
 | | Step | Writes |
 |---|---|---|
@@ -124,8 +126,7 @@ The PC needs a small program that answers DHCP and TFTP. It exists, but it is no
 | 9 | copy 1 with a wrong byte on purpose: copy 2 has to start by itself | from `0x200000` |
 | 10 | copy 1. Then a start without disks | from `0x200000` |
 
-If step 2 or 5 fails, stage 2 should not be done. After step 5 one can also stop for good: then there is a better rescue than in stage 1,
-and QTS is still there.
+If step 2 or 5 fails, stage 2 should not be done. After step 5 the emergency way is proven, and QTS is still there.
 
 ## The installation, one step at a time
 What the owner does and sees at each step is in [flash-memory.md](../../docs/flash-memory.md). Here is what happens inside.
@@ -169,7 +170,7 @@ The first five steps of the table [above](#options-and-risk) are not in the tool
   `flash-ctl install` says what to do.
 
 ## With the system in the flash memory: what is different
-| | Today | From step `copy2` on |
+| | Stage 1 | From step `copy2` on |
 |---|---|---|
 | **Pull out both disks** | QTS starts | **our system starts from the flash memory.** QTS is not there any more |
 | Both versions on the disks are broken | pull out the disks: QTS | it does not matter, the flash memory comes first |
@@ -198,6 +199,6 @@ a cache. With only 4 KB the kernel hangs before its first message; seen in the e
 | the checksum that `flash-ctl check` calculates over U-Boot is the one of the boot ROM | `flash-ctl check` on the NAS, it only reads |
 | our kernel can write the chip | step `test` |
 
-## The way back to QTS
-- With a running system: `flash-ctl back --write`. Then it is as in stage 1, and [uninstalling](../../docs/install.md) goes on from there.
+## Restoring the old flash memory
+- With a running system: `flash-ctl back --write`. Then it is as in stage 1, and [Restore from your backup](../../docs/install.md#restore-from-your-backup) goes on from there.
 - Without: the button, and our system from memory does the same. Or the button writes the backup.
