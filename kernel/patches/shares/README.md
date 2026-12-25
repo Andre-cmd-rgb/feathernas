@@ -1,12 +1,12 @@
 # Recycle bin and rules for folders
 
 What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
-21 to 23 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
+21 to 23 and 25 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-24 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. All but 22 and 23 also apply together
-with `dataplane` and `crypto`, every order gives the same source. Patches 22 and 23 need `dataplane` before them. ksmbd-tools stays as it is.
+25 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. All but 22, 23 and 25 also apply together
+with `dataplane` and `crypto`, every order gives the same source. Patches 22, 23 and 25 need `dataplane` before them. ksmbd-tools stays as it is.
 Reviewed and tested in the emulator on 24 December 2026, also with a real Windows 11 as the client. The recycle bin and the rules have been used on the
-real NAS since. Patches 18 to 24 are newer: they have seen neither the NAS nor a real Windows yet.
+real NAS since. Patches 18 to 25 are newer: they have seen neither the NAS nor a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
 source of 24 December 2026 nor a web search shows any work on it.
@@ -170,6 +170,9 @@ the file had parts of both. Durable handles are switched off on the NAS. If some
 
 A PC that is at work is never cut off for that, for example if it has much to write before it can answer. After five minutes the other one
 hears that the file is in use. If several wait for the same file, they get it one after the other.
+
+Everybody who has the file open counts (patch 25), also if somebody has only looked at it since. Before, that one hid the others: two PCs could keep
+their changes to themselves at the same time, and the file had parts of both. A PC that has a file open several times is asked once for all of that.
 
 | Emulator, seconds | before | with 21 to 23 |
 |---|---|---|

@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 12:30:00 +0100
+Subject: [PATCH] ksmbd: look at all who have a file open
+
+Before somebody gets a file, only the newest entry in the list of its oplocks
+was looked at. That can be somebody who has only opened the file for its
+attributes, and says nothing about the others. Two clients could then keep
+their writes back at the same time, and the file had parts of both.
+
+Take the entry that matters the most: who keeps writes back, then who only
+reads. Do the same when a new oplock is entered into the list. Nobody asks
+themselves.
+
+A client that opens a file several times has one lease for all of that, but
+each open has a copy of its state here, and only one was lowered after a
+break. As all entries count now, the client would be asked again for what it
+has given back already. Lower all of them.
+
+Two ways to get the right to keep writes back without a question to the others
+end as well: an open for the attributes passed on to the next open of the same
+client what that one had asked for, and the next open of a client got the
+state from before a break.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ fs/smb/server/oplock.c | 167 ++++++++++++++++++++-------------------
+ 1 file changed, 100 insertions(+), 67 deletions(-)
+
+diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
+--- a/fs/smb/server/oplock.c
++++ b/fs/smb/server/oplock.c
+@@ -175,27 +175,27 @@
+ 	return opinfo;
+ }
+ 
++/*
++ * The entry that matters the most: who keeps writes back, then who only reads.
++ * Somebody who has only looked at the attributes is in the list as well, and
++ * must not hide the others.
++ */
+ static struct oplock_info *opinfo_get_list(struct ksmbd_inode *ci)
+ {
+-	struct oplock_info *opinfo;
++	struct oplock_info *opinfo, *found = NULL;
+ 
+ 	down_read(&ci->m_lock);
+-	opinfo = list_first_entry_or_null(&ci->m_op_list, struct oplock_info,
+-					  op_entry);
+-	if (opinfo) {
+-		if (opinfo->conn == NULL ||
+-		    !atomic_inc_not_zero(&opinfo->refcount))
+-			opinfo = NULL;
+-		else {
+-			if (ksmbd_conn_releasing(opinfo->conn)) {
+-				atomic_dec(&opinfo->refcount);
+-				opinfo = NULL;
+-			}
+-		}
++	list_for_each_entry(opinfo, &ci->m_op_list, op_entry) {
++		if (!opinfo->conn || ksmbd_conn_releasing(opinfo->conn))
++			continue;
++		if (!found || opinfo->level > found->level)
++			found = opinfo;
+ 	}
++	if (found && !atomic_inc_not_zero(&found->refcount))
++		found = NULL;
+ 	up_read(&ci->m_lock);
+ 
+-	return opinfo;
++	return found;
+ }
+ 
+ void opinfo_put(struct oplock_info *opinfo)
+@@ -227,6 +227,49 @@
+ 	       opinfo->level == SMB2_OPLOCK_LEVEL_EXCLUSIVE;
+ }
+ 
++static inline int compare_guid_key(struct oplock_info *opinfo,
++				   const char *guid1, const char *key1);
++
++/* Two opens of one client that share a lease. Each has a copy of its state */
++static bool same_lease(struct oplock_info *one, struct oplock_info *two)
++{
++	struct ksmbd_conn *conn = READ_ONCE(two->conn);
++
++	return one->is_lease && two->is_lease && conn &&
++	       compare_guid_key(one, conn->ClientGUID, two->o_lease->lease_key);
++}
++
++static void lease_lower(struct oplock_info *opinfo, __le32 left)
++{
++	struct lease *lease = opinfo->o_lease;
++
++	lease->state &= left;
++	opinfo->level = min_t(int, opinfo->level,
++			      smb2_map_lease_to_oplock(lease->state));
++}
++
++/*
++ * What a client has given back for one open, it has given back for all of them.
++ * Without this, it would be asked again for what it does not have any more, and
++ * its next open would get it back without a question to the others. One that is
++ * just being asked for itself gets its state from the answer.
++ */
++static void lease_lower_copies(struct oplock_info *opinfo,
++			       struct ksmbd_inode *ci)
++{
++	struct oplock_info *other;
++
++	down_write(&ci->m_lock);
++	list_for_each_entry(other, &ci->m_op_list, op_entry) {
++		if (other == opinfo || !same_lease(other, opinfo) ||
++		    atomic_read(&other->breaking_cnt))
++			continue;
++		lease_lower(other, opinfo->o_lease->state);
++		other->o_lease->epoch = opinfo->o_lease->epoch;
++	}
++	up_write(&ci->m_lock);
++}
++
+ /*
+  * @alone:	fails if somebody else was quicker, and one of the two would keep
+  *		writes back.  Two who have waited for the same file go on at the
+@@ -236,23 +279,38 @@
+ 		       bool alone)
+ {
+ 	struct ksmbd_inode *ci = fp->f_ci;
+-	struct oplock_info *first;
++	struct oplock_info *other;
++	__le32 left = 0;
+ 
+ 	down_write(&ci->m_lock);
+-	first = list_first_entry_or_null(&ci->m_op_list, struct oplock_info,
+-					 op_entry);
+-	if (alone && first && first->conn &&
+-	    !ksmbd_conn_releasing(first->conn) &&
+-	    (opinfo_keeps_writes(first) ||
+-	     (opinfo_keeps_writes(opinfo) &&
+-	      (!opinfo->is_lease ||
+-	       first->level != SMB2_OPLOCK_LEVEL_NONE)))) {
+-		up_write(&ci->m_lock);
+-		return false;
++	list_for_each_entry(other, &ci->m_op_list, op_entry) {
++		if (!other->conn || ksmbd_conn_releasing(other->conn))
++			continue;
++		if (same_lease(other, opinfo))
++			left |= other->o_lease->state;
++		if (alone &&
++		    (opinfo_keeps_writes(other) ||
++		     (opinfo_keeps_writes(opinfo) &&
++		      (!opinfo->is_lease ||
++		       other->level != SMB2_OPLOCK_LEVEL_NONE))))
++			goto refuse;
++	}
++	/*
++	 * This one was copied from another open of the same client. That one may
++	 * have been lowered since, or closed.
++	 */
++	if (!alone && opinfo->level != SMB2_OPLOCK_LEVEL_NONE) {
++		if (!left)
++			goto refuse;
++		lease_lower(opinfo, left);
+ 	}
+ 	list_add(&opinfo->op_entry, &ci->m_op_list);
+ 	up_write(&ci->m_lock);
+ 	return true;
++
++refuse:
++	up_write(&ci->m_lock);
++	return false;
+ }
+ 
+ static void opinfo_del(struct oplock_info *opinfo)
+@@ -402,37 +460,6 @@
+ }
+ 
+ /**
+- * lease_none_upgrade() - upgrade lease state from none
+- * @opinfo:	current lease info
+- * @new_state:	new lease state
+- *
+- * Return:	0 on success, otherwise -EINVAL
+- */
+-static int lease_none_upgrade(struct oplock_info *opinfo, __le32 new_state)
+-{
+-	struct lease *lease = opinfo->o_lease;
+-
+-	if (!(lease->state == SMB2_LEASE_NONE_LE)) {
+-		ksmbd_debug(OPLOCK, "bad lease state(0x%x)\n", lease->state);
+-		return -EINVAL;
+-	}
+-
+-	lease->new_state = SMB2_LEASE_NONE_LE;
+-	lease->state = new_state;
+-	if (lease->state & SMB2_LEASE_HANDLE_CACHING_LE)
+-		if (lease->state & SMB2_LEASE_WRITE_CACHING_LE)
+-			opinfo->level = SMB2_OPLOCK_LEVEL_BATCH;
+-		else
+-			opinfo->level = SMB2_OPLOCK_LEVEL_II;
+-	else if (lease->state & SMB2_LEASE_WRITE_CACHING_LE)
+-		opinfo->level = SMB2_OPLOCK_LEVEL_EXCLUSIVE;
+-	else if (lease->state & SMB2_LEASE_READ_CACHING_LE)
+-		opinfo->level = SMB2_OPLOCK_LEVEL_II;
+-
+-	return 0;
+-}
+-
+-/**
+  * close_id_del_oplock() - release oplock object at file close time
+  * @fp:		ksmbd file pointer
+  */
+@@ -584,10 +611,19 @@
+ 	 */
+ 	down_read(&ci->m_lock);
+ 	list_for_each_entry(opinfo, &ci->m_op_list, op_entry) {
+-		if (!opinfo->is_lease || !opinfo->conn)
++		if (!opinfo->is_lease || !opinfo->conn ||
++		    ksmbd_conn_releasing(opinfo->conn))
+ 			continue;
+ 		lease = opinfo->o_lease;
+ 
++		/*
++		 * An open that has no rights, for example one that only looks
++		 * at the attributes, gives none to the next one. That one has
++		 * to ask the others.
++		 */
++		if (lease->state == SMB2_LEASE_NONE_LE)
++			continue;
++
+ 		ret = compare_guid_key(opinfo, client_guid, lctx->lease_key);
+ 		if (ret) {
+ 			if (!atomic_inc_not_zero(&opinfo->refcount))
+@@ -621,12 +657,6 @@
+ 					lease->state = lctx->req_state;
+ 				}
+ 			}
+-
+-			if (lctx->req_state && lease->state ==
+-			    SMB2_LEASE_NONE_LE) {
+-				lease->epoch++;
+-				lease_none_upgrade(opinfo, lctx->req_state);
+-			}
+ 		}
+ 	}
+ 	up_read(&ci->m_lock);
+@@ -1172,10 +1202,12 @@
+ 		}
+ 	}
+ 
+-	if (brk_opinfo->is_lease)
++	if (brk_opinfo->is_lease) {
+ 		err = smb2_lease_break_noti(brk_opinfo, refuse);
+-	else
++		lease_lower_copies(brk_opinfo, ci);
++	} else {
+ 		err = smb2_oplock_break_noti(brk_opinfo, ci, refuse);
++	}
+ 
+ 	ksmbd_debug(OPLOCK, "oplock granted = %d\n", brk_opinfo->level);
+ 	if (brk_opinfo->op_state == OPLOCK_CLOSING)
+@@ -1542,6 +1574,7 @@
+ 	}
+ 
+ again:
++	alone = true;
+ 	if (lctx) {
+ 		struct oplock_info *m_opinfo;
+ 
+@@ -1669,8 +1702,8 @@
+ 	brk_opinfo = opinfo_get_list(fp->f_ci);
+ 	if (!brk_opinfo)
+ 		return;
+-	if (brk_opinfo->level != SMB2_OPLOCK_LEVEL_BATCH &&
+-	    brk_opinfo->level != SMB2_OPLOCK_LEVEL_EXCLUSIVE) {
++	/* Nobody asks themselves */
++	if (!opinfo_keeps_writes(brk_opinfo) || brk_opinfo->o_fp == fp) {
+ 		opinfo_put(brk_opinfo);
+ 		return;
+ 	}

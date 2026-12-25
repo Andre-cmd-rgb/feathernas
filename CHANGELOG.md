@@ -173,6 +173,7 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   half a minute now. Until now it could give up after 5 seconds.
 - **Two people and one file:** if a PC had a file open, was away for more than half a minute and somebody else changed the file meanwhile,
   that PC can no longer write over it. It gets an error.
+- If a third PC only looked at a file that two others were working on, the two could mix up their versions. Now each is asked first.
 
 ### For people who build it
 - One command each to check, build and test: `make check`, `make image`, `make test`.
