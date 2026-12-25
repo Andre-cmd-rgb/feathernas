@@ -15,7 +15,8 @@ try:
     for what in ("ip netns list | sort | tr '\n' ' '", "for r in r1 r2 r3; do ip netns exec $r wg show wg0; done", "ip -n router -br addr", "ps ax -o args | grep -E '[d]nsmasq|[t]ransmission'",
                  # A PC at home: names at the router, the internet through its address
                  "ip netns exec pc python3 -c \"import socket, struct; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); "
-                 "s.sendto(b'\0\1\1\0\0\1' + bytes(6) + b'\7tracker\x08leaktest\7example\0\0\1\0\1', ('192.168.77.1', 53)); print(s.recv(500)[-4:])\"",
+                 r"s.sendto(b'\0\1\1\0\0\1' + bytes(6) + b'\7tracker\x08leaktest\7example\0\0\1\0\1', ('192.168.77.1', 53)); "
+                 "print(s.recv(500)[-4:])\"",
                  "ip netns exec pc python3 -c \"import urllib.request; print(urllib.request.urlopen('http://198.51.100.50:6969/announce?x=1', timeout=9).read())\"",
                  "ip netns exec pc python3 -c \"import ssl, urllib.request; c = ssl.create_default_context(cafile='/tls/ca.pem'); c.check_hostname = False; "
                  "print(urllib.request.urlopen('https://198.51.100.70/json', timeout=9, context=c).read())\"",
@@ -23,7 +24,7 @@ try:
         try:
             print("$", what[:70], "\n" + str(w.sh(what)))
         except Exception as e:
-            print("$", what[:70], "\nFAILED", e)
+            print("$", what[:70], "\nFAILED", str(e)[-600:])
     for what in ("customer()", "files(0, 'r1', 'r2')", "CUSTOMERS", "NAS"):
         print(">", what, "\n" + str(w.py(what)))
     # A client of the VPN inside of this computer: does the provider work at all?

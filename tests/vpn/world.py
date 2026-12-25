@@ -15,6 +15,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import socket
 import socketserver
 import ssl
@@ -42,7 +43,7 @@ def sh(cmd, check=True):
     return r.stdout.strip()
 
 
-def note(what, **k):
+def note(what, /, **k):
     with open(f"/log/{what}", "a") as f:
         f.write(json.dumps(dict(k, t=round(time.time(), 2))) + "\n")
 
@@ -115,10 +116,18 @@ def boxes():
         sh(f"ip -n {name} link add wg0 type wireguard && ip netns exec {name} wg set wg0 private-key {key} listen-port 51820 && ip -n {name} addr add {GATE}/10 dev wg0 && "
            f"ip -n {name} link set wg0 mtu 1380 up")
         nat(name, "wg0", others_see)
+        # Who has wanted to reach a private address through the tunnel
+        sh(f"ip netns exec {name} nft 'table ip inner {{ set home {{ type ipv4_addr; flags dynamic; }}; chain in {{ type filter hook prerouting priority -200; "
+           f"iifname wg0 ip daddr {{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }} ip daddr != {GATE} add @home {{ ip daddr }}; }}; }}'")
+
+
+def private_seen():
+    t = "".join(sh(f"ip netns exec {r} nft list set ip inner home") for r in RELAYS)
+    return sorted({x for e in re.findall(r"elements = {([^}]*)}", t) for x in re.findall(r"\d+\.\d+\.\d+\.\d+", e)})
 
 
 def nat(ns, inner, address):
-    sh(f"ip netns exec {ns} sysctl -qw net.ipv4.ip_forward=1 && ip netns exec {ns} nft 'table ip nat {{ chain out {{ type nat hook postrouting priority 100; iifname {inner} oifname wan snat to {address}; }} }}'")
+    sh(f"ip netns exec {ns} sysctl -qw net.ipv4.ip_forward=1 && ip netns exec {ns} nft 'table ip nat {{ chain out {{ type nat hook postrouting priority 100; iifname {inner} oifname wan snat to {address}; }}; }}'")
 
 
 def private(name):
@@ -133,7 +142,27 @@ def public(name):
     return sh(f"wg pubkey < {private(name)}")
 
 
+def offer_ipv6():
+    """The router says: here is IPv6, take an address of your own (RFC 4861), and says it again every few seconds"""
+    sh("ip netns exec router sysctl -qw net.ipv6.conf.home.disable_ipv6=0 net.ipv6.conf.home.accept_dad=0")
+    sh("ip -n router addr add fd00:77::1/64 dev home nodad; ip -n router addr add fe80::1/64 dev home nodad")
+    s = inside("router", lambda: socket.socket(socket.AF_INET6, socket.SOCK_RAW, 58))
+    s.setsockopt(41, 18, 255)  # IPV6_MULTICAST_HOPS, else nobody believes it
+    s.bind(("fe80::1", 0, 0, inside("router", lambda: socket.if_nametoindex("home"))))
+    prefix = b"\x03\x04\x40\xc0" + struct.pack(">III", 3600, 3600, 0) + socket.inet_pton(socket.AF_INET6, "fd00:77::")
+    names = b"\x19\x03\0\0" + struct.pack(">I", 3600) + socket.inet_pton(socket.AF_INET6, "fd00:77::1")
+
+    def say():
+        s.sendto(b"\x86\0\0\0\x40\0" + struct.pack(">HII", 1800, 0, 0) + prefix + names, ("ff02::1", 0, 0, inside("router", lambda: socket.if_nametoindex("home"))))
+        note("ipv6", said=1)
+        time.sleep(4)
+    forever(say)
+
+
 # --- Names and time ---
+
+SILENT = {}  # name servers that hear and do not answer
+
 
 def names(ns, addr, who):
     s = inside(ns, bound(socket.SOCK_DGRAM, (addr, 53)))
@@ -146,6 +175,8 @@ def names(ns, addr, who):
             at += 1 + m[at]
         name, kind = ".".join(labels).lower(), m[at + 1:at + 5]
         note("names", who=who, by=a[0], name=name)
+        if who in SILENT:
+            return
         ip = TIME if name.endswith("pool.ntp.org") else PARTNER if "dht" in name else NAMES.get(name)
         found = ip and kind == b"\0\1\0\1"
         r = m[:2] + (b"\x81\x80" if ip else b"\x81\x83") + b"\0\1" + struct.pack(">H", bool(found)) + bytes(4) + m[12:at + 5]
@@ -262,7 +293,9 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         return s, a
 
     def handle_error(self, *a):
-        pass
+        # A torrent program often hangs up, and a stranger's certificate is refused
+        if not isinstance(sys.exception(), OSError):
+            traceback.print_exc()
 
 
 # Which certificate is shown. "strange": from an authority that nobody knows
@@ -293,7 +326,7 @@ def udp_tracker():
 def anybody(ns, name):
     """Takes every connection and datagram that arrives in a box at a port where nobody else is, and writes it down."""
     def rules():
-        sh(f"ip netns exec {ns} nft 'table ip catch {{ chain in {{ type nat hook prerouting priority -100; meta l4proto {{ tcp, udp }} fib daddr type local redirect to :9999; }} }}'")
+        sh(f"ip netns exec {ns} nft 'table ip catch {{ chain in {{ type nat hook prerouting priority -100; meta l4proto {{ tcp, udp }} fib daddr type local redirect to :9999; }}; }}'")
     rules()
     t, u = (inside(ns, bound(k, ("0.0.0.0", 9999))) for k in (socket.SOCK_STREAM, socket.SOCK_DGRAM))
 
@@ -391,6 +424,7 @@ class Agent(socketserver.StreamRequestHandler):
 
 
 def main():
+    os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     for what, where, kind in (("proc", "/proc", "proc"), ("sys", "/sys", "sysfs"), ("dev", "/dev", "devtmpfs"), ("run", "/run", "tmpfs"), ("tmp", "/tmp", "tmpfs"), ("log", "/log", "tmpfs")):
         os.makedirs(where, exist_ok=True)
         subprocess.run(["mount", "-t", kind, what, where], check=False)

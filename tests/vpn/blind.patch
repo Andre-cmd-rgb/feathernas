@@ -1,0 +1,25 @@
+The counter-check of the leak test: this feather-ctl accepts a second way out of the room, and lets programs outside of it live.
+For tests/vpn/run.sh only. It must never get into an image.
+
+--- a/web/feather-ctl/src/vpn/room.rs
++++ b/web/feather-ctl/src/vpn/room.rs
+@@ -87,7 +87,7 @@
+ /// Only `lo` and the tunnel. Anything else would be a way out.
+ fn nothing_else(links: &[Interface]) -> io::Result<()> {
+     let good = |i: &Interface| (i.name == "lo" && i.index == 1 && i.kind.is_empty()) || (i.name == TUNNEL && i.kind == "wireguard");
+-    match links.iter().find(|i| !good(i)) {
++    match links.iter().find(|i| !good(i) && !i.name.starts_with("veth")) {
+         None if !links.is_empty() => Ok(()),
+         None => Err(odd("the room is empty")),
+         Some(i) => Err(odd(&format!("{} does not belong into the room", i.name))),
+--- a/web/feather-ctl/src/vpn/watch.rs
++++ b/web/feather-ctl/src/vpn/watch.rs
+@@ -128,7 +128,7 @@
+ 
+ /// Nobody but the door puts the program anywhere, so this never finds anything. If it does, that program ends at once.
+ fn guard(env: &Env, room: &Room) {
+-    for p in programs(env).into_iter().filter(|p| matches!(room.has(*p), Ok(false))) {
++    for p in programs(env).into_iter().filter(|p| matches!(room.has(*p), Ok(false)) && *p == 0) {
+         stop(env, p, "A torrent program was found outside of the VPN and was stopped at once.");
+     }
+ }
