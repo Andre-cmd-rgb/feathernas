@@ -649,7 +649,8 @@ function noUpdates() {
   const u = conf?.update || {}, now = conf?.now;
   if (u.online !== false) return null;
   // `worked`: the last time it did. 0 is never, and an older system does not say it
-  const text = 'Could not look for updates. ' + (u.worked ? 'Last time it worked: ' + day(u.worked) + '.' : u.worked === 0 ? 'It has never worked so far: the NAS needs internet for this.' : 'The NAS needs internet for this.');
+  // `none`: somebody has answered, but there was no version. That can also be a router without internet, so it still counts as not reached
+  const text = u.none ? 'No published version was found.' + (u.worked ? ' Last time it worked: ' + day(u.worked) + '.' : '') : 'Could not look for updates. ' + (u.worked ? 'Last time it worked: ' + day(u.worked) + '.' : u.worked === 0 ? 'It has never worked so far: the NAS needs internet for this.' : 'The NAS needs internet for this.');
   return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
 }
 

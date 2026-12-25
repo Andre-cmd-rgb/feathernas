@@ -71,10 +71,14 @@ async function test() {
 	const day1 = await looked({ online: false, worked: nas.state.now - 5 * 86400 });
 	ok(/Could not look for updates\. Last time it worked: 19 December 2026/.test(day1) && !/Nothing newer/.test(day1), 'without internet it does not say that nothing is newer', day1);
 	ok(/It has never worked so far: the NAS needs internet for this/.test(await looked({ online: false, worked: 0 })), 'never so far');
+	const none = await looked({ online: false, none: true, worked: nas.state.now - 5 * 86400 });
+	ok(/No published version was found\. Last time it worked: 19 December 2026/.test(none) && !/Nothing newer|internet/.test(none), 'an answer without a version', none);
 	await go('home');
 	ok(calm(), 'no worry in the first two weeks', $('h1').textContent);
 	await looked({ online: false, worked: nas.state.now - 15 * 86400 });
 	ok($('h1').textContent === 'Could not look for updates' && $('main svg path[d="M8 .9L15.6 15H.4z"]'), 'a warning after that', $('h1').textContent);
+	await looked({ online: false, none: true, worked: nas.state.now - 15 * 86400 });
+	ok($('h1').textContent === 'No published version was found' && $('main svg path[d="M8 .9L15.6 15H.4z"]'), 'also without a version', $('h1').textContent);
 	await looked({});
 
 	// Window and dropdown
