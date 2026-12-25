@@ -26,7 +26,9 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 | 22 | which parts of a file are used is only told to who may read it | 3c707d4b3f |
 | 23 | search patterns look at the name only, not at what is behind it in memory | f2b2f3791c |
 | 24 | in a compound, each request has its own signature | 5d59dbe0a9 |
-| 25 | a connection without a login ends after 20 s, and makes room if all places are taken | ours |
+| 25 | a connection without a login ends after 20 s, and makes room if all places are taken, or all of its address | ours |
+| 26 | a request that ends without an answer gives its credits back | 4a0b782661 |
+| 27 | the answer to a cancelled lock grants credits like any other | ours |
 
 `crypto`, `dataplane` and `shares` are independent of each other and can be left out one by one.
 

@@ -1,0 +1,33 @@
+From cafeaae27e1dbd1547d5c9a9596d37c4766db0c1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 03:24:17 +0000
+Subject: [PATCH 27/27] ksmbd: grant credits in the answer to a cancelled lock
+
+A lock that is cancelled gets its final answer in smb2_lock() itself, without
+the step that grants credits. So each one cost the client a credit until the
+end of the connection. Office cancels locks all day long.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
+---
+ fs/smb/server/smb2pdu.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index f7ed32e1b1..37ea82b4ef 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -8190,6 +8190,13 @@ int smb2_lock(struct ksmbd_work *work)
+ 				if (work->state == KSMBD_WORK_CANCELLED) {
+ 					rsp->hdr.Status = STATUS_CANCELLED;
+ 					kfree(smb_lock);
++					/*
++					 * This is the final response, so it has
++					 * to grant credits like any other
++					 */
++					spin_lock(&work->conn->credits_lock);
++					smb2_set_rsp_credits(work);
++					spin_unlock(&work->conn->credits_lock);
+ 					smb2_send_interim_resp(work,
+ 							STATUS_CANCELLED);
+ 					release_async_work(work);

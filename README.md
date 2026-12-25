@@ -136,7 +136,7 @@ rustup target add armv5te-unknown-linux-musleabi
 
 # to test as well
 sudo apt-get install --no-install-recommends curl dosfstools e2fsprogs exfatprogs fdisk ipxe-qemu mdadm mtools ntfs-3g openssl \
-    pyflakes3 qemu-system-arm shellcheck smbclient
+    pyflakes3 python3-impacket qemu-system-arm shellcheck smbclient
 ```
 
 Then, in the folder of this repository, and without root:
