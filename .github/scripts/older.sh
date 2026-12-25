@@ -1,11 +1,13 @@
 #!/bin/bash
-# older.sh keys NAME          for the steps after it: key= for the cache, how=build or how=release
+# older.sh keys NAME          for the steps after it: key= for the cache of its system, how=build or how=release, and image=,
+#                             everything that the finished DIR/NAME.uimg is made from and with
+# older.sh get NAME DIR IMAGE that file from an earlier run, on any branch. Prints have=true or have=false
 # older.sh system NAME DIR    its root file system, as it was: DIR/rootfs.cpio, DIR/feather-release
 # older.sh emulator NAME DIR  links that into a kernel for the emulator: DIR/NAME.uimg, for the update tests
 #   NAME four      2026.12.24.4, the oldest version that is still on a NAS. Same kernel as the new image
 #        before    what people have now: the last published release, its own file. As long as there is none: 2026.12.24.7,
 #                  which was made by hand. With a kernel without the optional patches, so that the two differ in that too
-# Env: "keys before" asks GitHub and needs GH_TOKEN and GITHUB_REPOSITORY. It also prints release=, and the other two
+# Env: "keys" and "get" ask GitHub and need GH_TOKEN and GITHUB_REPOSITORY. It also prints release=, and the other two
 #      commands want that as LAST_RELEASE, so that all three mean the same version
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -15,7 +17,7 @@ name=${2:-} dir=${3:-} release=
 case $name in
 four) commit=73d6123931ffd79af5d82c90701ba2ec872a9670 version=2026.12.24.4 series=${KERNEL_SERIES:-} ;;
 before) commit=bc1776b755d0e81b8873cf7c8116c8a627492aea version=2026.12.24.7 series= ;;
-*) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 
 # The name of the last published release. Drafts, and tags whose release never came, do not count: no NAS has them
@@ -57,6 +59,21 @@ case $1 in
 keys)
 	echo "release=$release"
 	if [ -n "$release" ]; then echo "key=$release"; echo "how=release"; else echo "key=${commit:0:12}"; echo "how=build"; fi
+	# The emulator's kernel only has the patches of $series
+	patches="kernel/patches/fixes"
+	for s in $series; do if [ "$s" = all ]; then patches=kernel/patches; else patches="$patches kernel/patches/$s"; fi; done
+	# shellcheck disable=SC2086 # a list
+	from=$(git -C "$repo" ls-files -s kernel/qemu-armv5.config $patches scripts/build-kernel-qemu.sh tests/qemu-extra.config boot/pc/mkimage.py \
+		rootfs/{versions,kernel-tree,image}.sh .github/build.env .github/scripts/{deps,image,kernel-source,older}.sh .github/scripts/system-of.py rootfs/update.pub | grep -vE '\.md$|/tests/')
+	with=$(bash "$repo/.github/scripts/deps.sh" image versions)
+	[ -n "$with" ] || failed "Older version" "apt does not say which compiler there is"
+	echo "image=$(echo "$name $commit $release $series ${BUILD_CONTAINER:-} $from $with" | sha256sum | cut -c 1-20)"
+	;;
+get)
+	mkdir -p "$dir"
+	t=$(mktemp -d) have=false
+	if [ "$(python3 "$repo/.github/scripts/artifacts.py" get "older-$name-$4" "$t")" = 1 ] && [ -s "$t/1/$name.uimg" ]; then mv "$t/1/$name.uimg" "$dir/" && have=true; fi
+	echo "have=$have"
 	;;
 system)
 	mkdir -p "$dir"
