@@ -7,7 +7,8 @@ async function test() {
 	const choose = async (p, name) => { p.focus(); p.click(); await wait(60); all('[role=option]').find(o => o.textContent.startsWith(name)).click(); await wait(200); };
 	// A file chooser cannot be answered here. Dropping goes the same way
 	const drop = (files, text) => { const data = new DataTransfer(); files.forEach(f => data.items.add(f)); if (text) data.setData('text/plain', text); $('main').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })); return wait(300); };
-	const file = (name, text = 'x') => new File([text], name);
+	// Reading a file takes real time, and the browser of the tests does not wait for it: its clock jumps. So what is in them is also kept here
+	const inside = new WeakMap(), file = (name, text = 'x') => { const f = new File([text], name); inside.set(f, text); return f; };
 	nas.live.arrays[0].work = null; await wait(400);
 
 	await one('without', async () => { ok(!$('#nav-downloads') && !downloads, 'a system without downloads has no such page'); await go('downloads'); ok($('#nav-home').getAttribute('aria-current') === 'page', 'and its address goes to Home'); ok(!asked.includes('downloads'), 'and nobody asks for them'); await go('home'); });
@@ -21,7 +22,7 @@ async function test() {
 	});
 	await one('the file', async () => {
 		// The two scripts for the VPN come with another part. As long as they are not here, these stand for them
-		if (typeof vpnFiles === 'undefined') { window.vpnFiles = async f => { const t = await f[0].text(); if (t === 'bad') throw new Error('This is not a WireGuard file.'); return { countries: JSON.parse(t), text: c => 'for ' + c }; }; window.seal = (k, t) => k + ':' + t; } else return ok(true, 'the real scripts have a test of their own');
+		if (typeof vpnFiles === 'undefined') { window.vpnFiles = async f => { const t = inside.get(f[0]); if (t === 'bad') throw new Error('This is not a WireGuard file.'); return { countries: JSON.parse(t), text: c => 'for ' + c }; }; window.seal = (k, t) => k + ':' + t; } else return ok(true, 'the real scripts have a test of their own');
 		$('#set-up').click(); await wait(100); await drop([file('x.conf', 'bad')]); ok(/not a WireGuard file/.test($('.dash + .error').textContent) && /Drop another file/.test(main()) && !sent.includes('vpn key'), 'a wrong file says so and goes nowhere', main().slice(0, 500));
 		nas.says = a => ({ ok: true, text: a === 'vpn key' ? 'KEY' : '' }); sent.length = 0; did.length = 0; await drop([file('all.zip', '[["ch","Switzerland",14],["se","Sweden",18]]')]); ok(/32 servers in 2 countries/.test(main()) && !sent.length && all('.byfile .btn.main').length === 1 && by('Another file'), 'with several countries it asks for one, and that is the next step', main().slice(0, 500));
 		await choose($('.land .pick'), 'Sweden'); by('Connect').click(); await wait(300); ok(sent.join('; ') === 'vpn key; vpn file | KEY:for se; vpn way vpn' && words() === 'on', 'sealed with a key for one time, then the way, then on', [sent, words()]); nas.says = () => ({ ok: true, text: '' });
