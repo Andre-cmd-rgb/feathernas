@@ -3,9 +3,10 @@
 #                            packages-KEY   the finished packages of the system and its compiler
 #                            kernels-KEY    the two kernels, finished
 #                            web-KEY        the web programs
+#                            ccache-WORK    compiled files of the kernels of the same work, only for ccache
 #                            Prints an output for each kind, true or false. Then nothing of that is built again
 # shared.sh put DIR KIND...  packs what this run had to build itself, for the others
-# Env: WORK, WEB_DIST. The keys: buildroot.sh keys, kernels.sh key, web.sh key. Never used for a release
+# Env: WORK, WEB_DIST, CCACHE_DIR. The keys: buildroot.sh keys, kernels.sh key, web.sh key. Never used for a release
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -36,7 +37,7 @@ get)
 	said=$(mktemp -d) all=()
 	for name; do
 		to=$WORK
-		case ${name%%-*} in web) to=$WEB_DIST ;; esac
+		case ${name%%-*} in web) to=$WEB_DIST ;; ccache) to=$CCACHE_DIR ;; esac
 		take "${name%%-*}" "$name" "$to" > "$said/${name%%-*}" &
 		all+=($!)
 	done
@@ -56,9 +57,10 @@ put)
 			;;
 		kernels) bash "$repo/.github/scripts/kernels.sh" pack "$to/$kind.tar.zst" ;;
 		web) tar -C "$WEB_DIST" -I 'zstd -3' -cf "$to/$kind.tar.zst" . ;;
+		ccache) tar -C "$CCACHE_DIR" -I 'zstd -1 -T0' -cf "$to/$kind.tar.zst" . ;;
 		esac
 	done
 	ls -lh "$to"
 	;;
-*) sed -n '2,9s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,10s/^# *//p' "$0"; exit 2 ;;
 esac
