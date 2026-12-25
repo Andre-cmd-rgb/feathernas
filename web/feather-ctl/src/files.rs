@@ -608,12 +608,12 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     }
 }
 
-/// Nothing has no mark
 /// Whether this is what somebody has noted. If the time of birth is not known, nobody can say so
 pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
     s.id() != 0 && s.id().to_string().as_bytes() == noted
 }
 
+/// Nothing has no mark
 /// Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
     static ANOTHER: AtomicUsize = AtomicUsize::new(0);
