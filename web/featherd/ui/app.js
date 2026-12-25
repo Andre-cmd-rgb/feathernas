@@ -711,17 +711,21 @@ function show(...kids) {
 }
 
 // The table of people is made new after each choice, and when something has changed elsewhere. The same folder and the same person have to
-// stay under the finger, also if there is one more folder above them by now
+// stay under the finger, also if there is one more before them by now
 function keepTable() {
-  const find = () => { const box = main.querySelector('.table'); return [box, [...box?.querySelectorAll('tbody tr') || []]]; }, [box, rows] = find();
+  const parts = box => [[...box.querySelectorAll('tbody tr')], [...box.querySelectorAll('tbody tr:first-child td')]];
+  const box = main.querySelector('.table');
   if (!box) return null;
-  const { scrollTop: top, scrollLeft: left } = box, head = box.querySelector('thead').offsetHeight;
-  const row = rows.find(r => r.offsetTop + r.offsetHeight > top + head), name = row?.dataset.name, ahead = row && row.offsetTop - top;
+  const { scrollTop: top, scrollLeft: left } = box, [rows, cells] = parts(box);
+  // The first ones that are not hidden below the names
+  const row = rows.find(r => r.offsetTop + r.offsetHeight > top + box.querySelector('thead').offsetHeight), cell = cells.find(c => c.offsetLeft + c.offsetWidth > left + box.querySelector('th').offsetWidth);
+  const down = row?.offsetTop - top, across = cell?.offsetLeft - left;
   return () => {
-    const [box, rows] = find(), same = rows.find(r => r.dataset.name === name);
+    const box = main.querySelector('.table');
     if (!box) return;
-    box.scrollTop = top && same ? same.offsetTop - ahead : top;
-    box.scrollLeft = left;
+    const [rows, cells] = parts(box), r = rows.find(x => x.dataset.name === row?.dataset.name), c = cells.find(x => x.dataset.name === cell?.dataset.name);
+    box.scrollTop = r ? r.offsetTop - down : top;
+    box.scrollLeft = c ? c.offsetLeft - across : left;
   };
 }
 
@@ -2285,7 +2289,7 @@ function cell(f, u, sign) {
     look();
     sure('Replace the rules of ' + f.name + '?', 'They were set by hand, and this page cannot show them.', 'Replace', shut => { shut(); p.set(level); look(); allow(f.name, u, level); });
   });
-  return h('td', { role: 'gridcell' }, p);
+  return h('td', { role: 'gridcell', 'data-name': u }, p);
 }
 
 function persons() {
