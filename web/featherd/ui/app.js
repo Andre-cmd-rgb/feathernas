@@ -2183,7 +2183,12 @@ const sendFile = (x, tell, again) => new Promise(done => {
   q.onload = async () => {
     if (q.status === 401) signedOut();
     try {
-      if (q.status === 403 && !again && await renew(used) && !up.stopped) return done(sendFile(x, tell, true));
+      if (q.status === 403 && !again) {
+        // This request is over, so Cancel ends the waiting. A late answer must not send the file after all, also not when the next upload runs
+        let stop = false;
+        up.xhr = { abort() { stop = true; done({ ok: false, text: '' }); } };
+        if (await renew(used) && !stop) return done(sendFile(x, tell, true));
+      }
       done(JSON.parse(q.responseText));
     } catch { done({ ok: false, text: SILENT }); }
   };
