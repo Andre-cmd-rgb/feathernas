@@ -12,6 +12,9 @@ A simple file server for one home:
 
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
 
+**In 1.0, but not for use yet:** the system in the flash memory, so that the NAS starts without a disk. No real NAS has done it. An installation by the guide never does it, and nothing
+on the page offers it.
+
 ## Next: prove what is there
 1. Try on the real NAS what only the emulator has seen so far: the copy button with USB sticks, the fan, disks that sleep, a disk that is
    replaced, and an installation with a published version by the guide.
