@@ -277,8 +277,9 @@ impl Watch<'_> {
         let Some(at) = p.at else { return false };
         let Some(i) = self.t.servers.iter().position(|x| x.public == p.public && x.port == at.port()) else { return false };
         let x = &self.t.servers[i];
-        // With a name, the address may be another one by now
-        if x.host != at.ip().to_string() || now().abs_diff(p.handshake) > 120 || wall::answers(self.env, Some((at, s.port))).is_err() {
+        // With a name, the address may be another one by now. A handshake is good for 180 seconds, and WireGuard makes the next one
+        // only after 120: so an older one than that is nothing special
+        if x.host != at.ip().to_string() || now().abs_diff(p.handshake) > 180 || wall::answers(self.env, Some((at, s.port))).is_err() {
             return false;
         }
         let t = Instant::now();
