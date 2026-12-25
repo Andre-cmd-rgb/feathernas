@@ -112,7 +112,7 @@ fn main() -> ExitCode {
         #[cfg(target_os = "linux")]
         ["torrents", "prepare"] => torrents::prepare(&env),
         #[cfg(unix)]
-        ["torrents", "end"] => serve::ask(&env, serve::END).unwrap_or(Err("The service ctl does not answer.".into())),
+        ["torrents", "end"] => serve::ask_downloads(&env, serve::END).unwrap_or(Err("The service ctl does not answer.".into())),
         #[cfg(target_os = "linux")]
         ["torrents", "enter"] => torrents::enter(&env),
         ["admin", "code"] => ops::admin_code(&env),
