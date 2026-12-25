@@ -1041,6 +1041,26 @@ mod with_programs {
         }
     }
 
+    /// Each of the five is a press for the copy as well, and is remembered while something else runs. Not after the login is gone: a copy
+    /// makes a folder
+    #[test]
+    fn five_presses_leave_no_copy_behind() {
+        let t = prepared("nocopy");
+        t.tool("/usr/lib/feather/usb-copy", "echo \"copy $1\" >> $R/calls");
+        let before = everything(&t);
+        claim(&t, 1000);
+        t.put("/run/feather/usb-press", "");
+        t.put("/run/feather/usb-before", "KINGSTON was pulled out too early.");
+        press(&t, 1100, 1, 5);
+        assert!(!t.0.has(ops::ADMIN) && !t.0.has("/run/feather/usb-press") && !t.0.has("/run/feather/usb-before"));
+        // The end of the copy that was running has seen the press before it was gone
+        t.put("/run/feather/usb-press", "");
+        let _ = fs::remove_file(t.0.path("/calls"));
+        assert_eq!(ops::asked_by_button(&t.0).unwrap(), "");
+        assert!(!t.calls().iter().any(|c| c.starts_with("copy")) && !t.0.has("/run/feather/usb-press"), "{:?}", t.calls());
+        assert_eq!(everything(&t), before);
+    }
+
     #[test]
     fn if_something_cannot_be_put_back_nobody_says_that_it_worked() {
         let t = prepared("stubborn");

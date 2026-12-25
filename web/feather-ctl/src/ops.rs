@@ -1068,6 +1068,12 @@ pub fn asked_by_button(env: &Env) -> Res<String> {
         return later();
     }
     let Ok(_lock) = env.lock() else { return later() };
+    // Somebody else may have done it while we waited. Or five presses have deleted the login meanwhile: then nothing is copied, as a copy
+    // makes a folder, and all has to be as it was before
+    if !env.has(PRESS) || !env.has(ADMIN) {
+        forget_press(env);
+        return Ok(String::new());
+    }
     let _ = fs::remove_file(env.path(PRESS));
     let r = usb_copy(env, false);
     if r.is_err() && job::busy(env) {
@@ -1076,6 +1082,12 @@ pub fn asked_by_button(env: &Env) -> Res<String> {
         return later();
     }
     and_keep(env, r)
+}
+
+pub fn forget_press(env: &Env) {
+    for f in [PRESS, BEFORE] {
+        let _ = fs::remove_file(env.path(f));
+    }
 }
 
 fn admin_passwd(env: &Env, old: &str, new: &str) -> Res<String> {
