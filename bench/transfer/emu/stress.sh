@@ -21,7 +21,11 @@ bad() { echo "  FAILED: $*"; fail=1; }
 cutport=$((port + 1000)) stallport=$((port + 2000)) chopport=$((port + 3000))
 proxy() { python3 -I "$here/stallproxy.py" "$1" "$port" "$2" "$3" & proxypid=$!; sleep 0.5; kill -0 $proxypid 2> /dev/null || bad "no proxy on port $1, so this says nothing"; }
 clean() {
-  g 'dmesg -c' > "$tmp/dmesg"
+  # QEMU's network without a tap device (libslirp, also 4.9.8) aborts if a client hangs up while the machine is too slow to
+  # take its data. Every test after that fails, and none of it says anything about the server
+  if ! g 'dmesg -c' > "$tmp/dmesg" && grep -q "guest is gone" "$tmp/dmesg"; then
+    bad "the machine is gone: $(grep -aE "Assertion|Kernel panic" "$tmp/dmesg" | tail -1)"; [ ! -s "$tmp/dmesg" ] || tail -20 "$tmp/dmesg"; echo FAIL; exit 1
+  fi
   if grep -E "BUG|WARNING|KASAN|Oops|Internal error|Unable to handle|possible .* (deadlock|recursion)|DMA-API|blocked for more than|refcount|Out of memory|use-after|list_(add|del) corruption" "$tmp/dmesg" > "$tmp/bugs"; then
     bad "kernel log"; head -40 "$tmp/bugs"; cp "$tmp/dmesg" /tmp/stress-dmesg.$$; echo "  full log: /tmp/stress-dmesg.$$"
   fi
