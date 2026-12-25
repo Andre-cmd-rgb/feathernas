@@ -681,6 +681,43 @@ def table():
             os.rename(f"{sys_}/away{g}", f"{sys_}/sdx{g}")
         change(*back)
     assert good()
+    # One bit in the start of a partition, and it is where another one is. The kernel shows both
+    def begins(n, start):
+        put(f"{sys_}/sdx{n}/start", b"%d\n" % start)
+    parts = make("label: dos\n1 : start=2048, size=131072, type=c\n2 : start=133120, size=131072, type=c\n3 : start=270336, size=20000, type=c\n")
+    assert good(), "one right behind the other"
+    for start in (2048, 2048 + 131071, 270336 - 131071, 270336 + 19999):
+        back = change(446 + 16 + 8, start.to_bytes(4, "little"))
+        put(f"{sys_}/sdx2/size", b"%d\n" % min(131072, os.path.getsize(p) // 512 - start))
+        begins(2, start)
+        assert not good(), f"it begins at {start}"
+        change(*back)
+    put(f"{sys_}/sdx2/size", b"131072\n")
+    begins(2, 133120)
+    assert good()
+    parts = make("label: dos\n1 : start=2048, size=16384, type=c\n2 : start=24576, size=350000, type=5\n5 : start=26624, size=16384, type=c\n6 : start=59392, size=16384, type=c\n")
+    assert good(), "what is inside an extended one is no second one at its place"
+    link = next(s for s in range(26624 + 16384, 59392) if sector(p, s)[510:] == b"\x55\xaa")
+    # In the first link: into the next one. In the second: before it, where the first one is, needs a distance that goes around, so the first is moved
+    for at, n, start in ((24576, 5, 59392), (24576, 5, 59392 - 16383), (link, 6, link + 1)):
+        first = parts[1 + n - 4]["start"]
+        back = change(at * 512 + 446 + 8, (start - at).to_bytes(4, "little"))
+        begins(n, start)
+        if n == 6:  # and the one before it reaches into this one
+            more = change(24576 * 512 + 446 + 12, (link + 2 - 26624).to_bytes(4, "little"))
+            put(f"{sys_}/sdx5/size", b"%d\n" % (link + 2 - 26624))
+        assert not good(), (at, n, start)
+        change(*back)
+        begins(n, first)
+        if n == 6:
+            change(*more)
+            put(f"{sys_}/sdx5/size", b"16384\n")
+    assert good()
+    # One inside is where an ordinary one is
+    back = change(446 + 12, (26624 - 2048 + 1).to_bytes(4, "little"))
+    put(f"{sys_}/sdx1/size", b"%d\n" % (26624 - 2048 + 1))
+    assert not good(), "the first one goes into the extended one"
+    change(*back)
     # The way to a link leads to a partition itself. The kernel takes its first sector for the end of the chain
     for kind in ("mkfs.vfat", "mkfs.exfat", "mkntfs"):
         parts = make("label: dos\n1 : start=2048, size=20480, type=c\n2 : start=24576, size=350000, type=5\n" + "".join(f"{5 + i} : start={26624 + 100000 * i}, size=90000, type=c\n" for i in range(3)))
