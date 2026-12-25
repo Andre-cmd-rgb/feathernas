@@ -3596,10 +3596,17 @@ def board(s):
 @test("Buttons on the case: reset does nothing, the copy button copies a USB stick")
 def buttons(s):
     n = usb_nas(s, "never")
+    done = []
+    for i in (0, 1):  # which one is the keyboard is not the same at every start
+        n.ssh(f"cat > /tmp/buttons{i}; chmod 755 /tmp/buttons{i}; /tmp/buttons{i}", data=emu.give_buttons(i))
+        done.append(n.code == 0)
+    check(done.count(True) == 1, f"the keyboard of the emulator: {done}")
+    # It beeps once when the NAS is ready, and again when it is started again
+    check(n.wait(lambda: "beep-short" in n.pic.since(n.began), 30), "no beep that says ready")
     began = time.time()
-    n.sh("cat > /tmp/buttons; chmod 755 /tmp/buttons; /tmp/buttons; sv restart board", data=emu.give_buttons())
+    n.sh("sv restart board")
     check(n.wait(lambda: "1 button device(s)" in n.sh("dmesg | grep 'started on' | tail -n 1"), 20), "the emulator has no buttons")
-    check(n.wait(lambda: "beep-short" in n.pic.since(began), 30), "no beep that says ready")  # it was started again
+    check(n.wait(lambda: "beep-short" in n.pic.since(began), 30), "no beep after it was started again")
     began = time.time()
     n.press("f11")
     check(n.wait(lambda: "reset button pressed, nothing to do" in n.ssh("dmesg"), 20), "the reset button was not seen")
@@ -5682,6 +5689,25 @@ def usb_trouble(s):
     at, j, told = usb_after(n, lambda: n.plug_stick(t, serial='x" /; reboot'), 600)
     found = n.sh(f"find '{COPIES}' -type l -o -type b -o -type p | wc -l")
     check(found == "0" and j["skipped"] >= 5 and n.sh("ls -d /etc/passwd") and not n.ssh("dmesg | grep -i 'oops\\|BUG:'"), f"traps: {found} {j} {told}")
+    n.pull_stick(at)
+    # A damaged file system, whatever it says itself about what to do then: the NAS goes on, and the other files are copied
+    hurt = os.path.join(n.work, "hurt")
+    os.makedirs(f"{hurt}/broken")
+    for i in range(20):
+        rnd_file(f"{hurt}/{i}", 3000, i)
+        rnd_file(f"{hurt}/broken/{i}", 3000, i)
+    h = stick_image(n, "hurt", hurt)
+    subprocess.run(["tune2fs", "-e", "panic", h], check=True, capture_output=True)
+    block = int(subprocess.run(["debugfs", "-R", "blocks /broken", h], capture_output=True, text=True, check=True).stdout.split()[0])
+    size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", h], capture_output=True, text=True, check=True).stdout).group(1))
+    with open(h, "r+b") as f:
+        f.seek(block * size)
+        f.write(b"\xff" * size)
+    was = n.sh("cat /proc/sys/kernel/random/boot_id")
+    at, j, told = usb_after(n, lambda: n.plug_stick(h, serial="HURT"))
+    check(n.sh("cat /proc/sys/kernel/random/boot_id") == was, "a damaged stick has restarted the NAS")
+    check("EXT4-fs error" in n.sh("dmesg"), "the damage was not noticed, so this shows nothing")
+    check(j["files"] == 20 and j["failed"] == 1 and "broken" in told["text"], f"damaged: {j} {told}")
     n.pull_stick(at)
 
 
