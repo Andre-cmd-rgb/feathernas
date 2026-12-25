@@ -201,6 +201,25 @@ fn front_button() {
     assert!(!t.0.has(ops::CLAIM));
 }
 
+/// The time comes from the network or from a clock with an empty battery
+#[test]
+fn a_clock_that_is_certainly_wrong_deletes_nothing() {
+    let t = Tree::new("years");
+    let built = |at: u64| t.put("/etc/feather-release", &format!("VERSION=1\nBUILT={at}\n"));
+    let (day, y2026, y2037, y2039) = (86400, 1_798_156_800, 2_127_427_200, 2_190_499_200);
+    built(y2026);
+    for (now, right) in [(0, false), (946_684_800, false), (y2026 - 30 * day, false), (y2026 - day, true), (y2026, true), (y2026 + 3000 * day, true), (y2037, false), (y2039, false), (u64::MAX, false)] {
+        assert_eq!(ops::clock_can_be_right(&t.0, now), right, "{now}");
+    }
+    // A system that says nothing about itself, or something impossible
+    for text in ["", "BUILT=x\n", "BUILT=99999999999999999999\n"] {
+        t.put("/etc/feather-release", text);
+        assert!(ops::clock_can_be_right(&t.0, y2026) && !ops::clock_can_be_right(&t.0, y2037) && !ops::clock_can_be_right(&t.0, y2039));
+    }
+    built(u64::MAX);
+    assert!(!ops::clock_can_be_right(&t.0, y2026) && !ops::clock_can_be_right(&t.0, y2039));
+}
+
 #[test]
 fn finishing_needs_login_and_disks() {
     let t = Tree::new("finish");
