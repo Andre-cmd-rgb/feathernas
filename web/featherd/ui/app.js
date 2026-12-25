@@ -1463,6 +1463,8 @@ const noneBox = h('div', { class: 'nothing' });
 const side = h('aside', { class: 'side', 'aria-label': 'Properties' });
 const filesView = h('div', { class: 'files' }, h('div', { class: 'top' }, crumbs, tools), h('div', { class: 'card split' }, h('section', { class: 'pane' }, heads, listBox, noneBox, lands, sum), side));
 const small = () => wide('(max-width: 1199px)');
+// From how many people on there is no room for words in the table
+const bySigns = n => n > (wide('(max-width: 699px)') ? 1 : wide('(max-width: 859px)') ? 2 : 3);
 
 // The page: only draws again what is different, so that the place in the list stays
 function folders() {
@@ -1923,8 +1925,14 @@ function drawSide() {
   else if (side.firstChild) { stopCount?.abort(); fill(side, null); }
 }
 // A tablet that is turned: there must never be a panel for something else than what is selected
-let thin = small();
-addEventListener('resize', () => { if (thin !== (thin = small()) && F.path) drawSide(); });
+// The table of people has other parts then, too
+const shape = () => [small(), bySigns(3)].join();
+let thin = shape();
+addEventListener('resize', () => {
+  if (thin === (thin = shape())) return;
+  if (F.path) drawSide();
+  if (page === 'people' && main.isConnected) frame();
+});
 const properties = all => dialog(all.length === 1 ? safe(all[0][1]) : what(all), () => h('div', { class: 'body side' }, about(all, true)));
 function about(all, sheet) {
   stopCount?.abort();
@@ -2240,7 +2248,7 @@ function cell(f, u, sign) {
 }
 
 function persons() {
-  const own = shares().filter(f => f.editable), all = folks(), signs = all.length > (wide('(max-width: 699px)') ? 1 : 3);
+  const own = shares().filter(f => f.editable), all = folks(), signs = bySigns(all.length);
   if (!all.includes(chosen)) chosen = all[0];
   // Nobody but the owner: a list is easier to read than a table with one column
   const alone = all.length === 1 && [own.length > 0 && h('h2', {}, 'What you can open'), h('div', { class: 'rows' }, own.map(f => h('div', {}, pic('folders', 'fold'), h('b', { class: 'grow' }, f.name), cell(f, all[0]).firstChild)))];

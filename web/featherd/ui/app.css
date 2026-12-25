@@ -732,7 +732,12 @@ details[open] > summary .pic { transform: rotate(180deg); }
 .toast.work small { min-height: 1.3em; }
 
 /* --- People: who may do what, as one picture --- */
-.table { overflow-x: auto; }
+/* With many folders or people, this scrolls and not the page, and the names above and at the left stay: */
+/* a choice must not land with somebody else */
+.table { overflow: auto; max-height: calc(100dvh - 11.5rem); overscroll-behavior: contain; scroll-padding: 4rem 0 0 10rem; }
+thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
+tbody th, thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--card); }
+thead th:first-child { z-index: 3; }
 table { border-collapse: collapse; }
 th { font-weight: 400; text-align: left; padding: 0; }
 thead th { padding: 0 .1429rem; }
@@ -744,10 +749,11 @@ thead button[aria-pressed=true] { background: var(--pick); font-weight: 600; }
 thead button span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .signs thead button { flex-direction: column; justify-content: center; gap: .2858rem; width: 5.1429rem; height: 3.7143rem; margin: 0 auto; font-size: .857rem; }
 .signs thead button span:last-child { max-width: 100%; }
-tbody th { width: 24rem; max-width: 24rem; min-width: 9rem; padding: 0 1rem 0 0; }
-tbody th > span { display: flex; align-items: center; gap: .8572rem; }
+tbody th { width: 24rem; max-width: 24rem; min-width: 11rem; padding: 0 1rem 0 0; }
+tbody th > span { contain: inline-size; display: flex; align-items: center; gap: .8572rem; padding: .2rem 0; }
 tbody th .fold { flex: none; }
-tbody th b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+/* In full: folders often begin with the same words */
+tbody th b { font-weight: 400; line-height: 1.15; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 td { padding: .1429rem; text-align: center; }
 td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-size: .929rem; }
 /* In a list a choice is a value. Its frame comes with the mouse and the keyboard */
@@ -1013,7 +1019,11 @@ td .pick, .rows .pick { flex: none; width: 9.8rem; min-height: 2.2858rem; font-s
   .first .file .who { display: block; grid-area: 2 / 2; margin: 0; }
   .pane:has(.heads)::before { content: none !important; }
   table { width: 100%; }
-  tbody th { position: sticky; left: 0; z-index: 1; background: var(--card); width: 100%; max-width: 7.8rem; min-width: 7.8rem; }
+  .table { max-height: calc(100dvh - 19rem); min-height: 14rem; scroll-padding-left: 7.8rem; }
+  .table:has(tbody:empty) { min-height: 0; }
+  tbody th { width: 100%; max-width: 7.8rem; min-width: 7.8rem; padding-right: .5rem; }
+  tbody th > span { gap: .5rem; }
+  tbody th b { font-size: .857rem; }
   /* Three people fit, more can be pushed to the side */
   thead th + th, td { padding-inline: .05rem; }
   .signs thead button { width: 4rem; }
