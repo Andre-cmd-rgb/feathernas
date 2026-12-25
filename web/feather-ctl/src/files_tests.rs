@@ -821,6 +821,77 @@ fn who_may_wait_in_the_bin_itself() {
     }
 }
 
+/// In the bin, some paths would get too long. Then the same counts as on a full disk, see `the_bin_on_a_full_disk`: the rights of
+/// every folder on the way, also below the place where it gets too long
+#[test]
+fn the_bin_for_a_long_path() {
+    use feather_common::kernel::Dir;
+    use std::os::fd::AsRawFd;
+    let n = Nas::new("long");
+    fs::set_permissions(n.at("Photos/Recycle bin"), fs::Permissions::from_mode(0o770)).unwrap();
+    // The last folder but one ends 5 bytes before the limit
+    let mut names = vec!["d".repeat(200); 19];
+    names.push("e".repeat(feather_common::rules::MAX_PATH - 5 - 19 * 201));
+    names.push("x".into());
+    let mut at = Dir::top(&n.at("Photos")).unwrap();
+    for name in &names {
+        at.mkdir(name.as_bytes(), 0o775).unwrap();
+        at = at.dir(name.as_bytes()).unwrap();
+    }
+    let here = PathBuf::from(format!("/proc/self/fd/{}", at.as_raw_fd()));
+    let path = names.join("/");
+    for (mode, stays) in [(0o700, true), (0o775, false)] {
+        fs::write(here.join("f"), "f").unwrap();
+        fs::set_permissions(&here, fs::Permissions::from_mode(mode)).unwrap();
+        let r = n.delete("Photos", &path, &["f"], true).1;
+        assert_eq!((r.is_err(), here.join("f").exists(), n.has("Photos/Recycle bin/f")), (stays, stays, !stays), "{mode:o}: {r:?}");
+        fs::remove_file(n.at("Photos/Recycle bin/f")).ok();
+    }
+    drop(at);
+}
+
+/// The same on an ext4 without a single free block, for Delete and for Replace: the rights of every folder on the way count. Needs root
+#[test]
+fn the_bin_on_a_full_disk() {
+    let n = Nas::new("fullext4");
+    let run = |args: &[&str], at: PathBuf| std::process::Command::new(args[0]).args(&args[1..]).arg(at).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let disk = n.0.root.join("disk");
+    fs::File::create(&disk).unwrap().set_len(8 << 20).unwrap();
+    if !run(&["mkfs.ext4", "-q", "-m", "0", "-F"], disk.clone()) || !run(&["mount", "-o", "loop", disk.to_str().unwrap()], n.at("")) {
+        return println!("SKIPPED: cannot mount");
+    }
+    let mut said = vec![];
+    let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for (p, mode) in [("Recycle bin", 0o770), ("open", 0o775), ("open/more", 0o775), ("open/closed", 0o700), ("open/closed/open", 0o775)] {
+            fs::create_dir_all(n.at("Photos").join(p)).unwrap();
+            fs::set_permissions(n.at("Photos").join(p), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        for d in ["open/more", "open/closed", "open/closed/open"] {
+            n.put(&format!("Photos/{d}/deleted"), d);
+            n.put(&format!("Photos/{d}/replaced"), d);
+        }
+        let mut f = fs::File::create(n.at("filler")).unwrap();
+        for size in [65536, 4096, 1] {
+            while f.write_all(&vec![1; size]).is_ok() {}
+        }
+        let _ = f.sync_all();
+        for d in ["open/closed", "open/closed/open"] {
+            let e = n.delete("Photos", d, &["deleted"], true).1.unwrap_err();
+            let r = n.upload("Photos", &format!("{d}/replaced"), b"", how::REPLACE).unwrap_err();
+            said.extend([e, r]);
+            assert_eq!((n.text(&format!("Photos/{d}/deleted")).as_str(), n.text(&format!("Photos/{d}/replaced")).as_str()), (d, d));
+        }
+        assert_eq!(n.tree("Photos/Recycle bin"), Vec::<String>::new());
+        n.delete("Photos", "open/more", &["deleted"], true).1.unwrap();
+        n.upload("Photos", "open/more/replaced", b"", how::REPLACE).unwrap();
+        assert_eq!(n.tree("Photos/Recycle bin"), ["deleted", "replaced"]);
+        assert_eq!((n.text("Photos/Recycle bin/replaced").as_str(), n.text("Photos/open/more/replaced").as_str()), ("open/more", ""));
+    }));
+    assert!(run(&["umount"], n.at("")));
+    tried.unwrap();
+    assert!(said.iter().all(|t| t == "There is not enough space on the disk."), "{said:?}");
+}
+
 /// A disk of its own with 2 MB. Needs root
 #[test]
 fn full_disk() {

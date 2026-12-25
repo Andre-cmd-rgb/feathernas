@@ -934,7 +934,10 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
         return Ok((d, there));
     }
     // The disk is full or the path would get too long. As in the kernel, the bin itself is good enough then, if
-    // nobody can see more there
+    // nobody can see more there. That asks for the rights of every folder on the way, also of those that were not looked at yet
+    for end in ends(path).into_iter().skip(all.len()) {
+        all.push(root.dir(&path[..end])?.access()?);
+    }
     let open = bin.access()?;
     if all.iter().any(|a| !open.within(a)) {
         return Err(NO_SPACE.into());
