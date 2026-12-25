@@ -35,6 +35,7 @@
 
 int usb_copy(int argc, char **argv); // usb.c
 int usb_unclean(const char *device);
+int usb_idle(const char *disk, const char *number);
 
 #define RUN_DIR "/run/feather"
 #define SECTOR 512
@@ -495,7 +496,8 @@ int main(int argc, char **argv)
 	if (argc == 4 && !strcmp(c, "header")) return cmd_verify(argv[2], argv[3], true, NULL);
 	if (argc >= 8 && argc % 4 == 0 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
 	if (argc == 3 && !strcmp(c, "unclean")) return usb_unclean(argv[2]);
+	if (argc == 4 && !strcmp(c, "idle")) return usb_idle(argv[2], argv[3]);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
-	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy STATUS TO FROM ID HOW NAME... | unclean DEVICE\n");
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | copy STATUS TO FROM ID HOW NAME... | unclean DEVICE | idle DISK NUMBER\n");
 	return 2;
 }

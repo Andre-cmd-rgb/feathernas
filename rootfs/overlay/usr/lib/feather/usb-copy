@@ -22,7 +22,18 @@ stop() { # message
 	exit 1
 }
 in=$run/usbstick
-closed() { for x in "$in"/*; do ! mountpoint -q "$x" || umount "$x" || umount -l "$x"; rmdir "$x" 2> /dev/null; done; }
+is_open() { grep -q "^[^ ]* $1 " /proc/mounts; } # "mountpoint" says no as well when the top folder is damaged
+closed() {
+	for x in "$in"/*; do
+		[ -e "$x" ] || is_open "$x" || continue
+		umount "$x" 2> /dev/null || ! is_open "$x" || umount -l "$x"
+		if is_open "$x"; then
+			echo "usb: $x cannot be closed, its place is not used again"
+			mkdir -p $run/notes
+			echo "A USB stick could not be closed. If the next one cannot be read, restart the NAS." > $run/notes/usb-open
+		else rmdir "$x" 2> /dev/null; fi
+	done
+}
 closed # after a copy that was killed
 
 sticks='' names=''
@@ -61,17 +72,20 @@ set -- # FROM IDENTITY HOW NAME of each file system
 for p in $sticks; do
 	d=${p%%[0-9]*} n=${p##*[a-z]}
 	blockdev --setro "/dev/$p" # whatever a file system may do when it is opened
-	mkdir -p "$in/$p"
+	at=$in/$p
+	while is_open "$at"; do at=${at}_; done
+	mkdir -p "$at"
 	for fs in vfat exfat ntfs3 ext4; do
 		o=ro,nosuid,nodev,noexec
 		case $fs in vfat) o=$o,utf8=1,tz=UTC ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload,errors=remount-ro ;; esac
-		mount -t $fs -o $o "/dev/$p" "$in/$p" 2> /dev/null && break
+		echo "usb: opening $p" # what the kernel says after the last of these is about this file system, see hear() in usb.c
+		mount -t $fs -o $o "/dev/$p" "$at" 2> /dev/null && break
 	done
 	size=$(cat "/sys/class/block/$p/size")
-	if ! mountpoint -q "$in/$p"; then
+	if ! is_open "$at"; then
 		echo "usb: $p has no file system that can be read"
-		# Small parts belong to a system and hold no files of a person. 256 MB
-		[ "$size" -lt 524288 ] || set -- "$@" - - new "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
+		# Sticks from Windows, a Mac or Linux have parts that hold no files of a person. 1 KB: it only has other partitions inside
+		[ "$size" -le 2 ] || $lib/feather-tool idle "/dev/$d" "${n:-0}" || set -- "$@" - - new "partition ${n:-1} (only FAT, exFAT, NTFS and ext4 can be read)"
 		continue
 	fi
 	about=$(blkid "/dev/$p")
@@ -81,7 +95,7 @@ for p in $sticks; do
 	# The name of the file system alone is not enough: copied sticks, and many cheap new ones, all have the same
 	how=all
 	[ -z "$only" ] || twins "$d" || how=new
-	set -- "$@" "$in/$p" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
+	set -- "$@" "$at" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
 done
 rc=1
 case " $* " in
