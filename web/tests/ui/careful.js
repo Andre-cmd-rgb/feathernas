@@ -153,6 +153,12 @@ async function test() {
 		bin = false; await go('folders'); await go('folders/Photos'); await wait(100); puts.length = 0; upload([file('new.jpg'), file('NEW.JPG'), file('a.jpg'), file('A.jpg')]); await wait(100); by('Replace').click(); await wait(700);
 		const how = n => puts.find(p => p.includes('/' + n + '&'))?.match(/how=(\w+)/)?.[1]; ok([how('new.jpg'), how('NEW.JPG'), how('a.jpg'), how('A.jpg')].join() === 'new,both,gone,both', '24: two files whose names only differ in capitals never replace each other', puts);
 	});
+	await one('24 two drops', async () => {
+		bin = false; await go('folders'); await go('folders/Photos'); await wait(100); puts.length = 0; arrives = 400; upload([file('b.jpg'), file('a.jpg')]); await wait(100); $('dialog [role=switch]').click(); by('Replace').click(); await wait(100);
+		upload([file('a.jpg')]); await wait(100); by('Replace').click(); await wait(1800); arrives = 60; const how = () => puts.map(p => p.match(/([^/]+)&how=(\w+)/).slice(1).join(' ')).join();
+		ok(how() === 'b.jpg gone,a.jpg gone,a.jpg both', '24: a second a.jpg does not replace the one that is still on its way', puts);
+		puts.length = 0; upload([file('a.jpg')]); await wait(100); by('Replace').click(); await wait(400); ok(how() === 'a.jpg gone', '24: later it does, if one wants that', puts);
+	});
 	await one('23 keys', async () => {
 		press('a.jpg'); press('b.jpg', { ctrlKey: true }); press('b.jpg', { ctrlKey: true }); ok(picked() === 'a.jpg', 'taken in and out again', picked()); key('F2'); await wait(50); ok($('dialog input')?.value === 'a.jpg', '23: F2 renames the one that is selected', $('dialog input')?.value); key('Escape');
 		press('a.jpg'); $('#files').focus(); key2('ArrowDown', { ctrlKey: true }); key2('ArrowDown', { ctrlKey: true }); key2(' ', { ctrlKey: true }); ok(picked() === 'a.jpg,c.jpg', '23: with Ctrl, keys can select two files that are not neighbours', picked());
