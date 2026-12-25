@@ -233,7 +233,8 @@ good() { # [first]
 	spare_later
 }
 
-# With one version only, a single power cut during a start would lead to QNAP's system. So an EMPTY second slot gets a
+# With one version only, a damaged image would be the end of our system, and with older settings of U-Boot a single power cut
+# during a start would lead to QNAP's system. So an EMPTY second slot gets a
 # copy of the confirmed version. It is written without its first sector, read back on every disk, and only then come
 # the first sector, which makes it an image, and after one more comparison the marker. So a power cut leaves an empty
 # slot or a complete copy, and nobody starts either before the marker is there.

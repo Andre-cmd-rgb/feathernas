@@ -5,7 +5,7 @@
 #
 # After 25 minutes a system that U-Boot started from a disk must be able to say "trial=0", which means that
 # this image is confirmed. Any other answer, also none at all, restarts the box: U-Boot has used up the
-# marker, so the other version or QTS comes next. A confirmed system is never restarted from here, even
+# marker, so the other version comes next, or QTS if none was ever confirmed. A confirmed system is never restarted from here, even
 # without network. To keep a broken start running for a closer look: touch /run/feather/confirmed
 BB=/bin/busybox
 $BB grep -q 'feather\.slot=' /proc/cmdline || exit 0

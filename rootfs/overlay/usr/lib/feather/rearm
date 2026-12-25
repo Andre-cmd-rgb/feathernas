@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Called at every requested restart or power-off (page, button, "reboot"), never at a crash or a power cut.
 # A start uses up its marker, and "healthy" sets it again after about 40 s. Whoever restarts before that
-# would land in QNAP's system. So set it here, but only when nothing speaks against this version:
+# would get the other version, or QNAP's system with older settings of U-Boot. So set it here, but only when nothing
+# speaks against this version:
 run=/run/feather
 [ ! -e $run/healthy ] || exit 0 # it is set already
 [ ! -e $run/rescue ] || exit 0  # somebody asked for QNAP's system

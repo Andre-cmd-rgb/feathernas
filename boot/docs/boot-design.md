@@ -21,6 +21,8 @@ plan. There is no serial console, so every state has to lead somewhere useful by
 | `FNK+` | `boot-ctl good`, from the first confirmation on | our versions again: first choice, second choice, and so on. QTS only if nothing of ours can be loaded |
 | `FNK-` | `boot-ctl rescue`, `arm.sh pause` | QTS once. U-Boot makes `FNK+` of it before it goes there |
 
+If the disks differ, `FNK-` wins. The other one may belong to another NAS, where nobody writes, or take no writes any more.
+
 So on a new installation unconfirmed starts go: first choice, second choice, QTS, first choice, ... From the first confirmation
 on they go: first, second, first, second, ... **Neither crashes nor power cuts bring QTS then.** As a
 rescue system it asks for no password before it erases a disk, so it should only come when somebody wants it.
@@ -60,8 +62,12 @@ later does not touch the boot area. Each of the two slots takes an image of up t
 
 Rules, all tested:
 - U-Boot writes a sector only if it holds one of our marker words. A foreign disk is never written.
-- **Exception: a disk from another featherNAS.** U-Boot cannot tell it from ours, so it sets its "tried" marker there too and may start
-  the system on it once. Our own system then leaves that disk alone and arms only ours, so the next start is ours again.
+- **Exception: a disk from another featherNAS.** U-Boot cannot tell it from ours: nothing that it can read says for certain which
+  NAS a disk belongs to. So it sets its "tried" marker there too and may start the system on it, once in each round of tries. Its
+  `keep` counts as well: next to such a disk, a new installation that nobody has confirmed does not fall back to QTS.
+  If the foreign system works, it leaves its own disk alone and arms only ours, so the next start is ours again. If it does not work
+  and the disk is in the bay that U-Boot looks at first, it is tried again and again, and ours may never start. **Take that disk
+  out.**
 - An image whose load address is not `0x02000000` is refused everywhere. With the usual `0x8000`, an image
   above 5.9 MB overwrites the running U-Boot while it is being copied.
 - Disks are found by controller port, never by name. U-Boot's `ide 0` is the port at `f1082000`, `ide 1`
@@ -94,7 +100,7 @@ Rules, all tested:
 | Either disk missing, disks swapped | our system | nothing |
 | New or foreign disk in one bay | our system, disk is not touched | set it up on the web page |
 | **Disk with a QNAP system in one bay**, ours in the other | our system. But if QTS ever starts now, it **erases our disk by itself**, see [qts.md](qts.md) | take it out and [wipe it on another computer](../../docs/install.md#wipe-a-qnap-disk-on-another-computer) |
-| Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out |
+| Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out. Take it out if our system does not start |
 | Both disks missing or foreign | QNAP's page | put a disk back |
 | Disk that blocks U-Boot (never answers) | nothing on the network, also after unplug, plug in | pull that disk out, or both: QTS then starts |
 | **Kernel hangs or crashes** | restarts by itself into the other version, then again the first | nothing |

@@ -86,10 +86,12 @@ def script():
         ("fn_rb", "run fn_0 fn_ct fn_ar;run fn_1 fn_ct fn_ar"),
         ("fn_ra", "run fn_a fn_rb;run fn_b fn_rb"),
         # Was a version of ours confirmed on this NAS? Then fn_k names a variable that works, else one that does not exist. A "-"
-        # means: QTS this time. It is a "+" again afterwards
+        # means: QTS this time, and it wins over a "+" on the other disk: that may belong to another NAS, or take no writes. It is
+        # a "+" again afterwards
         ("fn_lk", "setenv fn_k fn_no;setenv fn_f %s;setenv fn_y 1000a00;setenv fn_z 1000c00" % lba("FLAG_keep")),
         ("fn_yes", "setenv fn_k fn_l1"),
-        ("fn_kp", "run fn_lk;run fn_0 fn_ck fn_yes;run fn_1 fn_ck fn_yes;run fn_rb"),
+        ("fn_nay", "setenv fn_k fn_no"),
+        ("fn_kp", "run fn_lk;run fn_0 fn_ck fn_yes;run fn_1 fn_ck fn_yes;run fn_0 fn_ct fn_nay;run fn_1 fn_ct fn_nay;run fn_rb"),
         ("fn_stock", "setenv bootargs %s;%s" % (STOCK_ARGS, STOCK_CMD)),
         # Both choices, arm them again, and then once more: a system that has worked here does not end in QTS because it was started
         # and not confirmed a few times. QTS comes if there is nothing of ours that can be loaded, for example without disks

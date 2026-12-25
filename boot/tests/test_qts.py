@@ -253,7 +253,7 @@ OLD = env_block(STOCK_ENV)
 NEW = mkenv.make(OLD)[0]
 # Our settings as they were before the marker "keep": what a NAS has that was installed with version 0.9
 BEFORE = mkenv.build([(n, "uart1 0x68;run fn_pat;run fn_l1 fn_all;run fn_l2 fn_all;run fn_l1 fn_ra;run fn_l2 fn_ra;run fn_stock" if n == "fn_boot" else v)
-                      for n, v in mkenv.parse(NEW)[0] if n not in ("fn_pk", "fn_lk", "fn_yes", "fn_kp")])[0]
+                      for n, v in mkenv.parse(NEW)[0] if n not in ("fn_pk", "fn_lk", "fn_yes", "fn_nay", "fn_kp")])[0]
 
 
 def flow(nas):
@@ -331,6 +331,33 @@ def other_settings(nas):
         check("  the flash reads back differently: what was there is back", rc == 2 and nas.flash() == now, (rc, nas.out))
         got = [nas.start(), nas.start()]
         check("    and the NAS starts as before", got == ["QTS", "OURS"], got)
+    # The bundles as somebody has them on the PC. MD5SUMS only allows the files that came with it
+    def bundle(name):
+        out = W + "/" + name
+        shutil.rmtree(out, ignore_errors=True)
+        subprocess.run(["sh", HERE + "/../pc/bundle.sh", R + "/tmp/f/img", R + "/tmp/f/old", out], check=True, capture_output=True)
+        return out
+
+    def copy(folder):
+        shutil.rmtree(R + "/tmp/f")
+        shutil.copytree(folder, R + "/tmp/f")
+    installed(nas, BEFORE)
+    second = bundle("second")
+    copy(second)
+    back = "write-uboot-env.sh /tmp/f/%s /tmp/f/mtd4.bin --write"
+    check("a real bundle: newer settings", nas.sh("preflight.sh /tmp/f/mtd4.bin") == 0 and "all files of the bundle are intact" in nas.out and nas.sh("arm.sh pause --write") == 0 and
+          nas.sh(back % "new.bin") == 0 and nas.flash() == NEW and [nas.start() for _ in range(3)] == ["QTS", "OURS", "OURS"], nas.out)
+    nas.sh("arm.sh pause --write")
+    put(R + "/tmp/f/new.bin", BEFORE, "wb")
+    check("  another file under the name of one of its own: refused, nothing written", nas.sh(back % "new.bin") == 1 and "new.bin is damaged or missing" in nas.out and nas.flash() == NEW, nas.out)
+    put(second + "/first.bin", BEFORE, "wb")
+    copy(second)
+    check("  back, with the new.bin of the first bundle beside it as first.bin", nas.sh(back % "first.bin") == 0 and nas.flash() == BEFORE and
+          [nas.start() for _ in range(2)] == ["QTS", "OURS"], nas.out)
+    check("  and uninstall with that one", nas.sh("uninstall.sh /tmp/f/mtd4.bin /tmp/f/first.bin --write") == 0 and nas.flash() == OLD, nas.out)
+    installed(nas, NEW)
+    check("another image for an installed NAS: nobody has confirmed it, so QTS comes in between", nas.sh("write-boot-area.sh /tmp/f/img /tmp/f/old --write") == 0 and
+          "BOOT AREA VERIFIED on: sdb sda" in nas.out and nas.sh("arm.sh on --write") == 0 and [nas.start() for _ in range(5)] == ["OURS", "QTS"] * 2 + ["OURS"], nas.out)
     installed(nas, NEW)
     check("uninstall: QTS every time", nas.sh("uninstall.sh /tmp/f/old /tmp/f/new --write") == 0 and nas.flash() == OLD and
           [nas.start() for _ in range(3)] == ["QTS"] * 3, nas.out)

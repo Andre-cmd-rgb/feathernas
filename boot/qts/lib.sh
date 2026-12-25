@@ -61,11 +61,12 @@ env_vars() { # FILE: one variable per line
 }
 
 pause_disk() { # DISK: QTS at the next start, and after that the same versions as before. As "boot-ctl rescue"
-	local s w
+	local s w bad=
 	for s in a b keep; do
 		w=$(flag_get "$1" $s)
-		case $w in *+) flag_put "$1" $s "${w%+}-" ;; esac
+		case $w in *+) (flag_put "$1" $s "${w%+}-") || bad=1 ;; esac # the next one all the same
 	done
+	[ -z "$bad" ]
 }
 
 env_is_ours() { # FILE BACKUP: is it the backup with a new bootcmd and our own fn_ variables, and nothing else? Sets WHY

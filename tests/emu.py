@@ -179,7 +179,8 @@ def boot_loader(disks):
         return None
     found = choose()
     if not found:
-        keep = any(d.flag("keep") == "FNK+" for d in ours)
+        keep = {d.flag("keep") for d in ours}
+        keep = "FNK+" in keep and "FNK-" not in keep
         for d in ours:
             for s in ("a", "b", "keep"):
                 if d.flag(s) in ("FN1-", "FN2-", "FNK-"):
