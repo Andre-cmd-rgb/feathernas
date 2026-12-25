@@ -1,0 +1,466 @@
+mountd: nobody is refused while the accounts and shares are read again
+
+On a reload, all accounts and shares were taken out of their tables, and then read again one by one. The workers go on
+answering meanwhile, so somebody with the right password was refused in that moment, or a share did not exist.
+
+Now both are read into new tables, and each new one takes the place of the old one at once. Requests that are using an old
+account or share have a reference to it, as before. A connection now gives its reference to the account back. Until now it
+never did, and accounts that were replaced stayed in memory.
+
+If something cannot be read, what was in use stays, and the log says so. Somebody who is not in the file of the accounts
+any more is out in any case, also if the shares are damaged. A damaged line keeps the account that it names, and no other one.
+When the program starts, a damaged line shuts out only its own account. Until now, nobody got in then.
+As long as a file cannot be opened at all, "ksmbd.control --list" gets an empty answer, without its headline. So who asks for that
+after a reload knows whether the new accounts count.
+
+With damaged shares, the rights of before still hold, also those that were taken away. Only the log says so.
+
+No message ever came to the log: the C library collects them until its buffer is full, and /dev/kmsg refuses more than 1024 bytes
+at once, so all of them were lost. Now each line is written by itself. "Listed config" comes every 20 seconds on the NAS,
+because "watch" asks, and is for debugging only.
+
+The second answer to a login has room for the groups of the account. It now looks for the account only once.
+
+--- a/include/management/share.h
++++ b/include/management/share.h
+@@ -157,7 +157,8 @@ struct ksmbd_share *shm_lookup_share(char *name);
+ struct smbconf_group;
+ int shm_add_new_share(struct smbconf_group *group);
+ 
+-void shm_remove_all_shares(void);
++void shm_reload_begin(void);
++void shm_reload_end(int use);
+ 
+ void shm_destroy(void);
+ unsigned int shm_share_name_hash(const char *name);
+--- a/include/management/user.h
++++ b/include/management/user.h
+@@ -53,7 +53,9 @@ int usm_user_name(char *name, char *p);
+ int usm_add_new_user(char *name, char *pwd);
+ int usm_add_guest_account(char *name);
+ 
+-void usm_remove_all_users(void);
++void usm_reload_begin(void);
++void usm_reload_keep(char *name);
++void usm_reload_end(int use);
+ 
+ void usm_destroy(void);
+ void usm_init(void);
+@@ -69,7 +71,7 @@ struct ksmbd_logout_request;
+ int usm_handle_login_request(struct ksmbd_login_request *req,
+ 			     struct ksmbd_login_response *resp);
+ int usm_handle_logout_request(gpointer data);
+-int usm_handle_login_request_ext(struct ksmbd_login_request *req,
+-			     struct ksmbd_login_response_ext *resp);
++int usm_handle_login_request_ext(struct ksmbd_user *user,
++				 struct ksmbd_login_response_ext *resp);
+ 
+ #endif /* __MANAGEMENT_USER_H__ */
+--- a/mountd/mountd.c
++++ b/mountd/mountd.c
+@@ -281,9 +281,17 @@ static int worker_init(void)
+ 		}
+ 
+ 		if (ksmbd_health_status & KSMBD_SHOULD_LIST_CONFIG) {
+-			ret = list_config(fds[1]);
++			/*
++			 * Whoever asks after a reload wants to be sure that it is
++			 * done.  As long as a file cannot be opened, the answer is
++			 * empty.  A good one always has a headline
++			 */
++			if (ksmbd_health_status & KSMBD_SHOULD_RELOAD_CONFIG)
++				ret = kill(global_conf.pid, SIGUSR1) < 0 ? -errno : 0;
++			else
++				ret = list_config(fds[1]);
+ 			if (!ret) {
+-				pr_info("Listed config\n");
++				pr_debug("Listed config\n");
+ 				ksmbd_health_status &=
+ 					~KSMBD_SHOULD_LIST_CONFIG;
+ 			}
+@@ -411,6 +419,12 @@ int mountd_main(int argc, char **argv)
+ 	int nodetach = 0;
+ 	int c;
+ 
++	/*
++	 * The log can be /dev/kmsg, which refuses more than 1024 bytes at once.  A
++	 * full buffer is more than that, and all lines in it would be lost
++	 */
++	setvbuf(stdout, NULL, _IOLBF, 0);
++
+ 	while ((c = getopt_long(argc, argv, "p:n::C:P:vVh", opts, NULL)) != EOF)
+ 		switch (c) {
+ 		case 'p':
+--- a/mountd/worker.c
++++ b/mountd/worker.c
+@@ -58,48 +58,37 @@ out:
+ 	return 0;
+ }
+ 
+-static int login_response_payload_sz(char *account)
+-{
+-	int payload_sz;
+-	struct ksmbd_user *user;
+-
+-	if (account[0] == '\0')
+-		return 0;
+-
+-	user = usm_lookup_user(account);
+-	if (!user)
+-		return 0;
+-
+-	payload_sz = sizeof(gid_t) * user->ngroups;
+-
+-	put_ksmbd_user(user);
+-	return payload_sz;
+-}
+-
+ static int login_request_ext(struct ksmbd_ipc_msg *msg)
+ {
+ 	struct ksmbd_login_request *req;
+ 	struct ksmbd_login_response_ext *resp;
+ 	struct ksmbd_ipc_msg *resp_msg;
+-	int payload_sz;
++	struct ksmbd_user *user = NULL;
++	int payload_sz = 0;
+ 
+ 	req = (struct ksmbd_login_request *)msg->payload;
+ 
+-	payload_sz = login_response_payload_sz(req->account);
++	/* Once: the accounts can be exchanged at any moment */
++	if (VALID_IPC_MSG(msg, struct ksmbd_login_request) &&
++	    req->account[0] != '\0')
++		user = usm_lookup_user(req->account);
++	if (user)
++		payload_sz = sizeof(gid_t) * user->ngroups;
++
+ 	resp_msg = ipc_msg_alloc(sizeof(*resp) + payload_sz);
+ 	if (!resp_msg)
+ 		goto out;
+ 
+ 	resp = (struct ksmbd_login_response_ext *)resp_msg->payload;
+ 
+-	if (VALID_IPC_MSG(msg, struct ksmbd_login_request))
+-		usm_handle_login_request_ext(req, resp);
++	usm_handle_login_request_ext(user, resp);
+ 
+ 	resp_msg->type = KSMBD_EVENT_LOGIN_RESPONSE_EXT;
+ 	resp->handle = req->handle;
+ 
+ 	ipc_msg_send(resp_msg);
+ out:
++	put_ksmbd_user(user);
+ 	ipc_msg_free(resp_msg);
+ 	return 0;
+ }
+--- a/tools/config_parser.c
++++ b/tools/config_parser.c
+@@ -226,7 +226,7 @@ static int __mmap_parse_file(const char *path, process_entry_fn *process_entry)
+ 	if (error) {
+ 		pr_err("%s\n", error->message);
+ 		g_error_free(error);
+-		ret = -EINVAL;
++		ret = -EIO;
+ 		goto out_close;
+ 	}
+ 
+@@ -791,6 +791,21 @@ static int process_pwddb_entry(char *entry)
+ 		return 0;
+ 	}
+ 
++	if (TOOL_IS_MOUNTD) {
++		char *delim = strchr(entry, ':');
++
++		/*
++		 * One damaged line must not shut out all others.  When it starts,
++		 * there is nothing to keep, and only this account is out
++		 */
++		pr_err("Invalid pwddb entry, this account is not read\n");
++		if (delim && usm_user_name(entry, delim)) {
++			*delim = 0x00;
++			usm_reload_keep(entry);
++		}
++		return 0;
++	}
++
+ 	pr_err("Invalid pwddb entry `%s'\n", entry);
+ 	return -EINVAL;
+ }
+--- a/tools/management/share.c
++++ b/tools/management/share.c
+@@ -109,6 +109,8 @@ const char *KSMBD_SHARE_DEFCONF[KSMBD_SHARE_CONF_MAX] = {
+ 
+ static GHashTable	*shares_table;
+ static GRWLock		shares_table_lock;
++/* Only while this thread reads new shares, see shm_reload_begin() */
++static __thread GHashTable	*shares_reload;
+ 
+ int shm_share_name(char *name, char *p)
+ {
+@@ -241,17 +243,37 @@ void put_ksmbd_share(struct ksmbd_share *share)
+ 	__shm_remove_share(share);
+ }
+ 
+-void shm_remove_all_shares(void)
++static GHashTable *new_shares_table(void)
+ {
++	return g_hash_table_new((GHashFunc)shm_share_name_hash,
++				(GEqualFunc)shm_share_name_equal);
++}
++
++/* As with the accounts, see usm_reload_begin() */
++void shm_reload_begin(void)
++{
++	shares_reload = new_shares_table();
++}
++
++void shm_reload_end(int use)
++{
++	GHashTable *new = shares_reload, *drop = new;
+ 	struct ksmbd_share *share;
+ 	GHashTableIter iter;
+ 
+-	g_rw_lock_writer_lock(&shares_table_lock);
+-	ghash_for_each_remove(share, shares_table, iter) {
++	shares_reload = NULL;
++	if (use) {
++		g_rw_lock_writer_lock(&shares_table_lock);
++		drop = shares_table;
++		shares_table = new;
++		g_rw_lock_writer_unlock(&shares_table_lock);
++	}
++
++	ghash_for_each(share, drop, iter) {
+ 		share->state = KSMBD_SHARE_STATE_FREEING;
+ 		put_ksmbd_share(share);
+ 	}
+-	g_rw_lock_writer_unlock(&shares_table_lock);
++	g_hash_table_destroy(drop);
+ }
+ 
+ static struct ksmbd_share *new_ksmbd_share(void)
+@@ -335,14 +357,12 @@ int shm_share_name_equal(const char *lname, const char *rname)
+ void shm_init(void)
+ {
+ 	if (!shares_table)
+-		shares_table = g_hash_table_new(
+-			(GHashFunc)shm_share_name_hash,
+-			(GEqualFunc)shm_share_name_equal);
++		shares_table = new_shares_table();
+ }
+ 
+ static struct ksmbd_share *__shm_lookup_share(char *name)
+ {
+-	return g_hash_table_lookup(shares_table, name);
++	return g_hash_table_lookup(shares_reload ?: shares_table, name);
+ }
+ 
+ struct ksmbd_share *shm_lookup_share(char *name)
+@@ -824,7 +844,7 @@ int shm_add_new_share(struct smbconf_group *group)
+ 	pr_debug("New share `%s' [0x%" PRIXPTR "]\n",
+ 		 share->name,
+ 		 (uintptr_t)share);
+-	if (!g_hash_table_insert(shares_table, share->name, share)) {
++	if (!g_hash_table_insert(shares_reload ?: shares_table, share->name, share)) {
+ 		kill_ksmbd_share(share);
+ 		ret = -EINVAL;
+ 	}
+--- a/tools/management/tree_conn.c
++++ b/tools/management/tree_conn.c
+@@ -203,8 +203,10 @@ bind:
+ 	resp->status = KSMBD_TREE_CONN_STATUS_OK;
+ 	resp->connection_flags = conn->flags;
+ 
+-	if (sm_handle_tree_connect(req->session_id, user, conn))
++	/* The session has no use for the account, and would never give it back */
++	if (sm_handle_tree_connect(req->session_id, NULL, conn))
+ 		pr_err("treecon: Unable to bind tree connection\n");
++	put_ksmbd_user(user);
+ 
+ 	g_rw_lock_writer_lock(&share->update_lock);
+ 	clear_share_flag(share, KSMBD_SHARE_FLAG_UPDATE);
+--- a/tools/management/user.c
++++ b/tools/management/user.c
+@@ -22,6 +22,8 @@
+ 
+ static GHashTable	*users_table;
+ static GRWLock		users_table_lock;
++/* Only while this thread reads new accounts, see usm_reload_begin() */
++static __thread GHashTable	*users_reload;
+ 
+ static void kill_ksmbd_user(struct ksmbd_user *user)
+ {
+@@ -83,17 +85,53 @@ void put_ksmbd_user(struct ksmbd_user *user)
+ 	usm_remove_user(user);
+ }
+ 
+-void usm_remove_all_users(void)
++/*
++ * New accounts are read into a table beside the one that is in use.  Until
++ * usm_reload_end(), only the thread that reads them sees it.  All others go on
++ * with the old one, so nobody is refused in the meantime.
++ */
++void usm_reload_begin(void)
++{
++	users_reload = g_hash_table_new(g_str_hash, g_str_equal);
++}
++
++/* The old account goes on for a name that is in the file, but damaged there */
++void usm_reload_keep(char *name)
+ {
+ 	struct ksmbd_user *user;
++
++	if (!users_reload)
++		return;
++
++	g_rw_lock_reader_lock(&users_table_lock);
++	user = g_hash_table_lookup(users_table, name);
++	if (user && !g_hash_table_lookup(users_reload, name))
++		g_hash_table_insert(users_reload, user->name,
++				    get_ksmbd_user(user));
++	g_rw_lock_reader_unlock(&users_table_lock);
++}
++
++/* The new table takes the place of the old one at once, or is thrown away */
++void usm_reload_end(int use)
++{
++	GHashTable *new = users_reload, *drop = new;
++	struct ksmbd_user *user;
+ 	GHashTableIter iter;
+ 
+-	g_rw_lock_writer_lock(&users_table_lock);
+-	ghash_for_each_remove(user, users_table, iter) {
++	users_reload = NULL;
++	if (use) {
++		g_rw_lock_writer_lock(&users_table_lock);
++		drop = users_table;
++		users_table = new;
++		g_rw_lock_writer_unlock(&users_table_lock);
++	}
++
++	/* Requests that still use an account have a reference of their own */
++	ghash_for_each(user, drop, iter) {
+ 		user->state = KSMBD_USER_STATE_FREEING;
+ 		put_ksmbd_user(user);
+ 	}
+-	g_rw_lock_writer_unlock(&users_table_lock);
++	g_hash_table_destroy(drop);
+ }
+ 
+ static struct ksmbd_user *new_ksmbd_user(char *name, char *pwd)
+@@ -177,7 +215,7 @@ void usm_init(void)
+ 
+ static struct ksmbd_user *__usm_lookup_user(char *name)
+ {
+-	return g_hash_table_lookup(users_table, name);
++	return g_hash_table_lookup(users_reload ?: users_table, name);
+ }
+ 
+ struct ksmbd_user *usm_lookup_user(char *name)
+@@ -255,7 +293,7 @@ int usm_add_new_user(char *name, char *pwd)
+ 	pr_debug("New user `%s' [0x%" PRIXPTR "]\n",
+ 		 user->name,
+ 		 (uintptr_t)user);
+-	if (!g_hash_table_insert(users_table, user->name, user)) {
++	if (!g_hash_table_insert(users_reload ?: users_table, user->name, user)) {
+ 		kill_ksmbd_user(user);
+ 		ret = -EINVAL;
+ 	} else {
+@@ -432,24 +470,16 @@ int usm_handle_login_request(struct ksmbd_login_request *req,
+ 	return 0;
+ }
+ 
+-int usm_handle_login_request_ext(struct ksmbd_login_request *req,
+-			     struct ksmbd_login_response_ext *resp)
++/* @user: the one that the size of @resp was made for, or NULL */
++int usm_handle_login_request_ext(struct ksmbd_user *user,
++				 struct ksmbd_login_response_ext *resp)
+ {
+-	struct ksmbd_user *user;
+-
+ 	resp->ngroups = 0;
+-
+-	if (req->account[0] == '\0')
+-		return 0;
+-
+-	user = usm_lookup_user(req->account);
+ 	if (user) {
+ 		resp->ngroups = user->ngroups;
+ 		memcpy(resp->____payload, user->sgid,
+ 			sizeof(gid_t) * user->ngroups);
+ 	}
+-
+-	put_ksmbd_user(user);
+ 	return 0;
+ }
+ 
+--- a/tools/tools.c
++++ b/tools/tools.c
+@@ -271,14 +271,54 @@ int set_conf_contents(const char *conf, const char *contents)
+ 	return 0;
+ }
+ 
++/*
++ * Reads both files while the workers go on answering, and takes over what is
++ * right.  An error means that a file could not be opened now, so try again.
++ */
++static int reload_config(char *pwddb, char *smbconf)
++{
++	int users, shares;
++
++	usm_reload_begin();
++	users = cp_parse_pwddb(pwddb);
++	if (users) {
++		pr_err("Can't read `%s' again, the accounts stay as they were\n",
++		       pwddb);
++		/* Before the shares, which look for their users */
++		usm_reload_end(0);
++	}
++
++	shm_reload_begin();
++	shares = cp_parse_smbconf(smbconf);
++	if (shares)
++		pr_err("Can't read `%s' again, the shares stay as they were\n",
++		       smbconf);
++
++	/*
++	 * The accounts first, and whatever is with the shares: somebody who is not
++	 * in the file any more is out
++	 */
++	if (!users) {
++		usm_add_guest_account(global_conf.guest_account);
++		usm_reload_end(1);
++	}
++	shm_reload_end(!shares);
++
++	/* Damaged or not there: that does not get better by reading it again */
++	if (shares == -EINVAL || shares == -ENOENT)
++		shares = 0;
++	return users ?: shares;
++}
++
+ int load_config(char *pwddb, char *smbconf)
+ {
+ 	int ret;
+ 
+-	usm_init();
++	if (TOOL_IS_MOUNTD &&
++	    ksmbd_health_status & KSMBD_SHOULD_RELOAD_CONFIG)
++		return reload_config(pwddb, smbconf);
+ 
+-	if (TOOL_IS_MOUNTD)
+-		usm_remove_all_users();
++	usm_init();
+ 
+ 	ret = cp_parse_pwddb(pwddb);
+ 	if (ret)
+@@ -289,9 +329,6 @@ int load_config(char *pwddb, char *smbconf)
+ 
+ 	shm_init();
+ 
+-	if (TOOL_IS_MOUNTD)
+-		shm_remove_all_shares();
+-
+ 	ret = cp_parse_smbconf(smbconf);
+ 	if (ret)
+ 		return ret;
