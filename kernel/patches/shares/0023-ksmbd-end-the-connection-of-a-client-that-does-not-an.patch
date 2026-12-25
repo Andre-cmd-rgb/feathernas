@@ -9,61 +9,209 @@ others went on, and so did this client as soon as it was back. It still
 believed that the file was its own, and its writes went over what the others
 had done in the meantime.
 
-End its connection. That closes its files after the last request that has
-arrived is done, and only then the others go on. The client gets an error and
-knows that it has to look again. A durable handle is not kept for it, because
-the break is still open when the files are closed.
+End its connection, if nothing has moved on it for 30 seconds either. That
+closes its files after the last request that has arrived is done, and only
+then the others go on. The client gets an error and knows that it has to look
+again. A durable handle is not kept for it, because the break is still open
+when the files are closed.
+
+A client that is at work keeps its connection. It may have much to write
+before it can answer, or it has not seen the question yet, behind much that it
+still reads. So look once a second whether bytes arrive from it, or whether it
+takes what is sent to it. The 35 seconds begin when the question has been
+sent. After five minutes whoever wants to open the file gets a sharing
+violation, and the client at work goes on.
+
+When the file is free, all who have waited go on at the same moment. Only one
+of them may keep writes back, so look again when the oplock is entered into
+the list, and begin anew if somebody else was quicker.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_017gZxQSQUfot329p47vCFNc
 ---
- fs/smb/server/oplock.c |   34 ++++++++++++++++++++++++++++++----
- fs/smb/server/oplock.h |    2 ++
- 2 files changed, 32 insertions(+), 4 deletions(-)
+ fs/smb/server/connection.h    |    2 
+ fs/smb/server/oplock.c        |  169 ++++++++++++++++++++++++++++++++++-------
+ fs/smb/server/oplock.h        |    7 ++
+ fs/smb/server/transport_tcp.c |    8 ++
+ 4 files changed, 156 insertions(+), 30 deletions(-)
 
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -145,6 +145,8 @@
+ 	void (*disconnect)(struct ksmbd_transport *t);
+ 	void (*abort)(struct ksmbd_transport *t);
+ 	void (*shutdown)(struct ksmbd_transport *t);
++	/* Changes with each byte that arrives and each that the client takes */
++	u32 (*moved)(struct ksmbd_transport *t);
+ 	int (*read)(struct ksmbd_transport *t, char *buf,
+ 		    unsigned int size, int max_retries);
+ 	int (*read_payload)(struct ksmbd_transport *t,
 diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
 --- a/fs/smb/server/oplock.c
 +++ b/fs/smb/server/oplock.c
-@@ -609,7 +609,19 @@
+@@ -221,13 +221,38 @@
+ 	return is_lease;
+ }
+ 
+-static void opinfo_add(struct oplock_info *opinfo, struct ksmbd_file *fp)
++static bool opinfo_keeps_writes(struct oplock_info *opinfo)
++{
++	return opinfo->level == SMB2_OPLOCK_LEVEL_BATCH ||
++	       opinfo->level == SMB2_OPLOCK_LEVEL_EXCLUSIVE;
++}
++
++/*
++ * @alone:	fails if somebody else was quicker, and one of the two would keep
++ *		writes back.  Two who have waited for the same file go on at the
++ *		same moment, and only one of them may have it for itself
++ */
++static bool opinfo_add(struct oplock_info *opinfo, struct ksmbd_file *fp,
++		       bool alone)
+ {
+ 	struct ksmbd_inode *ci = fp->f_ci;
++	struct oplock_info *first;
+ 
+ 	down_write(&ci->m_lock);
++	first = list_first_entry_or_null(&ci->m_op_list, struct oplock_info,
++					 op_entry);
++	if (alone && first && first->conn &&
++	    !ksmbd_conn_releasing(first->conn) &&
++	    (opinfo_keeps_writes(first) ||
++	     (opinfo_keeps_writes(opinfo) &&
++	      (!opinfo->is_lease ||
++	       first->level != SMB2_OPLOCK_LEVEL_NONE)))) {
++		up_write(&ci->m_lock);
++		return false;
++	}
+ 	list_add(&opinfo->op_entry, &ci->m_op_list);
+ 	up_write(&ci->m_lock);
++	return true;
+ }
+ 
+ static void opinfo_del(struct oplock_info *opinfo)
+@@ -609,28 +634,77 @@
  	return m_opinfo;
  }
  
 -static void wait_for_break_ack(struct oplock_info *opinfo)
++static bool oplock_break_done(struct oplock_info *opinfo)
+ {
+-	int rc = 0;
+-
+-	rc = wait_event_interruptible_timeout(opinfo->oplock_q,
+-					      opinfo->op_state == OPLOCK_STATE_NONE ||
+-					      opinfo->op_state == OPLOCK_CLOSING,
+-					      OPLOCK_WAIT_TIME);
++	return opinfo->op_state == OPLOCK_STATE_NONE ||
++	       opinfo->op_state == OPLOCK_CLOSING;
++}
+ 
+-	/* is this a timeout ? */
+-	if (!rc) {
+-		spin_lock(&opinfo->state_lock);
+-		if (opinfo->op_state == OPLOCK_CLOSING) {
+-			spin_unlock(&opinfo->state_lock);
+-			return;
 +/**
 + * wait_for_break_ack() - wait until the client has given back what it had
 + * @opinfo:	oplock or lease that is being broken
 + * @conn:	its connection, the caller has a reference
++ * @refuse:	whoever waits can be refused
 + *
 + * A client that does not answer may still believe that the file is its own, and
-+ * would write over what others do from now on. So its connection ends. That
-+ * closes its files, after the last request that has arrived is done, and only
-+ * then the others go on. As long as the state is OPLOCK_ACK_WAIT, no durable
-+ * handle is kept for it either.
++ * would write over what others do from now on. If nothing moves on its
++ * connection either, the connection ends. That closes its files, after the last
++ * request that has arrived is done, and only then the others go on. As long as
++ * the state is OPLOCK_ACK_WAIT, no durable handle is kept for it either.
++ *
++ * But it can also be at work: it writes what it has kept back, and answers after
++ * that. Or it has not seen the question yet, behind much that it still reads.
++ * Then it keeps its connection, and in the end the others are refused.
++ *
++ * Return:	0, or -EPERM for a sharing violation
 + */
-+static void wait_for_break_ack(struct oplock_info *opinfo,
-+			       struct ksmbd_conn *conn)
- {
- 	int rc = 0;
- 
-@@ -617,8 +629,16 @@
- 					      opinfo->op_state == OPLOCK_STATE_NONE ||
- 					      opinfo->op_state == OPLOCK_CLOSING,
- 					      OPLOCK_WAIT_TIME);
-+	if (!rc) {
++static int wait_for_break_ack(struct oplock_info *opinfo,
++			      struct ksmbd_conn *conn, bool refuse)
++{
++	struct ksmbd_transport *t = conn->transport;
++	unsigned long begin = jiffies, last = jiffies, asked;
++	u32 moved = 0, now;
++	bool stands = false;
++
++	while (!wait_event_interruptible_timeout(opinfo->oplock_q,
++						 oplock_break_done(opinfo),
++						 HZ)) {
++		now = t->ops->moved ? t->ops->moved(t) : 0;
++		if (now != moved) {
++			moved = now;
++			last = jiffies;
+ 		}
++		asked = READ_ONCE(opinfo->asked);
++		stands = asked &&
++			 time_after_eq(jiffies, asked + OPLOCK_WAIT_TIME) &&
++			 time_after_eq(jiffies, last + KSMBD_TCP_PATIENCE);
++		if (stands || time_after(jiffies, begin + OPLOCK_WORK_TIME))
++			break;
++	}
++	if (oplock_break_done(opinfo))
++		return 0;
++
++	if (stands) {
 +		pr_info_ratelimited("No answer to an oplock break, the connection ends\n");
 +		ksmbd_conn_reset(conn);
-+		rc = wait_event_interruptible_timeout(opinfo->oplock_q,
-+						      opinfo->op_state == OPLOCK_STATE_NONE ||
-+						      opinfo->op_state == OPLOCK_CLOSING,
-+						      OPLOCK_END_TIME);
++		if (wait_event_interruptible_timeout(opinfo->oplock_q,
++						     oplock_break_done(opinfo),
++						     OPLOCK_END_TIME))
++			return 0;
++	} else if (refuse) {
++		return -EPERM;
 +	}
++
++	/* A request of this client hangs, and it is the last one. Or see @refuse */
++	spin_lock(&opinfo->state_lock);
++	if (opinfo->op_state != OPLOCK_CLOSING) {
+ 		if (opinfo->is_lease)
+ 			opinfo->o_lease->state = SMB2_LEASE_NONE_LE;
+ 		opinfo->level = SMB2_OPLOCK_LEVEL_NONE;
+ 		opinfo->op_state = OPLOCK_STATE_NONE;
+-		spin_unlock(&opinfo->state_lock);
+ 	}
++	spin_unlock(&opinfo->state_lock);
++	return 0;
+ }
  
--	/* is this a timeout ? */
-+	/* A request of this client hangs. It is the last one */
- 	if (!rc) {
- 		spin_lock(&opinfo->state_lock);
- 		if (opinfo->op_state == OPLOCK_CLOSING) {
-@@ -856,10 +876,13 @@
+ static void wake_up_oplock_break(struct oplock_info *opinfo)
+@@ -775,6 +849,8 @@
+ 	ksmbd_conn_write(work);
+ 
+ out:
++	WRITE_ONCE(br_info->opinfo->asked, jiffies ?: 1);
++	opinfo_put(br_info->opinfo);
+ 	ksmbd_free_work_struct(work);
+ 	ksmbd_conn_r_count_dec(conn);
+ 	ksmbd_conn_put(conn);
+@@ -820,7 +896,7 @@
+  * Return:      0 on success, otherwise error
+  */
+ static int smb2_oplock_break_noti(struct oplock_info *opinfo,
+-				  struct ksmbd_inode *ci)
++				  struct ksmbd_inode *ci, bool refuse)
+ {
+ 	struct ksmbd_conn *conn;
+ 	struct oplock_break_info *br_info;
+@@ -848,6 +924,10 @@
+ 	br_info->fid = opinfo->fid;
+ 	br_info->open_trunc = opinfo->open_trunc;
+ 
++	/* The caller has a reference, this one is for the work */
++	atomic_inc(&opinfo->refcount);
++	WRITE_ONCE(opinfo->asked, 0);
++	br_info->opinfo = opinfo;
+ 	work->request_buf = (char *)br_info;
+ 	/* Transfer the reference acquired by smb2_oplock_break_conn_get(). */
+ 	work->conn = conn;
+@@ -856,10 +936,13 @@
  	ksmbd_conn_r_count_inc(conn);
  	ksmbd_conn_hurry(conn);
  	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
@@ -73,12 +221,47 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  		ksmbd_queue_work(work);
  
 -		wait_for_break_ack(opinfo);
-+		wait_for_break_ack(opinfo, conn);
++		ret = wait_for_break_ack(opinfo, conn, refuse);
 +		ksmbd_conn_put(conn);
  	} else {
  		__smb2_oplock_break_noti(&work->work);
  		if (opinfo->level == SMB2_OPLOCK_LEVEL_II)
-@@ -971,9 +994,12 @@
+@@ -923,6 +1006,8 @@
+ 	ksmbd_conn_write(work);
+ 
+ out:
++	WRITE_ONCE(br_info->opinfo->asked, jiffies ?: 1);
++	opinfo_put(br_info->opinfo);
+ 	ksmbd_free_work_struct(work);
+ 	ksmbd_conn_r_count_dec(conn);
+ 	ksmbd_conn_put(conn);
+@@ -935,12 +1020,13 @@
+  *
+  * Return:	0 on success, otherwise error
+  */
+-static int smb2_lease_break_noti(struct oplock_info *opinfo)
++static int smb2_lease_break_noti(struct oplock_info *opinfo, bool refuse)
+ {
+ 	struct ksmbd_conn *conn;
+ 	struct ksmbd_work *work;
+ 	struct lease_break_info *br_info;
+ 	struct lease *lease = opinfo->o_lease;
++	int ret = 0;
+ 
+ 	conn = READ_ONCE(opinfo->conn);
+ 	if (!conn)
+@@ -964,6 +1050,10 @@
+ 		br_info->epoch = 0;
+ 	memcpy(br_info->lease_key, lease->lease_key, SMB2_LEASE_KEY_SIZE);
+ 
++	/* The caller has a reference, this one is for the work */
++	atomic_inc(&opinfo->refcount);
++	WRITE_ONCE(opinfo->asked, 0);
++	br_info->opinfo = opinfo;
+ 	work->request_buf = (char *)br_info;
+ 	work->conn = ksmbd_conn_get(conn);
+ 	work->sess = opinfo->sess;
+@@ -971,9 +1061,12 @@
  	ksmbd_conn_r_count_inc(conn);
  	ksmbd_conn_hurry(conn);
  	if (opinfo->op_state == OPLOCK_ACK_WAIT) {
@@ -87,20 +270,194 @@ diff --git a/fs/smb/server/oplock.c b/fs/smb/server/oplock.c
  		INIT_WORK(&work->work, __smb2_lease_break_noti);
  		ksmbd_queue_work(work);
 -		wait_for_break_ack(opinfo);
-+		wait_for_break_ack(opinfo, conn);
++		ret = wait_for_break_ack(opinfo, conn, refuse);
 +		ksmbd_conn_put(conn);
  	} else {
  		__smb2_lease_break_noti(&work->work);
  		if (opinfo->o_lease->new_state == SMB2_LEASE_NONE_LE) {
+@@ -981,7 +1074,7 @@
+ 			opinfo->o_lease->state = SMB2_LEASE_NONE_LE;
+ 		}
+ 	}
+-	return 0;
++	return ret;
+ }
+ 
+ static void wait_lease_breaking(struct oplock_info *opinfo)
+@@ -1002,7 +1095,8 @@
+ }
+ 
+ static int oplock_break(struct oplock_info *brk_opinfo, struct ksmbd_inode *ci,
+-			int req_op_level, struct ksmbd_work *in_work)
++			int req_op_level, struct ksmbd_work *in_work,
++			bool refuse)
+ {
+ 	int err = 0;
+ 
+@@ -1079,9 +1173,9 @@
+ 	}
+ 
+ 	if (brk_opinfo->is_lease)
+-		err = smb2_lease_break_noti(brk_opinfo);
++		err = smb2_lease_break_noti(brk_opinfo, refuse);
+ 	else
+-		err = smb2_oplock_break_noti(brk_opinfo, ci);
++		err = smb2_oplock_break_noti(brk_opinfo, ci, refuse);
+ 
+ 	ksmbd_debug(OPLOCK, "oplock granted = %d\n", brk_opinfo->level);
+ 	if (brk_opinfo->op_state == OPLOCK_CLOSING)
+@@ -1123,7 +1217,8 @@
+ 	struct oplock_break_entry *ent, *tmp;
+ 
+ 	list_for_each_entry_safe(ent, tmp, head, list) {
+-		oplock_break(ent->opinfo, ci, SMB2_OPLOCK_LEVEL_NONE, NULL);
++		oplock_break(ent->opinfo, ci, SMB2_OPLOCK_LEVEL_NONE, NULL,
++			     false);
+ 		list_del(&ent->list);
+ 		opinfo_put(ent->opinfo);
+ 		kfree(ent);
+@@ -1397,7 +1492,9 @@
+ 	struct oplock_info *opinfo = NULL, *prev_opinfo = NULL;
+ 	struct ksmbd_inode *ci = fp->f_ci;
+ 	struct lease_table *new_lb = NULL;
+-	bool prev_op_has_lease;
++	bool prev_op_has_lease, alone = true, told = false;
++	const int wanted_level = req_op_level;
++	const __le32 wanted_state = lctx ? lctx->req_state : 0;
+ 	__le32 prev_op_state = 0;
+ 
+ 	/* Only v2 leases handle the directory */
+@@ -1440,9 +1537,11 @@
+ 				FILE_READ_CONTROL_LE)) &&
+ 	      ksmbd_inode_has_lease(ci)))) {
+ 		req_op_level = SMB2_OPLOCK_LEVEL_NONE;
++		alone = false;
+ 		goto set_lev;
+ 	}
+ 
++again:
+ 	if (lctx) {
+ 		struct oplock_info *m_opinfo;
+ 
+@@ -1455,6 +1554,7 @@
+ 				opinfo->o_lease->flags |=
+ 					SMB2_LEASE_FLAG_BREAK_IN_PROGRESS_LE;
+ 			opinfo_put(m_opinfo);
++			alone = false;
+ 			goto out;
+ 		}
+ 	}
+@@ -1481,7 +1581,10 @@
+ 		goto op_break_not_needed;
+ 	}
+ 
+-	err = oplock_break(prev_opinfo, fp->f_ci, SMB2_OPLOCK_LEVEL_II, work);
++	/* The client hears only once that it has to wait */
++	err = oplock_break(prev_opinfo, fp->f_ci, SMB2_OPLOCK_LEVEL_II,
++			   told ? NULL : work, true);
++	told = true;
+ 	opinfo_put(prev_opinfo);
+ 	if (err == -ENOENT)
+ 		goto set_lev;
+@@ -1523,7 +1626,7 @@
+ 	 * lease_table first.
+ 	 */
+ 	opinfo->o_fp = fp;
+-	if (opinfo->is_lease) {
++	if (opinfo->is_lease && !new_lb) {
+ 		new_lb = alloc_lease_table(opinfo);
+ 		if (!new_lb) {
+ 			err = -ENOMEM;
+@@ -1532,7 +1635,13 @@
+ 	}
+ 
+ 	opinfo_count_inc(fp);
+-	opinfo_add(opinfo, fp);
++	if (!opinfo_add(opinfo, fp, alone)) {
++		opinfo_count_dec(fp);
++		req_op_level = wanted_level;
++		if (lctx)
++			lctx->req_state = wanted_state;
++		goto again;
++	}
+ 
+ 	if (opinfo->is_lease)
+ 		add_lease_global_list(opinfo, new_lb);
+@@ -1567,7 +1676,7 @@
+ 	}
+ 
+ 	brk_opinfo->open_trunc = is_trunc;
+-	oplock_break(brk_opinfo, fp->f_ci, SMB2_OPLOCK_LEVEL_II, work);
++	oplock_break(brk_opinfo, fp->f_ci, SMB2_OPLOCK_LEVEL_II, work, false);
+ 	opinfo_put(brk_opinfo);
+ }
+ 
+@@ -1701,7 +1810,7 @@
+ 		for (i = 0; i < 2 && opinfo_has_handle_caching(ent->opinfo) &&
+ 		     ent->opinfo->op_state != OPLOCK_CLOSING; i++) {
+ 			oplock_break(ent->opinfo, ci, SMB2_OPLOCK_LEVEL_II,
+-				     told ? NULL : work);
++				     told ? NULL : work, false);
+ 			told = true;
+ 		}
+ 		list_del(&ent->list);
 diff --git a/fs/smb/server/oplock.h b/fs/smb/server/oplock.h
 --- a/fs/smb/server/oplock.h
 +++ b/fs/smb/server/oplock.h
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,10 @@
  #include "smb_common.h"
  
  #define OPLOCK_WAIT_TIME	(35 * HZ)
++/* As long as the client is at work: it may have much to write before it answers */
++#define OPLOCK_WORK_TIME	(300 * HZ)
 +/* Then until the files of a client that has not answered are closed */
 +#define OPLOCK_END_TIME		(10 * HZ)
  
  /* Oplock states */
  #define OPLOCK_STATE_NONE	0x00
+@@ -61,6 +65,7 @@
+ 	int                     op_state;
+ 	spinlock_t		state_lock;
+ 	unsigned long		pending_break;
++	unsigned long		asked;		/* when the break was sent, or 0 */
+ 	u64			fid;
+ 	atomic_t		breaking_cnt;
+ 	atomic_t		refcount;
+@@ -80,12 +85,14 @@
+ 	__le32			new_state;
+ 	__le16			epoch;
+ 	char			lease_key[SMB2_LEASE_KEY_SIZE];
++	struct oplock_info	*opinfo;
+ };
+ 
+ struct oplock_break_info {
+ 	int level;
+ 	int open_trunc;
+ 	int fid;
++	struct oplock_info *opinfo;
+ };
+ 
+ int smb_grant_oplock(struct ksmbd_work *work, int req_op_level,
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -922,6 +922,13 @@
+ 	tcp_abort(TCP_TRANS(t)->sock->sk, ECONNABORTED);
+ }
+ 
++static u32 ksmbd_tcp_moved(struct ksmbd_transport *t)
++{
++	const struct tcp_sock *tp = tcp_sk(TCP_TRANS(t)->sock->sk);
++
++	return READ_ONCE(tp->rcv_nxt) + READ_ONCE(tp->snd_una);
++}
++
+ static void tcp_destroy_socket(struct socket *ksmbd_socket)
+ {
+ 	int ret;
+@@ -1197,4 +1204,5 @@
+ 	.shutdown	= ksmbd_tcp_shutdown,
+ 	.free_transport = ksmbd_tcp_free_transport,
+ 	.abort		= ksmbd_tcp_abort,
++	.moved		= ksmbd_tcp_moved,
+ };

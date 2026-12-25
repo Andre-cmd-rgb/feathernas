@@ -2527,7 +2527,7 @@ def whose_file(s):
         def __init__(self, user):
             super().__init__(n.ports[445], user, f"{PW}-{user}", "Family")
 
-        def begin(self, name, keeps=""):
+        def begin(self, name, keeps="", access=0x12019f, seconds=100):
             """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open"""
             name, more, at = name.encode("utf-16le"), b"", 0
             if keeps == "lease":
@@ -2536,12 +2536,12 @@ def whose_file(s):
                 at = 120 + len(name)
             level = {"": 0, "oplock": 9, "lease": 0xff}[keeps]
             long = len(name.decode("utf-16le").rstrip("\0").encode("utf-16le"))
-            self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, 0x12019f, 0x80, 7, 3, 0, 120, long, at, len(more)) + name + more)
-            status, a = self.answer(100)
+            self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, access, 0x80, 7, 3, 0, 120, long, at, len(more)) + name + more)
+            status, a = self.answer(seconds)
             while status == smb_raw.PENDING:
-                status, a = self.answer(100)
-            check(status == 0 and a["Data"][2] == level, f"open: {status:#x}, asked for {level}, has {a['Data'][2]}")
-            self.file, self.rest = a["Data"][64:80], b""
+                status, a = self.answer(seconds)
+            check(status == 0, f"open: {status:#x}")
+            self.file, self.rest, self.asked, self.has = a["Data"][64:80], b"", None, a["Data"][2]
 
         def write(self, i, letter, only=None):
             """Block i. only: just so many bytes of the request, finish() sends the others"""
@@ -2561,8 +2561,16 @@ def whose_file(s):
         def done(self):
             status, a = self.answer(30)
             while a["MessageID"] == 0xffffffffffffffff or status == smb_raw.PENDING:  # it is asked to give the file back, and does not hear it
+                self.asked = a["Data"] if a["Command"] == s3.SMB2_OPLOCK_BREAK else self.asked
                 status, a = self.answer(30)
             return status
+
+        def gives_back(self):
+            """The answer to that question"""
+            if self.asked[:2] == b"\x2c\0":  # a lease: its key, and what may be kept
+                self.send(s3.SMB2_OPLOCK_BREAK, struct.pack("<HHI16sIQ", 36, 0, 0, self.asked[8:24], struct.unpack("<I", self.asked[28:32])[0], 0))
+            else:
+                self.send(s3.SMB2_OPLOCK_BREAK, struct.pack("<HBBI16s", 24, 1, 0, 0, self.file))
 
         def finish(self):
             self.sock.sendall(self.rest)
@@ -2573,6 +2581,7 @@ def whose_file(s):
         name = f"{keeps}-{half}.bin"
         a, b = Writer("marc"), Writer("anna")
         a.begin(name, keeps)
+        check(a.has == {"oplock": 9, "lease": 0xff}[keeps], f"A does not have the file for itself: {a.has}")
         for i in range(4):
             check(a.write(i, b"A") == 0, "A cannot write")
         if half:
@@ -2600,6 +2609,82 @@ def whose_file(s):
         note("Two write one file, and A stands still", said)
         check(has == "B" * 8 and not isinstance(wrote[0], int), f"both were told that all is well, or the file is mixed: {[x[0] for x in got]}")
         check(took < (12 if half else 50) * emu.SLOW, f"B waits too long: {said}")
+
+    # And whoever is at work keeps the connection, however long that takes
+    def much_to_write():
+        """A writes back what it has kept, for 55 s, and answers after that. B only wants to read"""
+        a, b, n_ = Writer("marc"), Writer("anna"), 138
+        a.begin("much.bin", "lease")
+        for i in range(4):
+            check(a.write(i, b"A") == 0, "A cannot write")
+        with ThreadPoolExecutor(1) as aside:
+            t = time.monotonic()
+            opens = aside.submit(b.begin, "much.bin", access=0x120089)
+            for i in range(4, n_):
+                check(a.write(i, b"A") == 0, f"A cannot write block {i}")
+                time.sleep(max(0, t + i * 0.4 - time.monotonic()))
+            check(a.asked and not opens.done(), "B has the file already, or A was not asked")
+            a.gives_back()
+            opens.result()
+            took = time.monotonic() - t
+        a.c.close_session()
+        b.c.close_session()
+        size = int(n.sh("stat -c %s /srv/data/Family/much.bin"))
+        check(size == n_ * block and took > 50, f"{size} of {n_ * block} bytes, after {took:.0f} s")
+        note("Two and one file, and A is at work", f"A writes for {took:.0f} s before it answers, all of it arrives, B may read then")
+
+    def much_to_read():
+        """A gets 27 MB of one file, slowly, and has another one for itself. B wants that one"""
+        a, b, asks = Writer("marc"), Writer("anna"), 440
+        a.c._NetBIOSSession._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 << 10)
+        for _ in range(asks // 9 + 5):  # for the credits
+            a.send(s3.SMB2_ECHO, struct.pack("<HH", 4, 0))
+            a.answer()
+        a.begin("large.bin", access=0x120089)
+        large = a.file
+        a.begin("second.bin", "oplock")
+        for i in range(asks):
+            a.send(s3.SMB2_READ, struct.pack("<HBBIQ16sIIIIHHB", 49, 0, 0, block, i * block, large, 0, 0, 0, 0, 0, 0, 0))
+        with ThreadPoolExecutor(1) as aside:
+            t = time.monotonic()
+            opens, got = aside.submit(b.begin, "second.bin"), 0
+            while got < asks:
+                status, x = a.answer(30)
+                if x["Command"] == s3.SMB2_OPLOCK_BREAK:
+                    a.asked = x["Data"]
+                    a.gives_back()
+                elif x["Command"] == s3.SMB2_READ:
+                    check(status == 0 and len(x["Data"]) == 16 + block, f"answer {got}: {status:#x}")
+                    got += 1
+                time.sleep(max(0, t + got * 0.14 - time.monotonic()))
+            took = time.monotonic() - t
+            opens.result()
+        a.c.close_session()
+        b.c.close_session()
+        note("Two and one file, and A is at work", f"A reads another one for {took:.0f} s, and gets all of it")
+
+    def two_wait():
+        """A stands still. B and C both want the file for themselves. One after the other"""
+        a, others = Writer("marc"), [Writer("anna"), Writer("anna")]
+        a.begin("three.bin", "oplock")
+        times = []
+
+        def one(w):
+            w.begin("three.bin", "oplock")
+            began, alone = time.monotonic(), w.has == 9
+            check(w.write(0, b"B") == 0, "cannot write")
+            time.sleep(3)
+            w.c.close_session()
+            times.append((began, time.monotonic(), alone))
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(one, others))
+        times.sort()
+        check(times[0][2] and (times[1][0] >= times[0][1] - 0.5), f"both have the file for themselves at the same time: {times}")
+        note("Two who wait for one file", f"the second one gets it {times[1][0] - times[0][0]:.0f} s after the first")
+    n.sh("dd if=/dev/zero of=/srv/data/Family/large.bin bs=1M count=28 2> /dev/null; chown feather-files:feather-files /srv/data/Family/large.bin")
+    with ThreadPoolExecutor(3) as pool:
+        for x in [pool.submit(f) for f in (much_to_write, much_to_read, two_wait)]:
+            x.result()
 
     # All eight places of one address are taken by such PCs. A new connection takes one of them, and the others go on
     check(n.wait(lambda: n.ssh("netstat -tn | grep ':445 ' | grep -c ESTABLISHED") == "0", 60, 1), "connections are left")
