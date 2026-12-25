@@ -62,7 +62,7 @@ async function test() {
 	key('ArrowDown'); key('ArrowDown'); ok(picked() === 'Photos', 'arrows'); key('Enter'); await wait(300);
 	ok(location.hash === '#folders/Photos' && $('h1').textContent === 'Photos' && document.activeElement === $('#files'), 'Enter opens, the keyboard stays in the list');
 	ok(names().join() === '2026,Private,a9.jpg,a10.jpg,b.jpg,Recycle bin', 'folders first, numbers in their order, the bin last', names());
-	if (!small) ok(/Same as Photos/.test(at('2026').textContent) && /Only robin/.test(at('Private').textContent), 'who can use a folder');
+	if (!small) ok(!/Same as/.test($('.list').textContent) && /Only robin/.test(at('Private').textContent), 'who can use a folder');
 	if (!phone) {
 		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a10.jpg,b.jpg,a9.jpg', 'a press on a column sorts, the largest first', names());
 		$('[aria-label^="Sort by size"]').click(); ok(names().slice(2, 5).join() === 'a9.jpg,b.jpg,a10.jpg', 'and the other way round'); $('[aria-label^="Sort by name"]').click();
@@ -114,13 +114,13 @@ async function test() {
 	rights['Photos/2026'] = { own: true, from: '2026', access: { dad: 'none', robin: 'write' }, shut: {}, rules: { dad: 'none', robin: 'write' }, unknown: 0 };
 	tree['Photos/2026'].unshift(['d', 'For dad', T0, 0, { own: true, from: '2026/For dad', access: { dad: 'none', robin: 'write' }, shut: { dad: '2026' }, rules: { dad: 'write', robin: 'write' }, unknown: 0 }], ['d', 'Old', T0, 0, { own: true, from: '2026/Old', access: { dad: 'none', robin: 'none' }, shut: {}, rules: { dad: 'none', robin: 'none' }, unknown: 2 }], ['d', 'Plain', T0, 0]);
 	sent.length = 0; await go('folders/Photos/2026'); await wait(200);
-	if (!small) ok(/Same as 2026/.test(at('Plain').textContent) && /Nobody/.test(at('Old').textContent), 'the line says whose rules count', [at('Plain').textContent, at('Old').textContent]);
+	if (!small) { press('Plain'); await wait(50); ok(/Same as 2026/.test($('.side').textContent) && !/Same/.test(at('Plain').textContent) && /Nobody/.test(at('Old').textContent), 'the panel says whose rules count, the list only what is different', [$('.side').textContent, at('Old').textContent]); }
 	press('For dad'); await menu('For dad', 'Who can use it');
 	ok(/No access, because 2026 is closed\. Here:Can change/.test($('dialog').textContent), 'closed above is closed below. The window says why, and what is stored here', $('dialog').textContent);
 	all('dialog .pick')[1].set('read'); by('Save').click(); await wait(200); ok(sent.join() === 'folder access Photos 2026/For dad dad=write robin=read', 'what is stored for dad stays', sent);
 	press('Old'); await menu('Old', 'Who can use it'); ok(/Nobody\. Choose again who may use it/.test($('dialog').textContent), 'rules for people who are gone'); key('Escape'); await wait(50);
 	press('Plain'); await menu('Plain', 'Who can use it'); ok(/No access, because 2026 is closed\.No access/.test($('dialog').textContent), 'also without rules of its own', $('dialog').textContent); key('Escape'); await wait(50);
-	nas.state.conf.can_rules = false; nas.live.rev += 'x'; await wait(2500); press('Plain'); await menu('Plain'); ok(!by('Who can use it') && !/Same as/.test($('.list').textContent), 'a system without such rules does not offer them'); key('Escape');
+	nas.state.conf.can_rules = false; nas.live.rev += 'x'; await wait(2500); press('Plain'); await menu('Plain'); ok(!by('Who can use it') && !/Same as/.test($('.side').textContent), 'a system without such rules does not offer them'); key('Escape');
 	nas.state.conf.can_rules = true; nas.live.rev += 'x'; await wait(2500); await go('folders/Photos'); await wait(200);
 
 	// Uploads
