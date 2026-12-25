@@ -947,6 +947,38 @@ def path_too_long_for_the_bin():
 
 
 @test
+def a_number_is_noted():
+    """"Own (2)" for files from Own is not the same as "Own (2)" for files from a folder that has this name"""
+    a = P.anna
+    noted = lambda d: srv(f"getfattr --absolute-names --only-values -n trusted.feather-number '{R}/Unix/{BIN}/{d}' 2> /dev/null", check=False)
+
+    def delete(place, name, mode):
+        srv(f"mkdir -p '{R}/Unix/{place}' && chown --reference={R}/Unix '{R}/Unix/{place}' && chmod {mode} '{R}/Unix/{place}'")
+        a.write("Unix", f"{place}/{name}", name.encode())
+        a.delete("Unix", f"{place}/{name}")
+    delete("Own", "1", 2775)
+    delete("Own", "2", 2770)
+    # The same rights as that one, but another place
+    delete("Own (2)", "3", 2770)
+    delete("Own", "4", 2770)
+    delete("Own (2)", "5", 2770)
+    delete("Own", "6", 2775)
+    got = files(f"{R}/Unix/{BIN}")
+    eq(got, {"Own/1": "1", "Own/6": "6", "Own (2)/2": "2", "Own (2)/4": "4", "Own (2) (2)/3": "3", "Own (2) (2)/5": "5"})
+    eq([noted(d) for d in ("Own", "Own (2)", "Own (2) (2)")], ["", "1", "1"])
+    # Real first, then one that needs a number
+    clean("Unix")
+    delete("Own (2)", "1", 2770)
+    delete("Own", "2", 2775)
+    delete("Own", "3", 2770)
+    eq(files(f"{R}/Unix/{BIN}"), {"Own (2)/1": "1", "Own/2": "2", "Own (3)/3": "3"})
+    eq([noted(d) for d in ("Own", "Own (2)", "Own (3)")], ["", "", "1"])
+    # Nobody can see or make up the note
+    got = a.query_ea("Unix", "Own") if hasattr(a, "query_ea") else b""
+    assert b"feather" not in got
+
+
+@test
 def private_folder_stays_private():
     a = P.anna
     a.mkdir("Unix", "p")

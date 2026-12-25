@@ -194,6 +194,22 @@ impl NasFiles {
         Ok(v)
     }
 
+    /// The same things with the places where they really were, and whether that is certain
+    fn homes(&self, p: &Portion) -> Res<(Portion, bool)> {
+        let mut all = vec![];
+        let ask = Ask { names: p.names.iter().map(|n| n[0].clone()).collect(), ..question(Word::Home, &Spot::new(&p.share, &p.now)) };
+        self.ask(&ask, None, &mut |_, s| {
+            if let Say::Entry(f) = s {
+                all.push(f);
+            }
+            true
+        })?;
+        let mut all = all.into_iter();
+        let first = all.next().ok_or(AWAY)?;
+        let names = p.names.iter().zip(all).map(|(n, f)| [n[0].clone(), f.name, vec![]]).collect();
+        Ok((Portion { share: p.share.clone(), now: p.now.clone(), before: first.name, names }, !first.dir))
+    }
+
     fn space(&self, at: &Spot) -> Option<(u64, u64)> {
 
         let b = self.simple(&question(Word::Free, at)).ok()?;
@@ -259,9 +275,9 @@ impl Store for NasFiles {
         }
         self.ask(&question(Word::Deleted, &Spot::new(share, b"")), None, &mut |_, s| match s {
             // Somebody who was removed has no name any more, and nobody else ever gets the number
-            Say::Entry(f) => {
+            Say::Entry(mut f) => {
                 let who = k.people.iter().find(|p| p.1 == f.who).map(|p| p.0.clone());
-                each(Some(Entry { who, ..entry(f) }))
+                each(Some(Entry { who, home: std::mem::take(&mut f.home), ..entry(f) }))
             }
             _ => each(None),
         })?;
@@ -336,7 +352,15 @@ impl Store for NasFiles {
     }
 
     fn restore(&self, me: &str, p: &Portion, sure: bool) -> Res<Report> {
+        // Undo knows where everything was, and has its number on the disk
+        let found = if p.names.iter().all(|n| n[2].is_empty()) { Some(self.homes(p)?) } else { None };
+        let (p, certain) = found.as_ref().map_or((p, true), |f| (&f.0, f.1));
         let (k, home) = (self.known(&p.share), Spot::new(&p.share, &p.before));
+        if !certain && !sure {
+            let place = String::from_utf8_lossy(&[p.share.as_bytes(), &p.before].join(&b'/')).trim_end_matches('/').to_string();
+            let ask = format!("It is not certain where this was. The number may have come from the recycle bin, because the folder without it had other rules. It would go to {place}, and other people may be able to open it there. Put it there?");
+            return Ok(Report { left: p.names.iter().map(|n| (n[0].clone(), "It is still in the recycle bin.".into())).collect(), ask: Some(ask), ..Report::default() });
+        }
         // The folder may be gone. Then the rules of the nearest one above count
         let mut near = home.clone();
         while !near.path.is_empty() && self.look(&near).is_err() {
@@ -353,7 +377,10 @@ impl Store for NasFiles {
         }
         let names = std::iter::once(&p.before).chain(p.names.iter().flatten()).cloned().collect();
         let ask = Ask { flag: sure as u8, names, ..question(Word::Restore, &Spot::new(&p.share, &p.now)) };
-        let mut report = Report::default();
+        let mut report = Report { place: [p.share.as_bytes(), &p.before].join(&b'/'), ..Report::default() };
+        while report.place.last() == Some(&b'/') {
+            report.place.pop();
+        }
         self.ask_to_the_end(&ask, &mut |s| report.take(s), &mut |_| true)?;
         Ok(report)
     }

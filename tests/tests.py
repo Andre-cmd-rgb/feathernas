@@ -864,6 +864,20 @@ def files_on_the_page(s, n, b):
     there = deleted()
     check(there["Mine/doc"][4:] == [] and there["Mine/new"][4:] == ["robin"], f"with and without a name: {there}")
     ask("del", "", "Mine", how="gone")
+    # The rules of a folder change while something of it is in the bin. What is deleted after that has another place there, by the page and by
+    # Windows, and still comes back to where it was. A folder that really has such a name has a third place
+    n.smb("mkdir Own; put src.bin Own/1; put src.bin Own/2; put src.bin Own/3", **share)
+    n.sh("/usr/lib/feather/feather-ctl folder access 'Our photos' Own robin=write")
+    n.smb("del Own/1", **share)
+    n.sh("/usr/lib/feather/feather-ctl folder same 'Our photos' Own")
+    n.smb("del Own/2; mkdir \"Own (2)\"; put src.bin \"Own (2)/4\"; del \"Own (2)/4\"", **share)
+    ask("del", "Own", "3", how="bin")
+    there = {p: x[5:] for p, x in deleted().items() if p.startswith("Own")}
+    check(there == {"Own/1": [], "Own (2)/2": ["Our photos/Own/2"], "Own (2)/3": ["Our photos/Own/3"], "Own (2) (2)/4": ["Our photos/Own (2)/4"]}, f"places in the bin: {there}")
+    thing("back", "Own (2)/2", "Own (2)/3", "Own (2) (2)/4")
+    check(set(names("Own")) == {"2", "3"} and set(names("Own (2)")) == {"4"}, f"back in the wrong place: {names('Own')} {names('Own (2)')}")
+    ask("del", "", "Own", "Own (2)", how="gone")
+    n.sh(f"rm -r '{base}/Recycle bin/Own'")  # it has rules, so the page would ask before it goes for good
 
     # More than 2 GB, which a program with 32 bits only can open if it says so
     n.sh(f"dd if=/dev/zero of='{base}/large' bs=1 count=0 seek=2500M 2> /dev/null; printf end >> '{base}/large'; chown feather-files:feather-files '{base}/large'")

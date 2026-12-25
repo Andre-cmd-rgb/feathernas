@@ -30,6 +30,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NAME: &CStr = c"trusted.feather";
+/// On a folder in the bin whose name got a number there. `Own (2)` without it is for things from a folder that really has this name
+const NUMBERED: &CStr = c"trusted.feather-number";
 const SIZE: usize = 12;
 /// So long can a disk need between the note and the move. In that time nobody starts an older version
 const TOGETHER: i64 = 100;
@@ -157,6 +159,29 @@ pub fn set(d: &impl AsRawFd, name: &[u8], m: Option<Mark>) -> io::Result<()> {
     if m.is_none() && e.raw_os_error() == Some(libc::ENODATA) { Ok(()) } else { Err(e) }
 }
 
+/// `None`: this file system cannot say it
+fn get_number(d: &impl AsRawFd, name: &[u8]) -> Option<bool> {
+    let p = place(d, name).ok()?;
+    // SAFETY: as above. Without room for the answer it only says how long it is.
+    let n = unsafe { libc::lgetxattr(p.as_ptr(), NUMBERED.as_ptr(), std::ptr::null_mut(), 0) };
+    if n >= 0 {
+        return Some(true);
+    }
+    (io::Error::last_os_error().raw_os_error() == Some(libc::ENODATA)).then_some(false)
+}
+
+fn set_number(d: &impl AsRawFd, name: &[u8], yes: bool) -> bool {
+    let Ok(p) = place(d, name) else { return false };
+    // SAFETY: as above.
+    unsafe {
+        if yes {
+            libc::lsetxattr(p.as_ptr(), NUMBERED.as_ptr(), b"1".as_ptr().cast(), 1, 0) == 0
+        } else {
+            libc::lremovexattr(p.as_ptr(), NUMBERED.as_ptr()) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ENODATA)
+        }
+    }
+}
+
 // --- The small process ----------------------------------------------------------------------------
 
 /// Question: number(u32) length(u32), then with the open folder: word(u8) mark(12 bytes) and names, each with a zero byte behind it.
@@ -164,6 +189,10 @@ pub fn set(d: &impl AsRawFd, name: &[u8], m: Option<Mark>) -> io::Result<()> {
 const GET: u8 = 0;
 const SET: u8 = 1;
 const CLEAR: u8 = 2;
+/// The same for the note that a name has got a number. In the answer `who` is 1 for yes, 2 for no and 0 if nobody knows it
+const NUMBER: u8 = 3;
+const SET_NUMBER: u8 = 4;
+const CLEAR_NUMBER: u8 = 5;
 /// Names in one question. All of them together fit into the buffer of a socket, so nobody waits for the other
 const MANY: usize = 200;
 const MOST: usize = 64 * 1024;
@@ -178,6 +207,7 @@ struct Link {
 }
 
 static GONE: AtomicBool = AtomicBool::new(false);
+static HELPER: AtomicBool = AtomicBool::new(false);
 
 /// The process has ended, although it works here. Only the start of the file helper can start another one
 pub fn is_gone() -> bool {
@@ -192,6 +222,7 @@ fn is_late(e: &io::Error) -> bool {
 
 /// Starts it. Before the file helper gives its own rights away
 pub fn start(env: &crate::env::Env) -> io::Result<()> {
+    HELPER.store(true, Relaxed);
     let (mine, theirs) = UnixStream::pair()?;
     let mut c = Command::new("/proc/self/exe");
     // The name that a list of processes shows
@@ -234,14 +265,7 @@ fn one(s: &mut UnixStream) -> io::Result<bool> {
     if let (Some(dir), Some((mark, names))) = (dir, b.split_at_checked(SIZE + 1)) {
         let mark_ = Mark::from(&mark[1..]).unwrap_or_default();
         for n in names.split(|b| *b == 0).take(names.iter().filter(|b| **b == 0).count()) {
-            let m = match mark[0] {
-                GET => get(&dir, n),
-                SET => set(&dir, n, Some(mark_)).ok().map(|()| mark_),
-                _ => {
-                    let _ = set(&dir, n, None);
-                    None
-                }
-            };
+            let m = one_name(&dir, mark[0], mark_, n);
             out.extend(m.unwrap_or_default().bytes());
         }
     }
@@ -249,6 +273,18 @@ fn one(s: &mut UnixStream) -> io::Result<bool> {
     out[4..8].copy_from_slice(&len.to_be_bytes());
     s.write_all(&out)?;
     Ok(true)
+}
+
+fn one_name(d: &impl AsRawFd, word: u8, m: Mark, n: &[u8]) -> Option<Mark> {
+    let say = |yes: bool| Mark { who: if yes { 1 } else { 2 }, ..Mark::default() };
+    match word {
+        GET => get(d, n),
+        SET => set(d, n, Some(m)).ok().map(|()| m),
+        CLEAR => set(d, n, None).ok().and(None),
+        NUMBER => get_number(d, n).map(say),
+        SET_NUMBER | CLEAR_NUMBER => set_number(d, n, word == SET_NUMBER).then(|| say(word == SET_NUMBER)),
+        _ => None,
+    }
 }
 
 impl Link {
@@ -278,15 +314,12 @@ impl Link {
 
 fn ask(d: &Dir, word: u8, m: Mark, names: &[&[u8]]) -> Vec<Option<Mark>> {
     let Some(link) = LINK.get() else {
+        // Without the right for it, every folder looks as if it had no note
+        if word == NUMBER && kernel::my_uid() != 0 {
+            return vec![None; names.len()];
+        }
         // A test, or a program that has the right itself
-        return names
-            .iter()
-            .map(|n| match word {
-                GET => get(d, n),
-                SET => set(d, n, Some(m)).ok().map(|()| m),
-                _ => set(d, n, None).ok().and(None),
-            })
-            .collect();
+        return names.iter().map(|n| one_name(d, word, m, n)).collect();
     };
     let mut link = link.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = vec![];
@@ -325,6 +358,21 @@ pub fn put(d: &Dir, name: &[u8], who: u32) {
 /// For the file helper: it was not deleted, or is back
 pub fn clear(d: &Dir, name: &[u8]) {
     ask(d, CLEAR, Mark::default(), &[name]);
+}
+
+/// Whether the name of a folder in the bin got a number there. `None`: nobody knows it
+pub fn is_numbered(d: &Dir, name: &[u8]) -> Option<bool> {
+    ask(d, NUMBER, Mark::default(), &[name])[0].map(|m| m.who == 1)
+}
+
+/// Returns whether it is noted now
+pub fn number(d: &Dir, name: &[u8], yes: bool) -> bool {
+    ask(d, if yes { SET_NUMBER } else { CLEAR_NUMBER }, Mark::default(), &[name])[0].is_some()
+}
+
+/// This is the file helper of the NAS, so if a note cannot be written, root can be asked to do the work
+pub fn is_helper() -> bool {
+    HELPER.load(Relaxed)
 }
 
 #[cfg(test)]

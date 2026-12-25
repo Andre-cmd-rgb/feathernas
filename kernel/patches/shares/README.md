@@ -3,10 +3,10 @@
 What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
 21 to 23 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-23 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. The first 21 also apply together with
-`dataplane` and `crypto`, every order gives the same source. Patches 22 and 23 need `dataplane` before them. ksmbd-tools stays as it is.
+24 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. All but 22 and 23 also apply together
+with `dataplane` and `crypto`, every order gives the same source. Patches 22 and 23 need `dataplane` before them. ksmbd-tools stays as it is.
 Reviewed and tested in the emulator on 24 December 2026, also with a real Windows 11 as the client. The recycle bin and the rules have been used on the
-real NAS since. Patches 18 to 23 are newer: they have seen neither the NAS nor a real Windows yet.
+real NAS since. Patches 18 to 24 are newer: they have seen neither the NAS nor a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
 source of 24 December 2026 nor a web search shows any work on it.
@@ -18,12 +18,32 @@ source of 24 December 2026 nor a web search shows any work on it.
 | On | the share has a real folder `Recycle bin` at its root. No setting, works at once |
 | Off for all | `echo N > /sys/module/ksmbd/parameters/recycle_bin` |
 | Where files go | `Recycle bin/<same path>`, then `name (2).ext`, `name (3).ext`, also if the name differs only in case |
-| Delete in the bin | final |
+| Who sees it | only the page, in one list for all shares (patch 19). Without the page everybody who may open the share |
+| Delete in a bin that clients see | final |
 | Time of deletion | ctime of the file |
+| Who it was | attribute `trusted.feather` of the file (patch 20), see below |
 
 The folder must have the same owner and mode as the share, `share bin NAME on` in the web helper does that.
-Nobody can delete or rename the folder itself over the network, so the bin cannot be lost by accident.
-In Explorer, "delete" on the folder empties it, the folder itself stays (tried with Windows 11).
+
+**Clients do not see a bin that the page can show.** `feather-ctl` gives it the attribute `trusted.feather-hidden`, and patch 19 hides a folder with
+exactly this name and this attribute at the root of a share. It is in no list, and every path into it is "not found", in any upper and lower
+case and also for somebody who has rights there. It makes no difference whether there is something at that path. The name is taken then,
+also in other letters: making something with it or renaming to it is "access denied". Restoring and deleting for good is only on the page. ksmbd
+gives out no short names of its own (`RECYCL~1`) that would lead there, and it answers no requests to watch a folder (`CHANGE_NOTIFY`), so no
+names get out that way either.
+A folder `RECYCLE BIN` in other letters that is there already is a folder like any other, for clients and on the page.
+**A bin without the attribute is a folder for clients**, as before patch 19: they can open it, take things out and delete them for good. That is the case in shares
+that somebody has set up by hand outside of the data disks. The page does not show their bins.
+On the disk nothing else is different. An older version shows the same bin as a folder again.
+If a share lies inside another one, its bin is a folder like any other in the outer one. The page does not make such shares.
+
+**Who has deleted something** is noted on the file just before it is moved, as three numbers of 32 bits, the highest byte first: the number of
+the person (the supplementary group with the highest number, see [rules.md](rules.md)), the time of the deletion, and when this was written. Only
+root can read or write such an attribute, so nobody can make one up from a PC, and a copy does not have it. A name is never a guess: if the note
+cannot be written, for example without any room on the disk, the file is deleted all the same and has none, also no old one. The same if
+the file has a second name somewhere. A name does not count either if the file was changed at another time than the note says, for example because an
+older version has deleted it again, or if two notes contradict each other because the clock was behind. The web helper writes the same for what is deleted on the page, on a whole folder only once.
+`web/feather-ctl/src/marks.rs` has all the rules.
 
 ## Every way to delete
 
@@ -36,7 +56,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | Overwrite, replace by copying, cut to zero | **not a delete.** The old content is gone, as with a local disk in Windows |
 | Delete a named stream | only the stream is gone |
 | Client loses the connection | files that were marked are moved |
-| Somebody drags a folder into the bin | it is moved as a whole. The files in it keep their old ctime, so whoever empties the bin by age has to look at the folder as well |
+| A whole folder is deleted on the page | it is moved as a whole. The files in it keep their old ctime, so whoever empties the bin by age has to look at the folder as well |
 
 ## When it does not simply work
 
@@ -44,13 +64,15 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
   "access denied" and the file stays. The check is made when the client asks. If it goes wrong later, at the last
   close, the client cannot be told any more: the file stays and there is a line in the kernel log.
 - **Disk full**: a move needs no space for the data. If there is no room for the folders, files go into the bin
-  itself. Deleting never destroys a file to make room. **To get space back, delete in the bin**, that always
+  itself. Deleting never destroys a file to make room. **To get space back, empty the bin** on the page, that always
   works. If the folders cannot be made and the bin is open to more people than the old folder, the client gets "disk full".
-- **Two people delete the same file at once**: the second delete does nothing. What counts is whether the file was
-  *opened* in the bin, not where it is a moment later.
+- **Two people delete the same file at once**: the second delete does nothing. What counts is whether the file was *opened* in the bin,
+  not where it is a moment later.
+- **A file is open while the page deletes it**: the client can go on with it. If it asks for the name, it gets the one from before.
 - **Private folders**: a folder in the bin gets owner, mode, POSIX and Windows ACLs of the original. A folder with
   the same name but other rights is not used, `name (2)` is made instead. So nobody sees more than before, even
-  if they put a folder there on purpose.
+  if they put a folder there on purpose. Such a folder has the attribute `trusted.feather-number` (patch 21), and only then it is used
+  for files from `name`. One without it is for files from a folder that really is called `name (2)`. The page needs that for "Put back".
 - **Symlinks** are never followed. If `Recycle bin` is one, the share has no bin.
 - **Names** are cut to 255 bytes, never inside a character. A path that would get too long with the name of the bin
   goes into the bin itself.
@@ -74,7 +96,7 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
   bin (patch 13). Windows does not even send their last data.
 - In a very busy moment (somebody deletes a file that somebody else is just replacing, while a third person moves
   the folder out of the bin) a file can end up there with two names. Both are complete.
-- Explorer cannot open paths of more than 260 characters. `Recycle bin\` adds 12.
+- The free space that Windows shows is right: what is in the bin still needs its room.
 - The web helper does not go deeper than 100 folders. The kernel has no such limit.
 
 ## The patches
@@ -97,6 +119,9 @@ In Explorer, "delete" on the folder empties it, the folder itself stays (tried w
 | 16 | new rules also count for what is under way: open files, files that are marked to be deleted | new |
 | 17 | the Security tab of Windows does nothing in shares with `force user`, instead of closing files to everybody | new |
 | 18 | the connections of one person can be ended, and nobody else notices | new |
+| 19 | the server can hide the recycle bin from clients | new |
+| 20 | a deleted file says who has deleted it, and when | new |
+| 21 | a folder in the bin whose name got a number says so | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new

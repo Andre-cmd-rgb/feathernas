@@ -258,7 +258,7 @@ try:
     p.until("/moved to the recycle bin/.test(T.toast())")
     ok(go(":bin") and p.js("T.rows()")[0] == "Pictures/2026/film.mp4" and "film.mp4" in p.js("document.querySelector('#files').innerText"), "the recycle bin, what was deleted last comes first", p.js("[F.wrong, T.rows().slice(0, 5)]"))
     p.js("T.clear(); T.pick('film.mp4'); T.by('Put back').click(); return 1")
-    ok(p.until("/is back where it was/.test(T.toast())") and open(disk("2026", "film.mp4"), "rb").read() == big, "Put back", p.js("T.toast()"))
+    ok(p.until("/is back in /.test(T.toast())") and open(disk("2026", "film.mp4"), "rb").read() == big, "Put back", p.js("T.toast()"))
     p.until("!F.wait && !T.rows().includes('Pictures/2026/film.mp4')")
     p.js("F.pick = new Set(T.rows().filter(n => n.startsWith('Pictures/2026/'))); document.querySelector('#files').focus(); T.clear(); T.key('Delete'); return 1")
     ok(p.until("!!T.by('Delete')") and os.path.exists(disk("Recycle bin", "2026")), "for good only after a question")

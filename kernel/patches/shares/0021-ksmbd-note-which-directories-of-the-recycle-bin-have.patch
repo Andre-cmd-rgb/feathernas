@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Fri, 25 Dec 2026 15:26:12 +0000
+Subject: [PATCH] ksmbd: note which directories of the recycle bin have a
+ number
+
+A directory in the bin is only used for files from a place with the same
+access rights. If the rights of "Docs" change, the next files go to
+"Docs (2)". Later, nobody can tell that from the place of files which
+were deleted in a directory that really is called "Docs (2)". So whoever
+puts a file back gets a new directory next to the right one, and files
+from both can end up in one place.
+
+Give a directory whose name got a number a trusted attribute, and use a
+directory only if it is of the kind that is looked for.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ Documentation/filesystems/smb/ksmbd.rst |  4 +++
+ fs/smb/server/recycle.c                 | 38 +++++++++++++++++++++----
+ 2 files changed, 37 insertions(+), 5 deletions(-)
+
+diff --git a/Documentation/filesystems/smb/ksmbd.rst b/Documentation/filesystems/smb/ksmbd.rst
+index 704b19c1f..56d997c7f 100644
+--- a/Documentation/filesystems/smb/ksmbd.rst
++++ b/Documentation/filesystems/smb/ksmbd.rst
+@@ -82,6 +82,10 @@ script can remove the files that were deleted a certain time ago.
+   this user with the highest number, the others the time in seconds since 1970.
+   There is none if the user has no such group, if the file has other names, or
+   if there is no space.  Clients cannot see or write it.
++* If the directory of the file has other access rights than the one with the same
++  name in the bin, the file goes to ``name (2)``.  Such a directory gets the
++  attribute ``trusted.feather-number``, so that nobody takes it for the place of
++  files from a directory that really has this name.
+ * A file that is new and was made with FILE_DELETE_ON_CLOSE is a temporary file,
+   like the lock file of a word processor, and is really deleted, unless it has
+   been renamed.
+diff --git a/fs/smb/server/recycle.c b/fs/smb/server/recycle.c
+index aa3180f62..da8e0bbf4 100644
+--- a/fs/smb/server/recycle.c
++++ b/fs/smb/server/recycle.c
+@@ -40,6 +40,9 @@
+ /* Who has deleted a file, see struct recycle_mark */
+ #define RECYCLE_MARK		XATTR_TRUSTED_PREFIX "feather"
+ 
++/* On a directory whose name got a number here, see recycle_fits() */
++#define RECYCLE_NUMBERED	XATTR_TRUSTED_PREFIX "feather-number"
++
+ /* What follows the last dot is kept as the extension up to this length */
+ #define RECYCLE_EXT_MAX		16
+ 
+@@ -677,10 +680,31 @@ static int recycle_copy_access(struct recycle_ctx *ctx, struct dentry *to,
+  * Make the directory @new in the locked directory @dir, with the permissions
+  * of @like.  Nobody else can use it until they are set.
+  */
++/*
++ * "Docs (2)" in the bin is either for files from a directory "Docs (2)", or for
++ * those from "Docs", because the first "Docs" in the bin has other access
++ * rights.  Nobody could tell later where to put a file back if both used the
++ * same one.  So the second kind has an attribute, and @dir only fits if it is
++ * of the kind that is looked for.
++ */
++static bool recycle_fits(struct recycle_ctx *ctx, struct dentry *dir,
++			 bool numbered)
++{
++	ssize_t len;
++
++	scoped_with_kernel_creds()
++		len = vfs_getxattr(ctx->idmap, dir, RECYCLE_NUMBERED, NULL, 0);
++	if (len == -EOPNOTSUPP)
++		return true;
++	return numbered ? len >= 0 : len == -ENODATA;
++}
++
++/* Called with kernel credentials */
+ static struct dentry *recycle_mkdir(struct recycle_ctx *ctx, struct dentry *dir,
+-				    struct dentry *new, struct dentry *like)
++				    struct dentry *new, struct dentry *like,
++				    bool numbered)
+ {
+-	int err;
++	int err = 0;
+ 
+ 	new = vfs_mkdir(ctx->idmap, d_inode(dir), new, 0700);
+ 	if (IS_ERR(new))
+@@ -690,7 +714,10 @@ static struct dentry *recycle_mkdir(struct recycle_ctx *ctx, struct dentry *dir,
+ 		return ERR_PTR(-ENOENT);
+ 	}
+ 
+-	err = recycle_copy_access(ctx, new, like);
++	if (numbered)
++		err = vfs_setxattr(ctx->idmap, new, RECYCLE_NUMBERED, "1", 1, 0);
++	if (!err || err == -EOPNOTSUPP)
++		err = recycle_copy_access(ctx, new, like);
+ 	/* Start again if they have changed, and fail if they do not stick */
+ 	if (!err && !recycle_same_access(ctx, new, like))
+ 		err = -ESTALE;
+@@ -741,12 +768,13 @@ static struct dentry *recycle_subdir(struct recycle_ctx *ctx,
+ 		if (d_is_negative(sub)) {
+ 			/* The owner may be somebody else, so do it as root */
+ 			scoped_with_kernel_creds()
+-				sub = recycle_mkdir(ctx, dir, sub, like);
++				sub = recycle_mkdir(ctx, dir, sub, like, n > 1);
+ 			created = !IS_ERR(sub);
+ 			break;
+ 		}
+ 		if (d_is_dir(sub) && !d_mountpoint(sub) &&
+-		    recycle_same_access(ctx, sub, like))
++		    recycle_same_access(ctx, sub, like) &&
++		    recycle_fits(ctx, sub, n > 1))
+ 			break;
+ 		dput(sub);
+ 	}
+-- 
+2.43.0
+
