@@ -51,7 +51,7 @@ emu/run-emu.sh start
 emu/stress.sh                                      # truncation, overwriting, disconnects, disk errors ...
 emu/stress.sh reread                               # one file, 1000 downloads, while the page cache is dropped all the time
 emu/pause.sh                                       # flow control and changes of the network driver during copies
-emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ...
+emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ... -S: signed
 emu/hostile.py keep; kill -9 $(cat $W/qemu.pid); emu/run-emu.sh start; emu/hostile.py kept    # power cut
 emu/run-emu.sh stop
 ```
@@ -59,7 +59,13 @@ emu/run-emu.sh stop
 `emu/nic/build-qemu.sh` builds a QEMU with a model of the network chip, so that the real driver and the real
 Feroceon CPU code run. `emu/jumbo.sh` uses it for large frames. With `CRYPTO=1` it has the crypto engine as well.
 
-With a kernel that checks memory and locks, start the tests with `SLOW=8`. Otherwise smbclient gives up requests that are
+Signed copies go through the crypto engine only with a QEMU that has one: `CRYPTO=1`, `NICARGS` with `model=mv643xx-eth`, and
+`DTB` with the result of `emu/nic/mkdtb.sh`. Without an engine `verify_early` does nothing. `emu/probes.sh` shows which way the data went.
+
+For a kernel that checks memory, locks and DMA, add `emu/checks.config` to `EXTRA`. The network driver of plain Linux uses up the
+one message about DMA right after the start. So before a test, in the machine:
+`cd /sys/kernel/debug/dma-api; echo marvell-cesa > driver_filter; echo 1 > all_errors`.
+With such a kernel, start the tests with `SLOW=8`. Otherwise smbclient gives up requests that are
 only slow, and that looks like a fault of the server. smbclient says nothing at all if a download ends too early, so
 `stress.sh` compares the content of every copy. `emu/wherewrong.py` says what is wrong with one: where, and whose data it is.
 
