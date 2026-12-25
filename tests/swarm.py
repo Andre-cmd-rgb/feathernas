@@ -61,6 +61,7 @@ class Swarm:
     """`address`: how the NAS reaches this computer"""
     def __init__(self, address):
         self.address, self.torrents, self.speed, self.sent, self.asked = address, {}, 0, 0, []
+        self.limit = None  # so many bytes in all, and then no more answers
         swarm = self
 
         class Tracker(http.server.BaseHTTPRequestHandler):
@@ -134,7 +135,7 @@ class Swarm:
                     say(20, b"\0" + bencode({"m": {"ut_metadata": 3}, "metadata_size": len(t.info)}))
                     say(5, bits.to_bytes(-(-n // 8), "big"))
                     say(1)
-                if m[0] == 6:
+                if m[0] == 6 and (self.limit is None or self.sent < self.limit):
                     i, at, size = struct.unpack(">III", m[1:13])
                     d = t.data[i * t.piece + at:i * t.piece + at + size]
                     say(7, struct.pack(">II", i, at) + d)
