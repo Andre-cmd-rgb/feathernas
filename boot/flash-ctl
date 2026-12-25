@@ -1,0 +1,854 @@
+#!/bin/sh
+# MADE BY boot/pc/join.sh FROM image/flash-ctl.in AND common/. DO NOT EDIT
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Which copy of the system starts next, if it lives in the flash memory (stage 2). boot-ctl hands over to this program when the
+# system was started from there, so the words mean the same:
+#   flash-ctl good           this start works: confirm it. Must be called after every good start
+#   flash-ctl state          prints: default=1 next=1 trial=0 failed=0 other=2026.12.30
+#   flash-ctl running        prints the copy that runs and the other one: 1 2
+#   flash-ctl write 2 FILE   put a checked image into the copy that does not run, and compare it with the chip
+#   flash-ctl try 2          start it once. If it is not confirmed, the start after that uses the old one
+#   flash-ctl spare          repairs a damaged copy and brings the disks up to date. "good" does it later. "spare flash": not the disks
+#   flash-ctl copies         one line for each copy in the flash: "1 2026.12.24 good running first". Reads all of both
+#   flash-ctl check          may our system go into the flash memory, and what is the next step? Writes nothing
+#   flash-ctl install        does this step, if --write is behind it. One step each time, see docs/stage2-flash.md
+#   flash-ctl back           the flash memory as it was before the installation, if --write is behind it. Needs a disk that starts
+# "flash-ctl -n ..." only prints what would be written. The last three work on every start, the others only after one from the flash.
+#
+# How a start works: U-Boot leaves a mark in the memory and starts the first choice. "good" takes the mark away. If the watchdog had to
+# restart the NAS instead, U-Boot finds its mark and takes the other copy, and after that the disks. See docs/stage2-flash.md
+HERE=${0%/*}
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The boot area on the disks: used by the scripts under QTS and by boot-ctl in our own system.
+# Works with BusyBox 1.01 and bash 3.2 (QTS) as well as with a current BusyBox.
+#
+# Only disk_put writes to a disk: only to the disks named in INTERNAL, only inside the boot area, and it
+# only prints what it would do unless WRITE=1. Nothing in this file knows about flash.
+#
+# The caller sets HERE (the directory with layout.conf).
+
+BB=/bin/busybox
+WRITE=0
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+. "$HERE/layout.conf" || exit 1
+
+# In our own system /run/feather belongs to root, while every account may write to /tmp. QTS has only /tmp
+T=/tmp/feather.$$
+[ ! -d /run/feather ] || T=/run/feather/boot.$$
+umask 077
+$BB mkdir "$T" || exit 1
+trap '$BB rm -rf "$T"' 0
+trap 'exit 1' 1 2 15
+
+die() { echo "STOPPED: $*" >&2; exit 1; }
+say() { echo "$*"; }
+
+# --- reading ------------------------------------------------------------------------------------
+hex() { $BB hexdump -v -e '1/1 "%02x"'; }
+md5() { $BB md5sum | $BB cut -d' ' -f1; }
+bytes() { set -- $($BB ls -ln "$1"); echo "$5"; }
+
+# CRC-32 of stdin as 8 hex digits, high byte first. gzip stores it at the end of its output.
+crc32() {
+	set -- $($BB gzip -c | $BB tail -c 8 | $BB hexdump -v -e '1/1 "%02x "')
+	echo "$4$3$2$1"
+}
+
+# Is this exact line in stdin?
+has_line() { $BB awk -v s="$1" '$0 == s { found = 1 } END { exit !found }'; }
+
+# Reads must come from the device, not from memory. This is for QTS. boot-ctl has its own, for single disks
+fresh() { $BB sync; $BB sync; echo 3 > /proc/sys/vm/drop_caches; }
+
+disk_get() { # DISK START COUNT: sectors of the boot area to stdout
+	$BB dd if="/dev/$1" bs=512 skip=$((AREA_LBA + $2)) count="$3" 2> /dev/null
+}
+
+file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
+
+# --- writing: the only place that touches a disk --------------------------------------------------
+same_disk() { :; } # DISK: is it still the one that we have looked at? boot-ctl has its own, QTS cannot tell
+disk_put() { # DISK START COUNT FILE WHAT
+	case " $INTERNAL " in *" $1 "*) ;; *) die "disk_put: $1 is not a built-in disk" ;; esac
+	[ "$2" -ge 0 ] && [ "$3" -gt 0 ] && [ $(($2 + $3)) -le "$AREA_SECTORS" ] || die "disk_put: $2+$3 is outside the boot area"
+	[ -b "/dev/$1" ] && [ -f "$4" ] || die "disk_put: /dev/$1 or $4 is missing"
+	[ "$(bytes "$4")" -le $(($3 * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
+	same_disk "$1" || die "disk_put: $1 was taken out, or it is another disk now"
+	if [ "$WRITE" != 1 ]; then
+		say "would write  /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+		return 0
+	fi
+	say "writing      /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
+	$BB dd if="$4" of="/dev/$1" bs=512 seek=$((AREA_LBA + $2)) count="$3" conv=notrunc 2> /dev/null || die "writing /dev/$1 failed"
+}
+
+# A legacy uImage for this board, padded with zeros to whole sectors, with our load address
+image_ok() { # FILE. Sets IMG_SECTORS, or WHY
+	WHY="not found"
+	[ -f "$1" ] || return 1
+	local n h size full rest
+	n=$(bytes "$1")
+	WHY="size $n is not a multiple of 512, or larger than a slot"
+	[ $((n % 512)) = 0 ] && [ "$n" -gt 512 ] && [ $((n / 512)) -le "$SLOT_SECTORS" ] || return 1
+	h=$($BB dd if="$1" bs=64 count=1 2> /dev/null | hex)
+	WHY="this is not a uImage"
+	[ "$(echo "$h" | $BB cut -c1-8)" = 27051956 ] || return 1
+	WHY="load address or entry point is not $IMAGE_LOAD (0x02000000)"
+	[ $((0x$(echo "$h" | $BB cut -c33-40))) = "$IMAGE_LOAD" ] && [ $((0x$(echo "$h" | $BB cut -c41-48))) = "$IMAGE_LOAD" ] || return 1
+	WHY="not an uncompressed ARM Linux kernel image"
+	[ "$(echo "$h" | $BB cut -c57-64)" = 05020200 ] || return 1
+	WHY="the header checksum is wrong"
+	{ $BB dd if="$1" bs=4 count=1; $BB dd if=/dev/zero bs=4 count=1; $BB dd if="$1" bs=8 skip=1 count=7; } 2> /dev/null > "$T/head"
+	[ "$(crc32 < "$T/head")" = "$(echo "$h" | $BB cut -c9-16)" ] || return 1
+	size=$((0x$(echo "$h" | $BB cut -c25-32)))
+	WHY="the file does not have the size that its header says"
+	[ $((size + 64)) -le "$n" ] && [ $((size + 64 + 511)) -ge "$n" ] || return 1
+	WHY="the data checksum is wrong"
+	full=$((size / 64)) rest=$((size % 64))
+	{
+		$BB dd if="$1" bs=64 skip=1 count=$full
+		[ $rest = 0 ] || $BB dd if="$1" bs=1 skip=$((64 + full * 64)) count=$rest
+	} 2> /dev/null > "$T/data"
+	[ "$(crc32 < "$T/data")" = "$(echo "$h" | $BB cut -c49-56)" ] || return 1
+	$BB rm -f "$T/data"
+	IMG_SECTORS=$((n / 512)) WHY=
+}
+
+# --- disks --------------------------------------------------------------------------------------
+# Disk names say nothing: on this board QTS calls port 0 "sdb", and eSATA and USB disks get names too. The
+# two bays are the two ports of the sata_mv controller. The kernel numbers its hosts in port order, and
+# U-Boot's "ide device" is the port number: both use the registers at f1082000 for 0 and f1084000 for 1.
+mv_hosts() {
+	local h
+	for h in /sys/class/scsi_host/host*; do
+		[ "$($BB cat "$h/proc_name" 2> /dev/null)" = sata_mv ] && echo "${h##*/host}"
+	done | $BB sort -n
+}
+bays() { # one line "PORT DISK" for every disk in a bay
+	local d h x n hosts
+	hosts=$(mv_hosts)
+	# On this board no sata_mv means no bays. Anything else could take an eSATA disk for one
+	[ -n "$hosts" ] || ! $BB grep -qi 'kirkwood\|88f6282\|feroceon' /proc/cpuinfo || return 0
+	n=0
+	for d in /sys/block/sd*; do
+		if [ -z "$hosts" ]; then
+			# Not this board at all (emulator): every ATA disk that is not on USB
+			case $($BB ls -l "$d") in */usb*) continue ;; esac
+			case $($BB cat "$d/device/vendor" 2> /dev/null) in ATA*) echo "$n ${d##*/}"; n=$((n + 1)) ;; esac
+			continue
+		fi
+		# "device" points to .../HOST:0:0:0. What comes before that differs between kernels
+		h=$($BB ls -l "$d/device" 2> /dev/null | $BB sed -n 's|.*/\([0-9]*\):[0-9]*:[0-9]*:[0-9]*$|\1|p')
+		n=0
+		for x in $hosts; do
+			[ "$x" = "$h" ] && echo "$n ${d##*/}"
+			n=$((n + 1))
+		done
+	done | $BB sort -n
+}
+bay_disks() { bays | $BB cut -d' ' -f2 | $BB tr '\n' ' '; }
+
+part() { $BB cat "/sys/block/$1/$1$2/$3" 2> /dev/null; } # DISK NUMBER start|size
+
+# Where may the boot area go on this disk? "swap" = unused end of QNAP's swap partition,
+# "own" = partition 1 of our layout. Anything else: hands off.
+area_place() { # DISK
+	[ -b "/dev/$1" ] || { echo missing; return; }
+	[ "$($BB cat "/sys/block/$1/queue/logical_block_size" 2> /dev/null)" = 512 ] || { echo unknown; return; }
+	if [ "$(part "$1" 1 start)" = "$AREA_LBA" ] && [ "$(part "$1" 1 size)" = "$AREA_SECTORS" ]; then
+		echo own
+	elif [ "$(part "$1" 2 start)" = 1060296 ] && [ "$(part "$1" 2 size)" = 1060284 ]; then
+		echo swap
+	else
+		echo unknown
+	fi
+}
+
+area_is_ours() { # DISK: is there already a boot area of ours?
+	[ "$(disk_get "$1" "$HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$AREA_MAGIC" ]
+}
+
+flag_file() { # WORD: makes a marker sector, prints its file name. "off" = zeros
+	if [ "$1" = off ]; then
+		$BB dd if=/dev/zero of="$T/flag" bs=512 count=1 2> /dev/null
+	else
+		$BB awk 'BEGIN { for (i = 0; i < 128; i++) printf "%s", "'"$1"'" }' > "$T/flag"
+	fi
+	[ "$(bytes "$T/flag")" = 512 ] || die "cannot make a marker"
+	echo "$T/flag"
+}
+
+flag_at() { case $1 in a) echo "$FLAG_a" ;; b) echo "$FLAG_b" ;; keep) echo "$FLAG_keep" ;; esac; }
+
+flag_get() { # DISK a|b|keep: one of FLAG_WORDS or KEEP_WORDS, off, damaged
+	local at w
+	at=$(flag_at "$2")
+	disk_get "$1" "$at" 1 > "$T/sector"
+	w=$($BB dd if="$T/sector" bs=4 count=1 2> /dev/null | $BB tr -d '\000')
+	case " $FLAG_WORDS $KEEP_WORDS " in *" $w "*) ;; *) w=off ;; esac
+	[ "$(file_md5 "$(flag_file "$w")")" = "$(file_md5 "$T/sector")" ] || w=damaged
+	echo "$w"
+}
+
+flag_put() { # DISK a|b|keep WORD, written and read back
+	local at
+	at=$(flag_at "$2")
+	disk_put "$1" "$at" 1 "$(flag_file "$3")" "marker $2: $3"
+	[ "$WRITE" = 1 ] || return 0
+	fresh "$1"
+	[ "$(flag_get "$1" "$2")" = "$3" ] || die "the marker on $1 did not stick. This disk may be failing"
+}
+
+show_markers() {
+	local d
+	bays | $BB sed 's/^\([0-9]*\) \(.*\)/\2 is "ide device \1" in U-Boot/'
+	for d in $INTERNAL; do
+		case $(area_place $d) in
+		missing) say "$d: no disk" ;;
+		unknown) say "$d: unknown partitions, not touched" ;;
+		*) if area_is_ours $d; then say "$d: image a $(flag_get $d a), image b $(flag_get $d b), keep $(flag_get $d keep)"; else say "$d: no boot area yet"; fi ;;
+		esac
+	done
+}
+
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Our system in the flash memory: two copies, and which one is the first choice. Used by boot-ctl. Needs area.sh.
+# Written here like everything about the disks: only flash_put writes, only whole erase blocks, only in the partitions copy1, copy2
+# and choice, and it prints what it would do unless WRITE=1. The head, U-Boot's settings and the place for ours only with SETUP=1, for
+# the installation and the way back (common/setup.sh). U-Boot itself and QNAP's settings never: the kernel refuses that as well.
+#
+# The chip erases 256 KB at once, and a power cut can leave any mixture in such a block. So whatever matters has a block of its own, and
+# the first block of a copy, with its header, is erased first and written last: in between there is no system at that place.
+
+mtd() { $BB sed -n "s/^mtd\([0-9]*\): .*\"$1\"\$/\1/p" /proc/mtd 2> /dev/null; } # name -> number
+SETUP=
+
+flash_get() { # PART FIRST-BLOCK COUNT: from the chip itself, not from memory (mtd, not mtdblock)
+	$BB dd if="/dev/mtd$(mtd "$1")" bs="$FLASH_BLOCK" skip="$2" count="$3" 2> /dev/null
+}
+
+flash_ours() { # is our system installed there? Before that, QNAP's files are in all these places
+	[ -n "$(mtd head)" ] || return 1
+	case $($BB dd if="/dev/mtd$(mtd head)" bs=64 count=1 2> /dev/null | $BB sed -n 1p) in "$FLASH_MAGIC"*) ;; *) return 1 ;; esac
+}
+
+flash_put() { # PART BLOCK FILE WHAT: erases one block, writes FILE (at most one block, the rest stays erased) and compares it with the chip
+	local n
+	case $1:$SETUP in copy1:* | copy2:* | choice:* | settings:1 | head:1 | "U-Boot Config:1") ;; *) die "flash_put: never $1" ;; esac
+	n=$(mtd "$1")
+	[ -n "$n" ] || die "flash_put: there is no partition $1"
+	[ "$2" -ge 0 ] && [ "$2" -lt $(($($BB cat "/sys/class/mtd/mtd$n/size") / FLASH_BLOCK)) ] || die "flash_put: $1 has no block $2"
+	[ "$($BB cat "/sys/class/mtd/mtd$n/erasesize")" = "$FLASH_BLOCK" ] || die "flash_put: this is another chip"
+	[ -f "$3" ] && [ "$(bytes "$3")" -le "$FLASH_BLOCK" ] || die "flash_put: $3 is missing or too large"
+	if [ "$WRITE" != 1 ]; then
+		say "would write  flash $1, block $2  $4"
+		return 0
+	fi
+	[ "$SETUP" = 1 ] || flash_ours || die "flash_put: our system is not installed in the flash memory"
+	# A shorter file is filled up with what an erased chip has
+	{ $BB cat "$3"; $BB dd if=/dev/zero bs="$FLASH_BLOCK" count=1 2> /dev/null | $BB tr '\000' '\377'; } | $BB dd of="$T/fblock" bs="$FLASH_BLOCK" count=1 iflag=fullblock 2> /dev/null
+	[ "$(bytes "$T/fblock")" = "$FLASH_BLOCK" ] || die "flash_put: no memory"
+	$BB dd if="$T/fblock" of="/dev/mtdblock$n" bs="$FLASH_BLOCK" seek="$2" conv=notrunc,fsync 2> /dev/null
+	[ "$(flash_get "$1" "$2" 1 | md5)" = "$(file_md5 "$T/fblock")" ] || { echo "flash $1, block $2 reads back differently" >&2; return 1; }
+}
+
+# --- which copy first ---
+choice() { # 1 or 2
+	[ "$($BB dd if="/dev/mtd$(mtd choice)" bs=16 count=1 2> /dev/null | $BB tr -d '\000')" = "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" ] && echo 2 || echo 1
+}
+choose() { # 1|2. A power cut in the middle leaves "copy 1 first": so both must be good before this
+	[ "$(choice)" != "$1" ] || return 0
+	: > "$T/choice"
+	[ "$1" = 1 ] || echo "$CHOICE_2$CHOICE_2$CHOICE_2$CHOICE_2" | $BB dd of="$T/choice" bs=16 count=1 2> /dev/null
+	flash_put choice 0 "$T/choice" "copy $1 is the first choice"
+}
+
+# --- the copies ---
+copy_head() { $BB dd if="/dev/mtd$(mtd "copy$1")" bs=64 count=1 2> /dev/null; }
+copy_name() { copy_head "$1" | $BB dd bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-'; }
+copy_state() { # good, empty (no system there) or damaged. Reads all of it, which takes some seconds. A good one is in $T/copyN then
+	local size
+	copy_head "$1" > "$T/chead"
+	[ "$($BB dd if="$T/chead" bs=4 count=1 2> /dev/null | hex)" = 27051956 ] || { echo empty; return; }
+	size=$((0x$($BB dd if="$T/chead" bs=4 skip=3 count=1 2> /dev/null | hex) + 64))
+	[ "$size" -gt 64 ] && [ "$size" -le "$FLASH_COPY_BYTES" ] || { echo damaged; return; }
+	flash_get "copy$1" 0 $(((size + FLASH_BLOCK - 1) / FLASH_BLOCK)) | $BB dd of="$T/copy$1" bs=512 count=$(((size + 511) / 512)) iflag=fullblock 2> /dev/null
+	if image_ok "$T/copy$1"; then echo good; else $BB rm -f "$T/copy$1"; echo damaged; fi
+}
+
+copy_write() { # 1|2 FILE [wrong]. The caller has checked that nobody needs this copy. "wrong": one byte in piece 1 is, on purpose
+	local n i blocks
+	image_ok "$2" || die "$2: $WHY"
+	n=$(bytes "$2")
+	[ "$n" -le "$FLASH_COPY_BYTES" ] || die "$2: $n bytes, only $FLASH_COPY_BYTES fit into the flash memory"
+	blocks=$(((n + FLASH_BLOCK - 1) / FLASH_BLOCK))
+	: > "$T/none"
+	flash_put "copy$1" 0 "$T/none" "no system here from now on" || return 1
+	i=$((blocks - 1))
+	while [ $i -ge 0 ]; do
+		$BB dd if="$2" of="$T/piece" bs="$FLASH_BLOCK" skip=$i count=1 2> /dev/null
+		[ "$i:${3:-}" != 1:wrong ] || one_wrong "$T/piece"
+		flash_put "copy$1" $i "$T/piece" "$(copy_text $i $blocks)" || { echo "copy $1 could not be written, it is not used" >&2; return 1; }
+		i=$((i - 1))
+	done
+}
+one_wrong() { # FILE: the byte at 1000 is another one
+	local b
+	b=$($BB dd if="$1" bs=1 skip=1000 count=1 2> /dev/null | hex)
+	printf "\\x$([ "$b" = 5a ] && echo a5 || echo 5a)" | $BB dd of="$1" bs=1 seek=1000 conv=notrunc 2> /dev/null
+}
+copy_text() { [ "$1" = 0 ] && echo "the first piece, which makes it a system" || echo "piece $1 of $(($2 - 1))"; }
+
+# --- the mark in the memory: what U-Boot has started, and what we want from it ---
+mark_words() { # -> none, first, second, trial or bad
+	local i w='' got
+	for i in 0 4 8 12; do
+		got=$($BB devmem $((MARK_RAM + i)) 32 2> /dev/null) || { echo none; return; }
+		w="$w ${got#0x}"
+	done
+	set -- $w
+	[ "$1$2$3" = "$2$3$4" ] || { echo none; return; }
+	i=0
+	for w in $MARK_WORDS; do
+		i=$((i + 1))
+		[ "$(le_hex "$w")" != "$1" ] || { set -- first second trial; eval "echo \$$i"; return; }
+	done
+	echo none
+}
+le_hex() { # 4 letters -> the number that U-Boot and devmem see
+	echo "$1" | $BB dd bs=4 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%02X "' | { read -r a b c d; echo "$d$c$b$a"; }
+}
+mark_set() { # none|trial
+	local v=0 i
+	[ "$1" != trial ] || v=$(le_hex "${MARK_WORDS##* }")
+	if [ "$WRITE" != 1 ]; then say "would leave the word \"$1\" in the memory for U-Boot"; return 0; fi
+	for i in 0 4 8 12; do $BB devmem $((MARK_RAM + i)) 32 "0x$v" || return 1; done
+	[ "$(mark_words)" = "$1" ]
+}
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The installation in the flash memory and the way back, for flash-ctl. Needs area.sh and flash.sh.
+#
+# One step for each call, and only with --write. Which step is next is read from the chip, so it goes on after a power cut. In
+# "setup" of $KEPT there is only what the chip cannot say: the last step, and in which run of the system it was done.
+#   save   the whole flash memory goes to both disks                                          QTS can still start
+#   test   one block that nobody uses is written with its own content: can this kernel do it?       "
+#   env    U-Boot's settings for two copies. They change nothing as long as nothing of ours is there    "
+#   copy2  the end of the flash, then copy 2. From here on QTS cannot start
+#   wrong  copy 1 with one wrong byte: U-Boot has to notice it and start copy 2
+#   right  the wrong block again, and one trial of copy 1
+# After that "installed" is there. If a disk has to start the NAS one day because both copies are damaged, there is one step more:
+#   repair copy 2 again, from the disk. The start after that writes copy 1 by itself
+ENV="U-Boot Config"
+BOOT=$($BB cat /proc/sys/kernel/random/boot_id 2> /dev/null)
+QTS_ARGS="console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816"
+
+# --- what U-Boot reads ---
+env_text() { # FILE: one variable in each line, or nothing if the checksum is wrong
+	set -- "$1" $($BB dd if="$1" bs=4 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%02x "')
+	[ "$5$4$3$2" = "$($BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | crc32)" ] || return 1
+	$BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | $BB tr '\000' '\n' | $BB sed '/^$/,$d'
+}
+env_make() { # OLD NEW: as pc/mkflash.py does it. Nothing but bootcmd, autostart and our own names may ever change: with a wrong
+	# value and a right checksum U-Boot can crash before it looks at the reset button
+	local n sum
+	env_text "$1" > "$T/vars" || { WHY="its checksum is wrong"; return 1; }
+	WHY="these are not the settings that our installation has made for a TS-219P+"
+	has_line "bootcmd=run fn_boot" < "$T/vars" && has_line "bootargs=$QTS_ARGS" < "$T/vars" && has_line "MALLOC_len=1" < "$T/vars" || return 1
+	{ $BB grep -v '^fn_\|^fg_\|^autostart=' "$T/vars"; $BB cat "$HERE/uboot-flash.txt"; } | $BB tr '\n' '\000' > "$T/new"
+	n=$(bytes "$T/new")
+	WHY="$n bytes of settings are too many"
+	# U-Boot keeps what the settings set while they run in the same 4092 bytes. That is 173 bytes, see tests/test_flash.py
+	[ "$n" -gt 2000 ] && [ "$n" -lt 3800 ] || return 1
+	{ $BB cat "$T/new"; $BB dd if=/dev/zero bs="$ENV_BYTES" count=1 2> /dev/null; } | $BB dd of="$T/body" bs=$((ENV_BYTES - 4)) count=1 iflag=fullblock 2> /dev/null
+	sum=$(crc32 < "$T/body" | $BB sed 's/\(..\)\(..\)\(..\)\(..\)/\\x\4\\x\3\\x\2\\x\1/')
+	# shellcheck disable=SC2059 # the four bytes are the format
+	{ printf "$sum"; $BB cat "$T/body"; $BB dd if=/dev/zero bs=$((FLASH_BLOCK - ENV_BYTES)) count=1 2> /dev/null | $BB tr '\000' '\377'; } > "$2"
+	WHY="the new block is not right"
+	[ "$(bytes "$2")" = "$FLASH_BLOCK" ] && env_text "$2" > "$T/again" && [ "$($BB tr '\000' '\n' < "$T/new" | md5)" = "$(file_md5 "$T/again")" ] || return 1
+	WHY=
+}
+env_two() { # are the settings for two copies there, as this version makes them?
+	flash_get "$ENV" 0 1 > "$T/env"
+	env_make "$T/env" "$T/env.new" && [ "$(file_md5 "$T/env")" = "$(file_md5 "$T/env.new")" ]
+}
+
+# The header of the boot ROM: 32 bytes with a sum of their own, then U-Boot, whose last word is the sum of all words before. As the ROM checks it
+uboot_ok() {
+	local size from
+	set -- $($BB dd if="/dev/mtd$(mtd U-Boot)" bs=32 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%u "')
+	[ $# = 32 ] && [ "$1" = 90 ] || return 1
+	size=$(($5 + $6 * 256 + $7 * 65536 + $8 * 16777216)) from=$((${13} + ${14} * 256 + ${15} * 65536 + ${16} * 16777216))
+	[ "$(echo "$*" | $BB awk '{ for (i = 1; i < 32; i++) s += $i; print s % 256 }')" = "${32}" ] || return 1
+	[ $((from % 512 + size % 4)) = 0 ] && [ "$size" -gt 100000 ] && [ $((from + size)) -le 524288 ] || return 1
+	$BB dd if="/dev/mtd$(mtd U-Boot)" bs=512 skip=$((from / 512)) 2> /dev/null | $BB head -c "$size" | $BB hexdump -v -e '1/4 "%u\n"' |
+		$BB awk 'NR > 1 { s += last; if (s >= 4294967296) s -= 4294967296 } { last = $1 } END { exit !(NR > 1 && s == last) }'
+}
+
+chip_ok() { # is it the chip that all of this is made for, with the places of layout.conf?
+	local p id
+	set -- U-Boot 524288 "$ENV" 262144 "NAS Config" 1310720 copy1 "$FLASH_COPY_BYTES" copy2 "$FLASH_COPY_BYTES" settings $((2 * FLASH_BLOCK)) choice "$FLASH_BLOCK" head "$FLASH_BLOCK"
+	while [ $# -gt 0 ]; do
+		p=/sys/class/mtd/mtd$(mtd "$1")
+		[ "$($BB cat "$p/size" 2> /dev/null) $($BB cat "$p/erasesize" 2> /dev/null)" = "$2 $FLASH_BLOCK" ] || { WHY="there is no place \"$1\" with $2 bytes"; return 1; }
+		shift 2
+	done
+	id=$($BB cat "/sys/class/mtd/mtd$(mtd copy1)"/device/spi-nor/jedec_id 2> /dev/null)
+	WHY="it is not an M25P128: $id"
+	case $id in '' | 202018*) WHY=; return 0 ;; esac
+	return 1
+}
+chip_read() { # FILE: all of it, in the order of its places
+	local p
+	for p in U-Boot "$ENV" "NAS Config" copy1 copy2 settings choice head; do $BB dd if="/dev/mtd$(mtd "$p")" bs="$FLASH_BLOCK" 2> /dev/null; done > "$1"
+	[ "$(bytes "$1")" = $((SAVED_SECTORS * 512)) ]
+}
+
+# --- may we? ---
+asked() { # TEXT, after a command: ok or not
+	if [ $? = 0 ]; then echo "ok    $1"; else echo "NO    $1${WHY:+: $WHY}"; REFUSED=1; fi
+	WHY=
+}
+version_here() { # the running version, checked: $T/img, and its id in ME
+	if [ -n "$FROM_FLASH" ]; then own_copy && $BB cp "$T/copy$RUN" "$T/img"; else $BB sh "$HERE/boot-ctl" image "$T/img"; fi || return 1
+	ME=$($BB dd if="$T/img" bs=64 count=1 2> /dev/null | md5)
+}
+proven() { # three days without a restart by itself. Noted at the first step, because the steps themselves need restarts
+	case $($BB cat /run/feather/last-end 2> /dev/null) in crash | hang | disks) [ "$($BB cut -d. -f1 /proc/uptime)" -ge 259200 ]; return ;; esac
+	[ "$(kept proven)" = "$ME" ] || [ "$($BB cut -d. -f1 /proc/uptime)" -ge 259200 ]
+}
+disks_armed() { # HOW-MANY: this many disks can start this very version
+	[ "$($BB sh "$HERE/boot-ctl" armed 2> /dev/null | $BB grep -c " $ME\$")" -ge "$1" ]
+}
+quiet() { # the light may be red only because this system has not been started from the flash memory
+	[ -e /run/feather/healthy ] && [ -z "$($BB ls /run/feather/alerts 2> /dev/null | $BB grep -vx -e flash -e one-copy)" ]
+}
+check() {
+	REFUSED= WHY= STEP=unknown
+	chip_ok; asked "the flash memory is the one that we know"
+	[ -z "$REFUSED" ] || return 1 # nothing below makes sense then
+	uboot_ok; asked "U-Boot's checksum is right"
+	# Else a start from there without disks would look like a new NAS
+	$BB grep -q FLASH_MAGIC "$HERE/settings" 2> /dev/null; asked "this version can keep its settings in the flash memory"
+	flash_get "$ENV" 0 1 > "$T/env"
+	env_make "$T/env" "$T/env.new"; asked "U-Boot's settings are ours"
+	version_here; asked "the running version is complete"
+	[ -n "$ME" ] && [ "$(bytes "$T/img")" -le "$FLASH_COPY_BYTES" ]; asked "it fits into the flash memory twice"
+	if flash_ours && [ -z "$FROM_FLASH" ]; then # a disk had to start. Every day like this is worse, and maybe there is only one disk left
+		[ -n "$ME" ] && disks_armed 1; asked "a disk can start this version"
+	else
+		[ -n "$ME" ] && disks_armed 2; asked "both disks can start this version"
+		[ -n "$ME" ] && proven; asked "it has run for 3 days without a restart by itself"
+	fi
+	quiet; asked "the page has no warning, and this start is confirmed"
+	step
+	[ -z "$REFUSED" ]
+}
+
+# --- the steps ---
+step() { # sets STEP, and SAYS for the person
+	local last at
+	last=$(kept setup)
+	at=${last#* } last=${last%% *}
+	STEP= SAYS=
+	if ! flash_ours; then
+		if ! $BB sh "$HERE/boot-ctl" saved get "$T/chip" > "$T/where" 2> /dev/null || [ "$($BB wc -w < "$T/where")" -lt 2 ]; then STEP=save SAYS="save the flash memory on both disks"
+		elif env_two; then
+			if [ "$last:$at" = "env:$BOOT" ]; then SAYS="Restart now. It has to start as before. Then let it run for some days, and call this again."
+			else STEP=copy2 SAYS="write our settings and copy 2. FROM HERE ON QNAP'S SYSTEM CANNOT START"; fi
+		elif [ "$last" = test ]; then STEP=env SAYS="write U-Boot's settings for two copies"
+		else STEP=test SAYS="write one block that nobody uses with its own content"; fi
+	elif [ -z "$FROM_FLASH" ] && [ -n "$(kept installed)" ]; then
+		if [ "$last:$at" = "repair:$BOOT" ] && [ "$(copy_state 2)" = good ]; then SAYS="Restart now. It has to start from the flash memory, copy 2. Ten minutes later copy 1 is written again by itself."
+		elif [ "$(copy_state 1) $(copy_state 2)" = "good good" ]; then SAYS="Both copies are complete, but they did not start. Restart once. If a disk starts again, ask for help."
+		else STEP=repair SAYS="write copy 2 again, from the disk"; fi
+	elif [ -z "$FROM_FLASH" ]; then
+		if [ "$(copy_state 2)" != good ]; then STEP=copy2 SAYS="write copy 2 again, it is not complete"
+		elif [ "$last:$at" = "copy2:$BOOT" ]; then SAYS="Restart now. It has to start from the flash memory, copy 2."
+		else STEP=copy2 SAYS="write copy 2 again: U-Boot did not start it, or it did not get well. Find out why first"; fi
+	elif [ "$RUN" = 2 ]; then
+		case $last in
+		wrong) if [ "$at" = "$BOOT" ]; then SAYS="Restart now. Copy 1 has a wrong byte, so copy 2 has to start by itself."
+			else STEP=right SAYS="write copy 1 right. The next start tries it"; fi ;;
+		right) if [ "$at" = "$BOOT" ]; then SAYS="Restart now. It has to start from copy 1."
+			else STEP=right SAYS="write copy 1 right again: it did not start, or did not get well. Find out why first"; fi ;;
+		copy2) STEP=wrong SAYS="write copy 1 with one wrong byte on purpose. The next start has to notice it" ;;
+		repair) SAYS="Copy 2 runs. Copy 1 is written again by itself, ten minutes after the start." ;;
+		*) SAYS="Complete: copy 2 is the running one." ;;
+		esac
+	else SAYS="Complete. Now switch the NAS off, take the disks out, and see that it starts without them."; fi
+	if [ -n "$STEP" ]; then echo "next: $SAYS ($STEP)"; else echo "$SAYS"; fi
+	! last_exit || farewell
+}
+last_exit() { [ "$STEP" = copy2 ] && ! flash_ours; } # is it the step that takes QNAP's system away?
+farewell() {
+	echo "
+READ THIS FIRST. This step takes QNAP's system away.
+- It only comes back with the copy of the flash memory from before: with \"flash-ctl back\" as long as featherNAS runs, or with the
+  reset button, a PC, and the backup on that PC.
+- featherNAS then lies in the flash memory twice, and on both disks. Any one of these is enough to start.
+- If BOTH copies in the flash memory are damaged AND NO DISK with featherNAS is in the NAS, NOTHING STARTS ANY MORE. Not
+  featherNAS and not QNAP's system. Your files are still on the disks. Then only the reset button helps, and nobody has tried
+  it on a TS-219P+ yet. So keep the disks in the NAS, and keep the backup on your PC.
+- Taking the disks out does not bring QNAP's system back any more.
+If you want that: flash-ctl install --write --qnap-ends"
+}
+did() { keep setup "$1 $BOOT"; store; }
+
+install() { # [--qnap-ends]
+	check || [ -z "$STEP" ] || die "nothing was written"
+	[ -n "$STEP" ] || return 0
+	if last_exit; then
+		[ "$WRITE" != 1 ] || [ "$1" = --qnap-ends ] || die "nothing was written. This step needs one word more, see above"
+		[ "$WRITE" = 1 ] || { echo "Nothing was written."; return 0; }
+	else
+		[ -z "$1" ] || die "nothing was written. \"$1\" is only for the step that takes QNAP's system away"
+		[ "$WRITE" = 1 ] || { echo "Nothing was written. This step: flash-ctl install --write"; return 0; }
+	fi
+	keep proven "$ME"
+	SETUP=1
+	"step_$STEP" || die "this step has failed ($STEP). Do not switch the NAS off, and find out why"
+	step
+}
+step_save() {
+	[ -z "$FROM_FLASH" ] || return 1
+	if [ ! -s "$T/chip" ]; then # a disk may have it already. Only that one is from before
+		chip_read "$T/chip" && chip_read "$T/twice" && [ "$(file_md5 "$T/chip")" = "$(file_md5 "$T/twice")" ] || { echo "the flash memory reads differently each time" >&2; return 1; }
+		$BB rm -f "$T/twice"
+		flash_get "$ENV" 0 1 > "$T/env"
+		! env_two || { echo "this is not the flash memory of before any more" >&2; return 1; }
+	fi
+	$BB sh "$HERE/boot-ctl" saved put "$T/chip"
+}
+step_test() { # the last 256 KB of QNAP's kernel partition: behind the end of the kernel, where only the rest of an older one is
+	local at
+	flash_get copy1 7 1 > "$T/same"
+	flash_get copy1 7 1 | $BB cmp -s - "$T/same" || return 1
+	at=$($BB cut -d. -f1 /proc/uptime)
+	flash_put copy1 7 "$T/same" "the same content as before" || return 1
+	echo "written and read back in $(($($BB cut -d. -f1 /proc/uptime) - at)) s. A whole copy has about 23 such blocks"
+	did "test"
+}
+step_env() {
+	flash_get "$ENV" 0 1 > "$T/env"
+	env_make "$T/env" "$T/env.new" || return 1
+	did env
+	flash_put "$ENV" 0 "$T/env.new" "U-Boot's settings for two copies" && return
+	echo "U-Boot's settings read back differently. The old ones are written again" >&2
+	flash_put "$ENV" 0 "$T/env" "U-Boot's settings of before" && echo "they are back" >&2
+	return 1
+}
+step_copy2() {
+	: > "$T/none"
+	did copy2
+	if ! flash_ours; then
+		flash_put settings 0 "$T/none" "place for our settings" && flash_put settings 1 "$T/none" "place for our settings" && flash_put choice 0 "$T/none" "copy 1 is the first choice" || return 1
+		echo "$FLASH_MAGIC" > "$T/magic"
+		flash_put head 0 "$T/magic" "our system is installed here" && flash_ours || return 1
+	fi
+	# Without them the first start would look for its settings on the disks only
+	$BB rm -f /run/feather/settings.sum
+	"$HERE/settings" save || return 1
+	$BB dd if="/dev/mtd$(mtd settings)" bs=65536 2> /dev/null | $BB grep -q '^FEATHER1 [0-9]' || { echo "our settings are not in the flash memory" >&2; return 1; }
+	copy_write 2 "$T/img" && [ "$(copy_state 2)" = good ]
+}
+step_repair() {
+	# Before the first write: after a power cut right behind the last one, copy 2 starts, and has to know that copy 1 is its business
+	keep repaired "" # or it does not write copy 1 if that was done for this version before
+	did repair
+	copy_write 2 "$T/img" && [ "$(copy_state 2)" = good ]
+}
+step_wrong() {
+	own_copy && was_well "$ME" || return 1
+	copy_write 1 "$T/img" wrong && [ "$(copy_state 1)" = damaged ] || return 1
+	choose 1 && did wrong
+}
+step_right() {
+	# Only what is wrong, normally one block
+	local i=$((($(bytes "$T/img") - 1) / FLASH_BLOCK))
+	while [ $i -ge 0 ]; do
+		{ $BB dd if="$T/img" bs="$FLASH_BLOCK" skip=$i count=1 2> /dev/null; $BB dd if=/dev/zero bs="$FLASH_BLOCK" count=1 2> /dev/null | $BB tr '\000' '\377'; } |
+			$BB dd of="$T/piece" bs="$FLASH_BLOCK" count=1 iflag=fullblock 2> /dev/null
+		flash_get copy1 $i 1 | $BB cmp -s - "$T/piece" || flash_put copy1 $i "$T/piece" "piece $i, right" || return 1
+		i=$((i - 1))
+	done
+	[ "$(copy_state 1)" = good ] || return 1
+	did right
+	SETUP=
+	try 1
+}
+
+# --- the way back ---
+back() { # the saved flash memory, from its end to its start, U-Boot's settings last. Only blocks that differ, so it goes on after a power cut
+	local p i n=0 at
+	chip_ok || die "$WHY"
+	$BB sh "$HERE/boot-ctl" armed > "$T/armed" 2> /dev/null
+	[ -s "$T/armed" ] || die "no disk can start our system. Without one, a power cut now would leave nothing that starts"
+	$BB sh "$HERE/boot-ctl" saved get "$T/chip" > /dev/null || die "the flash memory of before is on none of the disks"
+	$BB dd if="/dev/mtd$(mtd U-Boot)" bs="$FLASH_BLOCK" 2> /dev/null > "$T/uboot"
+	$BB dd if="$T/chip" bs="$FLASH_BLOCK" count=2 2> /dev/null | $BB cmp -s - "$T/uboot" || die "it is from another NAS, or U-Boot has changed"
+	SETUP=1
+	set -- head "$FLASH_HEAD" choice "$FLASH_CHOICE" settings "$FLASH_SETTINGS" copy2 "$FLASH_COPY2" copy1 "$FLASH_COPY1" "$ENV" 524288
+	$BB dd if="$T/chip" of="$T/piece" bs="$FLASH_BLOCK" skip=2 count=1 2> /dev/null
+	env_text "$T/piece" > "$T/vars" && has_line "MALLOC_len=1" < "$T/vars" || die "U-Boot's settings of before are damaged"
+	while [ $# -gt 0 ]; do
+		p=$1 at=$(($2 / FLASH_BLOCK))
+		shift 2
+		i=$(($($BB cat "/sys/class/mtd/mtd$(mtd "$p")/size") / FLASH_BLOCK - 1))
+		while [ $i -ge 0 ]; do
+			$BB dd if="$T/chip" of="$T/piece" bs="$FLASH_BLOCK" skip=$((at + i)) count=1 2> /dev/null
+			if ! flash_get "$p" $i 1 | $BB cmp -s - "$T/piece"; then
+				flash_put "$p" $i "$T/piece" "as before" || flash_put "$p" $i "$T/piece" "as before, once more" || die "this block cannot be written. The disk still starts our system. Call this again"
+				n=$((n + 1))
+			fi
+			i=$((i - 1))
+		done
+	done
+	if [ "$WRITE" != 1 ]; then echo "Nothing was written. This does it: flash-ctl back --write"; return 0; fi
+	chip_read "$T/twice" && $BB cmp -s "$T/twice" "$T/chip" || echo "WARNING: some places of the flash memory differ from before, outside of those that our system has used" >&2
+	$BB rm -f $KEPT
+	CHANGED=1
+	mark_set none
+	echo "$n blocks written. The flash memory is as it was before the installation. The next start is from a disk"
+}
+WRITE=1
+say() { [ "$WRITE" = 1 ] || echo "$*"; }
+[ "$1" = -n ] && { WRITE=0; shift; }
+
+word() { $BB tr ' ' '\n' < /proc/cmdline | $BB sed -n "s/^$1=//p" | $BB tail -n 1; } # the last one counts: U-Boot's
+VERSION=$($BB sed -n 's/^VERSION=//p' /etc/feather-release 2> /dev/null)
+RUN=$(word feather.flash)
+# U-Boot with lost settings starts copy 1 and says nothing. The reset button can also start us from the memory: then no copy may be this version
+case $RUN in 1 | 2) ;; *) RUN=1 ;; esac
+OTHER=$((3 - RUN)) FROM_FLASH=
+[ -n "$(word feather.slot)" ] || ! flash_ours || FROM_FLASH=1
+case $1 in check | install | back) ;; *) [ -n "$FROM_FLASH" ] || die "this system was not started from the flash memory" ;; esac
+
+# --- what must survive a restart, a setting: which versions were well, which one is on trial, which one has hung how often, and
+# where the installation is ---
+KEPT=/etc/feather/boot-flash
+kept() { $BB sed -n "s/^$1=//p" $KEPT 2> /dev/null | $BB tail -n 1; }
+keep() { # NAME VALUE
+	[ "$(kept "$1")" != "$2" ] || return 0
+	if [ "$WRITE" != 1 ]; then say "would remember $1=$2"; return 0; fi
+	{ $BB grep -v "^$1=" $KEPT 2> /dev/null; echo "$1=$2"; } > "$T/kept"
+	$BB cp "$T/kept" $KEPT.new && $BB mv $KEPT.new $KEPT
+	CHANGED=1
+}
+CHANGED=
+store() { [ -z "$CHANGED" ] || [ ! -x "$HERE/settings" ] || "$HERE/settings" save; }
+id() { copy_head "$1" | md5; } # a version: size, date and checksum are in these 64 bytes
+was_well() { case " $(kept well) " in *" $1 "*) ;; *) return 1 ;; esac; }
+now_well() { was_well "$1" || keep well "$(echo "$1 $(kept well)" | $BB cut -d' ' -f1-4)"; }
+
+LOCK=/run/feather/flash-ctl.lock
+lock() { # SECONDS to wait at most
+	[ -d /run/feather ] || return 0
+	exec 7> $LOCK
+	local i=0
+	while :; do
+		$BB flock -n 7 2> /dev/null
+		case $? in
+		0) return 0 ;;
+		1) ;;
+		*) return 0 ;; # this BusyBox cannot lock
+		esac
+		[ $i -lt "$1" ] || return 1
+		$BB sleep 1
+		i=$((i + 1))
+	done
+}
+
+# The copy that runs must be the version that runs, and complete. $T/copy$RUN is the image then
+own_copy() {
+	[ "$(copy_name "$RUN")" = "feathernas-$VERSION" ] || { echo "copy $RUN in the flash memory is not the version that runs" >&2; return 1; }
+	[ "$(copy_state "$RUN")" = good ] || { echo "the running copy $RUN cannot be read back from the flash memory" >&2; return 1; }
+}
+
+good() {
+	local h f n first
+	h=$(id "$RUN")
+	own_copy || die "this start cannot be confirmed"
+	first=$(choice)
+	# From here on the next start takes the first choice again
+	mark_set none || echo "WARNING: the mark in the memory cannot be taken away. The next start may use the other copy" >&2
+	now_well "$h"
+	if [ "$first" = "$RUN" ]; then
+		keep hung ""
+	elif [ "$(kept trial)" = "$h" ]; then
+		choose "$RUN" || die "the first choice could not be stored"
+	else
+		# The first choice was started and has not said that it is well, or it is damaged. Once can be bad luck: then it gets
+		# another chance at the next start. Otherwise this one takes its place
+		f=$(id "$first")
+		n=1
+		[ "$(kept hung | $BB cut -d' ' -f1)" != "$f" ] || n=$(($(kept hung | $BB cut -d' ' -f2) + 1))
+		if [ $n -ge 2 ] || ! was_well "$f" || [ "$(copy_state "$first")" != good ]; then
+			choose "$RUN" || die "the first choice could not be stored"
+		else
+			keep hung "$f $n"
+		fi
+	fi
+	[ "$(kept trial)" != "$h" ] || keep trial ""
+	if [ "$RUN" = 1 ]; then
+		[ -z "$(kept setup)" ] || keep installed yes # it was the last step of the installation
+		keep setup ""
+	fi
+	# Here and not in "spare": something is stored now anyway, and ten minutes later that would look at sleeping disks
+	[ -n "$(kept uboot)" ] || uboot_state > /dev/null
+	[ "$WRITE" = 1 ] || return 0
+	$BB touch /run/feather/confirmed
+	[ "${SPARE_WAIT:-600}" = never ] ||
+		$BB setsid $BB sh -c "$BB sleep ${SPARE_WAIT:-600}; exec $BB sh $HERE/flash-ctl spare" < /dev/null > /dev/kmsg 2>&1 7>&- 8>&- 9>&- &
+}
+
+state() {
+	local h oh next def trial=0 failed=0 name=
+	h=$(id "$RUN") oh=$(id "$OTHER") def=$(choice) next=$(choice)
+	was_well "$h" || trial=1
+	[ "$(mark_words)" != trial ] || next=$((3 - next))
+	[ $trial = 0 ] || def=$OTHER
+	if [ "$h" != "$oh" ] && [ "$(copy_head "$OTHER" | $BB dd bs=4 count=1 2> /dev/null | hex)" = 27051956 ]; then
+		name=$(copy_name "$OTHER")
+		# It was to be tried, that is over, and it has never said that it is well
+		[ "$(kept trial)" != "$oh" ] || [ "$next" = "$OTHER" ] || was_well "$oh" || failed=1
+	fi
+	echo "default=$def next=$next trial=$trial failed=$failed other=${name#feathernas-}"
+}
+
+write() { # COPY FILE
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	# While the other one is being written, this one is the only one
+	own_copy || die "nothing was changed"
+	choose "$RUN" || die "the first choice could not be stored"
+	keep trial ""
+	keep repaired ""
+	store
+	copy_write "$OTHER" "$2" || exit 1
+	[ "$WRITE" != 1 ] || [ "$(copy_state "$OTHER")" = good ] || die "the new version reads back differently"
+}
+
+try() { # COPY
+	[ "$1" = "$OTHER" ] || die "copy $1 is running now, or there is no such copy"
+	was_well "$(id "$RUN")" || die "the running system is not confirmed yet"
+	[ "$(copy_state "$OTHER")" = good ] || die "copy $OTHER is no complete system"
+	own_copy && choose "$RUN" || die "nothing was changed"
+	keep trial "$(id "$OTHER")"
+	store
+	mark_set trial || die "the wish for the next start could not be left in the memory"
+}
+
+NOTE=/run/feather/notes/flash-copy
+note() { [ "$WRITE" = 1 ] || return 0; if [ -n "$1" ]; then $BB mkdir -p "${NOTE%/*}"; echo "$1" > $NOTE; else $BB rm -f $NOTE; fi; }
+
+spare() {
+	local h once
+	$BB renice -n 19 -p $$ > /dev/null 2>&1
+	lock 0 || return 0 # somebody else is writing
+	h=$(id "$RUN")
+	look_at_uboot
+	was_well "$h" && own_copy || die "nothing is repaired"
+	case $(kept setup) in '' | repair*) ;; *) # copy 1 is not there yet, or wrong on purpose
+		note "The installation in the flash memory is not finished yet. See: flash-ctl check"
+		tell "$1"
+		return 0 ;;
+	esac
+	case $(copy_state "$OTHER") in
+	good) note ""; keep setup "" ;;
+	*)
+		# Only once for each version and copy: a chip that is dying must not be written again and again
+		once="$OTHER $h"
+		if [ "$(kept repaired)" = "$once" ]; then
+			note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+		else
+			note "The second copy of the system in the flash memory is damaged. It is being repaired."
+			echo "flash: copy $OTHER is no complete system, copy $RUN is written over it"
+			keep repaired "$once"
+			store
+			if copy_write "$OTHER" "$T/copy$RUN" && [ "$(copy_state "$OTHER")" = good ]; then
+				echo "flash: copy $OTHER is good again"
+				note ""
+				keep setup "" # maybe it was a repair
+			else
+				note "The second copy of the system in the flash memory is damaged, and it could not be repaired. The next update tries again."
+			fi
+		fi ;;
+	esac
+	# The disks get a version only after it was well. Nothing is written if they have it. Looked at after every start, because a disk may be new
+	[ "$1" = flash ] || $BB sh "$HERE/boot-ctl" follow "$T/copy$RUN"
+	tell "$1"
+}
+
+ALERTS=/run/feather/alerts
+uboot_sum() { # with the mark of this NAS: the settings may have come from another one
+	echo "$($BB cat /run/feather/settings.mark 2> /dev/null):$($BB dd if="/dev/mtd$(mtd U-Boot)" bs="$FLASH_BLOCK" 2> /dev/null | $BB sha256sum | $BB cut -c1-64)"
+}
+# whole, unknown or damaged. A checksum that does not fit is no proof: it may be a U-Boot that is made in another way. Damaged is only
+# what was whole on this NAS, and now is something else, twice the same
+uboot_state() {
+	local was one two
+	one=$(uboot_sum)
+	if uboot_ok; then
+		keep uboot "$one" > /dev/null
+		echo whole
+		return
+	fi
+	was=$(kept uboot) two=$(uboot_sum)
+	if [ -n "$was" ] && [ "${was%%:*}" = "${one%%:*}" ] && [ "$one" = "$two" ] && [ "$one" != "$was" ] && ! uboot_ok; then echo damaged; else echo unknown; fi
+}
+look_at_uboot() { # a wrong bit there does nothing until the next power-on. Then nothing starts any more
+	uboot_state > "$T/uboot.is" # not in $(...), or "store" would not know that something is new
+	if ! has_line damaged < "$T/uboot.is"; then $BB rm -f $ALERTS/uboot; else
+		echo "Do not switch the NAS off and do not restart it. The program that starts it is damaged, and nothing would start any more. Copy your files, then ask for help on the project page." > $ALERTS/uboot
+	fi
+	flash_get "$ENV" 0 1 > "$T/env"
+	if env_text "$T/env" > /dev/null || ! flash_get "$ENV" 0 1 | $BB cmp -s - "$T/env"; then $BB rm -f "${NOTE%/*}/uboot-settings"; else
+		$BB mkdir -p "${NOTE%/*}"
+		echo "The settings of the start program are damaged. The NAS still starts, but only from the first copy of the system." > "${NOTE%/*}/uboot-settings"
+	fi
+}
+
+# For the page: one line "PLACE STATE" for each copy, "1", "2" or the name of a disk. With "flash" the disks are not asked, what
+# was known about them stays
+TOLD=/run/feather/copies
+tell() { # [flash]
+	local i good=0 asked=1
+	[ "$1" != flash ] || [ -e $TOLD ] || asked= # nobody knows about the disks
+	{
+		for i in 1 2; do echo "$i $(copy_state $i)"; done
+		if [ "$1" = flash ]; then $BB grep '^[a-z]' $TOLD 2> /dev/null; else $BB sh "$HERE/boot-ctl" armed 2> /dev/null | $BB sed 's/^\([a-z]*\) .*/\1 good/'; fi
+	} > "$T/told"
+	good=$($BB grep -c ' good$' "$T/told")
+	$BB cp "$T/told" $TOLD.new && $BB chmod 644 $TOLD.new && $BB mv $TOLD.new $TOLD
+	if [ "$good" -gt 1 ]; then $BB rm -f $ALERTS/one-copy
+	elif [ -n "$asked" ]; then echo "Only one good copy of the system is left, and no disk has one. If that one breaks too, the NAS does not start. Install an update, or put a disk in." > $ALERTS/one-copy; fi
+}
+
+copies() {
+	local i
+	for i in 1 2; do
+		echo "$i $(copy_name $i | $BB sed 's/^feathernas-//;s/^$/-/') $(copy_state $i)$([ $i != "$RUN" ] || echo ' running')$([ $i != "$(choice)" ] || echo ' first')"
+	done
+}
+
+if [ "$WRITE" = 1 ]; then
+	case $1 in good | write | try | install | back) lock 300 || die "another flash-ctl still writes" ;; esac
+fi
+case "$1 $#" in
+"install 1") WRITE=0; install "" ;;
+"back 1") WRITE=0; back ;;
+"install 2" | "back 2") [ "$2" = --write ] || die "\"$1\" or \"$1 --write\""; "$1" "" ;;
+"install 3") [ "$2" = --write ] || die "nothing was written"; install "$3" ;;
+"check 1") check || exit 1 ;;
+"spare 2") spare flash ;;
+"spare 1") spare "" ;;
+"good 1" | "state 1" | "copies 1") "$1" ;;
+"try 2" | "write 3") "$@" ;;
+"running 1") echo "$RUN $OTHER" ;;
+"rescue 1") die "QNAP's system is not in the flash memory any more" ;;
+*) $BB sed -n '6,15s/^#   //p' "$0" >&2; exit 2 ;;
+esac
+store
+exit 0

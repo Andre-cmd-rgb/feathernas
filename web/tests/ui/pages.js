@@ -19,6 +19,12 @@ async function test() {
 		for (const [id, title] of [['passwd', 'Change your password'], ['name', 'Change the name'], ['address', 'Change the address'], ['usb-when', 'Copy a USB stick']]) { $('#' + id).focus(); $('#' + id).click(); await wait(80); const was = $('dialog')?.textContent; key('Escape'); await wait(80); ok(was?.startsWith(title) && document.activeElement.id === id, 'the whole row opens: ' + title, [was?.slice(0, 40), document.activeElement.id]); }
 		await wait(1200); const f = facts($('.device')); ok(phone || (f['Network cable'] === '1 Gbit/s' && f.Sent === '8 GB' && f.Temperature === '50 °C'), 'what is known about the NAS', f); ok(!/fine/.test($('.who').innerText) && $('.who .sr').textContent === 'Nothing needs your attention', 'nothing is said about it when nothing is wrong'); ok(all('.nas .slot:not(.hollow)').length === 2 && !$('.nas .is-bad'), 'the picture has both disks and no red light');
 	});
+	await one('copies', async () => {
+		const says = async copies => { nas.live.copies = copies; await news(); await go('home'); await go('settings'); return by('Copies of the system')?.closest('.part').innerText.replace(/\s+/g, ' ') || all('.part').map(e => e.innerText).find(t => /Copies of the system/.test(t))?.replace(/\s+/g, ' ') || ''; };
+		let t = await says(['1 good', '2 good', 'sda good', 'sdb good']); ok(/Stored 4 times: twice in the flash memory and on both disks\./.test(t), 'the system is stored four times', t);
+		t = await says(['1 good', '2 damaged', 'sda good']); ok(/Stored twice: once in the flash memory and on one disk\./.test(t), 'only good ones count', t);
+		t = await says(undefined); ok(t === '', 'nothing about it without the flash memory', t);
+	});
 	await one('disks', async () => {
 		await go('disks'); await wait(1300); ok($('h1').textContent === 'Disks' && !$('.top p')?.textContent && !$('.tray.bad'), 'all is well, and nobody makes a speech about it', $('.top').innerText); ok(/Disk 1/.test(says('Left')) && /Healthy/.test(says('Left')) && /Disk 2/.test(says('Right')), 'disk 1 is the left one', [says('Left'), says('Right')]);
 		ok(all('.tray .lamp, .lamps .lamp').every(e => lamp(e) === 'good') && all('.lamps .lamp').length === 2, 'all lights are green'); const f = facts(tray('Left')); ok(f['Bad spots'] === 'None' && f.Model, 'the facts', f);

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS <feathernas@feathernas.invalid>
+Date: Fri, 25 Dec 2026 03:00:00 +0100
+Subject: [PATCH] ARM: dts: kirkwood: ts219: places for two systems in the flash
+
+featherNAS can live in the flash memory, twice, so that the box starts
+without a disk. Name the places as it uses them. Until it is installed
+there QNAP's kernel and root file systems are in them, and nothing writes
+to them: the last one, "head", says whose they are.
+
+U-Boot never writes the flash itself. It leaves a mark in the RAM, so that
+it can start the other copy after the watchdog had to restart the box.
+Reserve a place for it, above all that U-Boot loads, and without a mapping:
+what the system writes there must be in the RAM and not only in a cache.
+It is a whole megabyte although 16 bytes are used. With 4 KB the kernel
+hangs before its first messages: the rest of that megabyte would need a
+page table before there is memory for one. Seen in the emulator.
+
+QNAP's own settings ("NAS Config") are needed for the way back. They get
+read-only, like U-Boot.
+
+Tested: the device tree builds, and a kernel for the emulator starts with
+the same reserved place and can write it through /dev/mem. That the RAM
+keeps it while the watchdog resets the real board is not proven.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+--- a/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
++++ b/arch/arm/boot/dts/marvell/kirkwood-ts219-6282.dts
+@@ -16,6 +16,17 @@
+ 		#size-cells = <1>;
+ 		ranges;
+ 
++		/*
++		 * 16 bytes in here say to U-Boot which copy was started, or
++		 * which one shall be. Without a mapping of Linux, so that they
++		 * are written past the caches. A whole megabyte: with a smaller
++		 * hole the kernel hangs while it sets up its page tables.
++		 */
++		boot-mark@3f00000 {
++			reg = <0x3f00000 0x100000>;
++			no-map;
++		};
++
+ 		ramoops@1ff00000 {
+ 			compatible = "ramoops";
+ 			reg = <0x1ff00000 0x100000>;
+--- a/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi
++++ b/arch/arm/boot/dts/marvell/kirkwood-ts219.dtsi
+@@ -51,18 +51,30 @@
+ 					read-only;
+ 				};
+ 
++				/*
++				 * QNAP's kernel and root file systems are here
++				 * until featherNAS is installed in the flash:
++				 * see boot/layout.conf there
++				 */
+ 				partition@200000 {
+-					reg = <0x00200000 0x00200000>;
+-					label = "Kernel";
++					reg = <0x00200000 0x00680000>;
++					label = "copy1";
+ 				};
+-
+-				partition@400000 {
+-					reg = <0x00400000 0x00900000>;
+-					label = "RootFS1";
+-				};
+-				partition@d00000 {
+-					reg = <0x00d00000 0x00300000>;
+-					label = "RootFS2";
++				partition@880000 {
++					reg = <0x00880000 0x00680000>;
++					label = "copy2";
++				};
++				partition@f00000 {
++					reg = <0x00f00000 0x00080000>;
++					label = "settings";
++				};
++				partition@f80000 {
++					reg = <0x00f80000 0x00040000>;
++					label = "choice";
++				};
++				partition@fc0000 {
++					reg = <0x00fc0000 0x00040000>;
++					label = "head";
+ 				};
+ 				partition@40000 {
+ 					reg = <0x00080000 0x00040000>;
+@@ -71,6 +83,7 @@
+ 				partition@c0000 {
+ 					reg = <0x000c0000 0x00140000>;
+ 					label = "NAS Config";
++					read-only;
+ 				};
+ 			};
+ 		};

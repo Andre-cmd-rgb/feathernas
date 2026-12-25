@@ -28,7 +28,7 @@ shell_files() {
 	local f
 	tracked | while IFS= read -r f; do
 		case $f in
-		boot/boot-ctl) ;; # made from two files that are checked
+		boot/boot-ctl | boot/flash-ctl) ;; # made from files that are checked
 		*.sh) echo "$f" ;;
 		*.png | *.patch) ;;
 		*) case $(first_line "$f") in '#!'*sh | '#!'*'sh '*) echo "$f" ;; esac ;;
@@ -43,7 +43,9 @@ check_files() {
 	none=$({ shell_files; tracked '*.py' '*.c' '*.h' '*.S' '*.dts' '*.ps1' '*.mk' '*Makefile'; } | grep -v '^web/' | sort -u |
 		while IFS= read -r f; do grep -q 'SPDX-License-Identifier: ' "$f" || echo "$f"; done)
 	[ -z "$none" ] || bad "no SPDX line in" $none
-	sh boot/pc/join.sh "$t" && cmp -s "$t" boot/boot-ctl || bad "boot/boot-ctl is not what its sources give. Run boot/pc/join.sh"
+	for f in boot-ctl flash-ctl; do
+		sh boot/pc/join.sh $f "$t" && cmp -s "$t" boot/$f || bad "boot/$f is not what its sources give. Run boot/pc/join.sh"
+	done
 	rm -f "$t"
 	python3 scripts/check-links.py || bad "links"
 }

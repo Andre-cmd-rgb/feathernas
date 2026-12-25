@@ -7,7 +7,7 @@
 run=/run/feather
 [ ! -e $run/healthy ] || exit 0 # it is set already
 [ ! -e $run/rescue ] || exit 0  # somebody asked for QNAP's system
-slot=$(sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline)
+slot=$(/usr/lib/feather/boot-ctl running | cut -d' ' -f1) # a or b on a disk, 1 or 2 in the flash memory
 [ -n "$slot" ] || exit 0
 # After two minutes "healthy" has had its time. A system that is still not good shall not start again:
 # then a restart is the way out

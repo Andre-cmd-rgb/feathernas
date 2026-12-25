@@ -28,7 +28,8 @@ settings tell it to look there first.
    was ever confirmed on this NAS, if somebody has asked for it on the page, or if there is none that can be loaded.
 
 So a system that does not work gets one try, and then the other version starts. Crashes and power cuts alone never lead to QTS.
-If both versions are broken, pull out both disks: then U-Boot has only QTS left.
+If both versions are broken, pull out both disks: then U-Boot has only QTS left. (One day featherNAS may live
+[in the flash memory](../boot/docs/stage2-flash.md) itself. Then it starts without disks, and QTS is gone.)
 
 The first start after an [installation](install.md) is special: a person has to confirm it within 15 minutes, by opening the
 page and pressing the button on the front of the NAS, or over SSH.

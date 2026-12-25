@@ -39,8 +39,9 @@ U-Boot itself is not changed, only its settings. This works in an emulator with 
    tried before it is needed, and QNAP's system is still there
 4. a test that our kernel can write one block that nobody uses, with the same content
 
-If the button does not work, stage 2 will not be done. Until then it is a plan only: nothing in this repository can write
-those parts of the flash. The details are in [stage2-flash.md](../boot/docs/stage2-flash.md).
+If the button does not work, stage 2 will not be done. The software is there since December 2026, tested on files and in the
+emulator only. It writes nothing by itself and only one step at a time. [What you would do and see](flash-memory.md), and
+[how it works inside](../boot/docs/stage2-flash.md).
 
 ## Not planned
 - Other models

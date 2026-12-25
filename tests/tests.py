@@ -38,7 +38,7 @@ import urllib.request
 import zlib
 
 import emu
-from emu import Disk, Nas, mark, settings_block
+from emu import Disk, Nas, flash_model, mark, mkflash, settings_block, uboot_emu
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = []
@@ -3825,6 +3825,312 @@ def late_settings(s):
     s.up()
     n.ssh("/usr/lib/feather/boot-ctl good first")
     check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
+
+
+# --- The system in the flash memory, see boot/docs/stage2-flash.md ---
+
+def named(n, version):
+    """The versions of make_update() differ only in the header, so the system inside does not know its name. On a real NAS both are the same"""
+    check(n.reachable(), "SSH")
+    n.sh(f"sed -i 's/^VERSION=.*/VERSION={version}/' /etc/feather-release")
+
+
+def versions(n):
+    n.sh("rm -f /run/feather/boot-state")
+    return json.loads(n.sh("/usr/lib/feather/update status"))
+
+
+def flash_install(n, s, data):
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read().strip()} >> /etc/feather-update.pub; cat > /tmp/u.img", data=data)
+    out = n.ssh("/usr/lib/feather/update install /tmp/u.img; code=$?; rm -f /tmp/u.img; exit $code", seconds=300) + n.err
+    check(n.code == 0, f"install: {out}")
+
+
+@test("Two copies in the flash memory, no disk: update there and back, a version that hangs, a crash, a wrong bit")
+def flash_copies(s):
+    n = s.fresh("flashcopies")
+    n.seed_flash(s.seed())
+    one = make_update(s, s.image, "2099.01.01")
+    known = lambda: n.sh("cat /etc/hostname /run/feather/settings")
+    check(n.start(image=s.image, settings="flash") == "copy 1", "copy 1 is not the first choice")
+    s.up()
+    n.sh("echo keller > /etc/hostname; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
+    own = versions(n)
+    check((own["slot"], own["next"], own["state"], own["other"]) == ("1", "1", "good", ""), f"{own}")
+    check(json.loads(n.sh("cat /run/feather/state.json")).get("can_rescue") is False, "the page offers QNAP's system, which is not there")
+    t = time.time()
+    flash_install(n, s, one)
+    note("An update into the flash memory", f"{time.time() - t:.0f} s with all checks, emulator")
+    check(versions(n)["next"] == "2", f"no trial: {versions(n)}")
+    n.reboot()
+    check(n.start(settings="flash") == "copy 2", "the new version was not started")
+    named(n, "2099.01.01")
+    s.up()
+    v = versions(n)
+    check((v["slot"], v["next"], v["state"], v["other"]) == ("2", "2", "good", own["running"]) and known() == "keller\nloaded", f"{v} {known()}")
+    n.kill()
+    check(n.start(settings="flash") == "copy 2", "a confirmed version is not the first choice")
+    named(n, "2099.01.01")
+    s.up()
+    n.sh("/usr/lib/feather/update rollback", seconds=300)
+    n.reboot()
+    check(n.start(settings="flash") == "copy 1", "the way back")
+    s.up()
+    check(versions(n)["state"] == "good" and known() == "keller\nloaded", f"after the way back: {versions(n)} {known()}")
+    # A version that does not even start. The mark was used up before
+    flash_install(n, s, make_update(s, s.image, "2099.01.03", broken=True))
+    n.reboot()
+    check(n.start(settings="flash") == "copy 2", "the trial was not started")
+    time.sleep(20)
+    check("Linux version" not in n.console(), "the broken image started")
+    n.command("system_reset")
+    check(n.ended(30) == "reset", "reset")
+    check(n.start(settings="flash") == "copy 1", "after a version that hangs")
+    s.up()
+    check(versions(n)["state"] == "rolled-back", f"{versions(n)}")
+    # The first choice crashes before it is confirmed: the mark in the memory survives the restart, and the other copy starts
+    chip = n.chip()
+    n.kill()
+    n.burn(mkflash.COPY[2], chip[mkflash.COPY[1]:mkflash.COPY[1] + mkflash.COPY_MAX])
+    check(n.start(settings="flash") == "copy 1", "start")
+    check(n.reachable(), "SSH")
+    n.ssh("(sleep 1; echo c > /proc/sysrq-trigger) > /dev/null 2>&1 &")
+    check(n.ended(90) == "reset", "no restart after the crash")
+    check(n.start(settings="flash") == "copy 2", f"after a crash of copy 1, mark {n.mark}")
+    s.up()
+    check(known() == "keller\nloaded" and versions(n)["slot"] == "2", f"{known()}")
+    n.reboot()
+    check(n.start(settings="flash") == "copy 1", "one crash is not enough to give up the first choice")
+    s.up()
+    # One wrong bit in the copy that runs next: the other one starts, and puts it right by itself
+    n.kill()
+    n.burn(mkflash.COPY[1] + 3000000, bytes([n.chip(mkflash.COPY[1] + 3000000, 1)[0] ^ 4]))
+    check(n.start(settings="flash") == "copy 2", "a wrong bit in copy 1 was not noticed")
+    s.up()
+    n.sh("/usr/lib/feather/flash-ctl spare", seconds=400)
+    check(n.sh("cat /run/feather/copies") == "1 good\n2 good" and flash_model.system(n.chip(), 1) == "ours", f"not repaired: {n.sh('cat /run/feather/copies')}")
+    check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "it looks like a new NAS")
+
+
+@test("Power cut while an update is written into the flash memory: the other copy starts, every time")
+def flash_cuts(s):
+    n = s.fresh("flashcuts")
+    n.seed_flash(s.seed())
+    new = make_update(s, s.image, "2099.01.01")
+    n.start(image=s.image, settings="flash")
+    s.up()
+    n.sh("echo keller > /etc/hostname; printf 'robin:x' > /etc/feather/admin; " + KEEP)
+    key = open(os.path.join(s.work, "sign.key.pub")).read().strip()
+    head = lambda: n.chip(mkflash.COPY[2], 4)
+    seen = []
+    for wait in (0, 0.4, 1.5, 4):
+        whole = head()
+        n.sh(f"echo {key} >> /etc/feather-update.pub; cat > /tmp/u.img", data=new)
+        n.ssh("/usr/lib/feather/update install /tmp/u.img > /tmp/log 2>&1 < /dev/null &")
+        check(n.wait(lambda: head() != whole or not whole.startswith(b"\x27\x05"), 200, 0.02), "nothing was written: " + n.ssh("cat /tmp/log"))
+        if not whole.startswith(b"\x27\x05"):  # it is empty since the last cut. So wait for the end of the image, which is written first
+            end = mkflash.COPY[2] + len(s.image) // mkflash.BLOCK * mkflash.BLOCK
+            n.wait(lambda: n.chip(end, 64) != before, 60, 0.02)
+        time.sleep(wait)
+        n.kill()
+        before = n.chip(mkflash.COPY[2] + len(s.image) // mkflash.BLOCK * mkflash.BLOCK, 64)
+        seen.append(flash_model.system(n.chip(), 2) or "incomplete")
+        got = n.start(settings="flash")
+        check(got == "copy 1", f"{got} after a cut {wait} s after the first write")
+        s.up()
+        check(n.sh("cat /etc/hostname /run/feather/settings; ls /run/feather/alerts") == "keller\nloaded", f"after a cut: {n.sh('cat /etc/hostname /run/feather/settings /run/feather/alerts/* 2> /dev/null || true')}")
+    check("incomplete" in seen, f"no cut came while it was writing: {seen}")
+    note("Power cuts while the flash memory is written", f"the other copy then was: {', '.join(seen)}")
+    flash_install(n, s, new)
+    n.reboot()
+    check(n.start(settings="flash") == "copy 2", "the update after the cuts")
+
+
+FLASH_CTL = "/usr/lib/feather/flash-ctl "
+
+
+class Moving:
+    """A NAS in use, with a mirror, on its way from the disks into the flash memory or back. The chip begins as in stage 1"""
+
+    def __init__(self, s):
+        self.s, self.n = s, s.mirror()
+        s.synced()
+        self.n.sh("echo keller > /etc/hostname; echo hello > /srv/data/Files/hello; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
+        self.disks, self.old = [s.a, s.b], flash_model.stage1()
+
+    def begin(self, copy1=None, copy2=None, kept=""):
+        """copy1, copy2: what is there already. Then the flash memory of before is saved on both disks. kept: what flash-ctl remembers"""
+        if kept:
+            self.n.sh(f"printf '{kept}' > /etc/feather/boot-flash; {KEEP}")
+        self.n.reboot()
+        self.n.is_mirror = False
+        chip = self.old
+        if copy2:
+            chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2))
+            if not copy1:
+                chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
+            head = (emu.L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(self.old).hexdigest() + "\n").encode().ljust(512, b"\0")
+            for d in self.disks:
+                d.write(emu.L["AREA_LBA"] + emu.L["SAVED"], self.old)
+                d.write(emu.L["AREA_LBA"] + emu.L["SAVED_HEAD"], head)
+        self.n.burn(0, bytes(chip))
+        return self.up()
+
+    def up(self, disks=True, alerts=""):
+        """the next start: our system, with the same settings and files. Three days go by at once"""
+        got = self.n.start(settings="flash", disks=self.disks if disks else [])
+        check(got in ("a", "b", "copy 1", "copy 2"), f"{got} starts")
+        self.s.up()
+        say = "cat /etc/hostname /run/feather/settings" + " /srv/data/Files/hello" * disks
+        check(self.n.sh(say) == "keller\nloaded" + "\nhello" * disks, f"it is another NAS: {self.n.ssh(say)}")
+        if disks:
+            check(self.n.sh("ls /run/feather/alerts").split() == alerts.split(), f"{self.n.ssh('head /run/feather/alerts/*')}")
+        self.n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
+        return got
+
+    def tool(self, words, code=0):
+        out = self.n.ssh(FLASH_CTL + words, seconds=600) + self.n.err
+        check(self.n.code == code, f"flash-ctl {words}: {self.n.code} {out}")
+        return out
+
+    def step(self, name):
+        """looks first, which changes nothing, and then does it"""
+        chip = self.n.chip()
+        check(f"({name})" in self.tool("install") and self.n.chip() == chip, f"{name} is not next, or something was written")
+        return self.tool("install --write" + " --qnap-ends" * (name == "copy2"))
+
+    def cut(self, words, wait):
+        """gives the command, and pulls the plug `wait` seconds after the first thing that it writes"""
+        n, places = self.n, [emu.L["AREA_LBA"] + emu.L[x] for x in ("SAVED_HEAD", "SAVED")]
+        look = lambda: (n.chip(), [d.read(x, 8) for d in self.disks for x in places])
+        before = look()
+        n.ssh(f"{FLASH_CTL}{words} > /run/said 2>&1 < /dev/null &")
+        check(n.wait(lambda: look() != before, 300, 0.05), f"{words} writes nothing: {n.ssh('cat /run/said')}")
+        time.sleep(wait)
+        n.kill()
+        chip = n.chip()
+        check(chip[:mkflash.ENV] == self.old[:mkflash.ENV] and chip[0xC0000:0x200000] == self.old[0xC0000:0x200000], "U-Boot or QNAP's settings were written")
+        return flash_model.kind(chip) != "none"  # else U-Boot starts QNAP's system, and its settings are written there once more
+
+
+@test("From the disks into the flash memory with flash-ctl, and a start without disks")
+def flash_setup(s):
+    m = Moving(s)
+    n = m.n
+    n.reboot()
+    n.is_mirror = False
+    n.burn(0, m.old)
+    check(n.start(settings="flash", disks=m.disks) == "a", "stage 1")
+    s.up()
+    out = m.tool("check", code=1)
+    check("NO    it has run for 3 days" in out and out.count("NO    ") == 1, f"check: {out}")
+    m.tool("install --write", code=1)
+    check(n.chip() == m.old, "written although a check has failed")
+    n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
+    for name, then in (("save", None), ("test", None), ("env", "a"), ("copy2", "copy 2"), ("wrong", "copy 2"), ("right", "copy 1")):
+        if name == "copy2":
+            chip = n.chip()
+            check("NOTHING STARTS ANY MORE" in m.tool("install --write", code=1) and n.chip() == chip, "QNAP's system goes without the last question")
+        t = time.time()
+        m.step(name)
+        print(f"      {name}: {time.time() - t:.0f} s", flush=True)
+        if not then:
+            check(n.chip() == m.old, f"{name} has changed the flash memory")
+            continue
+        n.reboot()
+        got = m.up()
+        check(got == then, f"after {name} starts {got}")
+    check("Complete" in m.tool("install"), "not complete")
+    check(n.flash_settings()[-1][0] == s.a.settings()[-1][0] == s.b.settings()[-1][0], "the settings are not the same everywhere")
+    n.ssh("poweroff")
+    check(n.ended() == "off", "off")
+    check(m.up(disks=False) == "copy 1", "without disks")
+    check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "without disks it looks like a new NAS")
+    check("cannot be started" in n.sh("cat /run/feather/alerts/data"), "the page does not say what docs/flash-memory.md promises")
+    check("no disk can start" in m.tool("back --write", code=1), "the way back without a disk")
+    note("Into the flash memory", "six steps, and a start without disks")
+
+
+@test("Both copies in the flash memory are damaged: a disk starts, says so, and repairs them. Then the way back")
+def flash_broken(s):
+    m = Moving(s)
+    n = m.n
+    check(m.begin(s.image, s.image, "installed=yes\\n") == "copy 1", "the installation")
+    n.reboot()
+    for i in (1, 2):
+        at = mkflash.COPY[i] + 2000000 + i
+        n.burn(at, bytes([n.chip(at, 1)[0] ^ 16]))
+    check(n.start(settings="flash") == "nothing", "both copies are damaged, and something starts without a disk")
+    got = m.up(alerts="flash")
+    check(got in ("a", "b"), f"both copies are damaged: {got}")
+    check(any("Leave the disks in the NAS" in t for t in Browser(n).ask("/api/live")[1].get("alerts", [])) or "Leave the disks" in n.sh("cat /run/feather/alerts/flash"), "nobody says so")
+    check("Restart now" in m.step("repair"), "the repair")
+    n.reboot()
+    check(m.up() == "copy 2", "after the repair")
+    n.sh(FLASH_CTL + "spare", seconds=600)
+    check(n.sh("cat /run/feather/copies; ls /run/feather/alerts") == "1 good\n2 good\nsda good\nsdb good", f"after the repair: {n.ssh('head /run/feather/copies /run/feather/alerts/*')}")
+    m.tool("back --write")
+    check(n.chip() == m.old, "the flash memory is not as before")
+    n.reboot()
+    check(m.up() in ("a", "b"), "after the way back")
+    note("Both copies damaged", "the disk starts, one step repairs them, and after the way back all 16 MB are as before")
+
+
+@test("The power fails in the middle of each step into the flash memory: something of ours starts, and it goes on")
+def flash_setup_cuts(s):
+    m = Moving(s)
+    n = m.n
+    m.begin()
+    seen = []
+    # "test" writes what is there already, so nobody sees from outside when that is. test_setup.py has it
+    for name, waits in (("save", [0.2]), ("test", []), ("env", [0]), ("copy2", [0, 2])):
+        for wait in waits:
+            out = m.tool("install")
+            check(f"({name})" in out, f"{name} is not next: {out}")
+            if not m.cut("install --write" + " --qnap-ends" * ("--qnap-ends" in out), wait):
+                check(name == "env", f"{name} has damaged the settings of U-Boot")
+                n.burn(mkflash.ENV, m.old[mkflash.ENV:mkflash.ENV + mkflash.BLOCK])
+            # Without a copy in the flash that starts, U-Boot has to start a disk, and that is an alert as soon as the head is there
+            seen.append(f"{name}: {m.up(alerts='flash' * n.chip(mkflash.HEAD, 64).startswith(emu.L['FLASH_MAGIC'].encode()))}")
+        out = m.tool("install")
+        if f"({name})" in out:
+            out = m.tool("install --write" + " --qnap-ends" * ("--qnap-ends" in out))
+        if name in ("env", "copy2") and "Restart now" in out:
+            n.reboot()
+            got = m.up()
+    check(got == "copy 2" and "(wrong)" in m.tool("install"), f"at the end: {got}")
+    note("The plug pulled in the middle of each step, and what started then", ", ".join(seen))
+
+
+@test("The power fails while the second copy is written, and on the way back: something of ours starts, and it goes on")
+def flash_later_cuts(s):
+    m = Moving(s)
+    n = m.n
+    check(m.begin(None, s.image, "setup=copy2 before\\n") == "copy 2", "the first copy")
+    seen = []
+    for name, waits in (("wrong", (0.1, 3)), ("right", (0,))):
+        for k, wait in enumerate(waits):
+            here = f"({name})" in m.tool("install")
+            check(here or k, f"{name} is not next")
+            if here:                             # else the last cut came right after the end of this step
+                m.cut("install --write", wait)
+                seen.append(f"{name}: {m.up()}")
+        if f"({name})" in m.tool("install"):
+            check("Restart now" in m.tool("install --write"), f"{name} does not go on")
+            n.reboot()
+            m.up()
+    check(all(flash_model.system(n.chip(), i) == "ours" for i in (1, 2)), "the copies are not complete")
+    for wait in (0, 1, 4):
+        if not m.cut("back --write", wait):
+            break
+        ours = n.chip(mkflash.HEAD, 64).startswith(emu.L["FLASH_MAGIC"].encode())
+        seen.append(f"back: {m.up(alerts='flash' * ours if flash_model.system(n.chip(), 1) != 'ours' and flash_model.system(n.chip(), 2) != 'ours' else '')}")
+    if flash_model.kind(n.chip()) != "none":
+        m.tool("back --write")
+        check(n.chip() == m.old, "the flash memory is not as before")
+        n.reboot()
+        check(m.up() in ("a", "b"), "after the way back")
+    note("The plug pulled later, and what started then", ", ".join(seen))
 
 
 @test("From version 2026.12.24.4 to this one and back, before the setup")

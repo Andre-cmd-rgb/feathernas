@@ -1,8 +1,8 @@
-# Stage 2: the system in the flash memory (design only)
+# Stage 2: the system in the flash memory
 
-**Nothing in this repository can write the system into the flash memory.** That stays so until the steps at the
-[end](#options-and-risk) have been done one by one, by somebody who accepts the risk for their own NAS. A summary is in the
-[roadmap](../../docs/roadmap.md).
+**The software is there, but no real NAS has done it yet.** Nothing happens by itself: only
+[`flash-ctl install --write`](#the-installation-one-step-at-a-time) writes, one step for each call, and only on a NAS that passes all its
+checks. Please leave it alone until the roadmap says that it has worked. A summary is in the [roadmap](../../docs/roadmap.md).
 
 What is called "tested" here ran with the real U-Boot code of one TS-219P+ in an emulator, with files instead of a flash chip.
 **Nothing of it has been tried on a real NAS yet.**
@@ -47,7 +47,7 @@ another way: a header in the flash that U-Boot uses up at the first start of a n
 | 0x880000 | 6.5 MB | QTS | **copy 2** |
 | 0xf00000 | 512 KB | QTS | our settings, two erase blocks |
 | 0xf80000 | 256 KB | QTS | the first choice: empty means copy 1 |
-| 0xfc0000 | 256 KB | QTS | spare |
+| 0xfc0000 | 256 KB | QTS | one line that says that our system is installed here. Without it nothing of ours writes to any of these places |
 
 An image has 5.7 MB today. **Above 6.5 MB, two copies do not fit.**
 
@@ -127,6 +127,77 @@ The PC needs a small program that answers DHCP and TFTP. It exists, but it is no
 If step 2 or 5 fails, stage 2 should not be done. After step 5 one can also stop for good: then there is a better rescue than in stage 1,
 and QTS is still there.
 
+## The installation, one step at a time
+What the owner does and sees at each step is in [flash-memory.md](../../docs/flash-memory.md). Here is what happens inside.
+
+`flash-ctl` in `/usr/lib/feather/`, as root over SSH. `check` writes nothing and says what is missing and what comes next. `install`
+says the same, `install --write` does this one step. After a power cut: call it again.
+
+| Step | Writes | If the power fails | Then |
+|---|---|---|---|
+| `save` | the 16 MB of the flash onto both disks | nothing happens | |
+| `test` | one block that nobody uses, with its own content | nothing happens | it says how long it took |
+| `env` | U-Boot's settings for two copies | QTS starts, or the disk | restart: everything as before. Some days |
+| `copy2` | the end of the flash, then copy 2. **From here on QTS cannot start.** It says before what that means, and needs `--write --qnap-ends` | a disk starts | restart: it runs from copy 2 |
+| `wrong` | copy 1 with one wrong byte, on purpose | copy 2 starts | restart: it has to run from copy 2, by itself |
+| `right` | the wrong block again | copy 2 starts | restart: copy 1 is tried once, and stays if it is well |
+
+It refuses if one of these is missing: the flash chip and its places as expected, U-Boot's own checksum, U-Boot's settings as our installation
+has made them, the running version complete and small enough, **both disks able to start this very version**, three days without a
+restart by itself, no warning on the page.
+
+**If both copies are damaged one day** and a disk has to start the NAS, `install` offers one step more, `repair`: copy 2 is written again from the
+disk, and the start after that writes copy 1 by itself. For that one disk is enough, and nobody has to wait three days.
+
+`flash-ctl back --write` writes the saved flash memory again, from its end to its start, U-Boot's settings last. It needs a disk that
+starts, and writes only blocks that differ. U-Boot itself is only compared, never written.
+
+The first five steps of the table [above](#options-and-risk) are not in the tool: they need somebody at the NAS and a PC.
+
+## What runs then
+- `boot-ctl` hands over to `flash-ctl` when the system was started from the flash memory. The words mean the same, the copies are called `1`
+  and `2`. `boot-ctl running` says which one runs, without a look at the disks.
+- **An update** goes into the copy that does not run, and is tried once. A restart by the watchdog, a crash or a version that does not get
+  well within 10 minutes brings the old one back.
+- **A copy that was well before and crashes** gets a second chance. After the second time the other copy is the first choice.
+- **After crashes our own versions are tried again:** the other copy, then the disks, then from the beginning.
+- **Ten minutes after each start**, and once a week without the disks: a damaged copy is written again from the running one, once for
+  each version. The disks get the version that has proved itself. U-Boot and its settings are checked. The page
+  only says that U-Boot is damaged if it was seen whole on this NAS before; one that is made in another way is unknown, not damaged.
+- `/run/feather/copies` has one line for each copy, `1 good`, `2 damaged`, `sda good`, for the page.
+- If neither copy starts and a disk does, there is a red light, and no update is taken: the next start asks the flash memory first. Then
+  `flash-ctl install` says what to do.
+
+## With the system in the flash memory: what is different
+| | Today | From step `copy2` on |
+|---|---|---|
+| **Pull out both disks** | QTS starts | **our system starts from the flash memory.** QTS is not there any more |
+| Both versions on the disks are broken | pull out the disks: QTS | it does not matter, the flash memory comes first |
+| Both copies in the flash memory are damaged | | a disk starts. Without a disk nothing does, then only the [reset button](#the-reset-button) helps |
+| "QNAP system" on the page, `rescue-once` | QTS once | not offered, and refused |
+| The marker `keep` on the disks, `FNK+` | after all tries on the disks: from the beginning, not QTS | the same, but the copies in the flash memory come in between |
+| `FNK-`, somebody has asked for QTS | QTS once | our system from the flash memory |
+
+Step `env` alone changes none of this: as long as nothing of ours is in the flash memory, the order is the one of
+[boot-design.md](boot-design.md). It writes all our variables in one block, those for the disks and those for the flash, whatever version of ours was there
+before. So the order with `keep` needs no write of its own then. Under QTS, `uninstall.sh` puts the backup back also from there, and `write-uboot-env.sh` refuses
+and changes nothing.
+
+## The mark in the memory
+16 bytes at `0x3f00000`. The device tree keeps the whole megabyte around them away from Linux, without a mapping, so that nothing is left in
+a cache. With only 4 KB the kernel hangs before its first message; seen in the emulator. `/dev/mem` reaches the place although
+`STRICT_DEVMEM` is on, because it is no memory of Linux.
+
+**Assumed, and only the real NAS can show it:**
+
+| Assumption | How to see it |
+|---|---|
+| the memory keeps the mark when the watchdog restarts the board | after step `copy2`: `devmem 0x3f00000 32 0x31744e46`, the same at `...04`, `...08`, `...0c`, let the watchdog bite, and look at which copy has started. If it does not, a version that hangs still gets only its one try after an update, because U-Boot uses up the wish before it starts. But a copy that hangs later is started again and again |
+| U-Boot itself never writes at that place | the same |
+| U-Boot takes the variables as `flash_model.py` does | `boot/tests/test_flash.py` with the U-Boot of a real NAS |
+| the checksum that `flash-ctl check` calculates over U-Boot is the one of the boot ROM | `flash-ctl check` on the NAS, it only reads |
+| our kernel can write the chip | step `test` |
+
 ## The way back to QTS
-- With a running system: arm a disk copy, write `mtd1`, `mtd2`, `mtd3` of the backup, `0x200000` last, read back, then the settings.
+- With a running system: `flash-ctl back --write`. Then it is as in stage 1, and [uninstalling](../../docs/install.md) goes on from there.
 - Without: the button, and our system from memory does the same. Or the button writes the backup.

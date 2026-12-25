@@ -167,7 +167,7 @@ featherNAS: a published release does it as well, from v1.0.0 on.
 ## What is where
 | Folder | What is in it |
 |---|---|
-| [docs/](docs/how-it-works.md) | [installation](docs/install.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
+| [docs/](docs/how-it-works.md) | [installation](docs/install.md), [in the flash memory](docs/flash-memory.md), [how it works](docs/how-it-works.md), [decisions](docs/decisions.md), [measurements](docs/measurements.md), [roadmap](docs/roadmap.md), [builds and releases](docs/releases.md) |
 | [boot/](boot/README.md) | how the NAS starts, the install scripts, and the way back to QNAP |
 | [kernel/](kernel/README.md) | settings and patches for Linux 6.18 |
 | [rootfs/](rootfs/README.md) | the system: programs, start scripts, signing of updates |

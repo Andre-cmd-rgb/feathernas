@@ -20,6 +20,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 
 **What is new.** It has everything that stands under v0.7 below, and since then:
 
+- **The system can live in the flash memory, twice**, so that the NAS starts without a disk and a disk that hangs cannot stop the start. Not for
+  use yet: no real NAS has done it. `flash-ctl check` only reads and says what is missing. [More](boot/docs/stage2-flash.md)
 - **The files in the browser:** the page Folders is a list like in the Windows Explorer, with the same keys. Look, upload by dropping,
   download files or whole folders as a zip, rename, delete, and take it back with Undo.
 - **One recycle bin** for all shared folders, on the page beside the folders: what was deleted, from where, when, by whom, and how large it is. Put

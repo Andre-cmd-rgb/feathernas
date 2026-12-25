@@ -13,8 +13,8 @@ url=${url:-$(cat /etc/feather-update.url)}
 RELEASE='' # a name like v0.7, only in published versions
 . /etc/feather-release
 fail() { echo "$*" >&2; exit 1; }
-slot() { sed -n 's/.*feather\.slot=\([ab]\).*/\1/p' /proc/cmdline; }
-other() { case $(slot) in a) echo b ;; b) echo a ;; esac; }
+slot() { $boot running | cut -d' ' -f1; } # a or b on a disk, 1 or 2 in the flash memory. Does not wake the disks
+other() { $boot running | cut -d' ' -f2; }
 # Whoever sits between us and the server talks to this program, so it has no rights. Never more than $2 bytes.
 # The output of the download is limited: 8 blocks of messages, in $said. Not through a pipe: for https, wget has a helper that can stay
 # as long as the connection is open, and we would wait for it. It must not keep the lock of "install" either (9)

@@ -22,6 +22,10 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(HERE, "..", "boot", "tests"))
+import flash_model  # noqa: E402  what U-Boot starts if our system is in the flash memory
+import mkflash  # noqa: E402
+import uboot_emu  # noqa: E402  only for its made-up settings of U-Boot
 SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
 
 
@@ -71,6 +75,20 @@ def settings_block(files, number=1, owner=None):
     body = buf.getvalue()
     head = f"FEATHER1 {number} {len(body)} {hashlib.sha256(body).hexdigest()}{' ' + owner if owner else ''}\n".encode()
     return head.ljust(SECTOR, b"\0") + body
+
+
+def read_blocks(*blocks):
+    """The complete settings blocks, the newest last: [(number, mark or None, {path: content}), ...]"""
+    out = []
+    for raw in blocks:
+        m = re.match(rb"FEATHER1 (\d+) (\d+) ([0-9a-f]{64})(?: ([0-9a-f]+))?\n", raw)
+        body = raw[SECTOR:SECTOR + int(m.group(2))] if m else b""
+        if not m or hashlib.sha256(body).hexdigest().encode() != m.group(3):
+            continue
+        with tarfile.open(fileobj=io.BytesIO(body)) as t:
+            files = {i.name.removeprefix("./"): t.extractfile(i).read() for i in t if i.isfile()}
+        out.append((int(m.group(1)), m.group(4).decode() if m.group(4) else None, files))
+    return sorted(out, key=lambda b: b[0])
 
 
 class Disk:
@@ -561,8 +579,13 @@ class Nas:
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(work)
         self.flash = os.path.join(work, "flash.img")
-        with open(self.flash, "wb") as f:
+        with open(self.flash, "wb") as f:  # the first 16 MB are like the chip of the NAS, on which QNAP's files are
             f.truncate(64 << 20)
+            f.write(flash_model.uboot())  # nothing runs it, but flash-ctl looks at its checksum
+            f.seek(mkflash.ENV)
+            f.write(uboot_emu.env_block(uboot_emu.STOCK_ENV))
+        self.pulled = True
+        self.mark = b""  # the 16 bytes of memory that U-Boot and our system tell each other something with. Gone without power
         self.proc = None
         self.starts = 0
         self.usb = []         # images of sticks that are plugged in when it starts
@@ -572,15 +595,45 @@ class Nas:
         self.odd = []
         self.console_path = None
 
+    def chip(self, at=0, size=mkflash.SIZE):
+        with open(self.flash, "rb") as f:
+            f.seek(at)
+            return f.read(size)
+
+    def burn(self, at, data):
+        with open(self.flash, "r+b") as f:
+            f.seek(at)
+            f.write(data)
+
+    def install_flash(self, one, two=None):
+        """Our system is in the flash memory, twice. The settings of our system stay as they are"""
+        chip = bytearray(mkflash.build(self.chip(0, mkflash.ENV) + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.chip(mkflash.ENV + mkflash.BLOCK, mkflash.SIZE - mkflash.ENV - mkflash.BLOCK), one, two))
+        chip[mkflash.SETTINGS:mkflash.CHOICE] = self.chip(mkflash.SETTINGS, mkflash.CHOICE - mkflash.SETTINGS)
+        self.burn(0, bytes(chip))
+
+    def flash_settings(self):
+        """[(number, mark, files)] in the flash memory, the newest last"""
+        both = self.chip(mkflash.SETTINGS, 512 << 10)
+        return read_blocks(both[:64 << 10], both[256 << 10:320 << 10])
+
     def seed_flash(self, block):
         # Partition "settings", 512 KB: one block at its start, one at its middle
-        with open(self.flash, "r+b") as f:
-            f.write(b"\xff" * (512 << 10))
-            f.seek(256 << 10)
-            f.write(block)  # number 1 lives in the second half
+        self.burn(mkflash.SETTINGS, (b"\xff" * (256 << 10) + block).ljust(512 << 10, b"\xff"))  # number 1 lives in the second half
+
+    def flash_loader(self):
+        """What U-Boot does with the settings that are in the flash memory: "copy 1", "copy 2", "disk", "qts" or "nothing" """
+        chip = self.chip()
+        ours = [d for d in self.disks if d and d.has_area()]
+        any_of = lambda *words: any(d.flag(s) in words for d in ours for s in "ab")
+        keep = {d.flag("keep") for d in ours}
+        again = "FNK+" in keep and "FNK-" not in keep and any_of("FN1-", "FN2-")
+        what, self.mark = flash_model.starts(chip, self.mark, "armed" if any_of("FN1+", "FN2+") else "again" if again else "", flash_model.kind(chip))
+        return what
 
     def start(self, image=None, slot="a", disks=(), settings="disk", dhcp=True, neighbour=True, nic=True, host=False, extra="", late=None, mac=MAC, odd=False, stay=False, frozen=None, clock=None):
         """image: bytes of a uImage. None = let the boot loader choose from the disks.
+        settings: "disk" = as in stage 1. "flash" = U-Boot looks into the flash memory first. If our system is not installed there yet, image
+        goes there, twice; after that the flash memory decides what starts. Returns "copy 1", "copy 2", "QTS", "nothing" or the slot of a disk then.
         host: the NAS may reach servers on this computer at 10.0.2.2. Never together with a port scan: QEMU
         would take the frames of the neighbour for connections to the real network."""
         assert not (host and neighbour)
@@ -592,6 +645,26 @@ class Nas:
         self.starts += 1
         self.disks = list(disks)
         number = 0
+        what = ""
+        self.mark = b""
+        if not self.pulled:
+            try:
+                with open(os.path.join(self.work, f"run{self.starts - 1}", "mark.after"), "rb") as f:
+                    self.mark = f.read(16)
+            except OSError:
+                pass
+        self.pulled = False
+        if settings == "flash":
+            assert not stay
+            if image and not self.chip(mkflash.HEAD, 64).startswith(L["FLASH_MAGIC"].encode()):
+                self.install_flash(image)
+            what = self.flash_loader()
+            if what in ("qts", "nothing"):
+                return {"qts": "QTS"}.get(what, what)
+            slot, image = what, None
+            if what != "disk":
+                at = mkflash.COPY[int(what[-1])]
+                image = self.chip(at, struct.unpack(">I", self.chip(at + 12, 4))[0] + 64)
         if image is None:
             slot, number, image = boot_loader(self.disks)
             if image is None:
@@ -612,15 +685,17 @@ class Nas:
         self.pic = Pic(os.path.join(run, "pic.sock"))
         self.near = Neighbour(os.path.join(run, "net.sock")) if neighbour else None
         self.ports = {p: free_port() for p in (22, 80, 445)}
-        where = "disk" if settings == "disk" else "mtd:settings"
-        # Stage 2 (flash) has no slot on a disk
-        started = f"feather.slot={slot} feather.disk={number} " if settings == "disk" else ""
-        cmdline = (f"console=ttyAMA0 panic=10 {started}feather.settings={where} feather.pic=/dev/ttyAMA1 "
-                   "mtdparts=34000000.flash:512k(settings),-(rest) " + extra)
+        # "mtd:settings": only for a "settings" that does not look for its places itself. U-Boot does not say it
+        started = f"feather.flash={what[-1]} feather.settings=mtd:settings " if what.startswith("copy") else f"feather.slot={slot} feather.disk={number} feather.settings=disk " if settings in ("disk", "flash") else ""
+        # The names and places of the device tree of the NAS, see "places for two systems in the flash" in kernel/patches/fixes
+        cmdline = (f"console=ttyAMA0 panic=10 {started}feather.pic=/dev/ttyAMA1 "
+                   '"mtdparts=34000000.flash:512k(U-Boot)ro,256k(U-Boot Config),1280k(NAS Config)ro,6656k(copy1),6656k(copy2),512k(settings),256k(choice),256k(head),-(rest)" ' + extra)
         if stay:
             top = (self.memory - 1) << 20
             cmdline += f" mem={self.memory - 1}M ramoops.mem_address={top} ramoops.mem_size={1 << 20} ramoops.record_size={128 << 10} ramoops.console_size={256 << 10}"
-        q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", *([] if stay else ["-no-reboot"]),
+        else:  # Linux leaves the place of the mark alone. On the NAS the device tree says so
+            cmdline += f" mem=63M@0 mem={self.memory - 64}M@64M"
+        q = ["qemu-system-arm", "-M", "versatilepb", "-cpu", "arm926", "-m", str(self.memory), "-display", "none", *([] if stay else ["-action", "reboot=shutdown,shutdown=pause"]),  # see watch_qmp()
              "-kernel", f"{run}/zImage", "-dtb", f"{run}/board.dtb", "-append", cmdline,
              "-chardev", f"file,id=console,path={self.console_path},append=on", "-serial", "chardev:console", "-serial", f"unix:{run}/pic.sock",
              "-qmp", f"unix:{run}/qmp.sock,server=on,wait=off",
@@ -640,6 +715,10 @@ class Nas:
                 q += ["-drive", drive, "-device", f"ide-hd,drive=d{i},bus=ahci.{i},serial={d.serial or f'FEATHER{i}'},model=EMULATED-DISK,rotation_rate=7200{more}"]
         if clock:
             q += ["-rtc", f"base={clock}"]
+        if not stay and not frozen:
+            with open(f"{run}/mark", "wb") as f:
+                f.write((self.mark or os.urandom(16)).ljust(16, b"\0"))
+            q += ["-device", f"loader,file={run}/mark,addr={L['MARK_RAM']},force-raw=on"]
         if late:
             q += ["-device", "virtio-scsi-pci,id=late", "-drive", f"if=none,id=late0,file={late.path},format=raw,cache=writeback,discard=unmap,detect-zeroes=unmap"]
         if self.usb or self.usb_ports:
@@ -688,6 +767,11 @@ class Nas:
                     self.answers.append(e["return"])
                 if "event" in e and proc is self.proc:
                     self.events.append(e["event"])
+                if e.get("event") == "SHUTDOWN":
+                    # A restart keeps the memory. So the mark is there at the next start, unless kill() pulls the plug
+                    to = os.path.join(os.path.dirname(path), "mark.after")
+                    for c in ({"execute": "pmemsave", "arguments": {"val": L["MARK_RAM"], "size": 16, "filename": to}}, {"execute": "quit"}):
+                        s.sendall((json.dumps(c) + "\n").encode())
         except (OSError, ValueError):
             pass
 
@@ -916,6 +1000,7 @@ class Nas:
 
     def kill(self):
         """Pulls the plug."""
+        self.pulled = True
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()

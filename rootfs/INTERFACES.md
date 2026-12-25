@@ -296,6 +296,7 @@ says which). Whoever reads it: only `done` is good. `files` are new ones. `faile
 | `/etc/feather/claimed` | the first login is new: for how long, and accounts, access and small settings from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
 | `/run/feather/notes/usb` | a stick was not copied by itself after a crash. Gone with the next copy |
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
+| `/run/feather/copies` | only if the system lives in the flash memory: one line for each copy, `1 good`, `2 damaged`, `sda good`. From `flash-ctl spare`, 10 minutes after a start and once a week |
 | `/run/feather/healthy` | exists once this start is confirmed good |
 | `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21` |
 
@@ -305,7 +306,7 @@ says which). Whoever reads it: only `done` is good. `files` are new ones. `faile
 | `/usr/lib/feather/update check` | asks the server, prints and stores in `/run/feather/update.json`: `{"checked":<unix time>,"online":true,"version":"2027.01.03","release":"v0.8","bytes":6900000,"notes":"one line","worked":<unix time>,"failing":0}`; `worked`: the last check that really reached the server, 0 = never; `failing`: since when it fails, 0 = it works. Both survive a restart (stored when they turn, or weekly, and at most once a day). Empty version = nothing newer. `"none":true` = the answer was 404, for example because no version is published. That also comes from a router without internet, so it only chooses a sentence, and after a restart that can be the one from before: `online` is false and `failing` counts as without an answer. Also runs once a day. If the answer is not from featherNAS: it counts as failed, exit 1 and a sentence on stderr, after the JSON; with a wrong signature also `/run/feather/alerts/update` |
 | `update install` | downloads that version, then as below |
 | `update install FILE` | checks signature and version, writes the other slot, reads it back, arms one trial start. Then call `/sbin/reboot` |
-| `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
+| `update status` | JSON: `{"running":"2026.12.24","slot":"a","other":"2026.11.30","next":"a","state":"good"}`; `slot` and `next` are `1` or `2` in the flash memory; `state` is `trial` until confirmed, `rolled-back` if the last update did not start properly |
 | `update rollback` | the next start uses the other version |
 
 `/etc/feather-update.pub` holds one public key per line; a signature from any of them is good. The download runs as the user `feather-net` and ends after 14 MB.
@@ -424,12 +425,13 @@ file system **into** the kernel, adds the device tree and wraps it as one uImage
 one checksum, no `root=`, no separate RAM disk. `rootfs/sign.sh` puts a signed header of 512 bytes in front for updates; on the
 disks there is only the uImage.
 
-**Size:** 14 MB at most, that is one place in the boot area. Above 11 MB it could never move into the flash memory
-([why](../boot/docs/stage2-flash.md#the-finding-that-makes-it-simple)).
+**Size:** 6,815,744 bytes at most, or it does not fit into the flash memory twice ([why](../boot/docs/stage2-flash.md#two-copies)). A place on
+the disks has 14 MB.
 
 | Word on the kernel's command line | Meaning |
 |---|---|
 | `feather.slot=a` or `b`, `feather.disk=0` or `1` | which image was started, and from which bay |
+| `feather.flash=1` or `2` | which copy in the flash memory was started. Ask `boot-ctl running` instead: U-Boot with lost settings starts copy 1 and says nothing |
 | `feather.settings=disk` | the settings are in the boot area of the disks |
 | `feather.settings=mtd:<name>` | the settings are in this flash partition, 64 KB at its start and 64 KB at its middle. For stage 2, used in no image yet |
 | `feather.pic=/dev/ttyS1` | serial port of the board controller, only for the emulator |
@@ -448,7 +450,7 @@ What happens, in this order:
 5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version.
 
 ## The tools of boot/
-The build copies `boot-ctl`, `image/start-guard`, `image/rescue-once` and `layout.conf` from `boot/` to `/usr/lib/feather/`, and a
+The build copies `boot-ctl`, `flash-ctl`, `uboot-flash.txt`, `image/start-guard`, `image/rescue-once` and `layout.conf` from `boot/` to `/usr/lib/feather/`, and a
 test compares them.
 
 | `/usr/lib/feather/boot-ctl` | Does |
@@ -459,6 +461,7 @@ test compares them.
 | `rescue` | the next start is QTS, once. Use `rescue-once`, which also tells the stop script |
 | `state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: the version in the other slot |
 | `disk sdb` | copies the whole boot area to a disk that has none |
+| `running` | `a b`: this copy runs, and that is the other one. `1 2` in the flash memory. Nothing if it was started in another way. Does not read the disks |
 | `bays` | which disks are in the two bays. `disks` and `settings` use no others |
 
 Disks of another featherNAS, as judged in `/run/feather/foreign`: `good`, `write` and `try` leave out a disk that is `foreign` or
