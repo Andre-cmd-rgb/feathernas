@@ -4,7 +4,7 @@ Measure the NAS one layer at a time, and check that every byte arrives. MB/s mea
 
 | Where | What |
 |---|---|
-| `nas/` | `layers.sh` and `nasbench`: memory, disks, mirror, TCP, with CPU use. Run on the NAS |
+| `nas/` | `layers.sh` and `nasbench`: memory, disks, mirror, TCP, with CPU use. Run on the NAS. `percopy.sh` says what a copy costs, and needs nothing but the image |
 | `kmod/` | `feather_cachetest`: does the cache maintenance work on this CPU? `feather_membench`: copies, cache maintenance, uncached memory, buffers, XOR engine |
 | `windows/` | `Test-Speed.ps1` (starts slowly), `Test-Integrity.ps1`. Run on the PC |
 | `integrity.sh` | The same integrity test with smbclient, from Linux, unsigned, signed and encrypted |
