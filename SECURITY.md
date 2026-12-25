@@ -45,7 +45,8 @@ You do not need to report these:
 - **A taken-over web server can do what you can do on the page**, except erase disks, which needs your password. That includes reading,
   changing and deleting all files in the shared folders, also in folders that you have closed for others.
 - **More rights for a whole shared folder count from the next connection.** Less rights count at once: the page ends the connections of whoever
-  loses something. If rules are changed over SSH and not on the page, files that are open can go on for about one second.
+  loses something. If `ksmbd.conf` is changed by hand, whoever is connected keeps the old rights for a whole shared folder
+  until they connect again. With the rules of a folder inside it is about one second.
 - **A folder that is closed for somebody still shows its name** in the folder above, and a file that got a second name (hard link)
   elsewhere over SSH or with an older version can still be reached through that name.
 - **The file server is part of the kernel.** A bad hole in it would open the whole system.
