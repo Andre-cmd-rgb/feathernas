@@ -5,10 +5,11 @@ Subject: [PATCH] md/raid1: do not make the only copy unreadable
 
 When a device refuses a write, raid1 notes the place as a bad block, and
 nobody reads it from this device any more. That is right if another
-device has the new content. If this is the last device, nobody has it:
-the writer gets an error, and what the device still holds is the only
-copy, older but valid. The entry makes that unreadable, also after a
-restart and when the device is well again.
+device has the new content. If no device has taken the write, nobody has
+it: the writer gets an error, and what the devices still hold is older
+but valid. The entry makes that unreadable, also after a restart and
+when the devices are well again. With two devices that both refuse a
+write for a moment, the place is lost on both.
 
 It hits the worst places. A file system that stops because of the error
 writes that into its superblock. The device refuses that as well, and
@@ -16,36 +17,69 @@ then the superblock is on the list and the file system cannot be opened
 any more, neither for a check nor for reading only. A place in the
 journal stops the check in the same way.
 
-So do not note it if no device has taken the write and this is the last
-one in sync, but report the error. The array is broken then, as it is
-when the last device refuses too much: it can be read, and every write
-gets an error. After the next start the journal is replayed over the old
-content, as after a power cut.
+So do not note it if no device in sync has taken the write, but report
+the error, and do not take writes any more, as it already is when the
+last device refuses too much (MD_BROKEN). Throw out no device for it:
+none is better than the other, and later one of them would come back as
+an outdated one. After the next start the journal is replayed over the
+old content, as after a power cut. The devices may differ in the place
+that was refused, because each may have taken a part. A comparison of
+the array finds that.
 
-Entries from the time when there was a second device stay.
+Entries for a write that another device has taken stay.
 
-Found and suggested by the stability audit.
+Found and suggested by the stability audit. That it also happens with
+two devices in sync was found in the review.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
 diff --git a/drivers/md/raid1.c b/drivers/md/raid1.c
 --- a/drivers/md/raid1.c
 +++ b/drivers/md/raid1.c
-@@ -2487,6 +2487,17 @@
- 	if (rdev->badblocks.shift < 0)
- 		return false;
+@@ -2574,6 +2574,35 @@
+ 	md_done_sync(conf->mddev, s, 1);
+ }
  
-+	/* No device has taken this write, and this is the last one. What it
-+	 * has here is older, but it is the only copy, and valid. An entry in
-+	 * the list of bad blocks would make that unreadable for good. So
-+	 * report the error, the array does not take writes any more then.
-+	 * If another device has taken it, the entry is right: this is outdated.
-+	 */
-+	if (!test_bit(R1BIO_Uptodate, &r1_bio->state) &&
-+	    test_bit(In_sync, &rdev->flags) &&
-+	    conf->raid_disks - mddev->degraded == 1)
-+		return false;
++/* No device that is in sync has taken this write. What they have here is
++ * older, but there is nothing newer, and it is valid. An entry in the list
++ * of bad blocks would make that unreadable for good, on all of them. If
++ * another device has taken it, the entry is right: this is outdated then.
++ */
++static bool nobody_has_it(struct r1bio *r1_bio, struct md_rdev *rdev)
++{
++	return !test_bit(R1BIO_Uptodate, &r1_bio->state) &&
++		test_bit(In_sync, &rdev->flags);
++}
 +
- 	/* At least 4 KB. Most disks that offer 512 bytes have 4 KB inside,
- 	 * so one bad spot would refuse eight blocks, one after the other.
- 	 */
++/* So the writer gets an error, and the array does not take writes any more
++ * until the next start. No device is thrown out: none is better than another
++ * one, and later it would come back as an outdated one.
++ */
++static void keep_old_content(struct r1conf *conf, struct md_rdev *rdev)
++{
++	struct mddev *mddev = conf->mddev;
++
++	if (conf->raid_disks - mddev->degraded == 1) {
++		md_error(mddev, rdev); /* does not throw out the last one */
++		return;
++	}
++	if (!test_and_set_bit(MD_BROKEN, &mddev->flags))
++		pr_crit("md/raid1:%s: no device takes this write, no more writes.\n",
++			mdname(mddev));
++	set_bit(MD_RECOVERY_INTR, &mddev->recovery);
++}
++
+ static void handle_write_finished(struct r1conf *conf, struct r1bio *r1_bio)
+ {
+ 	int m, idx;
+@@ -2592,7 +2621,9 @@
+ 			 * errors.
+ 			 */
+ 			fail = true;
+-			if (!narrow_write_error(r1_bio, m))
++			if (nobody_has_it(r1_bio, conf->mirrors[m].rdev))
++				keep_old_content(conf, conf->mirrors[m].rdev);
++			else if (!narrow_write_error(r1_bio, m))
+ 				md_error(conf->mddev,
+ 					 conf->mirrors[m].rdev);
+ 				/* an I/O failed, we can't clear the bitmap */
