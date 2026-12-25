@@ -1644,11 +1644,21 @@ def quiet_log(s):
     worker = "for p in $(pidof ksmbd.mountd); do for q in $(pidof ksmbd.mountd); do grep -q \"^PPid:[[:space:]]*$q$\" /proc/$p/status && echo $p; done; done; true"
     n.sh(f"dmesg -c > /dev/null; echo 'wrong after a crash' >> /etc/ksmbd/ksmbd.conf; kill -9 $({worker})")
     check(n.wait(lambda: "wrong after a crash" in n.sh("dmesg"), 30, 2), f"the log says only that it has crashed: {n.sh('dmesg | grep ksmbd | tail -20')}")
-    # Another wrong line. The ten minutes are over sooner here
-    n.sh("sed 's/after a crash/in another way/' /etc/ksmbd/ksmbd.conf > /tmp/other; cat /tmp/other > /etc/ksmbd/ksmbd.conf")
-    time.sleep(10)
+    # Somebody corrects the file by hand and makes another mistake: told at the next try. The second time with a file that looks old,
+    # as after a jump of the clock, and with a restart (which does not wait as long as the pause between two tries)
+    looped = lambda: n.sh("read -r _ _ _ quiet < /run/feather/ksmbd.again; echo $quiet") == "1"
+    for was, now, more in (("after a crash", "in another way", ""), ("in another way", "for the third time", "; touch -d '2000-01-01 00:00' /etc/ksmbd/ksmbd.conf; sv restart ksmbd || true")):
+        check(n.wait(looped, 30, 1), "the next try is not a quiet one: this proves nothing")
+        n.sh(f"sed 's/{was}/{now}/' /etc/ksmbd/ksmbd.conf > /tmp/other; cat /tmp/other > /etc/ksmbd/ksmbd.conf{more}")
+        check(n.wait(lambda: f"wrong {now}" in n.sh("dmesg"), 40, 2), f"the log does not have the new line: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
+    # The same file: quiet again, until the ten minutes are over. That is sooner here
+    time.sleep(5)
+    n.sh("dmesg -c > /dev/null")
+    time.sleep(45)
+    log = n.sh("dmesg")
+    check("kill command received" in log and "wrong for" not in log, f"no try in 45 s, or not a quiet one: {log[-1500:]}")
     n.sh("read -r count last said quiet < /run/feather/ksmbd.again; echo \"$count $last -600 $quiet\" > /run/feather/ksmbd.again")
-    check(n.wait(lambda: "wrong in another way" in n.sh("dmesg"), 90, 3), f"the log does not have the new reason: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
+    check(n.wait(lambda: "wrong for the third time" in n.sh("dmesg"), 90, 3), f"the log does not have the reason again after ten minutes: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
     n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
     check(n.wait(lambda: n.sh("/usr/lib/feather/sharing; echo $?") == "0", 90, 2), "it does not come back after the second loop")
     # Its worker crashes again and again, and it waits longer. It must end all the same when it is told to
