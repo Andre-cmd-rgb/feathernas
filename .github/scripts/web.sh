@@ -15,7 +15,7 @@ cd "$repo/web" || exit
 target=armv5te-unknown-linux-musleabi
 case $what in
 key)
-	echo "web=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s web .github/scripts/web.sh .github/scripts/rust.sh .github/tools.env | grep -vE '	web/tests/|.md$'
+	echo "web=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s web .github/scripts/web.sh .github/scripts/rust.sh .github/tools.env | grep -vE '	web/tests/|\.md$'
 		echo "${BUILD_CONTAINER:-}"
 		debian; } | sha256sum | cut -c 1-20)"
 	;;
