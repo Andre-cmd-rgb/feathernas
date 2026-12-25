@@ -22,6 +22,7 @@ disks and the log of a failed test stay in `~/.cache/feathernas/tests/failed-NAM
 | `odd_disk.py` | a disk that falls silent, gets slow or reports errors |
 | `test_tool.py` | the C program for disks, signatures and USB sticks, on the PC and with the address sanitizer. Part of `make check` |
 | `serve_for_windows.py` | offers the emulated NAS to a real Windows 11 |
+| `endurance.py` | a busy life for hours, see below. Started by hand, `make test` and the workflows leave it out |
 | `qemu-extra.config` | kernel settings that only these tests need |
 
 A few tests only run if you ask for them with a variable:
@@ -31,6 +32,18 @@ A few tests only run if you ask for them with a variable:
 | `OTHER_IMAGE=FILE` | another version of the emulator image, to update to it and back |
 | `OLD_IMAGE=FILE` | an emulator image of version 2026.12.24.4, for the change to settings that know their NAS |
 | `IDLE_MINUTES=N` | how long nobody may touch the sleeping disks (30) |
+
+## For hours
+```sh
+python3 tests/endurance.py ~/.cache/feathernas/out/emulator.uimg          # two hours
+python3 tests/endurance.py IMAGE 10 --seed 7 --only "cut|loose"           # ten minutes, only these pieces of life
+```
+Up to seven people work with their files at the same time, over SMB and on the page. Meanwhile something happens: people and folders change, a
+disk is loose, a USB stick is copied, the clock jumps, the work at 04:10, a restart, a power cut. After each stretch it compares all files that the NAS
+has confirmed with its own list, lets everybody try what they may and may not do, and looks for growth, lines in the kernel's log, lights and
+messages that should not be there. It goes on after a finding. Each one says the seed, the stretch and the command to see it again.
+
+A new piece of life is one function with `@piece`, a new check is one with `@after`, see the head of `PIECES`.
 
 ## With a real Windows
 smbclient does not notice some mistakes that Windows refuses. On Windows with WSL:
