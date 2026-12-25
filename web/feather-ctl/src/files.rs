@@ -541,6 +541,25 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             d.sync()?;
             nothing
         }
+        Word::Home => {
+            if !in_bin(path) {
+                return Err(DAMAGED.into());
+            }
+            let d = root.dir(path)?;
+            let (home, mut certain) = home_of(&root, path)?;
+            let mut names = vec![];
+            for n in &a.names {
+                let whole = single(path, n)?;
+                let is_dir = d.stat(n).is_ok_and(|s| s.is_dir());
+                let (p, sure) = if is_dir { home_of(&root, &whole)? } else { (n.clone(), true) };
+                certain &= sure;
+                names.push(split(&p).1.to_vec());
+            }
+            for (i, name) in std::iter::once(home).chain(names).enumerate() {
+                t.say(&Say::Entry(Found { dir: i == 0 && !certain, name, ..Found::default() }), None)?;
+            }
+            nothing
+        }
         Word::Restore => {
             let all = a.names.get(1..).unwrap_or(&[]);
             if !in_bin(path) || in_bin(to) || all.len() % 3 != 0 {
@@ -785,6 +804,8 @@ struct Thrown<'a> {
     whole: Option<Whole>,
     /// What has happened to the folders on the way, by the length of their path
     events: Vec<(usize, Option<marks::Event>)>,
+    /// Where the folders on the way were, by the length of their path in the bin
+    homes: Vec<(usize, Name)>,
 }
 
 struct Whole {
@@ -799,9 +820,14 @@ impl Visitor for Thrown<'_> {
         if !path.is_empty() {
             let up = self.events.last().and_then(|e| e.1);
             self.events.push((path.len(), marks::event(marks::of(d, &[b""])[0], &stat_open(d)?, up)));
-            if self.whole.is_none() && !self.root.dir(path).is_ok_and(|d| stat_open(&d).is_ok()) {
-                self.whole = Some(Whole { found: Found { dir: true, name: path.to_vec(), ..Found::default() }, mixed: false, empty: true });
+            let name = split(path).1;
+            let name = without_number(name).filter(|_| marks::is_numbered(d, b"") == Some(true)).unwrap_or(name);
+            let home = join(self.homes.last().map_or(b"", |h| &h.1), name);
+            if self.whole.is_none() && !self.root.dir(&home).is_ok_and(|d| stat_open(&d).is_ok()) {
+                let found = Found { dir: true, name: path.to_vec(), home: other(&home, path), ..Found::default() };
+                self.whole = Some(Whole { found, mixed: false, empty: true });
             }
+            self.homes.push((path.len(), home));
         }
         let event = self.events.last().and_then(|e| e.1);
         let mut buf = vec![0; PORTION];
@@ -826,6 +852,7 @@ impl Visitor for Thrown<'_> {
                     w.found.time = w.found.time.max(e.time);
                 } else {
                     e.name = join(path, n);
+                    e.home = other(&join(self.homes.last().map_or(b"", |h| &h.1), n), &e.name);
                     e.time = known(e.time);
                     self.t.say(&Say::Entry(e), None)?;
                 }
@@ -853,6 +880,7 @@ impl Visitor for Thrown<'_> {
 
     fn leave(&mut self, _: &Dir, path: &[u8]) -> Do<()> {
         self.events.retain(|e| e.0 < path.len());
+        self.homes.retain(|h| h.0 < path.len());
         if let Some(mut w) = self.whole.take_if(|w| w.found.name == path) {
             w.found.who = if w.mixed { 0 } else { w.found.who };
             w.found.time = known(w.found.time);
@@ -860,6 +888,46 @@ impl Visitor for Thrown<'_> {
         }
         Ok(())
     }
+}
+
+/// Nothing if it is the same
+fn other(home: &[u8], path: &[u8]) -> Name {
+    if home == path { vec![] } else { home.to_vec() }
+}
+
+/// `Own (2)` without its number, if it can be one from `numbered`. A name that was cut for it does not say what it was
+fn without_number(name: &[u8]) -> Option<&[u8]> {
+    let rest = name.strip_suffix(b")")?;
+    let at = rest.iter().rposition(|b| *b == b'(')?;
+    let (stem, n) = (rest[..at].strip_suffix(b" ")?, &rest[at + 1..]);
+    let n: u32 = std::str::from_utf8(n).ok().filter(|n| !n.starts_with(['0', '+']))?.parse().ok()?;
+    (n > 1 && !stem.is_empty() && name.len() < 252).then_some(stem)
+}
+
+/// The name that a folder in the bin had before
+fn real_name<'a>(d: &Dir, name: &'a [u8]) -> &'a [u8] {
+    without_number(name).filter(|_| marks::is_numbered(d, name) == Some(true)).unwrap_or(name)
+}
+
+/// Where a folder in the bin was, and whether that is certain. It is not if the name looks as if it had got a number, nothing says so, and
+/// the folder without that number is or was there: then an older version has put it there, or its note could not be written
+fn home_of(root: &Dir, path: &[u8]) -> Do<(Name, bool)> {
+    let (mut home, mut certain): (Name, bool) = (vec![], true);
+    for end in ends(path).into_iter().skip(1) {
+        let (up, name) = split(&path[..end]);
+        let Some(stem) = without_number(name) else {
+            home = join(&home, name);
+            continue;
+        };
+        if real_name(&root.dir(up)?, name) != name {
+            home = join(&home, stem);
+            continue;
+        }
+        let is_there = |p: &[u8]| root.dir(p).is_ok();
+        certain &= is_there(&join(&home, name)) || !(is_there(&join(&home, stem)) || is_there(&join(up, stem)));
+        home = join(&home, name);
+    }
+    Ok((home, certain))
 }
 
 /// If the clock was wrong, nobody knows when that was
@@ -872,18 +940,22 @@ fn deleted(root: &Dir, t: &mut Talk) -> Do<()> {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => return Ok(()),
         r => r?,
     };
-    tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, events: vec![] })
+    tour(&bin, &mut Thrown { t, news: News(Instant::now()), sum: Sum::default(), root, whole: None, events: vec![], homes: vec![] })
 }
 
 /// What is in a folder was not deleted any more, once it is back
-struct Forgetter;
+#[derive(Default)]
+struct Forgetter {
+    /// Folders in it whose names got a number in the bin. Each one comes after those around it
+    numbered: Vec<Name>,
+}
 
 impl Visitor for Forgetter {
     fn closed(&mut self, _: &[u8], _: io::Error) -> Do<()> {
         Ok(())
     }
 
-    fn enter(&mut self, d: &Dir, _: &[u8], below: &mut Below) -> Do<()> {
+    fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
             let names: Vec<&[u8]> = v.iter().map(|x| x.2).collect();
@@ -891,6 +963,10 @@ impl Visitor for Forgetter {
                 marks::clear(d, n);
             }
             for (_, _, n) in v.iter().filter(|(_, kind, n)| is_folder(d, *kind, n)) {
+                if real_name(d, n) != *n {
+                    marks::number(d, n, false);
+                    self.numbered.push(join(path, n));
+                }
                 below.push(n)?;
             }
         }
@@ -1066,17 +1142,20 @@ impl Visitor for Packer<'_> {
 /// Finds the folder in `d` that stands for one with this name, or the name for a new one. With `like`, only a folder counts
 /// that is open to exactly the same people: else a file could become visible to more people by being deleted. `top`: this is the shared
 /// folder itself, and its recycle bin does not stand for a folder with this name in other letters.
-fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>, top: bool) -> io::Result<(Name, Option<Dir>)> {
+///
+/// With `like`, a folder with a number also needs the note that it got it here, and one without must not have it: else `Own (2)` would be
+/// the place of things from `Own` and from a real `Own (2)`. The last value says whether the name has got a number.
+fn same_folder(d: &Dir, name: &[u8], like: Option<&Access>, top: bool) -> io::Result<(Name, Option<Dir>, bool)> {
     let name = spelled(d, name, true)?.filter(|n| !top || n != BIN.as_bytes()).unwrap_or(name.to_vec());
     for n in 1..=1000 {
         let try_ = numbered(&name, n, true);
         match d.stat(&try_) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok((try_, None)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok((try_, None, n > 1)),
             Err(e) => return Err(e),
             Ok(s) if s.is_dir() => {
                 let f = d.dir(&try_)?;
-                if like.is_none() || like == Some(&f.access()?) {
-                    return Ok((try_, Some(f)));
+                if like.is_none() || (like == Some(&f.access()?) && marks::is_numbered(&f, b"").is_none_or(|x| x == (n > 1))) {
+                    return Ok((try_, Some(f), n > 1));
                 }
             }
             _ => {}
@@ -1106,7 +1185,7 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
             let root = kernel::my_uid() == 0;
             let mine = root || like.uid == kernel::my_uid();
             all.push(like.clone());
-            let (name, found) = same_folder(&at, name, Some(&like), false)?;
+            let (name, found, numbered) = same_folder(&at, name, Some(&like), false)?;
             there = join(&there, &name);
             if there.len() > MAX_PATH {
                 return Ok(None);
@@ -1131,6 +1210,9 @@ fn place_in_bin(root: &Dir, path: &[u8]) -> Do<(Dir, Name)> {
                     })?;
                     if s.uid != kernel::my_uid() || s.mode & 0o777 != 0o700 || !empty {
                         return Err(DAMAGED.into());
+                    }
+                    if numbered {
+                        marks::number(&d, b"", true);
                     }
                     let r = d.set_access(&like).and_then(|()| if root { d.give(&like) } else { Ok(()) });
                     // Somebody may have changed the rules just now
@@ -1189,7 +1271,14 @@ impl Mover<'_> {
             Some(_) => marks::clear(from.0, name),
             None => {}
         };
-        let not_moved = || if self.who.is_some() { marks::clear(from.0, name) };
+        let not_moved = || {
+            if self.who.is_some() {
+                marks::clear(from.0, name);
+                if s.is_dir() {
+                    marks::number(from.0, name, false);
+                }
+            }
+        };
         let now = loop {
             if !s.is_dir() {
                 mark();
@@ -1197,14 +1286,17 @@ impl Mover<'_> {
             }
             let like = from.0.dir(name)?.access()?;
             match same_folder(to.0, new, Some(&like).filter(|_| self.strict), to.1.is_empty())? {
-                (n, Some(d)) => {
+                (n, Some(d), _) => {
                     if !self.strict && !self.sure && like.uid != kernel::my_uid() && d.access()? != like {
                         return Err(Fail::Ask(MORE_OPEN.into()));
                     }
                     return Ok((n, true));
                 }
-                (n, None) => {
+                (n, None, numbered) => {
                     mark();
+                    if self.who.is_some() {
+                        marks::number(from.0, name, numbered);
+                    }
                     match from.0.rename(name, to.0, &n) {
                         Err(e) if is(&e, libc::EEXIST) => {}
                         r => {
@@ -1217,16 +1309,35 @@ impl Mover<'_> {
         };
         if self.who.is_none() {
             marks::clear(to.0, &now);
+            if s.is_dir() {
+                marks::number(to.0, &now, false);
+            }
             // Else the tidying would believe them when an older version deletes all of it again
             if s.is_dir() {
                 // It is back already, so nothing here may say that it is not
-                if to.0.dir(&now).map_err(Fail::from).and_then(|d| tour(&d, &mut Forgetter)).is_err() {
+                if self.as_before(&to.0.dir(&now)?, &join(to.1, &now)).is_err() {
                     log!("feather-ctl files: not every note was taken away from what is back");
                 }
             }
         }
         self.told(join(to.1, &now), join(from.1, name), s.id())?;
         Ok((now, false))
+    }
+
+    /// For a whole folder that is back: takes the notes away, and joins the folders in it that had to be two in the bin. Those with other
+    /// rights stay beside each other, because nobody was asked about that
+    fn as_before(&mut self, d: &Dir, path: &[u8]) -> Do<()> {
+        let mut f = Forgetter::default();
+        let r = tour(d, &mut f);
+        for p in f.numbered.iter().rev() {
+            let (up, name) = split(p);
+            let (at, there) = (d.dir(up)?, join(path, up));
+            let there = there.strip_suffix(b"/").unwrap_or(&there);
+            if let Some(stem) = without_number(name) {
+                let _ = self.all((&at, there), name, (&at, there), stem, &mut Used::new(&at, true)?);
+            }
+        }
+        r
     }
 
     /// Moves something with all that is in it. A folder that is there already gets what is in this one. Returns the new name
@@ -1245,8 +1356,9 @@ impl Mover<'_> {
             let mut used = Used::new(&into, !self.strict)?;
             let mut buf = vec![0; PORTION];
             while let Some(v) = d.next(&mut buf)? {
-                for (_, _, n) in v {
-                    if let (m, true) = self.one((&d, dp), n, (&into, ip), n, &mut used)? {
+                for (_, kind, n) in v {
+                    let new = if self.who.is_none() && is_folder(&d, kind, n) { real_name(&d, n) } else { n };
+                    if let (m, true) = self.one((&d, dp), n, (&into, ip), new, &mut used)? {
                         let both = (join(&a, n), join(&b, &m));
                         // Both paths, and what a program needs to find them again
                         mind.more(both.0.len() + both.1.len() + 100)?;

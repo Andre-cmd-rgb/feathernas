@@ -107,6 +107,8 @@ pub struct Entry {
     pub dir: bool,
     pub time: i64,
     pub size: u64,
+    /// Only in the recycle bin: where it was, if that is not the same place as in there
+    pub home: Name,
     /// Only in the recycle bin: who has deleted it, if that is known
     pub who: Option<String>,
     /// Only for a folder with rules of its own. The others have those of the folder they are in
@@ -199,6 +201,8 @@ pub struct Report {
     pub left: Vec<(Name, String)>,
     /// Some of them wait for a yes to this question
     pub ask: Option<String>,
+    /// Put back: the folder where they are now, with its shared folder
+    pub place: Name,
 }
 
 /// Path below the place where a walk began, the entry, and its content if it is a file
@@ -360,6 +364,10 @@ fn line(e: &Entry, o: &mut String) {
         o.push(',');
         quote_name(w.as_bytes(), o);
     }
+    if !e.home.is_empty() {
+        o.push_str(if e.who.is_none() { ",null," } else { "," });
+        quote_name(&e.home, o);
+    }
     if let Some(r) = &e.rights {
         o.push(',');
         r.write(o);
@@ -388,7 +396,14 @@ const BUSY: &str = "The NAS is still busy with other files. Try again when that 
 fn end(r: Res<Report>, undo: Option<&str>, what: &str) -> String {
     let undo = undo.map_or(String::new(), |id| format!(",\"undo\":\"{id}\""));
     let r = match r {
-        Ok(r) if r.left.is_empty() && r.ask.is_none() => return format!("{{\"ok\":true{undo}}}\n"),
+        Ok(r) if r.left.is_empty() && r.ask.is_none() => {
+            let mut place = String::new();
+            if !r.place.is_empty() {
+                place.push_str(",\"place\":");
+                quote_name(&r.place, &mut place);
+            }
+            return format!("{{\"ok\":true{undo}{place}}}\n");
+        }
         Ok(r) => r,
         Err(t) => return format!("{{\"ok\":false{undo},\"text\":{}}}\n", Json::str(t).text()),
     };
@@ -799,6 +814,9 @@ impl App {
                 for (_, share, mut e) in newest {
                     s.clear();
                     e.name = [share.as_bytes(), &e.name].join(&b'/');
+                    if !e.home.is_empty() {
+                        e.home = [share.as_bytes(), &e.home].join(&b'/');
+                    }
                     line(&e, &mut s);
                     o.write_all(s.as_bytes())?;
                 }
@@ -813,7 +831,7 @@ impl App {
                         stopped = due() && (o.is_gone() || writeln!(o, "{{\"n\":{}}}", n + k).and_then(|()| o.flush()).is_err());
                         !stopped
                     }) };
-                    let r = r.unwrap_or_else(|t| Report { left: names.iter().map(|x| (x.clone(), t.to_string())).collect(), ask: None });
+                    let r = r.unwrap_or_else(|t| Report { left: names.iter().map(|x| (x.clone(), t.to_string())).collect(), ..Report::default() });
                     n += names.len() as u64;
                     all.left.extend(r.left);
                     all.ask = all.ask.or(r.ask);
@@ -868,7 +886,7 @@ fn put_back(store: &dyn Store, me: &str, moves: &Moves, sure: bool, o: &mut Out,
     let (mut all, mut rest, mut n, mut stopped) = (Report::default(), Moves::default(), 0, false);
     for p in moves.portions() {
         let r = if stopped { Err("Stopped.".into()) } else { store.restore(me, &p, sure) };
-        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x[0].clone(), t.to_string())).collect(), ask: None });
+        let r = r.unwrap_or_else(|t| Report { left: p.names.iter().map(|x| (x[0].clone(), t.to_string())).collect(), ..Report::default() });
         n += p.names.len().saturating_sub(r.left.len());
         let path = |up: &[u8], n: &[u8]| if up.is_empty() { n.to_vec() } else { [up, n].join(&b'/') };
         // They come in the same order
@@ -880,6 +898,7 @@ fn put_back(store: &dyn Store, me: &str, moves: &Moves, sure: bool, o: &mut Out,
         }
         all.left.extend(r.left);
         all.ask = all.ask.or(r.ask);
+        all.place = r.place;
         if !stopped && due() {
             stopped = o.is_gone() || writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_err();
         }
@@ -988,7 +1007,7 @@ mod tests {
     #[test]
     fn last_lines() {
         let left = |n: usize| (0..n).map(|i| (format!("{i}").into_bytes(), "Why.".to_string())).collect::<Vec<_>>();
-        let r = |left, ask: Option<&str>| Ok(Report { left, ask: ask.map(str::to_string) });
+        let r = |left, ask: Option<&str>| Ok(Report { left, ask: ask.map(str::to_string), ..Report::default() });
         assert_eq!(end(r(vec![], None), None, "deleted"), "{\"ok\":true}\n");
         assert_eq!(end(r(vec![], None), Some("ab"), "deleted"), "{\"ok\":true,\"undo\":\"ab\"}\n");
         assert_eq!(end(Err("No.".into()), Some("ab"), "deleted"), "{\"ok\":false,\"undo\":\"ab\",\"text\":\"No.\"}\n");

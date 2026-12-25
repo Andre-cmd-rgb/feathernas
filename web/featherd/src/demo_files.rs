@@ -372,7 +372,7 @@ impl Store for DemoFiles {
                 }
                 let mut s = Sum { bytes: k.e.size, ..Default::default() };
                 k.sum(me, &mut s);
-                out.push(Entry { name, time: k.deleted.max(k.kids.iter().map(|k| k.deleted).max().unwrap_or(0)), size: s.bytes, dir: k.e.dir, who: k.who.clone(), rights: None });
+                out.push(Entry { name, time: k.deleted.max(k.kids.iter().map(|k| k.deleted).max().unwrap_or(0)), size: s.bytes, dir: k.e.dir, who: k.who.clone(), ..Entry::default() });
             }
         }
         let mut out = vec![];
@@ -455,7 +455,7 @@ impl Store for DemoFiles {
             n.rules.is_some() || n.kids.iter().any(rules)
         }
         if !how.bin && !how.sure && self.with(at, |d| Ok(d.kids.iter().any(|k| all.contains(&k.e.name) && rules(k))))? {
-            return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), left: vec![] });
+            return Ok(Report { ask: Some("There are folders with rules of their own in this. Delete them for good as well?".into()), ..Report::default() });
         }
         let mut out = self.pull(at, &all)?;
         for n in &mut out {
@@ -471,7 +471,7 @@ impl Store for DemoFiles {
                 moves.push(&at.share, &into.with(now).inside(), &at.with(before).inside(), b"");
             }
         }
-        if (1..=names.len() as u64).all(tell) { Ok(Report { left, ask: None }) } else { Err("Stopped.".into()) }
+        if (1..=names.len() as u64).all(tell) { Ok(Report { left, ..Report::default() }) } else { Err("Stopped.".into()) }
     }
 
     fn restore(&self, me: &str, p: &Portion, _: bool) -> Res<Report> {
