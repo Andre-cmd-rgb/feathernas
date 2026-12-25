@@ -196,6 +196,7 @@ class Lab:
                 "ratio_limit_enabled": False, "message_level": 4}
         # On purpose everything is on that makes noise at home: local discovery, opening a port at the router
         self.put(json.dumps(conf).encode(), f"{DISK}/state/settings.json", 666)
+        self.n.sh("sync")
         self.load_part()
 
     def put(self, what, path, mode):
@@ -314,6 +315,7 @@ class Lab:
         self.world.py("CLOCK.update(on=True), SILENT.clear(), TLS.update(check='check')")
         self.cable.names = wire.SYSTEM_NAMES
         self.end()
+        self.n.ssh("sync")
         self.n.kill()
         self.begin()
         self.up()
