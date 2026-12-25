@@ -182,8 +182,8 @@ impl Loads for DemoLoads {
             service: obj! { "state": Json::str(service.0), "text": Json::str(service.1) },
             vpn,
             // Without a way out Transmission may never have been loaded. Then new links only wait on our own list
-            torrents: Some(i.all.iter().filter(|o| (o.e.stage != Stage::Ready || o.status != 0) && !(i.dead() && o.e.can_wait())).map(One::json).collect())
-                .filter(|_| i.kind != "failed"),
+            torrents: (i.kind != "failed")
+                .then(|| i.all.iter().filter(|o| (o.e.stage != Stage::Ready || o.status != 0) && !(i.dead() && o.e.can_wait())).map(One::json).collect()),
             free: Some(if i.kind == "full" { RESERVE / 2 } else { 727_400_000_000 }),
             route: i.kind != "offline",
             ..Default::default()
