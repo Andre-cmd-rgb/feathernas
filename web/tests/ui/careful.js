@@ -149,6 +149,10 @@ async function test() {
 		puts.length = 0; upload([file('What?.txt'), file('a:b.txt'), file('good.txt'), file('end. ')]); await wait(500); ok(puts.length === 1 && /good/.test(puts[0]) && /3 files were not uploaded/.test(said()), '19: names that Windows cannot use are not uploaded, and one hears it', [puts, said()]);
 		by('New folder').click(); await wait(50); for (const n of ['CON', 'aux', 'nul.txt', 'end.']) { type($('dialog input'), n); by('Make it').click(); await wait(50); } ok(!did.some(d => d.word === 'new'), '19: nor can one make them here', did.map(d => d.names)); type($('dialog input'), 'console'); by('Make it').click(); await wait(100); ok(did.some(d => d.word === 'new' && d.names[0] === 'console'), 'others are fine');
 	});
+	await one('24 capitals', async () => {
+		bin = false; await go('folders'); await go('folders/Photos'); await wait(100); puts.length = 0; upload([file('new.jpg'), file('NEW.JPG'), file('a.jpg'), file('A.jpg')]); await wait(100); by('Replace').click(); await wait(700);
+		const how = n => puts.find(p => p.includes('/' + n + '&'))?.match(/how=(\w+)/)?.[1]; ok([how('new.jpg'), how('NEW.JPG'), how('a.jpg'), how('A.jpg')].join() === 'new,both,gone,both', '24: two files whose names only differ in capitals never replace each other', puts);
+	});
 	await one('23 keys', async () => {
 		press('a.jpg'); press('b.jpg', { ctrlKey: true }); press('b.jpg', { ctrlKey: true }); ok(picked() === 'a.jpg', 'taken in and out again', picked()); key('F2'); await wait(50); ok($('dialog input')?.value === 'a.jpg', '23: F2 renames the one that is selected', $('dialog input')?.value); key('Escape');
 		press('a.jpg'); $('#files').focus(); key2('ArrowDown', { ctrlKey: true }); key2('ArrowDown', { ctrlKey: true }); key2(' ', { ctrlKey: true }); ok(picked() === 'a.jpg,c.jpg', '23: with Ctrl, keys can select two files that are not neighbours', picked());
