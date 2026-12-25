@@ -43,6 +43,9 @@ cannot put another system on the NAS.
 
 **You type ERASE.** A click is too easy for something that cannot be undone. After the setup you also need your password.
 
+**USB sticks: one folder for each, and what is replaced moves to "Older versions".** Not a folder with a date for each copy, joined by hard links:
+all names of such a file are one file, so a change in one folder would change them all. [More](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
+
 ## Sharing files
 **ksmbd instead of Samba.** It runs inside the kernel, so data takes fewer detours, and it can use the chip's crypto
 engine. On a processor this slow that matters. This comes from reading the code. The two have not been compared

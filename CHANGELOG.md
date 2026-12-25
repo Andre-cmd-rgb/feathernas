@@ -52,6 +52,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   the last byte, single files can be deleted on the page.
 - **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
   do not exist are not counted.
+- **A USB stick is copied as soon as it is plugged in**, and only what is new on it. Each stick has one folder in "USB copies". What was changed or
+  deleted on the stick is kept, and every file is read back and compared. Only the owner can open the copies until they are given to
+  others. In the Settings: by itself, only with the button on the front, or never. Older copies, in folders with a date, stay as they are.
+- The folder "USB copies" is still shared after a restart, and one file that cannot be read no longer looks as if nothing was copied.
 
 ### The page
 - **A new look for the page**, with smaller parts and more to see: Sunset or Midnight, both light and dark. The setup asks for it, and it
