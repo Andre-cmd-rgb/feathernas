@@ -2574,21 +2574,23 @@ def whose_file(s):
         def __init__(self, user):
             super().__init__(n.ports[445], user, f"{PW}-{user}", "Family")
 
-        def begin(self, name, keeps="", access=0x12019f, seconds=100):
-            """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open"""
+        def begin(self, name, keeps="", access=0x12019f, seconds=100, key=None):
+            """keeps: asks for a batch oplock, or for a lease for reading, writing and keeping it open. key: the same one = the same lease"""
             name, more, at = name.encode("utf-16le"), b"", 0
             if keeps == "lease":
                 name += bytes(-len(name) % 8)
-                more = struct.pack("<IHHHHI4s4x16sIIQ", 0, 16, 4, 0, 24, 32, b"RqLs", os.urandom(16), 7, 0, 0)
+                more = struct.pack("<IHHHHI4s4x16sIIQ", 0, 16, 4, 0, 24, 32, b"RqLs", key or os.urandom(16), 7, 0, 0)
                 at = 120 + len(name)
             level = {"": 0, "oplock": 9, "lease": 0xff}[keeps]
             long = len(name.decode("utf-16le").rstrip("\0").encode("utf-16le"))
             self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, level, 2, 0, 0, access, 0x80, 7, 3, 0, 120, long, at, len(more)) + name + more)
             status, a = self.answer(seconds)
-            while status == smb_raw.PENDING:
+            while status == smb_raw.PENDING or a["Command"] != s3.SMB2_CREATE:  # the other ones answer something from before
                 status, a = self.answer(seconds)
             check(status == 0, f"open: {status:#x}")
             self.file, self.rest, self.asked, self.has = a["Data"][64:80], b"", None, a["Data"][2]
+            at = a["Data"].find(b"RqLs", 88)
+            self.lease = struct.unpack("<I", a["Data"][at + 24:at + 28])[0] if at > 0 else 0  # 1 read, 2 keep it open, 4 write
 
         def write(self, i, letter, only=None):
             """Block i. only: just so many bytes of the request, finish() sends the others"""
@@ -2728,6 +2730,86 @@ def whose_file(s):
         times.sort()
         check(times[0][2] and (times[1][0] >= times[0][1] - 0.5), f"both have the file for themselves at the same time: {times}")
         note("Two who wait for one file", f"the second one gets it {times[1][0] - times[0][0]:.0f} s after the first")
+
+    def somebody_looks(keeps, lookers):
+        """A has the file for itself. Others only look at its attributes and stay. B may still not get it before A was asked"""
+        name, a, b = f"looks-{keeps}.bin", Writer("marc"), Writer("anna")
+        a.begin(name, keeps)
+        check(a.write(0, b"A") == 0, "A cannot write")
+        others = [Writer("anna") for _ in range(lookers)]
+        for x in others:
+            x.begin(name, access=0x100080)
+        with ThreadPoolExecutor(1) as aside:
+            opens, i = aside.submit(b.begin, name, keeps), 1
+            end = time.monotonic() + 10 * emu.SLOW
+            while not a.asked and time.monotonic() < end:
+                check(a.write(i, b"A") == 0, "A cannot write")
+                i += 1
+                time.sleep(0.2)
+            check(a.asked and not opens.done(), f"{keeps}, and {lookers} only look: B has the file, and A was not asked")
+            a.gives_back()
+            opens.result()
+        a.c.close_session()  # else B asks for the rest that A has kept
+        check(b.write(0, b"B") == 0, "B cannot write")
+        for x in (b, *others):
+            x.c.close_session()
+        note("Two and one file, and others look", f"{keeps}, {lookers} of them: A is asked before B gets it")
+
+    def open_twice():
+        """A has the file open three times with one lease, as Windows does it. A is asked once for all of them, and a fourth open does not bring the right back"""
+        a, b, key = Writer("marc"), Writer("anna"), os.urandom(16)
+        for i in range(3):
+            a.begin("twice.bin", "lease", key=key)
+            check(a.lease == 7, f"open {i} of A: {a.lease}")
+        with ThreadPoolExecutor(1) as aside:
+            t = time.monotonic()
+            opens = aside.submit(b.begin, "twice.bin")
+            end = t + 10 * emu.SLOW
+            while not a.asked and time.monotonic() < end:
+                check(a.write(0, b"A") == 0, "A cannot write")
+                time.sleep(0.2)
+            check(a.asked, "A was not asked")
+            a.gives_back()
+            a.asked = None
+            end = time.monotonic() + 5 * emu.SLOW
+            while time.monotonic() < end and not (opens.done() and time.monotonic() > end - 2):
+                check(a.write(0, b"A") == 0, "A cannot write")
+                time.sleep(0.2)
+            check(not a.asked, f"A is asked again for what it has given back: {a.asked}")
+            check(opens.done(), "B still waits, but A has given it back")
+            opens.result()
+        a.begin("twice.bin", "lease", key=key)
+        check(not a.lease & 4, f"A may keep writes back again, and B has the file open: {a.lease}")
+        for x in (a, b):
+            x.c.close_session()
+        note("One PC has a file open three times", "asked once for all of them")
+
+    def looked_first():
+        """B has the file for itself. A only looks at it, and wants to write later, with the same lease"""
+        a, b, key = Writer("marc"), Writer("anna"), os.urandom(16)
+        b.begin("first.bin", "lease")
+        check(b.lease == 7 and b.write(0, b"B") == 0, f"B does not have the file for itself: {b.lease}")
+        a.begin("first.bin", "lease", access=0x100080, key=key)
+        check(a.lease == 0 and not b.asked, f"A only looks, and gets {a.lease}")
+        with ThreadPoolExecutor(1) as aside:
+            opens, i = aside.submit(a.begin, "first.bin", "lease", key=key), 1
+            end = time.monotonic() + 10 * emu.SLOW
+            while not b.asked and time.monotonic() < end:
+                check(b.write(i, b"B") == 0, "B cannot write")
+                i += 1
+                time.sleep(0.2)
+            check(b.asked and not opens.done(), "A has the file, and B was not asked")
+            b.gives_back()
+            opens.result()
+        check(not a.lease & 4, f"both may keep writes back: {a.lease}")
+        for x in (a, b):
+            x.c.close_session()
+        note("One PC has looked at a file first", "the other one is asked")
+
+    with ThreadPoolExecutor(2) as pool:
+        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))] + [pool.submit(f) for f in (open_twice, looked_first)]:
+            x.result()
+
     n.sh("dd if=/dev/zero of=/srv/data/Family/large.bin bs=1M count=28 2> /dev/null; chown feather-files:feather-files /srv/data/Family/large.bin")
     with ThreadPoolExecutor(3) as pool:
         for x in [pool.submit(f) for f in (much_to_write, much_to_read, two_wait)]:
