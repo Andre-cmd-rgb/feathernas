@@ -4995,7 +4995,8 @@ def quiet_network(s):
     near = n.near
     me = ("192.168.77.20", "192.168.77.9")
     # The last thing that a start does by itself, some minutes later
-    check(n.wait(lambda: "has a copy of this version now" in n.ssh("dmesg"), 200, 5), "the start has not copied itself to the second place")
+    check(n.wait(lambda: "has a copy of this version now" in n.ssh("dmesg"), 200, 5),
+          f"the start has not copied itself to the second place: {n.ssh('ps | grep [b]oot-ctl; /usr/lib/feather/boot-ctl state; dmesg | tail -40')}")
     # The log says when each line was written, in seconds since the start of the NAS. So does this
     ahead = float(n.sh("cut -d' ' -f1 /proc/uptime")) - time.time()
     windows = []
