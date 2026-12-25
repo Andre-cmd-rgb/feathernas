@@ -59,15 +59,17 @@ def note(name, value):
 
 
 def not_running(n):
-    """The services that are down or end again and again. One may just begin anew: until the time is known, the time service does so
-    every minute, on purpose. So each one has to be up for 5 s at once, in one of the looks of 10 s"""
-    bad = []
-    for _ in range(11):
-        bad = [x for x in n.sh("sv status /etc/sv/*").splitlines() if int((re.match(r"run: \S+ \(pid \d+\) (\d+)s", x) or [0, -1])[1]) < 5]
-        if not bad:
-            break
-        time.sleep(1)
-    return bad
+    """The services that are down or end again and again: at two looks some seconds apart, each one has to be the same process. Not the
+    seconds that sv tells: it reckons with the clock, and after the clock was set back they are 0 for hours. The time service is ended
+    every minute on purpose, until the time is known, so it only has to be there at one of the looks"""
+    def look():
+        lines = n.sh("sv status /etc/sv/*").splitlines()
+        return {x.split()[1].rstrip(":").split("/")[-1]: (re.match(r"run: \S+ \(pid (\d+)\)", x) or [0, ""])[1] for x in lines}
+    first = look()
+    time.sleep(6)
+    second = look()
+    return [f"{x}: pid {first.get(x) or 'none'}, 6 s later {second[x] or 'none'}" for x in second
+            if not (second[x] and first.get(x) == second[x] or x == "time" and (first.get(x) or second[x]))]
 
 
 def test(title):
@@ -548,14 +550,15 @@ def copy_and_setup(s):
         d.make_area(s.image, "a", s.seed())
     n.start(disks=[a, b])
     s.up()
-    # A minute after somebody has confirmed the first start. That is when most people set up the disks
-    n.sh("SPARE_WAIT=1 /usr/lib/feather/boot-ctl good first")
-    check(n.wait(lambda: n.ssh("cat /run/feather/boot-ctl.lock"), 60, 0.5), "the copy does not begin: this proves nothing")
-    time.sleep(3)
-    n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+    # A minute after somebody has confirmed the first start. That is when most people set up the disks. The copy rests for 9 s after each
+    # piece: whoever sees that, sees it in the middle of writing
+    n.sh("SPARE_WAIT=1 SPARE_PAUSE=9 /usr/lib/feather/boot-ctl good first")
+    check(n.wait(lambda: n.ssh("ps | grep '[b]usybox sleep 9$'"), 120, 0.5), "the copy does not begin to write: this proves nothing")
+    out = n.sh("/usr/lib/feather/disks setup mirror sda sdb 2>&1", seconds=400)
     t = time.time()
-    said = lambda: n.ssh("dmesg | grep -v 'Child\\|Pubkey\\|Exit (root)' | tail -40; ps | grep '[b]oot-ctl'")
+    said = lambda: n.ssh("dmesg | grep -E 'copy of this version|slot|boot-ctl'; ps | grep '[b]oot-ctl spare'")
     check("is stopped: another boot-ctl has to write" in said(), f"the copy was not stopped, this proves nothing: {said()}")
+    check("able to start" not in out and "still writes" not in out, f"the setup has not waited long enough for the copy: {out}")
     check(n.wait(lambda: a.flag("b") == b.flag("b") == "FN2+", 400, 5), f"no second copy: {a.flag('b')!r} {b.flag('b')!r} {said()}")
     note("Disks set up in the middle of the copy: it is there", f"{time.time() - t:.0f} s after the setup, emulator")
     place = lambda d, slot: d.read(emu.L["AREA_LBA"] + emu.L["SLOT_" + slot], (len(s.image) + 511) // 512)[:len(s.image)]
