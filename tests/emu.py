@@ -688,8 +688,12 @@ class Nas:
                 e = json.loads(line)
                 if "return" in e and proc is self.proc:
                     self.answers.append(e["return"])
-                if "event" in e and proc is self.proc:
-                    self.events.append(e["event"])
+                if "event" in e:
+                    # With its reason and the time: whoever finds that QEMU has ended can read here who wanted it
+                    with open(os.path.join(os.path.dirname(path), "events.log"), "a") as log:
+                        log.write(f"{time.strftime('%T')} {json.dumps(e)}\n")
+                    if proc is self.proc:
+                        self.events.append(e["event"])
         except (OSError, ValueError):
             pass
 

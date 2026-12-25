@@ -107,7 +107,12 @@ image() {
 }
 
 # The archive has a copy of world.py
-fresh() { [ "$W/world/world.cpio" -nt "$here/world.py" ] && [ "$W/world/world.cpio" -nt "$here/world-image.sh" ] || world > "$W/log/world.log" 2>&1; [ "$W/part/torrents.tar.xz" -nt "$W/world/tls/ca.pem" ] || part > "$W/log/part.log" 2>&1; }
+fresh() {
+	if [ ! "$W/world/world.cpio" -nt "$here/world.py" ] || [ ! "$W/world/world.cpio" -nt "$here/world-image.sh" ]; then
+		(world) > "$W/log/world.log" 2>&1 || { tail -n 20 "$W/log/world.log"; return 1; }
+	fi
+	[ "$W/part/torrents.tar.xz" -nt "$W/world/tls/ca.pem" ] || (part) > "$W/log/part.log" 2>&1 || { tail -n 20 "$W/log/part.log"; return 1; }
+}
 
 what=${1:-}
 [ $# = 0 ] || shift

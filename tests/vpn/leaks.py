@@ -10,6 +10,7 @@
     Env: LABS     how many NASes, each with its own world, share the cases (2)
          PROGRAM=stand-in  Transmission alone, with everything on that makes noise at home, in place of the service `torrents` with its
                   signed part, its settings and the page
+         REPEAT   so often each case, one after the other in a mixed order (1)
          BROKEN=1 the counter-check. Before each case its protection is taken away (HOLES). The case passes only if it then finds
                   a leak in the recording
 Without CASE all of them. `run.sh` makes all of this.
@@ -22,6 +23,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -173,6 +175,7 @@ class Lab:
         """Next start on the cable to the world, and nothing but that cable"""
         self.runs += 1
         cap = os.path.join(self.work, f"cable{self.runs}.pcap")
+        k.setdefault("extra", "ignore_loglevel")  # the whole log of the kernel goes to the console, so it is there also if the NAS is not
         self.cable.add(cap)
         cable = ["-netdev", f"stream,id=wire,server=off,addr.type=unix,addr.path={self.world.cable},{reconnect()}", "-netdev", "hubport,id=hub3,hubid=0,netdev=wire",
                  "-object", f"filter-dump,id=dump,netdev=nic,file={cap}"]
@@ -373,6 +376,33 @@ class Lab:
 
     def why(self):
         return self.n.ssh(f"tail -5 /run/t.log; ls -la {DISK}/in")
+
+    # --- If something is wrong ---
+
+    def ended(self):
+        """If the NAS is gone without an order from here: how QEMU has ended, and what it says about the reason"""
+        if not self.n or not self.n.proc or self.n.alive():
+            return ""
+        try:
+            told = open(os.path.join(os.path.dirname(self.n.console_path), "events.log")).read().splitlines()
+        except OSError:
+            told = []
+        return f"QEMU HAS ENDED WITH {self.n.proc.poll()}. Its last events: {told[-4:]}. {STOOD_STILL[-3:] or 'This computer has not stood still'}\n"
+
+    def keep(self, name):
+        """Everything about this start of the NAS, for a case that has failed"""
+        to = os.path.join(self.work, "..", "failed", f"{name}-{time.strftime('%H%M%S')}")
+        os.makedirs(to, exist_ok=True)
+        run = os.path.dirname(self.n.console_path)
+        for f in ("console.log", "qemu.log", "events.log"):
+            if os.path.exists(os.path.join(run, f)):
+                shutil.copy(os.path.join(run, f), to)
+        with open(os.path.join(to, "about.txt"), "w") as f:
+            f.write(f"{name}, {run}\n{self.ended() or 'QEMU goes on'}\nThis computer stood still: {STOOD_STILL}\nload {os.getloadavg()}\n")
+            f.write(subprocess.run("free -m; dmesg 2>&1 | grep -iE 'oom|killed process' | tail -5", shell=True, capture_output=True, text=True, check=False).stdout)
+            if self.n.alive():
+                f.write(self.n.ssh("dmesg", seconds=60))
+        return f"kept in {os.path.realpath(to)}"
 
     # --- The proof ---
 
@@ -1115,13 +1145,16 @@ def silent_then_another_address(l):
     l.world.relay("r3", False)
     # The kernel begins at zero with each call, so from the second one on it does not say any more that this server has ever answered
     T.check(l.n.wait(lambda: l.n.ssh("cat /run/feather/vpn/server").endswith(" met"), 600, 3), "it is not called again")
-    T.check(l.state().get("state") != "up", l.state())
+    T.check(l.n.wait(lambda: l.state().get("state") != "up", 60, 1), l.state())
     time.sleep(70 * SLOW)
     l.world.py("NAMES.update({'vpn.other.example': SECOND})")
-    l.world.relay("r3", True)
+    # The old address stays silent for good
+    l.world.sh("ip -n r3 addr del 198.51.100.13/32 dev wan; ip -n r3 link set wan up; ip -n r3 route replace default dev wan src 198.51.100.14")
     T.check(l.n.wait(lambda: "198.51.100.14" in l.n.ssh("nft list set ip feather tunnel") and l.state().get("state") == "up", 600, 1), l.state())
     second = seen_now(l, "at the other address", both=False)
     l.world.py("NAMES.update({'vpn.other.example': RELAYS['r3'][0]})")
+    l.world.sh("ip -n r3 addr add 198.51.100.13/32 dev wan")
+    l.world.relay("r3", True)
     if again := first & second:
         raise Leak(f"known again behind another address: {again}")
     l.silent("silence, and then another address")
@@ -1231,13 +1264,14 @@ def work_on(l, take, done):
             try:
                 f(l)
                 lines.append(f"PASSED {f.__name__} ({time.time() - t:.0f} s)")
-                done[f.__name__] = True
+                done.setdefault(f.__name__, True)
             except Exception as e:
                 done[f.__name__] = False
-                lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {type(e).__name__}: {str(e)[:3000]}")
+                lines.append(f"FAILED {f.__name__} ({time.time() - t:.0f} s): {l.ended()}{type(e).__name__}: {str(e)[:3000]}")
                 if not isinstance(e, T.Failed):
                     lines.append(traceback.format_exc()[-1500:])
                 try:
+                    lines.append(l.keep(f.__name__))
                     lines.append(l.n.ssh("dmesg | grep -v 'Child conn\\|Pubkey\\|Exit (root)' | tail -25; ps | grep -v '\\[' | tail -25; cat /run/feather/vpn.json", seconds=60) + l.why())
                     # The next case shall not suffer from it
                     l.recover()
@@ -1281,8 +1315,11 @@ def broken(image, world, part, work, f, done):
                 r = e2
             except Exception as e2:
                 r = f"red, but NO LEAK SEEN: {type(e).__name__}: {str(e)[:900]}, and then {type(e2).__name__}: {str(e2)[:300]}"
-        done[name] = isinstance(r, Leak)
-        print(f"{'RED, as it should be' if done[name] else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:2500]}", flush=True)
+        ok = isinstance(r, Leak)
+        done[name] = done.get(name, True) and ok
+        if not ok:
+            r = f"{l.ended()}{r}\n{l.keep(name)}"
+        print(f"{'RED, as it should be' if ok else 'FAILED'}: {name}, without its protection ({hole}, {time.time() - t:.0f} s): {str(r)[:2500]}", flush=True)
     except Exception as e:
         done[name] = False
         print(f"FAILED: {name} ({hole}) did not get that far: {type(e).__name__}: {str(e)[:1500]}", flush=True)
@@ -1293,9 +1330,22 @@ def broken(image, world, part, work, f, done):
 KIND = Lab if os.environ.get("PROGRAM") == "stand-in" else Service
 
 
+STOOD_STILL = []
+
+
+def watch_this_computer():
+    """A NAS whose computer stands still for longer than its watchdog waits is restarted by it, and that is no fault of the NAS"""
+    while True:
+        a, b = time.monotonic(), time.time()
+        time.sleep(1)
+        lost, jump = time.monotonic() - a - 1, time.time() - b - 1
+        if max(lost, jump) > 3:
+            STOOD_STILL.append(f"{time.strftime('%T')}: for {lost:.0f} s, by the clock {jump:.0f} s")
+
+
 def main(image, world, part, work, *only):
     check = os.environ.get("BROKEN") == "1"
-    left = [f for f in CASES if (KIND is Service or f not in REAL) and (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
+    left = int(os.environ.get("REPEAT", "1")) * [f for f in CASES if (KIND is Service or f not in REAL) and (not only or f.__name__ in only) and (not check or HOLES[f.__name__])]
     unknown = set(only) - {f.__name__ for f in CASES}
     if unknown:
         sys.exit(f"no such case: {', '.join(sorted(unknown))}")
@@ -1313,6 +1363,7 @@ def main(image, world, part, work, *only):
         elif left:
             work_on(KIND(image, world, part, os.path.join(work, f"lab{i}")), take, done)
     os.makedirs(work, exist_ok=True)
+    threading.Thread(target=watch_this_computer, daemon=True).start()
 
     def ended(*_):
         # Ctrl-C or kill: the emulators end as well
@@ -1326,7 +1377,7 @@ def main(image, world, part, work, *only):
         time.sleep(2)
     for t in threads:
         t.join()
-    bad = [n for n in all_of_them if not done.get(n)]
+    bad = [n for n in dict.fromkeys(all_of_them) if not done.get(n)]  # once red is red, also with REPEAT
     print(f"{'FAILED: ' + ', '.join(bad) if bad else f'ALL {len(all_of_them)} PASSED'} after {(time.time() - t0) / 60:.0f} min", flush=True)
     return bool(bad)
 
