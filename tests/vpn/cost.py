@@ -4,7 +4,8 @@
 
     cost.py IMAGE PLAIN WORLD PART WORK      PLAIN: the same without kernel/patches/vpn
 
-The clock of the emulated NAS is tied to its instructions (one per nanosecond), so all times here are numbers of instructions.
+The clock of the emulated NAS is tied to its instructions (one per nanosecond), so all times here are numbers of instructions. While it
+waits, its clock goes on like that of this computer (sleep=on). Without that it jumps ahead, and a copy seems to be faster the more the NAS has to do.
 That says something about relations, and nothing about the speed of the real NAS: there, an instruction can take one cycle or, when it
 waits for the memory, a hundred."""
 import os
@@ -56,7 +57,7 @@ def one(name, image, world, part, work, size=24):
         c.until("up", 300)
         c.n.sh("sync")
         c.n.kill()
-        c.begin(more=["-icount", "shift=0,sleep=off"])
+        c.begin(more=["-icount", "shift=0,sleep=on"])
         c.up()
         c.until("up", 900)
         c.world.talk(py=f"open('/run/send.py', 'w').write({SEND!r})")
@@ -66,10 +67,12 @@ def one(name, image, world, part, work, size=24):
             t, busy, _ = c.spent(lambda: c.stream(20, tunnel))
             T.note(f"{name}: 20 MB received {what}", f"{busy / 20 * 1000:.0f} million instructions per MB, {t:.1f} s of its clock")
         T.rnd_file(os.path.join(c.n.work, "big"), size * MB, 3)
-        alone = []
+        alone, busy = [], []
         for _ in range(3):
-            alone.append(c.spent(lambda: c.copy("big", size))[0])
-        T.note(f"{name}: {size} MB copied to the NAS, nothing else", " ".join(f"{t:.1f}" for t in alone) + " s of its clock")
+            t, b, _ = c.spent(lambda: c.copy("big", size))
+            alone.append(t)
+            busy.append(b)
+        T.note(f"{name}: {size} MB copied to the NAS, nothing else", ", ".join(f"{t:.1f} s of its clock, {b / t * 100:.0f} % of it at work" for t, b in zip(alone, busy)))
         c.stream(4000, True, wait=False)
         time.sleep(20)
         T.note(f"{name}: priority of the encryption", c.n.ssh("cat /sys/devices/virtual/workqueue/wg-crypt-wg0/nice 2> /dev/null || echo cannot be chosen"))
