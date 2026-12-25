@@ -49,8 +49,9 @@ pub fn ask_words(root: &Path, words: &[String], stdin: &str) -> Res<String> {
     use std::time::Duration;
     let talk = || -> std::io::Result<(bool, String)> {
         let mut s = UnixStream::connect(root.join("run/feather/ctl.sock"))?;
-        // Looking at the disks can take a while if they have to wake up
-        s.set_read_timeout(Some(Duration::from_secs(90)))?;
+        // Looking at the disks can take a while if they have to wake up. Longer than feather-ctl waits for its scripts, or the page would say
+        // that nothing works while it is being done
+        s.set_read_timeout(Some(Duration::from_secs(150)))?;
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
         wire::send_request(&mut s, words, stdin)?;
         wire::read_answer(&mut s)
