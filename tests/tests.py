@@ -3300,6 +3300,7 @@ def replug(n, routers, qemu=False, out=3):
     n.link("user", qemu)
     n.near.routers = routers
     n.near.mine.clear()
+    n.near.mine.update(r.server for r in routers)  # a renewal goes to its address, so it has to answer ARP
     n.near.arp.clear()
     n.link("nic", True)
     return time.time()
@@ -3472,9 +3473,7 @@ def late_internet(s):
     asked = lambda: sum(u[3] == 53 for u in near.udp)
     before = asked()
     check(n.wait(lambda: asked() > before, 300), "the NAS does not ask for the time servers any more")
-    while before != asked():
-        before = asked()
-        time.sleep(12)
+    time.sleep(15)
     near.clock = 86400 * 3
     t = time.time()
     check(n.wait(lambda: int(n.sh("date +%s")) - time.time() > 86400 * 2, 600, 2), "the clock was not set")
