@@ -4,8 +4,8 @@
 
   FEATHER_UBOOT=/path/to/mtd0.bin [FEATHER_ENV=/path/to/mtd4.bin] ./test_uboot.py [quick]
 
-Needs python3-unicorn. Without FEATHER_UBOOT it is skipped. That file is U-Boot from the backup of your own NAS, see
-boot/README.md. It cannot be part of this project.
+Needs python3-unicorn. FEATHER_UBOOT is U-Boot from the backup of your own NAS, see boot/README.md. It cannot be part of this
+project. Without it, the order of the starts is tested with an imitation of U-Boot (uboot_model.py), and the rest is left out.
 """
 import itertools
 import multiprocessing
@@ -21,16 +21,18 @@ import mkenv
 from mkenv import L
 
 UB = os.environ.get("FEATHER_UBOOT")
-if not UB:
-    print("SKIPPED: set FEATHER_UBOOT to the mtd0.bin of the flash backup")
-    sys.exit(0)
-from uboot_emu import (Disk, UBoot, env_block, flash_image, uimage, multi, STOCK_ENV, STOCK_ARGS)
+import uboot_emu
+import uboot_model
+from uboot_emu import (Disk, env_block, flash_image, uimage, multi, STOCK_ENV, STOCK_ARGS)
+UBoot = uboot_emu.UBoot if UB else uboot_model.UBoot
 
 A = int(L["AREA_LBA"])
 FLAG = {"a": A + int(L["FLAG_a"]), "b": A + int(L["FLAG_b"])}
 SLOT = {"a": A + int(L["SLOT_a"]), "b": A + int(L["SLOT_b"])}
 LOAD = int(L["IMAGE_LOAD"])
 WORDS = L["FLAG_WORDS"].split()
+KEEP = L["KEEP_WORDS"].split()
+FLAG["keep"] = A + int(L["FLAG_keep"])
 OLD = env_block(STOCK_ENV)
 NEW = mkenv.make(OLD)[0]
 QTS_ARGS = STOCK_ARGS.split(" ", 1)[1]          # U-Boot blanks the first console= itself
@@ -50,8 +52,9 @@ IMG = {(d, s, g): image(d, s, g) for d in (0, 1) for s in "ab" for g in (True, F
 def mkdisk(n, flags, valid, fault=None):
     """flags: {'a': 'FN1+', ...}, anything unknown is written as is."""
     d = Disk(fault=fault)
+    for s, w in flags.items():
+        d.write(FLAG[s], (w.encode() * 128)[:512])
     for s in "ab":
-        d.write(FLAG[s], (flags[s].encode() * 128)[:512])
         d.write(SLOT[s], IMG[n, s, valid[s]])
     d.writes.clear()
     return d
@@ -61,7 +64,7 @@ def flags_of(d):
     if d is None:
         return None
     out = {}
-    for s in "ab":
+    for s in FLAG:
         raw = d.read(FLAG[s], 1)
         w = raw[:4].decode("latin1")
         out[s] = w if raw == w.encode("latin1") * 128 else "torn"
@@ -82,25 +85,31 @@ def start(env, disks, **kw):
 
 def model(disks):
     """What should happen, written independently of the U-Boot script. disks: [(flags, valid) or None] * 2"""
-    f = [dict(d[0]) if d else None for d in disks]
-    for level in "12":
-        for s in "ab":
-            for n in (0, 1):
-                if f[n] and f[n][s] == "FN%s+" % level and disks[n][1][s]:
-                    f[n][s] = "FN%s-" % level
-                    o = f[1 - n]
-                    if o and o[s] == "FN%s+" % level:
-                        o[s] = "FN%s-" % level
-                    return "IMG-%d%s" % (n, s), f
-    for d in f:
-        if d:
+    f = [dict(d[0], keep=d[0].get("keep", NONE)) if d else None for d in disks]
+
+    def choose():
+        for level in "12":
             for s in "ab":
-                if d[s] in WORDS:
-                    d[s] = d[s][:3] + "+"
-    return "QTS", f
+                for n in (0, 1):
+                    if f[n] and f[n][s] == "FN%s+" % level and disks[n][1][s]:
+                        f[n][s] = "FN%s-" % level
+                        o = f[1 - n]
+                        if o and o[s] == "FN%s+" % level:
+                            o[s] = "FN%s-" % level
+                        return "IMG-%d%s" % (n, s)
+    first = choose()
+    if first:
+        return first, f
+    ours = any(d and d["keep"] == KEEP[0] for d in f)
+    for d in f:
+        for s in d or ():
+            if d[s] in WORDS + KEEP:
+                d[s] = d[s][:3] + "+"
+    return (ours and choose()) or "QTS", f
 
 
-STATES = WORDS + ["\0\0\0\0"]
+NONE = "\0\0\0\0"
+STATES = WORDS + [NONE]
 VALID = [dict(a=True, b=True), dict(a=False, b=True), dict(a=True, b=False), dict(a=False, b=False)]
 
 
@@ -120,7 +129,7 @@ def one(case):
     for n, d in enumerate(disks):
         for lba, cnt in (d.writes if d else ()):
             s = {v: k for k, v in FLAG.items()}.get(lba)
-            if cnt != 1 or s is None or before[n][s] not in WORDS:
+            if cnt != 1 or s is None or before[n][s] not in WORDS + KEEP:
                 errs.append("wrote a sector that was not ours: disk %d sector %d" % (n, lba))
     if want == "QTS" and r.atags.get("cmdline") != QTS_ARGS:
         errs.append("QTS got the wrong command line: %r" % r.atags.get("cmdline"))
@@ -147,6 +156,12 @@ def explore(quick):
     for f, v in itertools.product(both, VALID):
         cases += [((f, v), None), (None, (f, v))]
     cases.append((None, None))
+    # The same with the marker "keep", which can also be different on both disks
+    rnd = random.Random(3)
+
+    def kept(c, k):
+        return c and (dict(c[0], keep=k), c[1])
+    cases += [(kept(a, rnd.choice(KEEP + [NONE])), kept(b, rnd.choice(KEEP + [NONE]))) for a, b in rnd.sample(cases, len(cases) // 2)]
     if quick:
         cases = random.Random(1).sample(cases, 150)
     with multiprocessing.Pool(int(os.environ.get("JOBS", "2")), maxtasksperchild=25) as p:
@@ -186,6 +201,49 @@ def termination():
           worst <= 4 and in_step <= 2, (worst, in_step))
 
 
+def order():
+    """After the first confirmation: our versions in turn for as long as one can be loaded. The model is proven equal to U-Boot"""
+    both = [dict(a=x, b=y) for x in STATES for y in STATES]
+
+    def life(flags, valid, starts):
+        d, got = [(dict(f), v) if f else None for f, v in zip(flags, valid)], []
+        for _ in range(starts):
+            what, f = model(d)
+            got.append(what)
+            d = [(x, v) if x else None for x, v in zip(f, valid)]
+        return got
+    bad, n = [], 0
+    for f, v, k in itertools.product(both, VALID, KEEP + [NONE]):
+        # What U-Boot can choose: a complete image whose marker is one of our words
+        can = any(v[s] and f[s] in WORDS for s in "ab")
+        for disks in ((dict(f, keep=k), None), (None, dict(f, keep=k)), (dict(f, keep=k), dict(f, keep=k)), (dict(f, keep=NONE), dict(f, keep=k))):
+            got, n = life(disks, (v, v), 12), n + 1
+            if k == KEEP[0] and can and "QTS" in got:
+                bad.append(("QTS although ours can start", f, v, got))
+            if k == KEEP[1] and can and (got.count("QTS") != 1 or got.index("QTS") > 2):
+                bad.append(("not once QTS, and at most two starts before it", f, v, got))
+            if k == NONE and "QTS" not in got[:5]:
+                bad.append(("no QTS in five starts, although nobody has confirmed anything", f, v, got))
+            if not can and set(got) != {"QTS"}:
+                bad.append(("nothing to start, but no QTS", f, v, got))
+    check("%d states, 12 starts each that nobody confirms: ours in turn after the first confirmation, QTS once if asked for, "
+          "QTS as before without it" % n, not bad, bad[:2])
+    f = dict(a="FN1+", b="FN2+", keep=KEEP[0])
+    check("both versions get their turn", life((f, f), (VALID[0],) * 2, 6) == ["IMG-0a", "IMG-0b"] * 3, life((f, f), (VALID[0],) * 2, 6))
+    # And the script itself, not only the model
+    d, got = [mkdisk(n, f, VALID[0]) for n in (0, 1)], []
+    for _ in range(5):
+        got.append(start(NEW, d).what)
+    check("the same in U-Boot", got == ["IMG-0a", "IMG-0b"] * 2 + ["IMG-0a"], got)
+    got = [start(NEW, [None, None]).what, start(NEW, [mkdisk(0, f, VALID[3]), None]).what]
+    check("without disks, or with damaged versions only: QTS", got == ["QTS", "QTS"], got)
+    d = [mkdisk(n, dict(a="FN1-", b="FN2-", keep=KEEP[1]), VALID[0]) for n in (0, 1)]
+    got = [start(NEW, d).what for _ in range(3)]
+    check("after \"rescue\": QTS once, then ours again", got == ["QTS", "IMG-0a", "IMG-0b"], got)
+    d = [mkdisk(n, f, VALID[0], "write") for n in (0, 1)]
+    check("no disk takes a marker: QTS, nothing is started twice from the same one", start(NEW, d).what == "QTS")
+
+
 def faults():
     armed, ok = dict(a="FN1+", b="FN2+"), VALID[0]
     blind = [None, "read", "write", "lie"]
@@ -203,9 +261,10 @@ def cuts():
     """Power fails before or after each write U-Boot makes. The next start must work."""
     ok, bad = VALID[0], []
     n = 0
-    for f in (dict(a="FN1+", b="FN2+"), dict(a="FN2+", b="FN1+"), dict(a="FN1-", b="FN2-"), dict(a="FN1-", b="FN2+")):
+    kept = [dict(a="FN1-", b="FN2-", keep=k) for k in KEEP] + [dict(a="FN1+", b="FN2-", keep=KEEP[0])]
+    for f in [dict(a="FN1+", b="FN2+"), dict(a="FN2+", b="FN1+"), dict(a="FN1-", b="FN2-"), dict(a="FN1-", b="FN2+")] + kept:
         for when in ("before", "after"):
-            for k in range(1, 9):
+            for k in range(1, 12):
                 disks = [mkdisk(0, f, ok), mkdisk(1, f, ok)]
                 r = start(NEW, disks, power_cut_at=(when, k))
                 if r.how != "POWERCUT":
@@ -213,7 +272,7 @@ def cuts():
                 n += 1
                 case = [(flags_of(d), ok) for d in disks]
                 r2 = start(NEW, disks)
-                if r2.what != model(case)[0]:
+                if r2.what != model(case)[0] or (f.get("keep") == KEEP[0] and r2.what == "QTS"):
                     bad.append((f, when, k, r2.what))
     check("%d power cuts around U-Boot's own writes" % n, n >= 16 and not bad, bad)
 
@@ -353,7 +412,17 @@ if __name__ == "__main__":
     if "stage2" in sys.argv[1:]:
         stage2()
         sys.exit(bool(failed))
+    if not UB:
+        order()
+        faults()
+        cuts()
+        watchdog()
+        termination()
+        explore(quick)
+        print("FAILED: %d" % len(failed) if failed else "SKIPPED: the real U-Boot code, set FEATHER_UBOOT to the mtd0.bin of the flash backup")
+        sys.exit(bool(failed))
     owner_block()
+    order()
     stage2()
     slow_crc()
     torn_settings()

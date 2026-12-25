@@ -60,6 +60,26 @@ env_vars() { # FILE: one variable per line
 	$BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | $BB tr '\000' '\n' | $BB grep .
 }
 
+pause_disk() { # DISK: QTS at the next start, and after that the same versions as before. As "boot-ctl rescue"
+	local s w
+	for s in a b keep; do
+		w=$(flag_get "$1" $s)
+		case $w in *+) flag_put "$1" $s "${w%+}-" ;; esac
+	done
+}
+
+env_is_ours() { # FILE BACKUP: is it the backup with a new bootcmd and our own fn_ variables, and nothing else? Sets WHY
+	env_vars "$2" | $BB grep -v '^bootcmd=' > "$T/e1"
+	env_vars "$1" | $BB grep -v '^bootcmd=' | $BB grep -v '^fn_' > "$T/e2"
+	WHY="changes a setting that is not ours"
+	[ "$(file_md5 "$T/e1")" = "$(file_md5 "$T/e2")" ] || return 1
+	WHY="has an unexpected bootcmd"
+	env_vars "$1" | has_line "bootcmd=run fn_boot" || return 1
+	WHY="has no way back to QTS"
+	env_vars "$1" | has_line "fn_stock=setenv bootargs $STOCK_ARGS;$STOCK_CMD" || return 1
+	WHY=
+}
+
 # QTS makes its swap mirror md2 anew at every start: first with one disk (88 s after the start on this NAS),
 # then it adds the other one and copies the first one's half over it (96 to 106 s). Our area is inside, so
 # nobody may write before that is over. Before the copy starts, md2 looks healthy: "[1/1] [U]".

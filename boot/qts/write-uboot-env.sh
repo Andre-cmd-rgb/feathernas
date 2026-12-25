@@ -4,7 +4,8 @@
 #   sh write-uboot-env.sh NEW mtd4.bin            checks everything and shows what would be written
 #   sh write-uboot-env.sh NEW mtd4.bin --write    does it
 # NEW comes from boot/pc/mkenv.py, mtd4.bin is the backup it was made from. Keep both on the PC as well.
-# Refuses unless flash holds exactly the backup. Reads back and puts the backup back if anything differs.
+# Refuses unless flash holds exactly the backup, or another version of our settings that was made from it. Reads back, and puts back
+# what was there if anything differs.
 # A power cut during the write is safe: U-Boot then finds a bad checksum and starts QTS by itself. After
 # that, uninstall.sh puts the backup back, and this script can run again.
 case $0 in */*) HERE=${0%/*} ;; *) HERE=. ;; esac
@@ -33,14 +34,12 @@ env_ok "$T/now" || die "flash holds a damaged block, probably a write that was c
   sh uninstall.sh $OLD $NEW --write"
 
 sh "$HERE/preflight.sh" "$OLD" > "$T/pre" || { $BB cat "$T/pre"; die "preflight failed"; }
-say "preflight passed, flash holds exactly the backup"
+# If the write goes wrong, what is there now comes back
+now_md5=$(file_md5 "$T/now")
+if [ "$now_md5" = "$old_md5" ]; then say "preflight passed, flash holds exactly the backup"
+else say "preflight passed, flash holds our settings, another version of them"; fi
 
-# NEW must be the backup with a new bootcmd and our own fn_ variables, nothing else
-env_vars "$OLD" | $BB grep -v '^bootcmd=' > "$T/old"
-env_vars "$NEW" | $BB grep -v '^bootcmd=' | $BB grep -v '^fn_' > "$T/new"
-[ "$(file_md5 "$T/old")" = "$(file_md5 "$T/new")" ] || die "$NEW changes a setting that is not ours"
-env_vars "$NEW" | has_line "bootcmd=run fn_boot" || die "$NEW has an unexpected bootcmd"
-env_vars "$NEW" | has_line "fn_stock=setenv bootargs $STOCK_ARGS;$STOCK_CMD" || die "$NEW has no way back to QTS"
+env_is_ours "$NEW" "$OLD" || die "$NEW $WHY"
 say "new settings: every stock variable unchanged, way back to QTS present"
 
 # The first start with new settings must end in QTS, so no image may be armed yet
@@ -48,8 +47,8 @@ n=0
 for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
 	n=$((n + 1))
-	case "$(flag_get $d a) $(flag_get $d b)" in
-	*+*) die "$d: an image is armed. Run \"sh arm.sh probe --write\" first" ;;
+	case "$(flag_get $d a) $(flag_get $d b) $(flag_get $d keep)" in
+	*+*) die "$d: an image is armed. Run \"sh arm.sh $([ "$now_md5" = "$old_md5" ] && echo probe || echo pause) --write\" first" ;;
 	*damaged*) die "$d: a marker is damaged" ;;
 	esac
 done
@@ -63,10 +62,10 @@ if [ "$(now)" = "$new_md5" ] && flash_get > "$T/back" && env_ok "$T/back"; then
 	exit 0
 fi
 
-say "The flash reads back differently. Putting the backup back."
+say "The flash reads back differently. Putting back what was there."
 for i in 1 2 3; do
-	flash_put "$OLD" "backup, try $i"
-	if [ "$(now)" = "$old_md5" ]; then
+	flash_put "$T/now" "what was there, try $i"
+	if [ "$(now)" = "$now_md5" ]; then
 		say "ROLLED BACK: the flash is as it was before."
 		exit 2
 	fi

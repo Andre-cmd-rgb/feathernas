@@ -24,11 +24,11 @@ settings tell it to look there first.
 3. It switches on the chip's watchdog. If the system hangs, the box restarts after about 20 seconds.
 4. Our system starts. When the network, the web page and the file server have worked for 30 seconds in a row, it
    renews the marker.
-5. If there is no usable marker, U-Boot starts QTS, and renews the markers for the next time.
+5. If all markers are used up, U-Boot renews them and begins again with our systems. QTS starts instead if no system of ours
+   was ever confirmed on this NAS, if somebody has asked for it on the page, or if there is none that can be loaded.
 
-So a system that does not work gets one try, and then something else starts: the other version, or QTS. A power cut
-during a start can also use a marker up. Then QNAP's page may appear once, and unplugging the box brings
-featherNAS back.
+So a system that does not work gets one try, and then the other version starts. Crashes and power cuts alone never lead to QTS.
+If both versions are broken, pull out both disks: then U-Boot has only QTS left.
 
 The first start after an [installation](install.md) is special: a person has to confirm it within 15 minutes, by opening the
 page and pressing the button on the front of the NAS, or over SSH.

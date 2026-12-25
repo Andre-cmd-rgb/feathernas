@@ -50,10 +50,14 @@ case $w in 0x*[4-7c-f]??) ok "QTS may write mtd4 (flags $w)" ;; *) no "mtd4 look
 flash_get > "$T/now"
 if env_ok "$T/now"; then ok "U-Boot settings in flash have a good checksum"; else no "U-Boot settings in flash are damaged"; fi
 if env_ok "$BACKUP"; then ok "backup file has a good checksum"; else no "backup file $BACKUP is missing or damaged"; fi
-want "flash content = backup" "$(file_md5 "$T/now")" "$(file_md5 "$BACKUP" 2> /dev/null)"
-env_vars "$T/now" > "$T/vars"
-has_line "bootcmd=$STOCK_CMD" < "$T/vars" && ok "bootcmd is the stock one" || no "bootcmd is not the stock one"
-has_line "bootargs=$STOCK_ARGS" < "$T/vars" && ok "bootargs are the stock ones" || no "bootargs are not the stock ones"
+if env_is_ours "$T/now" "$BACKUP" 2> /dev/null; then
+	ok "flash content = our settings, made from this backup"
+else
+	want "flash content = backup" "$(file_md5 "$T/now")" "$(file_md5 "$BACKUP" 2> /dev/null)"
+	env_vars "$T/now" > "$T/vars"
+	has_line "bootcmd=$STOCK_CMD" < "$T/vars" && ok "bootcmd is the stock one" || no "bootcmd is not the stock one"
+fi
+env_vars "$T/now" | has_line "bootargs=$STOCK_ARGS" && ok "bootargs are the stock ones" || no "bootargs are not the stock ones"
 
 # QTS has a script that repairs bootcmd at every start. We rely on it looking only for cp.b and cp.l
 f=/etc/init.d/check_bootcmd.sh

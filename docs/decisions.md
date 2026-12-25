@@ -16,7 +16,11 @@ is that both disks give up a little space, and that the NAS does not start feath
 flash memory is [a later step](roadmap.md#stage-2-running-from-the-flash-memory).
 
 **One try per start.** Without a serial cable nobody can see why a system does not start. So a start that is not
-confirmed is never repeated by itself.
+confirmed is never repeated by itself: the other version comes first.
+
+**QTS does not come by itself on a NAS that has worked.** As a rescue system it asks for no password before it erases disks. So
+once a version of ours was confirmed, crashes and power cuts only lead from one version to the other. Whoever stands next to the
+NAS gets QTS by pulling out both disks. The price: if both versions are broken, somebody has to do that.
 
 **The same system on both disks.** The NAS starts with either of them.
 

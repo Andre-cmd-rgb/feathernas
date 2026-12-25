@@ -41,7 +41,9 @@ esac
 
 for d in $INTERNAL; do
 	case $(area_place $d) in swap | own) area_is_ours $d || continue ;; *) continue ;; esac
-	# With the stock settings the markers do not matter, so a failing disk must not stop this
+	# With the stock settings the markers do not matter, so a failing disk must not stop this. An installed featherNAS keeps its
+	# choice: whoever writes new settings after this has it again
+	case $(flag_get $d keep) in FNK?) (pause_disk $d) || say "WARNING: $d could not be switched"; continue ;; esac
 	(flag_put $d a off) || say "WARNING: $d could not be switched off"
 	(flag_put $d b off) || say "WARNING: $d could not be switched off"
 done

@@ -54,7 +54,7 @@ There is no warranty. featherNAS is not made, supported or approved by QNAP.
 Windows 11 copied files there and back without a wrong byte, signed with the chip's crypto engine, large ones and 40,000 small
 ones. Deleted files went to the recycle bin and came back out of it. The files in the browser and the rules for single folders
 work, tried with two people from Windows. Several updates went in, each with a way back to the version before. A file server that
-hangs was noticed and started again. If a start is not confirmed, the NAS goes back to the older version or to QNAP's system.
+hangs was noticed and started again. If a start is not confirmed, the NAS goes back to the older version or, right after the installation, to QNAP's system.
 
 **Tested in an emulator**, where the disks, the network and the start program are not the real ones:
 - setup in the browser: your login, a name, the disks, the first folder

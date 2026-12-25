@@ -89,6 +89,20 @@ jobs:
           . .github/scripts/lib.sh
           note "Kernel" "source, patches and settings are the same as in an earlier run that passed, so it is not built again"
 
+  start-order:
+    name: Boot, with an imitation of U-Boot
+    if: ${{ !startsWith(github.head_ref, 'try/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: boot-ctl and the QTS scripts, power cuts, random lives
+        run: bash .github/scripts/boot-model.sh
+
   kernel:
     name: Kernel for the NAS
     needs: quick

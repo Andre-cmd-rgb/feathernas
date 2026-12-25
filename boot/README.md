@@ -18,8 +18,8 @@
 | `common/area.sh` | QTS, featherNAS | everything that reads or writes the boot area on the disks |
 | `qts/preflight.sh` | QTS | checks that this is the expected NAS. Only reads |
 | `qts/write-boot-area.sh` | QTS | puts the image on the disks |
-| `qts/arm.sh` | QTS | decides what the next start does |
-| `qts/write-uboot-env.sh` | QTS | **the one flash write** (mtd4), with rollback |
+| `qts/arm.sh` | QTS | decides what the next start does. `pause`: QTS once more on an installed NAS |
+| `qts/write-uboot-env.sh` | QTS | **the one flash write** (mtd4), with rollback. Also exchanges our settings for a newer or older version of them |
 | `qts/uninstall.sh` | QTS | puts the original settings back |
 | `boot-ctl` | featherNAS | confirms a start, updates, rescue, a second copy of the only version. Never change it by hand, see `pc/join.sh` |
 | `image/rescue-once` | featherNAS | the next start is QNAP's system, once |
@@ -71,6 +71,18 @@ files that cannot be in this repository. They come from the backup of your own T
 | `tests/test_uboot.py` | the NAS's own U-Boot runs our settings, as machine code | `FEATHER_UBOOT` |
 | `tests/test_qts.py` | the QTS scripts, with QTS's own shell and BusyBox 1.01, on real block devices. U-Boot code for every start, a power cut at every write. `native`: with the PC's BusyBox, ten times faster | `FEATHER_UBOOT`, `FEATHER_QTS_ROOT`, `FEATHER_BUSYBOX` for `native` |
 | `tests/test_image.py` | `boot-ctl` and U-Boot code together: scenarios, a power cut at every write, random "lives" | `FEATHER_UBOOT`, `FEATHER_BUSYBOX` |
+
+**Without these files** the most important part still runs, with an imitation of U-Boot in Python (`tests/uboot_model.py`). It
+follows the text of our settings, command by command, by the rules that were read in the real code:
+
+```sh
+python3 boot/tests/test_uboot.py                  # every order of starts, disk faults, power cuts. No root needed
+sudo python3 boot/tests/test_image.py model       # the real boot-ctl with it, and random lives
+sudo python3 boot/tests/test_qts.py native        # the QTS scripts, with this PC's BusyBox and a made-up QTS
+```
+
+They cannot show whether the real U-Boot understands a line. So the tests with the real files come before a release that changes
+`boot/`, and before anybody writes new settings to a NAS.
 
 ```sh
 sudo apt-get install python3-unicorn gcc e2fsprogs qemu-user-static busybox-static
