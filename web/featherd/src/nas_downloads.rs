@@ -27,6 +27,8 @@ const THERE: &str = "This is on the list already.";
 const MAX_ANSWER: u64 = 4 << 20;
 /// The page asks every two seconds. After this long without a question nobody looks
 const LOOKS: Duration = Duration::from_secs(10);
+/// How long until a search that has led to nothing is tried again
+const DAY: Duration = Duration::from_secs(86_400);
 /// How long a folder that did not take something gets before it is tried again
 const AGAIN: Duration = Duration::from_secs(600);
 /// There as long as Transmission runs, and something else in it at each start
@@ -51,8 +53,12 @@ struct Mind {
     asked: Vec<String>,
     /// What `WENT` said then
     start: String,
-    /// Not shared any more, and Transmission keeps its own files, because the owner has only a part of them
-    kept: Vec<String>,
+    /// Ready ones that nobody shares any more: whether the owner has all of their files is found out beside, one at a time. If that could
+    /// not be found out, not again before a day has passed, or a large folder would keep the disks awake
+    looking: bool,
+    later: Vec<(String, Instant)>,
+    /// What lies in its folder under a hidden name, and could not be written down: not to be copied again
+    staged: Vec<(String, u64, u64)>,
     /// The disk has refused them more than once. Their next check waits since then, so that a bad disk is not written to all the time
     rest: Vec<(String, Instant)>,
     /// To be paused when their check is over
@@ -109,6 +115,18 @@ fn base64(d: &[u8]) -> String {
 fn connect(path: &Path) -> io::Result<UnixStream> {
     UnixStream::connect(path)
 }
+
+/// How much of a ready one the owner has
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Whole {
+    Yes,
+    Part,
+    No,
+}
+
+const PART_LEFT: &str = "Some of its files are not where they were, or have another name. What the NAS keeps itself may be the only complete copy, and it would be deleted now.";
+const NONE_LEFT: &str = "Its files are not where they were any more. What the NAS keeps itself may be the last copy, and it would be deleted now.";
+const NOT_NOTED: &str = "The NAS cannot write down where it is. Look at the page Disks. It tries again in 10 minutes.";
 
 fn place(e: &Entry, step: u8) -> Ask {
     let names = vec![e.id.clone().into(), e.dir.to_string().into()];
@@ -211,11 +229,6 @@ impl NasLoads {
         };
         // An empty list would mean all of them
         if ids.is_empty() { Ok(()) } else { self.rpc(method, obj! { "ids": Json::Arr(ids) }).map(drop) }
-    }
-
-    /// Takes it out of Transmission, with everything that it has on the disk
-    fn drop_one(&self, id: &str) -> Res<()> {
-        self.rpc("torrent_remove", obj! { "ids": Json::Arr(vec![Json::str(id)]), "delete_local_data": Json::Bool(true) }).map(drop)
     }
 
     // --- By itself -----------------------------------------------------------------------------------
@@ -351,29 +364,87 @@ impl NasLoads {
                 true
             }
             Stage::Ready if has_given(t, e, after, now()) => {
-                self.let_go(app, e);
+                self.let_go(app, t, e);
                 false
             }
             _ => false,
         }
     }
 
-    /// It was shared long enough. Transmission's own files only go if the owner has all of them
-    fn let_go(&self, app: &App, e: &Entry) {
-        if lock(&self.mind).kept.contains(&e.id) {
-            return;
+    /// Whether the owner has all of its files, so that Transmission's own ones can go. `far`: also looks for them in the whole shared folder,
+    /// which can take most of a minute. Without the lock `turn`
+    fn whole(&self, app: &App, e: &Entry, far: bool) -> Res<Whole> {
+        let mut ask = place(e, step::CHECK);
+        if !far {
+            ask.names.push(vec![]);
         }
-        // Without an answer, it is asked again at the next look
-        let Some(Ok(r)) = app.system().map(|s| s.files.place(&place(e, step::CHECK))) else { return };
-        if r.what == 1 {
-            let _ = self.drop_one(&e.id);
-        } else if self.for_one("torrent_stop", &e.id).is_ok() {
-            log!("featherd: the files of a download are not all where they were, so what was loaded is kept");
-            if r.what == 0 {
-                self.tell(app, Do::Gone { id: e.id.clone() });
-            } else {
-                lock(&self.mind).kept.push(e.id.clone());
+        Ok(match app.system().ok_or(SILENT)?.files.place(&ask)?.what {
+            1 => Whole::Yes,
+            2 => Whole::Part,
+            _ => Whole::No,
+        })
+    }
+
+    /// The only way on which something that Transmission has loaded is deleted, whether it runs or not. `sure`: the owner has decided it, or
+    /// it was never complete. `off`: it is taken off the list as well
+    fn release(&self, app: &App, e: &Entry, whole: Whole, sure: bool, off: bool) -> Res<()> {
+        if whole != Whole::Yes && !sure {
+            return Err(format!("?{}", if whole == Whole::Part { PART_LEFT } else { NONE_LEFT }).into());
+        }
+        let there = self.ask_or_gone()?.map(|a| a.iter().any(|t| t.get("hash_string").as_str() == Some(&e.id)));
+        match there {
+            Some(true) => self.rpc("torrent_remove", obj! { "ids": Json::Arr(vec![Json::str(&e.id)]), "delete_local_data": Json::Bool(true) }).map(drop)?,
+            None if !off => return Err("The NAS can do that only while Downloads is on.".into()),
+            _ => {}
+        }
+        if off {
+            // Deletes also what is left if Transmission does not run
+            app.run(&Cmd::Torrents(Do::Forget { id: e.id.clone() }), "")?;
+        } else if e.kept {
+            self.tell(app, Do::Kept { id: e.id.clone(), on: false });
+        }
+        Ok(())
+    }
+
+    /// Its time is over: nobody gets it from us any more, whatever comes next. Transmission's own files only go if the owner has all of them.
+    /// To find that out can take a while, so it happens beside
+    fn let_go(&self, app: &Arc<App>, t: &Json, e: &Entry) {
+        if number(t, "status") != 0 {
+            let _ = self.for_one("torrent_stop", &e.id);
+        }
+        {
+            let mut m = lock(&self.mind);
+            m.later.retain(|(_, at)| at.elapsed() < DAY);
+            if e.kept || m.looking || m.later.iter().any(|(i, _)| *i == e.id) {
+                return;
             }
+            m.looking = true;
+        }
+        let (app, e) = (app.clone(), e.clone());
+        let go = move || {
+            let Some(sys) = app.system() else { return };
+            let me = &sys.loads;
+            let r = me.whole(&app, &e, true);
+            {
+                let _turn = lock(&me.turn);
+                // Somebody may have done something with it meanwhile
+                let same = me.list().iter().any(|n| *n == e);
+                match r {
+                    _ if !same => {}
+                    Ok(Whole::Yes) if me.release(&app, &e, Whole::Yes, false, false).is_ok() => {}
+                    Ok(Whole::Part) if me.tell(&app, Do::Kept { id: e.id.clone(), on: true }) => {}
+                    Ok(Whole::No) if me.tell(&app, Do::Gone { id: e.id.clone() }) => {}
+                    r => {
+                        log!("featherd: nobody knows whether the files of a download are all there, so what was loaded stays: {}", r.err().unwrap_or_default());
+                        lock(&me.mind).later.push((e.id.clone(), Instant::now()));
+                    }
+                }
+            }
+            lock(&me.mind).looking = false;
+            me.poke();
+        };
+        if std::thread::Builder::new().stack_size(128 * 1024).spawn(go).is_err() {
+            lock(&self.mind).looking = false;
         }
     }
 
@@ -428,22 +499,28 @@ impl NasLoads {
             // Which folder it is, and then which file or folder, stand in the list before the next step. So the next try finds both, whatever
             // breaks off here, and whatever the owner does in the meantime. Others may be changing something for a while, and a large
             // copy shall not be made for nothing
-            let note = |e: &Entry| (0..6).any(|_| me.tell(&app, Do::Staged { id: e.id.clone(), ino: e.ino, dir: e.dir }));
+            let note = |e: &Entry| -> Res<()> {
+                let staged = || Do::Staged { id: e.id.clone(), ino: e.ino, dir: e.dir };
+                if (0..3).any(|_| me.tell(&app, staged())) { Ok(()) } else { Err(NOT_NOTED.into()) }
+            };
             let mut go = || -> Res<()> {
                 if e.dir == 0 {
                     e.dir = sys.files.place(&place(&e, step::WHERE))?.dir;
-                    if !note(&e) {
-                        return Ok(());
-                    }
+                    note(&e)?;
                 }
                 if e.ino == 0 {
-                    e.ino = sys.files.place(&place(&e, step::MAKE))?.what;
-                    if e.ino != 0 && !note(&e) {
-                        return Ok(());
+                    let known = lock(&me.mind).staged.iter().find(|(i, _, dir)| *i == e.id && *dir == e.dir).map(|s| s.1);
+                    e.ino = match known {
+                        Some(i) => i,
+                        None => sys.files.place(&place(&e, step::MAKE))?.what,
+                    };
+                    if e.ino != 0 {
+                        lock(&me.mind).staged.push((e.id.clone(), e.ino, e.dir));
+                        note(&e)?;
                     }
                 }
                 let r = if e.ino == 0 { None } else { Some(sys.files.place(&place(&e, step::NAME))?).filter(|r| r.what != 0) };
-                me.tell(&app, match r {
+                let done = me.tell(&app, match r {
                     None => Do::Gone { id: e.id.clone() },
                     Some(r) => {
                         // Somebody may have moved it into a folder that our list cannot name. What it is counts, not where
@@ -452,6 +529,10 @@ impl NasLoads {
                         Do::Placed { id: e.id.clone(), size, ino: r.what, name, share: e.share.clone(), path }
                     }
                 });
+                if !done {
+                    return Err(NOT_NOTED.into());
+                }
+                lock(&me.mind).staged.retain(|(i, ..)| *i != e.id);
                 Ok(())
             };
             let r = go();
@@ -462,7 +543,7 @@ impl NasLoads {
                 Ok(()) => {}
                 Err(why) => {
                     log!("featherd: a finished download stays outside of its folder: {why}");
-                    m.trouble.push((e.id.clone(), format!("It is complete, but cannot go into its folder. {why} Choose another one."), Instant::now()));
+                    m.trouble.push((e.id.clone(), if why == NOT_NOTED { why.into_owned() } else { format!("It is complete, but cannot go into its folder. {why} Choose another one.") }, Instant::now()));
                 }
             }
             drop(m);
@@ -637,7 +718,8 @@ impl NasLoads {
         }
         let id = number("torrent_added").or_else(|| number("torrent_duplicate")).ok_or(SILENT)?;
         if let Err(e) = app.run(&Cmd::Torrents(Do::Add { id: id.clone(), share, path, link: String::new() }), "") {
-            let _ = self.drop_one(&id);
+            // Nothing of it was loaded, and it is on no list
+            let _ = self.release(app, &Entry { id: id.clone(), ..Default::default() }, Whole::No, true, false);
             return Err(e);
         }
         self.house(&id)?;
@@ -645,13 +727,18 @@ impl NasLoads {
         Ok((String::new(), Some(id)))
     }
 
-    fn remove(&self, app: &App, me: &str, id: &str, files: bool) -> Res<String> {
-        let e = self.list().into_iter().find(|e| e.id == id).ok_or("This download is not on the list any more.")?;
+    /// `whole`: what was found out before, without the lock
+    fn remove(&self, app: &App, me: &str, e: Entry, files: bool, whole: Whole, sure: bool) -> Res<String> {
+        let id = &e.id[..];
         if lock(&self.mind).moving.as_deref() == Some(id) {
             return Err(MOVING.into());
         }
-        if self.ask_or_gone()?.is_some_and(|a| a.iter().any(|t| t.get("hash_string").as_str() == Some(id))) {
-            self.drop_one(id)?;
+        if !self.list().iter().any(|n| *n == e) {
+            return Err("It has just changed. Look at it again.".into());
+        }
+        // Before anything is deleted, also not what is in the shared folder
+        if whole != Whole::Yes && !sure {
+            self.release(app, &e, whole, false, true)?;
         }
         if let Some(s) = app.system().filter(|_| e.stage == Stage::Taken) {
             // Half of it may lie in the folder already, where nobody sees it
@@ -663,18 +750,20 @@ impl NasLoads {
             let store = app.store().ok_or(SILENT)?;
             // Somebody may have moved it since. Then it is not ours to look for it, and what has its name now is not ours at all
             let now = app.system().and_then(|s| s.files.number(&at.with(e.place.as_bytes())));
-            if now.is_some_and(|n| n != e.ino) {
+            if now.is_some_and(|n| n != e.ino || n == 0) {
                 remark = "It is off the list. In its folder there is something else with this name now, so nothing was deleted there.".into();
             } else if now.is_some() {
                 let mut moves = Moves::default();
-                let r = store.delete(me, &at, &[e.place.into_bytes()], Delete { bin: true, sure: true }, &mut moves, &mut |_| true)?;
+                let r = store.delete(me, &at, &[e.place.clone().into_bytes()], Delete { bin: true, sure: true }, &mut moves, &mut |_| true)?;
                 if let Some((_, why)) = r.left.first() {
                     return Err(format!("Its files could not be deleted. {why}").into());
                 }
             }
         }
-        app.run(&Cmd::Torrents(Do::Forget { id: id.into() }), "")?;
-        lock(&self.mind).trouble.retain(|(i, ..)| i != id);
+        self.release(app, &e, whole, true, true)?;
+        let mut m = lock(&self.mind);
+        m.trouble.retain(|(i, ..)| i != id);
+        m.staged.retain(|(i, ..)| i != id);
         Ok(remark)
     }
 }
@@ -700,6 +789,18 @@ impl Loads for NasLoads {
 
     fn act(&self, app: &App, me: &str, a: Act) -> Res<Done> {
         let helper = |d: Do| app.run(&Cmd::Torrents(d), "");
+        // Whether all files are there is found out before anybody has to wait for the lock
+        let mut whole = vec![];
+        for e in self.list() {
+            let far = match &a {
+                Act::Remove { id, .. } if *id == e.id => true,
+                Act::Clear if e.stage == Stage::Ready => false,
+                _ => continue,
+            };
+            // Half ones belong only to the NAS. The owner has seen on the page what is deleted then
+            let w = if e.stage == Stage::Ready && !matches!(a, Act::Remove { sure: true, .. }) { self.whole(app, &e, far) } else { Ok(Whole::Yes) };
+            whole.push((e, w));
+        }
         let _turn = lock(&self.turn);
         let nothing = Ok((String::new(), None));
         let r = match a {
@@ -733,14 +834,35 @@ impl Loads for NasLoads {
                 }
                 self.some_or_all("torrent_start", id).and(nothing)
             }
-            Act::Remove { id, files } => self.remove(app, me, &id, files).map(|t| (t, None)),
+            Act::Remove { files, sure, .. } => match whole.pop().ok_or("This download is not on the list any more.")? {
+                // It cannot even be looked for: the disk or the shared folder is not there
+                (_, Err(why)) => Err(format!("?{NONE_LEFT} {why}").into()),
+                (e, Ok(w)) => self.remove(app, me, e, files, w, sure).map(|t| (t, None)),
+            },
+            Act::Free(id) => {
+                let e = self.list().into_iter().find(|e| e.id == id && e.kept).ok_or("There is no second copy any more.")?;
+                self.release(app, &e, Whole::Part, true, false).and(nothing)
+            }
             Act::Clear => {
                 let shared: Vec<Json> = self.ask_or_gone()?.unwrap_or_default();
                 let still = |e: &Entry| shared.iter().any(|t| t.get("hash_string").as_str() == Some(&e.id));
-                for e in self.list().iter().filter(|e| e.stage == Stage::Ready && !still(e)) {
-                    helper(Do::Forget { id: e.id.clone() })?;
+                let mut stay = 0;
+                let now = self.list();
+                for (e, w) in whole.iter().filter(|(e, _)| !still(e) && now.contains(e)) {
+                    match w {
+                        Ok(Whole::Yes) => self.release(app, e, Whole::Yes, false, true)?,
+                        _ => {
+                            stay += 1;
+                            helper(Do::Kept { id: e.id.clone(), on: true })?;
+                        }
+                    }
                 }
-                nothing
+                let text = match stay {
+                    0 => String::new(),
+                    1 => "One stays on the list, because not all of its files are where they were.".into(),
+                    n => format!("{n} stay on the list, because not all of their files are where they were."),
+                };
+                Ok((text, None))
             }
             Act::Folder { id, to } => {
                 let (share, path) = words(&to)?;
@@ -756,7 +878,9 @@ impl Loads for NasLoads {
                     }
                 }
                 helper(Do::Add { id: id.clone(), share, path, link: String::new() })?;
-                lock(&self.mind).trouble.retain(|(i, ..)| *i != id);
+                let mut m = lock(&self.mind);
+                m.trouble.retain(|(i, ..)| *i != id);
+                m.staged.retain(|(i, ..)| *i != id);
                 nothing
             }
         };
@@ -816,7 +940,7 @@ mod tests {
         let to = || Act::Folder { id: id.into(), to: Spot::new("Films", b"In") };
         lock(&me.mind).moving = Some(id.into());
         assert_eq!(me.act(&app, "anna", to()).unwrap_err(), MOVING);
-        assert_eq!(me.act(&app, "anna", Act::Remove { id: id.into(), files: true }).unwrap_err(), MOVING);
+        assert_eq!(me.act(&app, "anna", Act::Remove { id: id.into(), files: true, sure: false }).unwrap_err(), MOVING);
         lock(&me.mind).moving = None;
         assert_ne!(me.act(&app, "anna", to()).unwrap_err(), MOVING);
         // A pause would end the check early, so it waits
@@ -826,7 +950,7 @@ mod tests {
         assert!(lock(&me.mind).halt.is_empty());
         // Transmission runs and says nothing: its files are not touched under it
         std::fs::write(root.join(WENT), "5").unwrap();
-        assert_eq!(me.act(&app, "anna", Act::Remove { id: id.into(), files: true }).unwrap_err(), SILENT);
+        assert_eq!(me.act(&app, "anna", Act::Remove { id: id.into(), files: true, sure: false }).unwrap_err(), SILENT);
         assert_eq!(me.act(&app, "anna", Act::Clear).unwrap_err(), SILENT);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -908,6 +1032,172 @@ mod tests {
         std::fs::write(root.join("proc/uptime"), "161.00 90.00\n").unwrap();
         assert!(!me.still_reads());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Everybody whom featherd asks, made up: Transmission has this one if it runs, the file helper says how much of it the owner has, and
+    /// feather-ctl cannot write if `full`. What they are asked is written down in one list, in order
+    #[cfg(target_os = "linux")]
+    struct Partners {
+        root: PathBuf,
+        app: Arc<App>,
+        heard: Arc<Mutex<Vec<String>>>,
+        check: Arc<Mutex<Option<u64>>>,
+        full: Arc<Mutex<bool>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    const ONE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[cfg(target_os = "linux")]
+    impl Partners {
+        fn new(name: &str, runs: bool, entry: &str) -> Partners {
+            use std::os::unix::net::UnixListener;
+            let root = std::env::temp_dir().join(format!("featherd-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("run/feather")).unwrap();
+            let heard = if runs {
+                made_up(&root, &[&format!(r#"{{"hash_string":"{ONE}","status":6,"size_when_done":9,"left_until_done":0,"uploaded_ever":99,"download_dir":"/files/{ONE}"}}"#)])
+            } else {
+                Arc::new(Mutex::new(vec![]))
+            };
+            let (check, full) = (Arc::new(Mutex::new(Some(1))), Arc::new(Mutex::new(false)));
+            let list = format!(r#"{{"on":{runs},"network":"open","set":{{"after":"none"}},"list":[{{"id":"{ONE}","share":"Films","path":"","place":"Album","size":9,{entry}}}]}}"#);
+            std::fs::write(root.join("run/feather/downloads.json"), list).unwrap();
+            std::fs::write(root.join("run/feather/torrents.json"), r#"{"state":"starting","text":""}"#).unwrap();
+            let (door, all, answer) = (UnixListener::bind(root.join(feather_common::files::SOCKET)).unwrap(), heard.clone(), check.clone());
+            std::thread::spawn(move || {
+                while let Ok((s, _)) = door.accept() {
+                    let mut t = feather_common::files::Talk::new(s, Duration::from_secs(5)).unwrap();
+                    let a = t.asked().unwrap();
+                    lock(&all).push(match a.flag {
+                        _ if a.word != Word::Place => format!("{:?}", a.word),
+                        step::CHECK => format!("CHECK {}", a.names.len()),
+                        step::MAKE => "MAKE".into(),
+                        n => format!("step {n}"),
+                    });
+                    let what = match a.flag {
+                        step::CHECK => *lock(&answer),
+                        step::WHERE | step::UNDO => Some(0),
+                        _ => Some(5),
+                    };
+                    let say = |n: u64| feather_common::files::Say::Yes([&n.to_be_bytes()[..], &6u64.to_be_bytes(), b"In\0Album"].concat());
+                    t.say(&what.map_or(feather_common::files::Say::No("The disk is not there.".into()), say), None).unwrap();
+                }
+            });
+            let (door, all, no) = (UnixListener::bind(root.join("run/feather/ctl.sock")).unwrap(), heard.clone(), full.clone());
+            std::thread::spawn(move || {
+                while let Ok((mut s, _)) = door.accept() {
+                    let words = feather_common::wire::read_request(&mut s).unwrap().0;
+                    lock(&all).push(words[1..].iter().filter(|w| *w != ONE).cloned().collect::<Vec<_>>().join(" "));
+                    let ok = !*lock(&no);
+                    let _ = feather_common::wire::send_answer(&mut s, ok, if ok { "" } else { "The NAS could not save the change." });
+                }
+            });
+            let set = feather_common::settings::Settings::default;
+            let app = Arc::new(App::new(crate::api::Source::System(crate::sys::Sys::new(root.clone(), set())), set()));
+            Partners { root, app, heard, check, full }
+        }
+
+        fn me(&self) -> &NasLoads {
+            &self.app.system().unwrap().loads
+        }
+
+        /// One look, and everything that it has begun beside. Then what was asked, without the looks themselves
+        fn look(&self) -> Vec<String> {
+            self.me().round(&self.app);
+            for _ in 0..500 {
+                let m = lock(&self.me().mind);
+                if m.moving.is_none() && !m.looking {
+                    break;
+                }
+                drop(m);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.told()
+        }
+
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut *lock(&self.heard)).into_iter().filter(|h| h != "torrent_get" && h != "session_set").collect()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Partners {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Whatever the owner presses, and whether Transmission runs or not: what it has loaded is only deleted if all of it is in the shared
+    /// folder, or if he has said so after he has read what that means
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn nothing_goes_before_somebody_has_looked() {
+        let deletes = |all: &[String]| all.iter().any(|h| h == "torrent_remove" || h == "forget" || h == "Delete");
+        for runs in [false, true] {
+            let p = Partners::new(&format!("look{runs}"), runs, r#""stage":"ready","ino":5"#);
+            let act = |a: Act| (p.me().act(&p.app, "anna", a), p.told());
+            let remove = |files, sure| Act::Remove { id: ONE.into(), files, sure };
+            for check in [Some(0), Some(2), None] {
+                *lock(&p.check) = check;
+                for files in [false, true] {
+                    let (r, all) = act(remove(files, false));
+                    assert!(r.as_ref().is_err_and(|e| e.starts_with('?')) && !deletes(&all), "{runs} {check:?} {files}: {r:?} {all:?}");
+                }
+                let (r, all) = act(Act::Clear);
+                assert!(!deletes(&all), "{runs} {check:?}: {all:?}");
+                // Is it still with Transmission? Then it is not one of those that can go
+                assert_eq!(r.unwrap().0.contains("stays on the list"), !runs);
+                assert_eq!(all, if runs { vec!["CHECK 3"] } else { vec!["CHECK 3", "kept on"] });
+                let (r, all) = act(remove(false, true));
+                assert!(r.is_ok() && all.last().unwrap() == "forget", "he has decided it: {r:?} {all:?}");
+            }
+            *lock(&p.check) = Some(1);
+            let (r, all) = act(remove(false, false));
+            assert_eq!((r.unwrap().0, all), (String::new(), if runs { vec!["CHECK 2".to_string(), "torrent_remove".into(), "forget".into()] } else { vec!["CHECK 2".into(), "forget".into()] }));
+            if !runs {
+                assert_eq!(act(Act::Clear).1, ["CHECK 3", "forget"]);
+            }
+        }
+    }
+
+    /// Its time is over: the sharing ends in any case, and only the deletion depends on what the owner has
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_sharing_ends() {
+        for (check, then) in [(Some(1), Some("torrent_remove")), (Some(2), Some("kept on")), (Some(0), Some("gone")), (None, None)] {
+            let p = Partners::new(&format!("ends{check:?}"), true, r#""stage":"ready","ino":5"#);
+            *lock(&p.check) = check;
+            let mut want = vec!["torrent_stop", "CHECK 2"];
+            want.extend(then);
+            assert_eq!(p.look(), want);
+            if check.is_none() {
+                // Not at each look, or the disks would never sleep
+                assert_eq!(p.look(), ["torrent_stop"]);
+            }
+        }
+        // The owner lets the second copy go
+        let p = Partners::new("free", true, r#""stage":"ready","ino":5,"kept":true"#);
+        assert_eq!(p.look(), ["torrent_stop"], "it stays until then");
+        let j = p.me().moment().json().unwrap();
+        assert!(j.get("list").items()[0].get("error").as_str().unwrap().contains("keeps its own copy"));
+        p.me().act(&p.app, "anna", Act::Free(ONE.into())).unwrap();
+        assert_eq!(p.told(), ["torrent_remove", "kept off"]);
+    }
+
+    /// The list cannot be written: it waits, the page says why, and what was copied already is not copied again
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_list_that_cannot_be_written() {
+        let p = Partners::new("full", true, r#""stage":"taken","dir":6"#);
+        *lock(&p.full) = true;
+        assert_eq!(p.look(), ["MAKE", "staged 5 6", "staged 5 6", "staged 5 6"]);
+        assert_eq!(p.look(), [""; 0], "it waits");
+        let l = p.me().moment().json().unwrap().get("list").items()[0].clone();
+        assert_eq!((l.get("state").as_str(), l.get("error").as_str()), (Some("problem"), Some(NOT_NOTED)));
+        lock(&p.me().mind).trouble.clear();
+        *lock(&p.full) = false;
+        assert_eq!(p.look(), ["staged 5 6", "step 1", "placed 9 5 Album Films In"]);
     }
 
     /// The first check after a refusal begins at once, the next ones wait, or a bad disk would be written to without an end

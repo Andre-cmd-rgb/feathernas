@@ -1,7 +1,7 @@
 //! The file helper on a real file system, asked in the same way as by `featherd`. As root on ext4 nothing is skipped.
 
 use crate::env::Env;
-use crate::files::answer;
+use crate::files::{answer, is_it};
 use feather_common::files::{how, step, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
@@ -521,6 +521,13 @@ fn undo_knows_what_it_was() {
     assert_eq!(left(&back(ino(&one))), [("a".to_string(), GONE.to_string())]);
     assert!(!n.has("Photos/a"));
     assert_eq!((left(&back(ino(&two))), n.text("Photos/a").as_str()), (vec![], "two"));
+    // A file system that does not know the time of birth: nobody can say that it is the same one
+    n.delete("Photos", "", &["a"], true);
+    assert_eq!(left(&back(b"0".to_vec())), [("a".to_string(), GONE.to_string())]);
+    let s = feather_common::kernel::stat_open(&fs::File::open(n.at("Photos/Recycle bin/a")).unwrap()).unwrap();
+    assert!(is_it(&s, s.id().to_string().as_bytes()) && !is_it(&s, b"0"));
+    let unknown = feather_common::kernel::Stat { born: (0, 0), ..s };
+    assert!(unknown.id() == 0 && !is_it(&unknown, b"0"));
 }
 
 /// Cancel in the middle: everything that was moved until then is told, so that it can be undone
@@ -1116,6 +1123,16 @@ fn a_download_is_handed_over_once() {
             assert_eq!(go(flag, what, dir).0, want, "copy {copy}, folder {folder}, step {flag}: {new:?}");
         }
         assert!(new.is_none_or(|p| n.at(&p).exists()));
+        // Ready, and the folder has another name since then. Nobody has noted which one it was
+        let (what, dir) = start();
+        go(step::NAME, what, dir);
+        mv("In", "Other/New");
+        assert_eq!(go(step::CHECK, what, 0).0, 1);
+        if folder || copy {
+            mv(if folder { "Other/New/Album/1.mp3" } else { "Other/New/Album" }, "Recycle bin/away");
+            gone("Photos/Recycle bin/away");
+            assert_eq!(go(step::CHECK, what, 0).0, if folder { 2 } else { 0 });
+        }
         // Before Transmission's own files go: is all of it there?
         let (what, dir) = start();
         go(step::NAME, what, dir);

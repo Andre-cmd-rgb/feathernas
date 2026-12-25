@@ -40,7 +40,10 @@ pub enum Act {
     /// `None`: all that are not ready
     Pause(Option<String>),
     Go(Option<String>),
-    Remove { id: String, files: bool },
+    /// `sure`: also if its files are not all there, and what the NAS still has of it is the last copy
+    Remove { id: String, files: bool, sure: bool },
+    /// Deletes the copy of the NAS, because the owner has all that he wants
+    Free(String),
     /// Takes all that are ready off the list
     Clear,
     Folder { id: String, to: Spot },
@@ -63,7 +66,7 @@ pub trait Loads {
 }
 
 fn act(body: &[u8]) -> Option<Act> {
-    let (mut word, mut link, mut id, mut files, mut share, mut path) = (String::new(), None, None, None, None, None);
+    let (mut word, mut link, mut id, mut files, mut sure, mut share, mut path) = (String::new(), None, None, None, None, None, None);
     let mut rest = vec![];
     for (k, v) in raw_form(body, 12)? {
         let v = String::from_utf8(v).ok()?;
@@ -75,6 +78,7 @@ fn act(body: &[u8]) -> Option<Act> {
             "link" => &mut link,
             "id" => &mut id,
             "files" => &mut files,
+            "sure" => &mut sure,
             "share" => &mut share,
             "path" => &mut path,
             "speed" | "up" | "after" => {
@@ -109,7 +113,8 @@ fn act(body: &[u8]) -> Option<Act> {
         "add" => Act::Add { link: link?, to },
         "pause" => Act::Pause(one_or_all(id)?),
         "go" => Act::Go(one_or_all(id)?),
-        "remove" => Act::Remove { id: one(id)?, files: matches!(files?.as_str(), "yes") },
+        "remove" => Act::Remove { id: one(id)?, files: matches!(files?.as_str(), "yes"), sure: sure.as_deref() == Some("yes") },
+        "free" => Act::Free(one(id)?),
         "clear" => Act::Clear,
         "folder" => Act::Folder { id: one(id)?, to: to? },
         "set" if to.is_some() || !rest.is_empty() => Act::Set { to, rest },
@@ -195,7 +200,12 @@ impl App {
             }
             self.loads().ok_or(NOTHING)?.act(self, me, a)
         };
-        match go() {
+        let r = go();
+        // A question: the page may ask for the same once more, with `sure`
+        if let Some(q) = r.as_ref().err().and_then(|e| e.strip_prefix('?')) {
+            return Response::json(400, obj! { "ok": Json::Bool(false), "ask": Json::Bool(true), "text": Json::str(q) }.text());
+        }
+        match r {
             Ok((text, id)) => {
                 let mut j = obj! { "ok": Json::Bool(true), "text": Json::str(text) };
                 if let (Json::Obj(o), Some(id)) = (&mut j, id) {
@@ -247,6 +257,7 @@ pub fn is_complete(t: &Json) -> bool {
     number(t, "size_when_done") > 0 && number(t, "left_until_done") == 0 && !matches!(number(t, "status"), 1 | 2)
 }
 
+const KEPT: &str = "Some of its files were moved, renamed or deleted. So the NAS keeps its own copy.";
 const MOVED: &str = "It was moved or deleted. The NAS still has all that it has loaded: choose a folder, and it gets there once more. Or remove it.";
 const REFUSED: &str = "The disk did not take it. Look at the page Disks.";
 
@@ -341,6 +352,9 @@ impl Moment {
         if error.is_empty() && e.fault > 0 && !ready {
             error = format!("{REFUSED} The NAS checks what is there, and loads the rest again.");
         }
+        if e.kept && ready {
+            error = KEPT.into();
+        }
         if e.gone && !ready {
             error = MOVED.into();
         }
@@ -394,7 +408,7 @@ impl Moment {
             "added": time(e.added),
             "finished": time(e.finished),
             "until": if state == "shared" { Json::num(e.finished + after.seconds()) } else { Json::Null },
-            "error": Json::str(if state == "problem" { &error } else { "" }),
+            "error": Json::str(if state == "problem" || e.kept && ready { &error } else { "" }),
         }
     }
 
@@ -455,7 +469,9 @@ mod tests {
             ("do=add&link=x&share=Films&path=2026/In", Some(Act::Add { link: "x".into(), to: Some(films()) })),
             ("do=pause&id=all", Some(Act::Pause(None))),
             (&format!("do=go&id={A}")[..], Some(Act::Go(Some(A.into())))),
-            (&format!("do=remove&id={A}&files=yes")[..], Some(Act::Remove { id: A.into(), files: true })),
+            (&format!("do=remove&id={A}&files=yes")[..], Some(Act::Remove { id: A.into(), files: true, sure: false })),
+            (&format!("do=remove&id={A}&files=no&sure=yes")[..], Some(Act::Remove { id: A.into(), files: false, sure: true })),
+            (&format!("do=free&id={A}")[..], Some(Act::Free(A.into()))),
             (&format!("do=folder&id={A}&share=Films&path=2026/In")[..], Some(Act::Folder { id: A.into(), to: films() })),
             ("do=set&share=Films&path=2026/In&up=5", Some(Act::Set { to: Some(films()), rest: vec![("up".into(), "5".into())] })),
             ("", None),
