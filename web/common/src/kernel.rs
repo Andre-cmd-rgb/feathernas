@@ -278,6 +278,13 @@ pub struct Access {
     lists: [Vec<u8>; 2],
 }
 
+impl Access {
+    /// Nobody can do more here than there. In doubt no: lists have to be the same, and so has the owner
+    pub fn within(&self, there: &Access) -> bool {
+        (self.uid, self.gid, &self.lists) == (there.uid, there.gid, &there.lists) && self.mode & 0o777 & !there.mode == 0
+    }
+}
+
 /// Sends part of a file without copying it through our memory. Returns how much, 0 at the end of the file.
 pub fn send_file(to: &impl AsRawFd, from: &File, at: &mut u64, most: u64) -> io::Result<u64> {
     let mut place = *at as libc::off_t;
