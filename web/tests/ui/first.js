@@ -15,6 +15,9 @@ async function test() {
 		}
 		if (a.startsWith('user passwd')) made[name] = secret;
 		if (a.startsWith('share add') && name === 'con') return { ok: false, text: 'That name is reserved. Choose another folder name.' };
+		if (a.startsWith('share add') && conf.shares.some(f => f.name === name)) return { ok: false, text: 'There is already a folder with that name.' };
+		if (a.startsWith('share access')) conf.shares.find(f => f.name === name).access = Object.fromEntries(rest.map(x => x.split('=')));
+		if (/^share (add|access)/.test(a) && rest.some(x => !conf.users.includes(x.split('=')[0]))) return { ok: false, text: 'Somebody does not exist any more.' };
 		if (a.startsWith('share add')) conf.shares.push({ name, editable: true, access: Object.fromEntries(rest.map(x => x.split('='))) });
 		return { ok: true, text: '' };
 	};
@@ -64,7 +67,7 @@ async function test() {
 		await first(); await login('robin', 'long-enough'); nas.lose = 'claim'; button = 'yours'; await wait(5200);
 		ok(h1() === 'Name your NAS' && claims.length === 2, 'a claim that got lost is tried again', [h1(), claims.length, wrong()]);
 		await first(); await login('robin', 'long-enough'); nas.lose = 'answer'; button = 'yours'; await wait(5200);
-		ok(/you have just chosen/.test($('main').innerText) && by('Sign in'), 'if only the answer got lost, the page says what to do', $('main').innerText);
+		ok(/has an owner now\. Sign in/.test($('main').innerText) && by('Sign in'), 'if only the answer got lost, the page says what to do', $('main').innerText);
 	});
 	await one('slow claim', async () => {
 		// Also if a question was on its way already when the claim began, or its answer comes after that of the claim
@@ -107,8 +110,11 @@ async function test() {
 		await person('emil', 'emils-first'); nas.lose = 'user add emil'; type(input('Folder name'), 'con'); await finish(); ok(/does not answer/.test(wrong()) && all('.person').length === 1, 'no answer to a new person', wrong());
 		type(input('Password'), 'emils-second'); await finish(); ok(made.emil === 'emils-second' && by('Access for emil: Can change') && /reserved/.test(wrong()), 'the next Finish goes on, with the password that is there now', [made.emil, wrong()]);
 		await person('fritz', 'fritz-password'); nas.lose = 'user add fritz'; await finish(); by('Leave out').click(); await finish(); ok(by('Access for fritz: No access'), 'who is left out after a lost answer is in the list, without access', $('main').innerText);
-		await person('ben', 'bens-password'); type(input('Folder name'), 'Family'); await finish();
-		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"read","dora":"write","kid":"none","emil":"write","fritz":"none","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
+		await person('ben', 'bens-password'); type(input('Folder name'), 'Family');
+		conf.users = conf.users.filter(u => u !== 'dora'); nas.lose = 'share add Family'; await finish();
+		ok(/does not answer/.test(wrong()) && !by('Access for dora: Can change') && by('Access for ben: Can change'), 'who was removed on another device leaves the list', [wrong(), $('main').innerText]);
+		await finish();
+		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"read","kid":"none","emil":"write","fritz":"none","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
 	});
 
 	await one('people', async () => {

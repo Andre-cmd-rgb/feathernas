@@ -311,7 +311,7 @@ function field(text, props, hint, wrong) {
 // whole of it would be wrong then. The NAS counts bytes, and a letter of another alphabet has two or more
 function password(text, auto, least) {
   const f = field(text, { type: 'password', autocomplete: auto, maxlength: least ? null : 64, required: true }, least && 'At least ' + least + ' characters',
-    v => least && ([...v].length < least ? 'Too short. Use at least ' + least + ' characters.' : new TextEncoder().encode(v).length > 64 && 'Too long. Use at most 64 letters, or 32 if they are not from A to Z.'));
+    v => least && ([...v].length < least ? 'Too short. Use at least ' + least + ' characters.' : new TextEncoder().encode(v).length > 64 && 'Too long. Use at most 64 letters from A to Z.'));
   const eye = button(pic('read'), () => {
     const show = f.input.type === 'password';
     f.input.type = show ? 'text' : 'password';
@@ -322,9 +322,9 @@ function password(text, auto, least) {
 }
 // Tells the password manager of the browser whose password it is
 const owner = name => h('input', { class: 'sr', name: 'username', autocomplete: 'username', value: name, readonly: true, tabindex: -1, 'aria-hidden': 'true' });
-const loginName = v => !/^[a-z][a-z0-9_-]*$/.test(v.trim()) ? 'Use small letters and numbers, and start with a letter.' : RESERVED.includes(v.trim()) && 'That name is reserved. Choose another one.';
+const loginName = v => !/^[a-z][a-z0-9_-]*$/.test(v.trim()) ? 'Use small letters and numbers, and start with a letter.' : RESERVED.includes(v.trim()) && 'That name is reserved.';
 // As in common/src/names.rs. Known here, so that nobody walks to the button of the NAS first
-const RESERVED = ['root', 'nobody', 'nogroup', 'guest', 'anonymous', 'feather', 'feather-files', 'daemon', 'none'];
+const RESERVED = 'root nobody nogroup guest anonymous feather feather-files daemon none'.split(' ');
 
 // Runs `go` once per press of `ok`, after all fields were checked. `go` returns an error text, or nothing
 function form(kids, foot, go, cls) {
@@ -2356,7 +2356,7 @@ function persons() {
         signs && own.length > 0 && h('div', { class: 'keys' }, LEVELS.map(([k, t]) => h('span', {}, h('i', { class: 'may ' + k }, pic(k)), t)).reverse()),
         h('p', { class: 'sum' }, 'Each person opens the folders with their own name and password.'),
         // The table says "Cannot open the folder", and that is only so over the network
-        own.some(f => levelOf(f, me.user) === 'none') && h('p', { class: 'sum', id: 'owner-looks' }, 'On this page you can look into every folder, also without access.'))),
+        own.some(f => levelOf(f, me.user) === 'none') && h('p', { class: 'sum', id: 'owner-looks' }, 'You can look into every folder on this page.'))),
     !small() && h('aside', { class: 'card side', 'aria-label': chosen }, card(chosen)))];
 }
 // One person, beside the table or in a window
@@ -2581,14 +2581,14 @@ const stepForm = (kids, back, next, go) => form(kids, foot(back, next), go);
 function stepYou() {
   const name = keep(field('Name', { value: draft.name || '', name: 'username', autocomplete: 'username', maxlength: 31, required: true }, 'Small letters and numbers', loginName), 'name');
   const pw = password('Password', 'new-password', 10);
-  let id = '', code = null, pressed = 'waiting', claiming = false, lost = false, timer2 = 0, waiting = null;
+  let id = '', code = null, pressed = 'waiting', claiming = false, timer2 = 0, waiting = null;
 
   // `typed`: the setup code. Without one, the button counts, whatever stands in the field for the code
   const claim = async (typed = '') => {
     // The NAS knows its new owner some seconds before it answers. Whoever asks it then takes themselves for somebody else
     claiming = true;
     let r;
-    try { r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed }); lost = false; } catch (e) { lost = true; throw e; } finally { claiming = false; }
+    try { r = await ask('claim', { name: name.text(), password: pw.input.value, id, code: typed }); } finally { claiming = false; }
     if (!r.ok) return r.text;
     clearTimeout(timer2);
     draft.name = name.text();
@@ -2605,11 +2605,13 @@ function stepYou() {
       if (now && !claiming && !me.user && step === 0) {
         me = now;
         if (me.phase === 'starting') return start(me);
-        if (me.phase !== 'claim') return login(lost ? 'The NAS did not answer for a moment, but it has an owner now. Sign in with the name and the password that you have just chosen.' : 'This NAS has an owner now. Sign in with the name and the password that were chosen for it.');
+        if (me.phase !== 'claim') return login('This NAS has an owner now. Sign in.');
       }
       if (r.ok) { id = r.id; pressed = r.button; }
-      if (claiming || me.user) { /* the answer to that says how it goes on */ } else if (waiting && pressed === 'yours') { const t = await claim(); if (t) waiting(t); }
-      else if (waiting) waiting(pressed === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
+      // Under way already: the answer to that says how it goes on
+      const mute = claiming || me.user || !waiting;
+      if (!mute && pressed === 'yours') { const t = await claim(); if (t) waiting(t); }
+      else if (!mute) waiting(pressed === 'crowded' ? 'Another device has this page open too, or had it open a moment ago. Close it there, wait five minutes and press the button again, or use the setup code.' : '');
     } catch { waiting?.('The NAS does not answer. Wait with the button.'); }
     timer2 = setTimeout(listen, 2000);
   };
@@ -2766,7 +2768,9 @@ function stepFolder() {
   if (shares().length) return finish(shares()[0].name);
   const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
   // Whoever the NAS knows already has a row: also those who were added here before the folder was refused, or the page was loaded again
-  const may = {}, rows = h('div'), added = h('div'), extra = [];
+  const may = {}, rows = h('div'), added = h('div'), all = h('fieldset', {}, rows, added), extra = [];
+  // The folder that the NAS was asked for
+  let asked;
   // What was chosen for them stays when going back or loading again. If nobody knows it, they get nothing: it must never be more than was chosen
   const known = (u, level = draft.may?.[u] ?? (u === me.user ? 'write' : 'none')) => {
     const store = () => { draft.may = { ...draft.may, [u]: may[u].value }; };
@@ -2779,17 +2783,17 @@ function stepFolder() {
     const n = field('Name', { maxlength: 31, required: true }, 'Small letters and numbers', loginName), p = password('Password', 'new-password', 8), l = pick('Access', LEVELS, 'write');
     const x = { n, p, l };
     extra.push(x);
-    x.box = h('div', { class: 'slim person' }, n, p, h('div', { class: 'row' }, l, x.out = button('Leave out', () => { extra.splice(extra.indexOf(x), 1); x.box.remove(); more.focus(); }, 'quiet')));
+    x.box = h('div', { class: 'slim person' }, n, p, h('div', { class: 'row' }, l, button('Leave out', () => { extra.splice(extra.indexOf(x), 1); x.box.remove(); more.focus(); }, 'quiet')));
     added.append(x.box);
     n.input.focus();
   });
+  all.append(h('div', { class: 'acts' }, more));
   wizard(3, 'input', stepForm([h('h1', {}, 'Make your first folder'), h('p', {}, 'You can add more folders and people later.'), name,
-    rows, added, h('div', { class: 'acts' }, more)], 2, 'Finish', async () => {
-    const all = [...Object.keys(may), ...extra.map(x => x.n.text())], twice = all.find((n, i) => all.indexOf(n) < i);
-    if (twice) return twice + ' is there twice. Choose another name, or leave one of them out.';
+    all], 2, 'Finish', async () => {
+    const twice = [...Object.keys(may), ...extra.map(x => x.n.text())].find((n, i, a) => a.indexOf(n) < i);
+    if (twice) return twice + ' is there twice. Leave one out.';
     // The NAS needs a moment for each. Nobody is left out or comes in meanwhile, so that those in the list are those that it gets
-    const still = on => { more.disabled = on; extra.forEach(x => { x.out.disabled = on; }); };
-    still(true);
+    all.disabled = true;
     try {
       for (const x of [...extra]) {
         const n = x.n.text();
@@ -2805,11 +2809,16 @@ function stepFolder() {
         x.box.remove();
         known(n, x.l.value);
       }
-    } finally { still(false); }
+    } finally { all.disabled = false; }
     await refresh();
     // Added without an answer, and then left out or given another name
     folks().filter(u => !may[u]).forEach(u => known(u, 'none'));
-    const r = await change(['share', 'add', name.text(), ...words(may)]);
+    // Removed meanwhile on another device
+    for (const u in may) if (!people().includes(u)) { may[u].closest('.row').remove(); delete may[u]; }
+    // If an answer got lost, the folder may be there already
+    const n = name.text(), there = asked === n && shares().some(f => f.name === n);
+    asked = n;
+    const r = await change(['share', there ? 'access' : 'add', n, ...words(may)]);
     if (!r.ok) return r.text;
     return finish(name.text());
   }));
