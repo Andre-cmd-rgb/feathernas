@@ -789,7 +789,7 @@ again() { # number-of-this-try
 		! in_use "$d" && [ ! -e "$alerts/failed-$d" ] || continue
 		if ! dd if="/dev/$d" of=/dev/null bs=1M count=8 iflag=direct 2> /dev/null; then
 			alert out "$($lib/disk-name "$d") is in the NAS, but it cannot be read, so there is only one copy of your files. Pull it out and push it in again. If this message comes back, replace it."
-		elif halves "$uuid" | grep -q "^$d[0-9]"; then
+		elif halves "$uuid" | grep -q "^${d}[0-9]"; then
 			alert out "$($lib/disk-name "$d") belongs to the mirror and could not be taken back, so there is only one copy of your files. Restart the NAS. If this message comes back, replace it."
 		fi
 	done
