@@ -193,18 +193,30 @@ static size_t clean(char *to, size_t n, size_t size, const char *name, size_t mo
 }
 
 static void hear(struct stick *s);
+static time_t seconds(void);
+
+// The kernel's log is small, 16 KB on the NAS, and others write into it too: each login over SSH takes 400 bytes. So it is read once a second,
+// for every stick, whatever is being done: also while thousands of files are only counted. What nobody has read in time is a doubt
+static void keep_up(void)
+{
+	static time_t last;
+	time_t now = seconds();
+	if (now == last) return;
+	last = now;
+	for (int i = 0; i < count; i++) hear(&sticks[i]);
+}
 
 static void status(const char *state)
 {
 	char path[160], label[200] = "";
 	time_t t = time(NULL);
+	keep_up();
 	unsigned failed = 0, same = 0, skipped = 0;
 	if (!strcmp(state, "copying") && t == usb.shown) return;
 	usb.shown = t;
 	for (int i = 0; i < count; i++) {
 		struct stick *s = &sticks[i];
 		size_t n = strlen(label);
-		hear(s); // often enough that nothing is lost
 		failed += s->failed;
 		same += s->same;
 		skipped += s->skipped;
@@ -821,6 +833,7 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 	for (time_t since; !over() && (since = seconds(), errno = 0, e = readdir(dir));) {
 		struct stat st, old;
 		const char *n = e->d_name;
+		keep_up();
 		bool known = fstatat(from, n, &st, AT_SYMLINK_NOFOLLOW) == 0;
 		// FAT goes through the whole folder for each name, and tries a bad place in it again each time. That can take seconds
 		if (seconds() - since > 1 && (usb.round.now->wasted += seconds() - since) > PATIENCE) hopeless();
@@ -842,8 +855,10 @@ static void one_dir(int from, int to, const char *name, char *path, int depth)
 				if (out < 0 && usb.round.first) usb.total += PER_FILE, usb.more++;
 			} else {
 				// A file has become a folder
-				bool ok = fstatat(to, n, &old, AT_SYMLINK_NOFOLLOW) < 0 || S_ISDIR(old.st_mode) || put_aside(to, n, path);
-				if (ok && (out = make_dir(to, n)) < 0) {
+				bool any = fstatat(to, n, &old, AT_SYMLINK_NOFOLLOW) == 0, there = any && S_ISDIR(old.st_mode);
+				bool ok = !any || there || put_aside(to, n, path);
+				if (ok && (out = make_dir(to, n)) >= 0 && !there) usb.bytes += PER_FILE; // as it was counted
+				if (ok && out < 0) {
 					if (errno == ENAMETOOLONG || errno == EINVAL || errno == EILSEQ) failed(n);
 					else stop("A folder cannot be made on the NAS");
 				}
@@ -1170,6 +1185,9 @@ int usb_copy(int argc, char **argv)
 			if (s->failed > 5) add("and %u more", s->failed - 5);
 			strcat(usb.message, "."); // add() has left room
 		}
+		// For whoever has to find out why
+		fprintf(stderr, "usb: %s is not proven: damaged %d, lines lost %d, opening heard %d, disk %d, refused %ld to %ld, entries %u of %u, sum %d, failed %u\n",
+			s->part[0] ? s->part : name, s->damaged, s->hidden, s->heard, s->disk_said, s->errors, refused(s), s->entries, s->most, s->sum, s->failed);
 		if (!usb.stop && !s->ended && (s->complained || !s->sum || !(s->unclean || s->failed)))
 			add("Not everything on %s could be read and compared, so files may be missing on the NAS.", name);
 	}
