@@ -1371,7 +1371,7 @@ mod with_programs {
     const DISKS: &str = r#"case $1 in
         list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"looking":'$(cat $R/looking)',"disks":[
             {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
-            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":""}]}';;
+            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":"","files":'$(cat $R/files 2> /dev/null || echo false)'}]}';;
         status) cat $R/status 2> /dev/null;;
         *) echo "$@" >> $R/calls;;
         esac"#;
@@ -1426,6 +1426,36 @@ mod with_programs {
 
     fn token(t: &Tree, plan: &str) -> String {
         Json::parse(&t.run(plan, "").unwrap()).unwrap().get("token").as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn lost_settings_are_no_reason_to_erase_files() {
+        let t = with_disks("lost");
+        let plan = "disks|plan|safe|sda|sdb";
+        let create = |t: &Tree, word: &str| t.run(&format!("disks|create|{}|{word}", token(t, plan)), "\n");
+        t.put("/sdb", "feather");
+        t.put("/run/feather/settings.lost", "");
+        let said = create(&t, "ERASE").unwrap_err();
+        assert!(said.contains("files are still on these disks") && t.calls().is_empty(), "{said} {:?}", t.calls());
+        create(&t, "ERASE MY FILES").unwrap();
+        assert_eq!(t.calls(), ["setup mirror sda:1 sdb:2 --erase-files"]);
+        // Other disks, or the old half of a mirror that is in use: one word is enough
+        t.put("/sdb", "foreign");
+        create(&t, "ERASE").unwrap();
+        t.put("/sdb", "feather");
+        std::fs::remove_file(t.0.path("/run/feather/settings.lost")).unwrap();
+        create(&t, "ERASE").unwrap();
+        assert_eq!(t.calls().len(), 3);
+        // Files of ours that are not in use: at any time, and also for a second copy
+        t.put("/files", "true");
+        assert!(create(&t, "ERASE").unwrap_err().contains("ERASE MY FILES"));
+        t.put("/data", "ok");
+        t.put("/mode", "single");
+        let repair = |word: &str| t.run(&format!("disks|create|{}|{word}", token(&t, "disks|plan|repair|sdb")), "\n");
+        assert!(repair("ERASE").unwrap_err().contains("ERASE MY FILES"));
+        assert_eq!(t.calls().len(), 3);
+        repair("ERASE MY FILES").unwrap();
+        assert_eq!(t.calls().last().unwrap(), "replace sdb:2 --erase-files");
     }
 
     #[test]
@@ -1518,6 +1548,11 @@ mod with_programs {
         t.put("/proc/self/mountinfo", MOUNTED);
         t.run("disks|adopt|12ab:34cd", "").unwrap();
         assert_eq!(t.calls().last().unwrap(), "adopt 12ab:34cd");
+        // The second one of two separate disks, while the first one is in use. Never while a mirror is
+        for (mode, may) in [("single", true), ("mirror", false)] {
+            t.tool("/usr/lib/feather/disks", &format!("case $1 in list) echo '{{\"data\":\"ok\",\"mode\":\"{mode}\",\"disks\":[{{\"name\":\"sda\",\"state\":\"feather\",\"detail\":\"12ab:34cd\"}}]}}';; esac"));
+            assert_eq!(t.run("disks|adopt|12ab:34cd", "").is_ok(), may, "{mode}");
+        }
     }
 
     #[test]

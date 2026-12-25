@@ -1240,7 +1240,7 @@ function disks() {
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
   const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : / without each other,/.test(keep) ? ['bad', 'Keep both disks', 'Each may have files that the other one does not have.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
-    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is new' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
+    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? [h('b', {}, 'Looking for disks…'), 'One can need up to a minute to get going.', meter('Looking').set()]
     : [h('b', {}, all.length ? 'No disk ' + bay : 'No disk'), alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
   const others = all.filter(d => d.bay > 2).map(tray);
@@ -1258,6 +1258,13 @@ function panel() {
   return h('div', { class: 'panel' }, logo(), h('ul', { class: 'lamps', 'aria-hidden': 'true' }, lamp('NAS', () => redLight() ? 'bad' : 'good'), lamp('Network', () => live?.net?.link === 0 ? 'off' : 'good')),
     h('div', { class: 'low', 'aria-hidden': 'true' }, h('i', { class: 'port' }), h('span', {}, 'USB and copy button')));
 }
+// Files of ours that are not in use now. To erase them is not beside the button that keeps them
+const adopt = async d => {
+  const r = await change(['disks', 'adopt', d.detail]);
+  r.ok ? await poll() : say(r.text, 'bad');
+  return r.ok;
+};
+const hidden = b => h('details', { class: 'slim gap' }, h('summary', {}, 'I do not need my files any more', pic('down')), h('div', { class: 'acts' }, b));
 // One step after the other, for somebody who has never done it
 function help(gone, fresh, missing, alone, keep) {
   const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
@@ -1268,6 +1275,11 @@ function help(gone, fresh, missing, alone, keep) {
     const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.')); // "Disk 1. 2. Shut": the number of a step comes after a full stop
     return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
   }
+  const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);
+  if (old && old.state === 'unknown') return card(h('p', { class: 'soft' }, bayName(fresh) + ' cannot be read at an important place, and may have files. Restart the NAS first.'),
+    hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
+  if (old) return card(h('p', { class: 'soft' }, bayName(fresh) + ' has files that are not in use. To see them, start the NAS with it alone.'),
+    alone && button('Open its files', () => adopt(old), 'main'), hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
   if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
     use());
   const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
@@ -1420,11 +1432,12 @@ const eraser = (mode, devs, done) => dialog(devs.length > 1 ? 'Erase both disks?
     if (!d.isConnected) return;
     if (!r.ok) return fill(box, h('p', { class: 'error', role: 'alert' }, r.text));
     const plan = JSON.parse(r.text);
-    const word = field('Type ERASE to go on', { maxlength: 5, required: true, autocapitalize: 'characters' }, '', v => v.trim() !== 'ERASE' && 'Type the word ERASE in capital letters.');
+    // The helper knows which word it wants: a longer one for disks with files of ours that are not in use
+    const word = field('Type ' + plan.word + ' to go on', { required: true, autocapitalize: 'characters' }, '', v => v.trim() !== plan.word && 'Type ' + plan.word + '.');
     const pw = me.phase === 'ready' && password('Your password', 'current-password');
     box.replaceWith(form(h('div', { class: 'body' }, h('div', { class: 'warned' },
       h('b', {}, 'Everything on ' + (plan.disks.length > 1 ? 'these disks' : 'this disk') + ' will be gone for good:'),
-      h('ul', {}, plan.disks.map(d => h('li', {}, bayName(d) + ', ' + label(d.bytes) + ': ', h('b', {}, { blank: 'empty', feather: 'data from an earlier featherNAS' }[d.state] || (d.detail ? 'has data (' + d.detail + ')' : 'has data')),
+      h('ul', {}, plan.disks.map(d => h('li', {}, bayName(d) + ', ' + label(d.bytes) + ': ', h('b', {}, { blank: 'empty', feather: 'data from an earlier featherNAS', unknown: 'may have files, but cannot be read' }[d.state] || (d.detail ? 'has data (' + d.detail + ')' : 'has data')),
         h('br'), h('small', {}, d.model + (d.serial ? ', serial number ' + d.serial : '')))))), word, pw && owner(me.user), pw), windowFoot(shut, submit('Erase', 'danger')), async () => {
       const r = await change(['disks', 'create', plan.token, word.text()], pw ? pw.input.value : '');
       if (!r.ok) return r.text;
@@ -2694,7 +2707,7 @@ function stepYou() {
       err, withCode, h('div', { class: 'foot' }, button('Back', () => { waiting = null; code = null; draw(); }), other));
     if (pressed === 'yours') listen();
   };
-  const draw = () => wizard(0, 'input', stepForm([h('h1', {}, 'Create your login'), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', prove));
+  const draw = () => wizard(0, 'input', stepForm([h('h1', {}, 'Create your login'), me.lost && warning(me.lost), h('p', {}, 'This person can change everything on the NAS.'), name, pw], null, 'Next', prove));
   draw();
 }
 
@@ -2767,15 +2780,12 @@ function stepDisks(looked) {
   if (!found.length) return wizard(2, '', title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), again(), foot(1));
 
   const earlier = found.find(d => d.state === 'feather' && d.detail);
-  const why = failed && h('p', { class: 'error', role: 'alert' }, failed.text);
+  const dark = found.find(d => d.state === 'unknown');
+  const why = [failed && h('p', { class: 'error', role: 'alert' }, failed.text), dark && h('p', { class: 'near' }, icon('warn'), h('span', {}, bayName(dark) + ' cannot be read at an important place, and may have files. Restart the NAS before you erase anything.'))];
   if (earlier && !draft.erase) {
     return wizard(2, '', title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
-      h('div', { class: 'acts' }, button('Keep my files', async () => {
-        const r = await change(['disks', 'adopt', earlier.detail]);
-        if (!r.ok) return say(r.text, 'bad');
-        await poll();
-        working();
-      }, 'main'), button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
+      h('div', { class: 'acts' }, button('Keep my files', async () => await adopt(earlier) && working(), 'main')),
+      hidden(button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
   }
 
   const [a, b] = found, min = b && Math.min(a.bytes, b.bytes);
@@ -2799,7 +2809,7 @@ function stepDisks(looked) {
     [k, n === 0 && b && h('span', { class: 'pickme' }, 'Recommended'), h('b', {}, name), h('small', {}, tech), h('strong', {}, size), h('small', {}, text)]), mode, v => { draft.mode = mode = v; });
   wizard(2, 'input:checked', stepForm([title(b ? 'How should your 2 disks work?' : 'Use this disk?'), h('p', {}, what + well), cards,
     ill.map(d => warning(bayName(d) + ': ' + health(d)[1].toLowerCase() + '. Better use another one.')),
-    warning('Everything on ' + (b ? 'both disks' : 'the disk') + ' will be erased. You type ', h('b', {}, 'ERASE'), ' first.'),
+    warning('Everything on ' + (b ? 'both disks' : 'the disk') + ' will be erased. You type a word first.'),
     others.length > 0 && h('p', { class: 'soft gap' }, 'The ' + (others[0].usb ? 'USB' : 'external') + ' disk is left alone. A loose cable would break an array.'), why],
   1, 'Next', () => { eraser(mode, found.slice(0, 2).map(d => d.dev), async () => { store.set('seen', 0); await poll(); working(); }); }));
 }
