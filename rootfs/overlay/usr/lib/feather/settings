@@ -240,7 +240,7 @@ present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
 # Changes with the files and with the disks. Does not read the disks, so "save" without a change wakes nobody
 # "failures-settled" alone is no reason to write: "disks" notes the pairing of a mirror there at each start, from what is on the disks
 files_now() { (cd / && find $(present) -type f ! -name failures-settled | sort | xargs sha256sum) | sha256sum; }
-fingerprint() { { files_now; cat $run/foreign 2> /dev/null; } | sha256sum; }
+fingerprint() { { files_now; cat $run/foreign $run/area-made 2> /dev/null; } | sha256sum; } # area-made: see boot-ctl
 
 one() { tar -xOf $tmp/tar "./$1" "$1" 2> /dev/null | head -c 65536; } # content only: no links, no rights, no other files
 borrow() { # place slot: what is harmless in the settings of another NAS. No login, no key, no network, no data area

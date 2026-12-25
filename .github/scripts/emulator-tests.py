@@ -131,6 +131,7 @@ TESTS = {
     "extra_disk": (264, "disks web"),
     "foreign_settings": (637, "boot disks settings network web"),
     "old_mark": (700, "boot disks settings web"),
+    "copy_broken_off": (500, "boot disks settings"),
     "late_area": (300, "boot disks settings"),
     "unclear_disk": (560, "disks settings web"),
     "two_pairs": (330, "disks settings"),

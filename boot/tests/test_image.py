@@ -658,6 +658,39 @@ def spare_cases(b):
     b.bay(1, "two")
     b.wipe("two")
     check("  a new disk gets both", b.ctl("disk sda") == 0 and flags("two") == ("FN1+", "FN2+") and slot("two", "b") == v1 == slot("two", "a"), b.out)
+    # The plug is pulled while a new disk gets its copy of the system. It is in the mirror then, and must be able to start the NAS alone later
+    part = R + "/sys/block/md0/slaves/sda2"
+    n, bad, k = 0, [], 0
+    while True:
+        k += 1
+        hit = False
+        for mode in ("none", "half", "late", "all"):
+            fresh(names=("one",))
+            b.ctl("spare")
+            b.bay(1, "two")
+            b.wipe("two")
+            b.ctl("disk sda", cut=(k, mode))
+            hit = b.cut
+            if not hit:
+                break
+            n += 1
+            put(part, "")
+            ok = b.power_on() == ("OURS", 1, True, "a", 0) and b.ctl("good") == 0 and b.ctl("spare") == 0
+            ok = ok and flags("one") == flags("two") == ("FN1+", "FN2+") and all(slot(x, s) == v1 for x in ("one", "two") for s in "ab")
+            b.bay(0, None)
+            alone = b.power_on()
+            if not ok or alone != ("OURS", 1, True, "a", 1):
+                bad.append((k, mode, alone, flags("one"), flags("two"), b.out))
+        if not hit:
+            break
+    check("%d power cuts while a new disk gets the system: the next start gives it everything, and it can start the NAS alone" % n, n >= 20 and not bad, bad[:3])
+    os.unlink(part)
+    fresh(names=("one",))
+    b.ctl("spare")
+    b.bay(1, "two")
+    b.wipe("two")
+    before = area("two")
+    check("a disk without a copy that is not in use here gets nothing", b.ctl("good") == 0 and b.ctl("spare") == 0 and area("two") == before, b.out)
     for k, what in ((1, "body"), (2, "body on the second disk"), (3, "first sector"), (4, "first sector on the second disk")):
         fresh()
         b.ctl("spare", rot=k)
