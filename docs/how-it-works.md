@@ -85,9 +85,9 @@ phones understand. Older versions of SMB and guests without a password are refus
 - Any folder inside can have rules of its own: who can change it, who can open it, and for whom it is closed. They hold for everything
   below it, at once, on the page and in Windows. [How](../kernel/patches/shares/rules.md).
 - The NAS shows up under its name in Windows and on a Mac.
-- Our [kernel patches](../kernel/patches/README.md) come in five series. `fixes` is always there: without it, Windows 11
-  refuses files that it reads from the NAS. The others are for speed (two, one of them switched off until the NAS has shown
-  its gain), for signing with the crypto engine, and for a recycle bin and rules for single folders.
+- Our [kernel patches](../kernel/patches/README.md) come in six series. `fixes` is always there: without it, Windows 11
+  refuses files that it reads from the NAS. The others are for speed (three, two of them switched off until the NAS has shown
+  their gain), for signing with the crypto engine, and for a recycle bin and rules for single folders.
 - Encrypted SMB is switched off if the kernel does not have the `dataplane` series. Without it, encryption is not safe
   on this processor.
 
