@@ -402,6 +402,15 @@ def not_new_but_different():
     ino = os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino
     j = s.copy(one)
     assert counts(j) == (0, 0, 3, 0, 0) and j["state"] == "done" and ino == os.stat(f"{s.nas}/CAMERA/Files/REC001.WAV").st_ino, j
+    # Clocks that begin in another year, in any time zone. A day later it is a time like any other
+    s2 = Sticks("newyear")
+    b, two = s2.stick("b"), (s2.stick("b"), "n", "N")
+    times = {"midnight": 1_420_070_400, "2 January": 1_420_070_400 + 47 * 3600, "in New York": 1_420_070_400 - 13 * 3600, "in Tokyo": 1_420_070_400 + 59 * 3600, "4 January": 1_420_070_400 + 73 * 3600, "December": 1_420_070_400 - 36 * 3600}
+    for text in (b"first", b"other"):
+        for name, t in times.items():
+            put(f"{b}/{name}", text, t)
+        j = s2.copy(two)
+    assert counts(j) == (0, 4, 2, 0, 0) and sorted(n for n, _ in s2.older("N")) == sorted(["midnight", "2 January", "in New York", "in Tokyo"]), j
     # The next recording has the same name, size and time
     for name, t in (("REC001.WAV", never), ("ahead", future), ("container", 1_700_000_000)):
         put(f"{a}/{name}", b"other " + bytes(3 << 20), t)
@@ -506,6 +515,36 @@ def unclean():
             patch(p, at, old)
 
 
+def idle():
+    """Partitions that cannot be read: is anything of a person in there?"""
+    p = f"{work}/parts"
+    guid = {"Microsoft reserved": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "recovery": "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "dynamic disks": "5808C8AA-7E8F-42E0-85D2-E1E90434CFB3",
+            "BIOS boot": "21686148-6449-6E6F-744E-656564454649", "EFI": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "Apple boot": "426F6F74-0000-11AA-AA11-00306543ECAC",
+            "PowerPC boot": "9E1A2D38-C612-4316-AA26-8B49521E5A8B", "swap": "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"}
+    data = ["EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "CA7D7CCB-63ED-4C53-861C-1742536059CC"]  # Windows, Linux, LUKS
+    for label, kinds, others in (("gpt", list(guid.values()), data), ("dos", ["5", "82", "ef"], ["83"]), ("dos", ["ab", "41"], ["7", "c"])):
+        with open(p, "wb") as f:
+            f.truncate(64 << 20)
+        run("sfdisk", "-q", p, input=f"label: {label}\n" + "".join(f"size=2048, type={k}\n" for k in kinds + others), check=True)
+        for i in range(1, len(kinds + others) + 2):
+            x = run(tool, "idle", p, str(i))
+            assert x.returncode == (0 if i <= len(kinds) else 1) and not x.stderr, (label, i, x)
+        # What is in it counts only if its kind says nothing
+        for i in (1, len(kinds) + 1):
+            for content, want in ((bytes(3 << 20), 0), (bytes((3 << 20) - 1) + b"x", 0 if i == 1 else 1)):
+                with open(f"{p}{i}", "wb") as f:
+                    f.write(content)
+                assert run(tool, "idle", p, str(i)).returncode == want, (label, i, len(content))
+            os.unlink(f"{p}{i}")
+    r = random.Random(6)
+    good = open(p, "rb").read(1 << 20)
+    for _ in range(100):
+        with open(p, "r+b") as f:
+            f.write(good[:446] + r.randbytes(64) + good[510:512] + r.randbytes(1024))
+        x = run(tool, "idle", p, str(r.randrange(200)))
+        assert x.returncode in (0, 1) and not x.stderr, x
+
+
 def many():
     s = Sticks("many")
     a = s.stick("a")
@@ -569,7 +608,7 @@ def goes_wrong():
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, not_complete, unclean, many, goes_wrong):
+        for f in (partitions, signatures, copy, whose_stick, hostile, not_new_but_different, not_complete, unclean, idle, many, goes_wrong):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()
