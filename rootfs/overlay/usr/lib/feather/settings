@@ -45,24 +45,53 @@ own_places() {
 	done
 }
 places() { # where "save" may write: not over settings in a format that only a newer version can read
-	rm -f /run/feather/alerts/settings-newer
+	rm -f /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread /run/feather/alerts/other-files-*
+	: > $tmp/apart
 	for p in $(own_places); do
-		if newer "$p"; then say alerts/settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
+		if ! readable "$p"; then say alerts/settings-unread "$(name_of "$p") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."
+		elif newer "$p"; then say alerts/settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
+		elif apart "$p"; then
+			echo "$p" >> $tmp/apart
+			say "alerts/other-files-${p#*:}" "$(name_of "$p") has settings and files of its own, from another use of this NAS. They are not in use, and nothing on it is changed. To use them, shut the NAS down, take the other disk out and start it again. If you do not need them any more, erase this disk on the page Disks."
 		else echo "$p"; fi
 	done
 }
+chosen() { case $1 in disk:*) grep -qx "$(number_of "${1#disk:}")" $run/settings.taken 2> /dev/null ;; *) return 1 ;; esac; } # place: by a person, see "take"
+readable() { # place: could both blocks be read once in this start? A block that gives an error is not an empty one: it may be the newest
+	case $1 in disk:*) place_id=$(number_of "${1#disk:}") ;; *) place_id=$1 ;; esac
+	! grep -qx "$place_id" $run/settings.read 2> /dev/null && ! chosen "$1" || return 0
+	read_slot "$1" 0 > /dev/null && read_slot "$1" 1 > /dev/null || return 1
+	echo "$place_id" >> $run/settings.read
+}
+names() { sed -n 's/^uuid2\{0,1\}=\([0-9a-z:]\{1,\}\)$/\1/p' "$1" 2> /dev/null; } # data.conf -> the data areas in it
+# Do the settings there belong to other files than those in use? A disk that was only tried out in this NAS has the later settings, and the one with
+# the files is there as well. The later ones are in use, but nobody writes over the others until a person has chosen
+apart() { # place
+	case $1 in disk:*) ;; *) return 1 ;; esac
+	! chosen "$1" || return 1
+	names /etc/feather/data.conf > $tmp/ours
+	place_id="$(number_of "${1#disk:}") $(tr '\n' ' ' < $tmp/ours)"
+	! grep -qxF "$place_id" $run/settings.same 2> /dev/null || return 1 # looked at already, and since then only we have written there
+	b=$(blocks "$1" | tail -n 1 | cut -d' ' -f4)
+	if [ -n "$b" ] && ! forgotten_on "$1" "$b" && (unpack "$1" "$b" > /dev/null); then
+		names $tmp/files/etc/feather/data.conf > $tmp/theirs
+		[ ! -s $tmp/theirs ] || grep -qxF -f $tmp/theirs $tmp/ours || return 0
+	fi
+	echo "$place_id" >> $run/settings.same
+	return 1
+}
 newer() { # place. A disk that somebody has chosen gets our settings all the same
-	case $1 in disk:*) ! grep -qx "$(number_of "${1#disk:}")" $run/settings.taken 2> /dev/null || return 1 ;; esac
+	! chosen "$1" || return 1
 	for s in 0 1; do case $(header "$1" $s) in "FEATHER1 "*) ;; FEATHER[1-9]*) return 0 ;; esac; done
 	return 1
 }
 name_of() { case $1 in disk:*) $lib/disk-name "${1#disk:}" ;; *) echo "The flash memory" ;; esac; }
 # A disk without one is asked only once, or every "save" would wake it. boot-ctl makes such a place and removes this list then. One that
 # has it is always looked at again: something is about to be written there
-has_area() {
+has_area() { # disk. 0 = yes, 1 = no, 2 = it cannot be read, nobody knows
 	area_id=$(number_of "$1")
 	! grep -qx "$area_id" $run/no-area 2> /dev/null || return 1
-	area_name=$(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null && echo) || return 1 # it does not answer now, perhaps later
+	area_name=$(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null && echo) || return 2 # perhaps later
 	case $area_name in "$AREA_MAGIC"*) return 0 ;; esac
 	case $area_id in *' ') ;; *) echo "$area_id" >> $run/no-area ;; esac
 	return 1
@@ -129,14 +158,17 @@ who() { # sets me: our mark. Empty = nothing has a mark and we cannot make one
 # One line "DISK NUMBER VERDICT" in /run/feather/foreign for each disk in the two bays. boot-ctl reads it too.
 #   own        ours, or without any settings: may be written
 #   foreign    from another NAS: nobody writes to it
+#   (no line)  it could not be read, so nobody knows, and nobody writes to it. It is asked again each time
 #   borrowed   from another NAS, but its settings are in use because there were no others. Only the start
 #              markers are written, or this system could not start again
 verdict() { sed -n "s/^$(number_of "$1") //p" $run/foreign 2> /dev/null; }
 decide() { # disk
-	has_area "$1" || { echo own; return; }
+	has_area "$1"
+	case $? in 1) echo own; return ;; 2) return ;; esac
 	blocks "disk:$1" > $tmp/of
 	case $(tail -n 1 $tmp/of | cut -d' ' -f2) in
-	'' | "$me") echo own ;;
+	"$me") echo own ;;
+	'') ! readable "disk:$1" || echo own ;;
 	-) if [ ! -e $run/settings.marked ] || grep -q "^[0-9]* $me " $tmp/of; then echo own; else echo foreign; fi ;;
 	*) echo foreign ;;
 	esac
@@ -144,7 +176,8 @@ decide() { # disk
 judge() {
 	for d in $(bays); do
 		v=$(verdict "$d")
-		echo "$(number_of "$d") ${v:-$(decide "$d")}"
+		v=${v:-$(decide "$d")}
+		[ -z "$v" ] || echo "$(number_of "$d") $v"
 	done > $tmp/foreign
 	for f in "$run"/alerts/foreign-*; do # of disks that are gone
 		grep -q "^${f##*foreign-} .* foreign" $tmp/foreign || rm -f "$f"
@@ -197,6 +230,19 @@ lost() { # no settings of ours can be read. Has there ever been something of our
 	done
 	return 1
 }
+other_area() { # is there a data area of ours that these settings do not know?
+	for d in $(bays); do
+		[ "$(verdict "$d")" != foreign ] || continue
+		for q in "/sys/block/$d/$d"*[0-9]; do
+			[ -e "$q" ] || continue
+			mdadm --examine "/dev/${q##*/}" 2> /dev/null > $tmp/md
+			grep -q '^ *Name : .*feather-data' $tmp/md || continue
+			u=$(sed -n 's/^ *Array UUID : *\([^ ]*\).*/\1/p' $tmp/md)
+			[ -n "$u" ] && grep -qx -e "uuid=$u" -e "uuid2=$u" /etc/feather/data.conf 2> /dev/null || return 0
+		done
+	done
+	return 1
+}
 lose() {
 	state=lost
 	touch $run/settings.lost # for the page, see "save"
@@ -208,15 +254,19 @@ lose() {
 #   on SERIAL NUMBER SUM   what was stored on this disk last, the last four of each: it may be away for more than 100 changes
 #   to SERIAL              this block here was written to that disk as well
 #   this NUMBER            the number of this block. Another one: an older version has stored it, and has only carried the list along
-#   life NUMBER            "forget": up to here everything is settled
+#   life SERIAL NUMBER     "forget": what this disk had up to here is settled. Not what another one has that was not there
 #   bare NUMBER            an older version has stored the block with this number. Lower ones without a list of their own are only older
 id() { cut -d' ' -f2,4 | cut -c1-32; } # first line of a block ->
+last_life() { sed -n 's/^life [^ ]* //p' $run/settings.known 2> /dev/null | sort -n | tail -n 1; } # the number of the last "forget", or nothing
+forgotten_on() { # place slot: was this disk there at "forget", and is the block from before?
+	life=$(sed -n "s/^life $(disk_of "$1") //p" $run/settings.known 2> /dev/null | tail -n 1)
+	[ -n "$life" ] && h=$(header "$1" "$2" | id) && [ "${h%% *}" -le "$life" ]
+}
 known() { # place slot
 	h=$(header "$1" "$2" | id)
 	[ -n "$h" ] && [ -e $run/settings.known ] || return 1
 	! grep -qxF "$h" $run/settings.known && ! sed -n 's/^on [^ ]* //p' $run/settings.known | grep -qxF "$h" || return 0
-	life=$(sed -n 's/^life //p' $run/settings.known | tail -n 1)
-	[ -z "$life" ] || [ "${h%% *}" -gt "$life" ] || return 0
+	! forgotten_on "$1" "$2" || return 0
 	life=$(sed -n 's/^bare //p' $run/settings.known | tail -n 1)
 	[ -n "$life" ] && [ "${h%% *}" -lt "$life" ] && (unpack "$1" "$2" && ! grep -qx "this ${h%% *}" $tmp/files/etc/feather/stored-before 2> /dev/null)
 }
@@ -226,14 +276,14 @@ remember() { # lines on stdin, the newest last. Without what is there twice or t
 		END {
 			for (i = NR; i; i--) {
 				$0 = line[i]
-				if (at[line[i]] != i || ($1 == "on" ? n[$2]++ >= 4 || on++ >= 40 : $1 == "life" || $1 == "bare" ? n[$1]++ : $1 ~ /^[0-9]+$/ ? before++ >= 100 : 1)) continue
+				if (at[line[i]] != i || ($1 == "on" ? n[$2]++ >= 4 || on++ >= 40 : $1 == "life" ? n[$1 $2]++ || on++ >= 40 : $1 == "bare" ? n[$1]++ : $1 ~ /^[0-9]+$/ ? before++ >= 100 : 1)) continue
 				out = line[i] "\n" out
 			}
 			printf "%s", out
 		}' > $tmp/known
 	mv $tmp/known $run/settings.known
 }
-disk_of() { case $1 in disk:*) $lib/disk-name serial "${1#disk:}" ;; esac; } # place -> serial number
+disk_of() { case $1 in disk:*) $lib/disk-name serial "${1#disk:}" ;; *) echo flash ;; esac; } # place -> serial number
 older() { # place: its slot that is written next. It has the older block, or none
 	b=$(echo "$every" | sed -n "s/.* $1 \([01]\)\$/\1/p" | tail -n 1)
 	case $b in 0) echo 1 ;; 1) echo 0 ;; *) echo $((number % 2)) ;; esac
@@ -261,13 +311,13 @@ load() {
 	done
 	(umask 022; echo "$me" > $run/settings.mark)
 	number=${1:-0} state=nowhere
-	places > /dev/null # says it if there are such
 	rm -f /run/feather/settings.known
 	if [ "$number" != 0 ]; then
 		if ! unpack "$3" "$4"; then lose
-		elif [ "$(cd $tmp/files && find . -type f)" = ./etc/feather/forgotten ]; then
+		elif [ "$(cd $tmp/files && find . -type f ! -path ./etc/feather/compare)" = ./etc/feather/forgotten ]; then
+			[ ! -f $tmp/files/etc/feather/compare ] || (umask 022; mkdir -p /etc/feather; : > /etc/feather/compare)
 			state=new # see "forget". The next number is above it
-			echo "life $number" | remember
+			sed -n "s/^disk \(.*\)/life \1 $number/p" $tmp/files/etc/feather/forgotten | remember
 		else
 			for f in $files; do
 				[ -e "$tmp/files/$f" ] || continue
@@ -286,7 +336,7 @@ load() {
 			# did not work when they were stored, or it was not there. Or others with the same number
 			this=$(header "$3" "$4") old=''
 			for p in $ours; do
-				! newer "$p" || continue
+				readable "$p" && ! newer "$p" && ! apart "$p" || continue
 				b=$(echo "$all" | sed -n "s/.* $p \([01]\)\$/\1/p" | tail -n 1)
 				[ -n "$b" ] && [ "$(header "$p" "$b")" = "$this" ] || old=1
 			done
@@ -309,6 +359,7 @@ load() {
 			echo "settings: number $1 of another NAS"
 		fi
 	fi
+	places > /dev/null # the messages about places that are not written. Not earlier: it compares with what is in use now
 	echo "$number" > $run/settings.number
 	say settings $state
 	echo "settings: $state, number $number"
@@ -376,7 +427,7 @@ keep_facts() { # place slot: of a block that is about to be replaced
 join() { awk '{ x = x (NR > 1 ? ", " : "") $0 } END { printf "%s", substr(x, 1, 250) }'; } # lines -> "a, b"
 people() { sed -n 's/^\([^:/[:space:]]\{1,48\}\):.*/\1/p' "$1" 2> /dev/null; }
 only_there() { # people in the block that "keep_facts" has unpacked, and not in the settings in use
-	people /etc/ksmbd/ksmbdpwd.db > $tmp/here
+	{ people /etc/ksmbd/ksmbdpwd.db; echo /; } > $tmp/here # never empty: grep of BusyBox would leave everything out then. Nobody is called "/"
 	x=$(people $tmp/files/etc/ksmbd/ksmbdpwd.db | grep -vxF -f $tmp/here | head -n 10 | join)
 	[ -z "$x" ] || printf %s " It also had these people: $x. They have no login now."
 }
@@ -408,12 +459,17 @@ save() {
 	was=$(cat $run/settings 2> /dev/null)
 	[ "$was" != forgotten ] || return 0 # the next start begins with nothing. Until then nobody brings the old ones back
 	judge
-	# With a new login the next start finds settings. As long as nobody has decided about the files, it still has to know that there are some
-	if [ -e $run/settings.lost ] && [ ! -e /etc/feather/data.conf ] && [ ! -e /etc/feather/setup-done ]; then touch /etc/feather/lost; else rm -f /etc/feather/lost; fi
+	# With a new login the next start finds settings. As long as nobody has decided about the files, it still has to know that there are some. The same
+	# while a disk has a data area of ours that is not in use: the second one of two separate disks
+	if [ -e $run/settings.lost ] && { { [ ! -e /etc/feather/data.conf ] && [ ! -e /etc/feather/setup-done ]; } || other_area; }; then touch /etc/feather/lost; else rm -f /etc/feather/lost; fi
 	now=$(fingerprint)
-	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || { rm -f /run/feather/alerts/settings; return 0; }
+	# All places have exactly this. So there is also no disk with newer ones (any more)
+	[ "$now" != "$(cat $run/settings.sum 2> /dev/null)" ] || { rm -f /run/feather/alerts/settings /run/feather/alerts/settings-late; return 0; }
 	all=$(places)
-	if [ -z "$all" ]; then
+	higher $all $(cat $tmp/apart)
+	seen=$(cat $run/settings.number 2> /dev/null || echo 0) late=''
+	[ "${best:-0}" -le "$seen" ] || known $(echo "$every" | tail -n 1 | cut -d' ' -f3-) || late=1
+	if [ -z "$all$late" ]; then
 		echo "settings: no place to store them" >&2
 		case $was in
 		nowhere) return 0 ;; # the disks are not set up yet
@@ -423,16 +479,14 @@ save() {
 		say alerts/settings "The last changes of the settings are not stored, because no disk can take them now. They are gone after a restart."
 		return 1
 	fi
-	higher $all
-	seen=$(cat $run/settings.number 2> /dev/null || echo 0) late=''
-	if [ "${best:-0}" -gt "$seen" ] && ! known $(echo "$every" | tail -n 1 | cut -d' ' -f3-); then
+	if [ -n "$late" ]; then
 		# This start had none or older ones, and now a disk brings them. Ours must not replace them
 		say alerts/settings-late "A disk with newer settings of this NAS came late. Restart the NAS, so that it uses them."
 		cat $run/alerts/settings-late >&2
 		# The others still get them, with a lower number than the newer ones: what happens to the disks until the restart is not lost then
 		all=$(for p in $all; do [ "$(echo "$every" | sed -n "s/^\([0-9]*\) .* $p [01]\$/\1/p" | tail -n 1)" -gt "$seen" ] 2> /dev/null || echo "$p"; done)
 		[ "$seen" != 0 ] && [ -n "$all" ] && [ $((seen + 1)) -lt "$best" ] || return 1
-		late=1 number=$seen
+		number=$seen
 	fi
 	# Or the next start would find something, and look like a new NAS. A new login: a person has decided
 	[ "$was" != lost ] || [ -e /etc/feather/admin ] || return 0
@@ -441,9 +495,9 @@ save() {
 		b=$(echo "$every" | sed -n "s/.* $p \([01]\)\$/\1/p" | tail -n 1)
 		if [ -z "$b" ] || [ -e $run/settings.taken ] || known "$p" "$b"; then first="$first $p"; continue; fi
 		last="$last $p"
-		# Not if this is a new life, after "forget" or "lost"
-		extra=''
-		[ "$was" != loaded ] || { keep_facts "$p" "$b"; extra=$(only_there); }
+		# Not if this is a new life, after "forget" or "lost", or if the block is from an earlier one
+		extra='' old=$(header "$p" "$b" | id)
+		[ "$was" != loaded ] || [ "${old%% *}" -le "$(last_life || :)" ] 2> /dev/null || { keep_facts "$p" "$b"; extra=$(only_there); }
 		# Stays until somebody has read it. The page is not root and has to read it
 		(umask 022; mkdir -p /etc/feather/notes
 			echo "$(name_of "$p") had other settings of this NAS, from an earlier time. The newest ones are in use, and now they are there as well.$extra" > "/etc/feather/notes/settings-${p#*:}")
@@ -467,6 +521,9 @@ save() {
 	} > $tmp/new/etc/feather/stored-before
 	files_now > $tmp/files.now
 	pack $number || return 1
+	# From here on, some places may have the new ones and others not. Until all have the same, no state counts as stored, also not the one from before:
+	# a change that was undone while one disk refused to be written stays undone
+	rm -f /run/feather/settings.sum
 	good=0 bad=0
 	for turn in 0 1; do
 		# On a disk that was taken over, nothing of the other NAS shall be left
@@ -475,6 +532,7 @@ save() {
 			s=$(older "$p")
 			if store $number "$p" $((turn ? 1 - s : s)); then
 				good=$((good + 1)) sn=$(disk_of "$p")
+				case $p in disk:*) echo "$(number_of "${p#disk:}") $(names /etc/feather/data.conf | tr '\n' ' ')" >> $run/settings.same ;; esac
 				[ -z "$sn" ] || echo "on $sn $(head -n 1 $tmp/out | id)" | remember
 			else bad=$((bad + 1)); fi
 		done
@@ -503,7 +561,10 @@ forget() {
 	mark=$me
 	[ "$mark" != unknown ] || mark=''
 	mkdir -p $tmp/new/etc/feather
-	date > $tmp/new/etc/feather/forgotten
+	# Which disks were there: only for them everything is settled. One that comes later may have the only copy of something
+	{ date; for p in $all; do sn=$(disk_of "$p"); [ -z "$sn" ] || echo "disk $sn"; done; } > $tmp/new/etc/feather/forgotten
+	# One thing is about the disks and not about their owner: the two halves may differ. See "refused_something" and "say_repaired" in "disks"
+	if [ -e /etc/feather/compare ] || { [ -e /etc/feather/disks-refused ] && [ "$(how_bad /etc/feather/disks-refused)" -gt 1 ]; }; then : > $tmp/new/etc/feather/compare; fi
 	good='' bad=''
 	for turn in 0 1; do
 		number=$((number + 1))

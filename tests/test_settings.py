@@ -116,11 +116,12 @@ class Nas:
 dd() {
 	dd_=
 	for dd_a; do case $dd_a in of=%s/dev/*) %s/bin/dd "$@"; return ;; iflag=*) ;; *) dd_="$dd_ $dd_a" ;; esac; done
+	case $dd_ in *if=*/dev/*skip=*) dd_f=${dd_#*if=} dd_s=${dd_#*skip=}; ! grep -qx "${dd_f%%%% *} ${dd_s%%%% *}" %s/noread || return 1 ;; esac
 	command dd $dd_
 }
 mdadm() { cat %s/mdadm/"${2##*/}" 2> /dev/null; }
 mountpoint() { [ -d "$2" ]; }
-""" % (self.t, self.t, self.t), 1)
+""" % (self.t, self.t, self.t, self.t), 1)
         self.write("usr/lib/feather/settings", s)
         self.write("usr/lib/feather/bays", f"#!/bin/sh\ncat {self.t}/bays\n")
         self.write("usr/lib/feather/looking", f"#!/bin/sh\n[ -s {self.t}/looking ] || exit 1\nhead -n 1 {self.t}/looking | sh\nsed -i 1d {self.t}/looking\n")
@@ -131,6 +132,7 @@ mountpoint() { [ -d "$2" ]; }
         self.write("sys/class/net/eth0/addr_assign_type", "0\n")
         self.write("dev/kmsg", "")
         self.write("looking", "")
+        self.write("noread", "")
         self.seq = 0
         self.power()
         self.write("proc/mtd", "dev:    size   erasesize  name\n" + ("" if flash is None else 'mtd4: 00080000 00040000 "settings"\nmtd5: 00040000 00040000 "choice"\nmtd6: 00040000 00040000 "head"\n'))
@@ -169,9 +171,13 @@ mountpoint() { [ -d "$2" ]; }
         self.write(f"sys/block/{d}/diskseq", f"{self.seq}\n")
         self.write(f"sys/block/{d}/serial", f"SN-{self.seq}")
 
-    def data_area(self, d):
+    def data_area(self, d, name="feather-data", uuid="1:2:3:4"):
         self.write(f"sys/block/{d}/{d}2/start", "1\n")
-        self.write(f"mdadm/{d}2", "           Name : nas:feather-data  (local to host nas)\n")
+        self.write(f"mdadm/{d}2", f"     Array UUID : {uuid}\n           Name : nas:{name}  (local to host nas)\n")
+
+    def noread(self, *places):
+        """("sda", 0) = this block gives a read error, ("sda", None) = the name of the boot area does. Nothing = all can be read"""
+        self.write("noread", "".join(f"{self.t}/dev/{d} {(AREA if s is None else AREA + SLOT[s]) // 512}\n" for d, s in places))
 
     def bays(self, *disks):
         self.write("bays", "".join(f"{i} {d}\n" for i, d in enumerate(disks) if d))
@@ -320,7 +326,7 @@ def lost():
         check("  the page still knows until the next start", n.read("run/feather/settings.lost") is not None)
         # Nobody has said yet what happens to the files: a power cut now must not make it look like a new NAS that may erase them
         check("  then it is there, and it still knows", (n.restart(), n.text("etc/feather/value"), n.read("run/feather/settings.lost")), ("loaded", "y", b""))
-        n.write("etc/feather/data.conf", "mode=mirror\n")
+        n.write("etc/feather/data.conf", "mode=mirror\nuuid=1:2:3:4\n")
         n.run("save")
         check("  until the disks are in use again", (n.restart(), n.read("run/feather/settings.lost"), n.read("etc/feather/lost")), ("loaded", None, None))
         n.close()
@@ -515,7 +521,7 @@ def settled():
     n.set("fresh 2")
     n.restart()
     n.bays("sda", "sdb")
-    check("  nothing of an earlier owner", (n.restart(), n.run("save"), n.text("etc/feather/admin"), values(n, "sda", "sdb"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/repaired"), n.read("etc/feather/notes/settings-sdb")), ("loaded", 0, "tom:NEW", [b"fresh 2"] * 2, "", None, None))
+    check("  nothing of an earlier owner", (n.restart(), n.run("save"), n.text("etc/feather/admin"), values(n, "sda", "sdb"), n.text("etc/feather/failed-disks"), n.read("etc/feather/notes/repaired"), NOTE in n.text("etc/feather/notes/settings-sdb")), ("loaded", 0, "tom:NEW", [b"fresh 2"] * 2, "", None, True))
     n.close()
     # Second line of "disks-refused", as "disks" and "watch" write it. The worse one wins: "filling", then none, then "itself" and "gone"
     for ours, theirs, want in ((None, "1798150000\nitself\n", "1798150000\nitself"), (None, "1798150000\ngone\n", "1798150000\ngone"), (None, "1798150000\nfilling\n", "1798150000\nfilling"),
@@ -601,6 +607,199 @@ def settled():
     n.bays("sda", "sdb")
     n.write("etc/feather/failed-disks", DEAD)
     check("a failure while newer settings wait for the restart", (n.run("save"), n.restart(), n.text("etc/feather/value"), n.run("save"), n.text("etc/feather/failed-disks")), (1, "loaded", "newer", 0, DEAD.strip()))
+    n.close()
+
+
+def undone():
+    """What was changed and undone while one place could not be written stays undone"""
+    for how in "a disk refuses", "no disk takes it", "a disk with newer ones is waiting":
+        n = ready("qts", 2)
+        n.run("save")
+        assert n.restart() == "loaded"
+        if "newer" in how:
+            n.put("sdb", 0, block(int(time.time()) // 2 * 2 + 1000, dict(ADMIN, **{"etc/feather/value": b"newer"})))
+            n.new_disk("sdc")
+            n.bays("sda", "sdb")
+            n.write("sys/block/sdb/diskseq", "99\n")
+        else:
+            n.power(bad=["sdb"] if how.startswith("a disk") else ["sda", "sdb"])
+        n.set("a change")
+        n.set("one")
+        if "newer" in how:
+            n.bays("sda")
+        n.power()
+        check(f"undone while {how}", (n.restart(), n.text("etc/feather/value")), ("loaded", "one"))
+        n.close()
+    # The same for the mark of a disk
+    n = ready("qts", 2)
+    n.run("save")
+    n.restart()
+    n.power(bad=["sdb"])
+    n.write("etc/feather/failed-disks", DEAD)
+    n.run("save")
+    os.remove(n.t + "/etc/feather/failed-disks")
+    n.run("save")
+    n.power()
+    check("a mark that was taken back", (n.restart(), n.text("etc/feather/failed-disks")), ("loaded", ""))
+    n.close()
+    # The message about newer settings goes when that disk is taken out
+    n = ready("qts", 1)
+    n.run("save")
+    n.new_disk("sdb")
+    n.put("sdb", 0, block(int(time.time()) // 2 * 2 + 1000, dict(ADMIN, **{"etc/feather/value": b"newer"})))
+    n.bays("sda", "sdb")
+    check("a disk with newer settings", (n.run("save"), n.read("run/feather/alerts/settings-late") is not None), (1, True))
+    n.bays("sda")
+    check("  is taken out again: no message", (n.run("save"), n.read("run/feather/alerts/settings-late"), n.restart(), n.text("etc/feather/value")), (0, None, "loaded", "one"))
+    n.close()
+
+
+def read_errors():
+    """A block that cannot be read is not an empty one"""
+    newest = block(1798200000, dict(ADMIN, **{"etc/feather/value": b"newest", "etc/feather/stored-before": b"this 1798200000\n"}))
+    n = ready("qts", 2)
+    n.put("sdb", 0, newest)
+    n.noread(("sdb", 0))
+    b = n.read("dev/sdb")
+    check("the newest block cannot be read: the older ones are in use, and it says so", (n.restart(), n.text("etc/feather/value"), n.run("save"), "cannot be read" in n.text("run/feather/alerts/settings-unread")), ("loaded", "one", 0, True))
+    n.set("a change")
+    n.set("another one")
+    check("  nothing is written to that disk", n.read("dev/sdb") == b)
+    n.noread()
+    check("  it can be read later in this start: it is newer, and stays", (n.set("three"), "came late" in n.text("run/feather/alerts/settings-late"), n.read("dev/sdb") == b), (1, True, True))
+    check("  after the restart it is in use", (n.restart(), n.text("etc/feather/value"), n.run("save"), values(n, "sda", "sdb"), n.read("run/feather/alerts/settings-unread")), ("loaded", "newest", 0, [b"newest"] * 2, None))
+    n.noread(("sdb", 0), ("sdb", 1))
+    check("  what was read once in this start may be written, also if it fails later", (n.set("four"), values(n, "sda", "sdb")), (0, [b"four"] * 2))
+    n.close()
+    n = ready("qts", 1)
+    n.put("sda", 0, newest)
+    n.noread(("sda", 0))
+    b = n.read("dev/sda")
+    check("the only disk: a change is not stored, and it says so", (n.restart(), n.set("x"), "not stored" in n.text("run/feather/alerts/settings"), n.read("dev/sda") == b), ("loaded", 1, True, True))
+    check("  until somebody chooses it", (n.run("take", "sda"), n.set("y"), n.noread(), n.restart(), n.text("etc/feather/value")), (0, 0, None, "loaded", "y"))
+    n.close()
+    # Whose disk is it?
+    for what in ((("sdb", None),), (("sdb", 0), ("sdb", 1))):
+        n = ready("qts", 2)
+        for s in 0, 1:
+            n.put("sdb", s, block(900 + s, {"etc/feather/value": b"theirs"}, mark("00:08:9b:00:00:77")))
+        n.noread(*what)
+        b = n.read("dev/sdb")
+        n.restart()
+        n.set("two")
+        check(f"a disk of another NAS that cannot be read: {len(what)}", (n.read("dev/sdb") == b, "sdb" in n.text("run/feather/foreign")), (True, False))
+        n.noread()
+        n.set("three")
+        check("  asked again later: foreign", (n.read("dev/sdb") == b, n.text("run/feather/foreign").splitlines()[-1].split()[-1], n.read("run/feather/alerts/foreign-sdb") is not None), (True, "foreign", True))
+        n.close()
+
+
+def half_in_use():
+    """Lost settings and two separate disks: it is not over while the second one is not in use"""
+    n = Nas("qts", 2)
+    for d, name, uuid in ("sda", "feather-data", "1:1:1:1"), ("sdb", "feather-data2", "2:2:2:2"):
+        n.data_area(d, name, uuid)
+    check("two separate disks without settings", n.restart(), "lost")
+    n.owner()
+    n.write("etc/feather/data.conf", "mode=single\nuuid=1:1:1:1\nuuid2=\n")
+    n.write("etc/feather/setup-done", "")
+    n.run("save")
+    check("  only the first one is in use", (n.restart(), n.read("run/feather/settings.lost")), ("loaded", b""))
+    n.write("etc/feather/data.conf", "mode=separate\nuuid=1:1:1:1\nuuid2=2:2:2:2\n")
+    n.run("save")
+    check("  both", (n.restart(), n.read("run/feather/settings.lost")), ("loaded", None))
+    n.close()
+    # "forget" keeps that the two halves may differ, and nothing else
+    for name, content, want in (("disks-refused", "1798150000\n", b""), ("disks-refused", "1798150000\nfilling\n", b""), ("compare", "", b""), ("disks-refused", "1798150000\nitself\n", None), ("disks-refused", "1798150000\ngone\n", None), ("value", "x", None)):
+        n = ready("ours", 2)
+        n.write("etc/feather/" + name, content)
+        n.run("save")
+        got_ = n.run("forget"), n.restart(), n.read("etc/feather/compare"), n.read("etc/feather/disks-refused"), n.read("etc/feather/admin")
+        check(f"forget with {name} {content!r}", got_, (0, "new", want, None, None))
+        n.close()
+
+
+CONF = "mode=mirror\nuuid=%s\nuuid2=\n"
+
+
+def other_files():
+    """Two disks of ours with different data areas: the later settings are in use, and the other disk keeps its own until a person has chosen"""
+    def tried(forget):
+        """A mirror "a:a:a:a" of sda and sdb. Then only sdc was in this NAS, with a data area of its own"""
+        n = Nas("qts", 2)
+        n.new_disk("sdc")
+        n.run("load")
+        n.write("etc/feather/data.conf", CONF % "a:a:a:a")
+        n.write("etc/ksmbd/ksmbdpwd.db", "robin:eA==\nkim:eA==\n")
+        n.owner()
+        n.set("family")
+        n.set("family 2")
+        time.sleep(1.1)
+        n.bays("sdc")
+        n.restart()
+        n.write("etc/feather/admin", "tom:NEW\n")
+        n.write("etc/feather/data.conf", CONF.replace("mirror", "single") % "c:c:c:c")
+        n.set("tried out")
+        if forget:
+            n.run("forget")
+        n.bays("sdc", "sdb")
+        return n
+    for forget in False, True:
+        n = tried(forget)
+        b = n.read("dev/sdb")
+        what = "forget on it" if forget else "a new data area"
+        check(f"a disk that was only tried out, {what}: it is in use", (n.restart(), n.text("etc/feather/admin")), ("new", "") if forget else ("loaded", "tom:NEW"))
+        for i in range(3):
+            n.set("later %d" % i)
+        check("  the disk with the files is not written, and the page says so", (n.read("dev/sdb") == b, "has settings and files of its own" in n.text("run/feather/alerts/other-files-sdb")), (True, True))
+        n.restart()
+        n.set("later still")
+        check("  also not after another start", n.read("dev/sdb") == b)
+        n.bays("sdb")
+        check("  alone it has everything", (n.restart(), n.text("etc/feather/admin"), n.text("etc/feather/value"), n.read("run/feather/alerts/other-files-sdb")), ("loaded", "robin:SECRETHASH", "family 2", None))
+        n.close()
+        n = tried(forget)
+        n.restart()
+        check("  a person has chosen this disk: it gets the settings in use", (n.run("take", "sdb"), n.set("chosen"), values(n, "sdb", "sdc"), n.read("run/feather/alerts/other-files-sdb")), (0, 0, [b"chosen"] * 2, None))
+        n.close()
+    # "forget" with a power cut: the disks that were there are settled, also the one that was not reached
+    n = ready("qts", 2)
+    n.write("etc/feather/data.conf", CONF % "a:a:a:a")
+    n.set("two")
+    n.power(1, "done")
+    check("forget, cut after the first disk", (n.run("forget"), n.restart()), ("off", "new"))
+    n.write("etc/feather/admin", "tom:NEW\n")
+    n.set("fresh")
+    n.set("fresh 2")
+    check("  the other one was there: nothing of it is left", (any(b"SECRETHASH" in str(x).encode() for x in n.blocks("sdb")), n.read("run/feather/alerts/other-files-sdb")), (False, None))
+    n.close()
+    # The files were changed on the same disks: the settings of before name other files, and somebody has made the new area on one of them
+    n = ready("qts", 2)
+    n.write("etc/feather/data.conf", CONF % "a:a:a:a")
+    n.set("two")
+    b = n.read("dev/sdb")
+    n.write("etc/feather/data.conf", CONF.replace("mirror", "single") % "d:d:d:d")
+    n.run("take", "sda")
+    n.set("new area on sda")
+    check("a new data area on one of two disks", (n.read("dev/sdb") == b, values(n, "sda")), (True, [b"new area on sda"]))
+    n.close()
+    # People are named also if nobody has a login now
+    n = ready("qts", 2)
+    n.write("etc/ksmbd/ksmbdpwd.db", "robin:eA==\nkim:eA==\n")
+    n.set("two")
+    n.bays("sdb")
+    n.restart()
+    n.set("on sdb")
+    n.bays("sda")
+    n.restart()
+    os.remove(n.t + "/etc/ksmbd/ksmbdpwd.db")
+    time.sleep(1.1)
+    n.set("on sda")
+    n.set("last")
+    n.bays("sda", "sdb")
+    n.restart()
+    n.run("save")
+    check("people, and nobody has a login now", "people: robin, kim. They" in n.text("etc/feather/notes/settings-sdb"))
     n.close()
 
 
@@ -832,7 +1031,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, read_errors, half_in_use, other_files, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))
