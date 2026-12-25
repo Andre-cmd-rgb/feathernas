@@ -33,5 +33,7 @@ the number of its original. When a newer 6.18 has one, `kernel-tree.sh` stops at
 
 `crypto`, `dataplane`, `shares` and `vpn` are independent of each other and can be left out one by one.
 
+**Short names for new folders:** they all stand in the version of the kernel (`uname -r`), and that has room for 64 characters.
+
 Speeds named in the patches are estimates until they have been measured on the real NAS. The measured
 numbers are in [docs/measurements.md](../../docs/measurements.md).
