@@ -115,6 +115,19 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **A disk that was loose for a moment while nothing was written** is used again by itself. Until now the page said that all is well, with only one disk in use.
 - **The newest files are in use, not the disk that was used more often,** when the two disks of a mirror were used without each other. It is the same one at
   each start. The other one can only be erased from the page if everything on it is certainly on the disk in use as well.
+- **The NAS looks for its settings on both disks**, and the newest win. If they are lost, it says so, and that your files are still there. It
+  no longer looks like a new NAS that offers to erase the disks: that needs the words ERASE MY FILES then.
+- `settings forget` over SSH is a clean start: no login, people, folders or keys after the next restart. The files on the disks stay.
+- If the two disks have different settings because each was used alone, the last change wins, and the page says so.
+- **Disks with files that are not in use** are never called free. The page says that they have files, and erasing them needs the words ERASE MY
+  FILES, at any time. The same for a disk that cannot be read at an important place.
+- Two separate disks are opened together again after lost settings, or one after the other if the second one comes later. Each says which one it
+  belongs to, so a disk of another pair is never opened with them.
+- A disk that was only tried out in the NAS no longer takes over the settings of a disk with your files. If you open the files of such a disk, a note
+  names its people.
+- A disk that cannot be read at the place of its settings is not written, and the page says so.
+- A disk that once had stopped working, and has been used alone or copied to a new disk since, is no longer left out when an old disk from the
+  shelf comes back. The disk with the newer files stays in use, and cannot be erased by mistake.
 
 ### Installation, start and updates
 - A published image can do a first installation: open the page and press the button on the front within 15 minutes. SSH is no

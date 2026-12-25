@@ -230,9 +230,9 @@ def no_disks(s):
 @test("Login with the key that was built in, no other way in")
 def built_in_key(s):
     n = s.fresh("key")
-    n.start(image=s.image, settings="flash")  # an empty flash: nothing seeded
+    n.start(image=s.image, settings="flash")  # no settings in the flash and no disk
     check(n.reachable(), "the key given as FEATHER_SSH_KEY does not work")
-    check(n.sh("cat /run/feather/settings; ls /root/.ssh") == "new", "this start was seeded with something")
+    check(n.sh("cat /run/feather/settings; ls /root/.ssh") == "lost", "this start was seeded with something")
     other = os.path.join(n.work, "other")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
     n.key = other
@@ -450,7 +450,7 @@ def first_button(s):
         files["etc/feather/setup-done"] = (b"", 0o644)
         files["etc/feather/admin"] = (saved["etc/feather/admin"], 0o644)  # the page is not root and has to read it
         files["root/.ssh/authorized_keys"] = (s.pub, 0o600)
-        d.make_area(s.image, "a", settings_block(files, 9, mark()))
+        d.make_area(s.image, "a", settings_block(files, int(time.time()) + 1000, mark()))  # above what is there already
         for x in ("INFO_a", "INFO_b"):
             d.write(emu.L["AREA_LBA"] + emu.L[x], bytes(512))
     n.start(disks=[a, b])
@@ -664,16 +664,22 @@ def browser_claim(n, by_button):
         my = b.ask("/api/button", [("id", "")])[1]["id"]
         n.sh("/usr/lib/feather/button-copy")  # what feather-board starts when the button is pressed
         check(n.wait(lambda: b.ask("/api/button", [("id", my)])[1]["button"] == "yours", 20), "the button was not noticed")
-        code, j = b.ask("/api/claim", login + [("id", my)])
+        proof = ("id", my)
     else:
         m = re.search(r"[Ss]etup code[^\n]*: (\S+)", n.sh("dmesg"))
         check(m, "no setup code in the log")
-        code, j = b.ask("/api/claim", login + [("code", m.group(1))])
+        proof = ("code", m.group(1))
+    code, j = b.ask("/api/claim", login + [proof])
+    # Version .4 can still be busy with its own start then, and says so. It cannot be changed any more. This version has to take the first try
+    end = time.time() + 60
+    while look is None and "busy with another change" in json.dumps(j) and time.time() < end:
+        time.sleep(3)
+        code, j = b.ask("/api/claim", login + [proof])
     check(code == 200 and j["phase"] == "setup", f"first login: {code} {j}")
     return b
 
 
-def browser_disks(n, b, disks, way="safe"):
+def browser_disks(n, b, disks, way="safe", word="ERASE"):
     """And the rest: name, look, disks, the first folder"""
     b.do("name", "wohnzimmer")
     if page_look(n):
@@ -685,7 +691,11 @@ def browser_disks(n, b, disks, way="safe"):
     check(token, f"plan: {j}")
     code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", token.group(1)), ("a", "erase"), ("s", "")])
     check(not j.get("ok"), "the wrong word was accepted")
-    b.do("disks", "create", token.group(1), "ERASE", secret="")
+    if word != "ERASE":  # the old files are still there: one word is not enough
+        code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", token.group(1)), ("a", "ERASE"), ("s", "")])
+        check(word in json.dumps(j) and not j.get("ok"), f"erased with one word: {code} {j}")
+        token = re.search(r'token\W+([0-9a-f]{8,})', json.dumps(b.do("disks", "plan", way, *disks)))
+    b.do("disks", "create", token.group(1), word, secret="")
     check(n.wait(lambda: n.ssh("mountpoint -q /srv/data && echo yes") == "yes", 300, 3), f"no data area: {b.ask('/api/live')} {n.ssh('dmesg | tail -20')}")
     check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 120, 2), f"{b.ask('/api/live')}")
     b.do("share", "add", "Our photos", "robin=write")
@@ -1328,11 +1338,12 @@ def extra_disk(s):
     check(n.ended() == "off", "did not switch off")
     check(before == (c.digest(), u.digest()), "an extra disk was changed")
     n.usb = []
-    # The same data area without any settings: only offered, not used, until somebody adopts it
+    # The same data area in another NAS, which has its own settings: only offered, not used, until somebody adopts it. (In the same NAS its settings
+    # would be found on the disks, and it would simply go on)
     n = s.fresh("adopt")
     n.seed_flash(s.seed())
     before = a.digest(), b.digest()
-    n.start(image=s.image, settings="flash", disks=[a, b])
+    n.start(image=s.image, settings="flash", disks=[a, b], mac=emu.OTHER_MAC)
     s.up()
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
     check([x["state"] for x in d["disks"]] == ["feather", "feather"] and d["data"] == "none", f"{d}")
@@ -1340,7 +1351,7 @@ def extra_disk(s):
     n.ssh("poweroff")
     n.ended()
     check(before == (a.digest(), b.digest()), "a featherNAS disk was changed without being asked")
-    n.start(image=s.image, settings="flash", disks=[a, b])
+    n.start(image=s.image, settings="flash", disks=[a, b], mac=emu.OTHER_MAC)
     s.up()
     n.sh(f"/usr/lib/feather/disks adopt {uuid}", seconds=300)
     check(json.loads(n.sh("/usr/lib/feather/disks status"))["state"] == "ok", "adopt")
@@ -3553,7 +3564,7 @@ def guide_scripts(s, n, write=True):
 def new_beginning():
     """The commands of "Begin with nothing", as they stand in the guide"""
     text = open(os.path.join(HERE, "..", "docs", "install.md"), encoding="utf-8").read()
-    found = re.search(r"```sh\n([^`]*?rm -rf /etc/feather/[^`]*)```", text)
+    found = re.search(r"```sh\n([^`]*?settings forget[^`]*)```", text)
     check(found, "the guide has no commands for a new beginning")
     return found.group(1).strip()
 
@@ -3613,7 +3624,7 @@ def install_again(s):
 
     # Everything new, with the commands of the guide
     clean = new_beginning()
-    # Not with two separate disks: the page would find the files of the first one only, and offer to erase the other one
+    # Not with two separate disks: "Keep my files" opens both again, but nobody has tried that on a real NAS
     for mode in ("separate", "stripe"):
         n.sh(f"cp /etc/feather/data.conf /run/data.conf; sed -i 's/^mode=.*/mode={mode}/' /etc/feather/data.conf")
         out = n.ssh(clean)
@@ -3621,13 +3632,13 @@ def install_again(s):
     # Nor with another disk that is not in use: the page could take that one. Nor with one that has failed, or if the list does not come
     tool = "/usr/lib/feather/disks"
     now = n.sh(tool + " list")
-    member = '"state":"member","detail":"","failed":0'
+    member = '"state":"member","detail":"","files":false,"failed":0'
     check(now.count(member) == 2, now)
-    for answer, why in ((now.replace(member, '"state":"feather","detail":"1:2:3:4","failed":0', 1), "not in use"),
-                        (now.replace(member, '"state":"foreign","detail":"unknown partitions","failed":1798191244', 1), "stopped working"),
-                        (now.replace(member, '"state":"foreign","detail":"QNAP system","failed":0', 1), "not in use"), ("", "No disk"), (None, "does not answer")):
+    for answer, why in ((now.replace(member, '"state":"feather","detail":"1:2:3:4","files":true,"failed":0', 1), "not in use"),
+                        (now.replace(member, '"state":"foreign","detail":"unknown partitions","files":false,"failed":1798191244', 1), "stopped working"),
+                        (now.replace(member, '"state":"foreign","detail":"QNAP system","files":false,"failed":0', 1), "not in use"), ("", "could not look"), (None, "does not answer")):
         n.sh(f"mv {tool} {tool}.real; cat > {tool}; chmod 755 {tool}", data=("#!/bin/sh\n" + ("sleep 300" if answer is None else f"echo '{answer}'") + "\n").encode())
-        out = n.ssh(clean, seconds=150)
+        out = n.ssh(clean, seconds=150) + n.err
         n.sh(f"mv {tool}.real {tool}")
         check("Nothing was done" in out and why in out and n.alive() and n.sh("ls /etc/feather/admin /etc/hostname | wc -l") == "2", f"{why}: {out}")
     n.ssh(clean)
@@ -3638,7 +3649,7 @@ def install_again(s):
     check(d["data"] == "none" and [x["state"] for x in d["disks"]] == ["feather", "feather"], f"the page would not ask about the old files: {d}")
     b = browser_claim(n, by_button=True)
     check("Our photos" not in json.dumps(b.ask("/api/state")[1]), "the old folder is still shared")
-    browser_disks(n, b, ["sda", "sdb"])
+    browser_disks(n, b, ["sda", "sdb"], word="ERASE MY FILES")
     n.smb("get first.bin back.bin", user=f"robin%{PW}", share="Our photos")
     check(n.code != 0, "the old file is still there")
     first_file(n)
@@ -3827,6 +3838,393 @@ def late_settings(s):
     check(n.sh(NAME) == "ours\nloaded", n.sh(NAME))
 
 
+@test("An old mark \"has stopped working\" on a disk from the shelf: the newest files stay in use and are not overwritten")
+def old_mark(s):
+    n = s.mirror()
+    s.synced()
+    src = os.path.join(n.work, "src.bin")
+    want = rnd_file(src, 16 << 20, 1)
+    n.reboot()
+    n.is_mirror = False
+    # Disk 1 stops working. Only disk 2 can store that, and then it goes onto the shelf
+    s.boot([s.a, s.b], odd=True)
+    s.up()
+    n.fault(0, fail=True)
+    n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync 2> /dev/null", seconds=300)
+    check(n.wait(lambda: n.sh("cat /etc/feather/failed-disks 2> /dev/null || true") != "" and s.status()["missing"] == 1, 150, 3), f"not marked: {s.status()} {alerts(n)}")
+    n.sh(KEEP)
+    n.kill()
+    # Disk 1 works again, is used alone, and a new disk is filled from it
+    new = s.disk("new.img")
+    s.boot([s.a, new])
+    s.up()
+    check(n.sh("cat /etc/feather/failed-disks 2> /dev/null || true") == "", "disk 1 knows about its failure, so this shows nothing")
+    n.smb("put src.bin weeks.bin")
+    n.sh("mkdir '/srv/data/Not shared'")
+    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    s.synced()
+    n.smb("put src.bin later.bin")
+    n.sh("sync; for i in 1 2 3 4 5 6; do echo $i > /etc/feather/some-setting; " + KEEP + "; echo x > /srv/data/Files/x$i; sync; sleep 1; done", seconds=200)
+    n.reboot()
+    # The new one is out, and the one from the shelf is back
+    has = lambda: [n.ssh(f"sha256sum /srv/data/Files/{f}.bin 2> /dev/null", seconds=200).startswith(want) for f in ("weeks", "later")]
+    s.boot([s.a, s.b])
+    s.up()
+    check(has() == [True, True] and n.sh("cat /etc/feather/some-setting") == "6", f"the old files are in use: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+    check("failed-sda" not in alerts(n), f"what was settled is back: {alerts(n)}")
+    check(n.wait(lambda: "nobody shares now: Not shared. They are still there" in notes(n), 60, 3), f"the note does not name the folder: {notes(n)!r}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=200)
+    check(has() == [True, True], "gone after \"Try again\"")
+    n.reboot()
+    # Also if the mark is there all the same, for example because a clock was wrong: the disk with more is never the one that is left out or erased
+    s.boot([s.a, s.b])
+    s.up()
+    n.sh("echo \"$(/usr/lib/feather/disk-name serial sda) $(date +%s)\" > /etc/feather/failed-disks; " + KEEP)
+    n.reboot()
+    s.boot([s.a, s.b])
+    s.up()
+    check(has() == [True, True], f"left out because of its mark: {s.status()} {alerts(n)}")
+    n.reboot()
+    # The old one is in use, and the one with more is put in
+    s.boot([None, s.b], late=s.a)
+    s.up()
+    n.plug()
+    dev = n.wait(lambda: next((d["name"] for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"] if d["state"] == "feather"), None), 90, 2)
+    check(dev, f"the disk that was put in is not in the list: {n.sh('/usr/lib/feather/disks list')}")
+    n.ssh("/usr/lib/feather/disks retry", seconds=300)
+    check(n.code != 0 and "does not have. Nothing was changed" in n.err, f"retry: {n.code} {n.err}")
+    n.sh("rm -f /run/feather/alerts/settings-late")  # that alone would refuse it already
+    n.ssh(f"/usr/lib/feather/disks replace {dev}", seconds=300)
+    check(n.code != 0 and "that the disk in use does not have" in n.err, f"the disk with the newest files was erased: {n.code} {n.err}")
+    n.reboot()
+    s.boot([s.a, None])
+    s.up()
+    check(has() == [True, True], f"disk 1 has lost files: {n.sh('ls -la /srv/data/Files')}")
+
+
+@test("Newer settings wait for a restart: no data area is made or taken until then")
+def late_area(s):
+    n = s.fresh("latearea")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    now = int(time.time())
+    a.make_area(s.image, "a", settings_block(pack(s, "older", etc__feather__admin="robin:x"), now - 1000, mark()), confirmed=True)
+    b.make_area(s.image, "a", settings_block(pack(s, "newer", etc__feather__admin="robin:x"), now + 1000, mark()), confirmed=True)
+    n.start(disks=[a, None], late=b)
+    s.up()
+    check(n.sh("cat /etc/hostname") == "older", n.sh(NAME))
+    n.plug()
+    check(n.wait(lambda: "Restart the NAS" in n.ssh("cat /run/feather/alerts/settings-late"), 60, 2), "no message")
+    before = a.digest(AREA_END), b.digest(AREA_END)
+    for what in ("setup single sda", "setup single sdb", "adopt 0:0:0:0", "replace sdb"):
+        n.ssh("/usr/lib/feather/disks " + what, seconds=300)
+        check(n.code == 1 and "Restart the NAS first" in n.err, f"{what}: {n.code} {n.err}")
+    n.reboot()
+    check(before == (a.digest(AREA_END), b.digest(AREA_END)), "a disk was changed")
+    s.boot([a, b])
+    s.up()
+    check(n.sh("cat /etc/hostname") == "newer" and "settings-late" not in alerts(n), n.sh(NAME))
+    n.sh("/usr/lib/feather/disks setup single sda", seconds=400)
+    check(s.status()["state"] == "ok", f"{s.status()}")
+
+
+LIST = "/usr/lib/feather/disks list"
+
+
+def by_page(n, *words):
+    """What the page sends to erase disks: a plan, and then the word. -> exit code, message. Before the setup is finished, no password is wanted"""
+    plan = json.loads(n.sh(CTL + " ".join(words)))
+    n.ssh(f"echo | {CTL}disks create {plan['token']} ERASE", seconds=400)
+    return n.code, n.err
+
+
+@test("Two separate disks after \"forget\" and with lost settings: both are opened again, and neither is offered as an empty one")
+def separate_again(s):
+    n = s.fresh("separateagain")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup separate sda sdb", seconds=400)
+    n.sh("echo first > /srv/data/first.txt; echo second > /srv/data2/second.txt; sync")
+    both = lambda: n.ssh("cat /srv/data/first.txt /srv/data2/second.txt") == "first\nsecond"
+    area_ = emu.L["AREA_LBA"]
+
+    def without_settings(how):
+        if how == "forget":
+            n.sh("/usr/lib/feather/settings forget")
+        n.reboot()
+        for d in (a, b):
+            if how == "lost":
+                d.write(area_ + emu.L["SETTINGS_0"], bytes(256 * 512))
+
+    for how, state, first in ("forget", "new", 0), ("lost", "lost", 1):
+        without_settings(how)
+        s.boot([a, b])
+        s.up()
+        d = json.loads(n.sh(LIST))["disks"]
+        check(n.sh("cat /run/feather/settings") == state and [x["files"] for x in d] == [True, True], f"{how}: {n.sh('cat /run/feather/settings')} {d}")
+        code, said = by_page(n, "disks", "plan", "single", d[1]["name"])
+        check(code != 0 and "ERASE MY FILES" in said, f"{how}: one word was enough to erase: {code} {said}")
+        n.ssh("/usr/lib/feather/disks setup single sdb", seconds=300)
+        check(n.code != 0 and "ERASE MY FILES" in n.err, f"{how}: the script has erased: {n.code} {n.err}")
+        n.sh("printf 'robin:x' > /etc/feather/admin; /usr/lib/feather/disks adopt " + d[first]["detail"], seconds=400)
+        check(both() and json.loads(n.sh(LIST))["mode"] == "separate", f"{how}: {n.sh(LIST)} {alerts(n)}")
+        n.sh("touch /etc/feather/setup-done; " + KEEP)
+        n.reboot()
+        s.boot([a, b])
+        s.up()
+        check(n.wait(both, 60, 2) and n.sh("ls /run/feather/settings.lost 2> /dev/null || true") == "", f"{how}: after a restart: {alerts(n)}")
+    # Only one of them is there. Then the second one comes back
+    without_settings("forget")
+    s.boot([a, None])
+    s.up()
+    n.sh("/usr/lib/feather/disks adopt " + json.loads(n.sh(LIST))["disks"][0]["detail"], seconds=400)
+    check("This is one of two separate disks. The other one is not there" in notes(n), f"nobody says that there is a second one: {notes(n)!r}")
+    n.reboot()
+    s.boot([a, b])
+    s.up()
+    d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+    check(d["sdb"]["files"] is True and n.ssh("mountpoint -q /srv/data2 && echo yes") == "", f"{d}")
+    code, said = by_page(n, "disks", "plan", "repair", "sdb")
+    check(code != 0 and "ERASE MY FILES" in said, f"offered as a second copy: {code} {said}")
+    n.ssh("/usr/lib/feather/disks replace sdb", seconds=300)
+    check(n.code != 0 and "ERASE MY FILES" in n.err, f"the script has erased: {n.code} {n.err}")
+    n.sh("/usr/lib/feather/disks adopt " + d["sdb"]["detail"], seconds=400)
+    check(both(), f"the second one is not open: {alerts(n)}")
+    n.reboot()
+    s.boot([a, b])
+    s.up()
+    check(n.wait(both, 60, 2) and [x["files"] for x in json.loads(n.sh(LIST))["disks"]] == [False, False], f"at the end: {n.sh(LIST)}")
+
+
+@test("The second of two separate disks has a read error in its table or in md's papers: it is not called free, and one word does not erase it")
+def unclear_disk(s):
+    n = s.fresh("unclear")
+    a, b = s.disk("a.img"), s.disk("b.img")
+    for d in (a, b):
+        d.make_area(s.image, "a", s.seed())
+    n.start(disks=[a, b])
+    s.up()
+    tool = "/usr/lib/feather/disks"
+    n.sh(f"/usr/lib/feather/boot-ctl good first; {tool} setup separate sda sdb", seconds=400)
+    n.sh("echo first > /srv/data/first.txt; echo second > /srv/data2/second.txt; sync; /usr/lib/feather/settings forget")
+    # Whatever is refused below, it shall change nothing on the second disk
+    n.reboot()
+    before = b.digest(AREA_END)
+    papers = AREA_END + 8
+    # "once": only while the kernel looks for the partitions
+    # Or somebody has wiped a part of it: the table with our boot area, or only md's papers. The files are still behind that
+    head = emu.L["AREA_LBA"]
+    for what, sector, once, wiped in (("the table, once", 0, True, ()), ("the table", 0, False, ()), ("the table is wiped", None, False, ((0, 2048), (head, 8))),
+                                      ("the papers are wiped", None, False, ((papers, 8),)), ("the papers of md", papers, False, ())):
+        was = [(at, b.read(at, many)) for at, many in wiped]
+        for at, many in wiped:
+            b.write(at, bytes(many * 512))
+        s.boot([a, b], **({} if wiped else {"odd": {1: {"bad_read": [[sector, 8]]}}}))
+        s.up()
+        if once:
+            n.fault(1)
+        d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+        check((d["sdb"]["state"], d["sdb"]["files"], d["sda"]["state"]) == ("unknown", True, "feather"), f"{what}: {d}")
+        check(n.wait(lambda: "cannot be read at an important place" in alerts(n), 90, 3), f"{what}: no message: {alerts(n)}")
+        code, said = by_page(n, "disks", "plan", "single", "sdb")
+        check(code != 0 and "ERASE MY FILES" in said, f"{what}: one word was enough to erase: {code} {said}")
+        n.ssh(f"{tool} setup single sdb", seconds=300)
+        check(n.code != 0 and "ERASE MY FILES" in n.err, f"{what}: the script has erased: {n.code} {n.err}")
+        n.ssh("/usr/lib/feather/settings forget", seconds=100)
+        check(n.code != 0 and "Nothing was done" in n.err, f"{what}: forget: {n.code} {n.err}")
+        if sector == papers:
+            # Only the first one is opened. Nobody is told to put in a disk that is there
+            n.sh(f"printf 'robin:x' > /etc/feather/admin; {tool} adopt {d['sda']['detail']}", seconds=400)
+            check(json.loads(n.sh(LIST))["mode"] == "single" and "may have files, too. Nothing on it is changed" in notes(n) and "Put it in" not in notes(n), f"{what}: {notes(n)!r} {n.sh(LIST)}")
+            code, said = by_page(n, "disks", "plan", "repair", "sdb")
+            check(code != 0 and "ERASE MY FILES" in said, f"{what}: one word was enough for a second copy: {code} {said}")
+            n.ssh(f"{tool} replace sdb", seconds=300)
+            check(n.code != 0 and "ERASE MY FILES" in n.err, f"{what}: replace has erased: {n.code} {n.err}")
+        n.reboot()
+        for at, data in was:
+            b.write(at, data)
+        check(b.digest(AREA_END) == before, f"{what}: the second disk was changed")
+    # A disk that can be read again
+    s.boot([a, b])
+    s.up()
+    d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+    check(d["sdb"]["state"] == "feather" and n.wait(lambda: "important place" not in alerts(n), 60, 3), f"{d} {alerts(n)}")
+    n.sh(f"{tool} adopt {d['sdb']['detail']}", seconds=400)
+    check(n.sh("cat /srv/data/first.txt /srv/data2/second.txt") == "first\nsecond", f"the files: {alerts(n)}")
+
+
+@test("Two pairs of separate disks: only those that belong together are opened together, and nothing on another one is overwritten")
+def two_pairs(s):
+    tool = "/usr/lib/feather/disks"
+    n = s.fresh("twopairs")
+    one, two = [s.disk("a.img"), s.disk("b.img")], [s.disk("c.img"), s.disk("d.img")]
+    for name, pair in ("one", one), ("two", two):
+        for d in pair:
+            d.make_area(s.image, "a", s.seed())
+        n.start(disks=pair)
+        s.up()
+        n.sh(f"/usr/lib/feather/boot-ctl good first; {tool} setup separate sda sdb; "
+             f"echo {name}1 > /srv/data/first.txt; echo {name}2 > /srv/data2/second.txt; {KEEP}; sync", seconds=400)
+        check(pair[0].partner()[2] == pair[1].partner()[1] and pair[1].partner()[2] == pair[0].partner()[1], f"they do not name each other: {pair[0].partner()} {pair[1].partner()}")
+        n.sh("/usr/lib/feather/settings forget")
+        n.reboot()
+    # The first of one pair beside the second of the other pair
+    a, d = one[0], two[1]
+    before = d.digest(AREA_END)
+    s.boot([a, d])
+    s.up()
+    x = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+    n.sh(f"{tool} adopt {x['sda']['detail']}", seconds=400)
+    check(json.loads(n.sh(LIST))["mode"] == "single" and n.sh("cat /srv/data/first.txt; mountpoint -q /srv/data2 || echo alone") == "one1\nalone", f"a disk of another pair was opened: {n.sh(LIST)}")
+    check("may have files, too. Nothing on it is changed" in notes(n), f"nobody says that the other one has files: {notes(n)!r}")
+    n.reboot()
+    check(d.digest(AREA_END) == before, "the files of the other pair were changed")
+    # Its own partner is opened by itself
+    s.boot(one)
+    s.up()
+    x = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+    check(x["sdb"]["files"] is True, f"{x}")
+    n.sh(f"{tool} adopt {x['sdb']['detail']}", seconds=400)
+    check(n.sh("cat /srv/data/first.txt /srv/data2/second.txt") == "one1\none2", f"the first pair: {alerts(n)}")
+
+
+@test("A disk that was only tried out in this NAS, and one of the family's mirror: nothing of the mirror is overwritten, and nobody is told that it is free")
+def tried_disk(s):
+    for how in "setup", "forget":
+        n = s.fresh("tried" + how)
+        a, b, c = (s.disk(x + ".img") for x in "abc")
+        for d in (a, b, c):
+            d.make_area(s.image, "a", s.seed())
+        n.start(disks=[a, b])
+        s.up()
+        n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+        s.synced()
+        n.sh("echo family > /srv/data/family.txt; printf 'robin:x' > /etc/feather/admin; printf 'anna:eA==\\n' > /etc/ksmbd/ksmbdpwd.db; echo familie > /etc/hostname; touch /etc/feather/setup-done; " + KEEP + "; sync")
+        n.reboot()
+        # Only the new disk, for a try
+        s.boot([c, None])
+        s.up()
+        n.sh("/usr/lib/feather/boot-ctl good first; /usr/lib/feather/disks setup single sda; printf 'tom:x' > /etc/feather/admin; echo versuch > /etc/hostname; " + KEEP, seconds=400)
+        if how == "forget":
+            n.sh("/usr/lib/feather/settings forget")
+        n.reboot()
+        before = area(b), b.digest(AREA_END)
+        settings = emu.L["AREA_LBA"] + emu.L["SETTINGS_0"]
+        earlier = b.read(settings, 2 * emu.L["SETTINGS_SECTORS"])
+        # Together with one half of the mirror
+        for _ in range(2):
+            s.boot([c, b])
+            s.up()
+            check(n.wait(lambda: "has settings and files of its own" in alerts(n), 60, 2), f"{how}: nobody says that the other disk has files: {alerts(n)}")
+            n.sh("echo x$(date +%s) > /etc/feather/some-setting; " + KEEP + "; " + KEEP)
+            d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
+            check(d["sdb"]["state"] == "feather" and d["sdb"]["files"] is True, f"{how}: {d}")
+            words = ("plan", "repair", "sdb") if how == "setup" else ("plan", "safe", "sda", "sdb")
+            code, said = by_page(n, "disks", *words)
+            check(code != 0 and "ERASE MY FILES" in said, f"{how}: one word was enough to erase: {code} {said}")
+            n.ssh("/usr/lib/feather/disks " + ("replace sdb" if how == "setup" else "setup mirror sda sdb"), seconds=300)
+            check(n.code != 0 and "ERASE MY FILES" in n.err, f"{how}: the script has erased: {n.code} {n.err}")
+            n.reboot()
+        check(before == (area(b), b.digest(AREA_END)), f"{how}: the disk of the mirror was written")
+        s.boot([None, b])
+        s.up()
+        check(n.sh("cat /etc/hostname /srv/data/family.txt; cut -d: -f1 /etc/feather/admin") == "familie\nfamily\nrobin", f"{how}: alone it does not have everything: {n.sh(NAME)} {alerts(n)}")
+        if how == "forget":
+            # Beside the empty one a person opens it: its settings are replaced, and a note names what is gone with them. Its settings are those
+            # from before again: it has just been in use, and would be the newest
+            n.reboot()
+            b.write(settings, earlier)
+            s.boot([c, b])
+            s.up()
+            x = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}["sdb"]
+            n.sh(f"printf 'tom:x' > /etc/feather/admin; {KEEP}; /usr/lib/feather/disks adopt {x['detail']}", seconds=400)
+            check(n.sh("cat /srv/data/family.txt") == "family" and "Its name was familie then" in notes(n) and "people: anna. They" in notes(n), f"{how}: {notes(n)!r} {alerts(n)}")
+
+
+@test("Settings on the disks and in the flash memory: never a new NAS by mistake")
+def settings_everywhere(s):
+    n = s.mirror()
+    s.synced()
+    n.sh("echo keller > /etc/hostname; echo hello > /srv/data/Files/hello; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
+    top = s.a.settings()[-1][0]
+    check(n.flash_settings() == [], "stage 1 has written to the flash memory")
+    n.reboot()
+    n.is_mirror = False
+    state = lambda: n.sh("cat /etc/hostname /run/feather/settings")
+    phase = lambda: Browser(n).ask("/api/hello")[1]["phase"]
+    numbers = lambda: [x[-1][0] if x else 0 for x in (n.flash_settings(), s.a.settings(), s.b.settings())]
+
+    # The flash memory has none yet: they come from the disks, and it gets them
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state() == "keller\nloaded" and s.status()["state"] == "ok", f"from the disks: {state()} {s.status()}")
+    check(numbers()[0] > top and len(set(numbers())) == 1, f"not the same everywhere: {top} {numbers()}")
+    n.sh("echo one > /etc/feather/some-setting; " + KEEP)
+    n.kill()
+    # No disk at all
+    n.start(image=s.image, settings="flash")
+    s.up()
+    check(state() == "keller\nloaded" and phase() == "ready", f"without disks: {state()} {phase()}")
+    check(n.sh("cat /etc/feather/some-setting") == "one", "the last change is not in the flash memory")
+    n.sh("echo two > /etc/feather/some-setting; " + KEEP)
+    n.reboot()
+    # Now the flash memory has the newest, and the disks come back
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(n.sh("cat /etc/feather/some-setting") == "two" and s.status()["state"] == "ok", f"the disks came back: {s.status()}")
+    check(len(set(numbers())) == 1, f"the disks did not get them: {numbers()}")
+    n.kill()
+    # Both blocks in the flash memory are gone
+    n.seed_flash(b"")
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state() == "keller\nloaded" and len(set(numbers())) == 1, f"flash memory erased: {state()} {numbers()}")
+    n.reboot()
+    # All settings are gone, everywhere. The files are not
+    n.seed_flash(b"")
+    a = emu.L["AREA_LBA"]
+    for d in (s.a, s.b):
+        d.write(a + emu.L["SETTINGS_0"], bytes(256 * 512))
+    before = area(s.a), area(s.b)
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nlost") and phase() == "claim", f"everything lost: {state()} {phase()}")
+    check("Nothing is erased" in n.sh("cat /run/feather/alerts/settings-lost"), "message")
+    n.sh("echo x > /etc/feather/x; " + KEEP)
+    check(before == (area(s.a), area(s.b)) and n.flash_settings() == [], "something was stored before anybody said so")
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nlost"), f"the second start: {state()}")
+    d = json.loads(n.sh("/usr/lib/feather/disks list"))
+    check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
+    # A new login, and then the power fails before anybody has decided about the files
+    n.sh("printf 'robin:x' > /etc/feather/admin; " + KEEP)
+    check(n.sh("cat /run/feather/settings; ls /run/feather/alerts") == "new", "the new login was not stored")
+    n.kill()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    hello = Browser(n).ask("/api/hello")[1]
+    check(state().endswith("\nloaded") and (hello["phase"], hello["lost"] != "") == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
+    n.sh("/usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
+    check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts; ls /run/feather/settings.lost 2> /dev/null || true") == "", f"after that: {state()} {s.status()}")
+    # A clean start on purpose
+    out = n.sh("/usr/lib/feather/settings forget")
+    check("Restart the NAS now" in out, out)
+    n.reboot()
+    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+    s.up()
+    check(state().endswith("\nnew") and phase() == "claim" and n.sh("ls /run/feather/alerts") == "", f"a clean start: {state()} {phase()}")
+    check(all("etc/feather/admin" not in b[2] for d in (s.a.settings(), s.b.settings(), n.flash_settings()) for b in d), "the old login is still stored somewhere")
+    note("Settings lost everywhere", "the NAS says so, stores nothing, and the files are used again. After \"settings forget\" it is a new NAS, also without a disk")
+
+
 @test("From version 2026.12.24.4 to this one and back, before the setup")
 def from_four_new(s):
     from_four(s, False)
@@ -3909,7 +4307,8 @@ def from_four(s, finished):
     check(n.start(disks=disks) == "b", "the new version was not started")
     second = now(s.image, "b", disks, name, True)
     # Once for all that the new version changes, and once more if the second disk came later
-    check(first < second <= first + 2, f"stored too often: {first} -> {second} {n.sh('dmesg | grep settings: || true')}")
+    log = n.sh("dmesg | grep settings: || true")
+    check(first < second and 1 <= log.count("settings: stored") <= 2, f"stored too often: {first} -> {second} {log}")
     # Nobody has chosen a look yet
     fine(s.image, "sunset")
     n.sh(CTL + "look midnight")
@@ -4268,6 +4667,7 @@ def refusing_disk(s):
     check("lost its power" not in notes(n) and "by itself" not in notes(n), f"the disks were the reason, nothing else: {notes(n)!r}")
     check(re.search(want_note, notes(n)), f"what may be missing: {notes(n)!r} {n.sh('dmesg | grep -i \"fsck\\|data:\\|with errors\" | tail')}")
     check(("lost+found" in notes(n)) == (n.sh("ls -A /srv/data/lost+found") != ""), f"lost+found: {notes(n)}")
+    check("other settings" not in notes(n), f"Disk 1 only had an earlier state of the same settings: {notes(n)!r}")
     note("After the restart", notes(n).replace("\n", "; "))
     out = n.smb("put src.bin new.bin")
     check(n.code == 0 and "NT_STATUS" not in out, f"no copy after the restart: {out}")
@@ -4785,7 +5185,8 @@ def filling_stopped(s):
     check(n.wait(lambda: only_part(n), 60, 3), f"nobody says what to do: {alerts(n)}")
     n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
     check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 900, 5), f"the new disk is not filled: {s.status()} {alerts(n)} {n.sh('dmesg | grep -v Child | tail -20')}")
-    n.sh("echo check > /sys/block/md0/md/sync_action")
+    # The NAS wants a comparison here as well, and "watch" may have begun with it at this moment. Then the kernel says "busy", and it is running already
+    n.sh("echo check > /sys/block/md0/md/sync_action 2> /dev/null || grep -qx check /sys/block/md0/md/sync_action")
     time.sleep(3)
     s.synced()
     check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0" and "mirror:" not in alerts(n), f"the halves differ: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
@@ -5361,7 +5762,10 @@ def single_to_mirror(s):
             check(st["mode"] == "single" or st["state"] == "degraded", f"{what}: ok with one disk: {st}")
             if st["mode"] == "single" or st["action"] != "recover":
                 n.sh("/usr/lib/feather/disks replace " + ("sdb" if order == 1 else "sda"), seconds=300)
-            check(n.wait(lambda: s.status()["action"] == "recover" and s.status()["mode"] == "mirror", 60, 2), f"{what}: no way out: {s.status()} {alerts(n)}")
+            # On a quick computer it may be filled before "replace" has ended. Then the kernel has to say so: "ok" alone proves nothing here
+            filled = lambda: s.status()["missing"] == 0 and "md0: recover done" in n.sh("dmesg")
+            check(n.wait(lambda: s.status()["mode"] == "mirror" and (s.status()["action"] == "recover" or filled()), 60, 2),
+                  f"{what}: no way out: {s.status()} {alerts(n)} {n.sh('dmesg | grep md0 | tail; cat /proc/mdstat')}")
             n.kill()
     for d in disks:
         os.replace(d.path + ".before", d.path)
@@ -5976,7 +6380,8 @@ def ended_by_md(s, record=False, newer=False, slow=0):
     if record:
         record_writes(n, s.a, s.b)
     n.sh(RESCAN)
-    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 240 if slow else 60, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)}")
+    # The settings are stored before the disk is taken back, and the NAS may just be copying its own system
+    check(n.wait(lambda: "catching up ends here" in n.sh("dmesg"), 240 if slow else 180, 0.5), f"md had nothing to end, this test proves nothing: {alerts(n)} {n.sh('ps w | grep -v Child | tail -40; ls /sys/block; cat /proc/mdstat; dmesg | tail -40')}")
     if record:
         time.sleep(3)  # its next superblock is there as well
     n.kill()
@@ -6462,9 +6867,9 @@ def failed_disk(s):
     check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
     note("A disk stops working", alerts(n))
     check(n.wait(lambda: look() == [False, True], 120, 2), f"an open page does not show it: {shown} {n.sh('cat /run/feather/disks.json; dmesg | grep -v Child | tail -20')}")
-    # The guide's commands for a new beginning would make the NAS forget that. The disk gives only errors, so it does not look like one of ours
-    out = n.ssh(new_beginning(), seconds=150)
-    check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && echo there") == "there", f"a new beginning with a failed disk: {out}")
+    # The guide's commands for a new beginning would make the NAS forget that
+    out = n.ssh(new_beginning(), seconds=150) + n.err
+    check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && cat /run/feather/settings") == "loaded", f"a new beginning with a failed disk: {out}")
     note("A new beginning while a disk has failed", out)
     n.fault(1)  # after a restart it seems to work again
 
@@ -6492,12 +6897,13 @@ def failed_disk(s):
     s.up()
     check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
 
-    # It gives no answer at all any more, and the NAS has not noticed that yet: the list still calls it a member. The guide's commands
-    # for a new beginning must not erase anything then, and storing would wait for it
+    # It gives no answer at all any more, and the NAS has not noticed that yet: the list still calls it a member. Nothing may be forgotten then, and
+    # nobody waits for that disk
     n.fault(1, silent=True)
-    out = n.ssh(new_beginning(), seconds=200)
-    check("Nothing was done" in out and "does not answer" in out and n.alive() and "mode=mirror" in n.sh("cat /etc/feather/data.conf"), f"a new beginning with a dead disk: {out}")
-    note("A new beginning with a disk that does not answer", out)
+    began = time.time()
+    out = n.ssh(new_beginning(), seconds=200) + n.err
+    check("Nothing was done" in out and "does not answer" in out and n.alive() and n.sh("cat /run/feather/settings; sed -n 's/^mode=//p' /etc/feather/data.conf") == "loaded\nmirror", f"a new beginning with a dead disk: {out}")
+    note("A new beginning with a disk that does not answer", f"{out} ({time.time() - began:.0f} s, emulator)")
 
 
 def fail_second(s):
@@ -6528,7 +6934,7 @@ def begin_bad_disk(s):
     commands = new_beginning()
 
     def refused(what, before, word):
-        out = n.ssh(before + "\n" + commands, seconds=200)
+        out = n.ssh(before + "\n" + commands, seconds=200) + n.err
         check(out.startswith("as planned"), f"{what}: this proves nothing: {out}")
         check("Nothing was done" in out and word in out, f"{what}: {out}")
         check(n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/hostname && echo there") == "there", f"{what}: something was erased")

@@ -449,7 +449,7 @@ Open `http://feathernas.local`, or `http://` and the address of the NAS, and sig
 confirmed the start by SSH, the page asks for a login and the button now. It goes on with three things:
 
 1. **A name** for the NAS, and the look of the page. Later you open it with that name and `.local`.
-2. **The disks**: Safe (a mirror), Big or Separate. Then type `ERASE`. This takes up to two minutes. A mirror goes on
+2. **The disks**: Safe (a mirror), Big or Separate. Then type `ERASE`, or `ERASE MY FILES` if a featherNAS has used them before. This takes up to two minutes. A mirror goes on
    copying for some hours, and you can use it at once.
 3. **The first folder**, and who may use it.
 
@@ -560,12 +560,11 @@ This needs a system with your SSH key. Without one, delete folders and people on
 
 Before you begin:
 - **Take out every disk that is not in use**, above all one from an earlier featherNAS. Afterwards the NAS no longer knows which one it
-  was using. The page takes the first one that it finds, and offers to erase the other one.
+  was using, and the page takes the first one that it finds.
 - **Replace a disk that has stopped working first**, on the page Disks. The NAS forgets that as well, and would trust it again.
 
-**Never do this if the disks were set up as Separate.** The NAS would forget that there is a second disk with files. The page then finds only
-those of the first one, calls the other one unused, and offers to take it as a second copy: **that erases everything on it.** The page Disks says
-how your disks work. So does this, after `ssh root@$NAS`:
+**Not if the disks were set up as Separate.** "Keep my files" opens both of them again, but that has only been tried in the emulator. The page Disks
+says how your disks work. So does this, after `ssh root@$NAS`:
 
 ```sh
 grep '^mode=' /etc/feather/data.conf
@@ -577,47 +576,28 @@ grep '^mode=' /etc/feather/data.conf
 | `mode=separate` | **stop.** Copy all files of both disks to another computer first, and open some of them there. If you then want a new beginning, the files on the disks count as lost: choose "Erase them and start over" below, never "Keep my files" |
 | `mode=stripe` (Big) | nobody has tried it. Copy all files to another computer first, as for `separate` |
 
-The commands below make the NAS forget its login, name, fixed address, folders and people. The old settings do not come back. They erase no
-files. For safety they only do something if the disks are a mirror or a single disk, and every disk in the NAS is in use, has not failed, and
-answers. That takes half a minute. Otherwise they say `Nothing was done` and why:
+The commands below make the NAS forget its login, name, fixed address, folders, people and the SSH keys that were added later. A key that was built
+into the system stays. The old settings do not come back. They erase no files.
+For safety they do nothing unless the disks are a mirror or a single disk, and every disk in the NAS is in use, has not failed, and answers. That can take up to half a minute, and longer with a disk that is dying. Otherwise they say
+`Nothing was done` and why:
 
 ```sh
-mode=$(sed -n 's/^mode=//p' /etc/feather/data.conf)
-why=''
-names=$(/usr/lib/feather/bays all | sed 's/.* //' | sort)
-rm -f /run/answers
-for d in $names; do
-    ( (dd if=/dev/$d of=/dev/null bs=4096 count=1 iflag=direct && echo $d >> /run/answers) < /dev/null > /dev/null 2>&1 & )
-done
-sleep 30
-timeout 60 /usr/lib/feather/disks list > /run/disks.txt 2>&1 || why="A disk does not answer. Take it out, and begin again."
-[ "$names" = "$(sort /run/answers 2> /dev/null)" ] || why="A disk does not answer. Take it out, and begin again."
-listed=$(grep -o '"name":"sd[a-z]*"' /run/disks.txt | cut -d '"' -f 4 | sort)
-disks=$(grep -o '"state":"[a-z]*"[^}]*"failed":[0-9]*' /run/disks.txt)
-other=$(echo "$disks" | grep -v '"state":"member".*"failed":0$')
-if [ -n "$why" ]; then :
-elif [ "$mode" != mirror ] && [ "$mode" != single ]; then why="The disks are not a mirror or a single disk, but: ${mode:-not set up}."
-elif [ -z "$disks" ]; then why="No disk was found."
-elif [ -n "$other" ]; then why="A disk is not in use, or has stopped working. Take it out, or replace it first: $other"
-elif [ "$names" != "$listed" ]; then why="A disk did not answer when the NAS started. Take it out, and begin again."
-fi
-! grep -q faulty /sys/block/md0/md/dev-*/state 2> /dev/null || why="A disk has just stopped working. Take it out, or replace it first."
-if [ -z "$why" ]; then
-    rm -rf /etc/feather/* /etc/hostname /etc/ksmbd/ksmbd.conf /etc/ksmbd/ksmbdpwd.db /etc/ksmbd/ksmbd.subauth
-    /usr/lib/feather/settings save && reboot
+if grep -qE '^mode=(mirror|single)$' /etc/feather/data.conf; then
+    /usr/lib/feather/settings forget && reboot
 else
-    echo "Nothing was done. $why"
+    echo "Nothing was done. The disks are not a mirror or a single disk."
 fi
 ```
 
 **A disk that is dead** can also keep the page Disks and other commands waiting. Take it out first, the NAS can stay on. The page Disks says
 which one it is, and how the number on its label ends.
 
-If your files are safe elsewhere and you want it for another layout, give the lines with `rm` and `reboot` by themselves.
+If your files are safe elsewhere and you want it for another layout, give the line with `settings forget` by itself. `ssh` then warns about a new host key: the NAS has made a new one, so
+remove the old one as it says.
 
 After the restart the page begins with the login, as in step 10, but without the 15 minutes. At the disks it says that they already have your
 files. With a mirror or a single disk, "Keep my files" goes on with them. **"Erase them and start over" erases everything on both disks**, after
-you have typed `ERASE`.
+you have typed `ERASE MY FILES`.
 
 ## If an installed NAS no longer starts
 Wait half an hour first: the NAS tries both versions in turn, by itself. If that does not help, QTS is your way in. Connect the
