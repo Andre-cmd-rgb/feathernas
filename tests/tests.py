@@ -3824,6 +3824,8 @@ def downloads_lost(s):
     first, given = lies_at(w, t, s.b), {x for i, x in world.given if i == t.id}
     miss = next(x for x in range(5 << 20, len(t.data), 64 << 10) if not any(y in given for y in range(x, x + (64 << 10), 16 << 10)))
     n.fault(1, bad_write=[[first + miss // 512 + 16, 8]])
+    # The kernel tells about it only once, and somebody else is always quicker
+    n.sh(f"""(cd /srv/data/.feather/torrents/open/files/{t.id}; while :; do dd if=/dev/null of="$(ls)" conv=notrunc,fsync || echo "$?" >> /tmp/heard; sleep 0.1; done) > /dev/null 2>&1 < /dev/null &""")
     world.speed, world.limit = 0, None
     seen, end = [], time.time() + 90
     while time.time() < end:
@@ -3832,6 +3834,7 @@ def downloads_lost(s):
             seen.append([e["state"], e["error"]])
         check(e["state"] not in ("ready", "shared"), f"ready, and the disk has refused a part of it: {seen}")
         time.sleep(0.5)
+    check(n.ssh("cat /tmp/heard"), "nobody else has heard of it")
     check(any(x[0] == "problem" and "disk did not take it" in x[1] for x in seen), f"the page does not say it: {seen}")
     n.fault(1)
     n.ssh("reboot", seconds=30)
