@@ -69,6 +69,7 @@ jobs:
       browsers: ${{ steps.plan.outputs.browsers }}
       page: ${{ steps.plan.outputs.page }}
       long: ${{ steps.plan.outputs.long }}
+      waits: ${{ steps.plan.outputs.waits }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -480,7 +481,7 @@ jobs:
       JOB: apart
     steps: *emulator
 
-  # Before main: the tests that take more than ten minutes, in a run of their own. A new push ends this run, but not that one
+  # Before main: the tests that wait in real time or do one thing very often, in a run of their own. A new push ends this run, but not that one
   long:
     name: Start the long tests
     needs: [plan, build]
@@ -501,6 +502,14 @@ jobs:
         with:
           name: plan
           path: plan
+      # Before the statuses: by its name the long run finds the commits that wait for it, see status.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ needs.plan.outputs.waits == 'true' }}
+        with:
+          name: waits
+          path: plan/
+          overwrite: true
+          retention-days: 3
       - name: Start
         id: start
         env:

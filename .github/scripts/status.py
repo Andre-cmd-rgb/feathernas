@@ -12,8 +12,9 @@
 Env: COMMIT = the newest one of the branch: a pull request is tested as a merge, and nobody looks at that commit.
 GH_TOKEN (with "statuses: write", which runs for pull requests of others do not have; "start" needs "actions: write"),
 GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_API_URL, for a pull request GITHUB_HEAD_REF; in long.yml LONG = the run that has started it,
-and COMMIT is what was built there. The statuses go to the commit of that run, see waiting()
-Whatever goes wrong here is only printed, but for "start". It never makes a test red, and never green"""
+and its plan in plan/plan.json. Its own commit gets each result at once, others that wait for the same tests get theirs at the end:
+GitHub answers 1000 questions an hour, for all runs together
+What goes wrong while tests run is only printed. "start" and "finish" end with an error. It never makes a test red, and never green"""
 import glob
 import json
 import os
@@ -28,22 +29,31 @@ TOKEN = os.environ.pop("GH_TOKEN", "")
 REPO, RUN = (os.environ.get(k, "") for k in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
 SHA = os.environ.get("COMMIT") or os.environ.get("GITHUB_SHA", "")
 LONG = int(os.environ.get("LONG") or 0)
+if LONG:  # what is tested may be a merge. The plan says which commit people look at
+    with open("plan/plan.json", encoding="utf-8") as plan_file:
+        PLAN = json.load(plan_file)
+    SHA = PLAN["head"]
 API = f"{os.environ.get('GITHUB_API_URL', 'https://api.github.com')}/repos/{REPO}"
 PAGE = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{REPO}/actions/runs/"
-quiet = set()  # commits that do not wait for this run and never will
+PAUSE = 3  # seconds
+LAST = "Say how it ended"  # the last step in long.yml
 known = {}  # commit -> the red ones, as they were when this program asked first
 
 
-def ask(path, data=None):
+def ask(path, data=None, tries=3):
     if not (TOKEN and REPO):
         return None
     q = urllib.request.Request(API + path, data and json.dumps(data).encode(), {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {TOKEN}"})
-    try:
-        with urllib.request.urlopen(q, timeout=20) as r:
-            return json.loads(r.read() or b"{}")
-    except (OSError, ValueError) as e:
-        print(f"      GitHub, {path.split('?')[0]}: {e}", file=sys.stderr, flush=True)
-        return None
+    for left in reversed(range(tries)):
+        try:
+            with urllib.request.urlopen(q, timeout=20) as r:
+                return json.loads(r.read() or b"{}")
+        except (OSError, ValueError) as e:
+            print(f"      GitHub, {path.split('?')[0]}: {e}", file=sys.stderr, flush=True)
+            if not left or 400 <= getattr(e, "code", 500) < 500:  # that would be refused again
+                return None
+        time.sleep(PAUSE)
+    return None
 
 
 def statuses(commit):
@@ -57,55 +67,28 @@ def reds(commit):
 
 
 def say(commit, context, state, text, url=PAGE + RUN):
+    """-> did GitHub take it?"""
     text = " ".join(str(text).split())
-    if commit:
-        ask(f"/statuses/{commit}", {"state": state, "context": context, "description": text[:137] + "..." if len(text) > 140 else text, "target_url": url})
+    return bool(commit) and ask(f"/statuses/{commit}", {"state": state, "context": context, "description": text[:137] + "..." if len(text) > 140 else text, "target_url": url}) is not None
 
 
 def runs(workflow, count, more=""):
     return (ask(f"/actions/workflows/{workflow}/runs?per_page={count}{more}") or {}).get("workflow_runs", [])
 
 
-def waiting():
-    """For long.yml: commit -> tests that it expects from this run. Not only the one that has started it: a later one with the same input does not start them again"""
-    first = ask(f"/actions/runs/{LONG}")
-    out, over = {}, {}
-    # GitHub answers 1000 questions an hour, for all runs together. So a commit whose run is over is asked once
-    for r in ([first] if first else []) + [r for r in runs("image.yml", 50) if r["id"] > LONG and r["conclusion"] != "skipped"]:
-        if (r.get("head_repository") or {}).get("full_name", "").lower() == REPO.lower():
-            over[r["head_sha"]] = over.get(r["head_sha"], True) and r["status"] == "completed"
-    for commit in over.keys() - quiet:
-        answer = ask(f"/commits/{commit}/status?per_page=100")
-        if answer is None:
-            continue
-        names = {s["context"][5:] for s in answer["statuses"] if s["context"].startswith("long/") and s["state"] == "pending" and s["target_url"] == PAGE + RUN}
-        if names:
-            out[commit] = names
-        elif over[commit]:
-            quiet.add(commit)
-    return out
-
-
-def expecting(name):
-    """The commits that a result belongs to"""
-    return [commit for commit, names in waiting().items() if name in names] if LONG else [SHA]
-
-
 def red(name, why):
     why = why or "no reason given"
-    for commit in expecting(name):
-        say(commit, "red/" + name, "failure", why)
-        if LONG:
-            say(commit, "long/" + name, "failure", why)
+    say(SHA, "red/" + name, "failure", why)
+    if LONG:
+        say(SHA, "long/" + name, "failure", why)
 
 
 def passed(name):
     """If it was red in an earlier run of the same commit: that stays to be seen, but it is no failure any more"""
-    for commit in expecting(name):
-        if commit and name in reds(commit):
-            say(commit, "red/" + name, "success", "was red in an earlier run of this commit, passed in this one")
-        if LONG:
-            say(commit, "long/" + name, "success", "passed")
+    if SHA and name in reds(SHA):
+        say(SHA, "red/" + name, "success", "was red in an earlier run of this commit, passed in this one")
+    if LONG:
+        say(SHA, "long/" + name, "success", "passed")
 
 
 def before(branch):
@@ -128,20 +111,32 @@ def running():
     return [f"{n}:{k}:{r['html_url']}" for r in runs("long.yml", 40, "&event=workflow_dispatch") if r["status"] != "completed" for n, k in re.findall(r"(\w+) ([0-9a-f]{8})\b", r["display_title"])]
 
 
+def ends(url):
+    """Is this run of long tests over, or about to be? What asks for its results after it has begun with its last step may come too late"""
+    jobs = ask(f"/actions/runs/{url.rsplit('/', 1)[1]}/jobs")
+    steps = [s for j in jobs["jobs"] for s in j["steps"] if s["name"] == LAST] if jobs else []
+    return not jobs or any(j["status"] == "completed" for j in jobs["jobs"]) or any(s["status"] in ("in_progress", "completed") for s in steps)
+
+
 def start(plan):
     with open(plan, encoding="utf-8") as f:
         p = json.load(f)
+
+    def pending(n, text, url):
+        # Without this status the commit would look green, whatever comes out
+        if not say(SHA, "long/" + n, "pending", text, url):
+            sys.exit(f"GitHub does not take the status long/{n}")
     # Building took a while: perhaps the other run is over. It is told first that this commit waits too, and only then asked
     for n, u in p["long"].items():
         if u:
-            say(SHA, "long/" + n, "pending", "still running, since an earlier commit with the same input", u)
-    still = {x.split(":", 2)[2] for x in running()}
-    new, url = [n for n, u in p["long"].items() if u not in still], ""
+            pending(n, "still running, since an earlier commit with the same input", u)
+    over = {u for u in set(p["long"].values()) if not u or ends(u)}
+    new, url = [n for n, u in p["long"].items() if u in over], ""
     if new:
         name = title({n: p["keys"][n] for n in new})
         # A branch that is older than long.yml does not have it, main has. What is tested comes from p["commit"] in both cases
         for ref in (os.environ.get("GITHUB_HEAD_REF") or os.environ["GITHUB_REF_NAME"], "main"):
-            answer = ask("/actions/workflows/long.yml/dispatches", {"ref": ref, "return_run_details": True, "inputs": {"run": RUN, "commit": p["commit"], "title": name}})
+            answer = ask("/actions/workflows/long.yml/dispatches", {"ref": ref, "return_run_details": True, "inputs": {"run": RUN, "commit": p["commit"], "title": name}}, 1)
             if answer is not None:
                 break
         else:
@@ -155,19 +150,31 @@ def start(plan):
         if not url:
             sys.exit("the long tests were started, but their run is not to be found")
     for n in new:
-        say(SHA, "long/" + n, "pending", "still running", url)
+        pending(n, "still running", url)
     print("url=" + (url or next(iter(p["long"].values()), "")))
 
 
 def finish(folder):
     done = {}
     for path in glob.glob(os.path.join(folder, "**", "*.json"), recursive=True):
-        with open(path, encoding="utf-8") as f:
-            done.update({r["name"]: r for r in json.load(f)})
-    for commit, names in waiting().items():
-        for n in sorted(names):
-            r = done.get(n)
-            say(commit, "long/" + n, *(("error", "did not finish") if not r else ("success", "passed") if r["ok"] else ("failure", r["why"])))
+        try:
+            with open(path, encoding="utf-8") as f:
+                done.update({r["name"]: r for r in json.load(f)})
+        except ValueError as e:  # half a file, from a run that was ended
+            print(f"{path}: {e}", file=sys.stderr)
+    time.sleep(PAUSE * 5)  # until GitHub tells the others that this step has begun, see ends()
+    # Later commits with the same input wait too. Their runs have put aside an artifact "waits"
+    others = ask("/actions/artifacts?name=waits&per_page=100")
+    unsure = [] if others else ["others that wait for this run"]
+    for commit in {SHA, *(a["workflow_run"]["head_sha"] for a in (others or {"artifacts": []})["artifacts"] if a["created_at"] >= PLAN["time"])}:
+        answer = ask(f"/commits/{commit}/status?per_page=100")
+        # Also what is red: somebody may have run this run again
+        names = {s["context"][5:] for s in (answer or {"statuses": []})["statuses"] if s["context"].startswith("long/") and s["state"] != "success" and s["target_url"] == PAGE + RUN}
+        said = [say(commit, "long/" + n, *(("error", "did not finish") if n not in done else ("success", "passed") if done[n]["ok"] else ("failure", done[n]["why"]))) for n in sorted(names)]
+        if answer is None or not all(said):
+            unsure.append(commit)
+    if unsure:
+        sys.exit(f"these do not have all results: {' '.join(unsure)}. Run this job again")
 
 
 if __name__ == "__main__":

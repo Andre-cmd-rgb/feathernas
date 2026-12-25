@@ -1,5 +1,6 @@
-# Emulator tests that take more than ten minutes, with the image that a run of image.yml has built. That run starts this one, on try/
-# branches and for pull requests from this repository. A new push does not end it: its results are for that input and count for every later commit with the same.
+# Emulator tests that wait in real time or do one thing very often, with the image that a run of image.yml has built. That run
+# starts this one, on try/ branches and for pull requests from this repository. A new push does not end it: its results are for that
+# input and count for every later commit with the same.
 # Each test is a status long/TEST on the commit until it is through. See status.py. Has no secrets and publishes nothing.
 name: Long tests
 run-name: ${{ inputs.title }}
@@ -92,7 +93,7 @@ jobs:
           name: tested-long
           path: result/
           retention-days: 14
-      - name: Say how it ended
+      - name: Say how it ended # status.py knows this name
         if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
