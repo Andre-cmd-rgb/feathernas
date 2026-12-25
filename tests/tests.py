@@ -3362,6 +3362,9 @@ def moving(s):
     near = n.near
     home, other, pc = ("10.0.2.15", "10.0.2.77"), ("192.168.77.20", "192.168.77.9"), ("169.254.100.100", "169.254.7.7")
     check(near.who_has(*home) and not_found(near, *home) == [], "not even found before the move")
+    # Nobody can log in there, so the NAS writes down its way out. Not in the first second, while the script is still at it
+    n.sh("(while sleep 1; do has=$now; now=$(ip -4 -o addr show dev eth0 | grep -c 192.168.77.20); [ \"$has$now\" != 11 ] || "
+         "echo $(ip route show default), $(cat /etc/resolv.conf); done > /tmp/way) > /dev/null 2>&1 < /dev/null &")
     router = emu.Router(other[0], "192.168.77.1")
     note("Into another network while the old lease still runs", arrives(n, *other, replug(n, [router])))
     check(not near.who_has(*home), "the address of the old network is still there")
@@ -3376,9 +3379,10 @@ def moving(s):
     note("Back into the first network", arrives(n, *home, replug(n, [], qemu=True)))
     check(not near.who_has(*other), "the address of the second network is still there")
     check(n.reachable(60), "no login after all the moves")
-    # The way out leads through the router of this network, and the clock asks there
-    check("via 10.0.2.2" in n.sh("ip route show default") and n.sh("ip route show default | wc -l") == "1", "default route: " + n.sh("ip route"))
-    check("10.0.2.3" in n.sh("cat /etc/resolv.conf"), "DNS: " + n.sh("cat /etc/resolv.conf"))
+    # In the other network the way out led through its router. QEMU's own router names none, so nothing of the old one may be left
+    check(n.sh("sort -u /tmp/way") == "default via 192.168.77.1 dev eth0, nameserver 192.168.77.1", "in the other network: " + n.sh("sort -u /tmp/way"))
+    left = n.sh("ip route show default; cat /etc/resolv.conf")
+    check("192.168.77" not in left, f"left from the other network: {left}")
 
 
 @test("Straight at a PC without any lease: a flickering cable does not take the address away")
