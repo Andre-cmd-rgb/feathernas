@@ -39,3 +39,4 @@ if [ -z "${SKIP_BUILD:-}" ]; then
 fi
 only=$(IFS='|'; echo "$*")
 exec python3 "$here/tests.py" "$image" --work "$WORK/tests" --report "$OUT/report.md" --only "$only"
+# Trial only: a change that has nothing to do with the page
