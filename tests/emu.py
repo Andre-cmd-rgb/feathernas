@@ -605,9 +605,13 @@ class Nas:
 
     def install_flash(self, one, two=None):
         """Our system is in the flash memory, twice. The settings of our system stay as they are"""
+        self.burn(0, self.installed(one, two))
+
+    def installed(self, one, two=None):
+        """The chip as it is after install_flash()"""
         chip = bytearray(mkflash.build(self.chip(0, mkflash.ENV) + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.chip(mkflash.ENV + mkflash.BLOCK, mkflash.SIZE - mkflash.ENV - mkflash.BLOCK), one, two))
         chip[mkflash.SETTINGS:mkflash.CHOICE] = self.chip(mkflash.SETTINGS, mkflash.CHOICE - mkflash.SETTINGS)
-        self.burn(0, bytes(chip))
+        return bytes(chip)
 
     def flash_settings(self):
         """[(number, mark, files)] in the flash memory, the newest last"""

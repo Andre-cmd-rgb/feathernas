@@ -176,14 +176,14 @@ TESTS = {
     "downloads": (810, "parts files web network shares"),
     "downloads_cut": (600, "parts files web network shares disks"),
     "downloads_lost": (500, "parts files web network shares disks watch"),
-    "downloads_twice": (800, "parts files web network shares disks"),
+    "downloads_twice": (500, "parts files web network shares disks", 2),
     "downloads_full": (450, "parts files web network shares disks"),
     "downloads_disk": (640, "parts files web network shares disks watch"),
     "downloads_many": (630, "parts files web network shares"),
     "update_between": (340, "boot settings update shares"),
-    "flash_copies": (560, "boot settings update start web"),
+    "flash_copies": (400, "boot settings update start web", 3),
     "flash_cuts": (420, "boot settings update start"),
-    "flash_setup": (1500, "boot disks settings start web"),
+    "flash_setup": (800, "boot disks settings start web", 2),
     "flash_broken": (900, "boot disks settings start web"),
     "flash_setup_cuts": (1200, "boot disks settings start"),
     "flash_later_cuts": (1300, "boot disks settings start", 2),
@@ -215,7 +215,7 @@ TESTS = {
     "parted_disk": (539, "boot disks watch settings shares"),
     "partner_notes": (520, "boot disks watch settings", 4),
     "dying_disk": (700, "boot disks watch settings shares"),
-    "unreadable_alone": (1050, "boot disks watch settings shares"),
+    "unreadable_alone": (500, "boot disks watch settings shares", 3),
     "refused_once": (500, "boot disks watch settings shares"),
     "only_on_partner": (600, "boot disks watch settings shares", 3),
     "only_on_partner_cut": (520, "boot disks watch settings shares", 3),
@@ -309,6 +309,7 @@ def test_of(unit):
 LANES = 6
 LANES_X86 = 4
 LANES_OLD = 3
+LONG = 600  # seconds: such a test comes first when the processor has too much to do
 
 
 def lanes():
@@ -685,11 +686,15 @@ def run(p, job, image, work, out):
             shutil.copy(os.path.join(keyfolder, k), d)
         return d
 
+    def behind(name):
+        """The whole run waits for the longest ones, so the others leave them the processor"""
+        return ["nice", "-n", "5"] if p["seconds"].get(name, LONG) < LONG and shutil.which("nice") else []
+
     def program(name, *more, minutes=LIMIT):
         """-> exit code, output. A program that hangs gets a signal and says in which line it is"""
         d, log = folder(name), os.path.join(out, name + ".txt")
         with open(log, "wb") as f:
-            q = subprocess.Popen([sys.executable, "-u", "-X", "faulthandler", CODE, image, "--work", d, *more], stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+            q = subprocess.Popen([*behind(name), sys.executable, "-u", "-X", "faulthandler", CODE, image, "--work", d, *more], stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 code = q.wait(minutes * 60)
             except subprocess.TimeoutExpired:
