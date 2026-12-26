@@ -2,7 +2,8 @@
 //! `feather.conf` describes the machine: `/usr/share/feather/feather.conf` comes with the image, and
 //! `/etc/feather/feather.conf` can change single lines of it. `/etc/feather/network` belongs to the
 //! web page.
-//! `/etc/feather/look` is a single word: the look of the page, see `look`. The same with `/etc/feather/usb`, see `usb`.
+//! `/etc/feather/look` is a single word: the look of the page, see `look`. The same with `/etc/feather/usb`, see `usb`, and
+//! `/etc/feather/signing`, see `signing`.
 
 use crate::Res;
 use std::net::Ipv4Addr;
@@ -23,6 +24,14 @@ pub const USB: [&str; 2] = ["plugged", "button"];
 
 pub fn usb(stored: Option<&str>) -> &'static str {
     USB.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&USB[0])
+}
+
+/// Which transfers of the file server have a signature: all, or only those of a device that asks for it. The first one is the standard,
+/// and it also counts if the file says something else. The script `name` reads the same file
+pub const SIGNING: [&str; 2] = ["always", "asked"];
+
+pub fn signing(stored: Option<&str>) -> &'static str {
+    SIGNING.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&SIGNING[0])
 }
 
 fn lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
@@ -156,6 +165,13 @@ mod tests {
     #[test]
     fn usb_sticks() {
         assert_eq!((usb(None), usb(Some("button\n")), usb(Some("never"))), ("plugged", "button", "plugged"));
+    }
+
+    #[test]
+    fn signatures() {
+        for (stored, counts) in [(None, "always"), (Some("asked\n"), "asked"), (Some("always\n"), "always"), (Some(""), "always"), (Some("off"), "always"), (Some("asked always"), "always")] {
+            assert_eq!(signing(stored), counts, "{stored:?}");
+        }
     }
 
     #[test]

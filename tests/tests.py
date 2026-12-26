@@ -2975,7 +2975,7 @@ def small_files(s):
     check(mine == theirs, "content differs")
 
 
-@test("Speed switches of the kernel: off after a start, and every copy is right with each one and with all of them")
+@test("Speed switches of the kernel: every copy is right with each one and with all of them")
 def speed_switches(s):
     n = s.mirror()
     p = "/sys/module/ksmbd/parameters/"
@@ -2983,8 +2983,10 @@ def speed_switches(s):
     there = [k for k in wish if n.ssh(f"[ -e {p}{k} ] && echo yes") == "yes"]
     note("Speed switches in this kernel", ", ".join(there) or "none")
     off = {k: "N" if wish[k] == "Y" else "0" for k in there}
+    # What the real NAS has shown to be right and faster is on, see /etc/sv/ksmbd/run
+    start = {k: "Y" if k in ("direct_write_signed", "read_pages") else off[k] for k in there}
     for k in there:
-        check(n.sh(f"cat {p}{k}") == off[k], f"{k} is on after a start, but no NAS has shown yet that it is right and faster")
+        check(n.sh(f"cat {p}{k}") == start[k], f"{k} after a start: {n.sh(f'cat {p}{k}')}")
     src, back = os.path.join(n.work, "src.bin"), os.path.join(n.work, "back.bin")
     # Not a multiple of anything: the last piece of a file takes other ways than the rest
     want = rnd_file(src, (20 << 20) + 777, 11)
@@ -3004,8 +3006,58 @@ def speed_switches(s):
                 check(n.sh("sha256sum /srv/data/Files/fast.bin").startswith(want), f"{what}: content on the disk differs")
     finally:
         for k in there:
-            n.ssh(f"echo {off[k]} > {p}{k}")
+            n.ssh(f"echo {start[k]} > {p}{k}")
     check(n.sh("dmesg | grep -ciE 'bad smb2 signature|wrong signature' || true") == "0", "signatures that do not fit, see dmesg")
+
+
+def raw_smb(n, what):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "smb_raw.py"), str(n.ports[445]), f"nas%{PW}", "Files", what],
+                       capture_output=True, text=True, timeout=120 * emu.SLOW)
+    check(r.returncode == 0, f"smb_raw.py {what}: {r.stderr[-600:]}")
+    return json.loads(r.stdout)
+
+
+@test("Signatures: on all transfers, until the owner says that only who asks for them gets them")
+def signing_choice(s):
+    n = s.mirror()
+    b = owner(n)
+    denied = 0xc0000022
+    said = lambda: n.sh("sed -n 's/^\\tserver signing = //p' /etc/ksmbd/ksmbd.conf")
+    shares = n.sh("grep -A9 '^\\[Files\\]' /etc/ksmbd/ksmbd.conf")
+    src, back = os.path.join(n.work, "src.bin"), os.path.join(n.work, "back.bin")
+    want = rnd_file(src, (6 << 20) + 5, 12)
+
+    def choose(which):
+        code, j = b.ask("/api/do", [("a", "signing"), ("a", which)])
+        check(code == 200 and j.get("ok"), f"signing {which}: {code} {j}")
+        check(n.wait(lambda: b.ask("/api/state")[1]["conf"].get("signing") == which, 20), "the page does not know it")
+
+    def copies(what):
+        for prot in ("sign", "off"):
+            if os.path.exists(back):
+                os.remove(back)
+            out = n.smb("put src.bin signing.bin; get signing.bin back.bin", protection=prot)
+            check(n.code == 0 and sha(back) == want, f"{what}, a client that says {prot}: {out}")
+
+    check(said() == "mandatory" and b.ask("/api/state")[1]["conf"].get("signing") == "always", "signatures are not the standard")
+    check(raw_smb(n, "signing")["unsigned"] == denied, "a request without a signature must be refused")
+    try:
+        choose("asked")
+        check(said() == "auto", f"in ksmbd.conf: {said()}")
+        r = raw_smb(n, "signing")
+        check(denied not in r.values(), f"a client that does not ask for signatures still needs them: {r}")
+        copies("asked")
+        # The next start writes the image's part of the file anew
+        n.sh("/usr/lib/feather/name config")
+        check(said() == "auto" and n.sh("grep -A9 '^\\[Files\\]' /etc/ksmbd/ksmbd.conf") == shares, "the choice or the folders are gone after a start")
+        # Anything that is not exactly the word means signatures
+        n.sh("echo maybe > /etc/feather/signing; /usr/lib/feather/name config")
+        check(said() == "mandatory", f"with a damaged setting: {said()}")
+    finally:
+        choose("always")
+    check(said() == "mandatory", f"in ksmbd.conf: {said()}")
+    check(raw_smb(n, "signing")["unsigned"] == denied, "signatures are back on, and a request without one was accepted")
+    copies("always")
 
 
 @test("Ports from outside: local network and foreign addresses")
@@ -3139,12 +3191,7 @@ def hostile(s):
 def server_limits(s):
     n = s.mirror()
     near = n.near
-
-    def raw(what):
-        r = subprocess.run([sys.executable, os.path.join(HERE, "smb_raw.py"), str(n.ports[445]), f"nas%{PW}", "Files", what],
-                           capture_output=True, text=True, timeout=120 * emu.SLOW)
-        check(r.returncode == 0, f"smb_raw.py {what}: {r.stderr[-600:]}")
-        return json.loads(r.stdout)
+    raw = lambda what: raw_smb(n, what)
     r = raw("signing")
     check(r["unsigned"] == 0xc0000022 and r["signed"] != r["unsigned"], f"a request without a signature must be refused: {r}")
     for user in ("%", "nobody%x", "guest%"):

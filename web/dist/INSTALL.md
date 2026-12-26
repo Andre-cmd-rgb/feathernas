@@ -34,6 +34,7 @@ Start order does not matter. Without `ctl` the page says that the NAS is startin
 | `/etc/feather/network.wanted` | an address that was chosen but not tried yet. `/etc/feather/network` changes only when the trial starts |
 | `/etc/feather/mirror-checked` | time of the last mirror comparison. What it has found is in `mirror-check`, from the script `watch` |
 | `/etc/feather/look` | the look of the page |
+| `/etc/feather/signing` | `asked`: only a device that asks for signatures gets them. Anything else: all transfers have one |
 | `/etc/feather/people` | the number of each person, for folders with rules of their own |
 | `/etc/feather/claimed` | only while the first login is new, see INTERFACES.md |
 | `/etc/feather/clock-steady` | since when the clock has run evenly. The recycle bins need it |

@@ -55,6 +55,17 @@ SMB 3 with signing. Windows 8 and later have it.
 | an error when saving, after the PC was away | somebody else may have changed the file meanwhile. Save yours under another name |
 | a second person at the same PC | Windows uses one login for each NAS at a time. Sign out of Windows first |
 
+### Faster copies
+Every copy is signed, so that nobody in your network can change files on their way. The chip that makes the signatures is the slowest part of a
+copy. If you trust everybody in your network, you can do without:
+
+1. On the page of the NAS: Settings, "Sign copies", "Only if the device asks for it".
+2. Windows 11 asks for it by itself. On each PC that shall be faster, open the Terminal as administrator and enter
+   `Set-SmbClientConfiguration -RequireSecuritySignature $false`. The page shows the line and copies it. It counts for every server that this PC
+   opens, also in other networks. With `$true` instead, everything is as before.
+
+What you gain is in the [measurements](measurements.md), what you give up in [SECURITY.md](../SECURITY.md).
+
 ## People and folders
 **Folders** has the shared folders: "Add a folder", and "Who can use it" beside a folder that you select. **People** is the list of everybody: "Add a person",
 or press somebody to see the account and what this person may do in each folder. Up to 32 people and 64 shared folders.

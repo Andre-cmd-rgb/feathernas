@@ -52,6 +52,7 @@ struct Inner {
     host: String,
     look: String,
     usb: String,
+    signing: String,
     net: Net,
     /// `mirror`, `stripe`, `separate`, `single`, or empty before the setup
     mode: &'static str,
@@ -191,6 +192,7 @@ impl Demo {
                 host: if fresh { "feathernas" } else { "nas" }.into(),
                 look: settings::LOOK.into(),
                 usb: settings::USB[0].into(),
+                signing: settings::SIGNING[0].into(),
                 net: Net::Auto,
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
@@ -427,6 +429,7 @@ impl Demo {
                 "name": Json::str(&i.host),
                 "look": Json::str(&i.look),
                 "usb": Json::str(&i.usb),
+                "signing": Json::str(&i.signing),
                 "network": i.net.words().map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
                 "sharing": Json::Bool(true),
                 "bad_line": Json::Null,
@@ -628,6 +631,10 @@ impl Demo {
             }
             Cmd::UsbWhen { when } => {
                 i.usb = when.clone();
+                ok
+            }
+            Cmd::Signing { which } => {
+                i.signing = which.clone();
                 ok
             }
             Cmd::UsbCopy => work(

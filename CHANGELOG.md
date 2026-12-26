@@ -3,6 +3,13 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
+## Unreleased
+
+- **Faster copies.** Less work for the processor, more memory kept free for the network, and fewer interruptions. The numbers are in the
+  [measurements](docs/measurements.md).
+- **Sign copies, or not:** Settings, "Sign copies". Signatures stay on. Whoever switches them off gets much faster copies, and gives up that nobody in
+  the network can change files on their way. The page says what else a PC with Windows 11 needs. [More](docs/guide.md#faster-copies).
+
 ## v1.0.0
 The first version that is published. The number says that everything which a simple file server needs is there. It does not say that it
 is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy of your files somewhere else.

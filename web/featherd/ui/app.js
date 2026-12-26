@@ -204,7 +204,7 @@ function copySign(text, id, name = 'Copy ' + text) {
   let t;
   const b = button(pic('copy'), async () => {
     const ok = await copy(text, b);
-    if (!ok) return say('Copying did not work. The address is ' + text, 'warn', true);
+    if (!ok) return say('Copying did not work. This was meant: ' + text, 'warn', true);
     speak('Copied');
     b.classList.add('done');
     fill(b, pic('check'));
@@ -2497,7 +2497,8 @@ function settings() {
 
     section('Network',
       entry('tag', 'name', 'Name of the NAS', '', host(), changeName),
-      c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress)),
+      c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress),
+      c.signing && entry('shield', 'signing', 'Sign copies', 'So that nobody changes files on their way', signingNow()[3], changeSigning)),
 
     section('USB sticks',
       entry('usb', 'usb-when', 'Copy a stick to the NAS', 'Only what is new on it', usbNow()[3], changeUsb)),
@@ -2541,6 +2542,20 @@ const changeUsb = () => dialog('Copy a USB stick', shut => {
   return form(h('div', { class: 'body' }, choices('usb-when', 'When a stick is copied', USB.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), when, v => { when = v; }),
     h('p', { class: 'soft gap' }, 'The copies are in the folder “USB copies”. Only you can open it until you give it to others. The button also works if sticks are copied by themselves. What was changed or deleted on the stick stays on the NAS.')),
   windowFoot(shut, submit('Save')), () => apply(shut, '', [['usb', 'when', when]]));
+}, 'input:checked');
+
+const SIGNING = [['always', 'Always', 'Nobody in your network can change files on their way, or act as you.', 'Always'],
+  ['asked', 'Only if the device asks for it', 'Faster. But somebody who is already in your network could change files on their way, or act as you on the NAS.', 'If asked']];
+const signingNow = () => SIGNING.find(x => x[0] === conf?.conf?.signing) || SIGNING[0];
+const changeSigning = () => dialog('Sign copies', shut => {
+  let which = signingNow()[0];
+  const more = h('div', { class: 'gap', id: 'signing-pc' }, h('p', { class: 'soft' }, 'Windows 11 asks for it by itself. To change that on a PC, open the Terminal as administrator and enter this. It counts for every server that this PC opens.'),
+    addr('Set-SmbClientConfiguration -RequireSecuritySignature $false'));
+  const show = () => { more.hidden = which !== 'asked'; };
+  show();
+  return form(h('div', { class: 'body' }, choices('signing', 'When copies are signed', SIGNING.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), which, v => { which = v; show(); }),
+    more, h('p', { class: 'soft gap' }, 'File sharing restarts. Copies that are running stop.')),
+  windowFoot(shut, submit('Save')), () => which === signingNow()[0] ? shut() : apply(shut, '', [['signing', which]]));
 }, 'input:checked');
 
 const changeName = () => dialog('Change the name', shut => {

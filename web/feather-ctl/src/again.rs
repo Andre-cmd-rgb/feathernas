@@ -25,8 +25,8 @@ const NOTE: &str = "/etc/feather/notes/start-over";
 const UNKNOWN: &str = "The first login was deleted, but accounts and access to the folders were not put back, because nothing is known from before it. Please look at both.";
 const NOT_DONE: &str = "The login was deleted, but not everything that was made with it could be taken back. Restart the NAS, then choose your login: it tries once more.";
 /// What is put back. The network comes last, see `put_back`
-const KEPT: [&str; 11] =
-    [ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, ops::USB, SWITCH, WAY, vpn::CONF, ops::WANTED, ops::NET];
+const KEPT: [&str; 12] =
+    [ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, ops::USB, ops::SIGNING, SWITCH, WAY, vpn::CONF, ops::WANTED, ops::NET];
 /// Downloads: whether they are on, which way they go, and the file of the VPN. They change only while their service has ended
 const SWITCH: &str = feather_common::torrents::CONF;
 const WAY: &str = feather_common::torrents::NETWORK;

@@ -8,6 +8,11 @@ mountpoint -q /srv/data || { sleep 3; exit; }
 set_param() { [ ! -e "/sys/module/$1" ] || echo "$2" > "/sys/module/$1"; }
 set_param ksmbd/parameters/recv_batch 0
 set_param marvell_cesa/parameters/tdma_outstanding_reads Y # a little faster
+# Measured there on 26 Dec 2026, see docs/measurements.md: less work for the processor, so copies are faster
+set_param ksmbd/parameters/direct_write_signed Y
+set_param ksmbd/parameters/read_pages Y
+set_param mv643xx_eth/parameters/rx_build_skb Y
+set_param marvell_cesa/parameters/cmac_keep_desc Y
 # In a loop most tries are quiet at first, see "finish". One that gives up again is gone by then, and one that works can speak later.
 # With another ksmbd.conf than at the last one that was not quiet, there may be something new to say. No times: the clock can jump
 again=/run/feather/ksmbd.again told=/run/feather/ksmbd.told

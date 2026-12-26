@@ -142,6 +142,7 @@ TESTS = {
     "small_files": (15, "shares"),
     "server_limits": (44, "shares"),
     "speed_switches": (90, "shares"),
+    "signing_choice": (60, "shares web"),
     "ports": (76, "network shares web"),
     "names": (5, "network web"),
     "hostile": (81, "network shares web"),
