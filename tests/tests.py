@@ -7962,10 +7962,18 @@ def bad_spots(s):
 def hung_server(s):
     n = s.mirror()
     check(n.smb("ls") and n.code == 0, "login")
+    # It only needs longer, for example because the disks are busy: the right password works, and a wrong one is still wrong
+    for password, answer in ((PW, ""), ("wrong", "NT_STATUS_LOGON_FAILURE")):
+        t = time.time()
+        n.sh("kill -STOP $(pidof ksmbd.mountd); (sleep 5; kill -CONT $(pidof ksmbd.mountd)) > /dev/null 2>&1 < /dev/null &")
+        out = n.smb("ls", user=f"nas%{password}")
+        check(time.time() - t > 4, f"the login did not have to wait: this proves nothing: {out}")
+        check(answer in out and (n.code == 0) == (not answer), f"a login that has to wait: {out}")
     t = time.time()
     n.sh("kill -STOP $(pidof ksmbd.mountd)")
     out = n.smb("ls")
     check(n.code != 0, "the program is not needed for a login? Then this test proves nothing")
+    check("LOGON_FAILURE" not in out and "INSUFFICIENT_RESOURCES" in out, f"nobody has looked at the password, but it is called wrong: {out}")
     check(n.wait(lambda: n.smb("ls") and n.code == 0, 180, 3), f"it was not started again: {n.smb('ls')} {alerts(n)} {n.sh('ps | grep ksmbd; dmesg | tail -20')}")
     # When the first process is killed, Linux wakes the second one for a moment, and it may answer this login. Then both are new
     check(n.wait(lambda: len(n.ssh("pidof ksmbd.mountd").split()) == 2, 60, 2), f"the one that hangs is still there: {n.sh('ps | grep ksmbd')}")
