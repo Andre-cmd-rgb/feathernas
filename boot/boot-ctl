@@ -499,6 +499,7 @@ good() { # [first]
 		die "first start on this NAS. Say \"$0 good first\" by hand within 15 minutes, or it goes back to QTS"
 	fi
 	local o d n case=normal back=off done= bad= most
+	# shellcheck disable=SC2046 # three words, or none
 	set -- $(ahead)
 	if [ $# = 3 ]; then
 		info_put "$1" "$2" 1 "$3"
