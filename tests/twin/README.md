@@ -38,6 +38,10 @@ kernel of the twin believes that its processor counts eight times slower than it
 those of timers, of the disks' time limits and of the date. `twin.py` does the same with the clock of the tests, and `build.sh` with the
 watchdog, a card of the emulator. A program on the twin has eight times less processor time in each of its seconds.
 
+If the computer stands still for one second, eight are over for the NAS, and a time limit of ten is missed without any fault. So what is red runs a
+second time on the same computer, with a clock that is only three times faster. What is red then as well is red. The report names each test that needed
+two tries, and why.
+
 ## What a test has to know
 The same tests run on both, so a test may only use what both have:
 - `time.time()`, `time.sleep()` and `Event.wait()` follow the clock of the NAS. A time limit of `subprocess`, a socket or `urlopen()` is real
