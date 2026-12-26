@@ -11653,6 +11653,10 @@ def usb_pick_ends(s):
         wrong = [k for k, v in got.items() if want.get(k) != v]
         check(not wrong, f"{what}: not whole, or not from the stick: {wrong[:5]}")
         return len(got)
+
+    def slow():
+        """From now on it copies like from a very slow stick, so that it is not at the end before something else has happened. Ends with the copy"""
+        n.sh("p=$(pgrep -f '^/usr/lib/feather/feather-tool pick'); (while kill -STOP $p && sleep 1 && kill -CONT $p && sleep 0.1; do :; done > /dev/null 2>&1 < /dev/null &)")
     if s.case("pulled out"):
         b, at, place, into = fresh("Pulled")
         check(file_page(b, "list", place)[0].get("ok"), "the page has it open as well")
@@ -11718,6 +11722,7 @@ def usb_pick_ends(s):
         check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
         hold_pick(n, 0.3)
         if how == "a restart":
+            slow()
             check(n.reboot(120) == "reset", "the copy holds up the restart")
         else:
             n.kill()
@@ -11738,6 +11743,7 @@ def usb_pick_ends(s):
         b, at, place, into = fresh("Service")
         check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
         hold_pick(n, 0.2)
+        slow()
         n.sh("kill -9 $(cat /etc/sv/ctl/supervise/pid)")
         # Nobody could see or cancel it any more, so it ends as well
         left = lambda: usb_open(n) or n.ssh("pgrep -f '^/usr/lib/feather/feather-tool pick'; ls /run/feather/pick.list 2>/dev/null").strip()
