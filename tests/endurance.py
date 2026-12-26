@@ -254,8 +254,10 @@ def renewed(life, r):
     n.sh(f"/usr/lib/feather/disks replace {name}", seconds=1800)  # as long as the page waits: the new disk gets the system first
     life.whole_again("with a new disk", 1500)
     # These disks are so small that they are the same before the new one has its copy of the system. On the NAS that takes hours, not a minute
-    # It reads two images from each disk, and here all the time somebody copies: that has taken three minutes
-    check(n.wait(lambda: name in n.sh("/usr/lib/feather/boot-ctl armed", seconds=400), 600, 3), f"the new disk cannot start the NAS: {n.sh('/usr/lib/feather/boot-ctl armed; dmesg | tail -20', seconds=400)}")
+    # First only a look at the markers, the last thing that it gets. "armed" reads two images from each disk, and here all the time somebody copies: that has taken three minutes
+    marks = "for i in a b; do dd if=/dev/%s bs=512 skip=$((%d + $(sed -n \"s/^FLAG_$i=//p\" /usr/lib/feather/layout.conf))) count=1 2> /dev/null | head -c 4; done" % (name, emu.L["AREA_LBA"])
+    n.wait(lambda: "FN1+" in n.sh(marks), 600, 5)
+    check(name in n.sh("/usr/lib/feather/boot-ctl armed", seconds=400), f"the new disk cannot start the NAS: {n.sh('/usr/lib/feather/boot-ctl armed; dmesg | tail -20', seconds=400)}")
     both = list(life.disks)
     life.end_somehow(r, "the new disk alone", [d if i == bay else None for i, d in enumerate(both)])
     life.all_there()
