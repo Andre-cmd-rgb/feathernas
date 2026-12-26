@@ -99,14 +99,35 @@ def sha(path):
 
 
 class Suite:
-    def __init__(self, image, work, prepared=None):
-        self.image, self.work, self.prepared = image, work, prepared
+    def __init__(self, image, work, prepared=None, part=(1, 1)):
+        self.image, self.work, self.prepared, self.part = image, work, prepared, part
+        self.asked, self.did = [], []
         os.makedirs(work, exist_ok=True)
         self.key = os.path.join(work, "id")
         if not os.path.exists(self.key):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.key], check=True)
         self.pub = open(self.key + ".pub", "rb").read()
         self.nas = None
+
+    # A long test does things one after the other that do not need each other. On GitHub each part of it runs by itself (--part 2/3), with its
+    # share of these cases, on whichever computer. Every part names all cases and those that it has tried, and emulator-tests.py takes the
+    # test for passed only if all parts know the same ones and each was tried
+    def case(self, name):
+        """Is this one ours?"""
+        if name in self.asked:
+            raise ValueError(f"two cases are called {name}")
+        self.asked.append(name)
+        ours = (len(self.asked) - 1) % self.part[1] == self.part[0] - 1
+        if ours:
+            self.did.append(name)
+        return ours
+
+    def cases(self, all_, name=str):
+        """Those of a list that are ours. name: what one of them is called"""
+        ours = [x for x in all_ if self.case(name(x))]
+        for x in ours:
+            print(f"      case: {name(x)}", flush=True)
+            yield x
 
     def fresh(self, name, **k):
         if self.nas:
@@ -503,17 +524,16 @@ def restart_twice(s):
         if got == "QTS":
             check(n.start(disks=[a, b], extra=quiet) == "a", f"{why}: the start after QTS must be ours")
         s.up()
-    early(lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request")
-    early(lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request")
-    early(n.kill, "a", "power cut")
-    early(lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue")
 
     def broken():
         n.sh(ruin("/usr/bin/featherd", "web"))
         check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 125, 200, 5), "time")
         check("healthy" not in n.sh("ls /run/feather || true").split(), "healthy without a web page")
         n.reboot()
-    early(broken, "a", "a start whose page stays dead for two minutes")
+    for case in s.cases(((lambda: check(n.reboot() == "reset", "no restart"), "a", "restart on request"), (lambda: (n.ssh("poweroff"), n.ended()), "a", "power-off on request"),
+                         (n.kill, "a", "power cut"), (lambda: (n.sh("/usr/lib/feather/rescue-once"), n.reboot()), "QTS", "rescue"),
+                         (broken, "a", "a start whose page stays dead for two minutes")), lambda x: x[2]):
+        early(*case)
     n.kill()
     check(n.start(disks=[None, None], extra=quiet) == "QTS", "without disks QTS must come: it is the way in for the owner")
 
@@ -960,25 +980,29 @@ def many_files(s):
         check(m, f"the file helper: {out}")
         return [int(x) for x in m.groups()]
     here = lambda: int(n.sh(f"ls '{base}/Many' 2> /dev/null | wc -l", seconds=600))  # a computer with other tests on it takes minutes to sort them
+    many, wide = s.case("put into the bin and taken back, twice"), s.case("too many folders")
     pid, _, _, soft, hard = helper()
     check(soft == hard == 64 << 20, f"limit of the file helper: {soft} {hard}")
-    # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
-    n.sh(f"cd '{base}' && mkdir -p 'Recycle bin/Many' Many && chown feather-files:feather-files 'Recycle bin/Many' Many && chmod 775 'Recycle bin/Many' Many && "
-         f": > 'Recycle bin/Many/first' && cd Many && awk 'BEGIN {{ for (i = 1; i <= {count}; i++) printf \"IMG_%06d.jpg\\n\", i }}' | xargs touch && chown -R feather-files:feather-files . && sync", seconds=1800)
-    check(here() == count, "the files for the test")
-    ids, times = ["ab" * 16, "cd" * 16], []
-    for i in ids:
-        for what in (f"do=del&path={q('Our photos')}&name=Many&how=bin&id={i}", f"do=undo&id={i}"):
-            began = time.time()
-            r = ask(what)
-            times.append(f"{time.time() - began:.0f}")
-            check(r.get("ok") is True, f"{what}: {r}, {helper()}, {n.ssh('dmesg | tail -5')}")
-            check(here() == (count if "undo" in what else 0), f"{what}: {here()} files are there")
-    now = helper()
-    check(now[0] == pid, "the file helper ended and was started again")
-    note("Files put into the bin and taken back one by one", f"{count}, twice: {', '.join(times)} s, emulator")
-    note("The file helper needed at most", f"{now[2] / 1024:.1f} MB of memory, {now[1] / 1024:.0f} of {soft >> 20} MB of addresses")
+    if many:
+        # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
+        n.sh(f"cd '{base}' && mkdir -p 'Recycle bin/Many' Many && chown feather-files:feather-files 'Recycle bin/Many' Many && chmod 775 'Recycle bin/Many' Many && "
+             f": > 'Recycle bin/Many/first' && cd Many && awk 'BEGIN {{ for (i = 1; i <= {count}; i++) printf \"IMG_%06d.jpg\\n\", i }}' | xargs touch && chown -R feather-files:feather-files . && sync", seconds=1800)
+        check(here() == count, "the files for the test")
+        ids, times = ["ab" * 16, "cd" * 16], []
+        for i in ids:
+            for what in (f"do=del&path={q('Our photos')}&name=Many&how=bin&id={i}", f"do=undo&id={i}"):
+                began = time.time()
+                r = ask(what)
+                times.append(f"{time.time() - began:.0f}")
+                check(r.get("ok") is True, f"{what}: {r}, {helper()}, {n.ssh('dmesg | tail -5')}")
+                check(here() == (count if "undo" in what else 0), f"{what}: {here()} files are there")
+        now = helper()
+        check(now[0] == pid, "the file helper ended and was started again")
+        note("Files put into the bin and taken back one by one", f"{count}, twice: {', '.join(times)} s, emulator")
+        note("The file helper needed at most", f"{now[2] / 1024:.1f} MB of memory, {now[1] / 1024:.0f} of {soft >> 20} MB of addresses")
     # What does not fit into its memory is refused with a sentence
+    if not wide:
+        return
     n.sh(f"mkdir '{base}/wide'; cd '{base}/wide' && x=$(printf 'x%.0s' $(seq 240)) && awk -v x=$x 'BEGIN {{ for (i = 1; i <= 75000; i++) print i x }}' | xargs mkdir && chown -R feather-files:feather-files .", seconds=1800)
     r = ask(f"do=count&path={q('Our photos')}/wide")
     check(r.get("ok") is False and "too many folders" in r["text"], f"more folders than the helper can keep in mind: {r}")
@@ -4565,8 +4589,9 @@ def foreign_settings(s):
     evil = {"etc__feather__data.conf": "mode=single\nuuid=1\ntouch /run/evil\n", "etc__feather__buttons__copy": "#!/bin/sh\ntouch /run/evil\n"}
     seen = {}
     # left: is the foreign disk in the bay where U-Boot looks first? None: it is put in while the NAS runs
-    for left, owner in ((False, mark(emu.OTHER_MAC)), (True, mark(emu.OTHER_MAC)), (None, mark(emu.OTHER_MAC)), (False, None)):
-        what = f"{'marked' if owner else 'without a mark'}, {'left' if left else 'plugged in later' if left is None else 'right'}"
+    name = lambda x: f"{'marked' if x[1] else 'without a mark'}, {'left' if x[0] else 'plugged in later' if x[0] is None else 'right'}"
+    for left, owner in s.cases(((False, mark(emu.OTHER_MAC)), (True, mark(emu.OTHER_MAC)), (None, mark(emu.OTHER_MAC)), (False, None)), name):
+        what = name((left, owner))
         n = s.fresh("foreign")
         ours, theirs = s.disk("ours.img"), s.disk("theirs.img")
         ours.make_area(s.image, "a", settings_block(pack(s, "ours"), 5, mark()), confirmed=True)
@@ -4596,21 +4621,22 @@ def foreign_settings(s):
         got = n.sh(NAME)
         check(got.startswith("ours\nloaded\nforeign-sd") and before == area(theirs), f"{what}, second start: {got}")
         seen[what] = "left alone"
-    # Now somebody decides to use it. (This last one has no mark, and its number is far above ours. Its versions were changed more often than ours, too)
-    changes = emu.L["AREA_LBA"] + emu.L["CHANGES"]
-    n.sh(f"printf 'changes=77\\n' | dd of=/dev/sdb bs=512 seek={changes} conv=sync,notrunc,fsync 2> /dev/null")
-    n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
-    check(theirs.read(changes, 1) == ours.read(changes, 1), f"its versions still count: {theirs.read(changes, 1)[:16]}")
-    check(all(theirs.flag(x) == ours.flag(x) for x in "ab") and theirs.has_area() and theirs.slot("a") == ours.slot("a"), "it did not get our system")
-    check(n.sh("ls /run/feather/alerts") == "" and "foreign" not in n.sh("cat /run/feather/foreign"), "still a message")
-    for d in (ours, theirs):
-        b = d.settings()
-        check([x[1] for x in b] == [mark()] * 2 and all(x[2]["etc/hostname"] == b"ours\n" for x in b) and b[-1][0] > 901, f"after the setup: {[(x[0], x[1]) for x in b]}")
-    n.sh("/usr/lib/feather/boot-ctl good")
-    n.reboot()
-    check(n.start(disks=[None, theirs]) == "a", "the taken disk does not start")
-    s.up()
-    check(n.sh(NAME).startswith("ours\nloaded") and s.status()["state"] == "degraded", f"the taken disk alone: {n.sh(NAME)} {s.status()}")
+    if name((False, None)) in s.did:
+        # Now somebody decides to use it. (This last one has no mark, and its number is far above ours. Its versions were changed more often than ours, too)
+        changes = emu.L["AREA_LBA"] + emu.L["CHANGES"]
+        n.sh(f"printf 'changes=77\\n' | dd of=/dev/sdb bs=512 seek={changes} conv=sync,notrunc,fsync 2> /dev/null")
+        n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+        check(theirs.read(changes, 1) == ours.read(changes, 1), f"its versions still count: {theirs.read(changes, 1)[:16]}")
+        check(all(theirs.flag(x) == ours.flag(x) for x in "ab") and theirs.has_area() and theirs.slot("a") == ours.slot("a"), "it did not get our system")
+        check(n.sh("ls /run/feather/alerts") == "" and "foreign" not in n.sh("cat /run/feather/foreign"), "still a message")
+        for d in (ours, theirs):
+            b = d.settings()
+            check([x[1] for x in b] == [mark()] * 2 and all(x[2]["etc/hostname"] == b"ours\n" for x in b) and b[-1][0] > 901, f"after the setup: {[(x[0], x[1]) for x in b]}")
+        n.sh("/usr/lib/feather/boot-ctl good")
+        n.reboot()
+        check(n.start(disks=[None, theirs]) == "a", "the taken disk does not start")
+        s.up()
+        check(n.sh(NAME).startswith("ours\nloaded") and s.status()["state"] == "degraded", f"the taken disk alone: {n.sh(NAME)} {s.status()}")
     note("Disk of another NAS with a higher number", "; ".join(f"{k}: {v}" for k, v in seen.items()) + "; set up on purpose: becomes ours completely")
 
 
@@ -4877,7 +4903,7 @@ def separate_again(s):
             if how == "lost":
                 d.write(area_ + emu.L["SETTINGS_0"], bytes(256 * 512))
 
-    for how, state, first in ("forget", "new", 0), ("lost", "lost", 1):
+    for how, state, first in s.cases((("forget", "new", 0), ("lost", "lost", 1)), lambda x: x[0]):
         without_settings(how)
         s.boot([a, b])
         s.up()
@@ -4895,6 +4921,8 @@ def separate_again(s):
         s.up()
         check(n.wait(both, 60, 2) and n.sh("ls /run/feather/settings.lost 2> /dev/null || true") == "", f"{how}: after a restart: {alerts(n)}")
     # Only one of them is there. Then the second one comes back
+    if not s.case("only one of them is there"):
+        return
     without_settings("forget")
     s.boot([a, None])
     s.up()
@@ -4944,8 +4972,8 @@ def unclear_disk(s):
     # "once": only while the kernel looks for the partitions
     # Or somebody has wiped a part of it: the table with our boot area, or only md's papers. The files are still behind that
     head = emu.L["AREA_LBA"]
-    for what, sector, once, wiped in (("the table, once", 0, True, ()), ("the table", 0, False, ()), ("the table is wiped", None, False, ((0, 2048), (head, 8))),
-                                      ("the papers are wiped", None, False, ((papers, 8),)), ("the papers of md", papers, False, ())):
+    for what, sector, once, wiped in s.cases((("the table, once", 0, True, ()), ("the table", 0, False, ()), ("the table is wiped", None, False, ((0, 2048), (head, 8))),
+                                              ("the papers are wiped", None, False, ((papers, 8),)), ("the papers of md", papers, False, ())), lambda x: x[0]):
         was = [(at, b.read(at, many)) for at, many in wiped]
         for at, many in wiped:
             b.write(at, bytes(many * 512))
@@ -4974,7 +5002,9 @@ def unclear_disk(s):
         for at, data in was:
             b.write(at, data)
         check(b.digest(AREA_END) == before, f"{what}: the second disk was changed")
-    # A disk that can be read again
+    # A disk that can be read again, after one of the two was opened alone
+    if "the papers of md" not in s.did:
+        return
     s.boot([a, b])
     s.up()
     d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
@@ -5020,7 +5050,7 @@ def two_pairs(s):
 
 @test("A disk that was only tried out in this NAS, and one of the family's mirror: nothing of the mirror is overwritten, and nobody is told that it is free")
 def tried_disk(s):
-    for how in "setup", "forget":
+    for how in s.cases(("setup", "forget")):
         n = s.fresh("tried" + how)
         a, b, c = (s.disk(x + ".img") for x in "abc")
         for d in (a, b, c):
@@ -5290,17 +5320,31 @@ class Moving:
             self.n.sh(f"printf '{kept}' > /etc/feather/boot-flash; {KEEP}")
         self.n.reboot()
         self.n.is_mirror = False
-        chip = self.old
         if copy2:
-            chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2))
-            if not copy1:
-                chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
             head = (emu.L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(self.old).hexdigest() + "\n").encode().ljust(512, b"\0")
             for d in self.disks:
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED"], self.old)
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED_HEAD"], head)
-        self.n.burn(0, bytes(chip))
+        self.n.burn(0, self.chip(copy1, copy2))
         return self.up()
+
+    def chip(self, copy1=None, copy2=None):
+        """The flash memory with these copies in it"""
+        if not copy2:
+            return self.old
+        chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2))
+        if not copy1:
+            chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
+        return bytes(chip)
+
+    def like(self, copy1, copy2):
+        """Is the chip now exactly as begin() makes it? Then a test may go on from there, or begin there"""
+        # The NAS itself may store its settings at any moment, and they have a place of their own there
+        without = lambda c: c[:mkflash.SETTINGS] + bytes(mkflash.CHOICE - mkflash.SETTINGS) + c[mkflash.CHOICE:]
+        now, want = without(self.n.chip()), without(self.chip(copy1, copy2))
+        places = [hex(i << 16) for i in range(len(want) >> 16) if now[i << 16:(i + 1) << 16] != want[i << 16:(i + 1) << 16]]
+        print(f"      flash-ctl remembers: {self.n.sh('cat /etc/feather/boot-flash')!r}", flush=True)
+        check(not places, f"not where other tests begin: different at {places}")
 
     def up(self, disks=True, alerts=""):
         """the next start: our system, with the same settings and files. Three days go by at once"""
@@ -5370,6 +5414,8 @@ def flash_setup(s):
         n.reboot()
         got = m.up()
         check(got == then, f"after {name} starts {got}")
+        if name in ("copy2", "right"):
+            m.like(s.image if name == "right" else None, s.image)
     check("Complete" in m.tool("install"), "not complete")
     check(n.flash_settings()[-1][0] == s.a.settings()[-1][0] == s.b.settings()[-1][0], "the settings are not the same everywhere")
     n.ssh("poweroff")
@@ -5436,9 +5482,13 @@ def flash_setup_cuts(s):
 def flash_later_cuts(s):
     m = Moving(s)
     n = m.n
-    check(m.begin(None, s.image, "setup=copy2 before\\n") == "copy 2", "the first copy")
+    steps, back = s.case("the last two steps"), s.case("the way back")
+    if steps:
+        check(m.begin(None, s.image, "setup=copy2 before\\n") == "copy 2", "the first copy")
+    else:  # flash_setup shows that the chip looks like this after all steps
+        check(m.begin(s.image, s.image, "installed=yes\\n") == "copy 1", "the installation")
     seen = []
-    for name, waits in (("wrong", (0.1, 3)), ("right", (0,))):
+    for name, waits in (("wrong", (0.1, 3)), ("right", (0,))) if steps else ():
         for k, wait in enumerate(waits):
             here = f"({name})" in m.tool("install")
             check(here or k, f"{name} is not next")
@@ -5450,12 +5500,12 @@ def flash_later_cuts(s):
             n.reboot()
             m.up()
     check(all(flash_model.system(n.chip(), i) == "ours" for i in (1, 2)), "the copies are not complete")
-    for wait in (0, 1, 4):
+    for wait in (0, 1, 4) if back else ():
         if not m.cut("back --write", wait):
             break
         ours = n.chip(mkflash.HEAD, 64).startswith(emu.L["FLASH_MAGIC"].encode())
         seen.append(f"back: {m.up(alerts='flash' * ours if flash_model.system(n.chip(), 1) != 'ours' and flash_model.system(n.chip(), 2) != 'ours' else '')}")
-    if flash_model.kind(n.chip()) != "none":
+    if back and flash_model.kind(n.chip()) != "none":
         m.tool("back --write")
         check(n.chip() == m.old, "the flash memory is not as before")
         n.reboot()
@@ -5713,31 +5763,35 @@ def mute_from_start(s):
     s.synced()
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 8 << 20, 1)
-    n.reboot()
-    t = time.time()
-    s.again([s.a, s.b], odd={1: {"silent": True}})
-    note("Start with a disk that answers no read", f"ready after {time.time() - t:.0f} s")
-    check(s.status()["state"] == "degraded", f"{s.status()}")
-    check(disk_names(n)[1] + " does not answer, or much too slowly, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
-    check("starting without them" in n.console(), "the kernel did not have to wait: this test proves nothing")
-    check(Browser(n).ask("/api/hello")[0] == 200, "page")
-    n.smb("put src.bin mute.bin")
-    # Not a general "sync": that waits for the silent disk as well, for as long as the kernel tries to read it
-    check(n.sh("sync -f /srv/data/Files/mute.bin; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
-    # Restart and switch off, while the kernel still waits for that disk
-    t = time.time()
-    check(n.reboot() == "reset", f"no restart: {n.console()[-800:]}")
-    note("Restart while a disk does not answer", f"{time.time() - t:.0f} s until it begins, emulator")
-    s.again([s.a, s.b], odd={1: {"silent": True}})
-    t = time.time()
-    n.ssh("poweroff")
-    check(n.wait(lambda: "switch-off" in n.pic.since(t), 90), f"not switched off: {n.pic.since(t)} {n.console()[-800:]}")
-    n.ended()
-    # It answers again: back into the mirror by itself, because nothing of it was thrown out
-    s.again([s.a, s.b])
-    check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
-    check("does not answer" not in alerts(n), alerts(n))
-    for delay in (1, 3, 10):
+    if not s.case("no answer at all"):
+        n.smb("put src.bin mute.bin")  # what the other cases read
+        n.sh("sync")
+    else:
+        n.reboot()
+        t = time.time()
+        s.again([s.a, s.b], odd={1: {"silent": True}})
+        note("Start with a disk that answers no read", f"ready after {time.time() - t:.0f} s")
+        check(s.status()["state"] == "degraded", f"{s.status()}")
+        check(disk_names(n)[1] + " does not answer, or much too slowly, so the NAS runs without it" in alerts(n), f"nobody says so: {alerts(n)}")
+        check("starting without them" in n.console(), "the kernel did not have to wait: this test proves nothing")
+        check(Browser(n).ask("/api/hello")[0] == 200, "page")
+        n.smb("put src.bin mute.bin")
+        # Not a general "sync": that waits for the silent disk as well, for as long as the kernel tries to read it
+        check(n.sh("sync -f /srv/data/Files/mute.bin; sha256sum /srv/data/Files/mute.bin", seconds=200).startswith(want), "mute.bin")
+        # Restart and switch off, while the kernel still waits for that disk
+        t = time.time()
+        check(n.reboot() == "reset", f"no restart: {n.console()[-800:]}")
+        note("Restart while a disk does not answer", f"{time.time() - t:.0f} s until it begins, emulator")
+        s.again([s.a, s.b], odd={1: {"silent": True}})
+        t = time.time()
+        n.ssh("poweroff")
+        check(n.wait(lambda: "switch-off" in n.pic.since(t), 90), f"not switched off: {n.pic.since(t)} {n.console()[-800:]}")
+        n.ended()
+        # It answers again: back into the mirror by itself, because nothing of it was thrown out
+        s.again([s.a, s.b])
+        check(n.wait(lambda: s.status()["state"] == "ok" and s.status()["action"] == "idle", 300, 3), f"it was not taken back: {s.status()} {alerts(n)}")
+        check("does not answer" not in alerts(n), alerts(n))
+    for delay in s.cases((1, 3, 10), lambda x: f"{x} s for each answer"):
         n.reboot()
         t = time.time()
         s.again([s.a, s.b], odd={1: {"delay": delay}})
@@ -6257,7 +6311,7 @@ def partner_notes(s):
     s.synced()
     n.reboot()
     whole = lambda: s.status()["state"] == "ok" and s.status()["missing"] == 0 and "mirror:" not in alerts(n)
-    for what, a, b in ("no notes, as after an update", "", ""), ("only one note", None, ""), ("an old note", "aaaaaaaa:bbbbbbbb:cccccccc:dddddddd", None):
+    for what, a, b in s.cases((("no notes, as after an update", "", ""), ("only one note", None, ""), ("an old note", "aaaaaaaa:bbbbbbbb:cccccccc:dddddddd", None)), lambda x: x[0]):
         if a is not None:
             s.a.partner(a)
         if b is not None:
@@ -6266,15 +6320,16 @@ def partner_notes(s):
         check(n.wait(whole, 60, 3) and belong(s.a, s.b), f"{what}: {s.status()} {alerts(n)} {s.a.partner()} {s.b.partner()}")
         n.reboot()
     # A disk that was only pulled out and put back: by itself, as always
-    s.again([s.a, None])
-    n.sh("echo x > /srv/data/Files/alone; sync")
-    n.reboot()
-    s.again([s.a, s.b])
-    check(n.wait(whole, 120, 3), f"pulled out and put back: {s.status()} {alerts(n)}")
-    n.reboot()
+    if s.case("pulled out and put back"):
+        s.again([s.a, None])
+        n.sh("echo x > /srv/data/Files/alone; sync")
+        n.reboot()
+        s.again([s.a, s.b])
+        check(n.wait(whole, 120, 3), f"pulled out and put back: {s.status()} {alerts(n)}")
+        n.reboot()
     # The same with equal numbers of md, as in a moment when one disk is lost a little before the other one (test "vanished"). Started together, md
     # would take both for complete, and what is missing on one of them would stay missing without a word
-    for alone, back in ((s.a, s.b), (s.b, s.a)):
+    for alone, back in s.cases(((s.a, s.b), (s.b, s.a)), lambda x: f"equal numbers, the disk in bay {1 if x[0] is s.a else 2} is newer"):
         s.again([d if d is alone else None for d in (s.a, s.b)])
         n.sh("head -c 9000000 /dev/urandom > /srv/data/Files/alone; sync")
         n.reboot()
@@ -6290,6 +6345,8 @@ def partner_notes(s):
         check(n.sh("cat /sys/block/md0/md/mismatch_cnt") == "0", f"{what}: something is missing on one of them: {n.sh('cat /sys/block/md0/md/mismatch_cnt')} {alerts(n)}")
         n.reboot()
     # The power fails in "Replace", after the disk was added and before it has its note
+    if not s.case("a power cut in Replace, and a stranger"):
+        return
     n.is_mirror = False
     new = s.disk("new.img")
     s.boot([s.a, new])
@@ -6748,9 +6805,10 @@ def both_refuse(s):
             check(n.sh("dd if=/srv/data/Files/marked.bin bs=4k skip=900 count=1 2> /dev/null | head -c 12") == "MARK00000900", f"{what}, start {start}: old files")
         n.sh("rm -f /etc/feather/notes/*; /usr/lib/feather/settings save")
     small = "echo x > /srv/data/Files/one-small-file; sync"
-    after("an error in the file system", "echo test > /sys/fs/ext4/md0/trigger_fs_error")
-    after("one place", small, [[AREA_END + 300_000, 6_000_000]])
-    after("everything", small, everything)
+    for case in s.cases((("an error in the file system", "echo test > /sys/fs/ext4/md0/trigger_fs_error"), ("one place", small, [[AREA_END + 300_000, 6_000_000]]), ("everything", small, everything)), lambda x: x[0]):
+        after(*case)
+    if not s.case("a new disk is being filled"):
+        return
     # The same while a new disk is being filled: if ext4 stops by itself, no disk has refused anything, and the filling goes on after the restart
     n.reboot()
     new = s.disk("new.img")
@@ -6784,7 +6842,7 @@ def torn_on_both(s):
         got = n.wait(lambda: n.ssh("if [ -e /etc/feather/compare ]; then echo yes; else echo no; fi") or None, 30)
         check(got in ("yes", "no"), f"the NAS does not say whether a comparison is wanted: {got!r} {n.err}")
         return got == "yes"
-    for what in "a normal restart", "one goes on refusing, and is thrown out", "only the second one is there at the next start", "a power cut before anybody has looked":
+    for what in s.cases(("a normal restart", "one goes on refusing, and is thrown out", "only the second one is there at the next start", "a power cut before anybody has looked")):
         s.boot([s.a, s.b], odd=True)
         s.up()
         s.synced()
@@ -6996,24 +7054,26 @@ def single_to_mirror(s):
     # The number of one of them was not stored any more. The complete one, here disks[0], decides. Never "ok" with only one disk in use, and "Replace" is a way out
     for d in disks:
         subprocess.run(["cp", "--sparse=always", d.path, d.path + ".before"], check=True)
-    for old_says_one in True, False:
-        for order in 1, -1:
-            for d in disks:
-                subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
-            disks[0 if old_says_one else 1].md_halves(1)
-            n.start(image=s.image, settings="flash", disks=disks[::order])
-            s.up()
-            what = f"the {'complete' if old_says_one else 'new'} one says 1, {'first' if order == 1 else 'second'} bay is the complete one"
-            st = s.status()
-            check(n.sh("cat /srv/data/first") == "first" and st["mode"] == ("single" if old_says_one else "mirror"), f"{what}: {st} {alerts(n)}")
-            check(st["mode"] == "single" or st["state"] == "degraded", f"{what}: ok with one disk: {st}")
-            if st["mode"] == "single" or st["action"] != "recover":
-                n.sh("/usr/lib/feather/disks replace " + ("sdb" if order == 1 else "sda"), seconds=300)
-            # On a quick computer it may be filled before "replace" has ended. Then the kernel has to say so: "ok" alone proves nothing here
-            filled = lambda: s.status()["missing"] == 0 and "md0: recover done" in n.sh("dmesg")
-            check(n.wait(lambda: s.status()["mode"] == "mirror" and (s.status()["action"] == "recover" or filled()), 60, 2),
-                  f"{what}: no way out: {s.status()} {alerts(n)} {n.sh('dmesg | grep md0 | tail; cat /proc/mdstat')}")
-            n.kill()
+    name = lambda x: f"the {'complete' if x[0] else 'new'} one says 1, {'first' if x[1] == 1 else 'second'} bay is the complete one"
+    for old_says_one, order in s.cases(((True, 1), (True, -1), (False, 1), (False, -1)), name):
+        for d in disks:
+            subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
+        disks[0 if old_says_one else 1].md_halves(1)
+        n.start(image=s.image, settings="flash", disks=disks[::order])
+        s.up()
+        what = name((old_says_one, order))
+        st = s.status()
+        check(n.sh("cat /srv/data/first") == "first" and st["mode"] == ("single" if old_says_one else "mirror"), f"{what}: {st} {alerts(n)}")
+        check(st["mode"] == "single" or st["state"] == "degraded", f"{what}: ok with one disk: {st}")
+        if st["mode"] == "single" or st["action"] != "recover":
+            n.sh("/usr/lib/feather/disks replace " + ("sdb" if order == 1 else "sda"), seconds=300)
+        # On a quick computer it may be filled before "replace" has ended. Then the kernel has to say so: "ok" alone proves nothing here
+        filled = lambda: s.status()["missing"] == 0 and "md0: recover done" in n.sh("dmesg")
+        check(n.wait(lambda: s.status()["mode"] == "mirror" and (s.status()["action"] == "recover" or filled()), 60, 2),
+              f"{what}: no way out: {s.status()} {alerts(n)} {n.sh('dmesg | grep md0 | tail; cat /proc/mdstat')}")
+        n.kill()
+    if not s.case("filled, and then used one after the other"):
+        return
     for d in disks:
         os.replace(d.path + ".before", d.path)
     n.start(image=s.image, settings="flash", disks=disks)
@@ -7063,7 +7123,7 @@ def kept_by_partner(s, ways):
         out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
         check("still has files that the disk in use could not store" in out and s.status()["missing"] == 1 and said(), f"{what}: {out} {s.status()} {alerts(n)}")
 
-    for what in ways:
+    for what in s.cases(ways):
         for d in (s.a, s.b):
             subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
         s.boot([s.a, s.b], odd=True)
@@ -7114,7 +7174,10 @@ def kept_by_partner(s, ways):
 
 @test("One disk could not store a file, and is used alone for a while: the other one still has it, is not taken back by itself, and nobody can erase it by mistake")
 def only_on_partner(s):
-    place, good = kept_by_partner(s, ("a normal restart with one disk, something is written next to it", "a normal restart with one disk, three files are saved", "loose for some seconds, no restart"))
+    ways = "a normal restart with one disk, something is written next to it", "a normal restart with one disk, three files are saved", "loose for some seconds, no restart"
+    place, good = kept_by_partner(s, ways)
+    if ways[-1] not in s.did:
+        return
     # And a new disk makes it a mirror again
     n = s.nas
     new = s.disk("new.img")
@@ -7163,7 +7226,7 @@ def weak_source(s, ways):
     weak = {"bad_read": [[place, 8]]}
     block = "dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null; "
     other = lambda: n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
-    for what in ways:
+    for what in s.cases(ways):
         for d in (s.a, s.b):
             subprocess.run(["cp", "--sparse=always", d.path + ".before", d.path], check=True)
         s.boot([s.a, s.b], odd=True)
@@ -7361,8 +7424,16 @@ def put_together(n, *parts):
                 f.write(data)
 
 
-def both_orders(s, new, look, spots=(), last=False, start=None, came_back=False):
-    """The power fails when md has written its next superblock on one of the two disks only, and md's rule is that one event less is fine. In each of the two orders both must
+ORDERS = "only the old disk has it", "only the other disk has it"
+
+
+def orders(s, when=""):
+    """For both_orders(): which of the two are ours"""
+    return [x for x in ORDERS if s.case(when + x)]
+
+
+def both_orders(s, ours, new, look, spots=(), last=False, start=None, came_back=False):
+    """The power fails when md has written its next superblock on one of the two disks only, and md's rule is that one event less is fine. In each of the two orders (ours: which of them) both must
     end up with the same content, and it must be the right one. look: how to see that. spots: places that the old disk cannot read. last: not the first superblock with both of them, but the last one. came_back: it had files. On that one md first writes
     that it is a spare. If the power fails right then, nobody can tell it from one that was half copied, so it may be kept instead. Never may it be used as it is"""
     n, start_with = s.nas, start or (lambda disks: s.boot(disks, odd=True))
@@ -7379,6 +7450,8 @@ def both_orders(s, new, look, spots=(), last=False, start=None, came_back=False)
     note("Superblocks at the cut", f"old {first_a}, other {first_b}")
     start, size = (struct.unpack("<Q", s.a.read(AREA_END + 8, 1)[x:x + 8])[0] for x in (128, 136))
     for what, many_a, many_b in ("only the old disk has it", first_a.end, first_b.end - 1), ("only the other disk has it", first_a.end - 1, first_b.end):
+        if what not in ours:
+            continue
         if last:  # everything that came after it as well, and only the one superblock is missing
             late_a, late_b = (ops if many == x.end else ops[:x.end - 1] + ops[x.end:] for ops, many, x in ((ops_a, many_a, first_a), (ops_b, many_b, first_b)))
             put_together(n, (s.a, late_a, len(late_a)), (new, late_b, len(late_b)))
@@ -7428,6 +7501,7 @@ def right(s, but=None):
 
 
 def replaced_and_cut(s, spot):
+    ours = orders(s)
     n = s.mirror()
     s.synced()
     marked_file(s)
@@ -7452,7 +7526,7 @@ def replaced_and_cut(s, spot):
     check(n.wait(lambda: s.status()["action"] == "recover", 60, 1), f"not being filled: {out} {s.status()}")
     time.sleep(5)
     n.kill()
-    both_orders(s, new, look, [place] if spot else [])
+    both_orders(s, ours, new, look, [place] if spot else [])
 
 
 @test("Replace, and the power fails while md gives the new disk its place, on one disk but not on the other: it is filled from the front")
@@ -7468,23 +7542,27 @@ def replace_cut_spot(s):
 
 @test("A disk comes back, or is being filled, and the power fails while md writes its papers on one of the two: both are the same afterwards")
 def back_cut(s):
+    loose, filling = orders(s, "loose for a moment: "), orders(s, "being filled, and a restart: ")
     n = s.mirror()
     s.synced()
     marked_file(s)
     n.reboot()
     n.is_mirror = False
-    s.boot([s.a, s.b], odd=True)
-    s.up()
-    time.sleep(30)
-    n.sh("echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
-    look = right(s)
-    time.sleep(10)
-    record_writes(n, s.a, s.b)
-    n.sh(RESCAN)
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 1), f"not back: {s.status()} {alerts(n)}")
-    n.kill()
-    both_orders(s, s.b, look, came_back=True)
+    if loose:
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        time.sleep(30)
+        n.sh("echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
+        look = right(s)
+        time.sleep(10)
+        record_writes(n, s.a, s.b)
+        n.sh(RESCAN)
+        check(n.wait(lambda: s.status()["missing"] == 0, 120, 1), f"not back: {s.status()} {alerts(n)}")
+        n.kill()
+        both_orders(s, loose, s.b, look, came_back=True)
     # A filling that goes on after a restart
+    if not filling:
+        return
     new = s.disk("new.img")
     s.boot([s.a, new], odd=True)
     s.up()
@@ -7498,11 +7576,12 @@ def back_cut(s):
     check(n.wait(lambda: '"action":"recover"' in n.ssh("/usr/lib/feather/disks status"), 300, 1), "it does not go on")
     time.sleep(5)
     n.kill()
-    both_orders(s, new, look)
+    both_orders(s, filling, new, look)
 
 
 @test("Set up, and the power fails while md writes its papers on one of the two disks: both are the same afterwards")
 def setup_cut(s):
+    ours = orders(s)
     n = s.fresh("setupcut")
     n.seed_flash(s.seed())
     s.a, s.b = s.disk("a.img"), s.disk("b.img")
@@ -7515,7 +7594,7 @@ def setup_cut(s):
     time.sleep(10)
     n.kill()
     # Not the first ones: until the end of Set up nobody knows of these disks. The last ones, when there are files
-    both_orders(s, s.b, look, last=True, start=lambda disks: n.start(image=s.image, settings="flash", disks=disks, odd=True))
+    both_orders(s, ours, s.b, look, last=True, start=lambda disks: n.start(image=s.image, settings="flash", disks=disks, odd=True))
 
 
 @test("A disk comes back and cannot be read in the first seconds: it is taken back all the same. If that stays, somebody says it")
@@ -7529,7 +7608,7 @@ def not_read_at_once(s):
     s.up()
     time.sleep(30)
     nothing = {"bad_read": [[0, os.path.getsize(s.b.path) // 512]]}
-    for what in ("some seconds", "for good"):
+    for what in s.cases(("some seconds", "for good")):
         other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
         n.sh(f"echo 1 > /sys/block/{other}/device/delete; echo x > /srv/data/Files/more; sync")
         check(n.wait(lambda: s.status()["missing"] == 1, 60, 1), f"{what}: {s.status()}")
@@ -7968,40 +8047,44 @@ def bad_spots(s):
     want = marked_file(s)
     place = find(s.a, b"MARK00000500")
     n.reboot()
+    n.is_mirror = False
+    one, two = s.case("the two halves differ"), s.case("a spot, and a new disk")
 
     # 1. Written behind the back of the mirror
-    with open(s.b.path, "r+b") as f:
-        f.seek(find(s.b, b"MARK00000900") * 512)
-        f.write(b"\xaa" * 65536)
-    s.again([s.a, s.b], odd=True)
-    n.is_mirror = False
-    stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
-    # As the page and the monthly work do it. Older versions have left a time in that file
-    n.sh("echo 1798100000 > /etc/feather/mirror-check; " + CTL + "disks check")
-    seen = []
-    check(n.wait(lambda: (seen.append((stage(), "mismatch" in alerts(n))), stage() == "done")[1], 1800, 3), f"it was not evened out: {stage()} {s.status()}")
-    check(not any(x[1] for x in seen), f"a red light for something that was put right: {seen}")
-    check(s.status()["evened"] > 0 and s.status()["evened_time"] > 0, f"{s.status()}")
-    check(n.sh("sha256sum /srv/data/Files/marked.bin").startswith(want), "the wrong half was taken")
-    note("The two halves differ in some places", f"evened out and compared again without an alarm: {s.status()['evened']} places")
-    # Now some again, at the second comparison
-    n.sh("echo 'again 5 1798100000' > /etc/feather/mirror-check; sync; echo 3 > /proc/sys/vm/drop_caches")
-    with open(s.b.path, "r+b") as f:
-        f.seek(find(s.b, b"MARK00000900") * 512)
-        f.write(b"\xbb" * 65536)
-    n.sh("/usr/lib/feather/disks check")
-    check(n.wait(lambda: re.search(r"mismatch: The two disks do not hold the same in \d+ places, although this was put right just before", alerts(n)), 900, 5), f"no message: {stage()} {alerts(n)} {s.status()}")
-    n.reboot()
-    s.boot([s.a, s.b], odd=True)
-    s.up()
-    check(n.wait(lambda: "mismatch:" in alerts(n), 60, 3), "forgotten after a restart")
-    n.sh("echo repair > /sys/block/md0/md/sync_action")
-    check(n.wait(lambda: s.status()["action"] == "idle", 900, 5), "repair")
-    n.sh("/usr/lib/feather/disks check")
-    check(n.wait(lambda: s.status()["action"] == "idle" and "mismatch" not in alerts(n), 900, 5), f"the message stays although it is over: {alerts(n)} {s.status()}")
+    if one:
+        with open(s.b.path, "r+b") as f:
+            f.seek(find(s.b, b"MARK00000900") * 512)
+            f.write(b"\xaa" * 65536)
+        s.again([s.a, s.b], odd=True)
+        stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
+        # As the page and the monthly work do it. Older versions have left a time in that file
+        n.sh("echo 1798100000 > /etc/feather/mirror-check; " + CTL + "disks check")
+        seen = []
+        check(n.wait(lambda: (seen.append((stage(), "mismatch" in alerts(n))), stage() == "done")[1], 1800, 3), f"it was not evened out: {stage()} {s.status()}")
+        check(not any(x[1] for x in seen), f"a red light for something that was put right: {seen}")
+        check(s.status()["evened"] > 0 and s.status()["evened_time"] > 0, f"{s.status()}")
+        check(n.sh("sha256sum /srv/data/Files/marked.bin").startswith(want), "the wrong half was taken")
+        note("The two halves differ in some places", f"evened out and compared again without an alarm: {s.status()['evened']} places")
+        # Now some again, at the second comparison
+        n.sh("echo 'again 5 1798100000' > /etc/feather/mirror-check; sync; echo 3 > /proc/sys/vm/drop_caches")
+        with open(s.b.path, "r+b") as f:
+            f.seek(find(s.b, b"MARK00000900") * 512)
+            f.write(b"\xbb" * 65536)
+        n.sh("/usr/lib/feather/disks check")
+        check(n.wait(lambda: re.search(r"mismatch: The two disks do not hold the same in \d+ places, although this was put right just before", alerts(n)), 900, 5), f"no message: {stage()} {alerts(n)} {s.status()}")
+        n.reboot()
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        check(n.wait(lambda: "mismatch:" in alerts(n), 60, 3), "forgotten after a restart")
+        n.sh("echo repair > /sys/block/md0/md/sync_action")
+        check(n.wait(lambda: s.status()["action"] == "idle", 900, 5), "repair")
+        n.sh("/usr/lib/feather/disks check")
+        check(n.wait(lambda: s.status()["action"] == "idle" and "mismatch" not in alerts(n), 900, 5), f"the message stays although it is over: {alerts(n)} {s.status()}")
+        n.reboot()
 
     # 2. A new disk, and one place on the old one cannot be read
-    n.reboot()
+    if not two:
+        return
     new = s.disk("new.img")
     s.boot([s.a, new], odd=True)
     s.up()
@@ -8136,66 +8219,70 @@ def failed_disk(s):
     fill = "dd if=/dev/zero of=/srv/data/Files/w bs=64k count=800 conv=fsync"
 
     # Pulled out in the middle of writing, put in again a minute later
-    n.sh(f"({fill}; {fill}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
-    check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{s.status()}")
-    time.sleep(60)
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
-    n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
-    s.synced()
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
-    note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
-    n.reboot()
-    s.boot([s.a, s.b], odd=True)
-    s.up()
-
-    # It stops working, but is still there. Meanwhile the page is open: it asks for the numbers, and for everything else only if "rev" is a new one
-    page, shown = owner(n), {}
-
-    def look():
-        rev = page.ask("/api/live")[1]["rev"]
-        if rev != shown.get("rev"):
-            shown.update(rev=rev, scan=page.ask("/api/state")[1]["scan"]["disks"])
-        return [bool(d["failed"]) for d in sorted(shown["scan"], key=lambda d: d["dev"])]
-    check(look() == [False, False], f"{shown}")
-    n.fault(1, fail=True)
-    n.sh(fill + " 2> /dev/null", seconds=300)
-    words = "failed-sdb: " + re.escape(disk_names(n)[1]) + r" stopped working on \d+ \w+\. Replace it, or try it again\."
-    check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
-    note("A disk stops working", alerts(n))
-    check(n.wait(lambda: look() == [False, True], 120, 2), f"an open page does not show it: {shown} {n.sh('cat /run/feather/disks.json; dmesg | grep -v Child | tail -20')}")
-    # The guide's commands for a new beginning would make the NAS forget that
-    out = n.ssh(new_beginning(), seconds=150) + n.err
-    check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && cat /run/feather/settings") == "loaded", f"a new beginning with a failed disk: {out}")
-    note("A new beginning while a disk has failed", out)
-    n.fault(1)  # after a restart it seems to work again
-
-    def left_alone(what):
+    if s.case("pulled out while writing"):
+        n.sh(f"({fill}; {fill}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
+        check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{s.status()}")
+        time.sleep(60)
+        check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
+        n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
+        check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+        s.synced()
+        check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
+        note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
+        n.reboot()
         s.boot([s.a, s.b], odd=True)
         s.up()
-        check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 100, 200, 5), "time")  # all looks at the disks are over
-        check(s.status()["missing"] == 1, f"{what}: the failed disk was taken back: {s.status()}")
-        check(re.search(words, alerts(n)), f"{what}: the message is gone: {alerts(n)}")
-        check([x["failed"] > 0 for x in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]] == [False, True], "disks list")
-    n.reboot()
-    left_alone("restart")
-    # Now it works again and has the note as well. When it had failed, that could not be stored on it
-    check(all("etc/feather/failed-disks" in x.settings()[-1][2] for x in (s.a, s.b)), "one of the disks has older settings")
-    n.kill()
-    left_alone("power cut")
-    # One more try, with one click
-    b = owner(n)
-    b.do("disks", "retry")
-    check(n.wait(lambda: s.status()["missing"] == 0, 60, 2), f"{s.status()} {alerts(n)}")
-    s.synced()
-    check(n.sh(marks) == "" and "failed-" not in alerts(n), f"{n.sh(marks)} {alerts(n)}")
-    n.reboot()
-    s.boot([s.a, s.b], odd=True)
-    s.up()
-    check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
+
+    if s.case("stops working"):
+        # It stops working, but is still there. Meanwhile the page is open: it asks for the numbers, and for everything else only if "rev" is a new one
+        page, shown = owner(n), {}
+
+        def look():
+            rev = page.ask("/api/live")[1]["rev"]
+            if rev != shown.get("rev"):
+                shown.update(rev=rev, scan=page.ask("/api/state")[1]["scan"]["disks"])
+            return [bool(d["failed"]) for d in sorted(shown["scan"], key=lambda d: d["dev"])]
+        check(look() == [False, False], f"{shown}")
+        n.fault(1, fail=True)
+        n.sh(fill + " 2> /dev/null", seconds=300)
+        words = "failed-sdb: " + re.escape(disk_names(n)[1]) + r" stopped working on \d+ \w+\. Replace it, or try it again\."
+        check(n.wait(lambda: re.search(words, alerts(n)), 150, 3), f"no message: {alerts(n)} {n.sh('cat /sys/block/md0/md/dev-*/state')}")
+        note("A disk stops working", alerts(n))
+        check(n.wait(lambda: look() == [False, True], 120, 2), f"an open page does not show it: {shown} {n.sh('cat /run/feather/disks.json; dmesg | grep -v Child | tail -20')}")
+        # The guide's commands for a new beginning would make the NAS forget that
+        out = n.ssh(new_beginning(), seconds=150) + n.err
+        check("Nothing was done" in out and n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/feather/failed-disks && cat /run/feather/settings") == "loaded", f"a new beginning with a failed disk: {out}")
+        note("A new beginning while a disk has failed", out)
+        n.fault(1)  # after a restart it seems to work again
+
+        def left_alone(what):
+            s.boot([s.a, s.b], odd=True)
+            s.up()
+            check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 100, 200, 5), "time")  # all looks at the disks are over
+            check(s.status()["missing"] == 1, f"{what}: the failed disk was taken back: {s.status()}")
+            check(re.search(words, alerts(n)), f"{what}: the message is gone: {alerts(n)}")
+            check([x["failed"] > 0 for x in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]] == [False, True], "disks list")
+        n.reboot()
+        left_alone("restart")
+        # Now it works again and has the note as well. When it had failed, that could not be stored on it
+        check(all("etc/feather/failed-disks" in x.settings()[-1][2] for x in (s.a, s.b)), "one of the disks has older settings")
+        n.kill()
+        left_alone("power cut")
+        # One more try, with one click
+        b = owner(n)
+        b.do("disks", "retry")
+        check(n.wait(lambda: s.status()["missing"] == 0, 60, 2), f"{s.status()} {alerts(n)}")
+        s.synced()
+        check(n.sh(marks) == "" and "failed-" not in alerts(n), f"{n.sh(marks)} {alerts(n)}")
+        n.reboot()
+        s.boot([s.a, s.b], odd=True)
+        s.up()
+        check(s.status()["missing"] == 0 and alerts(n) == "", f"{s.status()} {alerts(n)}")
 
     # It gives no answer at all any more, and the NAS has not noticed that yet: the list still calls it a member. Nothing may be forgotten then, and
     # nobody waits for that disk
+    if not s.case("no answer at all"):
+        return
     n.fault(1, silent=True)
     began = time.time()
     out = n.ssh(new_beginning(), seconds=200) + n.err
@@ -8834,8 +8921,9 @@ def separate_dying(s):
         """This alert, or nothing"""
         return n.ssh(f"cat /run/feather/alerts/{name} 2> /dev/null")
 
-    for bad, alert in (1, "readonly2"), (0, "readonly"):
-        what, good = f"disk {bad + 1} refuses everything", 1 - bad
+    name = lambda x: f"disk {x[0] + 1} refuses everything"
+    for bad, alert in s.cases(((1, "readonly2"), (0, "readonly")), name):
+        what, good = name((bad,)), 1 - bad
         restart({bad: everything})
         names = disk_names(n)
         check(names[0] != names[1] and all("serial number ending in" in x for x in names), f"{names}")
@@ -8861,15 +8949,18 @@ def separate_dying(s):
         check("put to sleep" not in n.sh("dmesg") and "asleep" not in n.sh("cat /run/feather/board.json"), f"{what}: put to sleep: {why()}")
         mark = n.sh("cat /etc/feather/disks-refused")
         check("could not store everything" not in notes(n), f"{what}: it still refuses, and the note says that it is over: {notes(n)}")
-    note("One of two separate disks refuses everything", said("readonly"))
-    # Both work again. The time in the note is the one of the refusal, and it comes once
-    restart(True)
-    check(n.wait(lambda: not ro(0) and not ro(1) and "readonly" not in alerts(n), 60, 3), f"both work again: {why()}")
-    check("The disks could not store everything on" in notes(n) and n.ssh("ls /etc/feather/disks-refused 2> /dev/null") == "" and mark.isdigit(), f"both work again: {notes(n)!r}")
-    # Now they may sleep. That also shows that the look above would have found it
-    check(n.wait(lambda: "put to sleep" in n.sh("dmesg"), 300, 10), f"not put to sleep: {why()}")
+    if name((0,)) in s.did:
+        note("One of two separate disks refuses everything", said("readonly"))
+        # Both work again. The time in the note is the one of the refusal, and it comes once
+        restart(True)
+        check(n.wait(lambda: not ro(0) and not ro(1) and "readonly" not in alerts(n), 60, 3), f"both work again: {why()}")
+        check("The disks could not store everything on" in notes(n) and n.ssh("ls /etc/feather/disks-refused 2> /dev/null") == "" and mark.isdigit(), f"both work again: {notes(n)!r}")
+        # Now they may sleep. That also shows that the look above would have found it
+        check(n.wait(lambda: "put to sleep" in n.sh("dmesg"), 300, 10), f"not put to sleep: {why()}")
 
     # While it runs: only the disk that refuses is named, and the other one goes on
+    if not s.case("while it runs"):
+        return
     names = disk_names(n)
     n.fault(1, **everything)
     n.ssh("dd if=/dev/zero of=/srv/data2/lost bs=64k count=100 conv=fsync", seconds=200)
@@ -10487,10 +10578,10 @@ def usb_damaged(s):
             f.write(b)
     seen = []
     # An index as Linux makes it: "e2fsck -D" writes the folders anew with one
-    for name, files, kind, more, index, how, folders in (
+    for name, files, kind, more, index, how, folders in s.cases((
             ("EXT3", d, "ext3", (), False, "zeros", ["/DCIM"]), ("EXT3X", d, "ext3", (), True, "zeros", ["/DCIM"]),
             ("NOSUM", d, "ext4", ("-O", "^metadata_csum"), False, "half", ["/DCIM"]), ("NOSUMX", d, "ext4", ("-O", "^metadata_csum"), True, "half", ["/DCIM"]),
-            ("FLIP", d, "ext4", (), False, "bit", ["/DCIM"]), ("CROWD", crowd, "ext4", (), False, "bit", [f"/{k}" for k in range(12)])):
+            ("FLIP", d, "ext4", (), False, "bit", ["/DCIM"]), ("CROWD", crowd, "ext4", (), False, "bit", [f"/{k}" for k in range(12)])), lambda x: x[0]):
         p = stick_image(n, name.lower(), files, kind, more=more)
         if index:
             subprocess.run(["e2fsck", "-fyD", p], capture_output=True)
@@ -10516,6 +10607,8 @@ def usb_damaged(s):
         n.sh(f"rm -rf '{COPIES}/{name}'")
     note("Damaged file systems that were not called complete", ", ".join(seen))
     # A spot in a folder on FAT that cannot be read the first time only
+    if not s.case("ONCE"):
+        return
     p = stick_image(n, "once", d, "vfat")
     at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
     check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
@@ -11085,6 +11178,7 @@ def way_back(s):
              "page dead": (ruin("/usr/bin/featherd", "web"), 600, ten),
              "file server dead": (ruin("/usr/sbin/ksmbd.mountd", "ksmbd"), 600, ten),
              "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
+    cases = {name: case for name, case in cases.items() if s.case(name)}
     machines = {}
     for name, (harm, after, words) in cases.items():
         m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
@@ -11212,23 +11306,27 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--prepare", metavar="FOLDER", help="makes a NAS with a mirror and an account there, instead of testing")
     ap.add_argument("--prepared", metavar="FOLDER", help="the tests that only need such a NAS begin with this one")
+    ap.add_argument("--part", default="1/1", metavar="2/3", help="of a test with cases, see Suite.case()")
     a = ap.parse_args()
-    s = Suite(open(a.image, "rb").read(), a.work, a.prepared)
+    part = tuple(int(x) for x in a.part.split("/"))
+    s = Suite(open(a.image, "rb").read(), a.work, a.prepared, part)
     for d in os.listdir(a.work):  # of an earlier run
         if os.path.isdir(os.path.join(a.work, d)):
             shutil.rmtree(os.path.join(a.work, d), ignore_errors=True)
     if a.prepare:
         s.prepare(a.prepare)
         return
-    results, names = [], []
+    results, names, cases = [], [], []
     for title, f in TESTS:
         if a.only and not re.search(a.only, f.__name__):
             continue
         print(f"----  {title}", flush=True)
         t, first = time.time(), len(NOTES)
+        s.asked, s.did = [], []
         try:
             limit(int((LIMIT + (IDLE_MINUTES if f in (idle, idle_new) else 0)) * 60 * emu.SLOW))
             f(s)
+            check(s.did or part[1] == 1, f"there is no case for part {a.part}: this test has {len(s.asked)}")
             r, why = "ok", ""
         except Failed as e:
             r, why = "FAILED", str(e)
@@ -11248,6 +11346,7 @@ def main():
                 shutil.rmtree(p, ignore_errors=True)
         results.append((title, r, why, time.time() - t, NOTES[first:]))
         names.append(f.__name__)
+        cases.append((s.asked, s.did))
         print(f"{r:6}{title} ({time.time() - t:.0f} s) {why}", flush=True)
     if s.nas:
         s.nas.kill()
@@ -11258,7 +11357,8 @@ def main():
     bad = sum(r != "ok" for _, r, *_ in results)
     if a.results:
         with open(a.results, "w", encoding="utf-8") as f:
-            json.dump([{"name": n, "title": t, "ok": r == "ok", "why": w, "seconds": round(d), "notes": notes} for n, (t, r, w, d, notes) in zip(names, results)], f)
+            json.dump([{"name": n, "title": t, "ok": r == "ok", "why": w, "seconds": round(d), "notes": notes, "part": a.part, "cases": asked, "tried": did}
+                       for n, (t, r, w, d, notes), (asked, did) in zip(names, results, cases)], f)
     if a.report:
         write_report(a.report, a.image, results, bad)
     sys.exit(bool(bad))

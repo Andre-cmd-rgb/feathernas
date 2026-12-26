@@ -2,7 +2,7 @@
 # plan.sh OUT     what this run of image.yml has to do: OUT/plan.json (see emulator-tests.py) and outputs for the jobs.
 #                 Also ends older runs of the same work: whose commit is already in this one, on a try/ branch
 #                 (those of the same pull request are ended by "concurrency" in image.yml)
-# Env: GH_TOKEN with "actions: write", CLEAN=true for a release, LONG_APART=true if this run may start another one,
+# Env: GH_TOKEN with "actions: write", CLEAN=true for a release,
 # COMMIT = the newest one of the branch, also if a pull request is tested as a merge
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -38,8 +38,7 @@ from=("$branch")
 [ "$EVERYTHING" = release ] || python3 .github/scripts/artifacts.py get results "$tmp" 12 "${from[@]}" > /dev/null
 wrong=$(python3 .github/scripts/emulator-tests.py check) || echo "::warning title=Table of the tests::They need a place in .github/scripts/emulator-tests.py. Until then a new test runs after every change: ${wrong//$'\n'/, }"
 RED_BEFORE=$(python3 .github/scripts/status.py before "$branch")
-LONG_RUNNING=$(python3 .github/scripts/status.py running)
-export RED_BEFORE LONG_RUNNING
+export RED_BEFORE
 # shellcheck disable=SC2046 # names without spaces
 python3 .github/scripts/emulator-tests.py plan "$out/plan.json" $(find "$tmp" -name results.json) | tee "$tmp/said"
 note "Emulator tests${EVERYTHING:+, all of them ($EVERYTHING)}" "$(head -n 1 "$tmp/said")"
