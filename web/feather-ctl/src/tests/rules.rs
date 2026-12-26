@@ -460,8 +460,10 @@ fn a_yes_is_only_for_what_was_asked() {
     put("Docs/Secret/d", true);
     let bins = || t.json("job").get("result").get("bins").items().iter().map(|b| b.as_str().unwrap().to_string()).collect::<Vec<_>>();
     // The time since the start goes on, as it does on a NAS
+    let uptime = t.0.path("/proc/uptime");
     let run = |words: &str| {
-        t.put("/proc/uptime", &fs::read_to_string("/proc/uptime").unwrap());
+        fs::remove_file(&uptime).unwrap();
+        std::os::unix::fs::symlink("/proc/uptime", &uptime).unwrap();
         t.run(words, "").unwrap()
     };
     // The yes of a page, to the question that this job has asked
@@ -483,10 +485,14 @@ fn a_yes_is_only_for_what_was_asked() {
     // One that has changed since the question, too
     fs::write(at("Films/Taxes/more"), "x").unwrap();
     assert!(yes("Films").starts_with("0 files deleted") && at("Films/Taxes/t").exists());
-    // The clock was set since the question: no time tells any more what came later
-    t.put("/proc/uptime", "5.0 1.0\n");
-    assert!(t.run(&format!("bin|empty|sure|{}|Films", question()), "").unwrap().starts_with("0 files deleted") && at("Films/Taxes/t").exists());
-    yes("Films");
+    // The clock was set since the question, also by a single second: no time tells any more what came later
+    let up: f64 = fs::read_to_string("/proc/uptime").unwrap().split(' ').next().unwrap().parse().unwrap();
+    for up in [5.0, up - 1.0] {
+        fs::remove_file(&uptime).unwrap();
+        t.put("/proc/uptime", &format!("{up:.2} 1.00\n"));
+        assert!(t.run(&format!("bin|empty|sure|{}|Films", question()), "").unwrap().starts_with("0 files deleted") && at("Films/Taxes/t").exists());
+        yes("Films");
+    }
     assert_eq!(yes("Films"), "2 files deleted from the recycle bin.");
     // Nobody has asked: an old yes from another tab
     put("Films/Late/l", true);
@@ -546,6 +552,7 @@ fn a_yes_is_only_for_what_was_asked() {
     }
     // The clock is set while the bin is emptied: nobody can say what comes after that question
     put("Films/Private/a", true);
+    fs::remove_file(&uptime).unwrap();
     t.put("/proc/uptime", &fs::read_to_string("/proc/uptime").unwrap());
     let set = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
