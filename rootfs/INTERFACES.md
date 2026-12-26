@@ -271,7 +271,11 @@ A part of the system that not everybody needs, so it is not in the image. It is 
   (`.feather-...`), then `list` notes what it is (`ino`), then it gets its name. Whatever breaks off in between, and whatever the owner renames or
   moves in the meantime, the next try goes on with these. If it or the folder is gone, nothing is done before he has chosen (`gone`).
 - **Which file or folder something is** (`Stat::id`): its number on the disk together with its time of birth, from `statx`. The number alone goes to
-  the next new file as soon as something is deleted. Before Transmission's own files are deleted, all of them must be in the shared folder.
+  the next new file as soon as something is deleted.
+- **Before Transmission's own files are deleted, all of them must be in the shared folder:** as a second name of the same file, or as a copy, which
+  has the same size, exactly the same time and no second name. The same name and size alone say nothing.
+- **What an interrupted hand-over has left under its hidden name** is deleted only if everything in it is ours, by the same rule. Everybody who may
+  use the folder can put something in there. Then it stays and gets a name that people see, "Left from a download".
 - **What Transmission has loaded is deleted in one place only** (`release` in `featherd`), and only if the owner has all of it, or has said "Remove anyway" or
   "Delete the second copy". If some of it was renamed, moved or deleted, it stays and the page says so (`kept`). The sharing ends in any case when its time is over.
 - **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
