@@ -38,6 +38,16 @@ known() {
 	done
 	numbers "$worked" "$failing" || worked=0 failing=0 why='' # damaged
 }
+# Is one of the two disks away, or does it not have everything yet? Settings that are stored become the newest ones, and the disk that is away may
+# have a change that a person has made while it was used alone. So a program that nobody has asked must not store anything then
+apart() {
+	case $(sed -n 's/^mode=//p' /etc/feather/data.conf 2> /dev/null) in
+	mirror) [ "$(cat /sys/block/md0/md/degraded 2> /dev/null)" != 0 ] ;;
+	stripe) [ ! -e /sys/block/md0/md ] ;;
+	separate) [ ! -e /sys/block/md0/md ] || [ ! -e /sys/block/md1/md ] ;;
+	*) false ;;
+	esac
+}
 remember() { # true|false [404]: did it work this time?
 	known
 	now=$(date +%s)
@@ -48,7 +58,7 @@ remember() { # true|false [404]: did it work this time?
 	w=0 f=0
 	[ ! -e $kept ] || read -r w f < $kept
 	numbers "$w" "$f" || w=0 f=0
-	[ $((now - $(stat -c %Y $kept 2> /dev/null || echo 0))) -gt 72000 ] || return 0
+	[ $((now - $(stat -c %Y $kept 2> /dev/null || echo 0))) -gt 72000 ] && ! apart || return 0
 	if { [ "$f" = 0 ] && [ "$failing" != 0 ]; } || { [ "$f" != 0 ] && [ "$failing" = 0 ]; } || [ $((worked - w)) -gt 604800 ]; then
 		cp $run/update-state $kept
 		/usr/lib/feather/settings save
