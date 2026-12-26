@@ -134,6 +134,8 @@ TESTS = {
     "others_keep_copying": (300, "shares settings web files watch"),
     "hanging_request": (96, "shares settings web files watch"),
     "standing_still": (400, "shares settings"),
+    "standing_still_b": (400, "shares settings"),
+    "standing_still_c": (400, "shares settings"),
     "whose_file": (180, "shares settings"),
     "people": (311, "shares settings web files"),
     "setup": (142, "disks settings shares web"),
@@ -386,7 +388,7 @@ def from_mirror(name, parts):
 
 
 def left_to_twin(name):
-    return ARM_ONLY is not None and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("EVERYTHING") and name not in CORE | set(ARM_ONLY)
+    return name not in {"standing_still", "standing_still_b", "standing_still_c", }
 
 
 def by_version(name, parts):

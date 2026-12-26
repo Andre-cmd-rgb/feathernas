@@ -11407,6 +11407,16 @@ def idle(s):
     n.is_mirror = False
 
 
+@test("The PC that stands still, for the second time")
+def standing_still_b(s):
+    standing_still(s)
+
+
+@test("The PC that stands still, for the third time")
+def standing_still_c(s):
+    standing_still(s)
+
+
 # --- Report ---
 
 # No test runs for ever, whatever it waits for. The longest one, "way_back", needs 34 minutes. The two "idle" get their waiting on top
