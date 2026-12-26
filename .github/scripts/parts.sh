@@ -1,10 +1,12 @@
 #!/bin/bash
 # parts.sh key        prints torrents=..., the name for everything that the part "torrents" is made from
 # parts.sh get DIR    DIR/torrents.tar.xz, if any run has built it from exactly the same input. Prints have=true or false
-# parts.sh build DIR [VERSION]  builds DIR/torrents.tar.xz: a compiler with C++ first, so this takes long. VERSION: of a release.
+# parts.sh compiler DIR   its compiler with C++, which takes most of the time: from any run that has built it from exactly the same input, else built
+#                     here and put into DIR for the others. Prints name=... and new=true or false. "build" goes on with it
+# parts.sh build DIR [VERSION]  builds DIR/torrents.tar.xz, and the compiler before if it is not there. VERSION: of a release.
 #                     Without one it is for the tests
 # parts.sh sources DIR VERSION  after "build": DIR/torrents-sources.tar, source and licences of everything in it
-# Env: WORK, OUT, BUILD_CONTAINER; for get GH_TOKEN
+# Env: WORK, OUT, BUILD_CONTAINER; for get and compiler GH_TOKEN
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -13,6 +15,14 @@ key() {
 	{ git -c safe.directory="$repo" ls-files -s parts rootfs/versions.sh .github/scripts/deps.sh .github/scripts/parts.sh | grep -v '\.md$'
 		echo "${BUILD_CONTAINER:-}"; } | sha256sum | cut -c 1-20
 }
+# Like the one of the image, see buildroot.sh: its version, settings that are not about single packages, and what it is built with
+compiler() {
+	{ grep '^BUILDROOT' rootfs/versions.sh
+		grep -hE '^(# )?BR2_' parts/torrents/configs/torrents_defconfig | grep -vE 'BR2_(PACKAGE|TARGET_ROOTFS|GLOBAL_PATCH)_'
+		git -c safe.directory="$repo" ls-files -s parts/torrents/patches | grep -E '/(gcc|binutils|musl|linux-headers)/' || true
+		echo "${BUILD_CONTAINER:-}"
+		debian '^((gcc|g\+\+|cpp|binutils|libc6-dev|libstdc\+\+)|(cmake|make|bison|flex) )'; } | sha256sum | cut -c 1-20
+}
 case ${1:-} in
 key) echo "torrents=$(key)" ;;
 get)
@@ -20,6 +30,21 @@ get)
 	t=$(mktemp -d)
 	trap 'rm -rf "${t:?}"' EXIT
 	if [ "$(python3 .github/scripts/artifacts.py get "part-torrents-$(key)" "$t")" != 0 ] && cp "$t/1/torrents.tar.xz" "$2/"; then echo have=true; else echo have=false; fi
+	;;
+compiler)
+	mkdir -p "$2" "${WORK:?}"
+	name=compiler-torrents-$(compiler) new=false
+	t=$(mktemp -d)
+	trap 'rm -rf "${t:?}"' EXIT
+	if [ "$(python3 .github/scripts/artifacts.py get "$name" "$t")" = 0 ] || ! tar -C "$t" --zstd -xf "$t/1/compiler.tar.zst" || ! mv "$t/br-torrents" "$WORK/"; then
+		new=true
+		bash parts/torrents/build.sh toolchain > /tmp/part.log 2>&1 || { tail -n 60 /tmp/part.log >&2; failed "Compiler of the part torrents" "does not build" >&2; }
+		# Without the unpacked sources, like buildroot.sh trim
+		find "$WORK/br-torrents/build" -mindepth 2 -maxdepth 2 ! -path '*/buildroot-config/*' ! -name '.stamp_*' ! -name '.files-list*' -exec rm -rf {} +
+		tar -C "$WORK" -I 'zstd -3 -T0' -cf "$2/compiler.tar.zst" br-torrents
+	fi
+	echo "name=$name"
+	echo "new=$new"
 	;;
 build)
 	mkdir -p "$2"
@@ -56,5 +81,5 @@ sources)
 	tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w --mtime="$(echo "$3" | cut -d. -f1-3 | tr . -) UTC" -cf "$2/torrents-sources.tar" "$top"
 	passed "Sources of the part" "$(($(stat -c %s "$2/torrents-sources.tar") / 1000000)) MB: Transmission, curl, mbedTLS, zlib, musl, GCC's libraries, Buildroot, this repository"
 	;;
-*) sed -n '2,7s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,9s/^# *//p' "$0"; exit 2 ;;
 esac
