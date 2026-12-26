@@ -51,12 +51,30 @@ class Gone(Exception):
     """The server has closed the connection"""
 
 
+class Channel(smb3.SMB3):
+    """One more connection for the session of another client. impacket cannot do that by itself"""
+    ClientGuid = property(lambda self: self.first.s.ClientGuid, lambda self, value: None)
+
+    def __init__(self, first, *args, **kw):
+        self.first = first
+        super().__init__(*args, **kw)
+        self._Session.update(SessionID=first.sid, SigningKey=first.key, SessionKey=first.s._Session["SessionKey"])
+
+    def sendSMB(self, packet):
+        if packet["Command"] == smb3.SMB2_SESSION_SETUP:
+            # To be signed with the key of the first channel. The new one is there after the login
+            packet["Data"]["Flags"], packet["Flags"], packet["SessionID"] = 1, SIGNED, self.first.sid
+            packet["MessageID"], packet["CreditCharge"] = self._Connection["SequenceWindow"], 1
+            self.signSMB(packet)
+        return super().sendSMB(packet)
+
+
 class Client:
-    def __init__(self, require=None, share=None, timeout=60):
+    def __init__(self, require=None, share=None, timeout=60, channel_of=None):
         require = opt.S if require is None else require
         user, password = opt.U.split("%")
-        self.s = s = smb3.SMB3(opt.H, opt.H, sess_port=opt.p, preferredDialect=SMB2_DIALECT_311,
-                               timeout=timeout)
+        new = (lambda *a, **k: Channel(channel_of, *a, **k)) if channel_of else smb3.SMB3
+        self.s = s = new(opt.H, opt.H, sess_port=opt.p, preferredDialect=SMB2_DIALECT_311, timeout=timeout)
         s.RequireMessageSigning = require
         s._Connection["RequireSigning"] = True      # only makes impacket derive the signing key
         s.login(user, password)
@@ -346,6 +364,47 @@ def t_tampered():
             f = c.open("tampered")
         check(st != OK, f"changed {name}: {st:#x}")
     check(c.all(f) == old and c.write(f, 0, old[::-1])[0] == OK and c.all(f) == old[::-1], "unchanged, and a good WRITE works")
+
+
+def t_channels():
+    """one session over two connections, each with a key of its own"""
+    a = Client(True)
+    if not a.s._Connection["SupportsMultiChannel"]:
+        return print("        left out, the server has 'server multi channel support = no'")
+    b = Client(True, channel_of=a)
+    check(a.sid == b.sid and a.key != b.key, "the same session, another key")
+    b.tid = a.tid                           # a file belongs to the connected share it was opened in
+    f = a.open("channels", disposition=5)
+    ref = bytearray(8 * M)
+    a.write(f, 0, bytes(ref[:M]))
+    wrong = []
+
+    def go(c, first):
+        for i in range(24):
+            d, off = rnd(M - i), (first + 2 * (i % 4)) * M
+            ref[off:off + len(d)] = d
+            wrong.extend([hex(st) for st in [c.write(f, off, d)[0]] if st != OK])
+
+    t = [threading.Thread(target=go, args=x) for x in ((a, 0), (b, 1))]
+    [x.start() for x in t]
+    [x.join() for x in t]
+    check(not wrong, f"48 requests over both at the same time {' '.join(wrong)}")
+    end = max(i for i, x in enumerate(ref) if x) + 1 if any(ref) else 0
+    got = b.all(f)
+    check(got[:end] == ref[:end], f"all of it is where it belongs, {len(got)} bytes")
+    # The key of one channel is worth nothing on the other one
+    a.key, b.key = b.key, a.key
+    sts = [c.write(f, 0, rnd(M))[0] for c in (a, b)]
+    a.key, b.key = b.key, a.key
+    check(sts == [DENIED, DENIED] and a.all(f) == got, f"signed with the key of the other channel: {sts[0]:#x} {sts[1]:#x}, unchanged")
+    # One of them breaks in the middle of a request
+    p = b.frame(b.pdu(WRITE, b.b_write(f, 0, rnd(M))))
+    b.sock.sendall(p[:700000])
+    time.sleep(0.2)
+    b.sock.close()
+    d = rnd(M)
+    check(a.write(f, M, d)[0] == OK and a.read(f, M, M) == (OK, d) and a.read(f, 0, M) == (OK, got[:M]),
+          "one connection is cut, the other goes on")
 
 
 def t_batch():

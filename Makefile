@@ -4,7 +4,7 @@
 
 WORK ?= $(HOME)/.cache/feathernas
 # Kernel patches besides "fixes", which every kernel has. Releases have all of these
-SERIES ?= crypto dataplane shares vpn
+SERIES ?= crypto dataplane shares vpn writes fast
 export WORK
 
 .PHONY: help check image test pictures web rootfs kernel kernel-qemu

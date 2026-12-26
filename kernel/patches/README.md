@@ -1,6 +1,6 @@
 # Kernel patches
 
-All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is required. How to change a patch or add one:
+All series apply to Linux 6.18.71 with `git am -C2`, in this order. Only `fixes` is required. How to change a patch or add one:
 [kernel/README.md](../README.md#change-something).
 
 | Folder | What it does | Status |
@@ -10,6 +10,8 @@ All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is 
 | [`dataplane/`](dataplane/README.md) | Fewer memory copies when reading and writing files, network driver and cache fixes. Encrypted SMB needs it on this CPU | reviewed, runs on the NAS |
 | [`shares/`](shares/README.md) | Recycle bin for deleted files, [rules for single folders](shares/rules.md), and fixes for deleting and renaming | runs on the NAS up to patch 17, with the recycle bin and the rules. 18 to 27 only in the emulator |
 | `vpn/` | The encryption of the torrents' tunnel can get a low priority, so that file copies go first | only in the emulator |
+| [`writes/`](writes/README.md) | Signed copies to the NAS with one memory copy less. Each patch has a switch | 0001 runs on the NAS, 0002 is off |
+| [`fast/`](fast/README.md) | Less processor time for large copies: signed reading, receiving, long copies, large frames from single PCs. Each patch has a switch | [some run on the NAS](fast/README.md), the others are off |
 
 ## Corrections of ksmbd from newer Linux
 6.18.71 is the newest 6.18, but its file server lacks some corrections that Linux itself (mainline) has. These are in `fixes/`, each with
@@ -45,7 +47,7 @@ NAS looked at it.
 | 34 | a write to a device that `blockdev --setro` has set read-only is refused. Linux only gives a warning |
 
 `crypto`, `dataplane` and `vpn` are independent of each other and can be left out one by one. So can `shares`, but its last two patches need
-`dataplane` before them.
+`dataplane` before them. `writes` needs `crypto` and `dataplane`, and `fast` needs `writes`.
 
 **Short names for new folders:** they all stand in the version of the kernel (`uname -r`), and that has room for 64 characters.
 

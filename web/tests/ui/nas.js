@@ -11,7 +11,7 @@ const nas = {
 		sleep: {}, alerts: [], job: null, rev: '1' },
 	state: { now: 1798110000, check: null, trial: false, update: {}, disks: [disk(1), disk(2)],
 		scan: { data: 'ok', mode: 'mirror', modes: [], looking: false, disks: [{ ...disk(1), state: 'member' }, { ...disk(2), state: 'member' }] },
-		conf: { owner: 'robin', ready: true, name: 'nas', look: 'sunset', usb: 'plugged', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
+		conf: { owner: 'robin', ready: true, name: 'nas', look: 'sunset', usb: 'plugged', signing: 'always', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
 			shares: [{ name: 'Photos', path: '/srv/data/Photos', editable: true, custom: false, bin: true, access: { dad: 'read', robin: 'write' } }] } },
 };
 T.nas = nas;

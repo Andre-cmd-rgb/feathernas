@@ -836,7 +836,7 @@ mod with_programs {
 
     /// Accounts, access and settings, and what is told about them
     fn everything(t: &Tree) -> Vec<Option<String>> {
-        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF]
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/signing", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF]
             .iter()
             .map(|f| t.0.read(f))
             .collect()
@@ -866,6 +866,8 @@ mod with_programs {
         t.run("look|midnight", "").unwrap();
         t.run("name|other", "").unwrap();
         t.run("usb|when|button", "").unwrap();
+        t.tool("/usr/lib/feather/name", "true");
+        t.run("signing|asked", "").unwrap();
         // Downloads, through a VPN of that person
         t.put("/etc/sv/torrents/run", "");
         for (f, text) in [(feather_common::torrents::CONF, "on = yes\n"), (feather_common::torrents::NETWORK, "vpn\n"), (crate::vpn::CONF, "key = x\n")] {
@@ -1344,6 +1346,32 @@ mod with_programs {
         assert_eq!(t.calls().last().unwrap(), "network confirm");
         t.run("name|other", "").unwrap();
         assert_eq!(t.calls().last().unwrap(), "name apply other");
+    }
+
+    #[test]
+    fn signatures() {
+        let t = Tree::new("signatures");
+        let shown = || t.json("state").get("signing").as_str().map(str::to_string);
+        let stored = || t.0.read(ops::SIGNING);
+        t.tool("/usr/lib/feather/name", "echo name $1 $(cat $R/etc/feather/signing) >> $R/calls");
+        ops::publish(&t.0).unwrap();
+        assert_eq!(shown().as_deref(), Some("always"), "the standard");
+        t.run("signing|asked", "").unwrap();
+        assert_eq!((stored().as_deref(), shown().as_deref()), (Some("asked\n"), Some("asked")));
+        assert_eq!(t.calls(), ["name signing asked"]);
+        assert!(t.run("signing|never", "").is_err() && t.run("signing|", "").is_err());
+        // The file server does not take it: the page says what is really so, and so does the next start
+        t.tool("/usr/lib/feather/name", "echo name $1 $(cat $R/etc/feather/signing) >> $R/calls; [ $1 != signing ]");
+        assert!(t.run("signing|always", "").unwrap_err().contains("did not take the change"));
+        assert_eq!((stored().as_deref(), shown().as_deref()), (Some("asked\n"), Some("asked")));
+        assert_eq!(t.calls().last().unwrap(), "name signing asked");
+        fs::remove_file(t.0.path(ops::SIGNING)).unwrap();
+        assert!(t.run("signing|asked", "").is_err());
+        assert_eq!((stored(), shown().as_deref()), (None, Some("always")));
+        // Damaged
+        t.put(ops::SIGNING, "off\n");
+        ops::publish(&t.0).unwrap();
+        assert_eq!(shown().as_deref(), Some("always"));
     }
 
     #[test]

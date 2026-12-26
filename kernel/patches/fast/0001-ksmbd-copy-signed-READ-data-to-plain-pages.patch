@@ -1,0 +1,311 @@
+From 5700c5310443a9d8fc1da40c9af087082eb671b7 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 19:33:30 +0100
+Subject: [PATCH 1/4] ksmbd: copy signed READ data to plain pages
+
+A signed READ needs one private copy of the file data. So far its buffer comes
+from vmalloc(), because the signature and the transport can both work with
+pages, but the code in between wants one address.
+
+On a CPU with a virtually tagged cache that second address is expensive.
+Creating and removing the mapping writes back and invalidates the whole L1
+cache each time. Then every page is flushed under both addresses before the
+crypto engine reads it, and once more before the network driver gets it. For
+each of these passes the page has to be looked up in the page tables. All of
+that comes on top of what the DMA mappings of the two devices do anyway.
+
+The signature is computed over a list of memory areas since signed WRITE data
+can stay in the socket buffers. So read the file into plain pages with a
+bio_vec iterator, and give the same pages to the signature and to TCP. They are
+only used through the linear mapping, so nothing but the DMA mappings has to
+care about the cache.
+
+Take blocks of eight pages if there are any. They are allocated, mapped and
+freed at once, and the engine needs fewer descriptors. Never wait or search for
+them, single pages do as well.
+
+Nothing changes in what is sent. Nobody else knows the pages, so the data that
+was signed is the data that is transmitted. SMB2 and encrypted responses stay as
+they are, they need one linear buffer.
+
+It is off until read_pages is set.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/ksmbd_work.c |   1 +
+ fs/smb/server/ksmbd_work.h |   5 ++
+ fs/smb/server/smb2pdu.c    |  37 +++++++++-
+ fs/smb/server/vfs.c        | 145 +++++++++++++++++++++++++++++++++++++
+ fs/smb/server/vfs.h        |   3 +
+ 5 files changed, 188 insertions(+), 3 deletions(-)
+
+diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
+index ce06647..1883f88 100644
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -30,6 +30,7 @@ void ksmbd_read_payload_release(struct ksmbd_read_payload *payload)
+ 	for (i = 0; i < payload->nr_bvecs; i++)
+ 		put_page(payload->bvec[i].bv_page);
+ 	kvfree(payload->bvec);
++	kvfree(payload->sign_iov);
+ 	kfree(payload);
+ }
+ 
+diff --git a/fs/smb/server/ksmbd_work.h b/fs/smb/server/ksmbd_work.h
+index bb908ce..d642cf1 100644
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -37,6 +37,11 @@ struct ksmbd_read_payload {
+ 	unsigned int		nr_bvecs;
+ 	unsigned int		nr_alloc;
+ 	size_t			len;
++	/*
++	 * Only for a private copy, which nobody can change and which can be signed:
++	 * an empty entry for the header, and then the addresses of @bvec
++	 */
++	struct kvec		*sign_iov;
+ };
+ 
+ /*
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 60d4198..40c53ed 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7250,6 +7250,11 @@ module_param(splice_private, bool, 0644);
+ MODULE_PARM_DESC(splice_private,
+ 		 "Copy large signed or encrypted READ responses once instead of twice (default: Y)");
+ 
++static bool read_pages;
++module_param(read_pages, bool, 0644);
++MODULE_PARM_DESC(read_pages,
++		 "Copy large signed READ responses of SMB3 to plain pages, without a mapping of their own (default: N)");
++
+ /* Below this, collecting pages does not pay off against copying */
+ #define KSMBD_READ_PAYLOAD_MIN_IO_SIZE	SZ_64K
+ 
+@@ -7274,6 +7279,16 @@ static bool smb2_read_payload_allowed(struct ksmbd_work *work)
+ 	       !work->conn->ops->is_sign_req(work, SMB2_READ_HE);
+ }
+ 
++/*
++ * A signature of SMB3 is computed over a list of memory areas. That of SMB2 and
++ * encryption need one buffer with a single address.
++ */
++static bool smb2_read_pages_allowed(struct ksmbd_work *work)
++{
++	return READ_ONCE(read_pages) && !work->encrypted &&
++	       work->conn->dialect >= SMB30_PROT_ID;
++}
++
+ /**
+  * smb2_read() - handler for smb2 read from file
+  * @work:	smb work containing read command buffer
+@@ -7381,9 +7396,15 @@ int smb2_read(struct ksmbd_work *work)
+ 		    fp->filp, offset, length);
+ 
+ 	can_splice = !is_rdma_channel && smb2_read_can_splice(work, req, length);
+-	if (can_splice && smb2_read_payload_allowed(work)) {
+-		nbytes = ksmbd_vfs_read_payload(work, fp, length, &offset,
+-						&payload);
++	if (can_splice) {
++		if (smb2_read_payload_allowed(work))
++			nbytes = ksmbd_vfs_read_payload(work, fp, length,
++							&offset, &payload);
++		else if (smb2_read_pages_allowed(work))
++			nbytes = ksmbd_vfs_read_pages(work, fp, length,
++						      &offset, &payload);
++		else
++			nbytes = -EOPNOTSUPP;
+ 		if (nbytes == -EOPNOTSUPP)
+ 			goto buffered;
+ 		if (nbytes < 0) {
+@@ -9864,6 +9885,16 @@ void smb3_set_sign_rsp(struct ksmbd_work *work)
+ 	memset(hdr->Signature, 0, SMB2_SIGNATURE_SIZE);
+ 
+ 	iov = smb2_get_sign_rsp_iov(work, hdr, &n_vec);
++	if (work->read_payload) {
++		struct ksmbd_read_payload *payload = work->read_payload;
++
++		/* A payload is only used for a single, complete response */
++		if (WARN_ON_ONCE(!payload->sign_iov || n_vec != 1))
++			return;
++		payload->sign_iov[0] = *iov;
++		iov = payload->sign_iov;
++		n_vec += payload->nr_bvecs;
++	}
+ 
+ 	if (!ksmbd_sign_smb3_pdu(conn, signing_key, iov, n_vec,
+ 				 signature))
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index da09e4f..7d3dea4 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -586,6 +586,151 @@ out_free:
+ 	return nbytes;
+ }
+ 
++/*
++ * The private copy of a READ is made of blocks of this order as long as there are
++ * any. Each block costs time when it is allocated, mapped for a device and freed.
++ */
++#define KSMBD_READ_PAGES_ORDER	3
++
++static int ksmbd_read_pages_alloc(struct ksmbd_read_payload *payload,
++				  size_t count)
++{
++	unsigned int order = KSMBD_READ_PAGES_ORDER;
++	int ret;
++
++	ret = ksmbd_read_payload_reserve(payload,
++					 DIV_ROUND_UP(count, PAGE_SIZE));
++	if (ret)
++		return ret;
++
++	while (count) {
++		struct page *page;
++		size_t bytes;
++
++		order = min_t(unsigned int, order, get_order(count));
++		if (order) {
++			/* Only if it is there. Looking for one costs far more */
++			page = alloc_pages((GFP_KERNEL & ~__GFP_RECLAIM) |
++					   __GFP_COMP | __GFP_NOWARN, order);
++			if (!page) {
++				order--;
++				continue;
++			}
++		} else {
++			page = alloc_page(KSMBD_DEFAULT_GFP);
++			if (!page)
++				return -ENOMEM;
++		}
++
++		bytes = min_t(size_t, count, PAGE_SIZE << order);
++		bvec_set_page(&payload->bvec[payload->nr_bvecs++], page, bytes,
++			      0);
++		payload->len += bytes;
++		count -= bytes;
++	}
++	return 0;
++}
++
++/* Less was read than there is room for */
++static void ksmbd_read_pages_trim(struct ksmbd_read_payload *payload,
++				  size_t len)
++{
++	while (payload->len > len) {
++		struct bio_vec *last = &payload->bvec[payload->nr_bvecs - 1];
++		size_t excess = payload->len - len;
++
++		if (last->bv_len > excess) {
++			last->bv_len -= excess;
++			payload->len = len;
++			return;
++		}
++		payload->len -= last->bv_len;
++		payload->nr_bvecs--;
++		put_page(last->bv_page);
++	}
++}
++
++/**
++ * ksmbd_vfs_read_pages() - copy file data to private pages for a READ response
++ * @work:	smb work
++ * @fp:		ksmbd file pointer
++ * @count:	read byte count
++ * @pos:	file position, advanced only on success
++ * @payload:	set to the payload if bytes were read, otherwise to NULL
++ *
++ * Nobody but the caller knows these pages, so the data stays the same until it
++ * has been transmitted. It can be signed, @payload->sign_iov has the addresses.
++ * The pages are only ever used through the linear mapping. On a CPU with a
++ * virtually tagged cache nothing has to be flushed because of a second one, the
++ * DMA mapping of each device that reads them is enough.
++ *
++ * Return:	number of bytes read, or -EOPNOTSUPP with @pos unchanged when the
++ *		caller has to use ksmbd_vfs_read()
++ */
++int ksmbd_vfs_read_pages(struct ksmbd_work *work, struct ksmbd_file *fp,
++			 size_t count, loff_t *pos,
++			 struct ksmbd_read_payload **payload)
++{
++	struct file *filp = fp->filp;
++	struct ksmbd_read_payload *pages;
++	loff_t start = *pos;
++	struct iov_iter iter;
++	ssize_t nbytes;
++	unsigned int i;
++	int ret;
++
++	*payload = NULL;
++	if (ksmbd_stream_fd(fp) || !S_ISREG(file_inode(filp)->i_mode) ||
++	    !filp->f_op->read_iter)
++		return -EOPNOTSUPP;
++	if (unlikely(count == 0))
++		return 0;
++
++	ret = ksmbd_vfs_check_read_access(work, fp);
++	if (ret)
++		return ret;
++	ret = ksmbd_vfs_check_read_range(work, fp, start, count);
++	if (ret)
++		return ret;
++
++	pages = kzalloc(sizeof(*pages), KSMBD_DEFAULT_GFP);
++	if (!pages)
++		return -EOPNOTSUPP;
++	if (ksmbd_read_pages_alloc(pages, count)) {
++		nbytes = -EOPNOTSUPP;
++		goto out_free;
++	}
++
++	iov_iter_bvec(&iter, ITER_DEST, pages->bvec, pages->nr_bvecs, count);
++	nbytes = vfs_iter_read(filp, &iter, &start, 0);
++	if (nbytes < 0)
++		pr_err("smb read failed, err = %zd\n", nbytes);
++	if (nbytes <= 0)
++		goto out_free;
++	ksmbd_read_pages_trim(pages, nbytes);
++
++	/* The first entry is for the header, see smb3_set_sign_rsp() */
++	pages->sign_iov = kvcalloc(pages->nr_bvecs + 1,
++				   sizeof(*pages->sign_iov), KSMBD_DEFAULT_GFP);
++	if (!pages->sign_iov) {
++		nbytes = -EOPNOTSUPP;
++		goto out_free;
++	}
++	for (i = 0; i < pages->nr_bvecs; i++) {
++		pages->sign_iov[i + 1].iov_base = bvec_virt(&pages->bvec[i]);
++		pages->sign_iov[i + 1].iov_len = pages->bvec[i].bv_len;
++	}
++
++	*pos = start;
++	filp->f_pos = start;
++	*payload = pages;
++	return nbytes;
++
++out_free:
++	ksmbd_read_payload_release(pages);
++	return nbytes;
++}
++
+ static int ksmbd_vfs_stream_write(struct ksmbd_file *fp, char *buf, loff_t *pos,
+ 				  size_t count)
+ {
+diff --git a/fs/smb/server/vfs.h b/fs/smb/server/vfs.h
+index 3e9263e..d95ce0d 100644
+--- a/fs/smb/server/vfs.h
++++ b/fs/smb/server/vfs.h
+@@ -83,6 +83,9 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ int ksmbd_vfs_read_payload(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 			   size_t count, loff_t *pos,
+ 			   struct ksmbd_read_payload **payload);
++int ksmbd_vfs_read_pages(struct ksmbd_work *work, struct ksmbd_file *fp,
++			 size_t count, loff_t *pos,
++			 struct ksmbd_read_payload **payload);
+ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
+ 		    struct iov_iter *from, loff_t *pos, bool sync,
+ 		    ssize_t *written);
+-- 
+2.56.1.windows.2
+

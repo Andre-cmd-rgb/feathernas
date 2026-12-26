@@ -3,6 +3,7 @@
 # The name of the NAS.
 #   name config    writes it into the config files (at start)
 #   name apply     after a change of /etc/hostname: tell everybody
+#   name signing   after a change of /etc/feather/signing: tell the file server. Exit code 0 = it runs with that
 set -u
 name=$(head -n 1 /etc/hostname | tr -cd 'A-Za-z0-9-' | cut -c1-63)
 name=${name:-feathernas}
@@ -10,9 +11,11 @@ hostname "$name"
 printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$name" > /etc/hosts
 short=$(echo "$name" | tr a-z A-Z | cut -c1-15)
 case $(uname -r) in *+dataplane*) encryption=auto ;; *) encryption=disabled ;; esac
+# The owner can let devices copy without signatures. Anything but exactly that word means that all of them sign, also a damaged file
+case $(cat /etc/feather/signing 2> /dev/null) in asked) signing=auto ;; *) signing=mandatory ;; esac
 # [global] always comes from the image, so updates can improve it. The shares are the owner's
 {
-	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/; s/^\(\tsmb3 encryption = \).*/\1$encryption/" /usr/share/feather/ksmbd-global.conf
+	sed "s/^\(\tnetbios name = \).*/\1$short/; s/^\(\tserver string = \).*/\1$name/; s/^\(\tsmb3 encryption = \).*/\1$encryption/; s/^\(\tserver signing = \).*/\1$signing/" /usr/share/feather/ksmbd-global.conf
 	# Only folders in the data area can be shares, whatever else the stored file says
 	awk 'function out() { if (keep && !global) printf "%s", text }
 		/^[ \t]*\[/ { out(); text = ""; keep = 0; global = tolower($0) ~ /^[ \t]*\[global\]/ }
@@ -22,7 +25,13 @@ case $(uname -r) in *+dataplane*) encryption=auto ;; *) encryption=disabled ;; e
 } > /etc/ksmbd/ksmbd.conf.new
 chmod 644 /etc/ksmbd/ksmbd.conf.new
 mv /etc/ksmbd/ksmbd.conf.new /etc/ksmbd/ksmbd.conf
-[ "${1:-}" != apply ] || {
+case ${1:-} in
+apply)
 	sv restart ksmbd net mdns discover > /dev/null
 	/usr/lib/feather/settings save
-}
+	;;
+signing)
+	# The kernel waits for the last request of everybody
+	sv -w 45 restart ksmbd > /dev/null || sv -w 7 force-restart ksmbd > /dev/null
+	;;
+esac

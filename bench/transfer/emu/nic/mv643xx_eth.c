@@ -109,7 +109,7 @@ struct MvEthState {
     uint32_t frames_bad;
 
     /* Link: always up without a PHY */
-    bool phy, lp_pause, phy_link, mac_link, tx_stopping;
+    bool phy, lp_pause, phy_link, phy_lost, mac_link, tx_stopping;
     uint16_t phyreg[32];
     QEMUTimer *link_timer;
 
@@ -327,10 +327,12 @@ static void phy_link_up(void *opaque)
 static void phy_negotiate(MvEthState *s)
 {
     s->phy_link = false;
+    s->phy_lost = true;
     s->phyreg[1] &= ~0x0024;
     s->phyreg[5] = s->phyreg[10] = 0;
     mv_update_link(s);
-    timer_mod(s->link_timer, mv_now() + 700000000ll);
+    /* IEEE 802.3: silence for at least 1.2 s, then the negotiation */
+    timer_mod(s->link_timer, mv_now() + 1700000000ll);
 }
 
 static void phy_reset(MvEthState *s)
@@ -353,6 +355,11 @@ static void mv_smi(MvEthState *s, uint32_t val)
     if (val & SMI_READ_OP) {
         uint16_t v = !s->phy || addr ? 0xffff : s->phyreg[reg];
 
+        /* A link that was away is reported once, even if it is back */
+        if (reg == 1 && s->phy && !addr) {
+            v &= s->phy_lost ? ~0x4 : 0xffff;
+            s->phy_lost = !s->phy_link;
+        }
         R(SMI) = v | (val & 0x07ff0000) | SMI_READ_VALID;
         return;
     }

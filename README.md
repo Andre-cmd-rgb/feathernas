@@ -92,8 +92,8 @@ IPv6, apps, a new password for the page without SSH if you have forgotten yours.
 added again. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
 
 ## Measured
-On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies with all kernel patches, the rest with the
-first image:
+On one TS-219P+, 24 December 2026, with a PC connected by cable. The copies of large files on 26 December with all kernel patches, the rest
+with the first image:
 
 | | QNAP's system (QTS 4.1.3) | featherNAS |
 |---|---|---|
@@ -101,8 +101,8 @@ first image:
 | Memory in use (featherNAS: before its setup) | 137 MB | 16 MB |
 | Network only, NAS to PC | 113 MB/s | 118.5 MB/s |
 | Network only, PC to NAS | 107 MB/s | 111.7 MB/s |
-| Copy from Windows 11 to the NAS, signed (without signing) | not measured | 55 MB/s (71) |
-| Copy from the NAS to Windows 11, signed (without signing) | not measured | 73 MB/s (109) |
+| Copy from Windows 11 to the NAS, signed ([without signatures](docs/guide.md#faster-copies)) | not measured | 54 to 62 MB/s (70 to 87) |
+| Copy from the NAS to Windows 11, signed (without signatures) | not measured | 72 MB/s (106 to 109) |
 | 10,000 files of 4 KB, one after the other: to the NAS, from it | not measured | 132 s, 70 s |
 
 "Network only" is raw TCP, without disks and file sharing. Copying files will be slower.

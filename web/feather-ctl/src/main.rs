@@ -66,6 +66,7 @@ System
   updates check|install|undo
   usb copy                               brings what is new on the USB sticks to the NAS
   usb when plugged|button                when a stick is copied. The button always works
+  signing always|asked                   sign all transfers of files, or only if a device asks for it (faster). Ends all connections
 Downloads (torrents)
   torrents on|off
   torrents set share=NAME path=PATH speed=KB up=KB after=none|fair|long

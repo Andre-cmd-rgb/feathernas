@@ -1,0 +1,45 @@
+From cfc386c8ab33d33e0ff0891949a45939c3f40e58 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Sat, 26 Dec 2026 09:33:17 +0100
+Subject: [PATCH 5/6] net: mv643xx_eth: fewer interrupts during large copies
+
+The driver wants to know at once when a packet has been sent, and collects
+what arrives for 250 us, which is 20 packets at full speed. While a client
+writes large files, that is more interrupts than anybody needs, and also more
+ACKs: one goes out for each of these portions.
+
+Collect sent packets for 250 us and received ones for 500 us. Measured on a
+TS-219P+ with a signed copy of 1.6 GB from Windows 11, two rounds each: 50000
+instead of 87000 interrupts, 23000 instead of 35000 packets sent, 11.7 instead
+of 12.2 s of processor time per GB, and 61 instead of 60 MB/s. 400 small files,
+one after the other, take as long as before in both directions.
+
+ethtool -C can change both, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index ef7579f..3984b7e 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -3818,8 +3818,12 @@ static int mv643xx_eth_probe(struct platform_device *pdev)
+ 
+ 	wrlp(mp, SDMA_CONFIG, PORT_SDMA_CONFIG_DEFAULT_VALUE);
+ 
+-	set_rx_coal(mp, 250);
+-	set_tx_coal(mp, 0);
++	/*
++	 * Not one interrupt for each packet that has left, only the memory of it
++	 * waits for that. What arrives waits for up to half a millisecond.
++	 */
++	set_rx_coal(mp, 500);
++	set_tx_coal(mp, 250);
+ 
+ 	err = register_netdev(dev);
+ 	if (err)
+-- 
+2.47.3
+

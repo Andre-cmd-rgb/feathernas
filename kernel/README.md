@@ -7,7 +7,7 @@ the crypto engine.
 |---|---|
 | `ts219p.config` | settings for the NAS, on top of Linux's own `mvebu_v5_defconfig`. Each group says what it is for |
 | `qemu-armv5.config` | settings for the emulator, on top of `versatile_defconfig` |
-| [patches/](patches/README.md) | our patches in five series, and what each is good for |
+| [patches/](patches/README.md) | our patches in seven series, and what each is good for |
 
 The version and its checksum are in [`rootfs/versions.sh`](../rootfs/versions.sh).
 
@@ -30,8 +30,10 @@ a setting that the kernel has ignored, usually because another option is missing
 ```sh
 git clone --depth 1 --branch v6.18.71 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git ~/linux-git
 cd ~/linux-git
-for s in fixes crypto dataplane shares vpn; do git am ~/feathernas/kernel/patches/$s/*.patch; done
+for s in fixes crypto dataplane shares vpn writes fast; do git am -C2 ~/feathernas/kernel/patches/$s/*.patch; done
 ```
+
+`-C2` because `writes` also applies without `shares`, and two of its places look a little different with it.
 
 Write the change back with `git format-patch`, into the folder of its series, with the next number. The message says what was
 wrong, how it shows, and how it was tested. The code follows the style of the kernel, see its `checkpatch.pl`.

@@ -1,7 +1,7 @@
 //! Every change the web page can ask for. The page builds a `Cmd`, the helper builds it again from
 //! the plain arguments, so nothing gets through that does not pass these checks twice.
 
-use crate::settings::{Net, LOOKS, USB};
+use crate::settings::{Net, LOOKS, SIGNING, USB};
 use crate::shares::{Access, Level, MAX_SHARES, MAX_USERS};
 use crate::torrents::Do as Torrents;
 use crate::{names, Msg, Res};
@@ -130,6 +130,8 @@ pub enum Cmd {
     UsbCopy,
     /// When a stick is copied: one of `settings::USB`
     UsbWhen { when: String },
+    /// Which transfers have a signature: one of `settings::SIGNING`
+    Signing { which: String },
     PowerRestart,
     PowerOff,
     RescueOnce,
@@ -259,6 +261,7 @@ impl Cmd {
             ["updates", "undo"] => Cmd::UpdatesUndo,
             ["usb", "copy"] => Cmd::UsbCopy,
             ["usb", "when", when] if USB.contains(when) => Cmd::UsbWhen { when: when.to_string() },
+            ["signing", which] if SIGNING.contains(which) => Cmd::Signing { which: which.to_string() },
             ["power", "restart"] => Cmd::PowerRestart,
             ["power", "off"] => Cmd::PowerOff,
             ["rescue-once"] => Cmd::RescueOnce,
@@ -331,6 +334,7 @@ impl Cmd {
             Cmd::UpdatesUndo => own(&["updates", "undo"]),
             Cmd::UsbCopy => own(&["usb", "copy"]),
             Cmd::UsbWhen { when } => own(&["usb", "when", when]),
+            Cmd::Signing { which } => own(&["signing", which]),
             Cmd::PowerRestart => own(&["power", "restart"]),
             Cmd::PowerOff => own(&["power", "off"]),
             Cmd::RescueOnce => own(&["rescue-once"]),
@@ -430,6 +434,8 @@ mod tests {
             "usb|copy",
             "usb|when|plugged",
             "usb|when|button",
+            "signing|always",
+            "signing|asked",
             "disks|speed|sda",
             "disks|check",
             "setup|finish",
@@ -468,6 +474,7 @@ mod tests {
             "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
             "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",
             "disks|adopt|../x", "share|bin|x", "share|bin|x|maybe", "share|empty-bin|x|yes", "bin|empty|yes", "bin|empty|sure", "bin|empty|sure|x", "bin|empty|sure|17", "bin|empty|sure|0|x", "bin|empty|sure|x|y", "bin|empty|sure|17|x|../y", "disks|speed|sda/../sdb", "smart|sda", "job|disks", "share|add|x\n[y]",
+            "signing", "signing|", "signing|never", "signing|off", "signing|asked|x", "signing|Always",
             "vpn", "vpn|key|x", "vpn|file|x", "vpn|forget|x",
             "vpn|way", "vpn|way|open", "vpn|way|open|yes", "vpn|way|vpn|sure", "vpn|run", "vpn|file|/etc/passwd",
         ] {
