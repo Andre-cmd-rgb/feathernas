@@ -1624,6 +1624,31 @@ fn only_the_same_files_count() {
     }
 }
 
+/// What a hand-over has left behind when it broke off can be opened by everybody. What they put in there is not ours
+#[test]
+fn a_hidden_rest_takes_nothing_with_it() {
+    for (copy, flag) in [(false, step::MAKE), (true, step::MAKE), (false, step::UNDO), (true, step::UNDO)] {
+        let n = album(if flag == step::MAKE { "rest" } else { "undone" }, copy);
+        let hidden = format!("Photos/In/.feather-{}", &ALBUM[..16]);
+        // Nobody has noted what this has made
+        album_step(&n, step::MAKE, 0);
+        n.put(&format!("{hidden}/deep/mine.txt"), "mine");
+        fs::remove_file(n.at(&format!("{hidden}/1.mp3"))).unwrap();
+        n.put(&format!("{hidden}/1.mp3"), "others");
+        let what = album_step(&n, flag, 0);
+        if flag == step::MAKE {
+            album_step(&n, step::NAME, what);
+            assert_eq!([n.text("Photos/In/Album/1.mp3"), n.text("Photos/In/Album/2.mp3")], ["loaded", "loaded"]);
+        }
+        let all = n.tree("Photos/In");
+        let texts: Vec<String> = all.iter().filter(|f| !f.ends_with('/')).map(|f| n.text(&format!("Photos/In/{f}"))).collect();
+        for want in ["mine", "others"] {
+            assert!(texts.iter().any(|t| t == want), "\"{want}\" is gone. Copy {copy}, step {flag}: {all:?}");
+        }
+        assert!(all.iter().all(|f| !f.starts_with(".feather")), "somebody has to find it: {all:?}");
+    }
+}
+
 #[test]
 fn finished_downloads() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";

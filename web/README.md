@@ -303,6 +303,8 @@ old and new never meet: after an update, an open page gets a 404 and says that i
   where files go. That stands in a list that only `feather-ctl` writes.
 - **Before Transmission deletes its own files,** the owner must have each of them: a second name of the same file, or the copy that was made, which has its
   size and time and no second name. Another file that is called the same and is as long does not count, and neither does one that was changed.
+- **The hidden name `.feather-...`** is there until all of a download is in its folder, and stays if that was broken off. The next try deletes it, but only
+  if everything in it is from this download. Else somebody has put something into it: then it is called "Left from a download", and nothing is deleted.
 
 ## How it stays quiet
 Everything the page shows comes from memory. Disk health is read by the image's board service while a disk is
