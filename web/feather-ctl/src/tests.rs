@@ -1882,6 +1882,11 @@ mod with_programs {
         assert_eq!(t.calls(), ["600 0", "600 0"]);
         assert_eq!(t.read("/still-open"), "planted", "the download must be a new file");
         assert!(!t.0.has("/tmp/update.img") && !t.0.has("/tmp/update.payload"));
+        // The second file cannot be made: nothing is installed, and the first one does not stay
+        t.put("/tmp/update.payload/in/the/way", "");
+        assert!(t.run("updates|install", "").is_err());
+        assert_eq!(t.calls().len(), 2, "the update was begun");
+        assert!(!t.0.has("/tmp/update.img"), "a file is left");
     }
 
     #[test]
