@@ -634,15 +634,17 @@ pub struct Asked {
     all: Vec<Key>,
 }
 
-/// Seconds. Both numbers are cut off, and a small correction is no jump
-const SAME_CLOCK: u64 = 2;
+/// Hundredths of a second. The network corrects the clock all the time by very little: that is no jump
+const SAME_CLOCK: u64 = 30;
 
 const ASKED: &str = "/run/feather/bin-asked";
 
-/// The clock in nanoseconds, and when the NAS started by that clock, in seconds. If the second one has changed, somebody has set the clock
+/// The clock in nanoseconds, and when the NAS started by that clock, in hundredths of a second. If the second one has changed, somebody has set the clock
 fn times(env: &Env) -> (u64, u64) {
     let wall = feather_common::util::now_nanos();
-    (wall, (wall / 1_000_000_000).saturating_sub(env.uptime()))
+    // "1000.52 900.10". The kernel always writes two digits
+    let up = env.read("/proc/uptime").and_then(|t| t.split(' ').next()?.replace('.', "").parse::<u64>().ok()).unwrap_or(0);
+    (wall, (wall / 10_000_000).saturating_sub(up))
 }
 
 impl Asked {
