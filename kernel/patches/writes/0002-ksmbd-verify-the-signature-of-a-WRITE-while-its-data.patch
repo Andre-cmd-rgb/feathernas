@@ -108,9 +108,9 @@ index 760ca20f8..62920727c 100644
 +	    !atomic_read(&conn->req_running))
 +		smb3_verify_early(conn, req);
 +
- 	ret = t->ops->read_payload(t, conn->write_payload, data_size, 2);
+ 	ret = t->ops->read_payload(t, conn->write_payload, data_size,
+ 				   KSMBD_TCP_PATIENTLY);
  	if (ret < 0) {
- 		pr_err("sock_read failed: %d\n", ret);
 diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
 index 0d5aae128..ce0664754 100644
 --- a/fs/smb/server/ksmbd_work.c
@@ -596,9 +596,9 @@ index ca273b416..e2425dba7 100644
 +				ksmbd_sign_stream_feed(payload);
 +				lock_sock(sk);
 +			}
- 			timeo = sock_rcvtimeo(sk, false);
- 			collected = false;
- 			continue;
+ 			timeo = KSMBD_TCP_LOOK;
+ 			since = jiffies;
+ 			WRITE_ONCE(conn->receiving_stands, 0);
 -- 
 2.47.3
 
