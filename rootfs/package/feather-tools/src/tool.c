@@ -12,6 +12,7 @@
 //                                              new file OUT. What is checked is what was written
 //   feather-tool part KEYFILE KIND FILE [OUT]  the same two for a part of the system, such as KIND torrents-1
 //   feather-tool copy STATUS TO FROM ID HOW NAME   brings what is new on a USB stick to the NAS, see usb.c
+//   feather-tool pick STATUS STOP LIST DATA FROM NAME HOW   copies what somebody has chosen on a USB stick, see usb.c
 //   feather-tool seal-key                      a key for one secret from the web page: "PRIVATE PUBLIC"
 //   feather-tool unseal                        reads "PRIVATE SEALED" and prints what the page has sealed
 //
@@ -37,7 +38,9 @@
 #include "monocypher-ed25519.h"
 
 int usb_copy(int argc, char **argv); // usb.c
+int usb_pick(char **argv);
 int usb_unclean(const char *device);
+int usb_unused(const char *device);
 int usb_idle(const char *disk, const char *number);
 int usb_parts(const char *disk, const char *sys);
 
@@ -575,7 +578,9 @@ int main(int argc, char **argv)
 	if (argc == 2 && !strcmp(c, "seal-key")) return cmd_seal_key();
 	if (argc == 2 && !strcmp(c, "unseal")) return cmd_unseal();
 	if (argc >= 8 && argc % 4 == 0 && !strcmp(c, "copy")) return usb_copy(argc - 2, argv + 2);
+	if (argc == 9 && !strcmp(c, "pick")) return usb_pick(argv + 2);
 	if (argc == 3 && !strcmp(c, "unclean")) return usb_unclean(argv[2]);
+	if (argc == 3 && !strcmp(c, "unused")) return usb_unused(argv[2]);
 	if (argc == 4 && !strcmp(c, "idle")) return usb_idle(argv[2], argv[3]);
 	if (argc == 4 && !strcmp(c, "parts")) return usb_parts(argv[2], argv[3]);
 	if (argc == 5 && !strcmp(c, "unpack")) return cmd_verify(argv[2], argv[3], false, argv[4]);
@@ -585,6 +590,6 @@ int main(int argc, char **argv)
 		first_line = line;
 		return cmd_verify(argv[2], argv[4], false, argc == 6 ? argv[5] : NULL);
 	}
-	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | part KEY KIND FILE [OUT] | copy STATUS TO FROM ID HOW NAME... | unclean DEVICE | idle DISK NUMBER\n");
+	fprintf(stderr, "usage: feather-tool id DISK | sleep DISK | smart | partition DISK S1 N1 S2 N2 | verify KEY FILE | header KEY FILE | unpack KEY FILE OUT | part KEY KIND FILE [OUT] | copy STATUS TO FROM ID HOW NAME... | pick STATUS STOP LIST DATA FROM NAME HOW | unclean DEVICE | unused DEVICE | idle DISK NUMBER\n");
 	return 2;
 }

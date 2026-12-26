@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Shows the page what is on a USB stick. feather-ctl starts it when the owner opens one there.
+#   usb-open PART NUMBER   PART: sdc1, or sdc if it has no partitions. NUMBER: that of its disk ("diskseq"), so that nobody gets another stick.
+#                          Prints "open" as soon as /run/feather/stick/PART-NUMBER.sock answers, or a sentence why it does not. Then it goes
+#                          on until nobody has looked at the stick for some minutes, or it is not there any more. Closes it at the end
+#   usb-open end           ends all of them, and waits until they are closed
+# What the page asks is answered by "feather-ctl stick", which has no rights and sees nothing but the stick.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec 2> /dev/kmsg
+lib=/usr/lib/feather run=/run/feather in=/run/feather/usblook
+if [ "${1:-}" = end ]; then
+	i=0
+	while pkill -f "^$lib/feather-ctl stick " || grep -q " $in/" /proc/mounts; do
+		[ $i -lt 100 ] || exit 1
+		i=$((i + 1))
+		sleep 0.2
+	done
+	exit 0
+fi
+part=$1 number=$2 disk=${1%%[0-9]*} id=$1-$2
+no() {
+	echo "$1"
+	exit 1
+}
+mkdir -p $run/stick
+exec 9> "$run/stick/$id.lock"
+i=0
+until flock -n 9; do # the one before is just about to end, or its stick does not answer
+	[ $i -lt 20 ] || no "The USB stick does not answer. Pull it out and plug it in again."
+	i=$((i + 1))
+	sleep 1
+done
+$lib/usb-sticks | grep -qxF "$disk" && [ "$(cat "/sys/block/$disk/diskseq")" = "$number" ] && [ -e "/sys/class/block/$part" ] || no "The USB stick is not plugged in any more."
+$lib/feather-tool unclean "/dev/$part"
+[ $? != 2 ] || no "The USB stick was not removed safely from the computer, and its newest files are not where they belong yet. Plug it into the computer once more, eject it there, and then plug it in here again."
+# "usb-copy" has it while it opens the sticks, because it has to be the first one there
+exec 7> $run/usb-opening.lock
+i=0
+until flock -s -n 7; do
+	[ $i -lt 30 ] || no "The NAS is just beginning to copy this stick. Try again in a minute."
+	i=$((i + 1))
+	sleep 1
+done
+$lib/usb-mount close "$in/$id" # if the one before was killed
+at=$($lib/usb-mount open "$part" "$in/$id" 9>&-) || no "This cannot be read. FAT, exFAT, NTFS and ext4 work."
+exec 7>&-
+$lib/feather-ctl stick "$at" "$id" 9>&-
+rm -f "$run/stick/$id.sock"
+$lib/usb-mount close "$in/$id"
+rmdir "$in/$id"

@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Opens the file systems of USB sticks. Always for reading only, so a stick can be pulled out at any time. For "usb-copy" (the whole stick),
+# "usb-open" (the page shows what is on it) and "usb-pick" (copies what somebody has chosen there).
+#   usb-mount open PART FOLDER [first]   opens for example sdc1 somewhere in FOLDER, and prints where. "first": not if it is open already
+#   usb-mount close FOLDER               closes everything in FOLDER
+#   usb-mount label PART                 the name that somebody has given to it, else that of the stick
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+lib=/usr/lib/feather run=/run/feather
+is_open() { grep -q "^[^ ]* $1 " /proc/mounts; } # "mountpoint" says no as well when the top folder is damaged
+case ${1:-} in
+open)
+	part=$2 in=$3 first='' at=$3/$2
+	mkdir -p -m 700 "$in" # what is on a stick is private, also for the other programs of the NAS
+	exec 8> "$run/usb-mount-$part.lock"
+	i=0
+	until flock -n 8; do # somebody else is at it, and may never come to an end
+		[ $i -lt 30 ] || exit 1
+		i=$((i + 1))
+		sleep 1
+	done
+	blockdev --setro "/dev/$part" # whatever a file system may do when it is opened
+	# One that is open in two places is still one for the kernel, and it tells of damage once. So only the first one gets a line in its log
+	if $lib/feather-tool unused "/dev/$part"; then first=1; elif [ "${4:-}" = first ]; then exit 1; fi
+	while is_open "$at"; do at=${at}_; done
+	mkdir -p "$at"
+	for fs in vfat exfat ntfs3 ext4; do
+		o=ro,nosuid,nodev,noexec
+		case $fs in vfat) o=$o,utf8=1,tz=UTC ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload,errors=remount-ro ;; esac
+		# What the kernel says after the last of these is about this file system, see hear() in usb.c
+		[ -z "$first" ] || echo "usb: opening $part" > /dev/kmsg
+		mount -t $fs -o $o "/dev/$part" "$at" 2> /dev/null && break
+	done
+	is_open "$at" || { rmdir "$at"; exit 1; }
+	echo "$at" ;;
+close)
+	for x in "$2"/*; do
+		[ -e "$x" ] || is_open "$x" || continue
+		umount "$x" 2> /dev/null || ! is_open "$x" || umount -l "$x"
+		if is_open "$x"; then
+			echo "usb: $x cannot be closed, its place is not used again" > /dev/kmsg
+			mkdir -p $run/notes
+			echo "A USB stick could not be closed. If the next one cannot be read, restart the NAS." > $run/notes/usb-open
+		else rmdir "$x" 2> /dev/null; fi
+	done ;;
+label)
+	label=$(blkid "/dev/$2" | sed -n 's/^[^ ]* LABEL="\(.*\)" UUID=.*/\1/p')
+	[ -n "$label" ] || label=$(sed 's/ *$//' "/sys/block/${2%%[0-9]*}/device/model")
+	echo "$label" ;;
+*) sed -n '3,7s/^# *//p' "$0" >&2; exit 2 ;;
+esac

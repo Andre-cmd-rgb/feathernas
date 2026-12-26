@@ -25,18 +25,7 @@ stop() { # message
 	exit 1
 }
 in=$run/usbstick
-is_open() { grep -q "^[^ ]* $1 " /proc/mounts; } # "mountpoint" says no as well when the top folder is damaged
-closed() {
-	for x in "$in"/*; do
-		[ -e "$x" ] || is_open "$x" || continue
-		umount "$x" 2> /dev/null || ! is_open "$x" || umount -l "$x"
-		if is_open "$x"; then
-			echo "usb: $x cannot be closed, its place is not used again"
-			mkdir -p $run/notes
-			echo "A USB stick could not be closed. If the next one cannot be read, restart the NAS." > $run/notes/usb-open
-		else rmdir "$x" 2> /dev/null; fi
-	done
-}
+closed() { $lib/usb-mount close $in; }
 closed # after a copy that was killed
 
 sticks='' names=''
@@ -59,12 +48,20 @@ to=${to:-USB copies}
 case /$to/ in */../* | *//*) done_with; stop "The target folder is not valid, so nothing was copied. Do not empty the stick yet." ;; esac
 
 pic usb-8hz
+# The page may show what is on them. That ends now, and nobody opens one before we have: the kernel tells of damage once, to whoever is there
+# first, and this copy has to hear all of it. The page can open them again as soon as the copy is running
+exec 7> $run/usb-opening.lock
+i=0
+until flock -n 7 || [ $i -ge 60 ]; do
+	i=$((i + 1))
+	sleep 1
+done
+$lib/usb-open end
 usb_id() { # disk -> maker, kind and serial number of the stick itself
 	x=$(readlink -f "/sys/block/$1/device")
 	while [ "$x" != / ] && [ -n "$x" ] && [ ! -e "$x/idVendor" ]; do x=${x%/*}; done
 	cat "$x/idVendor" "$x/idProduct" "$x/serial" 2> /dev/null | tr -c 'A-Za-z0-9\n' _ | tr '\n' ' ' | cut -c1-120
 }
-mkdir -p $in
 # Can another one look exactly like this one? A stick without a serial number, or a card: the reader has the number, not the card
 twins() { # disk
 	x=$(readlink -f "/sys/block/$1/device")
@@ -76,32 +73,22 @@ twins() { # disk
 set -- # FROM IDENTITY HOW NAME of each file system
 for p in $sticks; do
 	d=${p%%[0-9]*} n=${p##*[a-z]}
-	blockdev --setro "/dev/$p" # whatever a file system may do when it is opened
-	at=$in/$p
-	while is_open "$at"; do at=${at}_; done
-	mkdir -p "$at"
-	for fs in vfat exfat ntfs3 ext4; do
-		o=ro,nosuid,nodev,noexec
-		case $fs in vfat) o=$o,utf8=1,tz=UTC ;; exfat | ntfs3) o=$o,iocharset=utf8 ;; ext4) o=$o,noload,errors=remount-ro ;; esac
-		echo "usb: opening $p" # what the kernel says after the last of these is about this file system, see hear() in usb.c
-		mount -t $fs -o $o "/dev/$p" "$at" 2> /dev/null && break
-	done
 	size=$(cat "/sys/class/block/$p/size")
-	if ! is_open "$at"; then
+	if ! at=$($lib/usb-mount open "$p" $in first); then
 		echo "usb: $p has no file system that can be read"
 		# Sticks from Windows, a Mac or Linux have parts that hold no files of a person. Their type says so, never their size
 		$lib/feather-tool idle "/dev/$d" "${n:-0}" || set -- "$@" - - new "Partition ${n:-1} of $(sed 's/ *$//' "/sys/block/$d/device/model")"
 		continue
 	fi
-	about=$(blkid "/dev/$p")
-	uuid=$(echo "$about" | sed -n 's/.* UUID="\([0-9A-Fa-f-]*\)".*/\1/p')
-	label=$(echo "$about" | sed -n 's/^[^ ]* LABEL="\(.*\)" UUID=.*/\1/p')
-	[ -n "$label" ] || label=$(sed 's/ *$//' "/sys/block/$d/device/model")
+	fs=$(sed -n "s|^[^ ]* $at \([^ ]*\) .*|\1|p" /proc/mounts)
+	uuid=$(blkid "/dev/$p" | sed -n 's/.* UUID="\([0-9A-Fa-f-]*\)".*/\1/p')
+	label=$($lib/usb-mount label "$p")
 	# The name of the file system alone is not enough: copied sticks, and many cheap new ones, all have the same
 	how=all
 	[ -z "$only" ] || twins "$d" || how=new
 	set -- "$@" "$at" "$fs ${uuid:-none} $size ${n:-0} $(usb_id "$d")" $how "$label"
 done
+exec 7>&-
 # The kernel says nothing when it leaves out a partition, because the list of them is damaged
 echo "$names" | while read -r d _; do [ -z "$d" ] || $lib/feather-tool parts "/dev/$d" "/sys/block/$d" || echo "$d"; done > $run/usb-parts
 while read -r d; do set -- "$@" - parts new "$(sed 's/ *$//' "/sys/block/$d/device/model")"; done < $run/usb-parts

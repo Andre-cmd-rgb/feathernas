@@ -908,6 +908,202 @@ def goes_wrong():
         shutil.rmtree(s.nas)
 
 
+def pick():
+    """What somebody has chosen on the page"""
+    top = f"{work}/pick"
+    stick, data, status, stop, listed = (f"{top}/{x}" for x in ("stick", "data", "status", "stop", "list"))
+    os.makedirs(stick)
+
+    def args(into, source, names, how, share="Photos"):
+        with open(listed, "wb") as f:
+            f.write(b"".join(os.fsencode(x) + b"\0" for x in (share, into, source, *names)))
+        return ["pick", status, stop, listed, data, stick, "STICK", how]
+
+    def go(into, source, *names, how="skip", program=None, share="Photos", **env):
+        x = run(program or tool, *args(into, source, names, how, share), env=dict(os.environ, TZ="UTC0", **env))
+        assert "Sanitizer" not in x.stderr and "runtime error" not in x.stderr, x.stderr
+        j = json.load(open(status, encoding="utf-8"))
+        assert (x.returncode == 0) == (j["state"] == "done") and (j["state"] == "done" or j["state"] == "stopped" or j["message"]), (x, j)
+        assert "empty the stick" not in j["message"], j
+        return j
+
+    def tree(p):
+        """path -> content, None for a folder"""
+        found = {}
+        for d, ds, fs in os.walk(p):
+            found.update({os.path.relpath(os.path.join(d, x), p): None for x in ds})
+            found.update({os.path.relpath(os.path.join(d, x), p): open(os.path.join(d, x), "rb").read() for x in fs})
+        return found
+
+    def fresh():
+        shutil.rmtree(data, ignore_errors=True)
+        os.makedirs(f"{data}/Photos/2026")
+
+    # One folder and one file, into a folder. The rest of the stick stays where it is
+    big = os.urandom((21 << 20) + 5)
+    put(f"{stick}/DCIM/100/a.jpg", b"a")
+    put(f"{stick}/DCIM/100/big", big)
+    put(f"{stick}/DCIM/empty", b"")
+    os.makedirs(f"{stick}/DCIM/nothing")
+    os.symlink("/etc/passwd", f"{stick}/DCIM/link")
+    os.mkfifo(f"{stick}/DCIM/pipe")
+    put(f"{stick}/note.txt", b"note")
+    put(f"{stick}/private.txt", b"private")
+    put(f"{stick}/System Volume Information/x", b"x")
+    fresh()
+    want = {"DCIM": None, "DCIM/100": None, "DCIM/nothing": None, "DCIM/100/a.jpg": b"a", "DCIM/100/big": big, "DCIM/empty": b"", "note.txt": b"note"}
+    j = go("2026", "", "DCIM", "note.txt")
+    assert j["state"] == "done" and [j[k] for k in ("files", "folders", "there", "renamed", "skipped", "failed")] == [4, 3, 0, 0, 2, 0] and j["stick"] == "STICK", j
+    assert tree(f"{data}/Photos/2026") == want and j["bytes"] <= j["total"] + (1 << 20), j
+    f, d = os.stat(f"{data}/Photos/2026/DCIM/100/a.jpg"), os.stat(f"{data}/Photos/2026/DCIM")
+    assert f.st_mode & 0o777 == 0o664 and f.st_mtime == 1_700_000_000 and d.st_mode & 0o777 == 0o775, (f, d)
+    assert os.stat(status).st_mode & 0o777 == 0o600, "others can read what is on the stick"
+    # From a folder on it, and everything, without what computers keep for themselves
+    fresh()
+    assert go("", "DCIM/100", "a.jpg")["files"] == 1 and tree(f"{data}/Photos") == {"2026": None, "a.jpg": b"a"}
+    fresh()
+    j = go("2026", "")
+    assert j["state"] == "done" and tree(f"{data}/Photos/2026") == dict(want, **{"private.txt": b"private"}), j
+
+    # Nothing is written over. Folders with the same name are one, files are left out or get a number. "a" and "A" are the same for Windows
+    for how, extra, numbers in (("skip", {}, (1, 2, 0)), ("both", {"DCIM/100/a (2).jpg": b"a", "note (2).txt": b"note"}, (3, 0, 2))):
+        fresh()
+        put(f"{data}/Photos/2026/DCIM/100/A.JPG", b"mine")
+        put(f"{data}/Photos/2026/note.txt", b"mine too")
+        os.makedirs(f"{data}/Photos/2026/DCIM/nothing")
+        os.unlink(f"{stick}/DCIM/100/big")
+        j = go("2026", "", "DCIM", "note.txt", how=how)
+        assert j["state"] == "done" and (j["files"], j["there"], j["renamed"]) == numbers, (how, j)
+        assert tree(f"{data}/Photos/2026") == {"DCIM": None, "DCIM/100": None, "DCIM/nothing": None, "DCIM/100/A.JPG": b"mine", "DCIM/empty": b"",
+                                               "note.txt": b"mine too", **extra}, how
+        put(f"{stick}/DCIM/100/big", big)
+    # A folder where a file is, and the other way round. In other letters, a folder may have rules that nobody has looked at
+    put(f"{stick}/mixed/x", b"x")
+    put(f"{stick}/mixed/dir", b"a file")
+    put(f"{stick}/mixed/file/in", b"in")
+    put(f"{stick}/mixed/Case/in", b"in")
+    for how in ("skip", "both"):
+        fresh()
+        put(f"{data}/Photos/mixed/dir/x", b"mine")
+        put(f"{data}/Photos/mixed/file", b"mine")
+        put(f"{data}/Photos/mixed/case/x", b"mine")
+        j, now = go("", "", "mixed", how=how), tree(f"{data}/Photos/mixed")
+        old = {"dir": None, "dir/x": b"mine", "file": b"mine", "case": None, "case/x": b"mine", "x": b"x", "Case (2)": None, "Case (2)/in": b"in"}
+        if how == "skip":
+            assert j["state"] == "doubt" and j["failed"] == 2 and "dir (there is a folder with that name)" in j["message"] and "file (there is a file with that name)" in j["message"], j
+            assert now == old, now
+        else:
+            assert j["state"] == "done" and now == {**old, "dir (2)": b"a file", "file (2)": None, "file (2)/in": b"in"}, (j, now)
+
+    # On the stick they differ only in the case: none of them is left out
+    for n in ("x.txt", "X.txt", "X.TXT", "ä", "Ä"):
+        put(f"{stick}/case/{n}", n.encode())
+        put(f"{stick}/case/sub{n}/{n}", n.encode())
+    for how in ("skip", "both"):
+        fresh()
+        j, now = go("", "", "case", how=how), tree(f"{data}/Photos/case")
+        assert j["state"] == "done" and (j["files"], j["renamed"], j["there"]) == (10, 6, 0), j
+        assert sorted(v.decode() for v in now.values() if v) == sorted(["x.txt", "X.txt", "X.TXT", "ä", "Ä"] * 2)
+        assert len({p.lower() for p in now}) == len(now), now
+
+    # These would vanish from the page, or be emptied some day. One level deeper they are nothing special
+    for n in ("Recycle bin", "RECYCLE BIN", "lost+found"):
+        put(f"{stick}/special/{n}/x", n.encode())
+    fresh()
+    assert go("", "special")["state"] == "done"
+    assert not {"recycle bin", "lost+found"} & {x.lower() for x in os.listdir(f"{data}/Photos")} and len(os.listdir(f"{data}/Photos")) == 4, os.listdir(f"{data}/Photos")
+    assert go("2026", "special", "lost+found")["renamed"] == 0 and os.path.exists(f"{data}/Photos/2026/lost+found/x")
+
+    # No way out, on neither side
+    put(f"{top}/secret", b"secret")
+    os.symlink("..", f"{stick}/up")
+    os.symlink(top, f"{data}/Photos/out")
+    os.symlink("2026", f"{data}/Photos/other")
+    for into, source, names in (("2026", "..", ["secret"]), ("2026", "up", ["secret"]), ("2026", "DCIM/../..", ["secret"]), ("2026", "", [".."]), ("2026", "", ["../secret"]), ("2026", "", ["."]),
+                                ("2026", "", ["DCIM/100"]), ("out", "", ["note.txt"]), ("other", "", ["note.txt"]), ("..", "", ["note.txt"]), ("/", "", ["note.txt"]), ("no", "", ["note.txt"]),
+                                ("2026", "no", ["note.txt"]), ("2026", "", ["gone"])):
+        shutil.rmtree(f"{data}/Photos/2026")
+        os.makedirs(f"{data}/Photos/2026")
+        before = tree(f"{data}/Photos/2026")
+        j = go(into, source, *names)
+        assert j["state"] in ("failed", "doubt") and j["files"] == 0 and tree(f"{data}/Photos/2026") == before, (into, source, names, j)
+    assert not os.path.exists(f"{top}/note.txt") and not os.path.exists(f"{data}/note.txt")
+    j = go("2026", "", "up")
+    assert (j["files"], j["skipped"]) == (0, 1), j
+    assert go("", "", "note.txt", share="../data/Photos")["state"] == "failed"
+
+    # Names: strange ones, long ones, too many folders inside each other
+    names = ["trailing. ", "CON", "a:b", "ü" * 127, "x" * 251 + ".jpg", "new\nline", 'quo"te\\', "\U0001f600", "-rf"]
+    for n in names:
+        put(f"{stick}/names/{n}", n.encode())
+    os.close(os.open(f"{stick}/names/".encode() + b"\xff\xfe", os.O_CREAT | os.O_WRONLY))
+    fresh()
+    j = go("", "", "names")
+    assert j["files"] == len(names) + 1 and j["state"] == "done" and run("diff", "-r", f"{stick}/names", f"{data}/Photos/names").returncode == 0, j
+    j = go("", "", "names", how="both")
+    now = set(os.listdir(f"{data}/Photos/names"))
+    assert j["renamed"] == len(names) + 1 and len(now) == 2 * len(names) + 2 and {"ü" * 125 + " (2)", "x" * 247 + " (2).jpg", "a:b (2)"} <= now, (j, now)
+    put(f"{stick}/deep/" + "/".join(["n"] * 70) + "/x", b"x")
+    put(f"{stick}/long/" + "/".join(["n" * 250] * 14) + "/x", b"x")
+    put(f"{stick}/zz", b"after them")
+    os.makedirs(f"{data}/Photos/" + "/".join(["m" * 240] * 3))
+    j = go("/".join(["m" * 240] * 3), "", "deep", "long", "zz")
+    assert j["state"] == "doubt" and j["failed"] == 2 and "too many folders" in j["message"] and j["files"] == 1, j
+    # One that cannot be read is named and does not end the copy
+    if os.getuid():
+        put(f"{stick}/mixed/locked", b"x")
+        os.chmod(f"{stick}/mixed/locked", 0)
+        fresh()
+        j = go("", "", "mixed")
+        assert j["state"] == "doubt" and "Could not be copied: locked." in j["message"] and j["files"] == 4, j
+        os.unlink(f"{stick}/mixed/locked")
+
+    # "Cancel", and a NAS that stops at any moment: every file is whole
+    fresh()
+    put(stop, b"")
+    j = go("", "", "DCIM")
+    assert j["state"] == "stopped" and j["files"] == 0 and not j["message"] and tree(f"{data}/Photos") == {"2026": None}, j
+    os.unlink(stop)
+    for i in range(12):
+        put(f"{stick}/many/{i}", os.urandom(20 << 20))
+    for i in range(300):
+        put(f"{stick}/many/small/{i}", b"%d" % i * 1000)
+    r = random.Random(4)
+    for n in range(10):
+        fresh()
+        p = subprocess.Popen([tool, *args("", "", ["many"], "skip")], stderr=subprocess.DEVNULL)
+        time.sleep(r.random() * 1.5)
+        if n % 2:
+            p.kill()
+        else:
+            put(stop, b"")
+        p.wait()
+        if not n % 2:
+            assert json.load(open(status, encoding="utf-8"))["state"] in ("stopped", "done")
+            os.unlink(stop)
+        for d, _, files in os.walk(f"{data}/Photos/many"):
+            for f in files:
+                p = os.path.join(d, f)
+                assert open(p, "rb").read() == open(os.path.join(stick, os.path.relpath(p, f"{data}/Photos")), "rb").read(), f"{p} is not whole"
+    j = go("", "", "many")
+    assert j["state"] == "done" and run("diff", "-r", f"{stick}/many", f"{data}/Photos/many").returncode == 0, j
+
+    # What is read back is different: such a file never gets its name
+    fresh()
+    j = go("", "", "many", program=tool + "-bad", FLIP="5")
+    assert j["state"] == "failed" and "not the same" in j["message"] and j["files"] == 0 and not [v for v in tree(f"{data}/Photos").values() if v is not None], j
+    # The folder is not where it was any more at the end
+    put(f"{stick}/slow/bad", b"x")
+    put(f"{stick}/slow/good", b"good")
+    fresh()
+    p = subprocess.Popen([tool + "-bad", *args("2026", "", ["slow"], "skip")], stderr=subprocess.DEVNULL, env=dict(os.environ, SLOW="1"))
+    time.sleep(0.5)
+    os.rename(f"{data}/Photos/2026", f"{data}/Photos/moved")
+    p.wait()
+    j = json.load(open(status, encoding="utf-8"))
+    assert j["state"] == "doubt" and "Could not be copied: bad." in j["message"] and "was moved or deleted meanwhile" in j["message"] and os.path.exists(f"{data}/Photos/moved/slow/good"), j
+
+
 def seals():
     """What the web page seals (web/featherd/ui/seal.js), and only that, can be opened. Needs node"""
     js = open(os.path.join(HERE, "..", "web", "featherd", "ui", "seal.js"), encoding="utf-8").read()
@@ -951,7 +1147,7 @@ def seals():
 if __name__ == "__main__":
     try:
         build(sys.argv[1])
-        for f in (partitions, signatures, seals, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong):
+        for f in (partitions, signatures, seals, copy, whose_stick, hostile, not_new_but_different, every_one_is_compared, not_complete, unclean, idle, table, moved, many, goes_wrong, pick):
             if sys.argv[2:] and f.__name__ not in sys.argv[2:]:
                 continue
             f()

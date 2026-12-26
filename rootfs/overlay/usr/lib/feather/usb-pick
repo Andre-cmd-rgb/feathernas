@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copies what somebody has chosen on a USB stick on the page. feather-ctl starts it.
+#   usb-pick PART NUMBER HOW DATA   PART and NUMBER as for "usb-open". What it is, and where in DATA it goes, is in /run/feather/pick.list. HOW: "skip" or
+#                                   "both". For these see "pick" in usb.c
+#   usb-pick end                    clears up behind one that was killed
+# Progress and result: /run/feather/pick.json. It ends early as soon as /run/feather/pick.stop is there.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec > /dev/kmsg 2>&1
+lib=/usr/lib/feather run=/run/feather in=/run/feather/usbpick
+pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; }
+if [ "$1" = end ]; then
+	$lib/usb-mount close $in
+	pic usb-off
+	exit 0
+fi
+part=$1 number=$2 disk=${1%%[0-9]*}
+no() {
+	printf '{"state":"failed","message":"%s"}\n' "$1" > $run/pick.json
+	exit 1
+}
+exec 9> $run/usb.lock # there is only one copy at a time
+flock -n 9 || no "The NAS is still copying a USB stick. Try again when that is done."
+$lib/usb-mount close $in
+$lib/usb-sticks | grep -qxF "$disk" && [ "$(cat "/sys/block/$disk/diskseq")" = "$number" ] && [ -e "/sys/class/block/$part" ] || no "The USB stick is not plugged in any more."
+at=$($lib/usb-mount open "$part" $in) || no "The USB stick cannot be read. FAT, exFAT, NTFS and ext4 work."
+pic usb-8hz
+$lib/feather-tool pick $run/pick.json $run/pick.stop $run/pick.list "$4" "$at" "$($lib/usb-mount label "$part")" "$3"
+rc=$?
+$lib/usb-mount close $in
+pic usb-off
+exit $rc
