@@ -2188,14 +2188,20 @@ async function upload(items, at = begin()) {
   const taken = [];
   for (const group of dirs.values()) {
     const old = new Map(), folders = new Set();
+    let into;
     for (const name of parts(group.map(x => x.name))) {
       const r = await talk('check', group[0].dir, { name });
       if (!r.ok) return say(me.user ? r.text : 'Nothing was uploaded.', 'bad');
       free = r.free ?? free;
+      into ||= r.into;
       r.taken.forEach((n, i) => old.has(n) || old.set(n, r.marks?.[i]));
       r.folders?.forEach(n => folders.add(n));
     }
-    for (const x of group) if (old.has(x.name)) { x.folder = folders.has(x.name); x.mark = old.get(x.name); taken.push(x); }
+    for (const x of group) {
+      // The folder of the first question. By the second one, another folder can have its name
+      x.into ||= into;
+      if (old.has(x.name)) { x.folder = folders.has(x.name); x.mark = old.get(x.name); taken.push(x); }
+    }
   }
   const need = items.reduce((a, x) => a + x.file.size, 0);
   if (need > free) return say('There is not enough space: ' + space(need) + ' are needed, ' + space(free) + ' are free.', 'bad');
@@ -2234,7 +2240,7 @@ async function upload(items, at = begin()) {
     up.mine.set(x.key, performance.now());
     if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); }
     // It is not the one any more that the question was about. So there is another question, when the others are done
-    else if (r.text.startsWith('Somebody has changed this file')) again.push({ dir: x.dir, name: x.name, file: x.file, again: true });
+    else if (r.text.startsWith('Somebody has changed this file')) again.push({ dir: x.dir, name: x.name, file: x.file, into: x.into, again: true });
     else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
   const rest = up.list.length + again.length;
@@ -2263,7 +2269,7 @@ const sendFile = (x, tell, again) => new Promise(done => {
   const q = up.xhr = new XMLHttpRequest(), used = me.token;
   q.open('POST', '/api/put');
   q.setRequestHeader('X-Feather-Token', used);
-  q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000) + (x.how === 'gone' && x.mark ? '&mark=' + x.mark : ''));
+  q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000) + (x.how === 'gone' && x.mark ? '&mark=' + x.mark : '') + (x.into ? '&into=' + x.into : ''));
   q.upload.onprogress = e => tell(e.loaded);
   q.onload = async () => {
     if (q.status === 401) signedOut();

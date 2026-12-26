@@ -641,6 +641,18 @@ ok(r.status == 400 and "You can only open this folder" in r.body.decode() and "l
 do("folder", "access", SHARE, "Way", "robin=write")
 ok(last(ask("del", names=["Way", "Away"], how="gone", sure="1"))["ok"], "both are gone again", tree())
 
+# The same before a file begins: it has waited behind others, or for an answer
+ask("new", names=["Way"])
+into = last(ask("check", "Way", names=["free"])).get("into", "")
+ask("name", names=["Way"], to="Away"), ask("new", names=["Way"]), put(b"other", "Way", "late"), ours()
+now = last(ask("check", "Way", names=["late"]))
+ok(len(into) == 16 and len(now.get("into", "")) == 16 and into != now["into"] and now["marks"][0].startswith(now["into"]), "check says which folder it is", (into, now))
+for how, file in (("new", "free"), ("both", "late"), ("replace", "late"), (f"gone&mark={now['marks'][0]}", "late")):
+    r = upload(b"mine", "Way", file, how=f"{how}&into={into}")
+    ok(r.status == 400 and "not there any more" in r.body.decode() and list(ls("Way")) == ["late"] and open(on_disk("Way", "late"), "rb").read() == b"other" and not ls("Away"), f"not into another folder with that name: {how[:7]}", (r.status, r.body, list(ls("Way"))))
+ok(upload(b"mine", "Way", "free", how=f"new&into={now.get('into', '')}").status == 200 and upload(b"mine", "Way", "free too").status == 200, "into the right one, and as before for a page that does not say it")
+ok(last(ask("del", names=["Way", "Away"], how="gone", sure="1"))["ok"], "both are gone again", tree())
+
 # The rules change while something is in the bin: the next one goes to another place there, and still comes back to where it was
 put(b"1", "Own", "1"), put(b"2", "Own", "2"), put(b"3", "Own", "3")
 ours()
