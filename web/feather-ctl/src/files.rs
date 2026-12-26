@@ -15,7 +15,7 @@ use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::torrents;
-use feather_common::util::{hex, random};
+use feather_common::util::{hex, now_nanos, random};
 use feather_common::{log, Msg, Res};
 use std::collections::HashSet;
 use std::fs::{File, FileTimes, Permissions};
@@ -1666,12 +1666,28 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         // Without the time of birth nobody could find it again
         return if dir == 0 { Err(DAMAGED.into()) } else { answer(0, dir, &path, b"") };
     }
+    // Transmission's files. We may go through the folder above, but not look into it. If even that one is missing, a disk is not there, and
+    // nobody can say that the files are gone. A torrent is one file, or one folder with everything in it
+    let files = || -> io::Result<(Dir, Option<Name>)> {
+        let home = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name()))).map_err(|_| ErrorKind::Other)?;
+        let d = home.dir(format!("files/{id}").as_bytes())?;
+        let n = all_names(&d)?.pop();
+        Ok((d, n))
+    };
+    // What has the hidden name is deleted if all of it is ours. Everybody can open it, so there may be something of somebody else in it.
+    // Then it stays, with a name that people see. The same if something comes while we look: that is newer than `seen`
     let clean = |into: &Dir, t: &mut Talk| -> Do<()> {
-        if into.stat(&part).is_ok() {
-            Cleaner { t, sum: Sum::default(), news: News(Instant::now()), seen: 0, newer: false }.gone(into, &part)?;
-            into.sync()?;
+        if into.stat(&part).is_err() {
+            return Ok(());
         }
-        Ok(())
+        let seen = now_nanos() / 1_000_000 + 1;
+        let ours = files().is_ok_and(|(d, n)| n.is_some_and(|n| has_all(into, &part, &d, &n, 0).unwrap_or(false)));
+        let r = if ours { Cleaner { t, sum: Sum::default(), news: News(Instant::now()), seen, newer: false }.gone(into, &part) } else { Err(NEWER.into()) };
+        match r {
+            Err(Fail::No(_)) => drop(Used::new(into, true)?.free(b"Left from a download", |n| into.rename(&part, into, n))?),
+            r => r?,
+        }
+        Ok(into.sync()?)
     };
     // The owner has thrown the folder away, and what lies hidden in it is ours
     if let Some(d) = into.take_if(|_| in_bin(&path)) {
@@ -1695,18 +1711,14 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         return answer(0, which, &path, b"");
     }
 
-    // We may go through the folder above, but not look into it
-    let from = match Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name())))?.dir(format!("files/{id}").as_bytes()) {
+    let (from, name) = match files() {
         // It is gone already
         Err(e) if a.flag == step::CHECK && !other(&e) => return answer(1, which, &path, b""),
-        d => d?,
-    };
-    // A torrent is one file, or one folder with everything in it
-    let name = match all_names(&from)?.pop() {
         // Transmission deletes the files, and leaves this folder
-        None if a.flag == step::CHECK => return answer(1, which, &path, b""),
-        n => n.ok_or(GONE)?,
+        Ok((_, None)) if a.flag == step::CHECK => return answer(1, which, &path, b""),
+        r => r?,
     };
+    let name = name.ok_or(GONE)?;
     let given = || weight(&from, &name, 0).map(|w| w.1);
     if a.flag == step::CHECK {
         let all = given()? || match (&moved, found.zip(into)) {
