@@ -2832,8 +2832,46 @@ def whose_file(s):
             x.c.close_session()
         note("Two PCs work with one file", "none of them keeps writes back, and a file that others may only read stays so")
 
+    def shares_less():
+        """B has a file open that others may only read. A has it open as well, with a lease, and opens it once more with the same one to write"""
+        a, b, key = Writer("marc"), Writer("anna"), os.urandom(16)
+        b.begin("less.bin", share=1)
+        a.begin("less.bin", "lease", access=0x120089, key=key)
+        check(a.lease & 1, f"A has no lease, this proves nothing: {a.lease}")
+        a.begin("less.bin", "lease", key=key, want=0xc0000043)
+        a.begin("less.bin", "lease", access=0x120089, key=key)  # what fits still works
+        b.c.close_session()
+        a.begin("less.bin", "lease", key=key)
+        check(a.write(0, b"A") == 0, "A cannot write, and it is alone")
+        a.c.close_session()
+        note("A file that others may only read", "stays so, also for somebody who has a lease for it")
+
+    def both_want():
+        """A has the file for itself. B and C both wait for it, and neither of them lets the other one write. A closes it: one of them gets it"""
+        a, others = Writer("marc"), [Writer("anna"), Writer("anna")]
+        a.begin("want.bin", "oplock")
+        got = []
+
+        def one(w):
+            try:
+                w.begin("want.bin", share=1)
+                got.append("file")
+            except Failed as e:
+                got.append(str(e))
+        with ThreadPoolExecutor(2) as pool:
+            waits = []
+            for w in others:
+                waits.append(pool.submit(one, w))
+                time.sleep(2 * emu.SLOW)
+            check(not got, f"nobody has waited, this proves nothing: {got}")
+            a.c.close_session()
+            [w.result() for w in waits]
+        check(sorted("file" if x == "file" else x[:16] for x in got) == ["file", "open: 0xc0000043"], f"B and C: {got}")
+        for w in others:
+            w.c.close_session()
+
     with ThreadPoolExecutor(2) as pool:
-        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))] + [pool.submit(f) for f in (open_twice, looked_first, both_work)]:
+        for x in [pool.submit(somebody_looks, *c) for c in (("oplock", 1), ("lease", 2))] + [pool.submit(f) for f in (open_twice, looked_first, both_work, shares_less, both_want)]:
             x.result()
 
     n.sh("dd if=/dev/zero of=/srv/data/Family/large.bin bs=1M count=28 2> /dev/null; chown feather-files:feather-files /srv/data/Family/large.bin")

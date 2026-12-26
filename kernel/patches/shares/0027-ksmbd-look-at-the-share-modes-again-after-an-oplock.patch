@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Sat, 26 Dec 2026 01:10:00 +0100
+Subject: [PATCH] ksmbd: look at the share modes again after an oplock
+
+If somebody has a file open in a way that does not fit, ksmbd asks the holder
+of the oplock to give it back, and the open goes on as soon as that one has
+closed the file. There can be another one who does not share it either, and
+nobody looked again.
+
+Look once more after the oplock is granted. Whoever has closed the file is
+not in the list any more, and whoever opens it later finds this open there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ fs/smb/server/smb2pdu.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -3775,6 +3775,17 @@ int smb2_open(struct ksmbd_work *work)
+ 				      lc, share_ret);
+ 		if (rc < 0)
+ 			goto err_out1;
++		/*
++		 * An open with a lease that the client has already, or after one
++		 * who was in the way has closed the file, gets here.  There may be
++		 * others who share less.  Whoever has closed it is not in the list
++		 * any more, and whoever opens it from now on finds this one there
++		 */
++		if (share_ret < 0 && !S_ISDIR(file_inode(fp->filp)->i_mode)) {
++			rc = ksmbd_smb_check_shared_mode(fp->filp, fp);
++			if (rc)
++				goto err_out1;
++		}
+ 	}
+ 
+ 	if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
