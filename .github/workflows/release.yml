@@ -1,6 +1,6 @@
-# A tag such as v1.0.0 or v1.0.0-beta.1 makes a DRAFT of a release: everything is built again from the sources,
-# tested, and put on GitHub with the source of all parts, but not signed and not visible. The owner compares it
-# with a build of their own, signs and publishes with scripts/release-sign.sh. No workflow ever has the key.
+# A tag such as v1.0.0 or v1.0.0-beta.1 makes a DRAFT of a release: image and part are built, tested, and put on GitHub with
+# the source of all parts, but not signed and not visible. The owner compares them with a build of their own from the sources
+# alone, signs and publishes with scripts/release-sign.sh. No workflow ever has the key.
 # Started by hand ("Run workflow") it does the same for the current day and makes no draft. See docs/releases.md
 name: Release
 on:
@@ -19,7 +19,7 @@ defaults:
     shell: bash
 
 jobs:
-  # First everything that can be wrong without building for an hour
+  # First everything that can be wrong without building anything
   check:
     name: Tag
     runs-on: ubuntu-24.04
@@ -60,7 +60,7 @@ jobs:
     with:
       release: ${{ needs.check.outputs.release }}
       version: ${{ needs.check.outputs.version }}
-      clean: true
+      offered: true
 
   draft:
     name: Draft

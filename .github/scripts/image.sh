@@ -8,7 +8,8 @@
 # image.sh both                  both images at the same time
 # image.sh prepare DIR TO       the NAS that most tests begin with, for all computers of a run
 # image.sh test PLAN JOB DIR OUT [PREPARED]    the tests of one computer (emulator-tests.py)
-# image.sh report PLAN LOGS REPORT RESULTS     one report of all
+# image.sh proof PLAN DIR         for a release: which earlier runs have tested this very image, but for its version?
+# image.sh report PLAN LOGS REPORT RESULTS     one report of all. PROOF: the folder of "proof"
 # Env: WORK, OUT, VERSION as for rootfs/build.sh; KERNEL_SRC, KERNEL_BUILD, KERNEL_QEMU for the images
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -46,10 +47,11 @@ emulator)
 	# The tests log in with a throwaway key. It is put behind the finished system as a second archive, so
 	# everything else is byte for byte what goes on the NAS
 	mkdir -p "$WORK/tests" "$OUT/test"
-	ssh-keygen -q -t ed25519 -N '' -C test -f "$WORK/tests/id" <<< y > /dev/null
+	[ "${TEST_KEY:-}" ] && cp "$TEST_KEY" "$WORK/tests/id.pub" || ssh-keygen -q -t ed25519 -N '' -C test -f "$WORK/tests/id" <<< y > /dev/null
 	x=$(mktemp -d) key=usr/share/feather/authorized_keys
 	install -D -m 644 "$WORK/tests/id.pub" "$x/$key"
-	{ cat "$OUT/rootfs.cpio"; (cd "$x" && echo "$key" | cpio -o -H newc -R 0:0 --quiet); } > "$OUT/test/rootfs.cpio"
+	touch -d "@$(sed -n 's/^BUILT=//p' "$WORK/br/target/etc/feather-release")" "$x/$key" # the same key gives the same bytes, see "proof"
+	{ cat "$OUT/rootfs.cpio"; (cd "$x" && echo "$key" | cpio -o -H newc -R 0:0 --reproducible --quiet); } > "$OUT/test/rootfs.cpio"
 	rm -rf "$x"
 	export OUT=$OUT/test
 	[ "${KERNELS_READY:-}" ] || bash "$0" emulator-kernel
@@ -96,6 +98,39 @@ test)
 	fi
 	python3 .github/scripts/emulator-tests.py run "$plan" "$job" "$from/emulator.uimg" "$WORK/tests" "$to" || failed "Emulator tests, computer $job" "see the log"
 	;;
+proof)
+	# For a release, on a computer of its own: is its image the one that has passed in an earlier run, but for the version? This commit is built
+	# again with the version and the test key of that run. That has to give the images of that run for the emulator and for the NAS, byte for byte. Then it is built
+	# with the version of the release, and in the whole system only the file with the version may be different. The report compares that image
+	# with the one that is offered. Needs what the earlier runs have built: whatever is missing, there is no proof, and every test runs
+	plan=$2 to=$3 runs=() version=$VERSION release=${RELEASE:-} t=$(mktemp -d)
+	mkdir -p "$to"
+	built() { # VERSION RELEASE KEY
+		export GITHUB_STEP_SUMMARY=/dev/null SIZES=no KERNELS_READY=1 VERSION=$1 RELEASE=$2 TEST_KEY=$3
+		bash "$0" system && bash "$0" emulator && bash "$0" board
+	}
+	while read -r run; do
+		{ python3 .github/scripts/artifacts.py from "$run" for-tests "$t/$run" && python3 .github/scripts/artifacts.py from "$run" built "$t/$run/built" &&
+			tar -C "$t/$run" -xzf "$t/$run/work.tar.gz"; } || { note "Proof" "run $run has no image any more"; continue; }
+		about() { sed -n "s/^$1=//p" "$t/$run/br/target/etc/feather-release"; }
+		v=$(about VERSION)
+		(built "$v" "$(about RELEASE)" "$t/$run/tests/id.pub") > /tmp/proof.log 2>&1 < /dev/null || { tail -n 30 /tmp/proof.log; note "Proof" "this commit cannot be built like in run $run"; continue; }
+		cmp "$OUT/test/emulator.uimg" "$t/$run/emulator.uimg" && cmp "$OUT/feathernas-$v.uimg" "$t/$run/built/feathernas-$v.uimg" || { note "Proof" "run $run had another image"; continue; }
+		cp "$OUT/rootfs.cpio" "$t/$run/rootfs.cpio"
+		runs+=("$run")
+	done < <(python3 .github/scripts/emulator-tests.py before "$plan")
+	if [ ${#runs[@]} -gt 0 ]; then
+		(built "$version" "$release" "") > /tmp/proof.log 2>&1 || { tail -n 30 /tmp/proof.log; failed "Proof" "the image of the release does not build"; }
+		for run in "${runs[@]}"; do
+			other=$(python3 .github/scripts/system-of.py differ "$t/$run/rootfs.cpio" "$OUT/rootfs.cpio")
+			[ "$other" = etc/feather-release ] || failed "Proof" "the version changes more than its own file: $other"
+		done
+		sha256sum < "$OUT/feathernas-$version.uimg" | cut -d ' ' -f 1 > "$to/image"
+		printf '%s\n' "${runs[@]}" > "$to/runs"
+		passed "Proof" "this commit gives byte for byte the images that have passed in run ${runs[*]}. With the version of the release only etc/feather-release is different"
+	fi
+	python3 .github/scripts/emulator-tests.py proven "$plan" "$to"
+	;;
 report)
 	plan=$2 from=$3 to=$4 results=$5 r=0
 	mkdir -p "$(dirname "$results")"
@@ -107,5 +142,5 @@ report)
 	[ $r = 0 ] || failed "Emulator tests" "$result"
 	passed "Emulator tests" "$result"
 	;;
-*) sed -n '2,12s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,13s/^# *//p' "$0"; exit 2 ;;
 esac

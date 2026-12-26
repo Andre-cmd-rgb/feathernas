@@ -7,7 +7,8 @@
 #                            ccache-WORK    compiled files of the kernels of the same work, only for ccache
 #                            Prints an output for each kind, true or false. Then nothing of that is built again
 # shared.sh put DIR KIND...  packs what this run had to build itself, for the others
-# Env: WORK, WEB_DIST, CCACHE_DIR. The keys: buildroot.sh keys, kernels.sh key, web.sh key. Never used for a release
+# Env: WORK, WEB_DIST, CCACHE_DIR. The keys: buildroot.sh keys, kernels.sh key, web.sh key. A release uses them as well: its image and its part
+# have to be equal byte for byte to what the owner has built from the sources alone, or scripts/release-sign.sh signs nothing
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -64,5 +65,5 @@ put)
 	done
 	ls -lh "$to"
 	;;
-*) sed -n '2,11s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,12s/^# *//p' "$0"; exit 2 ;;
 esac
