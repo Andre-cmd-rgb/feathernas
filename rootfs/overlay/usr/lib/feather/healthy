@@ -13,10 +13,16 @@ good() {
 	[ ! -x /usr/bin/featherd ] || printf 'GET / HTTP/1.0\r\nHost: %s\r\n\r\n' "$(hostname)" | timeout 10 nc 127.0.0.1 80 | head -n 1 | grep -q '^HTTP/1' || return 1
 	why="SSH is not running"
 	[ ! -s $run/ssh/authorized_keys ] || listens 22 || return 1
+	why="the disks are still being opened"
+	! opening || return 1
 	why="file server is not running"
 	! mountpoint -q /srv/data || /usr/lib/feather/sharing || return 1
 	why=
 }
+# Before the disks are open the file server has nothing to show. A new version waits for that, or a broken file server would not be noticed.
+# A version that has worked before does not wait: a repair of the files may take an hour, and until this start is confirmed a restart
+# would begin an older version
+opening() { [ -e $run/disks-opening ] && trial; }
 slot() { [ -n "$(/usr/lib/feather/boot-ctl running)" ]; } # nothing: whoever started this knows no copies, so there is nothing to confirm
 # Only a clear "trial=0" means that this version has worked before. No answer is a trial as well
 trial() { slot && ! /usr/lib/feather/boot-ctl state | grep -q 'trial=0'; }
@@ -24,7 +30,8 @@ ok=0 last=x
 while [ $ok -lt 6 ]; do
 	if good; then ok=$((ok + 1)); else ok=0; fi
 	if [ "$why" != "$last" ]; then [ -z "$why" ] || echo "not ready: $why"; last=$why; fi
-	if [ "$(cut -d. -f1 /proc/uptime)" -gt 600 ] && trial; then
+	# While files are being repaired, only start-guard ends it, after 25 minutes
+	if [ "$(cut -d. -f1 /proc/uptime)" -gt 600 ] && [ ! -e $run/disks-opening ] && trial; then
 		echo "the new version does not work, going back to the old one"
 		reboot
 		exit 1
