@@ -15,8 +15,11 @@
     }).answer = () => done('');
   });
 
-  // `names`: what is chosen in the folder `from`. None: all of it
-  takeOff = (from, names, title) => {
+  // `chosen`: rows of the list. Without a choice it is everything in the open folder, and then the NAS gets no names
+  takeOff = chosen => {
+    const { path } = F, from = path.length ? path : [chosen[0][1]], every = !path.length || !chosen.length || (!F.wait && chosen.length === F.rows.length);
+    const title = 'Copy ' + (!path.length ? safe(chosen[0][5]) : every ? 'everything ' + (path[1] ? 'in ' : 'on ') + safe(here()) : what(chosen)) + ' to the NAS';
+    const names = every ? [] : chosen.map(r => r[1]);
     if (parts(names).length > 1) return say('That is too much to choose one by one. Copy the whole folder instead.', 'warn');
     picker(taken || [], async to => {
       let all = names, folders = false;

@@ -2034,15 +2034,13 @@ async function see(r) {
   if (why) say(why === 'old' ? 'This page is from before an update. Load it again to look at files.' : SILENT, 'warn', true, ['Download', () => download([r], path)]);
   else if (page === 'folders' && F.path === path && !document.querySelector('dialog')) viewer.open(r);
 }
-// What somebody has chosen on a USB stick goes into a folder on the NAS. Without a choice it is everything that is in the open folder. The rest is a script of
-// its own, stick.js. `taken`: where the last copy went
+// What somebody has chosen on a USB stick goes into a folder on the NAS. That is a script of its own, stick.js. `taken`: where the last copy went
 let takeOff = null, taken = null;
 const needStick = once(() => bring('/stick-@MORE@.js', () => takeOff));
 async function bringIn(all) {
-  const { path } = F, from = path.length ? path : [all[0][1]], every = !path.length || !all.length || (!F.wait && all.length === F.rows.length);
-  const title = 'Copy ' + (!path.length ? safe(all[0][5]) : every ? 'everything ' + (path[1] ? 'in ' : 'on ') + safe(here()) : what(all)) + ' to the NAS', why = await needStick();
+  const { path } = F, why = await needStick();
   if (why) say(why === 'old' ? 'This page is from before an update. Load it again to copy from the stick.' : SILENT, 'warn');
-  else if (page === 'folders' && F.path === path) takeOff(from, every ? [] : all.map(r => r[1]), title);
+  else if (page === 'folders' && F.path === path) takeOff(all);
 }
 // A small preview at the end of the properties, for one picture. Nothing for anything else
 let glancing = 0;
@@ -2568,7 +2566,7 @@ const changePassword = () => dialog('Change your password', shut => {
 const changeUsb = () => dialog('Copy a USB stick', shut => {
   let when = usbNow()[0];
   return form(h('div', { class: 'body' }, choices('usb-when', 'When a stick is copied', USB.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), when, v => { when = v; }),
-    h('p', { class: 'soft gap' }, 'The whole stick is copied to the folder “USB copies”. Only you can open it until you give it to others. What was changed or deleted on the stick stays on the NAS. To choose what is copied, and where it goes, open the stick on the page Folders.')),
+    h('p', { class: 'soft gap' }, 'The whole stick is copied to the folder “USB copies”. Only you can open it until you give it to others. What was changed or deleted on the stick stays on the NAS. To choose what is copied, open the stick on the page Folders.')),
   windowFoot(shut, submit('Save')), () => apply(shut, '', [['usb', 'when', when]]));
 }, 'input:checked');
 
