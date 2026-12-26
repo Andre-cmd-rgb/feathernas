@@ -94,7 +94,8 @@ sudo python3 boot/tests/test_qts.py native        # the QTS scripts, with this P
 ```
 
 They cannot show whether the real U-Boot understands a line. So the tests with the real files come before a release that changes
-`boot/`, and before anybody writes new settings to a NAS.
+`boot/`, and before anybody writes new settings to a NAS. On GitHub the workflow **Real start program** runs them, with the files from QNAP's
+public recovery CD. On your PC, with your own backup:
 
 ```sh
 sudo apt-get install python3-unicorn gcc e2fsprogs qemu-user-static busybox-static
