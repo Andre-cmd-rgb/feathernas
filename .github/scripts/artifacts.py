@@ -6,6 +6,7 @@ and those of main.
   artifacts.py get NAME FOLDER [COUNT [BRANCH...]]     the newest (or the newest COUNT) with this name, and the newest 4 of each
                                            BRANCH -> FOLDER/1, FOLDER/2 ...
                                            Says how many there were. None is no error
+  artifacts.py from RUN NAME FOLDER        that of one certain run
   artifacts.py wait NAME FOLDER JOB        one of this very run, as soon as it is there, although the job that makes it is still at work
 Only from runs of our own branches, never from those of a fork. Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_API_URL, for "wait" GITHUB_RUN_ID"""
 import io
@@ -77,6 +78,12 @@ def wait(name, folder, job):
         time.sleep(3 if asked < 100 else 30)
 
 
+def of_run(run, name, folder):
+    a = next((a for a in json.load(ask(f"{API}/actions/runs/{int(run)}/artifacts?name={urllib.parse.quote(name)}"))["artifacts"] if a["name"] == name and not a["expired"]), None)
+    w = a and a["workflow_run"]
+    return bool(a) and w["head_repository_id"] == w["repository_id"] and fetch(a, folder)
+
+
 def get(name, folder, count, branches):
     ours = find(name, branches)
     wanted = {a["id"]: a for a in ours[:count]}
@@ -95,6 +102,11 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "wait":
         wait(*sys.argv[2:])
         sys.exit()
+    if len(sys.argv) == 5 and sys.argv[1] == "from":
+        try:
+            sys.exit(not of_run(*sys.argv[2:]))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            sys.exit(f"{sys.argv[3]} of run {sys.argv[2]}: {e}")
     if len(sys.argv) < 4 or sys.argv[1] != "get":
         sys.exit(__doc__)
     try:
