@@ -4,6 +4,7 @@
 #
 #   rootfs/build.sh            makes $OUT/rootfs.cpio, sizes.txt and packages.json
 #   rootfs/build.sh sizes      only sizes.txt again
+#   rootfs/build.sh settings   builds nothing, only makes $WORK/br ready, for "make legal-info"
 #
 #   WORK       build directory, kept between runs (default ~/.cache/feathernas)
 #   OUT        results (default $WORK/out)
@@ -73,6 +74,7 @@ mk -s feathernas_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/feathernas_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$WORK/br/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
 other_patches > "$others" # before anything is built, so it is also right after a build that fails
+[ "${1:-}" != settings ] || exit 0
 [ "${1:-}" != toolchain ] || { mk toolchain; exit; }
 ls "$WORK"/br/build/toolchain-buildroot/.stamp_installed > /dev/null 2>&1 || echo "The first build makes the compiler as well. That takes much longer than all the rest."
 

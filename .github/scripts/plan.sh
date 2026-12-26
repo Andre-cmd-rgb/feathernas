@@ -2,7 +2,7 @@
 # plan.sh OUT     what this run of image.yml has to do: OUT/plan.json (see emulator-tests.py) and outputs for the jobs.
 #                 Also ends older runs of the same work: whose commit is already in this one, on a try/ branch
 #                 (those of the same pull request are ended by "concurrency" in image.yml)
-# Env: GH_TOKEN with "actions: write", CLEAN=true for a release,
+# Env: GH_TOKEN with "actions: write", OFFERED=true for a release,
 # COMMIT = the newest one of the branch, also if a pull request is tested as a merge
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -26,16 +26,18 @@ if [[ $branch == try/* ]] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
 fi
 
 EVERYTHING=''
-if [ "${CLEAN:-}" = true ]; then EVERYTHING=release
+if [ "${OFFERED:-}" = true ]; then EVERYTHING=release
 elif [ "${GITHUB_REF:-}" = refs/heads/main ]; then EVERYTHING="this is main"
 elif [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; then EVERYTHING="started by hand"
 elif [[ $(git log -1 --format=%B "${COMMIT:-HEAD}") == *"[all tests]"* ]]; then EVERYTHING="the commit asks for it"; fi
 export EVERYTHING
 tmp=$(mktemp -d)
-# With many branches at work the results of this one may be older than the newest. On main they are those of the merged pull request
+# With many branches at work the results of this one may be older than the newest. On main they are those of the merged pull request, for a tag those
+# of main too
 from=("$branch")
-[ "${GITHUB_REF:-}" != refs/heads/main ] || mapfile -t from < <(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[].head.ref' || true)
-[ "$EVERYTHING" = release ] || python3 .github/scripts/artifacts.py get results "$tmp" 12 "${from[@]}" > /dev/null
+[ "$EVERYTHING" != release ] || from=(main)
+[ "${GITHUB_REF:-}" != refs/heads/main ] && [ "$EVERYTHING" != release ] || mapfile -O 1 -t from < <(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[].head.ref' || true)
+python3 .github/scripts/artifacts.py get results "$tmp" 12 "${from[@]}" > /dev/null
 wrong=$(python3 .github/scripts/emulator-tests.py check) || echo "::warning title=Table of the tests::They need a place in .github/scripts/emulator-tests.py. Until then a new test runs after every change: ${wrong//$'\n'/, }"
 RED_BEFORE=$(python3 .github/scripts/status.py before "$branch")
 export RED_BEFORE
