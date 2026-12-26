@@ -29,7 +29,9 @@ number_of() { seq=''; { read -r seq < "/sys/block/$1/diskseq"; } 2> /dev/null; e
 up() { read -r up _ < /proc/uptime; up=${up%.*}; } # sets up: seconds
 # Until the start is over only the kernel feeds the watchdog, and not for longer than two minutes. A dying disk can need that for a few answers. So until
 # then each disk has $patience seconds for all that is asked of it here, and after that it counts as one that cannot be read. Nothing can end a program that
-# waits for a disk: it stays behind, without our locks, and nobody looks at its answer
+# waits for a disk: it stays behind, without our locks, and nobody looks at its answer.
+# What a disk has said before still counts. Else a disk with the newest settings could be left out because of its other block, and older ones of the second
+# disk would come back, with people and passwords that are gone
 patience=15
 used_up() { # disk. Sets used: its seconds so far
 	number_of "$1" > /dev/null
@@ -39,19 +41,22 @@ used_up() { # disk. Sets used: its seconds so far
 }
 ask() { # disk command... > what it answers
 	[ ! -e $run/started ] || { shift; "$@" 2> /dev/null; return; }
-	! used_up "$1" || return 1
-	answer=$tmp/answer-$1-$seq
+	mkdir -p $run/settings.said
+	if used_up "$1"; then late_=1; else late_=''; fi
+	answer=$run/settings.said/$1-$seq-$(echo "$*" | sha256sum | cut -c1-32)
 	shift
-	[ ! -e "$answer.code" ] || rm "$answer.code"
-	# In a new shell: a copy of this one keeps all pipes open, and whoever reads from them would wait for the disk after all
-	sh -c '"$@" > "$0"; echo $? > "$0.code"' "$answer" "$@" < /dev/null > /dev/null 2>&1 5<&- 6<&- 7<&- 8<&- 9>&- &
-	up
-	since=$((up - used))
-	while [ ! -s "$answer.code" ] && [ $((up - since)) -lt $patience ]; do
-		sleep 0.02 2> /dev/null || sleep 1
+	if [ -z "$late_" ]; then
+		# In a new shell: a copy of this one keeps all pipes open, and whoever reads from them would wait for the disk after all
+		sh -c '"$@" > "$0"; echo $? > "$0.code"' "$answer.new" "$@" < /dev/null > /dev/null 2>&1 5<&- 6<&- 7<&- 8<&- 9>&- &
 		up
-	done
-	echo $((up - since)) > "$slow"
+		since=$((up - used))
+		while [ ! -s "$answer.new.code" ] && [ $((up - since)) -lt $patience ]; do
+			sleep 0.02 2> /dev/null || sleep 1
+			up
+		done
+		echo $((up - since)) > "$slow"
+		[ ! -s "$answer.new.code" ] || { mv "$answer.new" "$answer" && mv "$answer.new.code" "$answer.code"; }
+	fi
 	[ -s "$answer.code" ] && cat "$answer" && read -r code < "$answer.code" && return "$code"
 }
 
@@ -831,6 +836,7 @@ load:0 | save:0 | judge:0 | forget:0 | folders:0 | take:[1-9] | facts:[1-9])
 	else flock 9; fi
 	rm -rf /run/feather/settings.tmp.d
 	mkdir $tmp || exit 1
+	[ ! -e $run/started ] || rm -rf /run/feather/settings.said
 	me=$(cat $run/settings.mark 2> /dev/null)
 	case $c in save | take | forget | facts) hold ;; esac
 	$c "$@"

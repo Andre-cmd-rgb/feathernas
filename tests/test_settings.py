@@ -1368,6 +1368,20 @@ def slow_answers():
     n.slow(("sda", 1, 1))
     check("a disk that needs 10 s once is waited for", (n.restart(), n.text("etc/feather/value"), n.read("run/feather/alerts/settings-unread-sda")), ("loaded", "one", None))
     n.close()
+    n = ready("qts", 2)
+    n.bays("sda")
+    n.set("two")                                         # sdb is away, and keeps the older ones
+    n.bays("sda", "sdb")
+    n.slow(("sda", 1, 10))
+    check("the newest ones were read, and then the other block of that disk takes too long: they count all the same", (n.restart(), n.text("etc/feather/value")), ("loaded", "two"))
+    b = n.read("dev/sda")
+    check("  the next change goes to the other disk, with a higher number", (n.set("three"), values(n, "sdb"), n.read("dev/sda") == b), (0, [b"three"], True))
+    n.slow()
+    check("  and it is there after the next start", (n.restart(), n.text("etc/feather/value")), ("loaded", "three"))
+    n.write("run/feather/started", "")
+    n.set("four")
+    check("  then nothing of what the disks have said stays in the memory", (values(n, "sda", "sdb"), n.read("run/feather/settings.said"), os.path.exists(n.t + "/run/feather/settings.said")), ([b"four"] * 2, None, False))
+    n.close()
 
 
 if __name__ == "__main__":
