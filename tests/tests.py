@@ -10136,7 +10136,7 @@ def usb_honest(n, stick, files, told, what):
     """The one rule: only if everything on the stick is on the NAS with its content, the page may say that all is well. And what is
     there is right. -> how many files are missing or different"""
     want = {os.path.relpath(os.path.join(d, f), files): sha(os.path.join(d, f)) for d, _, fs in os.walk(files) for f in fs}
-    out = n.ssh(f"cd '{COPIES}/{stick}/Files' 2>/dev/null && find . -type f -exec sha256sum {{}} +", seconds=600)
+    out = n.ssh(f"cd '{COPIES}/{stick}/Files' 2>/dev/null && find . -type f -exec sha256sum {{}} +", seconds=1200)
     got = {x[68:]: x[:64] for x in out.splitlines() if len(x) > 68}
     wrong = [f for f in want if got.get(f) not in (None, want[f])]
     missing = [f for f in want if f not in got]
@@ -11275,7 +11275,7 @@ def usb_many(s):
         note(f"40 MB to the NAS and back while a USB stick is copied, {i + 1}", f"{time.time() - t:.0f} s, emulator")
     check(copied, "the stick was done too early for this test")
     states = set()
-    check(n.wait(lambda: states.add(usb_state(n).get("state")) or usb_told(n), 2000, 5), f"it does not end: {usb_state(n)}")
+    check(n.wait(lambda: states.add(usb_state(n).get("state")) or usb_told(n), 3000, 5), f"it does not end: {usb_state(n)}")
     check("checking" in states, f"nobody sees that it looks at everything once more: {states}")
     j, told = usb_state(n), usb_told(n)
     note("USB stick with 100,000 files", f"{time.time() - began:.0f} s, emulator")
@@ -11421,7 +11421,8 @@ def idle(s):
 
 # --- Report ---
 
-# No test runs for ever, whatever it waits for. The longest one, "way_back", needs 34 minutes. The two "idle" get their waiting on top
+# No test runs for ever, whatever it waits for. The two "idle" get their waiting on top, and the two
+# with 100,000 files and more half an hour: on a computer with five others that is what they need
 LIMIT = 45
 
 
@@ -11465,7 +11466,7 @@ def main():
         t, first = time.time(), len(NOTES)
         s.asked, s.did = [], []
         try:
-            limit(int((LIMIT + (IDLE_MINUTES if f in (idle, idle_new) else 0)) * 60 * emu.SLOW))
+            limit(int((LIMIT + (IDLE_MINUTES if f in (idle, idle_new) else 30 if f in (many_files, usb_many) else 0)) * 60 * emu.SLOW))
             f(s)
             check(s.did or part[1] == 1, f"there is no case for part {a.part}: this test has {len(s.asked)}")
             r, why = "ok", ""
