@@ -590,7 +590,11 @@ save() {
 		echo "this $number"
 	} > $tmp/new/etc/feather/stored-before
 	files_now > $tmp/files.now
-	pack $number || return 1
+	pack $number || {
+		if [ "$size" -gt $limit ]; then say alerts/settings "The settings have become too large to be stored, so the last changes are gone after a restart. Take back what you have added last, for example a long key or a folder."
+		else say alerts/settings "The settings could not be stored."; fi
+		return 1
+	}
 	# From here on, some places may have the new ones and others not. Until all have the same, no state counts as stored, also not the one from before:
 	# a change that was undone while one disk refused to be written stays undone
 	rm -f /run/feather/settings.sum
