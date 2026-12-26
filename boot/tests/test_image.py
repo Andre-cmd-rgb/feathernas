@@ -1116,30 +1116,31 @@ def life(b, seed, steps):
         seed, starts, version, sum(not w for w in works.values()), copies, qts, ", %d starts without a writable disk: always QNAP" % blocked if blocked else ""), True)
 
 
+def lives(b):
+    for s in range(1, 5):
+        life(b, s, 120)
+    for s in range(100, 112):                                                   # the time after an installation: one version and its copy
+        life(b, s, 12)
+
+
+# Without a name all of them, one after the other. They do not need each other, so boot-model.sh runs them at the same time
+SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "cuts": (cuts,), "lives": (lives,)}
+
+
 if __name__ == "__main__":
-    only = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].isdigit() else ""
-    a = [] if only else [int(x) for x in sys.argv[1:]]
+    a = sys.argv[1:]
+    if a == ["sections"]:
+        print(" ".join(SECTIONS))
+        sys.exit()
+    if a and not a[0].isdigit() and a[0] not in SECTIONS:
+        sys.exit("sections: " + " ".join(SECTIONS))
     b = Box()
     try:
-        if only == "spare":
-            spare_cases(b)
-            cuts(b, copy=True)
-        elif only == "silent":
-            silent_cases(b)
-        elif a:
-            life(b, a[0], a[1] if len(a) > 1 else 200)
+        if a and a[0].isdigit():
+            life(b, int(a[0]), int(a[1]) if len(a) > 1 else 200)
         else:
-            scenarios(b)
-            review_cases(b)
-            foreign_cases(b)
-            spare_cases(b)
-            silent_cases(b)
-            cuts(b)
-            cuts(b, copy=True)
-            for s in range(1, 5):
-                life(b, s, 120)
-            for s in range(100, 112):                                           # the time after an installation: one version and its copy
-                life(b, s, 12)
+            for f in [f for name, section in SECTIONS.items() if not a or a[0] == name for f in section]:
+                f(b)
         flushes(b)
     finally:
         b.close()
