@@ -631,13 +631,19 @@ pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
     s.id() != 0 && s.id().to_string().as_bytes() == noted
 }
 
+/// Where the time of the last change begins in what `mark_of` returns: after the folder and `Stat::mark`
+const UNTIL_CHANGED: usize = 8 + 40;
+
 /// Which folder this is, and which version of a file is there: nothing more if there is none. Without a time of birth nobody can know
-/// that it is still the same one, so then no two answers are alike
+/// that it is still the same one, so then no two answers are alike. A program can write into a file and give it its old time again, but
+/// nobody can set `Stat::changed`
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
     static ANOTHER: AtomicUsize = AtomicUsize::new(0);
     let mut m = stat_open(d).map_or(0, |s| s.id()).to_be_bytes().to_vec();
     if let Ok(s) = d.stat(name) {
         m.extend(s.mark());
+        m.extend(s.changed.0.to_be_bytes());
+        m.extend(s.changed.1.to_be_bytes());
         if s.id() == 0 {
             m.extend(ANOTHER.fetch_add(1, Relaxed).to_be_bytes());
         }
@@ -1854,9 +1860,14 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
     let who = a.names.get(1).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()).unwrap_or(0);
     // Before anything changes its place: whatever goes wrong here must not leave the old one under the name of `part`
     let mark = marks::Mark::now(who);
+    let seen = a.names.first().filter(|_| place.is_none());
     // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
     // and what we have then is exactly what was there, whatever somebody has saved a moment before
     let go = || -> Do<()> {
+        // Gone for good only if it is the one that the person was asked about
+        if seen.is_some_and(|m| *m != mark_of(d, &old)) {
+            return Err(CHANGED.into());
+        }
         match d.swap(&part, &old) {
             Err(e) if is(&e, libc::ENOENT) => return Ok(d.rename(&part, d, &old)?),
             r => r?,
@@ -1871,8 +1882,8 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
                 }
                 Used::new(to, false)?.free(&old, |n| d.rename(&part, to, n)).map(drop).map_err(Fail::from).inspect_err(|_| marks::clear(d, &part))
             }
-            // Gone for good only if it is the one that the person was asked about
-            None if a.names.first().is_some_and(|m| *m != mark_of(d, &part)) => Err(CHANGED.into()),
+            // Or somebody has saved another one in between. The swap has set `Stat::changed`, so only what comes before it counts here
+            None if seen.is_some_and(|m| m.get(..UNTIL_CHANGED) != mark_of(d, &part).get(..UNTIL_CHANGED)) => Err(CHANGED.into()),
             None => d.remove(&part, false).map_err(Fail::from),
         };
         if r.is_err() {
