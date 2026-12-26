@@ -193,6 +193,8 @@ class Suite:
         """Makes the NAS that the tests can go on with, and tries it out"""
         n = self.mirror()
         self.synced()
+        # A minute after the confirmation the system writes its second copy. Else it does that in the middle of a test, and only on a fast computer
+        check(n.wait(lambda: self.a.flag("b") == self.b.flag("b") == "FN2+", 300, 3), f"no second copy: {n.sh('/usr/lib/feather/boot-ctl state')}")
         n.smb("ls")
         check(n.code == 0, "no login on the prepared NAS")
         n.sh("sync; echo 3 > /proc/sys/vm/drop_caches")
@@ -2449,22 +2451,25 @@ def standing_still(s):
     class Copy:
         """smbclient, as fast as it goes. The long time limit is for smbclient: this is about the patience of the NAS"""
         def __init__(self, put=None):
-            self.put, self.got, self.done, self.log = put, hashlib.sha256(), 0, tempfile.TemporaryFile()
+            self.put, self.done, self.log = put, 0, tempfile.TemporaryFile()
+            # Into a file and not through a pipe: if smbclient is stopped while it writes into a full pipe, some of it is lost, and it does not notice
+            self.to = os.path.join(n.work, "got.bin")
+            if not put and os.path.exists(self.to):  # of the copy before
+                os.unlink(self.to)
             self.p = subprocess.Popen(["smbclient", "//127.0.0.1/Family", "-p", str(n.ports[445]), "-U", f"anna%{PW}-anna", "-m", "SMB3", "-t", "300", "-c",
-                                       f"put - {put}" if put else "get big.bin -"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+                                       f"put - {put}" if put else f"get big.bin {self.to}"], stdin=subprocess.PIPE, stdout=self.log, stderr=self.log)
             self.thread = threading.Thread(target=self.flow, daemon=True)
             self.thread.start()
 
         def flow(self):
             try:
-                while self.done < len(big):
-                    x = big[self.done:self.done + (256 << 10)] if self.put else self.p.stdout.read(256 << 10)
-                    if self.put:
-                        self.p.stdin.write(x)
-                        self.p.stdin.flush()
-                    elif not x:
-                        return
-                    self.got.update(x)
+                while not self.put and self.p.poll() is None:
+                    time.sleep(0.05)
+                    self.done = os.path.exists(self.to) and os.path.getsize(self.to)
+                while self.put and self.done < len(big):
+                    x = big[self.done:self.done + (256 << 10)]
+                    self.p.stdin.write(x)
+                    self.p.stdin.flush()
                     self.done += len(x)
                 self.p.stdin.close()
             except (BrokenPipeError, ValueError):
@@ -2479,7 +2484,7 @@ def standing_still(s):
                 self.p.kill()
                 code = "hangs"
             self.log.seek(0)
-            right = code == 0 and (n.sh(f"sha256sum < '/srv/data/Family/{self.put}'", seconds=120).split()[0] if self.put else self.got.hexdigest()) == want
+            right = code == 0 and (n.sh(f"sha256sum < '/srv/data/Family/{self.put}'", seconds=120).split()[0] if self.put else sha(self.to)) == want
             return "" if right else f"{'to' if self.put else 'from'} the NAS: over after {self.done >> 20} of {len(big) >> 20} MB, {self.log.read().decode(errors='replace').strip()[-200:]}"
 
     def both(what, stop, go, seconds):
@@ -3985,6 +3990,7 @@ def downloads_cut(s):
     def off():
         began = time.time()
         w.ok(do="off")
+        note("Switching the downloads off", f"{time.time() - began:.1f} s")
         check(time.time() - began < 15 * emu.SLOW, f"switching off took {time.time() - began:.0f} s, somebody waits for himself")
         w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
 
@@ -4129,7 +4135,7 @@ def downloads_twice(s):
         w.start()
         w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
         time.sleep(10)
-        check(inside() == ["Many files"], f"not exactly once: {inside()}")
+        check(inside() == ["Many files"], f"not exactly once: {inside()} " + n.ssh(f"date; cat {home}/list; cd /srv/data/Downloads; stat -c '%n %i %h %u %s %y %z' */0000.txt */0299.txt {home}/files/*/*/0000.txt; ls 'Left from a download' | wc -l"))
         w.same(many, "/srv/data/Downloads")
 
     # Its files have their new owner already, and one block of them has never reached the disks
@@ -5428,12 +5434,17 @@ class Moving:
         check(self.n.sh(say) == "keller\nloaded" + "\nhello" * disks, f"it is another NAS: {self.n.ssh(say)}")
         if disks:
             check(self.n.sh("ls /run/feather/alerts").split() == alerts.split(), f"{self.n.ssh('head /run/feather/alerts/*')}")
-        self.n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
+        self.three_days()
         return got
+
+    def three_days(self):
+        """go by at once. The watcher goes along, or it says that nobody has looked for so long"""
+        self.n.sh("echo 300000.00 1.00 > /run/uptime; echo 300000 > /run/feather/watch/looked; mount --bind /run/uptime /proc/uptime")
 
     def tool(self, words, code=0):
         out = self.n.ssh(FLASH_CTL + words, seconds=600) + self.n.err
-        check(self.n.code == code, f"flash-ctl {words}: {self.n.code} {out}")
+        if self.n.code != code:
+            raise Failed(f"flash-ctl {words}: {self.n.code} {out} {alerts(self.n)}")
         return out
 
     def step(self, name):
@@ -5474,7 +5485,7 @@ def flash_setup(s):
         check("NO    it has run for 3 days" in out and out.count("NO    ") == 1, f"check: {out}")
         m.tool("install --write", code=1)
         check(n.chip() == m.old, "written although a check has failed")
-        n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
+        m.three_days()
         flash_steps(m, (("save", None), ("test", None), ("env", "a"), ("copy2", "copy 2")))
     if s.case("from the first copy to the end, and without disks"):
         if not s.did[:-1]:  # the other half shows with like() that its chip looks like this at its end
@@ -8415,6 +8426,12 @@ def fail_second(s):
     n.fault(1)
 
 
+def all_disks_looked_at(n):
+    """45 to 50 s after a start the NAS stops looking for disks, see board.c. Then it goes through all of them once more, notes one that has just failed, and
+    says things anew. On a fast computer that is in the middle of a test"""
+    check(n.wait(lambda: float(n.sh("cut -d' ' -f1 /proc/uptime")) > 52 and not n.ssh("ps | grep 'feather/[e]vent disks'"), 200), "it looks at its disks all the time")
+
+
 def use(n, times):
     """Somebody works with it: each time the mirror writes on its papers that it was used once more"""
     n.sh(f"for i in $(seq {times}); do echo $i > /srv/data/Files/used; sync; sleep 0.4; done", seconds=60 + 3 * times)
@@ -8435,9 +8452,10 @@ def begin_bad_disk(s):
     def refused(what, before, word):
         out = n.ssh(before + "\n" + commands, seconds=200) + n.err
         check(out.startswith("as planned"), f"{what}: this proves nothing: {out}")
-        check("Nothing was done" in out and word in out, f"{what}: {out}")
+        check("Nothing was done" in out and re.search(word, out), f"{what}: {out}")
         check(n.alive() and n.sh("test -s /etc/feather/data.conf && test -s /etc/hostname && echo there") == "there", f"{what}: something was erased")
         note(what, out)
+    all_disks_looked_at(n)
     # It still reads, but refuses every write. The mirror throws it out at once, "watch" notes it only at its second look. Without
     # "watch", so that it stays like that
     n.sh("kill -STOP $(cat /etc/sv/watch/supervise/pid)")
@@ -8445,8 +8463,9 @@ def begin_bad_disk(s):
     n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=16 conv=fsync 2> /dev/null", seconds=200)
     unnoted = "grep -q faulty /sys/block/md0/md/dev-sdb*/state && [ ! -e /etc/feather/failed-disks ] && echo as planned"
     refused("A new beginning with a faulty disk, not noted", unnoted, "just stopped working")
-    # And with "watch", which notes it and takes it out of the mirror while the commands wait
-    refused("The same, noted meanwhile", unnoted + "; kill -CONT $(cat /etc/sv/watch/supervise/pid)", "stopped working")
+    # And with "watch", which notes it and takes it out of the mirror while the commands wait. While the kernel still tries again what this disk has refused, a
+    # question to it can fail as well
+    refused("The same, noted meanwhile", unnoted + "; kill -CONT $(cat /etc/sv/watch/supervise/pid)", "stopped working|does not answer")
     check(n.wait(lambda: "failed-sdb" in alerts(n), 90, 3), f"it was never noted: {alerts(n)}")
 
     # Silent from the start: the list leaves that disk out
@@ -8839,11 +8858,13 @@ def good_disk_pulled(s):
     n.reboot()
     s.again([s.a, s.b], odd=True)
     n.is_mirror = False
+    all_disks_looked_at(n)
     fail_second(s)
-    stamp = "stat -c '%i %Y %Z' /run/feather/alerts/failed-sdb"
+    stamp = "stat -c '%i %Y %Z' /run/feather/alerts/failed-sdb; cat /run/feather/alerts/failed-sdb"
     first = n.sh(stamp)
     n.rest(40)
-    check(n.sh(stamp) == first, "the same message is made again and again, and each time it beeps")
+    again = n.sh(stamp)
+    check(again == first, f"the same message is made again and again, and each time it beeps: {first} {again}")
     d = json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]
     check([x["failed"] > 0 for x in d] == [False, True] and d[1]["state"] == "feather", f"the page cannot offer anything: {d}")
     n.sh("/usr/lib/feather/disks retry", seconds=120)
@@ -10134,7 +10155,8 @@ def usb_honest(n, stick, files, told, what):
     wrong = [f for f in want if got.get(f) not in (None, want[f])]
     missing = [f for f in want if f not in got]
     check(not wrong, f"{what}: not the content of the stick: {wrong[:5]}")
-    check(told["ok"] is not True or not missing, f"{what}: {len(missing)} files are missing, and it says {told}")
+    lie = told["ok"] is True and missing
+    check(not lie, f"{what}: {len(missing)} files are missing, and it says {told} {lie and n.ssh('cat /run/feather/usb.json; dmesg | grep -v Child | tail -40')}")
     check(told["ok"] or told["text"].endswith("Do not empty the stick yet."), f"{what}: {told}")
     return len(missing)
 
@@ -10616,12 +10638,16 @@ def usb_cards(s):
     _, j, told = usb_after(n, lambda: n.card(reader, cards[2]))
     check(told["ok"] and usb_honest(n, "CARD2", folders[2], told, "the card that came later") == 0, f"{j} {told}")
 
-    # Changed while it is copied, so quickly that the reader never looks empty
+    # Changed while it is copied, so quickly that the reader never looks empty. The NAS looks at the card that is in now by itself, perhaps only two
+    # seconds after it has said something about the other one. So it writes down there what the page says, one after the other
     def change():
+        n.sh(": > /tmp/listen; (o=; while [ -e /tmp/listen ]; do l=; read -r l < /run/feather/usb-last.json; [ \"$l\" = \"$o\" ] || echo \"$l\"; o=$l; sleep 0.2; done) "
+             "> /tmp/said 2> /dev/null < /dev/null &")
         n.card(reader, cards[1])
         hold_at(n, 0.2)
         n.card(reader, cards[0])
     _, j, told = usb_after(n, change)
+    told = json.loads(n.sh("rm /tmp/listen; head -n 1 /tmp/said"))
     missing = usb_honest(n, "CARD1", folders[1], told, "changed in the middle")
     check(missing and not told["ok"], f"changed in the middle: {missing} {j} {told}")
     # The first card is in the reader now, so the NAS looks at that by itself, and says so by its name
@@ -11268,7 +11294,8 @@ def usb_many(s):
         note(f"40 MB to the NAS and back while a USB stick is copied, {i + 1}", f"{time.time() - t:.0f} s, emulator")
     check(copied, "the stick was done too early for this test")
     states = set()
-    check(n.wait(lambda: states.add(usb_state(n).get("state")) or usb_told(n), 2000, 5), f"it does not end: {usb_state(n)}")
+    # Nothing but computing, and in each of its seconds the twin gets an eighth of what its processor can do
+    check(n.wait(lambda: states.add(usb_state(n).get("state")) or usb_told(n), 4000 if emu.TWIN else 2000, 5), f"it does not end: {usb_state(n)}")
     check("checking" in states, f"nobody sees that it looks at everything once more: {states}")
     j, told = usb_state(n), usb_told(n)
     note("USB stick with 100,000 files", f"{time.time() - began:.0f} s, emulator")
