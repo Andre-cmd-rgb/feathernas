@@ -20,6 +20,7 @@ disks and the log of a failed test stay in `~/.cache/feathernas/tests/failed-NAM
 | `emu.py` | the emulated NAS: disks, U-Boot's decisions, the board controller, other computers on the cable, QEMU |
 | `smb_raw.py` | single requests to the file server that no normal client sends. Needs `python3-impacket` |
 | `odd_disk.py` | a disk that falls silent, gets slow or reports errors |
+| `twin/` | the same system for a PC, which KVM runs directly: every pull request gets the answer of nearly all tests from it, in minutes. See its [README](twin/README.md) |
 | `test_halves.py` | which half of a mirror is used, and which one may be erased: the real script with made-up disks, in every order of up to five events. Part of `make check` |
 | `test_tool.py` | the C program for disks, signatures and USB sticks, on the PC and with the address sanitizer. Part of `make check` |
 | `test_settings.py` | the script `settings` on files instead of disks and flash memory, with a power cut at every write. Part of `make check` |

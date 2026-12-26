@@ -32,6 +32,10 @@ import uboot_emu  # noqa: E402  only for its made-up settings of U-Boot
 CLOCK = os.environ.get("FEATHER_CLOCK", "")  # clock.c, compiled. Without it everything works as well and only takes longer
 HURRY = 5  # times, while a NAS starts
 SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
+TWIN = os.environ.get("FEATHER_TWIN")  # the same system on a PC with KVM instead of the ARM board, see twin/README.md
+if TWIN:
+    sys.path.append(os.path.join(HERE, "twin"))
+    import twin
 
 
 def layout():
@@ -536,6 +540,8 @@ def give_buttons(event):
     The keyboard is /dev/input/event0 or event1. The mouse is the other one: there nothing is changed, and it ends with an error"""
     words = [0xe28f0000, 0xe3a01002, 0xe3a07005, 0xef000000, 0xe1a04000]  # r4 = open(path, O_RDWR)
     pairs = [(0x07, 133), (0x78, 408)]  # scan code, KEY_COPY and KEY_RESTART
+    if TWIN:
+        return twin.give_buttons(event, pairs)
     path = f"/dev/input/event{event}".encode().ljust(20, b"\0")
     size = 4 * (5 + 6 * len(pairs) + 3)
     at = lambda: 4 * len(words) + 8  # what "pc" is there
@@ -740,6 +746,8 @@ class Nas:
         if frozen:
             shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
             q += ["-incoming", f"file:{frozen}/memory"]
+        if TWIN:
+            q, args = twin.command([*q, *args]), []
         q += args
         env = None
         if CLOCK:
@@ -994,8 +1002,9 @@ class Nas:
     def reachable(self, seconds=240):
         def answers():
             """Is somebody there? QEMU takes every connection, also as long as the NAS has no network, and tries again only after some seconds"""
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.ports[22]), 1) as c:
-                c.settimeout(1)
+            limit = 0.4 if TWIN else 1  # real seconds, and the clock of the twin goes faster
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.ports[22]), limit) as c:
+                c.settimeout(limit)
                 return c.recv(4) == b"SSH-"
 
         def ok():

@@ -18,6 +18,10 @@ import sys
 import threading
 import time
 
+if os.environ.get("FEATHER_TWIN"):  # its clock may go faster, and so must ours
+    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "twin"))
+    __import__("twin")
+
 path, address, control = sys.argv[1:4]
 disk = os.open(path, os.O_RDWR)
 size = os.fstat(disk).st_size

@@ -44,6 +44,7 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 
 # --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
 KINDS = [
+    ("none", r"tests/twin/"),  # another machine, with a workflow of its own (twin.yml)
     # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
     ("installer", r"boot/qts/|docs/install\.md$"),
     ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
@@ -91,9 +92,9 @@ ONLY_IF = {"odd_disk": r"\bodd\b", "smb_raw": r"\bsmb_raw\b"}
 # CORE runs every time. APART needs the images of older versions
 CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
-# The twin (x86 with KVM, much faster) will answer a pull request. Then only CORE and the tests that need the ARM emulator run here for it, and all of them
-# once on main. This is the one place that says so: the names of those tests. None: there is no twin, and everything runs here
-ARM_ONLY = None
+# The twin (x86 with KVM, much faster) answers a pull request, see twin.yml. So only CORE and the tests that need the ARM emulator run here for it, and all
+# of them once on main. This is the one place that says so: the names of those tests. None: there is no twin, and everything runs here
+ARM_ONLY = {"from_four_new", "from_four_used", "update_between", "no_disks", "update", "flash_cuts", "usb", "crash_report", "board"}
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
 # A release differs from what was tested before by its version alone (etc/feather-release: VERSION, BUILT, RELEASE), and that is proven, see "proof"

@@ -5,6 +5,7 @@
 | **CI** | every push to `main` or `try/...`, every pull request, unless only documents have changed | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Documents** | the same, when a document has changed | seconds: do the documents name only links, files and commands that exist? |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **Twin** | every pull request, when something in the image changed; by hand | nearly all emulator tests with the same system for a PC, in about ten minutes, see [tests/twin](../tests/twin/README.md). It never decides about a release |
 | **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds, tests, puts the sources together, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
@@ -27,6 +28,7 @@ what, and which test depends on what.
   input, and no later one was red with it: its own code, the code that starts and judges all tests, what it uses of `tests/emu.py`, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
   with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
   (`runner` in the table).
+- **In a pull request** only the tests in `CORE` and `ARM_ONLY` run on the emulated ARM board, those that the twin cannot do. The twin runs the others.
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
 - **On `main`** every test must have passed with exactly this image. If a run on `try/` or of a pull request has done
   that, its result counts, with a link. Only documents and other tests may have changed since.
@@ -36,7 +38,7 @@ what, and which test depends on what.
   earlier run counts for the others, but only with a proof, see below.
 
 **A red test shows at once,** long before the report: as the status `red/TEST` on the commit, with the reason
-(`.github/scripts/status.py`). The page's tests are called `red/page-BROWSER-TEST`. If a later run of the same commit passes it, the
+(`.github/scripts/status.py`). The page's tests are called `red/page-BROWSER-TEST`, those of the twin `red/twin/TEST`. If a later run of the same commit passes it, the
 status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
 the longest.
 
