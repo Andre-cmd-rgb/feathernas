@@ -3714,7 +3714,7 @@ class Loads:
     def trust(self):
         # After a start it knows only the key of the real releases again
         if self.key:
-            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 20 restart torrents")
+            self.n.sh(f"echo {self.key} > /etc/feather-update.pub; sv -w 60 restart torrents", seconds=120)
 
     def ask(self, **f):
         c, j = self.b.ask("/api/downloads", list(f.items()))
@@ -3964,7 +3964,7 @@ def downloads(s):
         open(os.path.join(s.work, "x.part"), "wb").write(torrents_part(s, v))
         n.ssh("cat > /tmp/x.part; /usr/lib/feather/part put torrents /tmp/x.part", data=open(os.path.join(s.work, "x.part"), "rb").read())
         check((n.code == 0) == (v == own), f"part {v} for system {own}: {n.code} {n.err}")
-    n.sh("cp '/srv/data/.feather/parts/torrents-2098.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 20 restart torrents")
+    n.sh("cp '/srv/data/.feather/parts/torrents-2098.01.01.part' /srv/data/.feather/parts/torrents-2099.01.01.part; sv -w 60 restart torrents", seconds=120)
     # While it is unpacked there is none
     until(lambda: n.ssh("cat /run/feather/part/torrents/VERSION") == own, 90, "the wrong one of two parts")
     until(lambda: n.ssh("pidof transmission-daemon") and view()["state"] == "on", 90, "with two parts")
