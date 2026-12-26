@@ -181,6 +181,7 @@ static struct {
 		bool stopped, all;     // all: the source is the stick itself, not a folder on it
 		bool top;              // the target is the shared folder itself
 		size_t above;          // bytes of the path from the shared folder to the target
+		bool moved;            // a folder that was being filled is not where it was any more
 		unsigned folders, there, renamed;
 	} pick;
 } usb = { .out = -1 };
@@ -1550,6 +1551,39 @@ static void read_names(struct taken *t, int folder)
 	closedir(dir);
 }
 
+// Characters that nobody sees, and that make no difference for whoever compares names like the file server and Windows ("Default_Ignorable_Code_Point" of Unicode)
+static bool unseen(uint32_t c)
+{
+	static const uint32_t all[][2] = {
+		{ 0xad, 0xad }, { 0x34f, 0x34f }, { 0x61c, 0x61c }, { 0x115f, 0x1160 }, { 0x17b4, 0x17b5 }, { 0x180b, 0x180f }, { 0x200b, 0x200f }, { 0x202a, 0x202e }, { 0x2060, 0x206f },
+		{ 0x3164, 0x3164 }, { 0xfe00, 0xfe0f }, { 0xfeff, 0xfeff }, { 0xffa0, 0xffa0 }, { 0xfff0, 0xfff8 }, { 0x1bca0, 0x1bca3 }, { 0x1d173, 0x1d17a }, { 0xe0000, 0xe0fff },
+	};
+	for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (c >= all[i][0] && c <= all[i][1]) return true;
+	return false;
+}
+
+// Is it this name (in small letters, ASCII), however somebody writes it?
+static bool reads_as(const char *name, const char *want)
+{
+	mbstate_t st = { 0 };
+	wchar_t w;
+	for (size_t left = strlen(name); left;) {
+		size_t len = mbrtowc(&w, name, left, &st);
+		if (len == 0 || len > left) return false; // not UTF-8
+		name += len;
+		left -= len;
+		if (unseen(w)) continue;
+		if ((w == 0xfb05 || w == 0xfb06) && !strncmp(want, "st", 2)) want += 2; // "st" as one character
+		else if ((w == 0x17f ? 's' : towlower(w)) == (wint_t)(uint8_t)*want && *want) want++; // 0x17f: a long s
+		else return false;
+	}
+	return !*want;
+}
+
+// In the shared folder itself, these are not what they would look like: the page hides both, and one of them is emptied some day. So nothing from
+// a stick gets such a name there, and nothing is put into one that is there. web/featherd/src/nas_files.rs (any_closed) relies on that
+static bool reserved(const char *name) { return usb.round.top && (reads_as(name, "recycle bin") || reads_as(name, "lost+found")); }
+
 // "name (2).ext", never longer than 255 bytes. The same as numbered() of the file helper and recycle_lookup() of the kernel
 static void with_number(char to[256], const char *name, unsigned n, bool folder)
 {
@@ -1572,9 +1606,7 @@ static bool free_name(char to[256], struct taken *t, const char *name, bool fold
 	for (unsigned n = 1; n < 10000 && !usb.stop; n++) {
 		if (n == 1) strcpy(to, name);
 		else with_number(to, name, n, folder);
-		// In the shared folder itself, these are not what they would look like
-		if (usb.round.top && (!strcasecmp(to, "Recycle bin") || !strcasecmp(to, "lost+found"))) continue;
-		if (is_taken(t, to)) continue;
+		if (reserved(to) || is_taken(t, to)) continue;
 		take(t, to, OURS | (folder ? FOLDER : 0));
 		usb.pick.renamed += n > 1;
 		return !usb.stop;
@@ -1605,10 +1637,13 @@ static void name_picked(int fd, int dir, const char *name)
 
 static void pick_dir(int from, int to, const char *name, char *path, int depth);
 
+// FAT, exFAT and NTFS have names with 255 characters, the NAS with 255 bytes. In Chinese or Japanese that is a third of it
+static void no_name(const char *name) { failed_as(name, strlen(name) > 255 ? " (the name is too long)" : ""); }
+
 static void pick_file(int from, int to, struct taken *t, const char *name, const char *path, const struct stat *st)
 {
 	char as[256];
-	int is = is_taken(t, name);
+	int is = reserved(name) ? 0 : is_taken(t, name);
 	if (is && !(is & OURS) && !usb.pick.both) {
 		if (usb.round.counting) return;
 		if (is & FOLDER) return failed_as(name, " (there is a folder with that name)");
@@ -1625,7 +1660,7 @@ static void pick_file(int from, int to, struct taken *t, const char *name, const
 	if (in < 0) return failed(name);
 	const char *why = elsewhere(in, st);
 	if (why) failed_as(name, why);
-	else if (!free_name(as, t, name, false)) failed(name);
+	else if (!free_name(as, t, name, false)) no_name(name);
 	else {
 		usb.bytes += PER_FILE;
 		if (st->st_size <= CHUNK) copy_small(in, to, as, path, st, false);
@@ -1638,9 +1673,9 @@ static void pick_file(int from, int to, struct taken *t, const char *name, const
 static void pick_folder(int from, int to, struct taken *t, const char *name, char *path, const struct stat *st, int depth)
 {
 	size_t len = strlen(path);
-	char as[256];
-	struct stat old;
-	int in = depth < DEPTH ? open_dir(from, name) : -1, out = -1, is = is_taken(t, name);
+	char as[256] = "";
+	struct stat old, now;
+	int in = depth < DEPTH ? open_dir(from, name) : -1, out = -1, is = reserved(name) ? 0 : is_taken(t, name);
 	if (in < 0) return failed(name);
 	// The page cannot open what lies deeper than this
 	if (usb.pick.above + len + strlen(name) + 2 > 3900) {
@@ -1656,7 +1691,7 @@ static void pick_folder(int from, int to, struct taken *t, const char *name, cha
 	else if (usb.round.counting) {
 		usb.total += PER_FILE;
 		usb.more++;
-	} else if (!free_name(as, t, name, true)) failed(name);
+	} else if (!free_name(as, t, name, true)) no_name(name);
 	else {
 		if ((mkdirat(to, as, 0775) < 0 && errno != EEXIST) || (out = open_dir(to, as)) < 0) {
 			if (errno == ENAMETOOLONG || errno == EINVAL || errno == EILSEQ) failed(name);
@@ -1668,7 +1703,10 @@ static void pick_folder(int from, int to, struct taken *t, const char *name, cha
 	sprintf(path + len, "%s/", name);
 	pick_dir(in, out, name, path, depth + 1);
 	path[len] = 0;
-	if (out >= 0) close(out);
+	if (out < 0) return;
+	// Somebody may have deleted or moved it meanwhile. Then all of it went on into the recycle bin, or wherever it is now
+	if (!usb.round.counting && (fstat(out, &old) < 0 || fstatat(to, *as ? as : name, &now, AT_SYMLINK_NOFOLLOW) < 0 || now.st_ino != old.st_ino || now.st_dev != old.st_dev)) usb.pick.moved = true;
+	close(out);
 }
 
 static void pick_one(int from, int to, struct taken *t, const char *name, char *path, int depth)
@@ -1810,15 +1848,18 @@ int usb_pick(char **argv)
 		if (s->failed > 5) add("and %u more", s->failed - 5);
 		strcat(usb.message, "."); // add() has left room
 	}
-	hear(s);
-	if (!s->ended && s->usb && (s->damaged || s->disk_said || refused(s) != s->errors)) {
+	if (!s->ended && complained(s)) {
 		doubt = true;
-		add("%s has bad places or a damaged file system, so something may be missing.", name);
+		if (s->damaged || s->disk_said || refused(s) != s->errors) add("%s has bad places or a damaged file system, so something may be missing.", name);
+		else add("Some messages of the system were lost while %s was read, so nobody can say whether something is missing.", name); // the kernel's log was full
 	}
 	fd = data < 0 ? -1 : below(data, target);
 	if (usb.files + usb.pick.folders && (fd < 0 || fstat(fd, &now) < 0 || now.st_ino != then.st_ino || now.st_dev != then.st_dev)) {
 		doubt = true;
 		add("The folder on the NAS was moved or deleted meanwhile. What was copied is in it.");
+	} else if (usb.pick.moved && !usb.error[0]) {
+		doubt = true;
+		add("A folder on the NAS was moved or deleted while it was filled. What was copied is in it.");
 	}
 	status(usb.pick.stopped && !usb.error[0] ? "stopped" : !good ? "failed" : doubt ? "doubt" : "done");
 	fprintf(stderr, "usb: picked: %u files, %u folders, %llu bytes. %s\n", usb.files, usb.pick.folders, usb.bytes, usb.message);

@@ -1013,6 +1013,28 @@ def pick():
     assert go("", "special")["state"] == "done"
     assert not {"recycle bin", "lost+found"} & {x.lower() for x in os.listdir(f"{data}/Photos")} and len(os.listdir(f"{data}/Photos")) == 4, os.listdir(f"{data}/Photos")
     assert go("2026", "special", "lost+found")["renamed"] == 0 and os.path.exists(f"{data}/Photos/2026/lost+found/x")
+    # The bin is there already. However somebody writes it, nothing gets into it, and nothing gets a name that Windows takes for the same
+    odd = ("Recycle bin", "RECYCLE BIN", "Re\u00adcycle bin", "Recycle bin\u200f", "\u2060recycle\ufe0f bin", "lost+found", "LO\u017fT+found", "lo\ufb06+found")
+    for n in odd:
+        put(f"{stick}/bins/{n}/x", n.encode())
+        put(f"{stick}/files/{n}", n.encode())
+    for how in ("skip", "both"):
+        fresh()
+        put(f"{data}/Photos/Recycle bin/old", b"deleted")
+        put(f"{data}/Photos/lost+found/old", b"found")
+        for source in ("bins", "files"):
+            j = go("", source, how=how)
+            assert j["state"] == "done" and (j["files"], j["renamed"], j["there"]) == (len(odd), len(odd), 0), (source, how, j)
+        now = tree(f"{data}/Photos")
+        assert {k: v for k, v in now.items() if k.startswith(("Recycle bin/", "lost+found/"))} == {"Recycle bin/old": b"deleted", "lost+found/old": b"found"}, now
+        tops = {k for k in now if "/" not in k} - {"2026", "Recycle bin", "lost+found"}
+        assert len(tops) == 2 * len(odd) and all(re.search(r" \(\d+\)$", k) for k in tops), tops
+    # Others that only look a bit like it keep their names
+    for n in ("Recycle bins", "Recycle  bin", "lost+foun", "\u00ad", "st"):
+        put(f"{stick}/near/{n}/x", b"x")
+    fresh()
+    j = go("", "near")
+    assert j["renamed"] == 0 and set(os.listdir(f"{data}/Photos")) == {"2026", "Recycle bins", "Recycle  bin", "lost+foun", "\u00ad", "st"}, (j, os.listdir(f"{data}/Photos"))
 
     # No way out, on neither side
     put(f"{top}/secret", b"secret")
@@ -1102,6 +1124,20 @@ def pick():
     p.wait()
     j = json.load(open(status, encoding="utf-8"))
     assert j["state"] == "doubt" and "Could not be copied: bad." in j["message"] and "was moved or deleted meanwhile" in j["message"] and os.path.exists(f"{data}/Photos/moved/slow/good"), j
+    # The same with a folder that this copy has made, or that was there and gets more
+    os.unlink(f"{stick}/slow/bad")
+    put(f"{stick}/slow/in/bad", b"x")
+    for there in (False, True):
+        for moved in ("slow", "slow/in"):
+            fresh()
+            if there:
+                os.makedirs(f"{data}/Photos/2026/slow/in")
+            p = subprocess.Popen([tool + "-bad", *args("2026", "", ["slow"], "skip")], stderr=subprocess.DEVNULL, env=dict(os.environ, SLOW="1"))
+            time.sleep(0.5)
+            os.rename(f"{data}/Photos/2026/{moved}", f"{data}/Photos/moved")
+            p.wait()
+            j = json.load(open(status, encoding="utf-8"))
+            assert j["state"] == "doubt" and "was moved or deleted while it was filled" in j["message"], (there, moved, j)
 
 
 def seals():
