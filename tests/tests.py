@@ -9204,6 +9204,7 @@ def nightly(s):
     check(alone == "1 0", f"a disk is away, and the daily look has stored something: {alone}")
     both = n.sh(turned + look)
     check(both.split()[:1] == ["1"] and both.split()[1] != "0", f"both disks are there, and that it turned is not stored: {both}")
+    before = kept()
     # Two days later: "update" stores nothing twice within 20 hours, and that must not be the reason. For the NAS its clock jumps here. It
     # stores that once, within half a minute, and once more after ten minutes. So first wait for the one, and be done before the other
     jumped = lambda: n.sh("cat /etc/feather/clock-steady").split()[0]
