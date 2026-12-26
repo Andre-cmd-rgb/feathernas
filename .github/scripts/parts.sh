@@ -12,7 +12,8 @@
 . "$(dirname "$0")/lib.sh"
 cd "$repo" || exit
 key() {
-	{ git -c safe.directory="$repo" ls-files -s parts rootfs/versions.sh .github/scripts/deps.sh .github/scripts/parts.sh | grep -v '\.md$'
+	{ git -c safe.directory="$repo" ls-files -s parts rootfs/versions.sh .github/scripts/parts.sh | grep -v '\.md$'
+		sed -n '/^kernel=/,/^image=/p' .github/scripts/deps.sh # not those of the tests
 		echo "${BUILD_CONTAINER:-}"; } | sha256sum | cut -c 1-20
 }
 # Like the one of the image, see buildroot.sh: its version, settings that are not about single packages, and what it is built with
