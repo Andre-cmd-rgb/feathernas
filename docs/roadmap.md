@@ -11,6 +11,8 @@ A simple file server for one home:
 - torrents, through your own VPN or without, off until you switch them on
 - signed updates after a click, and a way back to the version before
 
+**New in 1.1:** much faster copies, signatures as a setting, and choosing on the page what to copy from a USB stick.
+
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
 
 **In 1.0, but not for use yet:** the [last step](#the-last-step-into-the-flash-memory) of the installation. No real NAS has done it.

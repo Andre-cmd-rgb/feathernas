@@ -8,7 +8,7 @@ featherNAS replaces QNAP's system, called QTS, on this NAS. The way there, from 
 4. Put it into the flash memory, which removes QTS (step 14).
 
 Steps 1 to 13 take about an hour and a half at the NAS, most of it waiting for restarts. They have been done on one NAS so far, with a
-system that was built for it. **Nobody has done them with a published one yet**, also not with v1.0.0. Step 14 has not been done on any
+system that was built for it. **Nobody has done them with a published one yet**, also not with v1.1.0. Step 14 has not been done on any
 real NAS. Read all of it before the first command, and [the warnings](../README.md#read-this-first) as well.
 
 **featherNAS is on this NAS already?** Do not begin at step 1, that can cost you the only backup of the original flash memory. Go to
@@ -175,12 +175,12 @@ your NAS and its network address. Never send them to anybody, also not with a bu
 There are two ways. Both end with the file that `$IMAGE` names, and both get later updates from the releases.
 
 ### A published release
-Take this one, unless you want to change something or to log in to the NAS by SSH. The first one is called **v1.0.0**. The
+Take this one, unless you want to change something or to log in to the NAS by SSH. This guide names **v1.1.0**. The
 name of the newest one is on the [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases): put it into the first
 line. If there is nothing on that page yet, only [your own build](#your-own-build) is left.
 
 ```sh
-R=v1.0.0 IMAGE=
+R=v1.1.0 IMAGE=
 git clone --branch $R https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas &&
 mkdir -p ~/feathernas-$R && cd ~/feathernas-$R &&
 for f in feathernas-$R.uimg SHA256SUMS SHA256SUMS.sig update.pub.pem; do

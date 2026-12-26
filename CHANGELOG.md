@@ -3,7 +3,8 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
-## Unreleased
+## v1.1.0
+Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
 
 - **A USB stick that you plug in is not copied by itself any more.** Press the button on the front, and all of it is copied as before. If you want the
   old way, choose it in the Settings, "Copy a whole stick". If you have chosen something there already, that stays.
