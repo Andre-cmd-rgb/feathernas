@@ -5,8 +5,7 @@
 | **CI** | every push to `main` or `try/...`, every pull request, unless only documents have changed | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Documents** | the same, when a document has changed | seconds: do the documents name only links, files and commands that exist? |
 | **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
-| **Long tests** | from **Image**, on `try/` and for pull requests | the tests that wait in real time or do one thing very often, with the image of that run |
-| **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds everything from the sources, tests, makes a **draft** that only the owner sees |
+| **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds, tests, puts the sources together, makes a **draft** that only the owner sees |
 | **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
 
 **To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
@@ -18,17 +17,15 @@ it into `main` for that, and this merge is tested. The statuses are on the newes
 older run. A pull request from a **fork** may only read here: it gets no statuses, all its tests are in one run, and nobody else
 believes its results. One from a branch `try/...` of this repository was tested by the push, and is not tested again.
 
-**How long it takes:** with all tests about 42 minutes from the push to the answer, 26 of them for everything but the tests that
-wait in real time. On a `try/` branch only the tests run that a change can matter for: 10 minutes for the page alone, up to 20 for
-most other things, because the longest of these tests takes 13. A release takes about an hour
-and a half. A new push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
+**A new push while a run is still going:**
+a push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
 passed there still counts, if nothing has changed for it: at once after a push to the same branch or pull request, which waits until the
 older run has put its results aside, and for a branch with a new name only in its next run.
 
 **Which tests run** is decided by the job **Plan**, with the table in `.github/scripts/emulator-tests.py`: which file belongs to
 what, and which test depends on what.
 - **On `try/` and in a pull request** a test is left out only if an earlier run has passed it with exactly the same
-  input, and no later one was red with it: its own code, the code that starts and judges all tests, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
+  input, and no later one was red with it: its own code, the code that starts and judges all tests, what it uses of `tests/emu.py`, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
   with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
   (`runner` in the table).
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
@@ -36,29 +33,32 @@ what, and which test depends on what.
   that, its result counts, with a link. Only documents and other tests may have changed since.
 - **The page** is tested in three browsers, but only if it, its tests or the browsers have changed. The run says since when they are
   the same, see `.github/scripts/pages.py`.
-- **A release** believes nothing: everything is built from the sources, and every test runs.
+- **A release** has an image of its own, with its version in it. Every test that this can matter for runs again (`by_version()` in the table). A result of an
+  earlier run counts for the others, but only with a proof, see below.
 
 **A red test shows at once,** long before the report: as the status `red/TEST` on the commit, with the reason
 (`.github/scripts/status.py`). The page's tests are called `red/page-BROWSER-TEST`. If a later run of the same commit passes it, the
 status turns green and says so. What was red the last time on the branch runs first, then tests with other code than on `main`, then
 the longest.
 
-**The long tests** (`LONG` in the table) wait in real time or do one thing very often. On `try/` and in a pull request they have a
-run of their own, `long.yml`, started as soon as the image is built. A new push does not end it, and a later commit with the same
-input gets its result when all of its tests are through. Each is a status `long/TEST` on the commit: still running, passed or red. The report of the first run says "N long ones still
-running", with a link. **That is enough to go on working, but not for `main`, a NAS or a release**: there, the long ones must be green
-too. On `main` and in a release they are in the same run as all others, if they have not passed with exactly this image.
+**A long test has parts,** which run side by side on different computers, for example `red/way_back.2`. In `tests.py` it goes through its cases with
+`s.cases(...)` or `s.case(...)`, and the third number in `TESTS` says how many parts there are. Each part takes its share of the cases. The report counts the
+test only if every part has passed and each case was tried exactly once, and says so: a part or a case that is missing makes it red.
 
 **A new test** needs one line in the table `TESTS`: how many seconds it takes, and what it depends on besides the base system, in the
 words of `KINDS` just above. Without a line it still runs, after every change of anything, and **Plan** shows a warning. A new
 file that fits no line of `KINDS` counts for every test.
 
-**How they run:** four emulators on each computer, each test by itself. First one NAS is set up, with a mirror and an account, and put
-aside while it runs. The tests that only need such a NAS go on from there, which takes a second instead of two minutes. A few always
-make their own, see `FROM_SCRATCH`. The slowest one waits 25 minutes in real time until the NAS gives up on a bad update.
+**How they run:** on GitHub's ARM computers, six emulators on each, every test by itself. One job sets up a NAS with a mirror and an account, and
+puts it aside while it runs (**Prepared NAS**). The tests that only need such a NAS go on from there, on every computer, which takes a second instead of
+two minutes. Those that make their own begin before that, see `FROM_SCRATCH`.
+
+**The clock of the emulated NAS runs faster while it only waits** (`tests/clock.c`): when its processor has nothing to do, a second of the NAS
+takes a fifth of a second here, in tests that only wait a twentieth. While it computes, and while a disk is slow on purpose, both clocks go alike. The NAS sees its
+full 15 minutes, and every time limit in the tests is measured on the clock of the NAS, so it is as strict as before.
 
 **What is not built twice:** finished packages, both kernels, the web programs, and the images of the older versions, if an earlier run
-on any branch has made them (`shared.sh`). Never for a release. Each has a key of everything that it is made from and with: files,
+on any branch has made them (`shared.sh`). Each has a key of everything that it is made from and with: files,
 settings, the container and the exact version of every compiler in it. A new input belongs into that key. What is not in it: `image.yml`
 and `lib.sh`. If a branch changes there how something is built, everybody else gets its result too, for up to 14 days. So such a change
 also needs a change in a script that is in the key.
@@ -69,7 +69,16 @@ also needs a change in a script that is in the key.
 | `feather-tools/src` | a list of checksums in `rootfs/build.sh` | itself, 2 s |
 | the kernels | `kernels.sh key` | `kernel/`, the kernel's version. `ccache` then has the files that are still the same |
 | web programs | `web.sh key` | `web/`, but not of `web/tests` |
+| the compiler of the part for downloads | `parts.sh compiler` | its settings, the version of Buildroot |
 | older versions | `older.sh keys` | patches of the emulator's kernel, the last release |
+
+**A release uses them too.** What guards it is `scripts/release-sign.sh`: it builds image and part once more on the owner's PC, from the sources alone, and
+signs nothing that is not the same byte for byte. A finished package that is not what its sources give would be found there.
+
+**When an earlier test counts for a release:** its run had the same tests and the same files, and the job **Same as tested before** proves that it had the
+same image but for the version. That job builds the commit of the release with the version of that run. This has to give the image for the NAS and
+the one for the emulator of that run, byte for byte. Then it builds with the version of the release: in the whole system only
+`etc/feather-release` may be different, and the report compares this second image with the one that is offered. If any of this fails, every test runs.
 
 **The way from older versions** is tested with two of them, see `.github/scripts/older.sh`:
 - **2026.12.24.4**, the oldest one that is still on a NAS, built from its commit.
