@@ -1552,14 +1552,15 @@ fn all_names(d: &Dir) -> io::Result<Vec<Name>> {
     Ok(all)
 }
 
-/// Whether every file of `a` is in `b` as well, with the same name and as long
+/// Whether every file of `a` is in `b` as well: a second name of the same one, or a copy by `Placer::file`, which has the time of the original.
+/// Somebody can put another one there that is called the same and is as long
 fn has_all(a: &Dir, name: &[u8], b: &Dir, other: &[u8], depth: usize) -> io::Result<bool> {
     let (s, o) = (a.stat(name)?, match b.stat(other) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         o => o?,
     });
     if !s.is_dir() || depth > 60 {
-        return Ok(s.is_file() && o.is_file() && s.size == o.size);
+        return Ok(s.is_file() && o.is_file() && (s.size, s.time) == (o.size, o.time) && (s.ino == o.ino || o.links == 1));
     }
     if !o.is_dir() {
         return Ok(false);

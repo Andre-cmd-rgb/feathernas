@@ -120,7 +120,7 @@ enum Whole {
     No,
 }
 
-const PART_LEFT: &str = "Some of its files are not where they were, or have another name. What the NAS keeps itself may be the only complete copy, and it would be deleted now.";
+const PART_LEFT: &str = "Some of its files were moved, renamed, changed or deleted. What the NAS keeps itself may be the only complete copy, and it would be deleted now.";
 const NONE_LEFT: &str = "Its files are not where they were any more. What the NAS keeps itself may be the last copy, and it would be deleted now.";
 const NOT_NOTED: &str = "The NAS cannot write down where it is. Look at the page Disks. It tries again in 10 minutes.";
 
