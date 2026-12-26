@@ -139,6 +139,16 @@ def upload(data, *where, how="new", when=1700000000, length=None):
     return send("POST", "/api/put", data, X_Feather_File=f"path={path(*where)}&how={how}&time={when}")
 
 
+def midway(between, *where, how="new"):
+    """An upload of 2 MB, and something that happens in the middle of it"""
+    s = connect()
+    s.sendall(head("POST", "/api/put", 2_000_000, X_Feather_File=f"path={path(*where)}&how={how}&time=1700000000") + big[:1_000_000])
+    time.sleep(0.5)
+    between()
+    s.sendall(big[1_000_000:2_000_000])
+    return Answer(s)
+
+
 def on_disk(*p):
     return os.path.join(os.fsencode(folder), *(x if isinstance(x, bytes) else x.encode() for x in p))
 
@@ -595,6 +605,15 @@ ok(r["ok"] and os.path.exists(on_disk("Private", "sub", "deep")), "with the righ
 r = last(ask("del", names=["Private"], how="gone"))
 ok(r["ok"] is False and "sub" in r["ask"] and os.path.exists(on_disk("Private", "sub", "deep")), "rules in a folder that would be gone for good: a question", r)
 ok(last(ask("del", names=["Private"], how="gone", sure="1"))["ok"] and not os.path.exists(on_disk("Private")), "and after a yes it is gone")
+
+# While a file is on its way, its folder gets another name, and somebody makes one with the old name that others can open. Or it may not be changed any more
+ask("new", names=["Way"])
+r = midway(lambda: (ask("name", names=["Way"], to="Away"), ask("new", names=["Way"]), do("folder", "access", SHARE, "Way", "robin=write", "dad=write")), "Way", "late")
+ok(r.status == 400 and json.loads(r.body)["ok"] is False and not ls("Way") and not ls("Away"), "a file goes only into the folder that it was meant for", (r.status, r.body, list(ls("Way")), list(ls("Away"))))
+r = midway(lambda: do("folder", "access", SHARE, "Way", "robin=read"), "Way", "later")
+ok(r.status == 400 and "You can only open this folder" in r.body.decode() and "later" not in ls("Way"), "and only if that is still allowed when it is complete", (r.status, r.body, list(ls("Way"))))
+do("folder", "access", SHARE, "Way", "robin=write")
+ok(last(ask("del", names=["Way", "Away"], how="gone", sure="1"))["ok"], "both are gone again", tree())
 
 # The rules change while something is in the bin: the next one goes to another place there, and still comes back to where it was
 put(b"1", "Own", "1"), put(b"2", "Own", "2"), put(b"3", "Own", "3")

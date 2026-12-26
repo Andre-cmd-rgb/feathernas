@@ -768,6 +768,8 @@ impl App {
                 }
                 let n = c.piece(&mut buf).map_err(|_| "The upload was cut off.")?;
                 if n == 0 {
+                    // The rules may be others by now
+                    self.can(me, &into, Level::Write)?;
                     return file.finish(how, time);
                 }
                 file.write_all(&buf[..n]).map_err(|e| match e.kind() {

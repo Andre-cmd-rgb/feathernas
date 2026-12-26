@@ -1223,7 +1223,7 @@ fn replaces_only_what_was_there() {
     assert!(end("a", &up).unwrap_err().starts_with("Somebody has changed this file"));
     assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents").len()), ("changed by somebody", 1));
     let up = begin("b");
-    assert_eq!(up.1, b"");
+    assert_eq!(up.1.len(), 8, "only which folder it is");
     n.put("Documents/b", "was not there before");
     assert!(end("b", &up).is_err());
     assert_eq!(n.text("Documents/b"), "was not there before");

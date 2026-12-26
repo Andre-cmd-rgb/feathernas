@@ -56,8 +56,8 @@ pub enum Word {
     Open,
     /// Everything below, files with their open file. One byte back asks for the next file. `Left`: cannot be read
     Walk,
-    /// A new file without a name in this folder, for an upload with so many bytes. The answer is the mark of what has the
-    /// first name now, or nothing. The flag is a `How`
+    /// A new file without a name in this folder, for an upload with so many bytes. The answer is a mark: which folder this is
+    /// (`Stat::id`), and then the mark of what has the first name now, if there is something. The flag is a `How`
     New,
     /// Gives such a file its name. The flag is a `How`, the number its time, the first name the mark, the second one in decimal
     /// the person who replaces something. The answer is the name
