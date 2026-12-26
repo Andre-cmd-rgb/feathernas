@@ -66,12 +66,12 @@ jobs:
       actions: write # to end older runs of the same work, and to read what they have put aside
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      mirror: ${{ steps.plan.outputs.mirror }}
+      prepared: ${{ steps.plan.outputs.prepared }}
       apart: ${{ steps.plan.outputs.apart }}
+      torrents: ${{ steps.plan.outputs.torrents }}
       browsers: ${{ steps.plan.outputs.browsers }}
       page: ${{ steps.plan.outputs.page }}
-      long: ${{ steps.plan.outputs.long }}
-      waits: ${{ steps.plan.outputs.waits }}
-      torrents: ${{ steps.plan.outputs.torrents }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,8 +82,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLEAN: ${{ inputs.clean }}
-          # Not for a fork and not for Dependabot: their runs cannot start another one
-          LONG_APART: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
         run: bash .github/scripts/plan.sh plan
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -91,9 +89,11 @@ jobs:
           path: plan/
           retention-days: 3
 
+  # Does not wait for the plan: the image is always built
   build:
     name: Build
-    needs: plan
+    # As above
+    if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.clean && 150 || 80 }}
     permissions:
@@ -454,7 +454,7 @@ jobs:
   part:
     name: Part for downloads
     needs: plan
-    if: ${{ needs.plan.outputs.torrents == 'true' }}
+    if: ${{ needs.plan.outputs.torrents != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -553,10 +553,45 @@ jobs:
           overwrite: true
           retention-days: 90
 
+  # The NAS that most tests begin with: a mirror, an account and a folder. One computer makes it for all, while the others are at work with the
+  # tests that need none. It is ready to go before the image is there. If it fails, each computer makes its own
+  prepared:
+    name: Prepared NAS
+    needs: plan
+    if: ${{ needs.plan.outputs.prepared == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.clean && 150 || 60 }}
+    permissions:
+      contents: read
+      actions: read # to see when the image is there
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    steps:
+      - name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Folders and settings
+        run: grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+      - name: Emulator and tools
+        run: bash .github/scripts/deps.sh test
+      - name: Wait for the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/artifacts.py wait for-tests for-tests Build
+      - name: Make it
+        run: bash .github/scripts/image.sh prepare for-tests prepared
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared
+          path: prepared/
+          compression-level: 0
+          retention-days: 3
+
   test:
     name: Emulator
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -596,11 +631,16 @@ jobs:
           path: older
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ env.JOB == 'torrents' }}
+        if: ${{ env.WITH_PART == 'yes' }}
         with:
           pattern: part-*
           path: part
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ env.WITH_PREPARED == 'yes' }}
+        with:
+          name: prepared
+          path: prepared
       - name: Tests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -609,7 +649,7 @@ jobs:
           [ ! -s part/torrents.tar.xz ] || export TORRENTS_IMAGE=$PWD/part/torrents.tar.xz
           [ ! -s older/four.uimg ] || export OLD_IMAGE=$PWD/older/four.uimg
           [ ! -s older/before.uimg ] || export OTHER_IMAGE=$PWD/older/before.uimg
-          bash .github/scripts/image.sh test plan/plan.json "$JOB" for-tests result
+          bash .github/scripts/image.sh test plan/plan.json "$JOB" for-tests result prepared
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }} # also if a push ends this run, see the job "ended"
         with:
@@ -617,7 +657,28 @@ jobs:
           path: result/
           retention-days: 3
 
-  # The same steps. Only these tests have to wait for the older versions too
+  # The same steps, on the computers that begin with the prepared NAS
+  mirror:
+    name: Emulator
+    needs: [plan, build, prepared]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.mirror != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      statuses: write
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.mirror) }}
+    container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+    env:
+      JOB: ${{ matrix.job }}
+      IDLE_MINUTES: ${{ inputs.clean && 30 || 10 }}
+      WITH_PREPARED: ${{ needs.prepared.result == 'success' && 'yes' || 'no' }}
+    steps: *emulator
+
+  # Only these tests have to wait for the older versions too
   path:
     name: Emulator (older versions)
     needs: [plan, build, older]
@@ -635,57 +696,28 @@ jobs:
   # And these for the part
   downloads:
     name: Emulator (downloads)
-    needs: [plan, build, part]
+    needs: [plan, build, part, prepared]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.part.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
       contents: read
       statuses: write
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.torrents) }}
     container: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     env:
-      JOB: torrents
+      JOB: ${{ matrix.job }}
+      WITH_PART: 'yes'
+      WITH_PREPARED: ${{ needs.prepared.result == 'success' && 'yes' || 'no' }}
     steps: *emulator
-
-  # Before main: the tests that wait in real time or do one thing very often, in a run of their own. A new push ends this run, but not that one
-  long:
-    name: Start the long tests
-    needs: [plan, build]
-    if: ${{ needs.plan.outputs.long == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: write # to start long.yml
-      statuses: write # says on the commit that they still run
-    outputs:
-      url: ${{ steps.start.outputs.url }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: plan
-          path: plan
-      # Before the statuses: by its name the long run finds the commits that wait for it, see status.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ needs.plan.outputs.waits == 'true' }}
-        with:
-          name: waits
-          path: plan/
-          overwrite: true
-          retention-days: 3
-      - name: Start
-        id: start
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/status.py start plan/plan.json | tee -a "$GITHUB_OUTPUT"
 
   # A push has ended this run. What had passed until then counts for the next one, if nothing has changed for it
   ended:
     name: Keep what has passed
-    needs: [plan, build, test, path, downloads, result]
+    needs: [plan, build, test, mirror, path, downloads, result]
     if: ${{ always() && needs.build.result == 'success' && contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -717,7 +749,7 @@ jobs:
 
   result:
     name: Report and image
-    needs: [build, test, path, downloads, long]
+    needs: [plan, build, test, mirror, path, downloads]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -745,7 +777,6 @@ jobs:
       - name: One report
         env:
           GH_TOKEN: ${{ github.token }}
-          LONG_URL: ${{ needs.long.outputs.url }}
         run: bash .github/scripts/image.sh report plan/plan.json result/log result/report.md results/results.json
       # For the next runs: what has passed, with which files
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
