@@ -1,0 +1,349 @@
+# The twin: the same system for a PC with 32 bits, which KVM runs at full speed. See tests/twin/README.md. Every push to a pull request gets the
+# answer of all tests from it, in about ten minutes. Whether an image can be released is decided on the emulated ARM board (image.yml)
+name: Twin
+on:
+  pull_request:
+    paths: &paths
+      - 'boot/**'
+      - 'kernel/**'
+      - 'parts/**'
+      - 'rootfs/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'web/**'
+      - '.github/scripts/**'
+      - '.github/workflows/twin.yml'
+      - '.github/*.env'
+      - '!**.md'
+      - '!.github/scripts/upstream*'
+      - '!.github/scripts/release-check.sh'
+      - '!.github/scripts/release-draft.sh'
+      - '!.github/scripts/sources.sh'
+  push: # on main nothing is tested here, but only what main has built can be used by every pull request
+    branches: [main, 'claude/twin**']
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # What the statuses belong to. A pull request is tested as GitHub's merge of it into main, but nobody looks at that commit
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+concurrency:
+  group: twin-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  system:
+    name: System
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container: &box
+      image: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+      volumes:
+        - /var/lib/feathernas:/root/feathernas
+        - /var/lib/ccache:/root/ccache
+    env: &env
+      BUILD_CONTAINER: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c # part of the cache keys
+      CCACHE_DIR: /root/ccache
+      CCACHE_MAXSIZE: 600M
+    steps:
+      - &git
+        name: git for the checkout
+        run: apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates git > /dev/null
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &settings
+        name: Folders and settings
+        run: |
+          grep -E '^[A-Z_]+=' .github/build.env >> "$GITHUB_ENV"
+          echo "VERSION=$(date -u +%Y.%m.%d).$((10#$(date -u +%H%M)))" >> "$GITHUB_ENV"
+      - &tools
+        name: Compiler and tools
+        run: bash .github/scripts/deps.sh image
+      - &keys
+        name: Which parts can be used again?
+        id: keys
+        run: bash tests/twin/build.sh keys | tee -a "$GITHUB_OUTPUT"
+      - name: Web programs from last time
+        id: web
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/web
+          key: twin-web-${{ steps.keys.outputs.web }}
+      - name: Packages from last time
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &packages |
+            /root/feathernas/br
+            /root/feathernas/tree
+            /root/feathernas/dl/feather-tools
+            /root/feathernas/buildroot-*.tar.xz
+          key: twin-packages-${{ steps.keys.outputs.packages }}
+      - name: Compiler from last time
+        id: toolchain
+        if: ${{ steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br
+          key: twin-toolchain-${{ steps.keys.outputs.toolchain }}
+      - name: Downloads from last time
+        if: ${{ steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/dl
+          key: downloads-twin
+          restore-keys: downloads-
+      - name: Web programs
+        if: ${{ steps.web.outputs.cache-hit != 'true' }}
+        run: |
+          bash .github/scripts/rust.sh
+          PATH=$HOME/.cargo/bin:$PATH bash tests/twin/build.sh web
+      - name: Keep the web programs
+        if: ${{ steps.web.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/web
+          key: twin-web-${{ steps.keys.outputs.web }}
+      - name: Compiler
+        if: ${{ steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        run: |
+          bash tests/twin/build.sh toolchain > /tmp/toolchain.log 2>&1 || { tail -n 60 /tmp/toolchain.log; exit 1; }
+          bash .github/scripts/buildroot.sh trim
+      - name: Keep the compiler
+        if: ${{ steps.packages.outputs.cache-hit != 'true' && steps.toolchain.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br
+          key: twin-toolchain-${{ steps.keys.outputs.toolchain }}
+      - name: Root file system
+        run: bash tests/twin/build.sh system > /tmp/system.log 2>&1 || { tail -n 80 /tmp/system.log; exit 1; }
+      - name: Trim the packages
+        if: ${{ steps.packages.outputs.cache-hit != 'true' }}
+        run: bash .github/scripts/buildroot.sh trim
+      - name: Keep the packages
+        if: ${{ steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *packages
+          key: twin-packages-${{ steps.keys.outputs.packages }}
+      - name: Together with the kernel
+        run: |
+          mkdir -p part
+          tar -C "$WORK" -czf part/system.tar.gz out/rootfs.cpio br/target/etc br/target/root br/target/usr/share/feather
+          ls -l part "$WORK/out" "$WEB_DIST"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: twin-system
+          path: part/
+          compression-level: 0
+          retention-days: 3
+
+  kernel:
+    name: Kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: *box
+    env: *env
+    steps:
+      - *git
+      - *checkout
+      - *settings
+      - *tools
+      - *keys
+      - name: Kernel from last time
+        id: kernel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /root/feathernas/out/bzImage
+            /root/feathernas/out/kernel.config
+          key: twin-kernel-${{ steps.keys.outputs.kernel }}
+      - name: Compiled files from last time
+        if: ${{ steps.kernel.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/ccache
+          key: twin-ccache-${{ steps.keys.outputs.kernel }}
+          restore-keys: twin-ccache-
+      - name: Kernel
+        if: ${{ steps.kernel.outputs.cache-hit != 'true' }}
+        run: bash tests/twin/build.sh kernel
+      - name: Keep the kernel
+        if: ${{ steps.kernel.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /root/feathernas/out/bzImage
+            /root/feathernas/out/kernel.config
+          key: twin-kernel-${{ steps.keys.outputs.kernel }}
+      - name: Keep compiled files
+        if: ${{ !cancelled() && steps.kernel.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/ccache
+          key: twin-ccache-${{ steps.keys.outputs.kernel }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: twin-kernel
+          path: /root/feathernas/out/
+          compression-level: 0
+          retention-days: 3
+
+  # The program for downloads, see parts/torrents. It has a compiler of its own
+  part:
+    name: Part for downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container: *box
+    env: *env
+    steps:
+      - *git
+      - *checkout
+      - *settings
+      - *tools
+      - *keys
+      - name: The one from last time
+        id: part
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: part
+          key: twin-part-${{ steps.keys.outputs.part }}
+      - name: Its compiler from last time
+        id: compiler
+        if: ${{ steps.part.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br-torrents
+          key: twin-part-compiler-${{ steps.keys.outputs.part_compiler }}
+      - name: Build it
+        if: ${{ steps.part.outputs.cache-hit != 'true' }}
+        run: bash tests/twin/build.sh part part > /tmp/part.log 2>&1 || { tail -n 60 /tmp/part.log; exit 1; }
+      - name: Keep its compiler
+        if: ${{ steps.part.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /root/feathernas/br-torrents
+          key: twin-part-compiler-${{ steps.keys.outputs.part_compiler }}
+      - name: Keep it
+        if: ${{ steps.part.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: part
+          key: twin-part-${{ steps.keys.outputs.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: twin-part
+          path: part/
+          compression-level: 0
+          retention-days: 3
+
+  # Which tests, and on which computer: tests/twin/run.py
+  jobs:
+    name: Plan
+    if: ${{ github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - *checkout
+      - id: jobs
+        run: python3 tests/twin/run.py jobs | tee -a "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests ${{ matrix.job }}
+    needs: [jobs, system, kernel]
+    permissions: &says
+      contents: read
+      statuses: write # red/twin/NAME
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.jobs.outputs.jobs) }}
+    container: &kvm
+      image: debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
+      options: --device /dev/kvm
+    env:
+      JOB: ${{ matrix.job }}
+    steps: &tests
+      - *git
+      - *checkout
+      - *settings
+      - name: Emulator and tools
+        run: |
+          bash .github/scripts/deps.sh test
+          apt-get -qq install -y --no-install-recommends qemu-system-x86 cpio xz-utils > /tmp/apt.log 2>&1 || { tail /tmp/apt.log; exit 1; }
+          grep -m 1 'model name' /proc/cpuinfo; nproc; ls -l /dev/kvm; qemu-system-x86_64 --version | head -n 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: twin-*
+          path: parts
+          merge-multiple: true
+      - name: Image
+        run: |
+          mkdir -p "$WORK" "$OUT"
+          tar -C "$WORK" -xzf parts/system.tar.gz
+          cp parts/bzImage "$OUT/"
+          bash tests/twin/build.sh image for-tests
+      - name: Tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ ! -s parts/torrents.tar.xz ] || export TORRENTS_IMAGE=$PWD/parts/torrents.tar.xz
+          python3 tests/twin/run.py run "$JOB" for-tests/emulator.uimg "$WORK/tests" result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: result-${{ env.JOB }}
+          path: result/
+          retention-days: 3
+
+  # The same steps. Only these tests wait for the part
+  downloads:
+    name: Tests (downloads)
+    needs: [system, kernel, part]
+    if: ${{ github.ref != 'refs/heads/main' }}
+    permissions: *says
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container: *kvm
+    env:
+      JOB: downloads
+    steps: *tests
+
+  report:
+    name: Report
+    needs: [tests, downloads]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+      actions: read # how long the jobs took
+      statuses: write # a test without any result
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: results
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=0
+          python3 tests/twin/run.py report results > report.md || code=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < report.md
+          exit "$code"
