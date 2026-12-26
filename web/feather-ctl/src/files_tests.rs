@@ -1222,6 +1222,14 @@ fn replaces_only_what_was_there() {
     n.put("Documents/a", "changed by somebody");
     assert!(end("a", &up).unwrap_err().starts_with("Somebody has changed this file"));
     assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents").len()), ("changed by somebody", 1));
+    // Some programs write into the file, and then give it the old time again
+    let up = begin("a");
+    let time = fs::metadata(n.at("Documents/a")).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    n.put("Documents/a", "CHANGED by somebody");
+    fs::File::options().write(true).open(n.at("Documents/a")).unwrap().set_modified(time).unwrap();
+    assert!(end("a", &up).is_err_and(|e| e.starts_with("Somebody has changed this file")), "as long and as old as before: {}", n.text("Documents/a"));
+    assert_eq!((n.text("Documents/a").as_str(), n.tree("Documents").len()), ("CHANGED by somebody", 1));
     let up = begin("b");
     assert_eq!(up.1.len(), 8, "only which folder it is");
     n.put("Documents/b", "was not there before");
