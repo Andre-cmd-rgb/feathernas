@@ -4093,75 +4093,82 @@ def downloads_twice(s):
         n.sh(f"""cd /usr/lib/feather; mv disks disks.real; printf '#!/bin/sh\\nsleep 50\\n' > disks; chmod 755 disks
             (until {what}; do sleep 0.1; done; ./feather-ctl disks scan) > /dev/null 2>&1 < /dev/null &""")
 
-    # It gets its name in the folder, and that cannot be written down
-    many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(300)]))
-    busy_when(f"grep -q taken {home}/list")
-    w.upload(many)
-    w.until(lambda: "taken" in n.sh(f"cat {home}/list"), 200, "it is not handed over")
-    time.sleep(20)
-    n.kill()
-    w.start()
-    w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
-    time.sleep(10)
+    # Each of the four cases begins with a NAS that has the downloads switched on
     inside = lambda: sorted(x for x in n.sh("ls -A /srv/data/Downloads").split("\n") if x != "Recycle bin")
-    check(inside() == ["Many files"], f"not exactly once: {inside()}")
-    w.same(many, "/srv/data/Downloads")
+
+    # It gets its name in the folder, and that cannot be written down
+    if s.case("many files"):
+        many = world.add(Torrent("Many files", [(f"{i:04}.txt", 700 + i) for i in range(300)]))
+        busy_when(f"grep -q taken {home}/list")
+        w.upload(many)
+        w.until(lambda: "taken" in n.sh(f"cat {home}/list"), 200, "it is not handed over")
+        time.sleep(20)
+        n.kill()
+        w.start()
+        w.until(lambda: w.one(many)["state"] in ("ready", "shared"), 300, "it does not get into its folder")
+        time.sleep(10)
+        check(inside() == ["Many files"], f"not exactly once: {inside()}")
+        w.same(many, "/srv/data/Downloads")
 
     # Its files have their new owner already, and one block of them has never reached the disks
-    t = world.add(Torrent("Handed over.bin", 24_000_000))
-    file = f"{home}/files/{t.id}/Handed over.bin"
-    busy_when(f"[ \"$(stat -c %U '{file}' 2> /dev/null)\" = feather-files ]")
-    # As long as somebody has it open, the NAS waits, right after the change of the owner
-    n.sh(f"""(until f=$(ls '{file}'*); do sleep 0.1; done; exec 9<> "$f"; sleep 100) > /dev/null 2>&1 < /dev/null &""")
-    w.upload(t)
-    w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{file}'"), 200, "it is not handed over")
-    time.sleep(8)
-    n.sh("sync")
-    check('"taken"' not in n.sh(f"cat {home}/list"), "the hand-over was too quick for this test")
-    n.kill()
-    for d in (s.a, s.b):
-        d.write(lies_at(w, t, d) + (10 << 20) // 512, bytes(64 << 10))
-    w.start()
-    w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 300, "a block that is missing is not loaded again")
-    w.same(t, "/srv/data/Downloads")
+    if s.case("a block that is missing"):
+        t = world.add(Torrent("Handed over.bin", 24_000_000))
+        file = f"{home}/files/{t.id}/Handed over.bin"
+        busy_when(f"[ \"$(stat -c %U '{file}' 2> /dev/null)\" = feather-files ]")
+        # As long as somebody has it open, the NAS waits, right after the change of the owner
+        n.sh(f"""(until f=$(ls '{file}'*); do sleep 0.1; done; exec 9<> "$f"; sleep 100) > /dev/null 2>&1 < /dev/null &""")
+        w.upload(t)
+        w.until(lambda: "feather-files" in n.ssh(f"stat -c %U '{file}'"), 200, "it is not handed over")
+        time.sleep(8)
+        n.sh("sync")
+        check('"taken"' not in n.sh(f"cat {home}/list"), "the hand-over was too quick for this test")
+        n.kill()
+        for d in (s.a, s.b):
+            d.write(lies_at(w, t, d) + (10 << 20) // 512, bytes(64 << 10))
+        w.start()
+        w.until(lambda: w.one(t)["state"] in ("ready", "shared"), 300, "a block that is missing is not loaded again")
+        w.same(t, "/srv/data/Downloads")
 
     # One file has the name that others give to a half one of the other
-    twins = world.add(Torrent("Twins", [("x", 100_000), ("x.part", 90_000), ("y.part", 80_000), ("y", 70_000)]))
-    w.upload(twins)
-    w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
-    w.same(twins, "/srv/data/Downloads")
-    check(inside() == ["Handed over.bin", "Many files", "Twins"], f"{inside()}")
+    if s.case("names like those of half files"):
+        twins = world.add(Torrent("Twins", [("x", 100_000), ("x.part", 90_000), ("y.part", 80_000), ("y", 70_000)]))
+        w.upload(twins)
+        w.until(lambda: w.one(twins)["state"] == "shared", 120, "it is not ready")
+        w.same(twins, "/srv/data/Downloads")
+        check(inside() == ["Handed over.bin"] * ("a block that is missing" in s.did) + ["Many files"] * ("many files" in s.did) + ["Twins"], f"{inside()}")
 
     # It has its name, that is not in the list yet, and the power fails. Before the downloads go on, the owner deletes the folder for good
     # and makes a new one, which gets the same number on the disk. That one is his
-    w.ok(do="set", after="none")
-    album = world.add(Torrent("Album", [("1.jpg", 90_000), ("2.jpg", 70_000)]))
-    w.upload(album)
-    own = f"{home}/files/{album.id}"
-    w.until(lambda: w.one(album)["state"] == "ready" and not n.ssh(f"ls {own}"), 200, "ready, and no longer shared")
-    w.same(album, "/srv/data/Downloads")
-    w.ok(do="remove", id=album.id, files="yes")
-    w.ok(do="set", after="long")
-    w.upload(album)
-    w.until(lambda: w.one(album)["state"] == "shared", 200, "the same once more")
-    w.ok(do="off")
-    w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
-    n.sh(f"""sed -i 's/\\("id":"{album.id}"[^}}]*"stage":"\\)ready/\\1taken/' {home}/list; grep -q taken {home}/list; sync""")
-    n.kill()
-    w.start()
-    n.sh("""cd /srv/data/Downloads; old=$(ls -di Album | awk '{print $1}'); rm -r Album
-        for i in $(seq 200); do mkdir "new $i"; [ "$(ls -di "new $i" | awk '{print $1}')" != "$old" ] || { mv "new $i" "My photos"; break; }; done
-        rmdir new* 2> /dev/null; echo mine > "My photos/me.jpg"; sync""")
-    w.ok(do="set", after="none")
-    w.ok(do="on")
-    w.until(lambda: w.one(album)["state"] == "problem", 200, "the folder of the owner was taken for the download")
-    e = w.one(album)
-    check("moved or deleted" in e["error"] and e["name"] == "Album" and n.sh(f"ls {own}/Album"), f"{e}")
-    w.ok(do="folder", id=album.id, share="Downloads", path="")
-    w.until(lambda: w.one(album)["state"] == "ready", 200, "not again after the owner has chosen")
-    w.same(album, "/srv/data/Downloads")
-    w.ok(do="remove", id=album.id, files="yes")
-    check(n.sh("cat '/srv/data/Downloads/My photos/me.jpg'") == "mine" and "Album" not in inside(), f"what belongs to the owner: {inside()}")
+    if s.case("a folder of the owner"):
+        w.ok(do="set", after="none")
+        album = world.add(Torrent("Album", [("1.jpg", 90_000), ("2.jpg", 70_000)]))
+        w.upload(album)
+        own = f"{home}/files/{album.id}"
+        w.until(lambda: w.one(album)["state"] == "ready" and not n.ssh(f"ls {own}"), 200, "ready, and no longer shared")
+        w.same(album, "/srv/data/Downloads")
+        w.ok(do="remove", id=album.id, files="yes")
+        w.ok(do="set", after="long")
+        w.upload(album)
+        w.until(lambda: w.one(album)["state"] == "shared", 200, "the same once more")
+        w.ok(do="off")
+        w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
+        n.sh(f"""sed -i 's/\\("id":"{album.id}"[^}}]*"stage":"\\)ready/\\1taken/' {home}/list; grep -q taken {home}/list; sync""")
+        n.kill()
+        w.start()
+        n.sh("""cd /srv/data/Downloads; old=$(ls -di Album | awk '{print $1}'); rm -r Album
+            for i in $(seq 200); do mkdir "new $i"; [ "$(ls -di "new $i" | awk '{print $1}')" != "$old" ] || { mv "new $i" "My photos"; break; }; done
+            rmdir new* 2> /dev/null; echo mine > "My photos/me.jpg"; sync""")
+        w.ok(do="set", after="none")
+        w.ok(do="on")
+        w.until(lambda: w.one(album)["state"] == "problem", 200, "the folder of the owner was taken for the download")
+        e = w.one(album)
+        check("moved or deleted" in e["error"] and e["name"] == "Album" and n.sh(f"ls {own}/Album"), f"{e}")
+        w.ok(do="folder", id=album.id, share="Downloads", path="")
+        w.until(lambda: w.one(album)["state"] == "ready", 200, "not again after the owner has chosen")
+        w.same(album, "/srv/data/Downloads")
+        w.ok(do="remove", id=album.id, files="yes")
+        check(n.sh("cat '/srv/data/Downloads/My photos/me.jpg'") == "mine" and "Album" not in inside(), f"what belongs to the owner: {inside()}")
+
     note("The plug pulled during the hand-over", "each is there once, and a block that was missing is loaded again")
     w.end()
 
@@ -5209,64 +5216,89 @@ def flash_copies(s):
     n.seed_flash(s.seed())
     one = make_update(s, s.image, "2099.01.01")
     known = lambda: n.sh("cat /etc/hostname /run/feather/settings")
-    check(n.start(image=s.image, settings="flash") == "copy 1", "copy 1 is not the first choice")
-    s.up()
-    n.sh("echo keller > /etc/hostname; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
-    own = versions(n)
-    check((own["slot"], own["next"], own["state"], own["other"]) == ("1", "1", "good", ""), f"{own}")
-    check(json.loads(n.sh("cat /run/feather/state.json")).get("can_rescue") is False, "the page offers QNAP's system, which is not there")
-    t = time.time()
-    flash_install(n, s, one)
-    note("An update into the flash memory", f"{time.time() - t:.0f} s with all checks, emulator")
-    check(versions(n)["next"] == "2", f"no trial: {versions(n)}")
-    n.reboot()
-    check(n.start(settings="flash") == "copy 2", "the new version was not started")
-    named(n, "2099.01.01")
-    s.up()
-    v = versions(n)
-    check((v["slot"], v["next"], v["state"], v["other"]) == ("2", "2", "good", own["running"]) and known() == "keller\nloaded", f"{v} {known()}")
-    n.kill()
-    check(n.start(settings="flash") == "copy 2", "a confirmed version is not the first choice")
-    named(n, "2099.01.01")
-    s.up()
-    n.sh("/usr/lib/feather/update rollback", seconds=300)
-    n.reboot()
-    check(n.start(settings="flash") == "copy 1", "the way back")
-    s.up()
-    check(versions(n)["state"] == "good" and known() == "keller\nloaded", f"after the way back: {versions(n)} {known()}")
-    # A version that does not even start. The mark was used up before
-    flash_install(n, s, make_update(s, s.image, "2099.01.03", broken=True))
-    n.reboot()
-    check(n.start(settings="flash") == "copy 2", "the trial was not started")
-    time.sleep(20)
-    check("Linux version" not in n.console(), "the broken image started")
-    n.command("system_reset")
-    check(n.ended(30) == "reset", "reset")
-    check(n.start(settings="flash") == "copy 1", "after a version that hangs")
-    s.up()
-    check(versions(n)["state"] == "rolled-back", f"{versions(n)}")
-    # The first choice crashes before it is confirmed: the mark in the memory survives the restart, and the other copy starts
-    chip = n.chip()
-    n.kill()
-    n.burn(mkflash.COPY[2], chip[mkflash.COPY[1]:mkflash.COPY[1] + mkflash.COPY_MAX])
-    check(n.start(settings="flash") == "copy 1", "start")
-    check(n.reachable(), "SSH")
-    n.ssh("(sleep 1; echo c > /proc/sysrq-trigger) > /dev/null 2>&1 &")
-    check(n.ended(90) == "reset", "no restart after the crash")
-    check(n.start(settings="flash") == "copy 2", f"after a crash of copy 1, mark {n.mark}")
-    s.up()
-    check(known() == "keller\nloaded" and versions(n)["slot"] == "2", f"{known()}")
-    n.reboot()
-    check(n.start(settings="flash") == "copy 1", "one crash is not enough to give up the first choice")
-    s.up()
-    # One wrong bit in the copy that runs next: the other one starts, and puts it right by itself
-    n.kill()
-    n.burn(mkflash.COPY[1] + 3000000, bytes([n.chip(mkflash.COPY[1] + 3000000, 1)[0] ^ 4]))
-    check(n.start(settings="flash") == "copy 2", "a wrong bit in copy 1 was not noticed")
-    s.up()
-    n.sh("/usr/lib/feather/flash-ctl spare", seconds=400)
-    check(n.sh("cat /run/feather/copies") == "1 good\n2 good" and flash_model.system(n.chip(), 1) == "ours", f"not repaired: {n.sh('cat /run/feather/copies')}")
-    check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "it looks like a new NAS")
+
+    def begin(two=None):
+        """two: what is in the second place"""
+        n.install_flash(s.image, two)
+        check(n.start(settings="flash") == "copy 1", "copy 1 is not the first choice")
+        s.up()
+        n.sh("echo keller > /etc/hostname; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
+
+    def as_it_begins(two):
+        """The NAS is now as begin(two) makes it, so the next case may begin there. The place of the settings is written at any time"""
+        now, want = ((c := of())[:mkflash.SETTINGS] + bytes(mkflash.CHOICE - mkflash.SETTINGS) + c[mkflash.CHOICE:] for of in (n.chip, lambda: n.installed(s.image, two)))
+        check(now == want, f"not where the next case begins: {[hex(i << 16) for i in range(len(want) >> 16) if now[i << 16:(i + 1) << 16] != want[i << 16:(i + 1) << 16]]}")
+        check(known() == "keller\nloaded", known())
+    first = open(os.path.join(s.work, "update-2099.01.01.uimg"), "rb").read()
+
+    if s.case("an update there and back"):
+        begin()
+        own = versions(n)
+        check((own["slot"], own["next"], own["state"], own["other"]) == ("1", "1", "good", ""), f"{own}")
+        check(json.loads(n.sh("cat /run/feather/state.json")).get("can_rescue") is False, "the page offers QNAP's system, which is not there")
+        t = time.time()
+        flash_install(n, s, one)
+        note("An update into the flash memory", f"{time.time() - t:.0f} s with all checks, emulator")
+        check(versions(n)["next"] == "2", f"no trial: {versions(n)}")
+        n.reboot()
+        check(n.start(settings="flash") == "copy 2", "the new version was not started")
+        named(n, "2099.01.01")
+        s.up()
+        v = versions(n)
+        check((v["slot"], v["next"], v["state"], v["other"]) == ("2", "2", "good", own["running"]) and known() == "keller\nloaded", f"{v} {known()}")
+        n.kill()
+        check(n.start(settings="flash") == "copy 2", "a confirmed version is not the first choice")
+        named(n, "2099.01.01")
+        s.up()
+        n.sh("/usr/lib/feather/update rollback", seconds=300)
+        n.reboot()
+        check(n.start(settings="flash") == "copy 1", "the way back")
+        s.up()
+        check(versions(n)["state"] == "good" and known() == "keller\nloaded", f"after the way back: {versions(n)} {known()}")
+        as_it_begins(first)
+
+    if s.case("a version that hangs"):
+        if not s.did[:-1]:
+            begin(first)
+        # A version that does not even start. The mark was used up before
+        flash_install(n, s, make_update(s, s.image, "2099.01.03", broken=True))
+        n.reboot()
+        check(n.start(settings="flash") == "copy 2", "the trial was not started")
+        time.sleep(20)
+        check("Linux version" not in n.console(), "the broken image started")
+        n.command("system_reset")
+        check(n.ended(30) == "reset", "reset")
+        check(n.start(settings="flash") == "copy 1", "after a version that hangs")
+        s.up()
+        check(versions(n)["state"] == "rolled-back", f"{versions(n)}")
+        as_it_begins(open(os.path.join(s.work, "update-2099.01.03.uimg"), "rb").read())
+
+    if s.case("a crash, and a wrong bit"):
+        if not s.did[:-1]:
+            make_update(s, s.image, "2099.01.03", broken=True)
+            begin(open(os.path.join(s.work, "update-2099.01.03.uimg"), "rb").read())
+        # The first choice crashes before it is confirmed: the mark in the memory survives the restart, and the other copy starts
+        chip = n.chip()
+        n.kill()
+        n.burn(mkflash.COPY[2], chip[mkflash.COPY[1]:mkflash.COPY[1] + mkflash.COPY_MAX])
+        check(n.start(settings="flash") == "copy 1", "start")
+        check(n.reachable(), "SSH")
+        n.ssh("(sleep 1; echo c > /proc/sysrq-trigger) > /dev/null 2>&1 &")
+        check(n.ended(90) == "reset", "no restart after the crash")
+        check(n.start(settings="flash") == "copy 2", f"after a crash of copy 1, mark {n.mark}")
+        s.up()
+        check(known() == "keller\nloaded" and versions(n)["slot"] == "2", f"{known()}")
+        n.reboot()
+        check(n.start(settings="flash") == "copy 1", "one crash is not enough to give up the first choice")
+        s.up()
+        # One wrong bit in the copy that runs next: the other one starts, and puts it right by itself
+        n.kill()
+        n.burn(mkflash.COPY[1] + 3000000, bytes([n.chip(mkflash.COPY[1] + 3000000, 1)[0] ^ 4]))
+        check(n.start(settings="flash") == "copy 2", "a wrong bit in copy 1 was not noticed")
+        s.up()
+        n.sh("/usr/lib/feather/flash-ctl spare", seconds=400)
+        check(n.sh("cat /run/feather/copies") == "1 good\n2 good" and flash_model.system(n.chip(), 1) == "ours", f"not repaired: {n.sh('cat /run/feather/copies')}")
+        check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "it looks like a new NAS")
 
 
 @test("Power cut while an update is written into the flash memory: the other copy starts, every time")
@@ -5392,17 +5424,37 @@ class Moving:
 def flash_setup(s):
     m = Moving(s)
     n = m.n
-    n.reboot()
-    n.is_mirror = False
-    n.burn(0, m.old)
-    check(n.start(settings="flash", disks=m.disks) == "a", "stage 1")
-    s.up()
-    out = m.tool("check", code=1)
-    check("NO    it has run for 3 days" in out and out.count("NO    ") == 1, f"check: {out}")
-    m.tool("install --write", code=1)
-    check(n.chip() == m.old, "written although a check has failed")
-    n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
-    for name, then in (("save", None), ("test", None), ("env", "a"), ("copy2", "copy 2"), ("wrong", "copy 2"), ("right", "copy 1")):
+    if s.case("from the start to the first copy"):
+        n.reboot()
+        n.is_mirror = False
+        n.burn(0, m.old)
+        check(n.start(settings="flash", disks=m.disks) == "a", "stage 1")
+        s.up()
+        out = m.tool("check", code=1)
+        check("NO    it has run for 3 days" in out and out.count("NO    ") == 1, f"check: {out}")
+        m.tool("install --write", code=1)
+        check(n.chip() == m.old, "written although a check has failed")
+        n.sh("echo 300000.00 1.00 > /run/uptime; mount --bind /run/uptime /proc/uptime")
+        flash_steps(m, (("save", None), ("test", None), ("env", "a"), ("copy2", "copy 2")))
+    if s.case("from the first copy to the end, and without disks"):
+        if not s.did[:-1]:  # the other half shows with like() that its chip looks like this at its end
+            check(m.begin(None, s.image, "setup=copy2 before\\n") == "copy 2", "the first copy")
+        flash_steps(m, (("wrong", "copy 2"), ("right", "copy 1")))
+        check("Complete" in m.tool("install"), "not complete")
+        check(n.flash_settings()[-1][0] == s.a.settings()[-1][0] == s.b.settings()[-1][0], "the settings are not the same everywhere")
+        n.ssh("poweroff")
+        check(n.ended() == "off", "off")
+        check(m.up(disks=False) == "copy 1", "without disks")
+        check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "without disks it looks like a new NAS")
+        check("cannot be started" in n.sh("cat /run/feather/alerts/data"), "the page does not say what docs/flash-memory.md promises")
+        check("no disk can start" in m.tool("back --write", code=1), "the way back without a disk")
+        note("Into the flash memory", "six steps, and a start without disks")
+
+
+def flash_steps(m, steps):
+    """steps: the name of each, and what starts after it"""
+    n = m.n
+    for name, then in steps:
         if name == "copy2":
             chip = n.chip()
             check("NOTHING STARTS ANY MORE" in m.tool("install --write", code=1) and n.chip() == chip, "QNAP's system goes without the last question")
@@ -5416,16 +5468,7 @@ def flash_setup(s):
         got = m.up()
         check(got == then, f"after {name} starts {got}")
         if name in ("copy2", "right"):
-            m.like(s.image if name == "right" else None, s.image)
-    check("Complete" in m.tool("install"), "not complete")
-    check(n.flash_settings()[-1][0] == s.a.settings()[-1][0] == s.b.settings()[-1][0], "the settings are not the same everywhere")
-    n.ssh("poweroff")
-    check(n.ended() == "off", "off")
-    check(m.up(disks=False) == "copy 1", "without disks")
-    check(Browser(n).ask("/api/hello")[1]["phase"] == "ready", "without disks it looks like a new NAS")
-    check("cannot be started" in n.sh("cat /run/feather/alerts/data"), "the page does not say what docs/flash-memory.md promises")
-    check("no disk can start" in m.tool("back --write", code=1), "the way back without a disk")
-    note("Into the flash memory", "six steps, and a start without disks")
+            m.like(m.s.image if name == "right" else None, m.s.image)
 
 
 @test("Both copies in the flash memory are damaged: a disk starts, says so, and repairs them. Then the way back")
@@ -6626,91 +6669,98 @@ def unreadable_alone(s):
         return sorted(set(want) - set(got))
     start()
     whole("one disk")
+    # Each of these begins with a NAS that runs
 
     # A block of inodes, and the file system wants to be checked
-    off(fault=True)
-    place = fs_block(s.a, at, "imap /Files/many/f30")
-    old = s.a.read(place, 8)
-    start(place)
-    lost = only_reading("inodes")
-    check("f30" in lost and len(lost) <= 16, f"inodes: these cannot be read: {lost}")
-    note("A block of inodes cannot be read", f"{len(lost)} of 60 files give an error, and after it can be read again, all are there")
-    off()
-    check(s.a.read(place, 8) == old, "the block of the inodes was written over")
-    start()
-    whole("the inodes can be read again")
+    if s.case("a block of inodes"):
+        off(fault=True)
+        place = fs_block(s.a, at, "imap /Files/many/f30")
+        old = s.a.read(place, 8)
+        start(place)
+        lost = only_reading("inodes")
+        check("f30" in lost and len(lost) <= 16, f"inodes: these cannot be read: {lost}")
+        note("A block of inodes cannot be read", f"{len(lost)} of 60 files give an error, and after it can be read again, all are there")
+        off()
+        check(s.a.read(place, 8) == old, "the block of the inodes was written over")
+        start()
+        whole("the inodes can be read again")
 
     # The uppermost folder. Without it no file can be found, so nothing is opened, but nothing is written over it either
-    off(fault=True)
-    place = fs_block(s.a, at, "blocks <2>")
-    old = s.a.read(place, 8)
-    start(place)
-    check(n.wait(lambda: "data: The disk with your files is there, but it is damaged or cannot be read" in alerts(n), 120, 3) and " /srv/data " not in n.sh("cat /proc/mounts"), f"uppermost folder: {why()}")
-    off()
-    check(s.a.read(place, 8) == old, "the uppermost folder was written over")
-    start()
-    whole("the uppermost folder can be read again")
+    if s.case("the uppermost folder"):
+        off(fault=True)
+        place = fs_block(s.a, at, "blocks <2>")
+        old = s.a.read(place, 8)
+        start(place)
+        check(n.wait(lambda: "data: The disk with your files is there, but it is damaged or cannot be read" in alerts(n), 120, 3) and " /srv/data " not in n.sh("cat /proc/mounts"), f"uppermost folder: {why()}")
+        off()
+        check(s.a.read(place, 8) == old, "the uppermost folder was written over")
+        start()
+        whole("the uppermost folder can be read again")
 
     # The superblock: ext4 has a copy
-    off()
-    old = s.a.read(at, 8)
-    start(at)
-    lost = only_reading("superblock")
-    check(not lost, f"superblock: these cannot be read: {lost}")
-    off()
-    check(s.a.read(at, 8) == old, "the superblock was written over")
-    start()
-    whole("the superblock can be read again")
+    if s.case("the superblock"):
+        off()
+        old = s.a.read(at, 8)
+        start(at)
+        lost = only_reading("superblock")
+        check(not lost, f"superblock: these cannot be read: {lost}")
+        off()
+        check(s.a.read(at, 8) == old, "the superblock was written over")
+        start()
+        whole("the superblock can be read again")
 
     # The journal, after a power cut
-    n.sh("echo late | dd of=/srv/data/Files/late bs=5 conv=fsync 2> /dev/null")  # not "sync", that writes everything to its place
-    n.kill()
-    first = int.from_bytes(s.a.read(fs_block(s.a, at, "bmap <8> 0"), 1)[28:32], "big")
-    check(first > 0, "the journal is empty, this proves nothing")
-    place = fs_block(s.a, at, f"bmap <8> {first}")
-    old = s.a.read(place, 8)
-    start(place)
-    lost = only_reading("journal")
-    check(not lost, f"journal: these cannot be read: {lost}")
-    off()
-    check(s.a.read(place, 8) == old, "the journal was written over")
-    start()
-    whole("the journal can be read again")
-    check(n.ssh("cat /srv/data/Files/late") == "late", "what was only in the journal is lost")
+    if s.case("the journal"):
+        n.sh("echo late | dd of=/srv/data/Files/late bs=5 conv=fsync 2> /dev/null")  # not "sync", that writes everything to its place
+        n.kill()
+        first = int.from_bytes(s.a.read(fs_block(s.a, at, "bmap <8> 0"), 1)[28:32], "big")
+        check(first > 0, "the journal is empty, this proves nothing")
+        place = fs_block(s.a, at, f"bmap <8> {first}")
+        old = s.a.read(place, 8)
+        start(place)
+        lost = only_reading("journal")
+        check(not lost, f"journal: these cannot be read: {lost}")
+        off()
+        check(s.a.read(place, 8) == old, "the journal was written over")
+        start()
+        whole("the journal can be read again")
+        check(n.ssh("cat /srv/data/Files/late") == "late", "what was only in the journal is lost")
 
     # In a file: only this one gives an error, everything else goes on
-    off()
-    place = fs_block(s.a, at, "blocks /Files/many/f40")
-    start(place)
-    got = sums()
-    check(sorted(set(want) - set(got)) == ["f40"] and all(got[x] == want[x] for x in got), f"a file: {sorted(set(want) - set(got))}")
-    out = n.smb("mkdir saved")
-    check(n.code == 0 and "NT_STATUS" not in out and "readonly:" not in alerts(n) and "data:" not in alerts(n), f"a file: saving must go on: {out} {why()}")
+    if s.case("a place in a file"):
+        off()
+        place = fs_block(s.a, at, "blocks /Files/many/f40")
+        start(place)
+        got = sums()
+        check(sorted(set(want) - set(got)) == ["f40"] and all(got[x] == want[x] for x in got), f"a file: {sorted(set(want) - set(got))}")
+        out = n.smb("mkdir saved")
+        check(n.code == 0 and "NT_STATUS" not in out and "readonly:" not in alerts(n) and "data:" not in alerts(n), f"a file: saving must go on: {out} {why()}")
 
     # A folder is damaged, and one that is checked after it cannot be read. "-p" ends at the first one, and "-fn" gives up there. So the repair
     # meets the place that cannot be read: it must end there and not write over it (rootfs/patches/e2fsprogs)
-    off(fault=True)
-    blocks = sorted((fs_block(s.a, at, f"blocks /Files/{d}"), d) for d in folders)
-    damaged, place = blocks[0][1], blocks[-1][0]
-    s.a.write(blocks[0][0], bytes(4096))
-    old = s.a.read(place, 8)
-    start(place)
-    lost = only_reading("damaged, and a folder cannot be read")
-    check(not lost, f"these cannot be read: {lost}")
-    said = n.sh("cat /run/feather/e2fsck.out")
-    check("Salvage? yes" in said and "Error reading block" in said and "Force rewrite" not in said, f"the repair did not meet it, this proves nothing: {said}")
-    off()
-    check(s.a.read(place, 8) == old, "the repair has written over the folder that cannot be read")
+    if s.case("a damaged folder, and one that cannot be read"):
+        off(fault=True)
+        blocks = sorted((fs_block(s.a, at, f"blocks /Files/{d}"), d) for d in folders)
+        damaged, place = blocks[0][1], blocks[-1][0]
+        s.a.write(blocks[0][0], bytes(4096))
+        old = s.a.read(place, 8)
+        start(place)
+        lost = only_reading("damaged, and a folder cannot be read")
+        check(not lost, f"these cannot be read: {lost}")
+        said = n.sh("cat /run/feather/e2fsck.out")
+        check("Salvage? yes" in said and "Error reading block" in said and "Force rewrite" not in said, f"the repair did not meet it, this proves nothing: {said}")
+        off()
+        check(s.a.read(place, 8) == old, "the repair has written over the folder that cannot be read")
 
-    # When it can be read again, the damage is repaired as always
-    start()
-    whole("a folder was damaged")
-    for d, inside in folders.items():
-        if d != damaged:
-            check(n.sh(f"cd /srv/data/Files/{d}; sha256sum *") == inside, f"the folder {d}")
-    found = {x.split()[0] for x in n.ssh("find '/srv/data/lost+found' -type f -exec sha256sum {} +", seconds=200).split("\n") if x}
-    check(found == {x.split()[0] for x in folders[damaged].split("\n")}, f"the files of the damaged folder were not found again: {found} {why()}")
-    check("lost+found of the data area" in notes(n), f"nobody says that there are parts of files: {notes(n)}")
+        # When it can be read again, the damage is repaired as always
+        start()
+        whole("a folder was damaged")
+        for d, inside in folders.items():
+            if d != damaged:
+                check(n.sh(f"cd /srv/data/Files/{d}; sha256sum *") == inside, f"the folder {d}")
+        found = {x.split()[0] for x in n.ssh("find '/srv/data/lost+found' -type f -exec sha256sum {} +", seconds=200).split("\n") if x}
+        check(found == {x.split()[0] for x in folders[damaged].split("\n")}, f"the files of the damaged folder were not found again: {found} {why()}")
+        check("lost+found of the data area" in notes(n), f"nobody says that there are parts of files: {notes(n)}")
 
 
 @test("The last disk refuses a write and is well again after the restart: what it still has can be read, in a file, the journal and the superblock")
