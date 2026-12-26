@@ -9196,6 +9196,14 @@ def nightly(s):
     n.sh("sed -i 's/^spindown.*/spindown_minutes=1/' /etc/feather/board.conf; /usr/lib/feather/settings save; sv restart board")
     asleep = lambda: n.sh("cat /run/feather/board.json").count('"asleep"') == 2
     check(n.wait(asleep, 300, 5), "not asleep: " + n.sh("cat /run/feather/board.json"))
+    # It turns, and more than a day has gone: that is stored. But not while one of two disks is away. That one may have a change by the owner, and
+    # the settings that were stored last would win
+    turned = "echo '1 0' > /etc/feather/update-state; touch -d @1000000000 /etc/feather/update-state; rm -f /run/feather/update-state; "
+    degraded, look = "/sys/block/md0/md/degraded", "/usr/lib/feather/update check > /dev/null 2>&1; cat /etc/feather/update-state"
+    alone = n.sh(f"{turned} echo 1 > /tmp/degraded; mount --bind /tmp/degraded {degraded}; {look}; umount {degraded}; rm /tmp/degraded")
+    check(alone == "1 0", f"a disk is away, and the daily look has stored something: {alone}")
+    both = n.sh(turned + look)
+    check(both.split()[:1] == ["1"] and both.split()[1] != "0", f"both disks are there, and that it turned is not stored: {both}")
     # Two days later: "update" stores nothing twice within 20 hours, and that must not be the reason. For the NAS its clock jumps here. It
     # stores that once, within half a minute, and once more after ten minutes. So first wait for the one, and be done before the other
     jumped = lambda: n.sh("cat /etc/feather/clock-steady").split()[0]
