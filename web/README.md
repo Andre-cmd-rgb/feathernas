@@ -6,6 +6,8 @@ Two small programs without any runtime:
 - **`feather-ctl`** runs as root and makes the changes. It also works as a command: `feather-ctl --help`.
 - **`feather-ctl files`**, the file helper, is the same program once more, but as `feather-files` and without other rights. It
   opens, moves and deletes files for `featherd`. See [The file helper](#the-file-helper).
+- **`feather-ctl stick`** is the same for a USB stick that somebody has opened on the page, as `feather-usb`. It sees nothing but that stick, and only reads. See
+  [INTERFACES.md](../rootfs/INTERFACES.md#one-stick-on-the-page).
 
 `featherd` sends every change of the settings to `feather-ctl serve` over a Unix socket, as a list of words. Both check it with
 the same code (`common/`), so a mistake in one does not open the other. No shell is involved anywhere.
@@ -151,6 +153,11 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `back` | `thing`... | from the recycle bin back to where it was: `{"ok":true,"place":"Photos/Own"}`. Missing folders are made. A folder that is there already gets the content, only files get a number. If it is not certain where it was, it asks first and names the place |
 | `get` | `path` `name`... | `{"ok":true,"id":"ID"}` for the download below. No `name`: the folder itself |
 | `see` | `path` `name` | the same for exactly one picture, video or text, to look at it in the page. `400` with a sentence if it is a folder, or if its ending is not in `SHOWN` (`files.rs`) |
+| `pick` | `path` `name`... `into` `how=skip` or `both` | copies from a USB stick into the folder `into`. No `name`: everything in `path`. `{"n":120}` while it looks for folders with rules, then `{"ok":true}` when the job `pick` has begun: how far it is stands in `live`, as for every job. `skip` leaves out files whose name is taken, `both` gives them a number |
+
+**A USB stick** is a path like any other, `:usb-sdc1-12/DCIM`: the part and the number that the kernel gives a disk each time it is plugged in. `state` has the parts of each
+USB disk in `parts`. `list`, `count`, `get`, `see` and `pick` work there, for the owner only. Everything that would change something is refused. The first question
+opens the stick, which can take some seconds.
 
 The recycle bin (`Recycle bin` in the first level of a share) is in no list, and no `path` leads into it: only `bin`, `gone` and `back` do. It
 cannot be renamed, deleted or replaced. Only the owner sees what is in it. `bin empty` (`POST /api/do`) empties those of all shares at once. If
@@ -252,6 +259,7 @@ The list at the end of a zip stays in memory, at most 24 MB.
 ### Looking at files
 The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens
 the first file or selects the first picture. `SEEN` in `app.js` is the same list as `SHOWN` in `files.rs`, and a unit test compares them.
+What copies from a USB stick (`ui/stick.js`) is another one. The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
 
 - The NAS only sends the file as it is. Nothing is made smaller there, its processor is too slow for that.
 - One picture is loaded ahead, never more. Whatever is not on the screen any more is stopped, so that the NAS is free again.
@@ -266,7 +274,7 @@ Three shared folders with believable files in memory, `Photos` and `Films` with 
 that turns the direction of writing, and so on. `Films/Private` has rules of its own. Uploads take as long as with 60 MB/s; up to 4 MB of a
 file is kept and comes back, of a larger one only name and size. It asks before folders with rules of their own are deleted for good, but not
 when something is put back. Upper and lower case are the same only for A to Z. A download of a made-up file has at most 1 MB. Its pictures are
-drawn when somebody opens them, its films cannot be played, and `Documents/Garden plan.md` has a bit of everything that Markdown can do. Counting more than 1000 files
+drawn when somebody opens them, its films cannot be played, and `Documents/Garden plan.md` has a bit of everything that Markdown can do. A USB stick is always plugged in. Counting more than 1000 files
 takes a second. Everything is as before after a restart of the demo.
 
 ## Downloads: what the page and the NAS say to each other

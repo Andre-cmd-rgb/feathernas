@@ -91,7 +91,8 @@ phones understand. Older versions of SMB and guests without a password are refus
   below it, at once, on the page and in Windows. [How](../kernel/patches/shares/rules.md).
 - The NAS shows up under its name in Windows and on a Mac.
 - A USB stick is copied to the folder "USB copies" when you press the button on the front, and only what is new on it. What it replaces is kept
-  as an older version. It can also be copied as soon as it is plugged in, if you choose that. The stick is only read. [How](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
+  as an older version. It can also be copied as soon as it is plugged in, if you choose that. Or you open it on the page and choose
+  what is copied, and where it goes. The stick is only read. [How](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
 - Our [kernel patches](../kernel/patches/README.md) come in five series. `fixes` is always there: without it, Windows 11
   refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, for a
   recycle bin and rules for single folders, and so that file copies go before the tunnel of the torrents.

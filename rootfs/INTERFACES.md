@@ -299,6 +299,9 @@ changes it with `feather-ctl usb when WORD`. The button works with both.
 | **`/usr/lib/feather/usb-copy`** | copies all sticks and returns when it is done. Everything is compared with the NAS. `usb-copy new`: only those that it was not at yet, as `/run/feather/usb-seen` knows (disk and `diskseq` of the kernel) |
 | `/usr/lib/feather/feather-tool unclean DEVICE` | was this file system not closed properly? Exit 0: it was, 1: it was not, 2: and it must not be copied |
 | `/usr/lib/feather/usb-sticks` | the names of the USB disks that are plugged in. `usb-sticks new`: as above |
+| `/usr/lib/feather/usb-mount` | the only place that opens or closes the file system of a stick, for all of this. Always for reading only, and the folder around it is closed to everybody but root (0700) |
+| `/usr/lib/feather/usb-open PART NUMBER` | shows the page what is on a part of a stick, see [below](#one-stick-on-the-page). `NUMBER` is the `diskseq`, so nobody gets another stick than the one that was asked for. `usb-open end` closes all of them |
+| `/usr/lib/feather/usb-pick PART NUMBER HOW DATA` | copies what somebody has chosen on the page. `usb-pick end` clears up behind one that was killed |
 
 **On the disks.** `usb_copy_to=USB copies` in `/etc/feather/board.conf` is the folder below `/srv/data`. In it, each file system has one of its own:
 
@@ -384,6 +387,38 @@ Progress in `/run/feather/usb.json`:
 `{"state":"copying","stick":"KINGSTON","files":12,"changed":3,"same":80,"skipped":0,"failed":0,"bytes":1048576,"total":2097152,"message":""}`. `state` is
 `counting`, `copying`, `checking` (it looks at everything once more), `done`, `doubt` (`message` says for which stick, and what may be missing) or `failed` (the NAS itself has a problem, and `message`
 says which). Whoever reads it: only `done` is good. `files` are new ones. `failed` counts what could not be copied, and `message` names the first five. `skipped` are links and devices. `bytes` and `total` are only for the bar.
+
+### One stick on the page
+The owner can open a stick on the page, look around, and copy a part of it to any folder. Nothing is opened before the owner
+asks for it.
+
+| Step | What happens |
+|---|---|
+| A stick is plugged in | the page shows it, from what the kernel says about the disk. Nothing of it is read |
+| The owner opens it | `featherd` asks `feather-ctl serve` over `/run/feather/sticks.sock`, and that starts `usb-open`. One for each part of a stick |
+| It is open | `feather-ctl stick` answers what the page asks, at `/run/feather/stick/PART-NUMBER.sock` |
+| Nobody asks for 5 minutes, or it is pulled out | `feather-ctl stick` ends, and `usb-open` closes the file system |
+| The button, "Copy all to the NAS", or the end of the system | `usb-open end` first. ext4 tells of damage only once, so the copy of a whole stick must be the first one to open it |
+
+- **`feather-ctl stick` has no rights.** It is the user `feather-usb` (904), sees the stick as its whole file system (`chroot`), and seccomp takes away what
+  only others need. It keeps one right of root: to read what belongs to other accounts, as on a stick with ext4 or NTFS (`CAP_DAC_READ_SEARCH`). There is
+  nothing else in its world to read. It hands over names and content, never an open file.
+- **A stick that hangs** keeps only this process waiting. The shared folders have their own helper, and nobody else on the page asks a stick anything.
+- **Only the owner,** in every way that leads there: `can()` in `featherd/src/files.rs` decides it for the list, downloads, pictures and copies alike. For the page,
+  a part of a stick is a shared folder with the name `:usb-PART-NUMBER`, which no shared folder can have.
+- **What is copied** goes through `feather-tool pick`, see `usb.c`. The list of names is in `/run/feather/pick.list` (0600, each one ends with a zero byte), because a name
+  can be anything. While it works it has the rights of the file helper and not those of root. So new files belong to `feather-files` and get the rules of the folder
+  they are in, and it cannot get anywhere that the page could not.
+- **Nothing is replaced.** A folder that is there already gets what is in the new one. A file whose name is taken is left out, or gets a number: the page asks.
+- **The same as with the whole stick:** no file has a name before it is read back from the disk and compared, 2 % (at most 4 GB) stay free, links and
+  devices are left out, and files that are only in the cloud or that only Windows can read are named.
+- **It never says that the stick can be emptied.** It is one round, and proves nothing about the rest of the stick.
+- **One copy at a time.** It is a job like all others, so a press of the button waits until it has ended. `feather-ctl usb stop` ends it: what is complete stays. If it
+  does not listen for a minute, because the stick hangs, it is killed.
+- **After a crash** nothing about a stick happens by itself.
+
+Progress in `/run/feather/pick.json`, as in `usb.json`: `state` is `counting`, `copying`, `done`, `stopped`, `doubt` (some of it could not be copied, `message` names it) or
+`failed`. Besides `files` it has `folders`, `there` (left out, the name is taken) and `renamed` (got a number).
 
 ## The VPN of the torrents
 The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/feather-ctl/src/vpn`.
