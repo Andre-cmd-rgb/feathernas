@@ -905,7 +905,8 @@ class Nas:
         if new or not self.one_connection:
             self.hang_up()
         # In the folder of this start: the next one is another NAS for ssh. Two minutes without an answer, and the connection is no good any more
-        shared = ["-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", f"ControlPath={self.connection()}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"] if self.one_connection else []
+        # A socket needs a short name, and ssh appends 17 characters to it
+        shared = ["-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", f"ControlPath={self.connection()}", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"] if self.one_connection and len(self.connection()) < 90 else []
         try:
             r = subprocess.run(["ssh", "-i", self.key, "-p", str(self.ports[22]), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                                 "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", *shared, "root@127.0.0.1", command],

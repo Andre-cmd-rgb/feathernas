@@ -6,11 +6,13 @@ and those of main.
   artifacts.py get NAME FOLDER [COUNT [BRANCH...]]     the newest (or the newest COUNT) with this name, and the newest 4 of each
                                            BRANCH -> FOLDER/1, FOLDER/2 ...
                                            Says how many there were. None is no error
-Only from runs of our own branches, never from those of a fork. Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_API_URL"""
+  artifacts.py wait NAME FOLDER JOB        one of this very run, as soon as it is there, although the job that makes it is still at work
+Only from runs of our own branches, never from those of a fork. Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_API_URL, for "wait" GITHUB_RUN_ID"""
 import io
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +43,40 @@ def find(name, branches=()):
     return sorted(ours, key=lambda a: a["created_at"], reverse=True)
 
 
+def fetch(a, folder):
+    """Unpacks this artifact there. -> did it work?"""
+    try:
+        ask(a["archive_download_url"])
+        return False
+    except urllib.error.HTTPError as e:
+        if e.code != 302:
+            print(f"{a['name']} of run {a['workflow_run']['id']}: GitHub answers {e.code}", file=sys.stderr)
+            return False
+        where = e.headers["Location"]
+    # The place where it lies has its own signature in the address, our token must not go there
+    with urllib.request.urlopen(where, timeout=300) as r, zipfile.ZipFile(io.BytesIO(r.read())) as z:
+        z.extractall(folder)
+    return True
+
+
+def wait(name, folder, job):
+    """GitHub answers 1000 questions an hour, for all runs together: one computer may ask like this, not all of them"""
+    run, asked = f"{API}/actions/runs/{os.environ['GITHUB_RUN_ID']}", 0
+    while True:
+        try:
+            there = [a for a in json.load(ask(f"{run}/artifacts?name={urllib.parse.quote(name)}"))["artifacts"] if a["name"] == name]
+            if there and fetch(max(there, key=lambda a: a["created_at"]), folder):
+                return
+            if asked % 5 == 4:
+                j = next((j for j in json.load(ask(f"{run}/jobs?per_page=100"))["jobs"] if j["name"].split(" / ")[-1] == job), None)
+                if j and j["conclusion"] not in (None, "success"):
+                    sys.exit(f"{job} has ended without {name}")
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            print(f"{name}: {e}", file=sys.stderr)
+        asked += 1
+        time.sleep(3 if asked < 100 else 30)
+
+
 def get(name, folder, count, branches):
     ours = find(name, branches)
     wanted = {a["id"]: a for a in ours[:count]}
@@ -48,23 +84,17 @@ def get(name, folder, count, branches):
         wanted.update({a["id"]: a for a in [a for a in ours if a["workflow_run"]["head_branch"] == b][:4]})
     done = 0
     for a in wanted.values():
-        try:
-            ask(a["archive_download_url"])
+        if not fetch(a, os.path.join(folder, str(done + 1))):
             continue
-        except urllib.error.HTTPError as e:
-            if e.code != 302:
-                print(f"{name} of run {a['workflow_run']['id']}: GitHub answers {e.code}", file=sys.stderr)
-                continue
-            where = e.headers["Location"]
-        # The place where it lies has its own signature in the address, our token must not go there
-        with urllib.request.urlopen(where, timeout=300) as r, zipfile.ZipFile(io.BytesIO(r.read())) as z:
-            z.extractall(os.path.join(folder, str(done + 1)))
         done += 1
         print(f"{name}: from run {a['workflow_run']['id']}, {a['workflow_run']['head_branch']}", file=sys.stderr)
     print(done)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "wait":
+        wait(*sys.argv[2:])
+        sys.exit()
     if len(sys.argv) < 4 or sys.argv[1] != "get":
         sys.exit(__doc__)
     try:

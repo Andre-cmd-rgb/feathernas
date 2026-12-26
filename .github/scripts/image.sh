@@ -6,7 +6,8 @@
 # image.sh emulator-kernel       only that kernel
 # image.sh pack DIR              what the test jobs need
 # image.sh both                  both images at the same time
-# image.sh test PLAN JOB DIR OUT the tests of one computer (emulator-tests.py)
+# image.sh prepare DIR TO       the NAS that most tests begin with, for all computers of a run
+# image.sh test PLAN JOB DIR OUT [PREPARED]    the tests of one computer (emulator-tests.py)
 # image.sh report PLAN LOGS REPORT RESULTS     one report of all
 # Env: WORK, OUT, VERSION as for rootfs/build.sh; KERNEL_SRC, KERNEL_BUILD, KERNEL_QEMU for the images
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -76,9 +77,23 @@ pack)
 	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/usr/share/feather/authorized_keys"
 	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
 	;;
+prepare)
+	from=$(cd "$2" && pwd) to=$3 t=$SECONDS
+	mkdir -p "$WORK" "$to"
+	tar -C "$WORK" -xzf "$from/work.tar.gz"
+	python3 .github/scripts/emulator-tests.py prepare "$from/emulator.uimg" "$WORK/tests" "$WORK/prepared" || failed "Prepared NAS" "see the log"
+	# The memory and the disks are mostly empty
+	tar -C "$WORK/prepared" -S -I 'zstd -1 -T0' -cf "$to/prepared.tar.zst" .
+	passed "Prepared NAS" "$((SECONDS - t)) s, $(($(stat -c %s "$to/prepared.tar.zst") / 1000000)) MB"
+	;;
 test)
 	plan=$2 job=$3 from=$(cd "$4" && pwd) to=$5
 	tar -C "$WORK" -xzf "$from/work.tar.gz"
+	if [ -s "${6:-}/prepared.tar.zst" ]; then
+		export PREPARED=$WORK/prepared
+		mkdir -p "$PREPARED"
+		tar -C "$PREPARED" -S --zstd -xf "$6/prepared.tar.zst"
+	fi
 	python3 .github/scripts/emulator-tests.py run "$plan" "$job" "$from/emulator.uimg" "$WORK/tests" "$to" || failed "Emulator tests, computer $job" "see the log"
 	;;
 report)
@@ -92,5 +107,5 @@ report)
 	[ $r = 0 ] || failed "Emulator tests" "$result"
 	passed "Emulator tests" "$result"
 	;;
-*) sed -n '2,11s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '2,12s/^# *//p' "$0"; exit 2 ;;
 esac
