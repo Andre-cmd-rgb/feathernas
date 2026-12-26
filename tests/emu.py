@@ -5,11 +5,13 @@ Runs without root. Nothing leaves the emulator: QEMU's user network only passes 
 (restrict=on), and the other computers on the cable are raw Ethernet frames made in this file. In
 particular the address 169.254.100.100 of the emulated NAS is never contacted through the real network.
 """
+import contextlib
 import gzip
 import hashlib
 import io
 import itertools
 import json
+import mmap
 import os
 import re
 import shutil
@@ -27,6 +29,8 @@ sys.path.append(os.path.join(HERE, "..", "boot", "tests"))
 import flash_model  # noqa: E402  what U-Boot starts if our system is in the flash memory
 import mkflash  # noqa: E402
 import uboot_emu  # noqa: E402  only for its made-up settings of U-Boot
+CLOCK = os.environ.get("FEATHER_CLOCK", "")  # clock.c, compiled. Without it everything works as well and only takes longer
+HURRY = 5  # times, while a NAS starts
 SLOW = float(os.environ.get("SLOW", "1"))  # all time limits times this, for a computer that is busy with other things
 
 
@@ -586,6 +590,8 @@ class Nas:
         self.odd = []
         self.console_path = None
         self.one_connection = True  # see ssh()
+        self.clock = None  # see hurry()
+        self.times, self.before = 1, 0.0
 
     def chip(self, at=0, size=mkflash.SIZE):
         with open(self.flash, "rb") as f:
@@ -729,9 +735,18 @@ class Nas:
             shutil.copy(os.path.join(frozen, "console.log"), self.console_path)
             q += ["-incoming", f"file:{frozen}/memory"]
         q += args
-        self.began = time.time()
+        env = None
+        if CLOCK:
+            with open(f"{run}/clock", "wb+") as f:
+                f.write(struct.pack("=2Q", 1, 0))
+                f.flush()
+                self.before, self.clock = self.now() - time.time(), mmap.mmap(f.fileno(), 16)
+            env = {**os.environ, "LD_PRELOAD": CLOCK, "FEATHER_CLOCK_FILE": f"{run}/clock"}
+            q += ["-name", "nas,debug-threads=on"]
+            self.hurry(self.times)
+        self.began, self.began_now = time.time(), self.now()
         self.events, self.answers = [], []
-        self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
+        self.proc = subprocess.Popen(q, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(f"{run}/qemu.log", "wb"))
         self.qmp = None
         threading.Thread(target=self.watch_qmp, args=(f"{run}/qmp.sock", self.proc), daemon=True).start()
         if isinstance(odd, dict):
@@ -801,6 +816,43 @@ class Nas:
         with open(p + ".new", "w") as f:
             json.dump(what, f)
         os.rename(p + ".new", p)
+        self.hurry(self.times)
+
+    def hurry(self, times=1):
+        """From now on the clock of the NAS runs so many times faster while its processor has nothing to do, see clock.c. A disk that needs some
+        seconds needs them on our clock: then it runs as always"""
+        self.times = times
+        if self.clock:
+            slow = False
+            for i in range(len(self.odd)):
+                with contextlib.suppress(OSError, ValueError), open(f"{self.work}/fault{i}") as f:
+                    slow = slow or bool({"delay", "slow_read"} & set(json.load(f)))
+            self.clock[:8] = struct.pack("=Q", 1 if slow else times)
+
+    @contextlib.contextmanager
+    def hurried(self, times):
+        """The same for some lines"""
+        old = self.times
+        self.hurry(times)
+        try:
+            yield
+        finally:
+            self.hurry(old)
+
+    def now(self):
+        """Seconds on the clock of the NAS. They go on over a restart. Limits are measured with it, so they mean the same with hurry() and without"""
+        return time.time() + self.before + (struct.unpack("=Q", self.clock[8:16])[0] / 1e9 if self.clock else 0)
+
+    def age(self):
+        """Seconds on the clock of the NAS since it was switched on"""
+        return self.now() - self.began_now
+
+    def rest(self, seconds, times=HURRY):
+        """Nothing happens for so many seconds of the NAS"""
+        with self.hurried(times):
+            end = self.now() + seconds
+            while self.now() < end and self.alive():
+                time.sleep(min(0.5, max(0.01, (end - self.now()) / times)))
 
     def cut_power(self, number):
         """Started with odd="cache": the power fails, and the disks lose a part of what they have only in their caches. -> [lost, not flushed]"""
@@ -887,15 +939,17 @@ class Nas:
         return self.proc and self.proc.poll() is None and not (self.odd and {"WATCHDOG", "RESET", "SHUTDOWN"} & set(self.events))
 
     def wait(self, what, seconds, step=1.0):
-        """what: function. Returns its first true result, None after the time is over or QEMU has ended."""
-        end = time.time() + seconds * SLOW
-        while time.time() < end:
-            r = what()
-            if r:
-                return r
-            if not self.alive():
-                return what() or None
-            time.sleep(step)
+        """what: function. Returns its first true result, None after so many seconds of the NAS or when QEMU has ended. What is only asked every few
+        seconds is something that the NAS does by itself, so there it may hurry"""
+        end = self.now() + seconds * SLOW
+        with self.hurried(max(self.times, HURRY) if step >= 2 else self.times):
+            while self.now() < end:
+                r = what()
+                if r:
+                    return r
+                if not self.alive():
+                    return what() or None
+                time.sleep(min(step, 1))
         return None
 
     def ssh(self, command, seconds=60, data=None, check=False, new=False):
@@ -932,13 +986,21 @@ class Nas:
         return self.ssh(command, check=True, **k)
 
     def reachable(self, seconds=240):
+        def answers():
+            """Is somebody there? QEMU takes every connection, also as long as the NAS has no network, and tries again only after some seconds"""
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.ports[22]), 1) as c:
+                c.settimeout(1)
+                return c.recv(4) == b"SSH-"
+
         def ok():
             try:
                 self.ssh("true", seconds=20, new=True)
                 return self.code == 0
             except subprocess.TimeoutExpired:
                 return False
-        return self.wait(ok, seconds, 2)
+        with self.hurried(HURRY):
+            end = self.now() + seconds * SLOW
+            return self.wait(answers, seconds, 0.2) and self.wait(ok, max(1, end - self.now()), 1)
 
     def healthy(self, seconds=300):
         """Seconds of the NAS's own clock from the start of the kernel to "ready"."""
@@ -952,12 +1014,13 @@ class Nas:
                 return int(m.group(1))
             # Later, other messages push that line out of the log
             return {"healthy", "first-start"} & set(out.split()) and int(float(self.ssh("cut -d' ' -f1 /proc/uptime")))
-        return self.wait(ready, seconds, 3)
+        with self.hurried(HURRY):  # most of that time it only waits: it wants to have been well for 30 s
+            return self.wait(ready, seconds, 1)
 
     def ended(self, seconds=90):
         """Waits for a restart or power off. Returns "reset", "off" or None."""
-        end = time.time() + seconds * SLOW
-        while time.time() < end:
+        end = self.now() + seconds * SLOW
+        while self.now() < end:
             if not self.alive():
                 return "reset"
             if re.search(r"reboot: (Power down|System halted|Power off not available)", self.console()[-3000:]):
