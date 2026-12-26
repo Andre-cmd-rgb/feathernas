@@ -186,7 +186,7 @@ TESTS = {
     "flash_setup": (800, "boot disks settings start web", 2),
     "flash_broken": (900, "boot disks settings start web"),
     "flash_setup_cuts": (800, "boot disks settings start", 2),
-    "flash_later_cuts": (1280, "boot disks settings start", 2),
+    "flash_later_cuts": (800, "boot disks settings start", 3),
     "from_four_new": (306, "boot disks settings update shares web files network start"),
     "from_four_used": (441, "boot disks settings update shares web files network start"),
     "board": (145, "board web"),

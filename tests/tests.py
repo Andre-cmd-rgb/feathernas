@@ -5357,32 +5357,35 @@ class Moving:
         self.n.sh("echo keller > /etc/hostname; echo hello > /srv/data/Files/hello; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
         self.disks, self.old = [s.a, s.b], flash_model.stage1()
 
-    def begin(self, copy1=None, copy2=None, kept="", env=False):
-        """copy1, copy2: what is there already. env: only U-Boot's settings for two copies. Then the flash memory of before is saved on both disks.
+    def begin(self, copy1=None, copy2=None, kept="", **more):
+        """copy1, copy2 and more, see chip(): what is there already. Then the flash memory of before is saved on both disks.
         kept: what flash-ctl remembers"""
         if kept:
             self.n.sh(f"printf '{kept}' > /etc/feather/boot-flash; {KEEP}")
         self.n.reboot()
         self.n.is_mirror = False
-        if copy2 or env:
+        if copy2 or more:
             head = (emu.L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(self.old).hexdigest() + "\n").encode().ljust(512, b"\0")
             for d in self.disks:
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED"], self.old)
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED_HEAD"], head)
-        self.n.burn(0, self.chip(copy1, copy2, env=env))
+        self.n.burn(0, self.chip(copy1, copy2, **more))
         return self.up()
 
-    def chip(self, copy1=None, copy2=None, choice=1, env=False):
-        """The flash memory with these copies in it"""
+    def chip(self, copy1=None, copy2=None, choice=1, env=False, wrong=False):
+        """The flash memory with these copies in it. env: only with U-Boot's settings for two copies. wrong: copy 1 with the wrong byte of flash-ctl"""
         before, stock, after = self.old[:mkflash.ENV], uboot_emu.env_block(uboot_emu.STOCK_ENV), self.old[mkflash.ENV + mkflash.BLOCK:]
         if not copy2:
             return before + mkflash.make_env(stock)[0] + after if env else self.old
         chip = bytearray(mkflash.build(before + stock + after, copy1 or copy2, copy2, choice))
         if not copy1:
             chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
+        if wrong:
+            at = mkflash.COPY[1] + mkflash.BLOCK + 1000
+            chip[at] = 0xA5 if chip[at] == 0x5A else 0x5A
         return bytes(chip)
 
-    def like(self, copy1, copy2):
+    def like(self, copy1, copy2, wrong=False):
         """Is the chip now as begin() leaves it, in everything that somebody reads? Then a test may go on from there, or begin there"""
         def read(c):
             c = bytearray(c)
@@ -5397,7 +5400,7 @@ class Moving:
             c[mkflash.CHOICE:mkflash.HEAD] = bytes([c[mkflash.CHOICE:mkflash.CHOICE + 16] == mkflash.CHOICE_2]) * (mkflash.HEAD - mkflash.CHOICE)
             return bytes(c)
         # Each start that went well makes the copy that runs the first choice, also the one at the end of begin()
-        now, want = read(self.n.chip()), read(self.chip(copy1, copy2, 1 if copy1 else 2))
+        now, want = read(self.n.chip()), read(self.chip(copy1, copy2, 1 if copy1 and not wrong else 2, wrong=wrong))
         places = [hex(i << 16) for i in range(len(want) >> 16) if now[i << 16:(i + 1) << 16] != want[i << 16:(i + 1) << 16]]
         print(f"      flash-ctl remembers: {self.n.sh('cat /etc/feather/boot-flash')!r}", flush=True)
         check(not places, f"not where other tests begin: different at {places}")
@@ -5491,8 +5494,8 @@ def flash_steps(m, steps):
         n.reboot()
         got = m.up()
         check(got == then, f"after {name} starts {got}")
-        if name in ("copy2", "right"):
-            m.like(m.s.image if name == "right" else None, m.s.image)
+        if name in ("copy2", "wrong", "right"):
+            m.like(None if name == "copy2" else m.s.image, m.s.image, name == "wrong")
 
 
 @test("Both copies in the flash memory are damaged: a disk starts, says so, and repairs them. Then the way back")
@@ -5554,13 +5557,16 @@ def flash_setup_cuts(s):
 def flash_later_cuts(s):
     m = Moving(s)
     n = m.n
-    steps, back = s.case("the last two steps"), s.case("the way back")
-    if steps:
+    wrong, right, back = s.case("the second copy with a wrong byte"), s.case("the second copy"), s.case("the way back")
+    # flash_setup shows that the chip looks like this after each of these steps
+    if wrong:
         check(m.begin(None, s.image, "setup=copy2 before\\n") == "copy 2", "the first copy")
-    else:  # flash_setup shows that the chip looks like this after all steps
+    elif right:
+        check(m.begin(s.image, s.image, "setup=wrong before\\n", wrong=True) == "copy 2", "the wrong byte")
+    else:
         check(m.begin(s.image, s.image, "installed=yes\\n") == "copy 1", "the installation")
     seen = []
-    for name, waits in (("wrong", (0.1, 3)), ("right", (0,))) if steps else ():
+    for name, waits in (("wrong", (0.1, 3)),) * wrong + (("right", (0,)),) * right:
         for k, wait in enumerate(waits):
             here = f"({name})" in m.tool("install")
             check(here or k, f"{name} is not next")
@@ -5571,7 +5577,7 @@ def flash_later_cuts(s):
             check("Restart now" in m.tool("install --write"), f"{name} does not go on")
             n.reboot()
             m.up()
-    check(all(flash_model.system(n.chip(), i) == "ours" for i in (1, 2)), "the copies are not complete")
+    check(all(flash_model.system(n.chip(), i) == "ours" for i in ((1, 2) if right or back else (2,))), "the copies are not complete")
     for wait in (0, 1, 4) if back else ():
         if not m.cut("back --write", wait):
             break
