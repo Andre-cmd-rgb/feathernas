@@ -10,7 +10,7 @@ use feather_common::conf::Conf;
 use feather_common::files::TICK;
 use feather_common::json::Json;
 #[cfg(target_os = "linux")]
-use feather_common::kernel::stat_open;
+use feather_common::kernel::{set_time, stat_open, stat_path};
 use feather_common::settings::{self, Net, Settings};
 use feather_common::shares::{self, Access, Level, BIN, DATA, FILE_OWNER, MAX_USERS};
 use feather_common::util::{files, random, same};
@@ -544,7 +544,7 @@ fn renew_all(dir: &Path, depth: u32, account: u32, up: Option<marks::Event>) -> 
         }
     }
     // Later than its time of change, so that this is done only once
-    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now() + 5))?;
+    set_time(&f, (now() as i64 + 5, 0))?;
     let seen = marks::Mark { who: 0, day: 0, at: marks::seconds() };
     marks::set(&f, b"", Some(event.map_or(seen, |e| e.mark())))
 }
@@ -682,15 +682,20 @@ fn key<T>(_: &T) -> Option<Key> {
     None
 }
 
-/// When it was changed or moved for the last time, in nanoseconds
-#[cfg(unix)]
-fn changed(m: &fs::Metadata) -> i64 {
+/// When it was changed or moved for the last time, in nanoseconds. If nobody knows, just now
+#[cfg(target_os = "linux")]
+fn changed(p: &Path, _: &fs::Metadata) -> i64 {
+    stat_path(p).map_or(i64::MAX, |s| s.changed.0.saturating_mul(1_000_000_000).saturating_add(s.changed.1.into()))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn changed(_: &Path, m: &fs::Metadata) -> i64 {
     use std::os::unix::fs::MetadataExt;
     m.ctime() * 1_000_000_000 + m.ctime_nsec()
 }
 
 #[cfg(not(unix))]
-fn changed(_: &fs::Metadata) -> i64 {
+fn changed(_: &Path, _: &fs::Metadata) -> i64 {
     i64::MAX
 }
 
@@ -761,10 +766,11 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
     let own = false;
     let only = matches!(done.ruled, Ruled::Only(_));
     let (around, way) = (done.inside, done.way);
+    let time = changed(&here.join("."), &m);
     if own && around.is_none() {
         let key = key(&_held);
         let limit = i64::try_from(done.asked.at.saturating_sub(TICK * 1_000_000)).unwrap_or(0);
-        let asked = (done.asked.all.iter().any(|a| Some(*a) == key) && changed(&m).max(way.unwrap_or(0)) < limit).then_some(limit);
+        let asked = (done.asked.all.iter().any(|a| Some(*a) == key) && time.max(way.unwrap_or(0)) < limit).then_some(limit);
         #[cfg(unix)]
         if done.ruled == Ruled::Stay || only && asked.is_none() {
             done.stays(dir.file_name().unwrap_or_default(), key);
@@ -772,7 +778,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         }
         done.inside = asked.or(Some(i64::MAX));
     }
-    done.way = Some(way.map_or(0, |w| w.max(changed(&m))));
+    done.way = Some(way.map_or(0, |w| w.max(time)));
     let all = match fs::read_dir(&here) {
         Ok(all) => all,
         Err(e) => {
@@ -788,7 +794,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         let p = here.join(e.file_name());
         let Ok(m) = fs::symlink_metadata(&p) else { continue };
         // It came here after the question
-        if only && done.inside.is_some_and(|at| changed(&m) >= at) {
+        if only && done.inside.is_some_and(|at| changed(&p, &m) >= at) {
             continue;
         }
         if m.is_dir() {
@@ -831,7 +837,7 @@ pub fn empty(dir: &Path, older: Option<u64>, depth: u32, done: &mut Emptied) -> 
         }
         // Moving a file into the bin sets its change time
         #[cfg(unix)]
-        let ctime = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
+        let ctime = changed(&p, &m).max(0) as u64 / 1_000_000_000;
         #[cfg(target_os = "linux")]
         let noted = is_noted(&_held, std::os::unix::ffi::OsStrExt::as_bytes(&*e.file_name()), &p);
         #[cfg(all(unix, not(target_os = "linux")))]

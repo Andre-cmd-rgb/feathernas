@@ -18,14 +18,14 @@ use feather_common::torrents;
 use feather_common::util::{hex, random};
 use feather_common::{log, Msg, Res};
 use std::collections::HashSet;
-use std::fs::{File, FileTimes, Permissions};
+use std::fs::{File, Permissions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const WEB: &str = "feather";
 /// May do everything in folders with rules of their own
@@ -1497,9 +1497,7 @@ impl Placer<'_> {
         let f = to.unnamed(NEW_FILE)?;
         kernel::reads_on(&old);
         io::copy(&mut old, &mut &f)?;
-        if let Ok(time) = old.metadata()?.modified() {
-            f.set_times(FileTimes::new().set_modified(time))?;
-        }
+        kernel::set_time(&f, s.time)?;
         f.sync_all()?;
         to.name(&f, new)
     }
@@ -1802,8 +1800,8 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
     if !s.is_file() || s.links != 0 || s.uid != kernel::my_uid() || s.dev != stat_open(d)?.dev {
         return Err(DAMAGED.into());
     }
-    if let Ok(time @ 0..=0x7fff_ffff) = i64::try_from(a.number) {
-        f.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(time as u64)))?;
+    if let Ok(time @ 0..=0xffff_ffff) = i64::try_from(a.number) {
+        kernel::set_time(f, (time, 0))?;
     }
     let old = match a.flag {
         how::BOTH => return Ok(Used::new(d, true)?.free(name, |n| d.name(f, n))?),

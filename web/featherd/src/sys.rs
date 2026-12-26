@@ -175,7 +175,8 @@ impl Sys {
         let mut h = 0xcbf2_9ce4_8422_2325;
         for f in WATCHED {
             let t = fs::metadata(self.run_file(f)).and_then(|m| m.modified()).ok();
-            let t = t.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            // On the NAS, every time after January 2038 is one before 1970 here. It is another one after each change all the same
+            let t = t.map_or(0, |t| t.duration_since(UNIX_EPOCH).unwrap_or_else(|e| e.duration()).as_nanos());
             h = mix(h, &t.to_le_bytes());
         }
         // Disks that come and go
