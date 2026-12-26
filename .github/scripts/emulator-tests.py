@@ -91,6 +91,9 @@ ONLY_IF = {"odd_disk": r"\bodd\b", "smb_raw": r"\bsmb_raw\b"}
 # CORE runs every time. APART needs the images of older versions
 CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
+# The twin (x86 with KVM, much faster) will answer a pull request. Then only CORE and the tests that need the ARM emulator run here for it, and all of them
+# once on main. This is the one place that says so: the names of those tests. None: there is no twin, and everything runs here
+ARM_ONLY = None
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
 # A release differs from what was tested before by its version alone (etc/feather-release: VERSION, BUILT, RELEASE), and that is proven, see "proof"
@@ -381,6 +384,10 @@ def from_mirror(name, parts):
     return name not in FROM_SCRATCH and "mirror" in {n.attr for n in ast.walk(ast.parse(code_of(name, parts))) if isinstance(n, ast.Attribute)}
 
 
+def left_to_twin(name):
+    return ARM_ONLY is not None and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("EVERYTHING") and name not in CORE | set(ARM_ONLY)
+
+
 def by_version(name, parts):
     """Can the version of the image change the result of this test?"""
     return (name in CORE | APART | OF_DATE or name not in TESTS or bool(OF_VERSION & set(TESTS[name][1].split())) or bool(re.search(READS_VERSION, code_of(name, parts))))
@@ -557,7 +564,7 @@ def plan(out, sources):
     known = {n: [r for r in rows if not any(f["key"] == r["key"] and when(f) >= when(r) for f in failed.get(n, []))] for n, rows in known.items()}
     everything = os.environ.get("EVERYTHING", "")
     p = {"commit": git("rev-parse", "HEAD").strip(), "head": status.SHA, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
-         "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}, "failed": {n: r[:4] for n, r in failed.items()}}
+         "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "twin": [], "known": {n: r[:4] for n, r in known.items()}, "failed": {n: r[:4] for n, r in failed.items()}}
     chosen, functions_ = [], functions()[0]
     for name in tests:
         rows = known.get(name, [])
@@ -567,6 +574,8 @@ def plan(out, sources):
             p["same"][name] = same  # this image has passed exactly this test: that counts
         elif not everything and before and name not in CORE:
             p["unchanged"][name] = before
+        elif left_to_twin(name):
+            p["twin"].append(name)
         else:
             chosen.append(name)
     # For a release that needs a proof. If there is none, these run as well
@@ -588,7 +597,7 @@ def plan(out, sources):
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
     print(f"{len(tests)} tests: {len(chosen)} run, in {len(todo)} parts on {len(first + second + third)} computers{' and one for the older versions' if p['apart'] else ''}, "
-          f"{len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged. They need about {max(took, *p['seconds'].values(), 0) / 60:.0f} minutes")
+          f"{len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged{', ' + str(len(p['twin'])) + ' left to the twin' if p['twin'] else ''}. They need about {max(took, *p['seconds'].values(), 0) / 60:.0f} minutes")
     for u in todo:
         print(f"  run        {u}, {p['seconds'][u]} s" + (", first: " + ("red the last time", "other code than on main")[p["rank"][u]] if p["rank"][u] < 2 else ""))
     for name in again:
@@ -833,7 +842,7 @@ def report(plan_file, folder, report_file, results_file):
         return str(x).replace("|", "\\|").replace("\n", " / ")
 
     link = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', 'Andre-cmd-rgb/feathernas')}/actions/runs/"
-    failed, untested, unchanged, ok, notes = [], [], [], [], []
+    failed, untested, unchanged, twin, ok, notes = [], [], [], [], [], []
     for name, title in p["titles"].items():
         t = cell(title)
         r = done.get(name)
@@ -862,6 +871,8 @@ def report(plan_file, folder, report_file, results_file):
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
             unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
+        elif name in p["twin"]:
+            twin.append(f"| {t} | not tested here, the twin has it | |")
         elif name in p["needs"]:
             untested.append(f"| {t} | **not tested**, needs a second image ({p['needs'][name]}) | |")
         else:
@@ -871,6 +882,7 @@ def report(plan_file, folder, report_file, results_file):
     result += f", {len(failed)} failed" if failed else ""
     result += f", {len(untested)} not tested" if untested else ""
     result += f", {len(unchanged)} not tested because nothing changed for them" if unchanged else ""
+    result += f", {len(twin)} left to the twin" if twin else ""
     image = os.environ.get("IMAGE_NAME", "")
     of = p["commit"][:7] if p.get("head") in ("", None, p["commit"]) else f"{p['head'][:7]} merged into main"
     out = ["# Emulator test report", "", f"Image: `{image}`, commit {of}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
@@ -879,7 +891,7 @@ def report(plan_file, folder, report_file, results_file):
            *([f"{sum('but for its version' in x for x in ok)} tests passed in an earlier run and were not repeated. This commit was built again with the version of that run ({', '.join(sorted(runs))}), and that gave the image",
               "that had passed there, byte for byte. In the image of this release only the file `etc/feather-release` (version, date, name of the release) is different.",
               "All tests that this file can matter for ran again with the image of the release.", ""] if release and runs else []),
-           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, "",
+           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, *twin, "",
            "## Measured along the way", "", "| What | Value |", "|---|---|", *(f"| {cell(k)} | {cell(v)} |" for k, v in notes)]
     sizes = next(iter(glob.glob(os.path.join(os.path.dirname(report_file), "sizes.txt"))), None)
     if sizes:
@@ -892,7 +904,7 @@ def report(plan_file, folder, report_file, results_file):
 
 def check():
     tests = set(functions()[1])
-    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH) - tests)]
+    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH | set(ARM_ONLY or ())) - tests)]
     print("\n".join(wrong) or f"{len(tests)} tests, all in the table")
     sys.exit(bool(wrong))
 
