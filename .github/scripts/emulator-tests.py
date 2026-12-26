@@ -309,7 +309,7 @@ def test_of(unit):
 LANES = 6
 LANES_X86 = 4
 LANES_OLD = 3
-LONG = 600  # seconds: such a test comes first when the processor has too much to do
+LONG = 600  # seconds: the longest test of a computer comes first when the processor has too much to do, if it takes at least so long
 
 
 def lanes():
@@ -671,6 +671,7 @@ def run(p, job, image, work, out):
     prepared = given if os.path.isfile(os.path.join(given, "know.json")) else os.path.join(work, "prepared")
     uses = functions()[0]
     with_mirror = [n for n in names if from_mirror(test_of(n), uses)]
+    first = max((n for n in names if p["seconds"].get(n, 0) >= LONG), key=p["seconds"].get, default=None)
     ready = threading.Event()
     lock = threading.Lock()
     faster_clock(work)
@@ -687,8 +688,9 @@ def run(p, job, image, work, out):
         return d
 
     def behind(name):
-        """The whole run waits for the longest ones, so the others leave them the processor"""
-        return ["nice", "-n", "5"] if p["seconds"].get(name, LONG) < LONG and shutil.which("nice") else []
+        """The whole run waits for the longest one of all, so the others leave it the processor. Only one on each computer: with two or three, too little is
+        left for the others, and those with short time limits do not keep them"""
+        return ["nice", "-n", "5"] if name != first and shutil.which("nice") else []
 
     def program(name, *more, minutes=LIMIT):
         """-> exit code, output. A program that hangs gets a signal and says in which line it is"""
