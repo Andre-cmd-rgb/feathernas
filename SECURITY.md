@@ -36,9 +36,10 @@ You do not need to report these:
 - **The web page is not encrypted.** Whoever can listen in on the network can read the password while you sign in,
   and use your session.
 - **File transfers are signed**, so nobody in the network can change files on the way. A device that cannot sign cannot open the shared
-  folders. The owner can switch that off for more speed: Settings, "Sign copies". Then only a device that asks for signatures gets them. For
-  the others, somebody who is already in your network could change files on their way, or do on the NAS what the person who copies may do.
-  Leave it on in a network that you share with people you do not know.
+  folders. The owner can switch that off for more speed: Settings, "Sign copies". Then only a device that asks for signatures gets them. The
+  files of the others could be changed on their way by somebody who is already in your network. Such a person could also misuse the sign-in of
+  **any** device, also of one that still signs, and do on the NAS what its user may do. Leave signatures on in a network that you share with
+  people you do not know.
 - **Transfers are signed, but not encrypted** unless the PC asks for it. A kernel of your own without the `dataplane` patches never encrypts.
 - **The files on the disks are not encrypted.** Whoever has a disk can read it.
 - **The first gigabyte of each disk holds password hashes and keys.** Erase the whole disk before you sell it or send

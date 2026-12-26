@@ -138,7 +138,7 @@ With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight
 up. If another device has it too, `/run/feather/alerts/address` says so, until that is over (it looks every 30 s).
 
 With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable comes in, the NAS first asks the router
-that has given the address (`network plugged`). If that one is silent for 2 s, it asks everybody, and also for the address that it has. It
+that has given the address (`network plugged`). If that one is silent for 4 s, it asks everybody, and also for the address that it has. It
 keeps that as long as the lease runs and nobody else has it, also if no router answers. Then it has 169.254.100.100 as well.
 
 With both addresses, the name service (`mdnsd`) says both after each start, the normal one first, until somebody on the network asks a

@@ -1,7 +1,8 @@
 # What to try next on the NAS
 
-For `dataplane/` 0020 to 0027, `writes/` and `fast/` in `kernel/patches/`. Apart from the 1024 receive buffers everything new is **off** after
-a start, and each switch works at once, without a restart.
+For `dataplane/` 0020 to 0027, `writes/` and `fast/` in `kernel/patches/`. What the NAS has shown to be right and faster is **on** after a
+start: 1024 receive buffers, and what `/etc/sv/ksmbd/run` switches on (`direct_write_signed`, `read_pages`, `rx_build_skb`).
+For a comparison switch it off first. Everything else is off. Each switch works at once, without a restart.
 
 **Never change flow control, the number of buffers or the MTU while something is copied, with a kernel that does not have
 "do not send into rings that are being freed" (dataplane 0021). It crashes the NAS, plain Linux too.** `smbwatch` refuses then.
@@ -87,7 +88,7 @@ of a copy. `sys` should be lower, MB/s higher, and kcompactd gone from `top`.
 `verify_early` is for programs with one request at a time and for many middle-sized files. A copy of one large file should
 not change with it.
 
-Everything off again: `echo N > $P/verify_early; echo N > $P/direct_write_signed`. A restart does the same.
+Afterwards `echo N > $P/verify_early; echo Y > $P/direct_write_signed`, as after a start.
 
 ## 6. Unsigned copies
 
@@ -133,4 +134,4 @@ ip route add ADDRESS/32 dev eth0 mtu 1500 advmss 3660
   Then connect anew from the PC, a connection that exists keeps its size. Back: `ip route del ADDRESS/32`, `echo 0 > $N/rx_frame_size`,
   and the two commands with `mtu` again.
 
-A restart of the NAS switches everything off.
+After a restart of the NAS everything is as it was before.

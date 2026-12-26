@@ -1188,12 +1188,12 @@ fn signing(env: &Env, which: &str) -> Res<String> {
     match env.run("name", &["signing"], Duration::from_secs(60)) {
         Some(r) if r.ok() => Ok(String::new()),
         _ => {
-            // The page must not say "always" while it is not so
+            // The page must not say "always" while it is not so. Once more, because the server may just have come up with the other one
             match before {
                 Some(b) => env.write(SIGNING, &b, 0o644, None)?,
                 None => drop(fs::remove_file(env.path(SIGNING))),
             }
-            env.run("name", &["config"], SHORT);
+            env.run("name", &["signing"], Duration::from_secs(60));
             Err("File sharing did not take the change. Restart the NAS, then try again.".into())
         }
     }

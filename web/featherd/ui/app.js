@@ -2549,7 +2549,7 @@ const SIGNING = [['always', 'Always', 'Nobody in your network can change files o
 const signingNow = () => SIGNING.find(x => x[0] === conf?.conf?.signing) || SIGNING[0];
 const changeSigning = () => dialog('Sign copies', shut => {
   let which = signingNow()[0];
-  const more = h('div', { class: 'gap', id: 'signing-pc' }, h('p', { class: 'soft' }, 'Windows 11 asks for it by itself. To change that on a PC, open the Terminal as administrator and enter this. It counts for every server that this PC opens.'),
+  const more = h('div', { class: 'gap', id: 'signing-pc' }, h('p', { class: 'soft' }, 'Windows 11 Pro asks for it by itself. To change that on a PC, open the Terminal as administrator and enter this. It counts for every server that this PC opens.'),
     addr('Set-SmbClientConfiguration -RequireSecuritySignature $false'));
   const show = () => { more.hidden = which !== 'asked'; };
   show();

@@ -1364,7 +1364,7 @@ mod with_programs {
         t.tool("/usr/lib/feather/name", "echo name $1 $(cat $R/etc/feather/signing) >> $R/calls; [ $1 != signing ]");
         assert!(t.run("signing|always", "").unwrap_err().contains("did not take the change"));
         assert_eq!((stored().as_deref(), shown().as_deref()), (Some("asked\n"), Some("asked")));
-        assert_eq!(t.calls().last().unwrap(), "name config asked");
+        assert_eq!(t.calls().last().unwrap(), "name signing asked");
         fs::remove_file(t.0.path(ops::SIGNING)).unwrap();
         assert!(t.run("signing|asked", "").is_err());
         assert_eq!((stored(), shown().as_deref()), (None, Some("always")));

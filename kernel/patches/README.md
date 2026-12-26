@@ -1,6 +1,6 @@
 # Kernel patches
 
-All series apply to Linux 6.18.71 with `git am`, in this order. Only `fixes` is required. How to change a patch or add one:
+All series apply to Linux 6.18.71 with `git am -C2`, in this order. Only `fixes` is required. How to change a patch or add one:
 [kernel/README.md](../README.md#change-something).
 
 | Folder | What it does | Status |

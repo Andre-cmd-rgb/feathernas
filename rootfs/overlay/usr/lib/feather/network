@@ -49,7 +49,7 @@ plugged)
 	if [ "$(get mode)" != fixed ] && [ -e $run/lease ]; then
 		rm -f $run/renewed
 		sv 1 net > /dev/null # udhcpc asks for a renewal
-		for _ in 1 2; do
+		for _ in 1 2 3 4; do # it may lose the first question, and some routers take a second for the answer
 			sleep 1
 			[ -e $run/renewed ] || continue
 			read -r old _ < $run/lease

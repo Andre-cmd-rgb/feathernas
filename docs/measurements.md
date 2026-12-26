@@ -95,9 +95,23 @@ Every copy that was read back was identical. Without signatures was only a setti
   network on the way from it.
 - 70 to 220 packets of each signed copy to the NAS were lost on arrival, and none without signatures. The network card probably waits too long for the memory
   that it shares with the crypto engine.
-- The first copy after a break or a restart of file sharing is slower than the second. Nobody knows why yet.
+- The first copy after a break or a restart of file sharing is slower than the second. Nobody knows why yet. It is not the second look at the first 64
+  signatures: without it the first copy was as slow.
 - The network adapter of the PC (Realtek, USB) cannot cut packets with more than 2,047 bytes of data by itself. With 2,100 it sent very small ones. A limit
   of 2,036 (`advmss`) works.
+
+Then an image with the best of these as its defaults (2026.12.26.839), nothing set by hand. Signatures were switched off and on with the setting "Sign copies":
+
+| | To the NAS | Idle | From the NAS | Idle |
+|---|---|---|---|---|
+| Signed, first copy after a break, two rounds | 55.1 and 54.1 MB/s | 29 and 29 % | 72.5 and 71.7 MB/s | 23 and 22 % |
+| Signed, after that, five rounds | 60.6 to 62.1 MB/s | 21 to 24 % | 70.9 to 72.9 MB/s | 21 to 25 % |
+| Without signatures, first copy and second | 70.4 and 78.7 MB/s | 12 and 0 % | 109.0 and 109.4 MB/s | 41 and 17 % |
+
+- In two of the five rounds the crypto engine kept its descriptor for a whole signature instead of loading it for every 1920 bytes. That made no difference,
+  so it was taken out again.
+- 1,680 signatures of 260 files of all sizes and one of 384 MB were computed a second time by the processor. All were the same, and so was every hash.
+- Seen with such an image: 82 s from "restart" until the start is confirmed.
 
 ## QTS alone, 23 December 2026
 An earlier run, before anything was changed.

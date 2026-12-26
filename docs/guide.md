@@ -60,11 +60,12 @@ Every copy is signed, so that nobody in your network can change files on their w
 copy. If you trust everybody in your network, you can do without:
 
 1. On the page of the NAS: Settings, "Sign copies", "Only if the device asks for it".
-2. Windows 11 asks for it by itself. On each PC that shall be faster, open the Terminal as administrator and enter
+2. Windows 11 Pro asks for it by itself since version 24H2. On each such PC that shall be faster, open the Terminal as administrator and enter
    `Set-SmbClientConfiguration -RequireSecuritySignature $false`. The page shows the line and copies it. It counts for every server that this PC
    opens, also in other networks. With `$true` instead, everything is as before.
 
-What you gain is in the [measurements](measurements.md), what you give up in [SECURITY.md](../SECURITY.md).
+What you gain is in the [measurements](measurements.md). What you give up counts for everybody who uses the NAS, also for a PC that still signs:
+see [SECURITY.md](../SECURITY.md).
 
 ## People and folders
 **Folders** has the shared folders: "Add a folder", and "Who can use it" beside a folder that you select. **People** is the list of everybody: "Add a person",
