@@ -1284,11 +1284,12 @@ fn update_install(env: &Env) -> Res<String> {
         return Err(NO_UPDATES.into());
     }
     job::start(env, "update", "Downloading and checking the update", |env, _| {
-        own_downloads(env)?;
-        let r = env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES)?;
+        let r = own_downloads(env).and_then(|()| env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES.into()));
+        // Also after a failure
         for f in DOWNLOADS {
             let _ = fs::remove_file(env.path(f));
         }
+        let r = r?;
         if !r.ok() {
             return Err(r.why("The update was not installed. The NAS keeps its current version."));
         }
