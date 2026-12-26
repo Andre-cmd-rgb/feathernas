@@ -11654,9 +11654,12 @@ def usb_pick_ends(s):
         check(not wrong, f"{what}: not whole, or not from the stick: {wrong[:5]}")
         return len(got)
 
+    # The one process that copies what was chosen. The NAS has no pgrep
+    copier = "$(for q in $(pidof feather-tool); do tr '\\0' ' ' < /proc/$q/cmdline | grep -q 'feather-tool pick ' && echo $q; done)"
+
     def slow():
         """From now on it copies like from a very slow stick, so that it is not at the end before something else has happened. Ends with the copy"""
-        n.sh("p=$(pgrep -f '^/usr/lib/feather/feather-tool pick'); (while kill -STOP $p && sleep 1 && kill -CONT $p && sleep 0.1; do :; done > /dev/null 2>&1 < /dev/null &)")
+        n.sh(f"p={copier}; kill -STOP $p || exit 1; (while sleep 1 && kill -CONT $p && sleep 0.1 && kill -STOP $p; do :; done > /dev/null 2>&1 < /dev/null &)")
     if s.case("pulled out"):
         b, at, place, into = fresh("Pulled")
         check(file_page(b, "list", place)[0].get("ok"), "the page has it open as well")
@@ -11746,7 +11749,7 @@ def usb_pick_ends(s):
         slow()
         n.sh("kill -9 $(cat /etc/sv/ctl/supervise/pid)")
         # Nobody could see or cancel it any more, so it ends as well
-        left = lambda: usb_open(n) or n.ssh("pgrep -f '^/usr/lib/feather/feather-tool pick'; ls /run/feather/pick.list 2>/dev/null").strip()
+        left = lambda: usb_open(n) or n.ssh(f"echo {copier}; ls /run/feather/pick.list 2>/dev/null").strip()
         check(n.wait(lambda: not left(), 90), f"it goes on without the service: {left()}")
         some = whole(into, "the service has ended")
         check(0 < some < len(want) and n.wait(lambda: n.pic.last("usb") == "usb-off", 20), f"after the end of the service: {some} files, {n.pic.last('usb')}")
@@ -11761,7 +11764,7 @@ def usb_pick_ends(s):
         def flood():
             """More than its log can hold, while the one who reads it cannot"""
             hold_pick(n, 0.1)
-            n.sh("p=$(pgrep -f '^/usr/lib/feather/feather-tool pick'); kill -STOP $p; x=$(head -c 900 /dev/zero | tr '\\0' x); i=0; "
+            n.sh(f"p={copier}; kill -STOP $p || exit 1; x=$(head -c 900 /dev/zero | tr '\\0' x); i=0; "
                  "while [ $i -lt 700 ]; do echo \"somebody else: $x\" > /dev/kmsg; i=$((i + 1)); done; kill -CONT $p", seconds=300)
         j, job = picked(n, b, place, ["deep"], into, between=flood)
         check((j["state"], job["state"]) == ("doubt", "failed") and "messages of the system were lost" in job["text"], f"nobody knows whether the stick is damaged, and it says {j} {job}")
