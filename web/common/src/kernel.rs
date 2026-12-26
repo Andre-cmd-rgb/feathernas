@@ -98,6 +98,25 @@ pub fn stat_open(f: &impl AsRawFd) -> io::Result<Stat> {
     stat(f.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
 }
 
+/// The same by its path. If it is a link, the link itself
+pub fn stat_path(path: &Path) -> io::Result<Stat> {
+    stat(libc::AT_FDCWD, &text(path.as_os_str().as_encoded_bytes())?, 0)
+}
+
+/// Gives an open file or folder this time as the one of the last change of its content, in seconds and nanoseconds. Not `File::set_times`, and
+/// no times from `Metadata`: on the NAS, the standard library has 32 bits for them, and January 2038 is the end
+pub fn set_time(f: &impl AsRawFd, time: (i64, u32)) -> io::Result<()> {
+    /// `utimensat_time64`, the same number on every processor with 32 bits
+    #[cfg(target_pointer_width = "32")]
+    const UTIMENSAT: libc::c_long = 412;
+    #[cfg(not(target_pointer_width = "32"))]
+    const UTIMENSAT: libc::c_long = libc::SYS_utimensat;
+    // The time of the last look stays
+    let times = [0, libc::UTIME_OMIT as i64, time.0, time.1.into()];
+    // SAFETY: the kernel reads seconds and nanoseconds twice, 64 bits each. Without a path it is the open file itself.
+    ret(unsafe { libc::syscall(UTIMENSAT, f.as_raw_fd(), std::ptr::null::<libc::c_char>(), times.as_ptr(), 0) }).map(drop)
+}
+
 /// Something in a folder: number, kind (`DT_DIR` and so on) and name
 pub type Item<'a> = (u64, u8, &'a [u8]);
 
@@ -729,6 +748,20 @@ mod tests {
         assert!(is_written(&f).unwrap());
         drop(w);
         assert!(!is_written(&f).unwrap());
+    }
+
+    #[test]
+    fn times_after_2038() {
+        let t = Temp::new("times");
+        let (p, link) = (t.0.join("f"), t.0.join("link"));
+        fs::write(&p, "x").unwrap();
+        symlink("f", &link).unwrap();
+        let before = stat_path(&link).unwrap();
+        set_time(&File::open(&p).unwrap(), (2_190_542_400, 7)).unwrap();
+        assert_eq!(stat_path(&p).unwrap().time, (2_190_542_400, 7));
+        assert_eq!(stat_path(&link).unwrap(), before, "a link was followed");
+        set_time(&File::open(&t.0).unwrap(), (1_000_000_000, 0)).unwrap();
+        assert_eq!(stat_path(&t.0.join(".")).unwrap().time, (1_000_000_000, 0), "a folder");
     }
 
     #[test]

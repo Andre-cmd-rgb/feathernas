@@ -2372,16 +2372,24 @@ def people(s):
         # Whatever asks for the time while files change their places
         n.sh(f"cd '{where}' && echo old > doc && echo x > gone && chown feather-files:feather-files doc gone")
         there = urllib.parse.quote(folders[0])
-        said = [files(b"new", "/api/put", X_Feather_File=f"path={there}/doc&how=replace&time=1700000000")[-1], files(f"do=del&path={there}&name=gone&how=bin".encode())[-1]]
+        date = 1700000000 if day < "2038" else 2190000000  # of the file on the PC: it is kept
+        said = [files(b"new", "/api/put", X_Feather_File=f"path={there}/doc&how=replace&time={date}")[-1], files(f"do=del&path={there}&name=gone&how=bin".encode())[-1]]
         rows = files(b"do=bin")
         said += [rows[-1], files(f"do=back&thing={there}/gone".encode())[-1]]
         time.sleep(0.1)
         seen = next(x["now"] for x in files(b"do=bin") if isinstance(x, dict) and "now" in x)
         said.append(files(f"do=gone&seen={seen}&thing={there}/doc".encode())[-1])
         names = [x[1] for x in rows if isinstance(x, list)]
-        left = n.sh(f"cd '{where}' && cat doc; echo; for f in gone 'Recycle bin/doc' 'Recycle bin/gone'; do [ -e \"$f\" ] && echo $f; done; find . -name '.feather-*'").split("\n")
-        check(all(x["ok"] for x in said) and f"{folders[0]}/doc" in names and f"{folders[0]}/gone" in names and left == ["new", "gone"],
+        left = n.sh(f"cd '{where}' && cat doc; echo; date -r doc +%s; for f in gone 'Recycle bin/doc' 'Recycle bin/gone'; do [ -e \"$f\" ] && echo $f; done; find . -name '.feather-*'").split("\n")
+        check(all(x["ok"] for x in said) and f"{folders[0]}/doc" in names and f"{folders[0]}/gone" in names and left == ["new", str(date), "gone"],
               f"on {day}: replace, delete, list, put back, delete for good: {said} {left} {names}")
+    # The tidying knows also in 2039 what has been in the bin for 30 days
+    for name, days in ("early", 0), ("late", 40):
+        n.sh(f"date -u -s @{2190542400 + days * 86400}; cd '{where}' && echo x > {name} && chown feather-files:feather-files {name}")
+        check(files(f"do=del&path={there}&name={name}&how=bin".encode())[-1]["ok"], f"{name}: not deleted")
+    tidy_after(n, (2190542400 - time.time()) / 86400 + 40)
+    left = n.sh(f"ls '{where}/Recycle bin'").split()
+    check("late" in left and "early" not in left, f"tidying in 2039: {left}")
     n.sh(f"date -u -s @{int(time.time())}")
     note("Random rules, compared on the page and with smbclient", f"{states} states, {compared} times person and place, no difference (seed {seed})")
     for f in folders:
