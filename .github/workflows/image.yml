@@ -577,7 +577,7 @@ jobs:
     name: Prepared NAS
     needs: plan
     if: ${{ needs.plan.outputs.prepared == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ inputs.clean && 150 || 60 }}
     permissions:
       contents: read
@@ -610,7 +610,7 @@ jobs:
     name: Emulator
     needs: [plan, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     permissions:
       contents: read
@@ -680,7 +680,7 @@ jobs:
     name: Emulator
     needs: [plan, build, prepared]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.mirror != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     permissions:
       contents: read
@@ -701,7 +701,7 @@ jobs:
     name: Emulator (older versions)
     needs: [plan, build, older]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.plan.outputs.apart == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     permissions:
       contents: read
@@ -716,7 +716,7 @@ jobs:
     name: Emulator (downloads)
     needs: [plan, build, part, prepared]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.part.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
     permissions:
       contents: read

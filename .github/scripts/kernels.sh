@@ -10,7 +10,8 @@ here=$repo/.github/scripts log=/tmp/kernels
 case $1 in
 key)
 	echo "kernels=$({ git -c safe.directory="$repo" -C "$repo" ls-files -s kernel scripts/build-kernel.sh scripts/build-kernel-qemu.sh boot/pc/mkimage.py tests/qemu-extra.config \
-		rootfs/versions.sh rootfs/kernel-tree.sh .github/build.env .github/scripts/{deps,image,kernel,kernel-source,kernels}.sh | grep -vE '\.md$|/tests/'
+		rootfs/versions.sh rootfs/kernel-tree.sh .github/build.env .github/scripts/{kernel,kernel-source,kernels}.sh | grep -vE '\.md$|/tests/'
+		sed -n '/^emulator-kernel)/,/;;/p' "$here/image.sh" # the rest of it has nothing to do with them. The packages of deps.sh are below, with their versions
 		echo "${BUILD_CONTAINER:-} ${KERNEL_SERIES:-}"
 		debian; } | sha256sum | cut -c 1-20)"
 	;;
