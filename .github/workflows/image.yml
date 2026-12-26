@@ -488,11 +488,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/parts.sh get part | tee -a "$GITHUB_OUTPUT"
+      - name: Tools
+        if: ${{ steps.part.outputs.have != 'true' }}
+        run: bash .github/scripts/deps.sh image
+      - name: Its compiler
+        id: compiler
+        if: ${{ !inputs.clean && steps.part.outputs.have != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/parts.sh compiler compiler | tee -a "$GITHUB_OUTPUT"
+      # At once: a new push may end this run before the part is finished
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.compiler.outputs.new == 'true' }}
+        with:
+          name: ${{ steps.compiler.outputs.name }}
+          path: compiler/compiler.tar.zst
+          overwrite: true
+          compression-level: 0
+          retention-days: 90
       - name: Build it
         if: ${{ steps.part.outputs.have != 'true' }}
         env:
           VERSION: ${{ inputs.version }} # empty if this is no release
-        run: bash .github/scripts/deps.sh image && bash .github/scripts/parts.sh build part "$VERSION"
+        run: bash .github/scripts/parts.sh build part "$VERSION"
       - name: Its sources and licences
         if: ${{ inputs.clean }}
         env:
