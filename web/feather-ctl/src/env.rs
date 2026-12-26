@@ -184,7 +184,7 @@ pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
             Ok(Some(s)) => return s.code(),
             Ok(None) if Instant::now() < end => {
                 std::thread::sleep(nap);
-                nap = (nap * 2).min(Duration::from_millis(500));
+                nap = (nap * 2).min(Duration::from_millis(50)); // a person waits for most of these programs
             }
             _ => {
                 let _ = child.kill();
