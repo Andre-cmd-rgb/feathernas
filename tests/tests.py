@@ -2672,6 +2672,12 @@ def whose_file(s):
             self.sock.sendall(self.rest)
             return self.done()
 
+        def closes(self):
+            """Gives the file back, and has the answer. close_session() only ends the connection, and the server closes the file a moment later"""
+            self.send(s3.SMB2_CLOSE, struct.pack("<HHI16s", 24, 0, 0, self.file))
+            status = self.done()
+            check(status == 0, f"close: {status:#x}")
+
     def two(keeps, half):
         """A has the file for itself and stands still. B wants it"""
         name = f"{keeps}-{half}.bin"
@@ -2881,9 +2887,10 @@ def whose_file(s):
         check(a.lease & 1, f"A has no lease, this proves nothing: {a.lease}")
         a.begin("less.bin", "lease", key=key, want=0xc0000043)
         a.begin("less.bin", "lease", access=0x120089, key=key)  # what fits still works
-        b.c.close_session()
+        b.closes()
         a.begin("less.bin", "lease", key=key)
         check(a.write(0, b"A") == 0, "A cannot write, and it is alone")
+        b.c.close_session()
         a.c.close_session()
         note("A file that others may only read", "stays so, also for somebody who has a lease for it")
 
@@ -8142,6 +8149,7 @@ def bad_spots(s):
     n.reboot()
     n.is_mirror = False
     one, more, two = s.case("the two halves differ"), s.case("they differ once more"), s.case("a spot, and a new disk")
+    stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
 
     # 1. Written behind the back of the mirror
     if one:
@@ -8149,7 +8157,6 @@ def bad_spots(s):
             f.seek(find(s.b, b"MARK00000900") * 512)
             f.write(b"\xaa" * 65536)
         s.again([s.a, s.b], odd=True)
-        stage = lambda: n.sh("cut -d' ' -f1 /etc/feather/mirror-check 2> /dev/null || true")
         # As the page and the monthly work do it. Older versions have left a time in that file
         n.sh("echo 1798100000 > /etc/feather/mirror-check; " + CTL + "disks check")
         seen = []
