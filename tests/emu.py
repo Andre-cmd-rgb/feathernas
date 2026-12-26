@@ -730,6 +730,8 @@ class Nas:
             q += ["-drive", f"if=none,id=u{i},file={path},format=raw", "-device", f"usb-storage,bus=usb.0,drive=u{i},removable=on,serial=STICK{i or ''},id=first{i}"]
         if nic:
             q += ["-device", f"virtio-net-pci,netdev=nic,mac={mac}", "-netdev", "hubport,id=nic,hubid=0"]
+        # Random numbers. Without them the kernel makes its own from how long things take, and here that costs a fifth of the work of a whole start
+        q += ["-device", "virtio-rng-pci"]
         if dhcp:
             fwd = ",".join(f"hostfwd=tcp:127.0.0.1:{h}-:{g}" for g, h in self.ports.items())
             q += ["-netdev", f"user,id=user,restrict={'off' if host else 'on'},{fwd}", "-netdev", "hubport,id=hub1,hubid=0,netdev=user"]
