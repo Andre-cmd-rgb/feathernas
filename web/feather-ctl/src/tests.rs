@@ -1693,6 +1693,20 @@ mod with_programs {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_copy_that_has_lost_its_service() {
+        let t = Tree::new("lost-pick");
+        t.tool("/usr/lib/feather/usb-pick", "echo \"pick $1\" >> $R/calls");
+        crate::sticks::clear_up(&t.0);
+        assert!(t.calls().is_empty(), "nothing was copied");
+        t.put("/run/feather/pick.list", "Photos\0\0\0");
+        t.put(ops::PICK_STOP, "");
+        crate::sticks::clear_up(&t.0);
+        assert_eq!(t.calls(), ["pick end"]);
+        assert!(!t.0.has("/run/feather/pick.list") && !t.0.has(ops::PICK_STOP));
+    }
+
+    #[test]
     fn usb_by_itself() {
         let t = Tree::new("plugged");
         t.tool("/usr/lib/feather/settings", "echo $1 >> $R/calls");

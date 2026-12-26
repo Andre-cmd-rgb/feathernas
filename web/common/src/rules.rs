@@ -242,6 +242,18 @@ pub fn good_path(p: &[u8]) -> bool {
     p.len() <= MAX_PATH && p.split(|b| *b == b'/').all(good_name)
 }
 
+/// FAT, exFAT and NTFS allow 255 characters. In UTF-8, one takes up to three bytes there (those with four count as two)
+const LONG: usize = 3 * 255;
+
+/// The same for something on a USB stick. The NAS itself cannot store the longest of these names
+pub fn stick_name(n: &[u8]) -> bool {
+    good_name(n) || ((256..=LONG).contains(&n.len()) && !n.contains(&b'/') && !n.contains(&0))
+}
+
+pub fn stick_path(p: &[u8]) -> bool {
+    p.len() <= MAX_PATH && p.split(|b| *b == b'/').all(stick_name)
+}
+
 /// A path in a share, as the page names it: `Holidays/2026`
 pub fn path(s: &str) -> Res<&str> {
     const BAD: Msg = Msg::Borrowed("That folder does not exist.");
@@ -501,6 +513,13 @@ mod tests {
         for s in ["", "/", "/a", "a/", "a//b", ".", "..", "a/..", "../a", "a/./b", "a\0", &"x".repeat(256), &"x/".repeat(2000)] {
             assert!(path(s).is_err(), "{s:?}");
         }
+        // Windows allows 255 characters
+        let long = "\u{5199}".repeat(255);
+        assert!(stick_name(long.as_bytes()) && stick_path(format!("a/{long}/b").as_bytes()) && !good_name(long.as_bytes()) && !good_path(format!("a/{long}").as_bytes()));
+        for s in ["", "/", "/a", "a/", "a//b", ".", "..", "a/..", "../a", "a/./b", "a\0", &format!("{long}x"), &format!("{long}\0"), &"x/".repeat(2000)] {
+            assert!(!stick_path(s.as_bytes()), "{s:?}");
+        }
+        assert!(!stick_name(format!("{}/x", "x".repeat(300)).as_bytes()));
     }
 
     /// On a real file system, against the kernel's own decision. Needs root

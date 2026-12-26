@@ -11,7 +11,7 @@ use crate::ops::{self, ADMIN};
 use feather_common::files::{Ask, Name, Say, Stick, Talk, Word, GONE, STICKS};
 use feather_common::json::Json;
 use feather_common::kernel;
-use feather_common::rules::{good_name, good_path};
+use feather_common::rules::{good_path, stick_name, stick_path};
 use feather_common::util::write_atomic;
 use feather_common::{log, Res};
 use std::fs;
@@ -43,6 +43,8 @@ pub fn listen(env: &Env) -> Res<()> {
     let (listener, web) = socket(env, STICKS)?;
     let env = env.clone();
     let serve = move || {
+        // Until then, whoever asks has to wait
+        clear_up(&env);
         static BUSY: AtomicUsize = AtomicUsize::new(0);
         for s in listener.incoming().flatten() {
             // Without an owner nobody can be signed in
@@ -65,6 +67,21 @@ pub fn listen(env: &Env) -> Res<()> {
         }
     };
     std::thread::Builder::new().name("sticks".into()).spawn(serve).map(drop).map_err(|e| failed(STICKS, &e))
+}
+
+/// If this service has ended while something was copied, that goes on, and nobody can see or cancel it any more. What has a name is complete
+pub fn clear_up(env: &Env) {
+    if env.has(LIST) {
+        log!("feather-ctl: ends a copy from a USB stick that has gone on without it");
+        env.run("usb-pick", &["end"], Duration::from_secs(60));
+        forget(env);
+    }
+}
+
+fn forget(env: &Env) {
+    for f in [LIST, ops::PICK_STOP] {
+        let _ = fs::remove_file(env.path(f));
+    }
 }
 
 fn answer(env: &Env, s: UnixStream) {
@@ -134,8 +151,8 @@ fn open(env: &Env, s: &Stick) -> Res<()> {
 
 fn pick(env: &Env, s: &Stick, a: Ask) -> Res<()> {
     let [share, into, names @ ..] = &a.names[..] else { return Err(GONE.into()) };
-    let good = |p: &Name| p.is_empty() || good_path(p);
-    if !good(into) || !good(&a.path) || !names.iter().all(|n| good_name(n)) {
+    let good = |p: &Name, how: fn(&[u8]) -> bool| p.is_empty() || how(p);
+    if !good(into, good_path) || !good(&a.path, stick_path) || !names.iter().all(|n| stick_name(n)) {
         return Err(GONE.into());
     }
     if env.tool("usb-pick").is_none() {
@@ -163,9 +180,7 @@ fn pick(env: &Env, s: &Stick, a: Ask) -> Res<()> {
         let child = c.process_group(0).spawn().map_err(|e| failed("usb-pick", &e))?;
         follow(env, job, child);
         let j = state(env);
-        for f in [LIST, ops::PICK_STOP] {
-            let _ = fs::remove_file(env.path(f));
-        }
+        forget(env);
         picked(&j, &to).map(|t| (t, Json::Null))
     })
     .map(drop)

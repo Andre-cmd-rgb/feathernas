@@ -10,7 +10,7 @@ use crate::env::Env;
 use crate::files::{self, count, entry, is_folder, is_known, join, split, tour, Below, Do, News, Visitor, DAMAGED, UNREADABLE};
 use feather_common::files::{Ask, Say, Stick, Talk, Word, GONE};
 use feather_common::kernel::{self, send_file, stat_open, windows_marks, Dir, Limits, Stat};
-use feather_common::rules::good_path;
+use feather_common::rules::stick_path;
 use feather_common::{log, Res};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
@@ -163,7 +163,7 @@ type Answer = (Vec<u8>, Option<(File, u64)>);
 
 fn work(top: &Dir, a: &Ask, t: &mut Talk) -> Do<Answer> {
     let path = &a.path[..];
-    if !path.is_empty() && !good_path(path) {
+    if !path.is_empty() && !stick_path(path) {
         return Err(GONE.into());
     }
     let (up, name) = split(path);

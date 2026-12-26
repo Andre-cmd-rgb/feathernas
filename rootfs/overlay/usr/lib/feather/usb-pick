@@ -3,7 +3,7 @@
 # Copies what somebody has chosen on a USB stick on the page. feather-ctl starts it.
 #   usb-pick PART NUMBER HOW DATA   PART and NUMBER as for "usb-open". What it is, and where in DATA it goes, is in /run/feather/pick.list. HOW: "skip" or
 #                                   "both". For these see "pick" in usb.c
-#   usb-pick end                    clears up behind one that was killed
+#   usb-pick end                    ends all of it, and clears up. After one that was killed, or that has gone on without feather-ctl
 # Progress and result: /run/feather/pick.json. It ends early as soon as /run/feather/pick.stop is there.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -11,6 +11,11 @@ exec > /dev/kmsg 2>&1
 lib=/usr/lib/feather run=/run/feather in=/run/feather/usbpick
 pic() { [ -e $run/ending ] || $lib/feather-board pic "$@"; }
 if [ "$1" = end ]; then
+	i=0
+	while pkill -9 -f "^/bin/sh $lib/usb-pick [^ ]+ |^/bin/sh $lib/usb-mount open [^ ]+ $in|^$lib/feather-tool pick " && [ $i -lt 25 ]; do
+		i=$((i + 1))
+		sleep 0.2
+	done
 	$lib/usb-mount close $in
 	pic usb-off
 	exit 0

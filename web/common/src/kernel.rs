@@ -4,7 +4,7 @@
 //! link, no `..` and no other disk can lead out of it, whatever somebody else changes at the same moment. The other
 //! calls take one single name in an open folder, so they have no way to go anywhere else.
 
-use crate::rules::good_name;
+use crate::rules::stick_name;
 use crate::util::read_small;
 use std::ffi::{CStr, CString};
 use std::fs::File;
@@ -21,9 +21,25 @@ fn text(s: &[u8]) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
-/// One name, never a path
+/// One name, never a path. If it is too long for this file system, the kernel says so
 fn one(name: &[u8]) -> io::Result<CString> {
-    if good_name(name) { text(name) } else { Err(io::ErrorKind::InvalidInput.into()) }
+    if stick_name(name) { text(name) } else { Err(io::ErrorKind::InvalidInput.into()) }
+}
+
+/// What the kernel has answered: number(u64) place(i64) length(u16) kind(u8) name, zero bytes
+fn items(mut rest: &[u8]) -> Vec<Item<'_>> {
+    let mut v = vec![];
+    while let (Some(ino), Some(len), Some(kind)) = (rest.first_chunk(), rest.get(16..18), rest.get(18)) {
+        let len = u16::from_ne_bytes([len[0], len[1]]) as usize;
+        let Some(name) = rest.get(19..len).and_then(|n| n.split(|b| *b == 0).next()) else { break };
+        // On a disk that somebody has prepared, a name can begin with a zero byte. An empty one would lead to the folder itself, again and again
+        if !name.is_empty() && name != b"." && name != b".." {
+            v.push((u64::from_ne_bytes(*ino), *kind, name));
+        }
+        rest = &rest[len..];
+    }
+    v.sort_unstable_by_key(|i| i.0);
+    v
 }
 
 /// What the kernel knows about a file or folder. Links are not followed
@@ -230,18 +246,7 @@ impl Dir {
         if n == 0 {
             return Ok(None);
         }
-        let (mut v, mut rest) = (vec![], &buf[..n]);
-        // number(u64) place(i64) length(u16) kind(u8) name, zero bytes
-        while let (Some(ino), Some(len), Some(kind)) = (rest.first_chunk(), rest.get(16..18), rest.get(18)) {
-            let len = u16::from_ne_bytes([len[0], len[1]]) as usize;
-            let Some(name) = rest.get(19..len).and_then(|n| n.split(|b| *b == 0).next()) else { break };
-            if name != b"." && name != b".." {
-                v.push((u64::from_ne_bytes(*ino), *kind, name));
-            }
-            rest = &rest[len..];
-        }
-        v.sort_unstable_by_key(|i| i.0);
-        Ok(Some(v))
+        Ok(Some(items(&buf[..n])))
     }
 
     /// Starts again with the first portion.
@@ -797,6 +802,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn names_in_a_folder() {
+        let one = |number: u64, kind: u8, name: &[u8]| {
+            let len = (19 + name.len() + 1).next_multiple_of(8);
+            let mut b = [&number.to_ne_bytes()[..], &[0; 8], &(len as u16).to_ne_bytes(), &[kind], name].concat();
+            b.resize(len, 0);
+            b
+        };
+        let long = "\u{5199}".repeat(255);
+        let all = [one(9, 4, b"."), one(8, 4, b".."), one(7, 8, b"b"), one(3, 4, b"\0hidden"), one(2, 8, long.as_bytes()), one(1, 4, b"")].concat();
+        assert_eq!(items(&all), [(2, 8, long.as_bytes()), (7, 8, &b"b"[..])], "a folder without a name would be the folder itself, again and again");
+        assert!(items(&all[..20]).is_empty() && items(&[]).is_empty());
     }
 
     #[test]

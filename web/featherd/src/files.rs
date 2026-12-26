@@ -40,7 +40,7 @@ use crate::zip::Zip;
 use feather_common::files::{Found, Stick};
 use feather_common::json::{quote_name, Json};
 pub use feather_common::rules::{good_name, Rights};
-use feather_common::rules::good_path;
+use feather_common::rules::{good_path, stick_name, stick_path};
 use feather_common::shares::{Level, BIN};
 use feather_common::util::{hex, now_nanos, random};
 use feather_common::{log, obj, Res};
@@ -133,7 +133,7 @@ pub fn spot(path: &[u8]) -> Option<Spot> {
     let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
     let share = std::str::from_utf8(&path[..end]).ok().filter(|s| good_name(s.as_bytes()))?;
     let rest = path.get(end + 1..);
-    rest.is_none_or(good_path).then(|| Spot::new(share, rest.unwrap_or(b"")))
+    rest.is_none_or(if Stick::is(share.as_bytes()) { stick_path } else { good_path }).then(|| Spot::new(share, rest.unwrap_or(b"")))
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -575,7 +575,7 @@ fn asked(body: &[u8]) -> Option<Asked> {
         match k.as_str() {
             "do" => a.word = text(v)?,
             "path" => a.at = spot(&v)?,
-            "name" => a.names.push(Some(v).filter(|v| good_name(v))?),
+            "name" => a.names.push(Some(v).filter(|v| stick_name(v))?),
             "thing" => {
                 let was = spot(&v).filter(|s| !s.path.is_empty())?;
                 a.things.push(&was.share, &was.deleted().inside(), &was.inside(), b"");
@@ -590,7 +590,11 @@ fn asked(body: &[u8]) -> Option<Asked> {
             _ => return None,
         }
     }
-    Some(a)
+    if a.word == "check" {
+        // Whether these are taken. Nothing on the NAS can have a name that is longer
+        a.names.retain(|n| good_name(n));
+    }
+    (a.at.is_stick() || a.names.iter().all(|n| good_name(n))).then_some(a)
 }
 
 impl App {
@@ -1152,6 +1156,19 @@ mod tests {
         }
         assert!(spot(format!("A/{}", "x".repeat(256)).as_bytes()).is_none());
         assert!(spot(format!("A{}", "/x".repeat(2000)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn names_that_are_too_long_for_the_nas() {
+        let (long, stick) = ("x".repeat(256), ":usb-sdc1-12");
+        assert_eq!(spot(format!("{stick}/{long}").as_bytes()).unwrap().path.len(), 1);
+        for bad in ["..", "a/../b", "a//b", ".", &"x".repeat(766)] {
+            assert_eq!(spot(format!("{stick}/{bad}").as_bytes()), None, "{bad}");
+        }
+        let names = |word: &str, path: &str| asked(format!("do={word}&path={path}&name={long}&name=a").as_bytes()).map(|a| a.names.len());
+        assert_eq!((names("get", stick), names("pick", stick)), (Some(2), Some(2)));
+        assert_eq!((names("get", "Photos"), names("new", "Photos"), names("del", "Photos")), (None, None, None));
+        assert_eq!(names("check", "Photos"), Some(1), "that one cannot be taken");
     }
 
     #[test]

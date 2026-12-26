@@ -6,7 +6,7 @@ use crate::undo::{Moves, Portion};
 use feather_common::files::{how, Ask, Found, Say, Stick, Talk, Word, CHANGED, GONE, OWN_RULES, SOCKET, STICKS, TAKEN};
 use feather_common::json::Json;
 use feather_common::kernel::stat_open;
-use feather_common::rules::{self, Folder, People};
+use feather_common::rules::{self, good_name, Folder, People};
 use feather_common::shares::{inside_data, Access, Level, BIN};
 use feather_common::util::{hex, read_small};
 use feather_common::{log, Res};
@@ -283,9 +283,10 @@ impl NasFiles {
 
     /// Whether one of these is a folder that is there already, and has a part that this person may not change
     fn any_closed(&self, me: &str, at: &Spot, names: Vec<Name>, k: &Known, tell: &mut dyn FnMut(u64) -> bool) -> Res<bool> {
-        // At the top, these two get another name in any case
+        // At the top, these two get another name in any case, see `reserved` in `usb.c`
         let own = |n: &Name| at.path.is_empty() && [BIN, "lost+found"].iter().any(|o| n.eq_ignore_ascii_case(o.as_bytes()));
-        let names: Vec<Name> = names.into_iter().filter(|n| !own(n)).collect();
+        // A name that is too long for the NAS cannot be there
+        let names: Vec<Name> = names.into_iter().filter(|n| !own(n) && good_name(n)).collect();
         Ok(!names.is_empty() && self.rules_inside(me, at, &names, k, tell)?.iter().any(|o| o.1 != Level::Write))
     }
 
