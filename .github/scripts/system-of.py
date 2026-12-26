@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """system-of.py IMAGE ROOTFS [RELEASE]     takes the root file system (cpio) out of a finished image for the NAS, and
-from that the file etc/feather-release. An image is a kernel that unpacks itself (xz), with the system inside."""
+from that the file etc/feather-release. An image is a kernel that unpacks itself (xz), with the system inside.
+system-of.py differ ROOTFS ROOTFS     the files that are not the same in both, or are only in one. Not looked at: the time of a file"""
 import lzma
 import sys
 
@@ -46,7 +47,29 @@ def archive(data, at):
     return {}, at
 
 
+def whole(path):
+    """-> name: everything about each file of a cpio, but not its number and its time"""
+    with open(path, "rb") as f:
+        data = f.read()
+    at, files = 0, {}
+    while True:
+        if data[at:at + 6] != b"070701":
+            sys.exit(f"{path}: no cpio at byte {at}")
+        _, mode, uid, gid, links, _, size, *disk, name, _ = (int(data[at + 6 + 8 * i:at + 14 + 8 * i], 16) for i in range(13))
+        path_, body = data[at + 110:at + 109 + name].decode(errors="surrogateescape").removeprefix("./"), at + (110 + name + 3 & ~3)
+        if path_ == "TRAILER!!!":
+            return files
+        if path_ in files:
+            sys.exit(f"{path}: {path_} is in it twice")
+        files[path_] = mode, uid, gid, links, disk, data[body:body + size]
+        at = body + (size + 3 & ~3)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "differ":
+        one, two = whole(sys.argv[2]), whole(sys.argv[3])
+        print("\n".join(sorted(n for n in one.keys() | two.keys() if one.get(n) != two.get(n))))
+        sys.exit()
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     with open(sys.argv[1], "rb") as f:

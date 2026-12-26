@@ -10,6 +10,8 @@
   emulator-tests.py some IMAGE WORK OUT NAME...  the same without a plan, for single tests anywhere. "all" is every test
   emulator-tests.py report PLAN FOLDER REPORT RESULTS   FOLDER/*/*.json -> report.md and results.json.
                                                  Fails if a test failed, did not finish, or has no result at all
+  emulator-tests.py before PLAN                  for a release: the earlier runs whose results it wants to count
+  emulator-tests.py proven PLAN PROOF            and whether "proof" in image.sh has found that all of them had this image, but for its version
   emulator-tests.py check                        does the table below name every test, and only those that there are?
 
 A test may be left out only if an earlier run has passed it with exactly the same input: its own code, and all files
@@ -76,6 +78,12 @@ CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
+# A release differs from what was tested before by its version alone (etc/feather-release: VERSION, BUILT, RELEASE), and that is proven, see "proof"
+# in image.sh. Then only these run again: CORE, APART, what belongs to updates and to the signed part, each test whose code uses the version or
+# a program that reads it, and the single ones here: they have to do with the date of the build, or with a system that replaces another one
+OF_VERSION = {"update", "parts"}
+OF_DATE = {"clock_of_2000", "clock_at_start", "clock_ahead", "install_again", "way_out_after_update", "out_during_update"}
+READS_VERSION = r"feather-release|VERSION|BUILT|RELEASE|\bversion\(|flash-ctl"
 TESTS = {
     "no_disks": (125, "boot settings network web start"),
     "built_in_key": (43, "settings"),
@@ -358,6 +366,11 @@ def from_mirror(name, parts):
     return name not in FROM_SCRATCH and "mirror" in {n.attr for n in ast.walk(ast.parse(code_of(name, parts))) if isinstance(n, ast.Attribute)}
 
 
+def by_version(name, parts):
+    """Can the version of the image change the result of this test?"""
+    return (name in CORE | APART | OF_DATE or name not in TESTS or bool(OF_VERSION & set(TESTS[name][1].split())) or bool(re.search(READS_VERSION, code_of(name, parts))))
+
+
 def kind(path):
     return next((k for k, pattern in KINDS if re.match(pattern, path)), "base")
 
@@ -392,14 +405,15 @@ def keys():
     return out, tests
 
 
-def same_image(commit, answers={}):
-    """Does this commit make exactly the image that we make now, tested the same way? Only documents, single tests and what chooses them may be different"""
+def same_image(commit, strict=False, answers={}):
+    """Does this commit make exactly the image that we make now, tested the same way? Only documents, single tests and what chooses them may be
+    different. strict, for a release: not even what chooses and judges them"""
     if commit not in answers:
         try:
             if subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
                 git("fetch", "-q", "--depth=1", "origin", commit)  # its branch is gone, GitHub still has it for a while
             changed = git("diff", "--name-only", "--no-renames", commit, "HEAD").splitlines()
-            answers[commit] = all(kind(path) in ("none", "installer", "runner", "tests.py") for path in changed)
+            answers[commit] = all(kind(path) in ("none", "installer", "tests.py", *(() if strict else ("runner",))) for path in changed)
         except subprocess.CalledProcessError:
             answers[commit] = False
     return answers[commit]
@@ -472,43 +486,77 @@ def plan(out, sources):
     everything = os.environ.get("EVERYTHING", "")
     p = {"commit": git("rev-parse", "HEAD").strip(), "head": status.SHA, "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": os.environ.get("GITHUB_RUN_ID", "0"), "everything": everything, "keys": want,
          "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i}, "same": {}, "unchanged": {}, "known": {n: r[:4] for n, r in known.items()}, "failed": {n: r[:4] for n, r in failed.items()}}
-    chosen = []
+    chosen, functions_ = [], functions()[0]
     for name in tests:
         rows = known.get(name, [])
         before = next((r for r in rows if r["key"] == want[name]), None)
-        same = next((r for r in rows if r["key"] == want[name] and same_image(r["commit"])), None)
-        if everything != "release" and same:
+        same = next((r for r in rows if r["key"] == want[name] and same_image(r["commit"], everything == "release")), None)
+        if same and not (everything == "release" and by_version(name, functions_)):
             p["same"][name] = same  # this image has passed exactly this test: that counts
         elif not everything and before and name not in CORE:
             p["unchanged"][name] = before
         else:
             chosen.append(name)
-    p["units"] = {n: units(n) for n in chosen}
+    # For a release that needs a proof. If there is none, these run as well
+    again = [n for n in p["same"] if everything == "release"]
+    p["units"] = {n: units(n) for n in chosen + again}
     todo = [u for n in chosen for u in p["units"][n]]
-    p["seconds"] = {u: seconds(u, known) for u in todo}
+    p["seconds"] = {u: seconds(u, known) for n in p["units"] for u in p["units"][n]}
     p["rank"] = ranks(todo)
     # Two kinds need something that is made at the same time as the image, and takes long when it has changed. All others do not wait for that
     p["apart"] = [u for u in todo if test_of(u) in APART]
     parts_ = [u for u in todo if p["needs"].get(test_of(u)) == "TORRENTS_IMAGE"]
     rest = [u for u in todo if u not in p["apart"] and u not in parts_]
-    functions_ = functions()[0]
     later = [u for u in rest if from_mirror(test_of(u), functions_)]
     first, second, took = spread([u for u in rest if u not in later], later, p)
     third = share(parts_, next(n for n in range(1, 5) if n == 4 or takes(share(parts_, n, p), p) <= max(AIM, took)), p) if parts_ else []
-    p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(first + second + third)}
+    fourth = spread([], [u for n in again for u in p["units"][n]], p)[1]
+    p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(first + second + third + fourth)}
     of = lambda begin, load: json.dumps([f"{begin + i + 1}" for i in range(len(load))])
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run, in {len(todo)} parts on {len(p['jobs'])} computers{' and one for the older versions' if p['apart'] else ''}, "
+    print(f"{len(tests)} tests: {len(chosen)} run, in {len(todo)} parts on {len(first + second + third)} computers{' and one for the older versions' if p['apart'] else ''}, "
           f"{len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged. They need about {max(took, *p['seconds'].values(), 0) / 60:.0f} minutes")
     for u in todo:
         print(f"  run        {u}, {p['seconds'][u]} s" + (", first: " + ("red the last time", "other code than on main")[p["rank"][u]] if p["rank"][u] < 2 else ""))
+    for name in again:
+        print(f"  passed     {name}, in run {p['same'][name]['run']}, if the proof says that only the version is different")
     for name, r in p["unchanged"].items():
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={of(0, first)}\nmirror={of(len(first), second)}\ntorrents={of(len(first) + len(second), third)}\napart={'true' if p['apart'] else 'false'}\n"
-                    f"prepared={'true' if second or third else 'false'}\nany={'true' if chosen else 'false'}\n")
+            f.write(f"jobs={of(0, first)}\nmirror={of(len(first), second)}\ntorrents={of(len(first) + len(second), third)}\nagain={of(len(first) + len(second) + len(third), fourth)}\napart={'true' if p['apart'] else 'false'}\n"
+                    f"prepared={'true' if second or third or fourth else 'false'}\nany={'true' if chosen else 'false'}\n")
+
+
+def before(plan_file):
+    """The runs whose results a release wants to count, those with the most tests first"""
+    p = load(plan_file)
+    runs = [str(r["run"]) for r in p["same"].values()]
+    print("\n".join(sorted(set(runs), key=lambda r: -runs.count(r))))
+
+
+def proven(plan_file, folder):
+    """Does the proof hold for all of them? Else the tests run again"""
+    p, runs = load(plan_file), proof(folder)[0]
+    good = {str(r["run"]) for r in p["same"].values()} <= runs
+    print("only the version is different from what has passed" if good else "no proof, every test runs again")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"proven={'true' if good else 'false'}\n")
+
+
+def proof(folder):
+    """What "proof" in image.sh has found: the runs that had this image but for its version, and the checksum of the image that it made with ours"""
+    try:
+        return tuple(set(open(os.path.join(folder, name), encoding="ascii").read().split()) for name in ("runs", "image"))
+    except OSError:
+        return set(), set()
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
@@ -544,8 +592,6 @@ def run(p, job, image, work, out):
     ready = threading.Event()
     lock = threading.Lock()
     faster_clock(work)
-    if p.get("everything") == "release":
-        os.environ["REAL_WAITS"] = "1"  # a release wants no shorter waiting. Nothing in tests/ reads it yet
 
     def say(text):
         with lock:
@@ -695,16 +741,21 @@ def results(p, folder, results_file):
 
 def keep(plan_file, folder, results_file):
     """For a run that was ended early: only the results, there is no report"""
-    with open(plan_file, encoding="utf-8") as f:
-        p = json.load(f)
+    p = load(plan_file)
     done = results(p, folder, results_file)
     print(f"{len(done)} tests came to an end, {sum(r['ok'] for r in done.values())} of them passed")
 
 
 def report(plan_file, folder, report_file, results_file):
-    with open(plan_file, encoding="utf-8") as f:
-        p = json.load(f)
+    p = load(plan_file)
     done = results(p, folder, results_file)
+    release = p["everything"] == "release"
+    runs, made = proof(os.environ.get("PROOF", ""))
+    if release and runs:  # only if the image that is offered is the one of the proof
+        with open(os.path.join(os.path.dirname(report_file), os.environ["IMAGE_NAME"]), "rb") as f:
+            if made != {hashlib.sha256(f.read()).hexdigest()}:
+                print("::error title=Proof::the image that is offered is not the one of the proof, so no earlier run counts")
+                runs = set()
 
     def cell(x):
         return str(x).replace("|", "\\|").replace("\n", " / ")
@@ -731,11 +782,11 @@ def report(plan_file, folder, report_file, results_file):
                 untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
             else:
                 ok.append(f"| {t} | ok{', all cases, in ' + str(len(r['parts'])) + ' parts' if 'parts' in r else ''} | {r['seconds']} s |")
-        elif name in p["same"]:
+        elif name in p["same"] and (not release or str(p["same"][name]["run"]) in runs):
             s = p["same"][name]
             for u in {name, *units(name)}:
                 status.passed(u)
-            ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same image | {s['seconds']} s |")
+            ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same image{' but for its version' if release else ''} | {s['seconds']} s |")
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
             unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
@@ -753,6 +804,9 @@ def report(plan_file, folder, report_file, results_file):
     out = ["# Emulator test report", "", f"Image: `{image}`, commit {of}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
            "QEMU `versatilepb` (ARM926, 256 MB). **Times and memory are emulator numbers.** They say nothing about the",
            "speed of the NAS. Board chips (Marvell SATA, network, crypto, clock, real fan) are not emulated.", "",
+           *([f"{sum('but for its version' in x for x in ok)} tests passed in an earlier run and were not repeated. This commit was built again with the version of that run ({', '.join(sorted(runs))}), and that gave the image",
+              "that had passed there, byte for byte. In the image of this release only the file `etc/feather-release` (version, date, name of the release) is different.",
+              "All tests that this file can matter for ran again with the image of the release.", ""] if release and runs else []),
            "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, "",
            "## Measured along the way", "", "| What | Value |", "|---|---|", *(f"| {cell(k)} | {cell(v)} |" for k, v in notes)]
     sizes = next(iter(glob.glob(os.path.join(os.path.dirname(report_file), "sizes.txt"))), None)
@@ -787,5 +841,9 @@ if __name__ == "__main__":
         keep(*args)
     elif what == "check":
         check()
+    elif what == "before" and len(args) == 1:
+        before(*args)
+    elif what == "proven" and len(args) == 2:
+        proven(*args)
     else:
         sys.exit(__doc__)
