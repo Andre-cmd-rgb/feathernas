@@ -19,6 +19,8 @@ pub type Name = Vec<u8>;
 /// Sentences for the page that both sides know
 pub const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
 pub const TAKEN: &str = "There is already something with that name.";
+/// The page knows it by its first words, and asks once more
+pub const CHANGED: &str = "Somebody has changed this file while the new one was on its way. Look at it before you replace it.";
 /// Only root can make a folder in the recycle bin that is open to exactly these people. `featherd` asks for it then
 pub const OWN_RULES: &str = "This folder has rules of its own. Delete the whole folder, or delete this for good.";
 
@@ -132,7 +134,7 @@ pub struct Found {
     pub size: u64,
     /// `Walk`: the path below the place where it began
     pub name: Name,
-    /// `Deleted`: where it was, if that is not its path in the bin
+    /// `Deleted`: where it was, if that is not its path in the bin. `Taken`: the mark of what has the name now, as from `New`
     pub home: Name,
     /// `Deleted`: the number of the person who did it, 0 if nobody knows
     pub who: u32,

@@ -1,9 +1,9 @@
 //! The files of a real NAS. This program cannot open any of them. It asks the file helper, `feather-ctl files`, for each
 //! single thing and gets an open file, a list or a result. See `common/src/files.rs`.
 
-use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE, ONLY_ALL};
+use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE, OLD_PAGE, ONLY_ALL};
 use crate::undo::{Moves, Portion};
-use feather_common::files::{how, Ask, Say, Talk, Word, OWN_RULES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Say, Talk, Word, CHANGED, OWN_RULES, SOCKET, TAKEN};
 use feather_common::json::Json;
 use feather_common::kernel::stat_open;
 use feather_common::rules::{self, Folder, People};
@@ -66,7 +66,7 @@ fn flag(how: How) -> u8 {
     }
 }
 
-fn entry(f: feather_common::files::Found) -> Entry {
+fn entry(f: Found) -> Entry {
     Entry { name: f.name, dir: f.dir, time: f.time, size: f.size, ..Entry::default() }
 }
 
@@ -217,17 +217,22 @@ impl NasFiles {
         Ok(v)
     }
 
-    /// The same things with the places where they really were, and whether that is certain
-    fn homes(&self, p: &Portion) -> Res<(Portion, bool)> {
+    /// Everything that the helper names
+    fn found(&self, a: &Ask) -> Res<Vec<Found>> {
         let mut all = vec![];
-        let ask = Ask { names: p.names.iter().map(|n| n[0].clone()).collect(), ..question(Word::Home, &Spot::new(&p.share, &p.now)) };
-        self.ask(&ask, None, &mut |_, s| {
+        self.ask(a, None, &mut |_, s| {
             if let Say::Entry(f) = s {
                 all.push(f);
             }
             true
         })?;
-        let mut all = all.into_iter();
+        Ok(all)
+    }
+
+    /// The same things with the places where they really were, and whether that is certain
+    fn homes(&self, p: &Portion) -> Res<(Portion, bool)> {
+        let ask = Ask { names: p.names.iter().map(|n| n[0].clone()).collect(), ..question(Word::Home, &Spot::new(&p.share, &p.now)) };
+        let mut all = self.found(&ask)?.into_iter();
         let first = all.next().ok_or(AWAY)?;
         let names = p.names.iter().zip(all).map(|(n, f)| [n[0].clone(), f.name, vec![]]).collect();
         Ok((Portion { share: p.share.clone(), now: p.now.clone(), before: first.name, names }, !first.dir))
@@ -260,25 +265,11 @@ impl Store for NasFiles {
     }
 
     fn look(&self, at: &Spot) -> Res<Entry> {
-        let mut found = None;
-        self.ask(&question(Word::Look, at), None, &mut |_, s| {
-            if let Say::Entry(f) = s {
-                found = Some(entry(f));
-            }
-            true
-        })?;
-        found.ok_or(AWAY.into())
+        self.found(&question(Word::Look, at))?.pop().map(entry).ok_or(AWAY.into())
     }
 
-    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
-        let mut v = vec![];
-        self.ask(&Ask { names: names.to_vec(), ..question(Word::Taken, at) }, None, &mut |_, s| {
-            if let Say::Entry(f) = s {
-                v.push((f.name, f.dir));
-            }
-            true
-        })?;
-        Ok(v)
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<Found>> {
+        self.found(&Ask { names: names.to_vec(), ..question(Word::Taken, at) })
     }
 
     fn shares(&self, me: &str) -> Vec<String> {
@@ -449,7 +440,7 @@ impl Store for NasFiles {
         }
     }
 
-    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How, seen: &[u8]) -> Res<Box<dyn Arriving + 'a>> {
         let up = Spot { share: at.share.clone(), path: at.path[..at.path.len().saturating_sub(1)].to_vec() };
         let mut file = None;
         let name = at.path.last().cloned().unwrap_or_default();
@@ -457,6 +448,10 @@ impl Store for NasFiles {
             file = t.file();
             true
         })?;
+        // Gone for good is only what the question was about, and not what somebody has saved since then
+        if how == How::Gone && hex(&old).as_bytes() != seen {
+            return Err(if seen.is_empty() { OLD_PAGE } else { CHANGED }.into());
+        }
         Ok(Box::new(Arrives { files: self, at: at.clone(), who: self.known(&at.share).number(me), old, file: file.ok_or(AWAY)? }))
     }
 }

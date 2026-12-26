@@ -292,6 +292,28 @@ try:
     ok(p.until("/Deleted/.test(T.toast())") and not os.path.exists(disk("Recycle bin", "2026")), "gone for good", (p.js("T.toast()"), ls("Recycle bin")))
     ok(go("Pictures/Nothing") and p.js("/not there any more/.test(document.querySelector('main').innerText)"), "a folder that is gone says so")
 
+    # Without a recycle bin, only the version goes for good that the question was about. Here somebody saves another one while the first of
+    # two files is still on its way
+    os.rename(disk("Recycle bin"), folder + ".bin")
+    put(b"old", "2026", "later.txt")
+    ours()
+    go("Pictures/2026"), p.js("loadFiles()")
+    ok(p.until("F.head.bin === false && T.rows().includes('later.txt')"), "a folder without a recycle bin", p.js("[F.head, T.rows()]"))
+    p.js("T.clear(); upload([T.file('first.bin', new Uint8Array(80_000_000)), T.file('later.txt', new Uint8Array(77))]); return 1")
+    ok(p.until("!!T.by('Replace')") and p.js("/gone for good/.test(document.querySelector('dialog').innerText)"), "the question says that the old one will be gone", p.js("T.toast()"))
+    p.js("T.by('Replace').click(); return 1")
+    p.until("!!up.xhr")
+    put(b"newer", "2026", "later.txt")
+    waits = p.js("up.list.length")
+    p.until("!!T.by('Replace') || !up.xhr && /NAS/.test(T.toast())", 60)
+    with open(disk("2026", "later.txt"), "rb") as f:
+        there = f.read(9)
+    ok(waits == 1 and there == b"newer" and p.js("!!T.by('Replace')"), "a version that came after the question stays, and there is another question", (waits, there, p.js("T.toast()")))
+    p.js("T.clear(); T.by('Replace')?.click(); return 1")
+    ok(p.until("!up.xhr && /later.txt is on the NAS/.test(T.toast())") and os.path.getsize(disk("2026", "later.txt")) == 77, "after a second yes it is replaced", p.js("T.toast()"))
+    ok(os.path.getsize(disk("2026", "first.bin")) == 80_000_000, "and the other file has arrived")
+    os.remove(disk("2026", "first.bin")), os.remove(disk("2026", "later.txt")), os.rename(folder + ".bin", disk("Recycle bin"))
+
     # Signed out and in again in another tab: the cookie is a new one, the token of this page is old
     p.js("quiet = true; await fetch('/api/logout', { method: 'POST', headers: { 'X-Feather-Token': me.token } }); return 1")
     p.js(f"""const r = await fetch('/api/login', {{ method: 'POST', body: new URLSearchParams({{ name: {json.dumps(name)}, password: {json.dumps(password)} }}) }}); return r.status""")

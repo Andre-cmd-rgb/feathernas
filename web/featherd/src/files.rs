@@ -33,6 +33,7 @@ use crate::http::{raw_form, Conn, Out, Request, Response};
 use crate::os::StepBack;
 use crate::undo::{Moves, Portion, Running, Undo};
 use crate::zip::Zip;
+use feather_common::files::Found;
 use feather_common::json::{quote_name, Json};
 pub use feather_common::rules::{good_name, Rights};
 use feather_common::rules::good_path;
@@ -242,10 +243,9 @@ pub trait Store {
         self.free(at)
     }
     fn look(&self, at: &Spot) -> Res<Entry>;
-    /// Which of these names exist in a folder, and whether each is a folder
-    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
-        Ok(names.iter().filter_map(|n| Some((n.clone(), self.look(&at.with(n)).ok()?.dir))).collect())
-    }
+    /// Which of these names exist in a folder, and whether each is a folder. In `home` is what `create` wants to see before that one
+    /// is gone for good
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<Found>>;
     /// All shared folders that this person may open, by name
     fn shares(&self, me: &str) -> Vec<String>;
     /// What this person may see in the recycle bin of a shared folder, in any order. The name is the path in there, the time is when
@@ -273,8 +273,8 @@ pub trait Store {
     fn open(&self, at: &Spot) -> Res<Opened>;
     /// Returns what could not be read, and why
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>>;
-    /// `me` puts the old one into the recycle bin, if one is replaced
-    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How) -> Res<Box<dyn Arriving + 'a>>;
+    /// `me` puts the old one into the recycle bin, if one is replaced. `seen`: what `taken` has said about it, in hex
+    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How, seen: &[u8]) -> Res<Box<dyn Arriving + 'a>>;
 }
 
 /// Work whose result is sent while it is done
@@ -447,7 +447,7 @@ fn no(status: u16, text: &str) -> Response {
 }
 
 pub const TAKEN: &str = "There is already something with that name.";
-const OLD_PAGE: &str = "Load the page again.";
+pub const OLD_PAGE: &str = "Load the page again.";
 /// Also for the owner, who can change the rules at any time: it protects from mistakes
 pub const NO_CHANGE: &str = "You can only open this folder. Change who can use it first.";
 /// Folders in the recycle bin have the rules of the place that things came from, and nobody can change them there
@@ -482,18 +482,19 @@ fn end(r: Res<Report>, undo: Option<&str>, what: &str) -> String {
         o.push_str(",\"text\":");
         quote_name(&text, &mut o);
     }
-    o.push_str(",\"left\":");
-    quote_names(r.left.iter().take(MAX_LEFT).map(|l| &l.0), &mut o);
-    o + "}\n"
+    let mut left = String::new();
+    for l in r.left.iter().take(MAX_LEFT) {
+        add(&mut left, &l.0);
+    }
+    o + ",\"left\":[" + &left + "]}\n"
 }
 
-fn quote_names<'a>(names: impl Iterator<Item = &'a Name>, o: &mut String) {
-    o.push('[');
-    for (i, n) in names.enumerate() {
-        o.push_str(if i > 0 { "," } else { "" });
-        quote_name(n, o);
+/// One more name for a list
+fn add(list: &mut String, name: &[u8]) {
+    if !list.is_empty() {
+        list.push(',');
     }
-    o.push(']');
+    quote_name(name, list);
 }
 
 /// What `POST /api/files` asks for, taken apart
@@ -622,13 +623,16 @@ impl App {
             }
             "check" => {
                 let store = self.can(me, &a.at, Level::Write)?;
-                let taken = store.taken(&a.at, &a.names)?;
-                let mut o = String::from("{\"ok\":true,\"taken\":");
-                quote_names(taken.iter().map(|t| &t.0), &mut o);
-                o.push_str(",\"folders\":");
-                quote_names(taken.iter().filter(|t| t.1).map(|t| &t.0), &mut o);
-                o.push_str(&format!(",\"free\":{}}}", Json::opt(store.room(&a.at)).text()));
-                Ok(Response::json(200, o))
+                let (mut taken, mut folders, mut marks) = (String::new(), String::new(), String::new());
+                for f in store.taken(&a.at, &a.names)? {
+                    add(&mut taken, &f.name);
+                    add(&mut marks, hex(&f.home).as_bytes());
+                    if f.dir {
+                        add(&mut folders, &f.name);
+                    }
+                }
+                let free = Json::opt(store.room(&a.at)).text();
+                Ok(Response::json(200, format!("{{\"ok\":true,\"taken\":[{taken}],\"folders\":[{folders}],\"marks\":[{marks}],\"free\":{free}}}")))
             }
             "del" => {
                 self.can(me, &a.at, Level::Write)?;
@@ -733,8 +737,8 @@ impl App {
 
     /// `POST /api/put`. What of the body was not read is seen by `Conn::is_stuck`
     pub fn upload(&self, me: &str, ip: IpAddr, r: &Request, c: &mut Conn) -> Response {
-        let (mut at, mut how, mut time) = (None, How::New, None);
-        for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 3)).unwrap_or_default() {
+        let (mut at, mut how, mut time, mut seen) = (None, How::New, None, vec![]);
+        for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 4)).unwrap_or_default() {
             match (k.as_str(), &v[..]) {
                 ("path", p) => at = spot(p),
                 ("how", b"new") => {}
@@ -743,6 +747,7 @@ impl App {
                 ("how", b"both") => how = How::Both,
                 ("how", _) => return no(400, OLD_PAGE),
                 ("time", t) => time = std::str::from_utf8(t).ok().and_then(|t| t.parse().ok()),
+                ("mark", m) => seen = m.to_vec(),
                 _ => {}
             }
         }
@@ -758,7 +763,7 @@ impl App {
             if store.room(&into).is_some_and(|f| f < r.length) {
                 return Err("There is not enough space on the disk.".into());
             }
-            let mut file = store.create(me, &at, r.length, how)?;
+            let mut file = store.create(me, &at, r.length, how, &seen)?;
             let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
                 // A film can take longer than a session lives without a request
