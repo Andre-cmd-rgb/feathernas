@@ -33,6 +33,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 
@@ -47,12 +48,15 @@ KINDS = [
     ("installer", r"boot/qts/|docs/install\.md$"),
     ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.(git(ignore|attributes)|editorconfig|shellcheckrc)$|rootfs/patches-ksmbd-tools/test/|tests/vpn/|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
+    ("emu.py", r"tests/emu\.py$"),  # what each test uses of it, see tools_of()
+    ("odd_disk", r"tests/odd_disk\.py$"),  # both only for tests that name them, see ONLY_IF
+    ("smb_raw", r"tests/smb_raw\.py$"),
     # Downloads: the signed part, its scripts and service, and their side of the web programs
     ("parts", r"parts/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/(part|torrents)$|etc/sv/torrents/)|web/(common|feather-ctl)/src/(torrents|world)\.rs$"
               r"|web/featherd/src/(nas_)?downloads\.rs$"),
@@ -60,16 +64,27 @@ KINDS = [
     ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
     ("web", r"web/|rootfs/overlay/etc/sv/(web|ctl)/"),
     ("boot", r"boot/"),
-    ("shares", r"kernel/patches/shares/|rootfs/package/ksmbd-tools|rootfs/overlay/(etc/sv/ksmbd/|usr/share/feather/ksmbd)"),
+    ("shares", r"kernel/patches/shares/|rootfs/package/ksmbd-tools|rootfs/patches-ksmbd-tools/|rootfs/overlay/(etc/sv/ksmbd/|usr/share/feather/ksmbd)"),
     ("watch", r"rootfs/overlay/(usr/lib/feather/(watch|sharing)$|etc/sv/watch/)"),
     ("disks", r"rootfs/overlay/usr/lib/feather/(disks|bays|looking|disk-name)$"),
     ("settings", r"rootfs/overlay/usr/lib/feather/settings$"),
-    ("network", r"rootfs/overlay/(usr/lib/feather/(network|dhcp|name|event)$|etc/sv/(net|mdns|discover|time)/)|rootfs/package/(wsdd2|mdnsd)/"),
+    ("network", r"rootfs/overlay/(usr/lib/feather/(network|dhcp|name|event)$|etc/(sv/(net|mdns|discover|time)|mdns\.d)/)|rootfs/package/(wsdd2|mdnsd)/"
+                r"|rootfs/patches/(mdnsd/|busybox/\d+-udhcpc-)"),
     ("update", r"rootfs/overlay/usr/lib/feather/(update$|daily\.d/)|rootfs/(update\.pub|sign\.sh)$|rootfs/package/feather-tools/src/tool\.c$"),
     ("start", r"rootfs/overlay/(usr/lib/feather/(healthy|rearm|last-end)$|sbin/)"),
     ("usb", r"rootfs/overlay/usr/lib/feather/(usb-(copy|sticks|plugged)|button-copy)$|rootfs/package/feather-tools/src/usb\.c$"),
     ("board", r"rootfs/package/feather-tools/src/board\.c$|rootfs/overlay/etc/sv/board/"),
 ]
+# A patch for the kernel belongs to what it changes, if that is one thing alone. "chips": what only the NAS has. The kernel of the emulator is made
+# without it, so no test here can say anything about it
+PATCHES = [
+    ("shares", r"fs/smb/server/"),
+    ("usb", r"fs/fat/"),
+    ("network", r"drivers/net/wireguard/"),
+    ("chips", r"arch/arm/boot/dts/marvell/|drivers/(crypto|net/ethernet)/marvell/"),
+]
+# These belong only to the tests with such a word in their code
+ONLY_IF = {"odd_disk": r"\bodd\b", "smb_raw": r"\bsmb_raw\b"}
 
 # --- The tests: how long they take in seconds (24 Dec 2026), what they depend on besides "base", and in how many parts they run if it is more
 # than one. Then the seconds are those of the longest part ---
@@ -371,7 +386,61 @@ def by_version(name, parts):
     return (name in CORE | APART | OF_DATE or name not in TESTS or bool(OF_VERSION & set(TESTS[name][1].split())) or bool(re.search(READS_VERSION, code_of(name, parts))))
 
 
+def names(source):
+    """All names in this code, also behind a dot and as a text"""
+    nodes = list(ast.walk(ast.parse(textwrap.dedent(source))))
+    return ({n.id for n in nodes if isinstance(n, ast.Name)} | {n.attr for n in nodes if isinstance(n, ast.Attribute)}
+            | {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier()})
+
+
+def tools():
+    """emu.py taken apart: name of a function or method -> its text and the names in it. And the rest, which every test has: constants, the head of each class,
+    __init__() and its like, and the whole of a class that comes from another one, because who knows what that one calls"""
+    text = open(os.path.join(os.path.dirname(CODE), "emu.py"), encoding="utf-8").read()
+    parts, rest = {}, []
+
+    def take(node):
+        source = "\n".join([*("@" + (ast.get_source_segment(text, d) or "") for d in node.decorator_list), textwrap.dedent(ast.get_source_segment(text, node, padded=True))])
+        old = parts.get(node.name, ("", set()))
+        parts[node.name] = old[0] + source + "\n", old[1] | names(source) - {node.name}
+
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.FunctionDef):
+            take(node)
+        elif isinstance(node, ast.ClassDef) and not node.bases and not node.decorator_list:
+            rest.append(f"class {node.name}:")
+            for n in node.body:
+                if isinstance(n, ast.FunctionDef) and not n.name.startswith("__"):
+                    take(n)
+                else:
+                    rest.append(ast.get_source_segment(text, n, padded=True))
+        else:
+            rest.append(ast.get_source_segment(text, node))
+    return parts, rest, set().union(*(names(x) for x in rest if not x.startswith("class ") or "\n" in x))
+
+
+def tools_of(used, parts, rest, always):
+    """What code with these names can use of emu.py. A name counts for everything that is called so: too much rather than too little"""
+    seen, todo = set(), [*used, *always]
+    while todo:
+        n = todo.pop()
+        if n in parts and n not in seen:
+            seen.add(n)
+            todo += parts[n][1]
+    return "\n".join([*rest, *(parts[n][0] for n in sorted(seen))])
+
+
+def patched(path):
+    """The files that a patch changes"""
+    with open(os.path.join(REPO, path), encoding="utf-8", errors="replace") as f:
+        return {x.split("\t")[0].strip()[6:] for x in f if re.match(r"(---|\+\+\+) [ab]/", x)}
+
+
 def kind(path):
+    """What this file belongs to. One that is gone belongs to what its name says"""
+    if re.match(r"kernel/patches/(?!shares/).*\.patch$", path) and os.path.exists(os.path.join(REPO, path)):
+        files = patched(path)
+        return next((k for k, pattern in PATCHES if files and all(re.match(pattern, f) for f in files)), "base")
     return next((k for k, pattern in KINDS if re.match(pattern, path)), "base")
 
 
@@ -388,16 +457,19 @@ def keys():
     runner = code_of("main", {n: part for n, part in parts.items() if n not in tests})
     if "def main(" not in runner:
         sys.exit("tests.py looks different than expected, there is no main()")
-    out = {}
+    about_tools, out = tools(), {}
+    common = names(rest) | names(runner)
     for name in tests:
+        code = code_of(name, parts)
         # A test that is not in the table depends on everything
-        kinds = {"base", *TESTS[name][1].split()} if name in TESTS else set(files) - {"none", "tests.py"}
+        kinds = {"base", *TESTS[name][1].split()} if name in TESTS else set(files) - {"none", "tests.py", "emu.py", "chips"}
+        kinds |= {k for k, word in ONLY_IF.items() if re.search(word, code)}
         if name in CORE:
             kinds.add("runner")
-        unknown = kinds - {k for k, _ in KINDS} - {"base"}
+        unknown = kinds - {k for k, _ in KINDS + PATCHES} - {"base"}
         if unknown:
             sys.exit(f"{name}: there is nothing called {unknown}")
-        h = hashlib.sha256((rest + runner + code_of(name, parts)).encode())
+        h = hashlib.sha256((rest + runner + code + tools_of(common | names(code), *about_tools)).encode())
         for k in sorted(kinds):
             h.update("\n".join(files.get(k, [])).encode())
         h.update(" ".join(boxes).encode())
@@ -413,7 +485,7 @@ def same_image(commit, strict=False, answers={}):
             if subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "cat-file", "-e", commit + "^{commit}"], capture_output=True).returncode:
                 git("fetch", "-q", "--depth=1", "origin", commit)  # its branch is gone, GitHub still has it for a while
             changed = git("diff", "--name-only", "--no-renames", commit, "HEAD").splitlines()
-            answers[commit] = all(kind(path) in ("none", "installer", "tests.py", *(() if strict else ("runner",))) for path in changed)
+            answers[commit] = all(kind(path) in ("none", "installer", "tests.py", "emu.py", "odd_disk", "smb_raw", *(() if strict else ("runner",))) for path in changed)
         except subprocess.CalledProcessError:
             answers[commit] = False
     return answers[commit]
