@@ -522,8 +522,10 @@ class Life:
             self.one_bin = False
         # The account and the folder of the other tests
         n.sh(f"{CTL} share remove Files; {CTL} user remove nas; rm -rf /srv/data/Files", seconds=200)
-        # A stick is plugged in all the time. Newer versions copy it by themselves after each start, older ones when somebody asks
+        # A stick is plugged in all the time. Newer versions copy it by themselves after each start if that is chosen, older ones when somebody asks
         self.by_itself = T.exists(n, "/usr/lib/feather/usb-plugged")
+        if self.by_itself:
+            n.sh(f"{CTL} usb when plugged")
         d = os.path.join(n.work, "stick")
         os.makedirs(d + "/Trip/2026")
         self.on_stick = {"Trip/2026/beach.jpg": T.rnd_file(d + "/Trip/2026/beach.jpg", 3 << 20, 7), "note.txt": T.rnd_file(d + "/note.txt", 1234, 8)}

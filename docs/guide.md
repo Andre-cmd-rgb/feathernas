@@ -101,11 +101,11 @@ What is deleted in a shared folder goes to **one recycle bin for all folders** a
 - Each shared folder can be without a recycle bin: select it, "Recycle bin". Then deleted is gone.
 
 ## USB sticks
-**Plugged in is backed up:** the NAS copies a USB stick, or a memory card in a reader, by itself, and only what is new on it. It never writes to the stick, and there is no copy in
-the other direction, from the NAS to a USB disk.
+**A press of the button copies all of it:** the NAS copies a USB stick, or a memory card in a reader, and only what is new on it. It never writes to the stick, and there is no copy
+in the other direction, from the NAS to a USB disk.
 
-1. Push the stick into the port at the front.
-2. The light at the port blinks while it copies.
+1. Push the stick into the port at the front. Nothing happens by itself.
+2. Press the copy button next to it. The light at the port blinks while it copies.
 3. **Pull the stick out only when the light has stopped.** Then look at the page Disks, which says how it went.
 
 | You hear | Means |
@@ -115,9 +115,9 @@ the other direction, from the NAS to a USB disk.
 
 - **The copies are in the folder "USB copies"**, one folder for each stick: `Files` has everything as it was the last time, `Older versions` what has changed. What you delete on
   the stick stays on the NAS. At first only the owner can open "USB copies".
-- **By itself**, a file with the same size and date as on the NAS counts as copied. **With the copy button**, or "Copy to the NAS" on the page Disks, every file is compared completely.
-  That takes longer. Press it before you empty a stick with something that you cannot replace.
-- Do you want it only with the button? Settings, "Copy a stick to the NAS".
+- **With the copy button**, or "Copy to the NAS" on the page Disks, every file is compared completely.
+- Shall every stick be copied as soon as you plug it in? Settings, "Copy a stick to the NAS". **By itself**, a file with the same size and date as on the NAS counts as copied. That is
+  faster. Press the button all the same before you empty a stick with something that you cannot replace.
 - If the stick was not ejected properly on the PC, the page says so. Plug it into that PC once more, eject it there, and try again.
 - **What nobody can notice:** a damaged folder on a stick with FAT or exFAT, if neither the stick nor the system finds a mistake, and a stick that gives wrong data. Look into the
   folder on the NAS before you empty the stick.
@@ -245,7 +245,7 @@ without it.
 | | |
 |---|---|
 | Password | your own, for the page and for the folders |
-| Copy a stick to the NAS | as soon as it is plugged in, or only with the button |
+| Copy a stick to the NAS | with the button on the front, or also as soon as it is plugged in |
 | Colours | the look of the page, on all devices |
 | Name of the NAS | afterwards the page and the folders are at a new address, and copies that are running stop |
 | Address | automatic is right for most homes. **After a change, open the new address within two minutes**, or the NAS goes back to the old one |

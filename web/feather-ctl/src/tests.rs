@@ -1678,6 +1678,11 @@ mod with_programs {
         ops::plugged(&t.0).unwrap();
         assert_eq!(copies(), 0);
         t.run("setup|finish", "").unwrap();
+        // Nobody has chosen anything: a stick is only plugged in, and there is no folder for copies either
+        assert_eq!(t.json("state").get("usb").as_str(), Some("button"));
+        ops::plugged(&t.0).unwrap();
+        assert!(copies() == 0 && !t.conf().contains("USB copies"));
+        t.run("usb|when|plugged", "").unwrap();
         assert_eq!(t.json("state").get("usb").as_str(), Some("plugged"));
         let last = || t.0.read("/run/feather/usb-last.json").and_then(|j| Json::parse(&j)).map(|j| (j.get("ok").as_bool(), j.get("text").as_str().unwrap().to_string()));
         // Somebody else was quicker: not a word
@@ -1790,6 +1795,7 @@ mod with_programs {
         push_button(&t).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
+        t.run("usb|when|plugged", "").unwrap();
         let copies = || t.calls().into_iter().filter(|c| c.starts_with("copy")).collect::<Vec<_>>();
         t.put("/calls", "");
         // Any other work of the page
@@ -1856,6 +1862,7 @@ mod with_programs {
         push_button(&t).unwrap();
         t.run("admin|setup|robin", "button\n1234567890\n").unwrap();
         t.run("setup|finish", "").unwrap();
+        t.run("usb|when|plugged", "").unwrap();
         t.run("share|add|usb copies", "").unwrap();
         for alone in [true, false] {
             let _ = fs::remove_file(t.0.path("/calls"));

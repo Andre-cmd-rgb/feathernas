@@ -1285,7 +1285,7 @@ function storage() {
   return (live?.volumes || []).length > 0 && h('section', { class: 'card' }, rows);
 }
 // When a stick is copied: [what the NAS stores, the choice, what it means, in the Settings: short, or a phone has no room for the title]. The button on the front always works, as the one here
-const USB = [['plugged', 'As soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.', 'By itself'], ['button', 'Only with the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.', 'By button']];
+const USB = [['button', 'With the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.', 'By button'], ['plugged', 'Also as soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.', 'By itself']];
 const usbNow = () => USB.find(u => u[0] === conf?.conf?.usb) || USB[0];
 function sticks() {
   const all = (conf?.disks || []).filter(d => d.usb && d.bytes), last = conf?.usb, self = usbNow()[0] === 'plugged';

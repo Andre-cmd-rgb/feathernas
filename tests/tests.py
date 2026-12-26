@@ -10027,7 +10027,8 @@ PACK = "/usr/lib/feather/"
 
 
 def usb_nas(s, n, when="plugged", **k):
-    """Gives this NAS, from s.mirror(), an owner, a finished setup and USB ports"""
+    """Gives this NAS, from s.mirror(), an owner, a finished setup and USB ports. `when` a stick is copied is always chosen: most of these
+    tests are about the copy by itself, which is not the standard"""
     if not n.usb_ports:
         n.sh(PACK + "button-copy")
         n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin; {PACK}feather-ctl setup finish; {PACK}feather-ctl usb when {when}", seconds=120)
@@ -10228,7 +10229,7 @@ def usb(s):
     n.usb = []
 
 
-@test("USB sticks: only with the button, not before the setup is finished, and not again after a crash")
+@test("USB sticks: nothing by itself if nobody has chosen that, not before the setup is finished, and not again after a crash")
 def usb_when(s):
     n = s.mirror()
     d = os.path.join(n.work, "stick")
@@ -10236,6 +10237,7 @@ def usb_when(s):
     rnd_file(f"{d}/a.bin", 100000, 1)
     p = stick_image(n, "one", d)
     n.usb_ports = True
+    n.sh("echo plugged > /etc/feather/usb")
     n.reboot()
     s.again([s.a, s.b])
     quiet = lambda: usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data") and n.pic.last("usb") in (None, "usb-off")
@@ -10252,17 +10254,18 @@ def usb_when(s):
     _, j, told = usb_after(n, lambda: n.sh(PACK + "feather-ctl setup finish", seconds=60))
     check(j["files"] == 1 and told["ok"], f"{j} {told}")
     n.pull_stick("stick1")
-    # Only with the button, and never
+    # Only with the button. That is the standard, also if there is no choice stored
     rnd_file(f"{d}/b.bin", 1000, 2)
     p = stick_image(n, "two", d)
-    for when in ("button",):
-        n.sh(f"{PACK}feather-ctl usb when {when}; rm -f /run/feather/usb-last.json")
+    for when in ("", "button"):
+        n.sh((f"{PACK}feather-ctl usb when {when}" if when else "rm /etc/feather/usb") + "; rm -f /run/feather/usb-last.json")
         at = n.plug_stick(p)
         check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
         n.rest(15)
-        check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when}: copied by itself")
+        check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when or 'nothing stored'}: copied by itself")
+        check("usbstick" not in n.sh("cat /proc/mounts"), "opened although nobody has asked for it")
         _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
-        check(j["files"] == 2 and told["ok"], f"{when}, with the button: {j} {told}")
+        check(j["files"] == 2 and told["ok"], f"{when or 'nothing stored'}, with the button: {j} {told}")
         n.pull_stick(at)
         n.sh(f"rm -rf '{COPIES}/TWO'")
     _, _, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))

@@ -286,13 +286,14 @@ A part of the system that not everybody needs, so it is not in the image. It is 
 - **Less than 5 GB free:** the speed for loading is 0 until there is room again.
 
 ## Copy button and USB sticks
-A stick that is plugged in is copied by itself, if `/etc/feather/usb` (a setting) does not say something else: `plugged` (also if there is
-no such file) or `button`. The page changes it with `feather-ctl usb when WORD`. The button works with both.
+Nothing happens to a stick by itself. The button on the front copies all of it, and so does "Copy all to the NAS" on the page. `/etc/feather/usb` (a
+setting) says when a whole stick is copied: `button` (also if there is no such file), or `plugged`: then also as soon as it is plugged in. The page
+changes it with `feather-ctl usb when WORD`. The button works with both.
 
 | What | Does |
 |---|---|
 | `feather-board` | sees that a USB disk has come, or a card in a card reader, and calls `event usb` |
-| `/usr/lib/feather/usb-plugged` | waits until the setup is finished (`/etc/feather/setup-done`), `/run/feather/healthy` exists and the disks can be written to, as long as the stick is there. Then `feather-ctl usb plugged`. After a crash (`last-end`) it does not copy a stick that was plugged in at the start: the stick may be the reason. The note `usb` says so |
+| `/usr/lib/feather/usb-plugged` | ends at once if `/etc/feather/usb` does not say `plugged`. Otherwise it waits until the setup is finished (`/etc/feather/setup-done`), `/run/feather/healthy` exists and the disks can be written to, as long as the stick is there. Then `feather-ctl usb plugged`. After a crash (`last-end`) it does not copy a stick that was plugged in at the start: the stick may be the reason. The note `usb` says so |
 | `/usr/lib/feather/feather-ctl button copy` | the button. Before there is an owner: the proof that somebody is at the NAS |
 | both | make the shared folder "USB copies" if it is not there, call `usb-copy`, and show the job on the page. `/run/feather/usb-last.json` has the line about the last copy: `{"at":<unix time>,"ok":true,"text":"Copied from KINGSTON: 12 files new, 3 changed."}` |
 | **`/usr/lib/feather/usb-copy`** | copies all sticks and returns when it is done. Everything is compared with the NAS. `usb-copy new`: only those that it was not at yet, as `/run/feather/usb-seen` knows (disk and `diskseq` of the kernel) |

@@ -3,6 +3,10 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
+## Unreleased
+- **A USB stick that you plug in is not copied by itself any more.** Press the button on the front, and all of it is copied as before. If you want the
+  old way, choose it in the Settings, "Copy a stick to the NAS". If you have chosen something there already, that stays.
+
 ## v1.0.0
 The first version that is published. The number says that everything which a simple file server needs is there. It does not say that it
 is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy of your files somewhere else.
