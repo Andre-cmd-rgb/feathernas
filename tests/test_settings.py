@@ -660,6 +660,41 @@ def undone():
     n.close()
 
 
+def one_place_has_not():
+    """One disk does not store a change, the other one does. It says so until all have it, and somebody tries again"""
+    n = ready("qts", 2)
+    n.run("save")
+    n.power(bad=["sdb"])
+    check("one disk does not store the change: a message", (n.set("nobody may enter"), "has not stored" in n.text("run/feather/alerts/settings")), (0, True))
+    check("  it stays as long as that is so", (n.run("save"), "has not stored" in n.text("run/feather/alerts/settings")), (0, True))
+    n.power()
+    check("  the next save goes everywhere, and it is gone", (n.run("save"), n.read("run/feather/alerts/settings")), (0, None))
+    n.bays(None, "sdb")
+    check("  then this disk alone has the change as well", (n.restart(), n.text("etc/feather/value")), ("loaded", "nobody may enter"))
+    n.close()
+
+
+
+def address_on_trial():
+    """While a new network address is on trial, a "save" stores the last good one. When somebody confirms the new one, that is stored"""
+    for how, now in ("confirmed", "mode = static new\n"), ("not confirmed", "mode = auto\n"):
+        n = ready("ours", 2)
+        n.write("etc/feather/network", "mode = auto\n")
+        n.run("save")
+        n.write("etc/feather/network", "mode = static new\n")
+        n.write("run/feather/network.good", "mode = auto\n")
+        n.set("something else, meanwhile")
+        kept = [b[-1][2]["etc/feather/network"] for b in (n.blocks("flash"), n.blocks("sda"), n.blocks("sdb"))]
+        check("an address on trial is not stored", kept, [b"mode = auto\n"] * 3)
+        os.remove(n.t + "/run/feather/network.good")  # what "network confirm" does, or the end of the two minutes
+        n.write("etc/feather/network", now)
+        n.run("save")
+        before = n.writes()
+        n.run("save")
+        check(f"  {how}: the next start has the right one, and nothing is written twice", (n.writes() == before, n.restart(), n.read("etc/feather/network")), (True, "loaded", now.encode()))
+        n.close()
+
+
 def not_ready():
     """"forget" does nothing, and says why, unless every disk is in use, has not failed and answers"""
     one = '{"name":"sd%s","state":"%s","detail":"","files":%s,"failed":%d,"keep":false}'
@@ -1286,7 +1321,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, one_place_has_not, address_on_trial, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

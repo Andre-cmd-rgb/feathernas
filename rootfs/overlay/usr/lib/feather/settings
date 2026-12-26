@@ -240,7 +240,8 @@ present() { for f in $files; do [ ! -e "/$f" ] || echo "$f"; done; }
 # Changes with the files and with the disks. Does not read the disks, so "save" without a change wakes nobody
 # "failures-settled" alone is no reason to write: "disks" notes the pairing of a mirror there at each start, from what is on the disks
 files_now() { (cd / && find $(present) -type f ! -name failures-settled | sort | xargs sha256sum) | sha256sum; }
-fingerprint() { { files_now; cat $run/foreign $run/area-made 2> /dev/null; } | sha256sum; } # area-made: see boot-ctl
+# area-made: see boot-ctl. network.good: while a new network address is on trial, the one before is stored, so its end is a change as well
+fingerprint() { { files_now; cat $run/foreign $run/area-made $run/network.good 2> /dev/null; } | sha256sum; }
 
 one() { tar -xOf $tmp/tar "./$1" "$1" 2> /dev/null | head -c 65536; } # content only: no links, no rights, no other files
 borrow() { # place slot: what is harmless in the settings of another NAS. No login, no key, no network, no data area
@@ -613,7 +614,14 @@ save() {
 	done
 	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
 	[ -n "$late" ] || rm -f /run/feather/alerts/settings-late
-	rm -f /run/feather/alerts/settings /run/feather/alerts/settings-lost
+	rm -f /run/feather/alerts/settings-lost
+	if [ $bad = 0 ]; then rm -f /run/feather/alerts/settings
+	else
+		# Otherwise nobody would know that this one still has the old ones, and it might be alone at the next start. "watch" tries it again
+		set -- $failed
+		text="$(name_of "$1") has not stored the last change of the settings. If the NAS starts with it alone, it uses older ones. If this message stays, it may be failing."
+		[ "$text" = "$(cat $run/alerts/settings 2> /dev/null)" ] || say alerts/settings "$text"
+	fi
 	[ -s $run/settings.taken ] || rm -f /run/feather/settings.taken
 	[ -z "$mark" ] || touch $run/settings.marked
 	echo $number > $run/settings.number
