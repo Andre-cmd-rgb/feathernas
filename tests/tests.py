@@ -10237,9 +10237,9 @@ def usb_when(s):
     rnd_file(f"{d}/a.bin", 100000, 1)
     p = stick_image(n, "one", d)
     n.usb_ports = True
-    n.sh("echo plugged > /etc/feather/usb")
     n.reboot()
     s.again([s.a, s.b])
+    n.sh("echo plugged > /etc/feather/usb")  # as if it had been chosen before
     quiet = lambda: usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data") and n.pic.last("usb") in (None, "usb-off")
     # A NAS that has no owner yet, then one whose setup is not finished
     n.plug_stick(p)
@@ -11269,6 +11269,7 @@ def usb_many(s):
     check(n.reachable(), "SSH")
     browser_setup(s, n, ["sda", "sdb"], by_button=True)
     n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 40 GB of nothing need not be copied to the other disk
+    n.sh(PACK + "feather-ctl usb when plugged")
     who = dict(user=f"robin%{PW}", share="Our photos")
     d = os.path.join(n.work, "stick")
     count = 100000
