@@ -23,7 +23,7 @@ make image                                  # everything, see the README of the 
 W=~/.cache/feathernas                       # the same by hand
 web/build.sh                                # the two programs of the web page
 rootfs/build.sh                             # root file system
-rootfs/kernel-tree.sh $W/linux crypto dataplane shares vpn  # kernel source with patches. "fixes" is always in
+rootfs/kernel-tree.sh $W/linux crypto dataplane shares vpn writes fast  # kernel source with patches. "fixes" is always in
 scripts/build-kernel.sh $W/linux            # kernel for the NAS
 rootfs/image.sh $W/linux $W/kernel marvell/kirkwood-ts219-6282.dtb      # the image
 FEATHER_SIGNING_KEY="$(cat key.pem)" rootfs/sign.sh IMAGE UPDATE "What is new"      # only for updates
