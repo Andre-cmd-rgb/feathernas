@@ -165,7 +165,7 @@ fn less(had: &Access, has: &Access, lost: &mut Vec<String>) {
 #[cfg(target_os = "linux")]
 fn close_in_bin(at: &Place, path: &str, new: &Access, lost: &mut Vec<String>) -> std::io::Result<()> {
     use crate::marks;
-    use feather_common::kernel::stat_open;
+    use feather_common::kernel::{set_time, stat_open};
     use feather_common::rules::Rights;
     use feather_common::shares::BIN;
     use std::io::{Error, ErrorKind};
@@ -211,7 +211,7 @@ fn close_in_bin(at: &Place, path: &str, new: &Access, lost: &mut Vec<String>) ->
             let _ = match event {
                 Some(e) => marks::set(&dir, b"", Some(e.mark())),
                 None => std::fs::File::open(format!("/proc/self/fd/{}/.", dir.as_raw_fd()))
-                    .and_then(|d| d.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(crate::env::now() + 5))),
+                    .and_then(|d| set_time(&d, (crate::env::now() as i64 + 5, 0))),
             };
         }
     }
