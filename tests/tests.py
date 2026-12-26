@@ -1044,110 +1044,116 @@ def page_cut(s):
     # A disk has a cache of its own, and a power cut takes away what was not flushed. So every write to one disk is recorded, and
     # then the power is cut many times, always when the end of a journal entry has just arrived: that is the worst moment.
     # Somebody else saves small files meanwhile, so that the journal is written all the time
-    put(f"{top}/film", b"the first")
-    n.sh("sync; sleep 2")
-    base, one, got, writes = (os.path.join(n.work, x) for x in ("base", "one", "got", "fault0.record"))
-    n.command("stop")
-    time.sleep(0.3)
-    emu.copy_file(disks[0].path, base)
-    open(writes, "w").close()
-    n.command("cont")
-    n.sh("(while [ ! -e /tmp/enough ]; do dd if=/dev/zero of=/srv/data/other bs=4k count=1 conv=fsync; usleep 30000; done) > /dev/null 2>&1 < /dev/null &")
-    r = random.Random(3)
-    want, told = {"film": [b"the first"]}, []
-    for i, how in enumerate(["new", "both", "replace"] * 5):
-        name, data = f"new {i}" if how == "new" else "film", r.randbytes(2 << 20)
-        want.setdefault(put(f"{top}/{name}", data, how), []).append(data)
-        told.append((os.path.getsize(writes), name))
-    n.kill()
-    with open(writes, "rb") as f:
-        raw = f.read()
-    ops, at = [], 0
-    while at + 13 <= len(raw):
-        kind, offset, size = struct.unpack(">BQI", raw[at:at + 13])
-        ops.append((kind, offset, raw[at + 13:at + 13 + size], at + 13 + size))
-        at += 13 + size
-    ends = [i for i, (kind, _, d, _) in enumerate(ops) if kind == 1 and any(d[x:x + 8] == b"\xc0\x3b\x39\x98\0\0\0\2" for x in range(0, len(d), 4096))]
-    check(len(ends) > 30, f"only {len(ends)} journal entries in {len(ops)} writes")
-    start = (emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]) * 512
-    with open(base, "rb") as f, open(one, "wb") as h:
-        f.seek(start)
-        h.write(f.read(1 << 20))
-        h.truncate(os.path.getsize(base) - start)
-    m = re.search(r"Data Offset : (\d+)", subprocess.run(["mdadm", "--examine", one], capture_output=True, text=True).stdout)
-    check(m, "where the files begin on the disk")
-    fs, safe, bad = f"{one}?offset={start + int(m.group(1)) * 512}", 0, []
-    cuts = sorted(r.choices(ends, k=150))
-    for cut in cuts:
-        flushed = max((i for i in range(cut) if ops[i][0] == 3), default=0)
-        with open(base, "r+b") as f:
-            for kind, offset, d, _ in ops[safe:flushed]:
-                if kind == 1:
-                    f.seek(offset)
-                    f.write(d)
-        safe = max(safe, flushed)
-        emu.copy_file(base, one)
-        with open(one, "r+b") as f:
-            for i in range(flushed, cut + 1):
-                if ops[i][0] == 1 and (i == cut or r.random() < 0.8):
-                    f.seek(ops[i][1])
-                    f.write(ops[i][2])
-        subprocess.run(["e2fsck", "-y", "-E", "journal_only", fs], capture_output=True)
-        shutil.rmtree(got, ignore_errors=True)
-        os.mkdir(got)
-        subprocess.run(["debugfs", "-R", f'rdump "/{top}" {got}', fs], capture_output=True)
-        there = {x: open(os.path.join(got, top, x), "rb").read() for x in os.listdir(os.path.join(got, top)) if x in want}
-        check("film" in there, f"after a power cut there is no film at all: {list(there)}")
-        bad += [f"{x} is damaged" for x, d in there.items() if d not in want[x]]
-        bad += [f"{x} is not there, but the page had said done" for size, x in told if size <= ops[flushed][3] and x not in there]
-    check(not bad, f"{len(cuts)} power cuts: {len(bad)} times something is wrong, first {bad[:3]}")
-    before = sum(ops[c][3] < told[-1][0] for c in cuts)
-    check(before > 50, f"only {before} of {len(cuts)} power cuts came before the page had said done")
-    note("Power cuts while files are uploaded, 20 % of what was not flushed is lost", len(cuts))
-    os.unlink(writes)
-    n.start(image=s.image, settings="flash", disks=disks)
-    s.up()
-    n.sh("echo frozen > /sys/block/md0/md/sync_action")
-    b = Browser(n)
-    check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
-
-    # Not one of these may wait for the next time that the journal is written by itself
-    for x in ("name", "bin", "back"):
-        put(f"{top}/{x}", x.encode())
-    steps = [("a new folder", lambda: do("new", top, "folder"), {"folder"}, set()),
-             ("another name", lambda: do("name", top, "name", to="other name"), {"other name"}, {"name"}),
-             ("deleted", lambda: do("del", top, "bin", how="bin"), set(), {"bin"}),
-             ("put back", lambda: (do("del", top, "back", how="bin"), send("/api/files", f"do=back&thing={q(top)}/back".encode())), {"back"}, set())]
-    for what, go, there, gone in steps:
-        go()
+    if s.case("cuts while files are uploaded"):
+        put(f"{top}/film", b"the first")
+        n.sh("sync; sleep 2")
+        base, one, got, writes = (os.path.join(n.work, x) for x in ("base", "one", "got", "fault0.record"))
+        n.command("stop")
+        time.sleep(0.3)
+        emu.copy_file(disks[0].path, base)
+        open(writes, "w").close()
+        n.command("cont")
+        n.sh("(while [ ! -e /tmp/enough ]; do dd if=/dev/zero of=/srv/data/other bs=4k count=1 conv=fsync; usleep 30000; done) > /dev/null 2>&1 < /dev/null &")
+        r = random.Random(3)
+        want, told = {"film": [b"the first"]}, []
+        for i, how in enumerate(["new", "both", "replace"] * 5):
+            name, data = f"new {i}" if how == "new" else "film", r.randbytes(2 << 20)
+            want.setdefault(put(f"{top}/{name}", data, how), []).append(data)
+            told.append((os.path.getsize(writes), name))
         n.kill()
+        with open(writes, "rb") as f:
+            raw = f.read()
+        ops, at = [], 0
+        while at + 13 <= len(raw):
+            kind, offset, size = struct.unpack(">BQI", raw[at:at + 13])
+            ops.append((kind, offset, raw[at + 13:at + 13 + size], at + 13 + size))
+            at += 13 + size
+        ends = [i for i, (kind, _, d, _) in enumerate(ops) if kind == 1 and any(d[x:x + 8] == b"\xc0\x3b\x39\x98\0\0\0\2" for x in range(0, len(d), 4096))]
+        check(len(ends) > 30, f"only {len(ends)} journal entries in {len(ops)} writes")
+        start = (emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]) * 512
+        with open(base, "rb") as f, open(one, "wb") as h:
+            f.seek(start)
+            h.write(f.read(1 << 20))
+            h.truncate(os.path.getsize(base) - start)
+        m = re.search(r"Data Offset : (\d+)", subprocess.run(["mdadm", "--examine", one], capture_output=True, text=True).stdout)
+        check(m, "where the files begin on the disk")
+        fs, safe, bad = f"{one}?offset={start + int(m.group(1)) * 512}", 0, []
+        cuts = sorted(r.choices(ends, k=150))
+        for cut in cuts:
+            flushed = max((i for i in range(cut) if ops[i][0] == 3), default=0)
+            with open(base, "r+b") as f:
+                for kind, offset, d, _ in ops[safe:flushed]:
+                    if kind == 1:
+                        f.seek(offset)
+                        f.write(d)
+            safe = max(safe, flushed)
+            emu.copy_file(base, one)
+            with open(one, "r+b") as f:
+                for i in range(flushed, cut + 1):
+                    if ops[i][0] == 1 and (i == cut or r.random() < 0.8):
+                        f.seek(ops[i][1])
+                        f.write(ops[i][2])
+            subprocess.run(["e2fsck", "-y", "-E", "journal_only", fs], capture_output=True)
+            shutil.rmtree(got, ignore_errors=True)
+            os.mkdir(got)
+            subprocess.run(["debugfs", "-R", f'rdump "/{top}" {got}', fs], capture_output=True)
+            there = {x: open(os.path.join(got, top, x), "rb").read() for x in os.listdir(os.path.join(got, top)) if x in want}
+            check("film" in there, f"after a power cut there is no film at all: {list(there)}")
+            bad += [f"{x} is damaged" for x, d in there.items() if d not in want[x]]
+            bad += [f"{x} is not there, but the page had said done" for size, x in told if size <= ops[flushed][3] and x not in there]
+        check(not bad, f"{len(cuts)} power cuts: {len(bad)} times something is wrong, first {bad[:3]}")
+        before = sum(ops[c][3] < told[-1][0] for c in cuts)
+        check(before > 50, f"only {before} of {len(cuts)} power cuts came before the page had said done")
+        note("Power cuts while files are uploaded, 20 % of what was not flushed is lost", len(cuts))
+        os.unlink(writes)
+    steps_, silent = s.case("a cut right after each step"), s.case("one disk is silent")
+    if steps_ or not n.alive():
+        if n.alive():
+            n.reboot()
         n.start(image=s.image, settings="flash", disks=disks)
+        s.up()
+        n.sh("echo frozen > /sys/block/md0/md/sync_action")
+        b = Browser(n)
+        check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
+    if steps_:
+        # Not one of these may wait for the next time that the journal is written by itself
+        for x in ("name", "bin", "back"):
+            put(f"{top}/{x}", x.encode())
+        steps = [("a new folder", lambda: do("new", top, "folder"), {"folder"}, set()),
+                 ("another name", lambda: do("name", top, "name", to="other name"), {"other name"}, {"name"}),
+                 ("deleted", lambda: do("del", top, "bin", how="bin"), set(), {"bin"}),
+                 ("put back", lambda: (do("del", top, "back", how="bin"), send("/api/files", f"do=back&thing={q(top)}/back".encode())), {"back"}, set())]
+        for what, go, there, gone in steps:
+            go()
+            n.kill()
+            n.start(image=s.image, settings="flash", disks=disks)
+            s.up()
+            b = Browser(n)
+            check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
+            now = names(top)
+            check(there <= now and not gone & now, f"{what}: the page had said done, but after the power cut there is {now}")
+            n.sh("echo frozen > /sys/block/md0/md/sync_action")
+    # A silent disk can keep the NAS waiting for longer than the page does. Then it says so, and either nothing was moved or there is an Undo
+    if silent:
+        for x in ("slow", "first"):
+            put(f"{top}/{x}", x.encode())
+        n.sh("sync")
+        n.kill()
+        n.start(image=s.image, settings="flash", disks=disks, odd=True)
         s.up()
         b = Browser(n)
         check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
-        now = names(top)
-        check(there <= now and not gone & now, f"{what}: the page had said done, but after the power cut there is {now}")
-        n.sh("echo frozen > /sys/block/md0/md/sync_action")
-    # A silent disk can keep the NAS waiting for longer than the page does. Then it says so, and either nothing was moved or there is an Undo
-    for x in ("slow", "first"):
-        put(f"{top}/{x}", x.encode())
-    n.sh("sync")
-    n.kill()
-    n.start(image=s.image, settings="flash", disks=disks, odd=True)
-    s.up()
-    b = Browser(n)
-    check(b.ask("/api/login", [("name", "robin"), ("password", PW)])[0] == 200, "login")
-    # Once before, so that what is needed for it was read from the disk
-    do("del", top, "first", how="bin")
-    n.fault(1, silent=True)
-    began = time.time()
-    r = send("/api/files", f"do=del&path={q(top)}&name=slow&how=bin&id={'ab' * 16}".encode())
-    note("Delete while one disk is silent", f"{time.time() - began:.0f} s, {r.get('text', 'done')}")
-    n.fault(1)
-    if r.get("undo"):
-        check(n.wait(lambda: send("/api/files", f"do=undo&id={'ab' * 16}".encode()).get("ok") is True or "slow" in names(top), 300, 10), f"Undo afterwards: {names(top)}")
-    time.sleep(10)
-    check("slow" in names(top), f"it is not in its place and there was no Undo: {r}, {names(top)}")
+        # Once before, so that what is needed for it was read from the disk
+        do("del", top, "first", how="bin")
+        n.fault(1, silent=True)
+        began = time.time()
+        r = send("/api/files", f"do=del&path={q(top)}&name=slow&how=bin&id={'ab' * 16}".encode())
+        note("Delete while one disk is silent", f"{time.time() - began:.0f} s, {r.get('text', 'done')}")
+        n.fault(1)
+        if r.get("undo"):
+            check(n.wait(lambda: send("/api/files", f"do=undo&id={'ab' * 16}".encode()).get("ok") is True or "slow" in names(top), 300, 10), f"Undo afterwards: {names(top)}")
+        time.sleep(10)
+        check("slow" in names(top), f"it is not in its place and there was no Undo: {r}, {names(top)}")
 
 
 def tidy_after(n, days, even=True):
@@ -5365,20 +5371,31 @@ class Moving:
         self.n.burn(0, self.chip(copy1, copy2))
         return self.up()
 
-    def chip(self, copy1=None, copy2=None):
+    def chip(self, copy1=None, copy2=None, choice=1):
         """The flash memory with these copies in it"""
         if not copy2:
             return self.old
-        chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2))
+        chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2, choice))
         if not copy1:
             chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
         return bytes(chip)
 
     def like(self, copy1, copy2):
-        """Is the chip now exactly as begin() makes it? Then a test may go on from there, or begin there"""
-        # The NAS itself may store its settings at any moment, and they have a place of their own there
-        without = lambda c: c[:mkflash.SETTINGS] + bytes(mkflash.CHOICE - mkflash.SETTINGS) + c[mkflash.CHOICE:]
-        now, want = without(self.n.chip()), without(self.chip(copy1, copy2))
+        """Is the chip now as begin() leaves it, in everything that somebody reads? Then a test may go on from there, or begin there"""
+        def read(c):
+            c = bytearray(c)
+            # Nobody reads what is behind the end of a copy. flash-ctl leaves there what was there before
+            for i, copy in ((1, copy1), (2, copy2)):
+                if copy:
+                    end = mkflash.COPY[i] + (len(copy) + mkflash.BLOCK - 1) // mkflash.BLOCK * mkflash.BLOCK
+                    c[end:mkflash.COPY[i] + mkflash.COPY_MAX] = bytes(mkflash.COPY[i] + mkflash.COPY_MAX - end)
+            # The NAS itself may store its settings at any moment, and they have a place of their own there
+            c[mkflash.SETTINGS:mkflash.CHOICE] = bytes(mkflash.CHOICE - mkflash.SETTINGS)
+            # One word means copy 2, and anything else copy 1
+            c[mkflash.CHOICE:mkflash.HEAD] = bytes([c[mkflash.CHOICE:mkflash.CHOICE + 16] == mkflash.CHOICE_2]) * (mkflash.HEAD - mkflash.CHOICE)
+            return bytes(c)
+        # Each start that went well makes the copy that runs the first choice, also the one at the end of begin()
+        now, want = read(self.n.chip()), read(self.chip(copy1, copy2, 1 if copy1 else 2))
         places = [hex(i << 16) for i in range(len(want) >> 16) if now[i << 16:(i + 1) << 16] != want[i << 16:(i + 1) << 16]]
         print(f"      flash-ctl remembers: {self.n.sh('cat /etc/feather/boot-flash')!r}", flush=True)
         check(not places, f"not where other tests begin: different at {places}")
@@ -5852,6 +5869,15 @@ def mute_from_start(s):
 
 
 AREA_END = emu.L["AREA_LBA"] + emu.L["AREA_SECTORS"]  # here begins the partition with the data
+
+
+def replace_says(n, disk):
+    """What "Replace" answers. The NAS may still be busy with these disks, on a slow computer for longer than "Replace" waits. That erases nothing,
+    but it is not the answer that counts"""
+    end = n.now() + 300 * emu.SLOW
+    while "disks are busy" in (out := n.ssh(f"/usr/lib/feather/disks replace {disk}", seconds=300) + n.err) and n.now() < end:
+        time.sleep(2)
+    return out
 
 
 def alerts(n):
@@ -6898,6 +6924,12 @@ def torn_on_both(s):
         check(got in ("yes", "no"), f"the NAS does not say whether a comparison is wanted: {got!r} {n.err}")
         return got == "yes"
     for what in s.cases(("a normal restart", "one goes on refusing, and is thrown out", "only the second one is there at the next start", "a power cut before anybody has looked")):
+        if what != s.did[0]:  # the text to look for, once more
+            s.boot([s.a, s.b])
+            s.up()
+            n.sh(middle(s, n, "OLDCONTENT") + "; rm -f /etc/feather/notes/*; /usr/lib/feather/settings save; sync")
+            s.synced()
+            n.reboot()
         s.boot([s.a, s.b], odd=True)
         s.up()
         s.synced()
@@ -6950,29 +6982,25 @@ def torn_on_both(s):
         n.reboot()
         now = parts()
         check(now[0] == now[1], f"{what}: the two disks hold different content, and nobody says so")
-        if what == "a normal restart":  # a restart in the middle of such a comparison: it begins again
-            s.boot([s.a, s.b])
-            s.up()
-            s.synced()
-            n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min; : > /etc/feather/compare")
-            check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
-            n.rest(25)
-            check(s.status()["action"] == "check" and wish(), f"{what}: taken back before the end: {s.status()}")
-            # Interrupted while the NAS runs: that is not the end either. It begins again, from the front
-            n.sh("echo idle > /sys/block/md0/md/sync_action")
-            check(n.wait(lambda: s.status()["action"] == "idle", 20, 0.5), f"{what}: not interrupted: {s.status()}")
-            check(n.wait(lambda: s.status()["action"] == "check", 90, 1) and wish(), f"{what}: interrupted, and that counts as the end: {s.status()} wish: {wish()}")
-            check(int(n.sh("cut -d' ' -f1 /sys/block/md0/md/sync_completed")) < 400_000 and n.sh("cat /sys/block/md0/md/sync_min") == "0", f"{what}: it goes on in the middle: {n.sh('cat /sys/block/md0/md/sync_completed')}")
-            n.reboot()
-            s.boot([s.a, s.b])
-            s.up()
-            check(n.wait(lambda: not wish(), 600, 3) and n.sh("cat /sys/block/md0/md/last_sync_action") == "check", f"{what}: forgotten in the middle: {s.status()}")
-            n.reboot()
-        # For the next round, the text to look for
+    # A restart in the middle of such a comparison: it begins again
+    if s.case("a comparison that is interrupted"):
+        what = "interrupted"
         s.boot([s.a, s.b])
         s.up()
-        n.sh(middle(s, n, "OLDCONTENT") + "; rm -f /etc/feather/notes/*; /usr/lib/feather/settings save; sync")
         s.synced()
+        n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min; : > /etc/feather/compare")
+        check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
+        n.rest(25)
+        check(s.status()["action"] == "check" and wish(), f"{what}: taken back before the end: {s.status()}")
+        # Interrupted while the NAS runs: that is not the end either. It begins again, from the front
+        n.sh("echo idle > /sys/block/md0/md/sync_action")
+        check(n.wait(lambda: s.status()["action"] == "idle", 20, 0.5), f"{what}: not interrupted: {s.status()}")
+        check(n.wait(lambda: s.status()["action"] == "check", 90, 1) and wish(), f"{what}: interrupted, and that counts as the end: {s.status()} wish: {wish()}")
+        check(int(n.sh("cut -d' ' -f1 /sys/block/md0/md/sync_completed")) < 400_000 and n.sh("cat /sys/block/md0/md/sync_min") == "0", f"{what}: it goes on in the middle: {n.sh('cat /sys/block/md0/md/sync_completed')}")
+        n.reboot()
+        s.boot([s.a, s.b])
+        s.up()
+        check(n.wait(lambda: not wish(), 600, 3) and n.sh("cat /sys/block/md0/md/last_sync_action") == "check", f"{what}: forgotten in the middle: {s.status()}")
         n.reboot()
 
 
@@ -7169,7 +7197,7 @@ def kept_by_partner(s, ways):
         check(n.wait(said, 90, 3), f"{what}: nobody says it: {s.status()} {alerts(n)}")
         check(len(said()[0]) < 1000 and not re.search("to the new disk|old disk", alerts(n)), f"{what}: {alerts(n)}")
         n.ssh("/usr/lib/feather/disks retry", seconds=200)
-        out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+        out = replace_says(n, other())
         check("still has files that the disk in use could not store" in out and s.status()["missing"] == 1 and said(), f"{what}: {out} {s.status()} {alerts(n)}")
 
     for what in s.cases(ways):
@@ -7253,7 +7281,7 @@ def held(s, when):
     check("new disk, which erases it" not in alerts(n), f"{when}: {alerts(n)}")
     got = {d["name"]: (d["state"] != "member", d["keep"]) for d in json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]}
     check(got == {"sda": (False, False), other: (True, True)}, f"{when}: the list for the page: {got}")
-    out = n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err
+    out = replace_says(n, other)
     check("may have the only copy" in out, f"{when}: replace: {out}")
     out = n.ssh("/usr/lib/feather/feather-ctl disks retry", seconds=200) + n.err
     check("Do not erase Disk" in out and "eplace it" not in out, f"{when}: the answer to \"Try again\": {out}")
@@ -7336,7 +7364,7 @@ def weak_source(s, ways):
             one, two = [n.sh(f"/usr/lib/feather/disk-name known {d}") for d in ("sda", other())]
             return re.search(rf"mirror: {re.escape(two)} still has files that cannot be read any more on {re.escape(one)}, the disk in use\. .* Do not erase {short(two)}\.", alerts(n))
         check(n.wait(said, 120, 3) and s.status()["missing"] == 1, f"{what}: nobody says it: {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
-        out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+        out = replace_says(n, other())
         check("still has files" in out, f"{what}: replace: {out}")
         out = n.ssh("/usr/lib/feather/feather-ctl disks retry", seconds=200) + n.err
         check("Do not erase Disk" in out and "eplace it" not in out, f"{what}: the answer to \"Try again\": {out}")
@@ -7399,21 +7427,21 @@ def weak_source_twice(s):
     n.sh(RESCAN)
     check(n.wait(lambda: re.search(r"mirror: Disk \d .* still has files that cannot be read any more on Disk \d", alerts(n)), 120, 3), f"the second time: {s.status()} {alerts(n)} {n.sh('cat /run/feather/source-read; dmesg | grep md | tail')}")
     check("catching up ends here" not in n.sh("dmesg") and s.status()["missing"] == 1, f"md had to end it: {n.sh('dmesg | grep md | tail')}")
-    out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+    out = replace_says(n, other())
     check("still has files" in out, f"replace: {out}")
     n.reboot()
     # A new disk takes its place. When it comes back it is still not one to erase
     new, weak = s.disk("third.img", serial="THIRD3"), {"bad_read": [[place, 8]]}
     s.boot([s.a, new], odd={0: weak, 1: {}})
     s.up()
-    out = n.ssh("/usr/lib/feather/disks replace sdb", seconds=300) + n.err
+    out = replace_says(n, "sdb")
     check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"the third disk is not filled: {out} {s.status()} {alerts(n)}")
     check(n.wait(lambda: "kept:" not in alerts(n) and "ending in HER1 still has files" in notes(n), 90, 3), f"complete with the third disk: {alerts(n)} {notes(n)}")
     n.reboot()
     s.boot([s.a, s.b], odd={0: weak, 1: {}})
     s.up()
     check(n.wait(lambda: re.search(r"mirror: Disk \d .* still has files that are nowhere else, as they were on .* So it is not used and not erased\.", alerts(n)), 120, 3), f"it is back: {alerts(n)}")
-    out = n.ssh(f"/usr/lib/feather/disks replace {other()}", seconds=300) + n.err
+    out = replace_says(n, other())
     check("still has files" in out, f"replace: {out}")
     n.reboot()
     check(s.b.read(place, 8) == good, "the only good content was overwritten")
@@ -7771,10 +7799,7 @@ def weak_source_ended(s):
     s.boot([s.a, s.b], odd={0: weak, 1: {}})
     check(n.wait(lambda: "md0 : active" in n.ssh("cat /proc/mdstat"), 300, 1), "not started")
     other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
-    # Something of the start may still hold the disks. "Busy" erases nothing, but it is not the answer that counts here
-    end = time.time() + 300 * emu.SLOW
-    while "disks are busy" in (out := n.ssh(f"/usr/lib/feather/disks replace {other}", seconds=300) + n.err) and time.time() < end:
-        time.sleep(2)
+    out = replace_says(n, other)
     check("may have the only copy" in out or "is in use" in out, f"Replace right after the start: {out}")
     s.up()
     held(s, "after the power cut")
@@ -7879,7 +7904,7 @@ def weak_source_third(s):
     s.boot([s.a, new], odd={0: weak, 1: {}})
     s.up()
     check(n.wait(lambda: "kept: The disk with the serial number ending in HER1 may still have files" in alerts(n), 60, 3), f"with a new disk: {alerts(n)}")
-    out = n.ssh("/usr/lib/feather/disks replace sdb", seconds=300) + n.err
+    out = replace_says(n, "sdb")
     check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not filled: {out} {s.status()} {alerts(n)}")
     check(n.wait(lambda: "kept:" not in alerts(n) and "ending in HER1 may still have files" in notes(n), 90, 3), f"complete with the new disk: {alerts(n)} {notes(n)}")
     n.reboot()
@@ -7976,7 +8001,7 @@ def replace_beside_spot(s):
     check(n.sh("cat /sys/block/md0/md/dev-sda2/bad_blocks") != "", "the entry is gone, this test proves nothing")
     rest = "(dd if=/srv/data/Files/marked.bin bs=4k count=500; dd if=/srv/data/Files/marked.bin bs=4k skip=501) 2> /dev/null | sha256sum | cut -c1-64"
     before = n.sh(rest, seconds=200)
-    out = n.ssh("/usr/lib/feather/disks replace sdb", seconds=300) + n.err
+    out = replace_says(n, "sdb")
     check(n.wait(lambda: s.status()["missing"] == 0, 900, 5), f"not filled: {out} {s.status()} {alerts(n)} {n.sh('dmesg | grep md | tail')}")
     s.synced()
     # Everything but this one place is on both now, and the page says that there is such a place
@@ -8097,7 +8122,7 @@ def bad_spots(s):
     place = find(s.a, b"MARK00000500")
     n.reboot()
     n.is_mirror = False
-    one, two = s.case("the two halves differ"), s.case("a spot, and a new disk")
+    one, more, two = s.case("the two halves differ"), s.case("they differ once more"), s.case("a spot, and a new disk")
 
     # 1. Written behind the back of the mirror
     if one:
@@ -8114,6 +8139,9 @@ def bad_spots(s):
         check(s.status()["evened"] > 0 and s.status()["evened_time"] > 0, f"{s.status()}")
         check(n.sh("sha256sum /srv/data/Files/marked.bin").startswith(want), "the wrong half was taken")
         note("The two halves differ in some places", f"evened out and compared again without an alarm: {s.status()['evened']} places")
+    if more:
+        if not one:
+            s.again([s.a, s.b], odd=True)
         # Now some again, at the second comparison
         n.sh("echo 'again 5 1798100000' > /etc/feather/mirror-check; sync; echo 3 > /proc/sys/vm/drop_caches")
         with open(s.b.path, "r+b") as f:
@@ -10223,149 +10251,157 @@ def usb_trouble(s):
             h, f = line.split("  ./")
             check(sha(f"{d}/deep/{f}") == h, f"{what}: {f} is not whole")
     # Pulled out in the middle
-    def pulled():
-        at = n.plug_stick(p)
+    if s.case("pulled out, and a power cut"):
+        def pulled():
+            at = n.plug_stick(p)
+            hold_at(n, 0.4)
+            n.pull_stick(at)
+        _, j, told = usb_after(n, pulled)
+        check(not told["ok"] and "pulled out too early" in told["text"] and "beep-long" in n.lit, f"pulled out: {j} {told}")
+        whole("pulled out")
+        # A power cut
+        n.plug_stick(p)
         hold_at(n, 0.4)
-        n.pull_stick(at)
-    _, j, told = usb_after(n, pulled)
-    check(not told["ok"] and "pulled out too early" in told["text"] and "beep-long" in n.lit, f"pulled out: {j} {told}")
-    whole("pulled out")
-    # A power cut
-    n.plug_stick(p)
-    hold_at(n, 0.4)
-    n.kill()
-    n.usb = [p]
-    s.again([s.a, s.b])
-    check(n.wait(lambda: usb_told(n), 300), f"not copied after the power cut: {usb_state(n)}")
-    j, told = usb_state(n), usb_told(n)
-    check(told["ok"] and j["same"] > 0, f"after the power cut: {j} {told}")
-    usb_same(n, "LARGE", d)
-    check(n.sh(f"ls '{COPIES}/LARGE'") == "Files", "something was left behind")
-    n.usb = []
-    n.pull_stick("first0")
-    check(sha(p) == before, "something was written to the stick")
+        n.kill()
+        n.usb = [p]
+        s.again([s.a, s.b])
+        check(n.wait(lambda: usb_told(n), 300), f"not copied after the power cut: {usb_state(n)}")
+        j, told = usb_state(n), usb_told(n)
+        check(told["ok"] and j["same"] > 0, f"after the power cut: {j} {told}")
+        usb_same(n, "LARGE", d)
+        check(n.sh(f"ls '{COPIES}/LARGE'") == "Files", "something was left behind")
+        n.usb = []
+        n.pull_stick("first0")
+        check(sha(p) == before, "something was written to the stick")
     # A restart in the middle does not wait for the copy
-    n.sh(f"rm -rf '{COPIES}/LARGE'")
-    n.plug_stick(p)
-    hold_at(n, 0.1)
-    check(n.reboot(120) == "reset", "the copy holds up the restart")
-    s.again([s.a, s.b])
-    log = n.sh("dmesg")
-    check("not clean" not in log and "recovering journal" not in log, "the disks were not closed cleanly")
-    whole("restarted")
+    if s.case("a restart in the middle"):
+        n.sh(f"rm -rf '{COPIES}/LARGE'")
+        n.plug_stick(p)
+        hold_at(n, 0.1)
+        check(n.reboot(120) == "reset", "the copy holds up the restart")
+        s.again([s.a, s.b])
+        log = n.sh("dmesg")
+        check("not clean" not in log and "recovering journal" not in log, "the disks were not closed cleanly")
+        whole("restarted")
     # A spot that cannot be read: only that file is missing, and it is named
-    out = subprocess.run(["debugfs", "-R", "blocks /deep/5.bin", p], capture_output=True, text=True, check=True).stdout.split()
-    size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", p], capture_output=True, text=True, check=True).stdout).group(1))
-    n.sh(f"rm -rf '{COPIES}/LARGE'")
-    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=int(out[len(out) // 2]) * (size // 512)), 600)
-    check((j["state"], j["failed"], j["files"]) == ("doubt", 1, 311) and not told["ok"] and "Could not be copied from LARGE: 5.bin." in told["text"], f"bad spot: {j} {told}")
-    check(n.ssh(f"ls '{COPIES}/LARGE/Files/deep/5.bin'") == "", "half a file")
-    whole("bad spot")
-    n.pull_stick(at)
+    if s.case("a spot that cannot be read"):
+        out = subprocess.run(["debugfs", "-R", "blocks /deep/5.bin", p], capture_output=True, text=True, check=True).stdout.split()
+        size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", p], capture_output=True, text=True, check=True).stdout).group(1))
+        n.sh(f"rm -rf '{COPIES}/LARGE'")
+        at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=int(out[len(out) // 2]) * (size // 512)), 600)
+        check((j["state"], j["failed"], j["files"]) == ("doubt", 1, 311) and not told["ok"] and "Could not be copied from LARGE: 5.bin." in told["text"], f"bad spot: {j} {told}")
+        check(n.ssh(f"ls '{COPIES}/LARGE/Files/deep/5.bin'") == "", "half a file")
+        whole("bad spot")
+        n.pull_stick(at)
     # Too large: said before anything is copied, and there is always some space left
-    n.sh(f"rm -rf '{COPIES}/LARGE'; sync")
-    free = int(n.sh("df -m /srv/data | tail -n 1 | awk '{print $4}'"))
-    n.sh(f"dd if=/dev/zero of=/srv/data/fill bs=1M count={free - 120}; sync", seconds=600)
-    at, j, told = usb_after(n, lambda: n.plug_stick(p))
-    check(not told["ok"] and "not enough space" in told["text"] and "Nothing was copied" in told["text"] and n.ssh(f"ls '{COPIES}/LARGE'") == "", f"too large: {j} {told}")
-    n.sh("rm /srv/data/fill")
-    n.pull_stick(at)
+    if s.case("too large"):
+        n.sh(f"rm -rf '{COPIES}/LARGE'; sync")
+        free = int(n.sh("df -m /srv/data | tail -n 1 | awk '{print $4}'"))
+        n.sh(f"dd if=/dev/zero of=/srv/data/fill bs=1M count={free - 120}; sync", seconds=600)
+        at, j, told = usb_after(n, lambda: n.plug_stick(p))
+        check(not told["ok"] and "not enough space" in told["text"] and "Nothing was copied" in told["text"] and n.ssh(f"ls '{COPIES}/LARGE'") == "", f"too large: {j} {told}")
+        n.sh("rm /srv/data/fill")
+        n.pull_stick(at)
     # Too many files, although they need no space
-    crowd = os.path.join(n.work, "crowd")
-    os.makedirs(crowd)
-    for i in range(9000):
-        open(f"{crowd}/{i}", "w").close()
-    at, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "crowd", crowd, inodes=10000)))
-    check(not told["ok"] and "cannot hold so many more files" in told["text"] and "CROWD" not in n.sh(f"ls '{COPIES}'"), f"too many files: {j} {told}")
-    n.pull_stick(at)
+    if s.case("too many files"):
+        crowd = os.path.join(n.work, "crowd")
+        os.makedirs(crowd)
+        for i in range(9000):
+            open(f"{crowd}/{i}", "w").close()
+        at, j, told = usb_after(n, lambda: n.plug_stick(stick_image(n, "crowd", crowd, inodes=10000)))
+        check(not told["ok"] and "cannot hold so many more files" in told["text"] and "CROWD" not in n.sh(f"ls '{COPIES}'"), f"too many files: {j} {told}")
+        n.pull_stick(at)
     # The disks can only be read. Afterwards it goes on by itself
-    n.sh("mkdir -p /run/feather/alerts; echo test > /run/feather/alerts/readonly; rm -f /run/feather/usb-last.json; sv force-stop watch")
-    small = os.path.join(n.work, "small")
-    os.makedirs(small)
-    rnd_file(f"{small}/x", 5000, 1)
-    twin = "11111111-2222-4333-8444-555555555555"
-    q = stick_image(n, "a", small, uuid=twin, label="TWIN")
-    at = n.plug_stick(q, serial="A")
-    n.rest(20)
-    check(usb_told(n) is None, "copied although the disks can only be read")
-    _, j, told = usb_after(n, lambda: n.sh("rm /run/feather/alerts/readonly; sv start watch"))
-    check(j["files"] == 1, f"{j} {told}")
-    n.pull_stick(at)
-    # The same file system and the same name, but another stick
-    rnd_file(f"{small}/x", 5000, 2)
-    q2 = stick_image(n, "b", small, uuid=twin, label="TWIN")
-    at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
-    check((j["files"], j["changed"]) == (1, 0) and {"TWIN", "TWIN 2"} <= set(n.sh(f"ls '{COPIES}'").splitlines()), f"{j} {n.sh(f'find {COPIES!r} | head -30')}")
-    n.pull_stick(at)
-    # On a full NAS, a stick without anything new is no problem
-    n.sh("dd if=/dev/zero of=/srv/data/fill bs=1M 2> /dev/null; sync; true", seconds=600)
-    at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
-    check(told == {**told, "ok": True, "text": "Nothing new on TWIN."}, f"full: {j} {told}")
-    n.sh("rm /srv/data/fill")
-    n.pull_stick(at)
-    # Several partitions: FAT, ext4, one that nobody can read, and an empty one
-    rnd_file(f"{small}/y", 700, 3)
-    nothing = os.path.join(n.work, "nothing")
-    os.makedirs(nothing)
-    parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", nothing, "exfat")]
-    many = os.path.join(n.work, "parts.usb")
-    with open(many, "wb") as f:
-        f.truncate(700 << 20)
-    sizes, at = [48, 48, 300, 48], 1
-    table = "label: gpt\n" + "".join(f"start={2048 * (1 + sum(sizes[:i]))}, size={2048 * m}\n" for i, m in enumerate(sizes))
-    subprocess.run(["sfdisk", "-q", many], input=table, text=True, check=True)
-    with open(many, "r+b") as f:
-        for i, x in enumerate(parts):
-            f.seek((1 + sum(sizes[:i])) << 20)
-            f.write(open(x, "rb").read() if x else b"no file system")
-    at, j, told = usb_after(n, lambda: n.plug_stick(many, serial="PARTS"))
-    check(j["files"] == 4 and not told["ok"] and "Partition 3 of" in told["text"] and "P4" not in n.sh(f"ls '{COPIES}'"), f"partitions: {j} {told}")
-    usb_same(n, "P1", small)
-    usb_same(n, "P2", small)
-    n.pull_stick(at)
-    # Nothing that can be read
-    with open(q, "r+b") as f:
-        f.write(os.urandom(2 << 20))
-    at, j, told = usb_after(n, lambda: n.plug_stick(q, serial="NOISE"))
-    check(not told["ok"] and "cannot be read" in told["text"], f"noise: {told}")
-    n.pull_stick(at)
+    if s.case("only reading, equal names, a full NAS, and partitions"):
+        n.sh("mkdir -p /run/feather/alerts; echo test > /run/feather/alerts/readonly; rm -f /run/feather/usb-last.json; sv force-stop watch")
+        small = os.path.join(n.work, "small")
+        os.makedirs(small)
+        rnd_file(f"{small}/x", 5000, 1)
+        twin = "11111111-2222-4333-8444-555555555555"
+        q = stick_image(n, "a", small, uuid=twin, label="TWIN")
+        at = n.plug_stick(q, serial="A")
+        n.rest(20)
+        check(usb_told(n) is None, "copied although the disks can only be read")
+        _, j, told = usb_after(n, lambda: n.sh("rm /run/feather/alerts/readonly; sv start watch"))
+        check(j["files"] == 1, f"{j} {told}")
+        n.pull_stick(at)
+        # The same file system and the same name, but another stick
+        rnd_file(f"{small}/x", 5000, 2)
+        q2 = stick_image(n, "b", small, uuid=twin, label="TWIN")
+        at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
+        check((j["files"], j["changed"]) == (1, 0) and {"TWIN", "TWIN 2"} <= set(n.sh(f"ls '{COPIES}'").splitlines()), f"{j} {n.sh(f'find {COPIES!r} | head -30')}")
+        n.pull_stick(at)
+        # On a full NAS, a stick without anything new is no problem
+        n.sh("dd if=/dev/zero of=/srv/data/fill bs=1M 2> /dev/null; sync; true", seconds=600)
+        at, j, told = usb_after(n, lambda: n.plug_stick(q2, serial="B"))
+        check(told == {**told, "ok": True, "text": "Nothing new on TWIN."}, f"full: {j} {told}")
+        n.sh("rm /srv/data/fill")
+        n.pull_stick(at)
+        # Several partitions: FAT, ext4, one that nobody can read, and an empty one
+        rnd_file(f"{small}/y", 700, 3)
+        nothing = os.path.join(n.work, "nothing")
+        os.makedirs(nothing)
+        parts = [stick_image(n, "p1", small, "vfat"), stick_image(n, "p2", small), None, stick_image(n, "p4", nothing, "exfat")]
+        many = os.path.join(n.work, "parts.usb")
+        with open(many, "wb") as f:
+            f.truncate(700 << 20)
+        sizes, at = [48, 48, 300, 48], 1
+        table = "label: gpt\n" + "".join(f"start={2048 * (1 + sum(sizes[:i]))}, size={2048 * m}\n" for i, m in enumerate(sizes))
+        subprocess.run(["sfdisk", "-q", many], input=table, text=True, check=True)
+        with open(many, "r+b") as f:
+            for i, x in enumerate(parts):
+                f.seek((1 + sum(sizes[:i])) << 20)
+                f.write(open(x, "rb").read() if x else b"no file system")
+        at, j, told = usb_after(n, lambda: n.plug_stick(many, serial="PARTS"))
+        check(j["files"] == 4 and not told["ok"] and "Partition 3 of" in told["text"] and "P4" not in n.sh(f"ls '{COPIES}'"), f"partitions: {j} {told}")
+        usb_same(n, "P1", small)
+        usb_same(n, "P2", small)
+        n.pull_stick(at)
+        # Nothing that can be read
+        with open(q, "r+b") as f:
+            f.write(os.urandom(2 << 20))
+        at, j, told = usb_after(n, lambda: n.plug_stick(q, serial="NOISE"))
+        check(not told["ok"] and "cannot be read" in told["text"], f"noise: {told}")
+        n.pull_stick(at)
     # Folders with names of the system, links to everywhere, devices, damaged structures
-    traps = os.path.join(n.work, "traps")
-    os.makedirs(f"{traps}/ok")
-    for name, to in (("etc", "/etc"), ("up", "../../../../../etc/shadow"), ("Files", "/srv/data/Files")):
-        os.symlink(to, f"{traps}/{name}")
-    os.mkfifo(f"{traps}/pipe")
-    open(f"{traps}/ok/$(reboot)", "w").write("x")
-    open(f"{traps}/ok/-rf", "w").write("x")
-    open(f"{traps}/ok/new\nline", "w").write("x")
-    t = stick_image(n, "traps", traps, label='";reboot;"')
-    subprocess.run(["debugfs", "-w", "-R", "mknod disk b 8 0", t], check=True, capture_output=True)
-    for name in ("one", "two"):  # both names lead to the same folder, and "round" to the folder around it
-        subprocess.run(["debugfs", "-w", "-R", f"link ok {name}", t], check=True, capture_output=True)
-    subprocess.run(["debugfs", "-w", "-R", "link / ok/round", t], check=True, capture_output=True)
-    at, j, told = usb_after(n, lambda: n.plug_stick(t, serial='x" /; reboot'), 600)
-    found = n.sh(f"find '{COPIES}' -type l -o -type b -o -type p | wc -l")
-    check(found == "0" and j["skipped"] >= 5 and n.sh("ls -d /etc/passwd") and not n.ssh("dmesg | grep -i 'oops\\|BUG:'"), f"traps: {found} {j} {told}")
-    n.pull_stick(at)
+    if s.case("folders and links that are traps"):
+        traps = os.path.join(n.work, "traps")
+        os.makedirs(f"{traps}/ok")
+        for name, to in (("etc", "/etc"), ("up", "../../../../../etc/shadow"), ("Files", "/srv/data/Files")):
+            os.symlink(to, f"{traps}/{name}")
+        os.mkfifo(f"{traps}/pipe")
+        open(f"{traps}/ok/$(reboot)", "w").write("x")
+        open(f"{traps}/ok/-rf", "w").write("x")
+        open(f"{traps}/ok/new\nline", "w").write("x")
+        t = stick_image(n, "traps", traps, label='";reboot;"')
+        subprocess.run(["debugfs", "-w", "-R", "mknod disk b 8 0", t], check=True, capture_output=True)
+        for name in ("one", "two"):  # both names lead to the same folder, and "round" to the folder around it
+            subprocess.run(["debugfs", "-w", "-R", f"link ok {name}", t], check=True, capture_output=True)
+        subprocess.run(["debugfs", "-w", "-R", "link / ok/round", t], check=True, capture_output=True)
+        at, j, told = usb_after(n, lambda: n.plug_stick(t, serial='x" /; reboot'), 600)
+        found = n.sh(f"find '{COPIES}' -type l -o -type b -o -type p | wc -l")
+        check(found == "0" and j["skipped"] >= 5 and n.sh("ls -d /etc/passwd") and not n.ssh("dmesg | grep -i 'oops\\|BUG:'"), f"traps: {found} {j} {told}")
+        n.pull_stick(at)
     # A damaged file system, whatever it says itself about what to do then: the NAS goes on, and the other files are copied
-    hurt = os.path.join(n.work, "hurt")
-    os.makedirs(f"{hurt}/broken")
-    for i in range(20):
-        rnd_file(f"{hurt}/{i}", 3000, i)
-        rnd_file(f"{hurt}/broken/{i}", 3000, i)
-    h = stick_image(n, "hurt", hurt)
-    subprocess.run(["tune2fs", "-e", "panic", h], check=True, capture_output=True)
-    block = int(subprocess.run(["debugfs", "-R", "blocks /broken", h], capture_output=True, text=True, check=True).stdout.split()[0])
-    size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", h], capture_output=True, text=True, check=True).stdout).group(1))
-    with open(h, "r+b") as f:
-        f.seek(block * size)
-        f.write(b"\xff" * size)
-    was = n.sh("cat /proc/sys/kernel/random/boot_id")
-    at, j, told = usb_after(n, lambda: n.plug_stick(h, serial="HURT"))
-    check(n.sh("cat /proc/sys/kernel/random/boot_id") == was, "a damaged stick has restarted the NAS")
-    check("EXT4-fs error" in n.sh("dmesg"), "the damage was not noticed, so this shows nothing")
-    check(j["files"] == 20 and j["failed"] == 1 and "broken" in told["text"], f"damaged: {j} {told}")
-    n.pull_stick(at)
+    if s.case("a damaged file system"):
+        hurt = os.path.join(n.work, "hurt")
+        os.makedirs(f"{hurt}/broken")
+        for i in range(20):
+            rnd_file(f"{hurt}/{i}", 3000, i)
+            rnd_file(f"{hurt}/broken/{i}", 3000, i)
+        h = stick_image(n, "hurt", hurt)
+        subprocess.run(["tune2fs", "-e", "panic", h], check=True, capture_output=True)
+        block = int(subprocess.run(["debugfs", "-R", "blocks /broken", h], capture_output=True, text=True, check=True).stdout.split()[0])
+        size = int(re.search(r"Block size:\s+(\d+)", subprocess.run(["dumpe2fs", "-h", h], capture_output=True, text=True, check=True).stdout).group(1))
+        with open(h, "r+b") as f:
+            f.seek(block * size)
+            f.write(b"\xff" * size)
+        was = n.sh("cat /proc/sys/kernel/random/boot_id")
+        at, j, told = usb_after(n, lambda: n.plug_stick(h, serial="HURT"))
+        check(n.sh("cat /proc/sys/kernel/random/boot_id") == was, "a damaged stick has restarted the NAS")
+        check("EXT4-fs error" in n.sh("dmesg"), "the damage was not noticed, so this shows nothing")
+        check(j["files"] == 20 and j["failed"] == 1 and "broken" in told["text"], f"damaged: {j} {told}")
+        n.pull_stick(at)
 
 
 def sector_of(image, folder):
