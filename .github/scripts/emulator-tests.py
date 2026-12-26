@@ -3,8 +3,10 @@
 """tests/tests.py on many computers, several emulated NASes on each, and one report of all.
 
   emulator-tests.py plan OUT [KNOWN...]          which tests run, and where. KNOWN: results.json of earlier runs
-                                                 Env: EVERYTHING=why  every test runs, for this reason. LONG_APART=true  the long ones in a run of their own
+                                                 Env: EVERYTHING=why  every test runs, for this reason
   emulator-tests.py run PLAN JOB IMAGE WORK OUT  the tests of one computer -> OUT/JOB/*.json and the logs of failed ones
+                                                 Env: PREPARED=FOLDER  the prepared NAS, see "prepare". Without one this computer makes its own
+  emulator-tests.py prepare IMAGE WORK FOLDER    makes the NAS that many tests begin with, for all computers of a run
   emulator-tests.py some IMAGE WORK OUT NAME...  the same without a plan, for single tests anywhere. "all" is every test
   emulator-tests.py report PLAN FOLDER REPORT RESULTS   FOLDER/*/*.json -> report.md and results.json.
                                                  Fails if a test failed, did not finish, or has no result at all
@@ -13,6 +15,9 @@
 A test may be left out only if an earlier run has passed it with exactly the same input: its own code, and all files
 that it depends on (KINDS and TESTS below). The report then says "not tested, unchanged since run NUMBER".
 A few tests run every time.
+
+A long test has parts, which run side by side: "way_back.2" is the second one of way_back. Each has a share of its cases (Suite.case() in
+tests.py). It has passed only if every part has passed and every case was tried. One that is missing makes it red.
 """
 import ast
 import concurrent.futures
@@ -42,7 +47,7 @@ KINDS = [
     ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.git(ignore|attributes)$|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
-    ("runner", r"\.github/(workflows/(image|long)\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
+    ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
     ("none", r"\.github/(workflows|ISSUE|dependabot|browsers|keys)|\.github/scripts/(?!(deps|image|buildroot|kernel|kernel-source|rust|web)\.sh)"),
     ("tests.py", r"tests/tests\.py$"),  # each test by itself, see code_of()
     # Downloads: the signed part, its scripts and service, and their side of the web programs
@@ -63,15 +68,13 @@ KINDS = [
     ("board", r"rootfs/package/feather-tools/src/board\.c$|rootfs/overlay/etc/sv/board/"),
 ]
 
-# --- The tests: how long they take in seconds (24 Dec 2026), and what they depend on besides "base" ---
+# --- The tests: how long they take in seconds (24 Dec 2026), what they depend on besides "base", and in how many parts they run if it is more
+# than one. Then the seconds are those of the longest part ---
 # CORE runs every time. APART needs the images of older versions
 CORE = {"setup", "smb", "web_blank", "restart"}
 APART = {"from_four_new", "from_four_used", "update_between"}
 # These go through all steps from two foreign disks to a mirror themselves, and never begin with the prepared NAS
 FROM_SCRATCH = {"setup", "smb", "degraded"}
-# These wait in real time or do one thing very often. On try/ and in a pull request they get a run of their own (long.yml), which a new
-# push does not end. On main, in a release and for a fork they are in the same run as all others
-LONG = {"flash_setup", "flash_setup_cuts", "flash_later_cuts", "way_back", "fifteen_minutes", "idle", "idle_new", "many_files", "sleep"}
 TESTS = {
     "no_disks": (125, "boot settings network web start"),
     "built_in_key": (43, "settings"),
@@ -80,13 +83,13 @@ TESTS = {
     "boot_tools": (180, "boot"),
     "unconfirmed": (618, "boot settings web start board"),
     "first_button": (315, "boot settings web start board network"),
-    "restart_twice": (657, "boot settings watch start"),
+    "restart_twice": (320, "boot settings watch start", 3),
     "second_copy": (249, "boot disks settings start update"),
     "exchanged_disk": (240, "boot disks settings"),
     "copy_and_setup": (290, "boot disks settings"),
     "crash_report": (277, "boot web start"),
     "fifteen_minutes": (998, "boot start board"),
-    "way_back": (2061, "boot watch settings start update network"),
+    "way_back": (1900, "boot watch settings start update network", 4),
     "install_one": (600, "boot disks settings shares web start update board"),
     "install_unequal": (600, "boot disks settings shares web start update board"),
     "install_again": (900, "boot disks settings shares web start board installer"),
@@ -95,7 +98,7 @@ TESTS = {
     "bin_days": (150, "disks settings shares web files"),
     "page_cut": (760, "disks settings shares web files"),
     "web_qnap": (210, "disks settings shares web files"),
-    "many_files": (1253, "shares files"),
+    "many_files": (2000, "shares files", 2),
     "folder_rules": (252, "shares settings web files usb"),
     "rules_cut": (446, "shares settings web files"),
     "accounts": (156, "shares settings web files"),
@@ -122,21 +125,21 @@ TESTS = {
     "replace": (400, "disks watch web board"),
     "replace_beside_spot": (450, "boot disks watch"),
     "loose_and_quiet": (300, "disks watch"),
-    "replace_cut": (900, "boot disks watch"),
-    "replace_cut_spot": (1000, "boot disks watch"),
-    "back_cut": (1500, "boot disks watch"),
-    "setup_cut": (700, "boot disks watch"),
+    "replace_cut": (560, "boot disks watch", 2),
+    "replace_cut_spot": (600, "boot disks watch", 2),
+    "back_cut": (460, "boot disks watch", 4),
+    "setup_cut": (430, "boot disks watch", 2),
     "lost_list": (350, "boot disks watch"),
     "late_disk": (289, "disks settings web"),
     "extra_disk": (264, "disks web"),
-    "foreign_settings": (637, "boot disks settings network web"),
+    "foreign_settings": (300, "boot disks settings network web", 4),
     "old_mark": (700, "boot disks settings web"),
     "copy_broken_off": (500, "boot disks settings"),
     "late_area": (300, "boot disks settings"),
-    "unclear_disk": (560, "disks settings web"),
+    "unclear_disk": (360, "disks settings web", 3),
     "two_pairs": (330, "disks settings"),
-    "separate_again": (700, "boot disks settings web"),
-    "tried_disk": (900, "boot disks settings web"),
+    "separate_again": (400, "boot disks settings web", 3),
+    "tried_disk": (620, "boot disks settings web", 2),
     "settings_everywhere": (1000, "boot disks settings network web"),
     "moved_disks": (274, "boot disks settings network web shares"),
     "no_address": (296, "boot settings network web"),
@@ -156,7 +159,7 @@ TESTS = {
     "flash_setup": (1500, "boot disks settings start web"),
     "flash_broken": (900, "boot disks settings start web"),
     "flash_setup_cuts": (1200, "boot disks settings start"),
-    "flash_later_cuts": (1300, "boot disks settings start"),
+    "flash_later_cuts": (1300, "boot disks settings start", 2),
     "from_four_new": (400, "boot disks settings update shares web files network start"),
     "from_four_used": (660, "boot disks settings update shares web files network start"),
     "board": (258, "board web"),
@@ -169,13 +172,13 @@ TESTS = {
     "silent_disk": (515, "disks watch board web"),
     "sleep": (436, "disks watch board web"),
     "nightly": (269, "disks watch board web settings update"),
-    "mute_from_start": (900, "boot disks watch board start settings"),
+    "mute_from_start": (480, "boot disks watch board start settings", 2),
     "refusing_disk": (656, "disks watch board web shares"),
     "refusing_journal": (116, "disks watch shares"),
     "refusing_stretch": (520, "disks watch board web shares settings"),
     "unreadable_spot": (304, "disks watch shares"),
     "refusing_stripe": (151, "disks watch shares"),
-    "bad_spots": (700, "disks watch shares"),
+    "bad_spots": (650, "disks watch shares", 2),
     "hung_server": (185, "watch shares board web"),
     "dead_services": (456, "watch shares board web files"),
     "only_reading": (594, "boot disks watch board web files shares settings"),
@@ -183,13 +186,13 @@ TESTS = {
     "filling_stopped": (700, "boot disks watch settings shares"),
     "third_disk": (836, "boot disks watch settings shares"),
     "parted_disk": (539, "boot disks watch settings shares"),
-    "partner_notes": (1400, "boot disks watch settings"),
+    "partner_notes": (520, "boot disks watch settings", 4),
     "dying_disk": (700, "boot disks watch settings shares"),
     "unreadable_alone": (1050, "boot disks watch settings shares"),
     "refused_once": (500, "boot disks watch settings shares"),
-    "only_on_partner": (1500, "boot disks watch settings shares"),
-    "only_on_partner_cut": (1250, "boot disks watch settings shares"),
-    "weak_source_loose": (1100, "boot disks watch settings shares"),
+    "only_on_partner": (600, "boot disks watch settings shares", 3),
+    "only_on_partner_cut": (520, "boot disks watch settings shares", 3),
+    "weak_source_loose": (600, "boot disks watch settings shares", 2),
     "weak_source_twice": (900, "boot disks watch settings shares"),
     "weak_source_ended": (450, "boot disks watch settings shares"),
     "weak_source_notes": (500, "boot disks watch settings shares"),
@@ -197,18 +200,18 @@ TESTS = {
     "weak_source_restart": (500, "boot disks watch settings shares"),
     "weak_source_third": (900, "boot disks watch settings shares"),
     "swapped": (400, "disks web"),
-    "not_read_at_once": (900, "boot disks watch"),
+    "not_read_at_once": (560, "boot disks watch", 2),
     "much_missed": (350, "disks watch web settings"),
-    "weak_source_cut": (1300, "boot disks watch settings shares"),
+    "weak_source_cut": (520, "boot disks watch settings shares", 3),
     "both_keep": (600, "boot disks watch settings shares"),
-    "both_refuse": (1250, "boot disks watch settings shares"),
-    "torn_on_both": (1900, "boot disks watch settings shares"),
+    "both_refuse": (420, "boot disks watch settings shares", 4),
+    "torn_on_both": (500, "boot disks watch settings shares", 4),
     "cut_one_missing": (400, "boot disks settings shares"),
     "cut_filling": (600, "boot disks settings shares"),
-    "single_to_mirror": (500, "disks watch settings"),
+    "single_to_mirror": (560, "disks watch settings", 3),
     "vanished": (98, "disks watch shares"),
     "vanished_apart": (150, "disks watch settings shares"),
-    "failed_disk": (664, "disks settings watch web installer"),
+    "failed_disk": (480, "disks settings watch web installer", 3),
     "begin_bad_disk": (369, "disks settings watch installer"),
     "bay_names": (420, "disks watch web settings"),
     "good_disk_pulled": (486, "disks watch web shares"),
@@ -224,7 +227,7 @@ TESTS = {
     "clock_ahead": (550, "boot disks watch settings start"),
     "failed_alone": (463, "disks watch web shares"),
     "separate_pulled": (127, "disks watch shares"),
-    "separate_dying": (900, "disks watch board settings"),
+    "separate_dying": (500, "disks watch board settings", 3),
     "same_on_both": (160, "disks watch shares"),
     "watch_logic": (8, "watch disks"),
     "no_dhcp": (64, "network"),
@@ -246,7 +249,7 @@ TESTS = {
     "usb_silent": (700, "usb disks board web"),
     "usb_doubt": (500, "usb disks board web"),
     "usb_cards": (300, "usb disks board web"),
-    "usb_damaged": (900, "usb disks board web"),
+    "usb_damaged": (400, "usb disks board web", 3),
     "usb_two": (500, "usb disks board web"),
     "usb_around": (700, "usb disks board web"),
     "usb_parts": (400, "usb disks board web"),
@@ -260,6 +263,18 @@ TESTS = {
     "idle": (800, "disks watch board settings start network"),
     "idle_new": (800, "disks watch board settings start network"),
 }
+
+
+def units(name):
+    """What runs by itself: the test, or its parts"""
+    many = TESTS[name][2] if len(TESTS.get(name, ())) > 2 else 1
+    return [name] if many == 1 else [f"{name}.{i + 1}" for i in range(many)]
+
+
+def test_of(unit):
+    return unit.split(".")[0]
+
+
 # So many emulators run on one computer with 4 processors. Measured on 24 Dec 2026, a start and the way to a finished mirror:
 # one emulator 60 and 115 s, four 59 and 132 s. GitHub also has older computers, where three need 62 and 190 s
 LANES = 4
@@ -276,8 +291,9 @@ def lanes():
         return LANES
 
 
-AIM = 420  # so long each lane should take. Less makes no run faster as long as single tests take longer
-MOST = 20  # computers. The account may have 40 at the same time, for all runs together
+AIM = 360  # seconds that each lane should take. Fewer computers are taken if that is enough
+MOST = 34  # computers at most. The account may have 40 at the same time, and CI and the browsers need some of them
+WAIT = 100  # seconds until the prepared NAS is there and a computer that begins with it can begin
 LIMIT = 50  # minutes for one test, and for idle also its waiting. A test that takes longer hangs, and says where
 
 
@@ -303,9 +319,9 @@ def functions(text=None):
         for d in getattr(node, "decorator_list", []):
             if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "test":
                 tests[node.name] = ast.literal_eval(d.args[0])
-                source = ast.get_source_segment(text, d) + source
+                source = ast.get_source_segment(text, d) + "\n" + source
         for name in names:
-            parts[name] = (parts.get(name, ("", set()))[0] + source, parts.get(name, ("", set()))[1] | uses)
+            parts[name] = (parts.get(name, ("", set()))[0] + source + "\n", parts.get(name, ("", set()))[1] | uses)
         if not names:
             rest.append(source)
     if len(tests) != len(re.findall(r"^@test\(", text, re.M)):
@@ -327,6 +343,11 @@ def code_of(name, parts):
     return "\n".join(seen[n] for n in sorted(seen))
 
 
+def from_mirror(name, parts):
+    """Does it go on with a NAS that has a mirror and an account? Then it can begin with the prepared one"""
+    return name not in FROM_SCRATCH and "mirror" in {n.attr for n in ast.walk(ast.parse(code_of(name, parts))) if isinstance(n, ast.Attribute)}
+
+
 def kind(path):
     return next((k for k, pattern in KINDS if re.match(pattern, path)), "base")
 
@@ -339,7 +360,7 @@ def keys():
         about, path = line.split("\t", 1)
         files.setdefault(kind(path), []).append(f"{about} {path}")
     # The container has the emulator and the tools of the tests
-    boxes = sorted({box for name in ("image", "long") for box in re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, f".github/workflows/{name}.yml"), encoding="utf-8").read())})
+    boxes = sorted(set(re.findall(r"debian:\S+@sha256:\w+", open(os.path.join(REPO, ".github/workflows/image.yml"), encoding="utf-8").read())))
     # What starts and judges the tests, in tests.py: main() and all that it uses. The names of tests in there are only names
     runner = code_of("main", {n: part for n, part in parts.items() if n not in tests})
     if "def main(" not in runner:
@@ -376,12 +397,14 @@ def same_image(commit, answers={}):
 
 # --- Which tests run, and where ---
 
-def seconds(name, known):
-    t = [r["seconds"] for r in known.get(name, []) if r.get("seconds")]
-    return t[0] if t else TESTS.get(name, (400, ""))[0]
+def seconds(unit, known):
+    """The longest of the last three times, if it was divided like now. Else what the table says"""
+    name = test_of(unit)
+    t = [r["parts"].get(unit) if r.get("parts") else r.get("seconds") if unit == name else None for r in known.get(name, [])]
+    return max([x for x in t if x][:3], default=0) or TESTS.get(name, (400, ""))[0]
 
 
-def ranks(names):
+def ranks(todo):
     """Which come first, so that what is red shows early: 0 what was red the last time on this branch, 1 what has other code than on main, 2 the rest"""
     red = set(os.environ.get("RED_BEFORE", "").split())
     now, old = functions()[0], None
@@ -389,7 +412,34 @@ def ranks(names):
         old = functions(git("show", "origin/main:tests/tests.py"))[0]
     except (subprocess.CalledProcessError, SyntaxError, SystemExit) as e:
         print(f"      what main has cannot be read: {e}", file=sys.stderr)
-    return {n: 0 if n in red else 1 if old and code_of(n, now) != code_of(n, old) else 2 for n in names}
+    other = {n for n in map(test_of, todo) if old and code_of(n, now) != code_of(n, old)}
+    return {u: 0 if {u, test_of(u)} & red else 1 if test_of(u) in other else 2 for u in todo}
+
+
+def share(todo, count, p):
+    """What may be red first, then the longest, each to the computer that has least to do -> [[seconds, units], ...]"""
+    load = [[0, []] for _ in range(count)]
+    for u in sorted(todo, key=lambda u: (p["rank"][u], -p["seconds"][u])):
+        least = min(load, key=lambda x: x[0])
+        least[0] += p["seconds"][u]
+        least[1].append(u)
+    return load
+
+
+def takes(load, p):
+    """Seconds until the last one of these computers has ended, if every test could be divided"""
+    return max((total / LANES for total, _ in load), default=0)
+
+
+def spread(now, later, p):
+    """Two kinds of computers: some begin as soon as the image is there, the others with the prepared NAS, WAIT seconds later. As few as are enough -> their loads"""
+    many = range(MOST + 1)
+    one, two = ([takes(share(todo, n, p), p) if n else 1e9 * bool(todo) for n in many] for todo in (now, later))
+    best = {n: min((max(one[k], WAIT + two[n - k] if later else 0), k) for k in range(n + 1)) for n in many}
+    enough = max(AIM, 1.03 * best[MOST][0])
+    n = next(n for n in many if best[n][0] <= enough)
+    k = best[n][1]
+    return share(now, k, p), share(later, n - k, p), best[n][0]
 
 
 def when(r):
@@ -423,51 +473,44 @@ def plan(out, sources):
             p["unchanged"][name] = before
         else:
             chosen.append(name)
-    # name -> the run that does it now, or nothing if it has to be started
-    p["long"] = {}
-    if not everything and os.environ.get("LONG_APART") == "true":
-        now = {tuple(x.split(":", 2)[:2]): x.split(":", 2)[2] for x in os.environ.get("LONG_RUNNING", "").split()}
-        p["long"] = {n: now.get((n, want[n][:8]), "") for n in chosen if n in LONG}
-        chosen = [n for n in chosen if n not in LONG]
-    p["apart"] = [n for n in chosen if n in APART]
-    # These wait for the part "torrents", which takes long when it has changed. All others do not
-    p["torrents"] = [n for n in chosen if p["needs"].get(n) == "TORRENTS_IMAGE"]
-    p["seconds"] = {n: seconds(n, known) for n in [*chosen, *p["long"]]}
-    p["rank"] = ranks([*chosen, *p["long"]])
-    mine = sorted((n for n in chosen if n not in APART and n not in p["torrents"]), key=lambda n: (p["rank"][n], -p["seconds"][n]))
-    # What may be red first (see ranks), then the longest, each to the computer that has least to do. Making the prepared NAS takes one lane 150 s
-    total = sum(p["seconds"][n] for n in mine)
-    count = max(1, min(MOST, -(-total // (AIM * LANES)))) if mine else 0
-    load = [[150.0, []] for _ in range(count)]
-    for n in mine:
-        least = min(load, key=lambda x: x[0])
-        least[0] += p["seconds"][n]
-        least[1].append(n)
-    p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(load)}
+    p["units"] = {n: units(n) for n in chosen}
+    todo = [u for n in chosen for u in p["units"][n]]
+    p["seconds"] = {u: seconds(u, known) for u in todo}
+    p["rank"] = ranks(todo)
+    # Two kinds need something that is made at the same time as the image, and takes long when it has changed. All others do not wait for that
+    p["apart"] = [u for u in todo if test_of(u) in APART]
+    parts_ = [u for u in todo if p["needs"].get(test_of(u)) == "TORRENTS_IMAGE"]
+    rest = [u for u in todo if u not in p["apart"] and u not in parts_]
+    functions_ = functions()[0]
+    later = [u for u in rest if from_mirror(test_of(u), functions_)]
+    first, second, took = spread([u for u in rest if u not in later], later, p)
+    third = share(parts_, next(n for n in range(1, 5) if n == 4 or takes(share(parts_, n, p), p) <= max(AIM, took)), p) if parts_ else []
+    p["jobs"] = {f"{i + 1}": x[1] for i, x in enumerate(first + second + third)}
+    of = lambda begin, load: json.dumps([f"{begin + i + 1}" for i in range(len(load))])
     with open(out, "w", encoding="utf-8") as f:
         json.dump(p, f, indent=1)
-    print(f"{len(tests)} tests: {len(chosen)} run on {count} computers{', one for the older versions' if p['apart'] else ''}{', one for the downloads' if p['torrents'] else ''}, {len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged" + (f", {len(p['long'])} long ones in a run of their own" if p["long"] else ""))
-    for name, url in p["long"].items():
-        print(f"  long       {name}" + (f", runs already: {url}" if url else ""))
-    for name in chosen:
-        print(f"  run        {name}" + (", first: " + ("red the last time", "other code than on main")[p["rank"][name]] if p["rank"][name] < 2 else ""))
+    print(f"{len(tests)} tests: {len(chosen)} run, in {len(todo)} parts on {len(p['jobs'])} computers{' and one for the older versions' if p['apart'] else ''}, "
+          f"{len(p['same'])} passed with the same image, {len(p['unchanged'])} unchanged. They need about {max(took, *p['seconds'].values(), 0) / 60:.0f} minutes")
+    for u in todo:
+        print(f"  run        {u}, {p['seconds'][u]} s" + (", first: " + ("red the last time", "other code than on main")[p["rank"][u]] if p["rank"][u] < 2 else ""))
     for name, r in p["unchanged"].items():
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(list(p['jobs']))}\napart={'true' if p['apart'] else 'false'}\ntorrents={'true' if p['torrents'] else 'false'}\nany={'true' if chosen else 'false'}\nlong={'true' if p['long'] else 'false'}\nwaits={'true' if any(p['long'].values()) else 'false'}\n")
+            f.write(f"jobs={of(0, first)}\nmirror={of(len(first), second)}\ntorrents={of(len(first) + len(second), third)}\napart={'true' if p['apart'] else 'false'}\n"
+                    f"prepared={'true' if second or third else 'false'}\nany={'true' if chosen else 'false'}\n")
 
 
 # --- One computer: several tests at the same time, each with a program and a folder of its own ---
 
 def some(image, work, out, wanted):
     tests = functions()[1]
-    names = list(tests) if wanted == ["all"] else wanted
-    wrong = set(names) - set(tests)
+    todo = [u for n in (tests if wanted == ["all"] else wanted) for u in ([n] if "." in n else units(n))]
+    wrong = {u for u in todo if test_of(u) not in tests or u not in (test_of(u), *units(test_of(u)))}
     if wrong:
         sys.exit(f"no such test: {', '.join(sorted(wrong))}. There are: {' '.join(tests)}")
-    run({"jobs": {"tests": names}, "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i},
-         "seconds": {n: seconds(n, {}) for n in names}}, "tests", image, work, out)
+    run({"jobs": {"tests": todo}, "titles": {n: t for n, (t, _) in tests.items()}, "needs": {n: i for n, (_, i) in tests.items() if i},
+         "seconds": {u: seconds(u, {}) for u in todo}}, "tests", image, work, out)
 
 
 def run(p, job, image, work, out):
@@ -475,7 +518,7 @@ def run(p, job, image, work, out):
         with open(p, encoding="utf-8") as f:
             p = json.load(f)
     image, work, out = os.path.abspath(image), os.path.abspath(work), os.path.abspath(out)
-    names = p[job] if job in ("apart", "torrents") else os.environ["TESTS"].split() if job == "long" else p["jobs"][job]
+    names = p["apart"] if job == "apart" else p["jobs"][job]
     out, width = os.path.join(out, job), lanes()
     print(f"{len(names)} tests, {width} at a time", flush=True)
     os.makedirs(out, exist_ok=True)
@@ -483,9 +526,11 @@ def run(p, job, image, work, out):
     if not os.path.exists(os.path.join(work, "id")):  # without the one of the image, every test brings its own in with the settings
         os.makedirs(work, exist_ok=True)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(work, "id")], check=True)
-    prepared = os.path.join(work, "prepared")
+    # Another computer of this run may have made it already
+    given = os.environ.get("PREPARED", "")
+    prepared = given if os.path.isfile(os.path.join(given, "know.json")) else os.path.join(work, "prepared")
     uses = functions()[0]
-    from_mirror = [n for n in names if n not in FROM_SCRATCH and n not in APART and "mirror" in ast_attributes(uses[n][0])]
+    with_mirror = [n for n in names if from_mirror(test_of(n), uses)]
     ready = threading.Event()
     lock = threading.Lock()
     if p.get("everything") == "release":
@@ -520,7 +565,7 @@ def run(p, job, image, work, out):
         return code, open(log, encoding="utf-8", errors="replace").read()
 
     def prepare():
-        if not from_mirror:
+        if not with_mirror or prepared == given:
             return
         t = time.time()
         shutil.rmtree(prepared, ignore_errors=True)
@@ -533,15 +578,18 @@ def run(p, job, image, work, out):
 
     def one(name):
         more = []
-        if name in from_mirror:
+        if name in with_mirror:
             ready.wait()
             more = ["--prepared", prepared] if os.path.isdir(prepared) else []
+        test, _, part = name.partition(".")
+        if part:
+            more += ["--part", f"{part}/{len(units(test))}"]
         result = os.path.join(out, name + ".json")
         t = time.time()
-        code, text = program(name, "--only", f"^{name}$", "--results", result, *more, minutes=LIMIT + (int(os.environ.get("IDLE_MINUTES", "30")) if name.startswith("idle") else 0))
+        code, text = program(name, "--only", f"^{test}$", "--results", result, *more, minutes=LIMIT + (int(os.environ.get("IDLE_MINUTES", "30")) if name.startswith("idle") else 0))
         if not os.path.exists(result) or not json.load(open(result, encoding="utf-8")):
             with open(result, "w", encoding="utf-8") as f:
-                json.dump([{"name": name, "title": p["titles"][name], "ok": False, "why": f"stopped after {(time.time() - t) / 60:.0f} minutes: {text[-500:]}", "seconds": round(time.time() - t), "notes": []}], f)
+                json.dump([{"name": test, "title": p["titles"][test], "ok": False, "why": f"stopped after {(time.time() - t) / 60:.0f} minutes: {text[-500:]}", "seconds": round(time.time() - t), "notes": [], "part": f"{part or 1}/{len(units(test)) if part else 1}", "cases": [], "tried": []}], f)
         d = os.path.join(work, "lane-" + name)
         for path in glob.glob(d + "/**/*.log", recursive=True):
             if os.path.getsize(path) < 4 << 20:
@@ -550,15 +598,15 @@ def run(p, job, image, work, out):
                 shutil.copy(path, to)
         shutil.rmtree(d, ignore_errors=True)
         r = json.load(open(result, encoding="utf-8"))[0]
-        say(text.rstrip())
-        status.result(r)
+        say((f"part {part}: " if part else "") + text.rstrip())
+        status.result({**r, "name": name})
         return r["ok"]
 
-    missing = [n for n in names if p["needs"].get(n) and not os.environ.get(p["needs"][n])]
+    missing = [n for n in names if p["needs"].get(test_of(n)) and not os.environ.get(p["needs"][test_of(n)])]
     names = [n for n in names if n not in missing]
     names.sort(key=lambda n: (p.get("rank", {}).get(n, 2), -p["seconds"][n]))
-    first = [n for n in names if n not in from_mirror]
     # The prepared NAS and what needs none begin at once. Then what may be red, the long ones, the short ones last
+    first = [n for n in names if n not in with_mirror] if prepared != given else []
     with concurrent.futures.ThreadPoolExecutor(width) as pool:
         making = pool.submit(prepare)
         making.add_done_callback(lambda _: ready.set())  # also if it ended with an error: nobody waits for it for ever
@@ -573,25 +621,51 @@ def run(p, job, image, work, out):
     sys.exit(not all(good))
 
 
-def ast_attributes(source):
-    return {n.attr for n in ast.walk(ast.parse(source[source.index("def "):])) if isinstance(n, ast.Attribute)}
+def prepare(image, work, to):
+    """For all computers of a run"""
+    work = os.path.abspath(work)
+    sys.exit(subprocess.run([sys.executable, "-u", CODE, os.path.abspath(image), "--work", work, "--prepare", os.path.abspath(to)]).returncode)
 
 
 # --- One report ---
 
+def whole(p, name, rows):
+    """One result of all parts of a test, or None if there is none. rows: unit -> its result. No part may be missing, and no case"""
+    want = p["units"][name]
+    if want == [name] or not rows:
+        return rows.get(name)
+    have = [rows[u] for u in want if u in rows]
+    missing = [u for u in want if u not in rows]
+    wrong = [f"part {r['part']}: {r['why']}" for r in have if not r["ok"]]
+    if not wrong and not missing:
+        cases, tried = have[0]["cases"], [c for r in have for c in r["tried"]]
+        if any(r["cases"] != cases for r in have):
+            wrong = [f"its parts do not know the same cases: {[r['cases'] for r in have]}"]
+        elif sorted(tried) != sorted(cases) or not cases:
+            wrong = [f"not every case was tried exactly once: {tried} of {cases}"]
+    notes = [x for r in have for x in r["notes"]] + [[f"{p['titles'][name]}: cases, in {len(want)} parts", ", ".join(have[0]["cases"])]]
+    return {"name": name, "title": p["titles"][name], "ok": not wrong and not missing, "why": "; ".join(wrong) or f"no result of {', '.join(missing)}", "red": bool(wrong),
+            "seconds": sum(r["seconds"] for r in have), "notes": notes, "parts": {u: rows[u]["seconds"] for u in want if u in rows}}
+
+
 def results(p, folder, results_file):
     """All results that came, and for the next runs a file with what has passed and what was red. A test that skips something has not passed"""
-    done, passed, failed = {}, dict(p["known"]), dict(p["failed"])
+    came, passed, failed = {}, dict(p["known"]), dict(p["failed"])
     for path in glob.glob(os.path.join(folder, "*", "*.json")):
         try:
             with open(path, encoding="utf-8") as f:
-                done.update({r["name"]: r for r in json.load(f)})
+                for r in json.load(f):
+                    part, many = r["part"].split("/")
+                    came.setdefault(r["name"], {})[r["name"] if many == "1" else f"{r['name']}.{part}"] = r
         except ValueError as e:  # half a file, from a run that was ended
             print(f"{path}: {e}", file=sys.stderr)
+    done = {n: r for n, r in ((n, whole(p, n, rows)) for n, rows in came.items()) if r}
     for name, r in done.items():
-        row = {"key": p["keys"][name], "run": os.environ.get("GITHUB_RUN_ID", p["run"]), "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", 1)), "commit": p["commit"], "seconds": r["seconds"]}
+        row = {"key": p["keys"][name], "run": os.environ.get("GITHUB_RUN_ID", p["run"]), "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", 1)), "commit": p["commit"], "seconds": r["seconds"],
+               **({"parts": r["parts"]} if "parts" in r else {})}
         if not r["ok"]:
-            failed[name] = [row, *failed.get(name, [])][:4]
+            if r.get("red", True):  # else a part is missing, because the run was ended: that says nothing about the test
+                failed[name] = [row, *failed.get(name, [])][:4]
         elif not any("SKIPPED" in str(v) for _, v in r["notes"]):
             passed[name] = [row, *passed.get(name, [])][:4]
     with open(results_file, "w", encoding="utf-8") as f:
@@ -600,7 +674,7 @@ def results(p, folder, results_file):
 
 
 def keep(plan_file, folder, results_file):
-    """For a run of long tests and for one that was ended early: only the results, there is no report"""
+    """For a run that was ended early: only the results, there is no report"""
     with open(plan_file, encoding="utf-8") as f:
         p = json.load(f)
     done = results(p, folder, results_file)
@@ -616,7 +690,7 @@ def report(plan_file, folder, report_file, results_file):
         return str(x).replace("|", "\\|").replace("\n", " / ")
 
     link = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', 'Andre-cmd-rgb/feathernas')}/actions/runs/"
-    failed, untested, unchanged, ok, still, notes = [], [], [], [], [], []
+    failed, untested, unchanged, ok, notes = [], [], [], [], []
     for name, title in p["titles"].items():
         t = cell(title)
         r = done.get(name)
@@ -628,19 +702,23 @@ def report(plan_file, folder, report_file, results_file):
                     print(f"::warning title=Not hit: {title}::{k}: {v}")
             if not r["ok"]:
                 failed.append(f"| {t} | **FAILED** {cell(r['why'])[:600]} | {r['seconds']} s |")  # its status came from the computer that ran it
+                for u in p["units"][name] if "parts" in r else ():
+                    if u not in r["parts"]:
+                        status.red(u, "did not finish, no result came")
+                if "parts" in r and len(r["parts"]) == len(p["units"][name]) and "cases" in r["why"]:
+                    status.red(name, r["why"])
             elif skipped:  # a test that skips something says so in its notes. That is no pass either
                 untested.append(f"| {t} | **not tested**, {cell(skipped[0])} | |")
             else:
-                ok.append(f"| {t} | ok | {r['seconds']} s |")
+                ok.append(f"| {t} | ok{', all cases, in ' + str(len(r['parts'])) + ' parts' if 'parts' in r else ''} | {r['seconds']} s |")
         elif name in p["same"]:
             s = p["same"][name]
-            status.passed(name)
+            for u in {name, *units(name)}:
+                status.passed(u)
             ok.append(f"| {t} | ok, in [run {s['run']}]({link}{s['run']}) with the same image | {s['seconds']} s |")
         elif name in p["unchanged"]:
             s = p["unchanged"][name]
             unchanged.append(f"| {t} | not tested, unchanged since [run {s['run']}]({link}{s['run']}) | |")
-        elif name in p["long"] and (p["long"][name] or os.environ.get("LONG_URL")):
-            still.append(f"| {t} | **still running** in [a run of its own]({p['long'][name] or os.environ['LONG_URL']}) | |")
         elif name in p["needs"]:
             untested.append(f"| {t} | **not tested**, needs a second image ({p['needs'][name]}) | |")
         else:
@@ -650,13 +728,12 @@ def report(plan_file, folder, report_file, results_file):
     result += f", {len(failed)} failed" if failed else ""
     result += f", {len(untested)} not tested" if untested else ""
     result += f", {len(unchanged)} not tested because nothing changed for them" if unchanged else ""
-    result += f", **{len(still)} long ones still running**: {os.environ.get('LONG_URL') or next(iter(p['long'].values()))}" if still else ""
     image = os.environ.get("IMAGE_NAME", "")
     of = p["commit"][:7] if p.get("head") in ("", None, p["commit"]) else f"{p['head'][:7]} merged into main"
     out = ["# Emulator test report", "", f"Image: `{image}`, commit {of}  ", f"Date: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC  ", f"Result: {result}", "",
            "QEMU `versatilepb` (ARM926, 256 MB). **Times and memory are emulator numbers.** They say nothing about the",
            "speed of the NAS. Board chips (Marvell SATA, network, crypto, clock, real fan) are not emulated.", "",
-           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *still, *ok, *unchanged, "",
+           "| Test | Result | Time |", "|---|---|---|", *failed, *untested, *ok, *unchanged, "",
            "## Measured along the way", "", "| What | Value |", "|---|---|", *(f"| {cell(k)} | {cell(v)} |" for k, v in notes)]
     sizes = next(iter(glob.glob(os.path.join(os.path.dirname(report_file), "sizes.txt"))), None)
     if sizes:
@@ -669,7 +746,7 @@ def report(plan_file, folder, report_file, results_file):
 
 def check():
     tests = set(functions()[1])
-    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH | LONG) - tests)]
+    wrong = [f"{n} is not in the table" for n in sorted(tests - set(TESTS))] + [f"{n} is in the table, but not in tests.py" for n in sorted((set(TESTS) | CORE | APART | FROM_SCRATCH) - tests)]
     print("\n".join(wrong) or f"{len(tests)} tests, all in the table")
     sys.exit(bool(wrong))
 
@@ -682,6 +759,8 @@ if __name__ == "__main__":
         run(*args)
     elif what == "some" and len(args) > 3:
         some(*args[:3], args[3:])
+    elif what == "prepare" and len(args) == 3:
+        prepare(*args)
     elif what == "report" and len(args) == 4:
         report(*args)
     elif what == "keep" and len(args) == 3:
