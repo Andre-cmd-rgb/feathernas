@@ -3969,54 +3969,56 @@ def downloads_cut(s):
         w.until(lambda: not n.ssh("pidof transmission-daemon"), 60, "switched off")
 
     # Its first note about a download may be empty after a power cut. What was loaded before is still there
-    note_ = world.add(Torrent("Empty note.bin", 30_000_000))
-    world.speed, world.limit = 2_000_000, 21_000_000
-    w.upload(note_)
-    w.until(lambda: w.loaded(note_) > 50, 200, "it does not load")
-    off()
-    there = world.sent / len(note_.data)
-    check(0.5 <= there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
-    n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
-    before, world.speed, world.limit = world.sent, 0, None
-    w.ok(do="on")
-    # As on a slow computer: Transmission runs for a while before featherd looks at it. Nothing may be loaded in that time
-    n.sh("kill -STOP $(pidof featherd)")
-    began = n.wait(lambda: n.ssh("pidof transmission-daemon"), 90, 1)
-    time.sleep(15)
-    early = world.sent - before
-    n.sh("kill -CONT $(pidof featherd)")
-    check(began and not early, f"{early} bytes were loaded before anybody looked at what is there")
-    w.until(lambda: w.one(note_)["state"] == "shared", 300, "it does not go on with an empty note")
-    again = (world.sent - before) / len(note_.data)
-    check(again < 1.1 - there, f"{again:.0%} was loaded, although {there:.0%} was there")
-    w.same(note_, "/srv/data/Downloads")
-    note("After a power cut with an empty note", f"{there:.0%} was there, {again:.0%} was loaded")
+    if s.case("an empty note"):
+        note_ = world.add(Torrent("Empty note.bin", 30_000_000))
+        world.speed, world.limit = 2_000_000, 21_000_000
+        w.upload(note_)
+        w.until(lambda: w.loaded(note_) > 50, 200, "it does not load")
+        off()
+        there = world.sent / len(note_.data)
+        check(0.5 <= there < 0.95, f"{there:.0%} was loaded before the power cut, this proves nothing")
+        n.sh(f": > {home}/state/resume/{note_.id}.resume; echo yes > {home}/running; sync")
+        before, world.speed, world.limit = world.sent, 0, None
+        w.ok(do="on")
+        # As on a slow computer: Transmission runs for a while before featherd looks at it. Nothing may be loaded in that time
+        n.sh("kill -STOP $(pidof featherd)")
+        began = n.wait(lambda: n.ssh("pidof transmission-daemon"), 90, 1)
+        time.sleep(15)
+        early = world.sent - before
+        n.sh("kill -CONT $(pidof featherd)")
+        check(began and not early, f"{early} bytes were loaded before anybody looked at what is there")
+        w.until(lambda: w.one(note_)["state"] == "shared", 300, "it does not go on with an empty note")
+        again = (world.sent - before) / len(note_.data)
+        check(again < 1.1 - there, f"{again:.0%} was loaded, although {there:.0%} was there")
+        w.same(note_, "/srv/data/Downloads")
+        note("After a power cut with an empty note", f"{there:.0%} was there, {again:.0%} was loaded")
 
     # A check that does not come to its end is still due after the next start, however clean the end in between was
-    t = world.add(Torrent("Long check.bin", 200_000_000))
-    world.speed, world.limit = 8_000_000, world.sent + 140_000_000
-    w.upload(t)
-    w.until(lambda: w.loaded(t) > 60, 400, "it does not load")
-    n.sh("sync")
-    n.kill()
-    w.start()
-    check(n.wait(lambda: w.one(t)["state"] == "checking", 120, 0.3), f"no check after the power cut: {w.one(t)}")
-    off()
-    check('"check":true' in n.sh(f"cat {home}/list") and n.sh(f"cat {home}/running") == "no", "the check was over too soon, or nobody knows of it")
-    # A block that has never reached the disk: zeros, and the file has its old time
-    done = n.sh(f"""cd {home}/files/{t.id}; f=$(ls); d=$(stat -c %Y "$f")
-        for i in $(seq 100 40 2900); do
-            [ "$(dd if="$f" bs=64k skip=$i count=1 2> /dev/null | tr -d '\\0' | head -c 1 | wc -c)" = 1 ] || continue
-            dd if=/dev/zero of="$f" bs=64k seek=$i count=1 conv=notrunc 2> /dev/null; touch -d "@$d" "$f"; echo "$i"; break
-        done; sync""")
-    check(done.isdigit(), f"no block to damage: {done!r}")
-    n.reboot()
-    w.start()
-    w.ok(do="on")
-    world.speed, world.limit = 0, None
-    w.until(lambda: w.one(t)["state"] == "shared", 600, "it does not end after a check that was interrupted")
-    w.same(t, "/srv/data/Downloads")
-    note("A damaged block, and a restart in the middle of the check", "found and loaded again")
+    if s.case("a check that does not come to its end"):
+        t = world.add(Torrent("Long check.bin", 200_000_000))
+        world.speed, world.limit = 8_000_000, world.sent + 140_000_000
+        w.upload(t)
+        w.until(lambda: w.loaded(t) > 60, 400, "it does not load")
+        n.sh("sync")
+        n.kill()
+        w.start()
+        check(n.wait(lambda: w.one(t)["state"] == "checking", 120, 0.3), f"no check after the power cut: {w.one(t)}")
+        off()
+        check('"check":true' in n.sh(f"cat {home}/list") and n.sh(f"cat {home}/running") == "no", "the check was over too soon, or nobody knows of it")
+        # A block that has never reached the disk: zeros, and the file has its old time
+        done = n.sh(f"""cd {home}/files/{t.id}; f=$(ls); d=$(stat -c %Y "$f")
+            for i in $(seq 100 40 2900); do
+                [ "$(dd if="$f" bs=64k skip=$i count=1 2> /dev/null | tr -d '\\0' | head -c 1 | wc -c)" = 1 ] || continue
+                dd if=/dev/zero of="$f" bs=64k seek=$i count=1 conv=notrunc 2> /dev/null; touch -d "@$d" "$f"; echo "$i"; break
+            done; sync""")
+        check(done.isdigit(), f"no block to damage: {done!r}")
+        n.reboot()
+        w.start()
+        w.ok(do="on")
+        world.speed, world.limit = 0, None
+        w.until(lambda: w.one(t)["state"] == "shared", 600, "it does not end after a check that was interrupted")
+        w.same(t, "/srv/data/Downloads")
+        note("A damaged block, and a restart in the middle of the check", "found and loaded again")
     w.end()
 
 
@@ -5123,71 +5125,73 @@ def settings_everywhere(s):
     numbers = lambda: [x[-1][0] if x else 0 for x in (n.flash_settings(), s.a.settings(), s.b.settings())]
 
     # The flash memory has none yet: they come from the disks, and it gets them
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state() == "keller\nloaded" and s.status()["state"] == "ok", f"from the disks: {state()} {s.status()}")
-    check(numbers()[0] > top and len(set(numbers())) == 1, f"not the same everywhere: {top} {numbers()}")
-    n.sh("echo one > /etc/feather/some-setting; " + KEEP)
-    n.kill()
-    # No disk at all
-    n.start(image=s.image, settings="flash")
-    s.up()
-    check(state() == "keller\nloaded" and phase() == "ready", f"without disks: {state()} {phase()}")
-    check(n.sh("cat /etc/feather/some-setting") == "one", "the last change is not in the flash memory")
-    n.sh("echo two > /etc/feather/some-setting; " + KEEP)
-    n.reboot()
-    # Now the flash memory has the newest, and the disks come back
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(n.sh("cat /etc/feather/some-setting") == "two" and s.status()["state"] == "ok", f"the disks came back: {s.status()}")
-    check(len(set(numbers())) == 1, f"the disks did not get them: {numbers()}")
-    n.kill()
-    # Both blocks in the flash memory are gone
-    n.seed_flash(b"")
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state() == "keller\nloaded" and len(set(numbers())) == 1, f"flash memory erased: {state()} {numbers()}")
-    n.reboot()
+    if s.case("from each place to the others"):
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state() == "keller\nloaded" and s.status()["state"] == "ok", f"from the disks: {state()} {s.status()}")
+        check(numbers()[0] > top and len(set(numbers())) == 1, f"not the same everywhere: {top} {numbers()}")
+        n.sh("echo one > /etc/feather/some-setting; " + KEEP)
+        n.kill()
+        # No disk at all
+        n.start(image=s.image, settings="flash")
+        s.up()
+        check(state() == "keller\nloaded" and phase() == "ready", f"without disks: {state()} {phase()}")
+        check(n.sh("cat /etc/feather/some-setting") == "one", "the last change is not in the flash memory")
+        n.sh("echo two > /etc/feather/some-setting; " + KEEP)
+        n.reboot()
+        # Now the flash memory has the newest, and the disks come back
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(n.sh("cat /etc/feather/some-setting") == "two" and s.status()["state"] == "ok", f"the disks came back: {s.status()}")
+        check(len(set(numbers())) == 1, f"the disks did not get them: {numbers()}")
+        n.kill()
+        # Both blocks in the flash memory are gone
+        n.seed_flash(b"")
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state() == "keller\nloaded" and len(set(numbers())) == 1, f"flash memory erased: {state()} {numbers()}")
+        n.reboot()
     # All settings are gone, everywhere. The files are not
-    n.seed_flash(b"")
-    a = emu.L["AREA_LBA"]
-    for d in (s.a, s.b):
-        d.write(a + emu.L["SETTINGS_0"], bytes(256 * 512))
-    before = area(s.a), area(s.b)
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state().endswith("\nlost") and phase() == "claim", f"everything lost: {state()} {phase()}")
-    check("Nothing is erased" in n.sh("cat /run/feather/alerts/settings-lost"), "message")
-    n.sh("echo x > /etc/feather/x; " + KEEP)
-    check(before == (area(s.a), area(s.b)) and n.flash_settings() == [], "something was stored before anybody said so")
-    n.reboot()
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state().endswith("\nlost"), f"the second start: {state()}")
-    d = json.loads(n.sh("/usr/lib/feather/disks list"))
-    check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
-    # A new login, and then the power fails before anybody has decided about the files
-    n.sh("printf 'robin:x' > /etc/feather/admin; " + KEEP)
-    check(n.sh("cat /run/feather/settings; ls /run/feather/alerts") == "new", "the new login was not stored")
-    n.kill()
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    hello = Browser(n).ask("/api/hello")[1]
-    check(state().endswith("\nloaded") and (hello["phase"], hello["lost"] != "") == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
-    n.sh("/usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
-    check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
-    n.reboot()
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts; ls /run/feather/settings.lost 2> /dev/null || true") == "", f"after that: {state()} {s.status()}")
-    # A clean start on purpose
-    out = n.sh("/usr/lib/feather/settings forget")
-    check("Restart the NAS now" in out, out)
-    n.reboot()
-    n.start(image=s.image, settings="flash", disks=[s.a, s.b])
-    s.up()
-    check(state().endswith("\nnew") and phase() == "claim" and n.sh("ls /run/feather/alerts") == "", f"a clean start: {state()} {phase()}")
-    check(all("etc/feather/admin" not in b[2] for d in (s.a.settings(), s.b.settings(), n.flash_settings()) for b in d), "the old login is still stored somewhere")
+    if s.case("lost everywhere, and a clean start"):
+        n.seed_flash(b"")
+        a = emu.L["AREA_LBA"]
+        for d in (s.a, s.b):
+            d.write(a + emu.L["SETTINGS_0"], bytes(256 * 512))
+        before = area(s.a), area(s.b)
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state().endswith("\nlost") and phase() == "claim", f"everything lost: {state()} {phase()}")
+        check("Nothing is erased" in n.sh("cat /run/feather/alerts/settings-lost"), "message")
+        n.sh("echo x > /etc/feather/x; " + KEEP)
+        check(before == (area(s.a), area(s.b)) and n.flash_settings() == [], "something was stored before anybody said so")
+        n.reboot()
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state().endswith("\nlost"), f"the second start: {state()}")
+        d = json.loads(n.sh("/usr/lib/feather/disks list"))
+        check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
+        # A new login, and then the power fails before anybody has decided about the files
+        n.sh("printf 'robin:x' > /etc/feather/admin; " + KEEP)
+        check(n.sh("cat /run/feather/settings; ls /run/feather/alerts") == "new", "the new login was not stored")
+        n.kill()
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        hello = Browser(n).ask("/api/hello")[1]
+        check(state().endswith("\nloaded") and (hello["phase"], hello["lost"] != "") == ("setup", True), f"a new login, and a power cut: {state()} {hello}")
+        n.sh("/usr/lib/feather/disks adopt " + d["disks"][0]["detail"], seconds=400)
+        check(n.sh("cat /srv/data/Files/hello") == "hello", "the files")
+        n.reboot()
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state().endswith("\nloaded") and s.status()["state"] == "ok" and n.sh("ls /run/feather/alerts; ls /run/feather/settings.lost 2> /dev/null || true") == "", f"after that: {state()} {s.status()}")
+        # A clean start on purpose
+        out = n.sh("/usr/lib/feather/settings forget")
+        check("Restart the NAS now" in out, out)
+        n.reboot()
+        n.start(image=s.image, settings="flash", disks=[s.a, s.b])
+        s.up()
+        check(state().endswith("\nnew") and phase() == "claim" and n.sh("ls /run/feather/alerts") == "", f"a clean start: {state()} {phase()}")
+        check(all("etc/feather/admin" not in b[2] for d in (s.a.settings(), s.b.settings(), n.flash_settings()) for b in d), "the old login is still stored somewhere")
     note("Settings lost everywhere", "the NAS says so, stores nothing, and the files are used again. After \"settings forget\" it is a new NAS, also without a disk")
 
 
