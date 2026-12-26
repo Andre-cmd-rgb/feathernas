@@ -54,6 +54,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **Safer files:** what the page calls done is still there after a power cut in the same second, and half an upload never has the name
   of a whole file. Files whose names only differ in capitals no longer replace each other in one upload. On a disk that is full to
   the last byte, single files can be deleted on the page.
+- **An upload only goes into the folder that it was meant for.** If somebody renames or moves that folder while a large file is on its way, or
+  closes it for you, the file is not stored, and the page says why. It went into another folder if that had got the old name.
 - **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
   do not exist are not counted.
 - **A USB stick is copied as soon as it is plugged in**, and only what is new on it. Each stick has one folder in "USB copies". What was changed or
