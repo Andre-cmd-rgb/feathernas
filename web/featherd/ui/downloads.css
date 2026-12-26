@@ -112,14 +112,6 @@
 .facts dd { text-align: right; overflow-wrap: anywhere; }
 .body .facts:empty, .body p.soft:empty { display: none; }
 .body p + .facts { margin-top: .9rem; }
-.body .path { font-size: 1rem; }
-.body .path button { padding: .15rem .4rem; border-radius: .5rem; color: var(--main); }
-.body .path .pic { margin-left: 0; }
-.tree { min-height: 12rem; margin: .7rem -.75rem 0; }
-.tree > button { min-height: 2.8rem; padding: .3rem .75rem; border-radius: .85rem; }
-.tree > button::before { display: none; }
-.tree > p { padding: .6rem .75rem; }
-.foot > .quiet:first-child:not(.bad) { margin: 0 auto 0 -1.05rem; }
 .body > .forth { margin: 1rem 0 0 -.65rem; color: var(--main); }
 
 @media (min-width: 1200px) {
@@ -158,11 +150,6 @@
   .load > .near .btn, .load .place { min-width: 2.75rem; min-height: 2.75rem; justify-content: center; }
   .rows .load .says { white-space: normal; }
   .vpn.is-open b span { display: none; }
-  /* "New folder" gets a line of its own */
-  dialog .foot:has(> .quiet:first-child:not(.bad)) { flex-wrap: wrap; }
-  dialog .foot > .quiet:first-child:not(.bad) { flex: 0 0 auto; margin: -.4rem auto 0 -1.05rem; }
-  dialog .foot:has(> .quiet:first-child:not(.bad))::before { content: ""; order: 1; flex-basis: 100%; height: 0; }
-  dialog .foot > .quiet:first-child:not(.bad) ~ .btn { order: 2; }
 }
 @media (max-width: 359px) { .load .place span { display: none; } }
 @media (prefers-reduced-motion: reduce) {

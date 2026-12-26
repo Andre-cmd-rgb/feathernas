@@ -130,13 +130,13 @@ mod tests {
 
     #[test]
     fn scripts_for_later() {
-        // The page, Downloads, the viewer and the styles
-        assert_eq!(POLICY.matches("'sha256-").count(), 4);
+        // The page, Downloads, the viewer, copying from a stick, and the styles
+        assert_eq!(POLICY.matches("'sha256-").count(), 5);
         assert!(POLICY.contains("; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; base-uri 'none'; "), "{POLICY}");
         assert!(POLICY.starts_with("default-src 'none'; ") && POLICY.ends_with("trusted-types second"));
         let ask = |path: &str, known: Option<&str>| second(&Request { path: path.into(), known: known.map(Into::into), ..Default::default() });
-        assert_eq!(MORE.len(), 4);
-        for (n, start) in ["/downloads-", "/viewer-"].iter().enumerate() {
+        assert_eq!(MORE.len(), 5);
+        for (n, start) in ["/downloads-", "/viewer-", "/stick-"].iter().enumerate() {
             let (body, etag, name) = MORE[n];
             assert!(name.starts_with(start) && include_str!("../ui/app.js").contains(&format!("'{start}@MORE@.js'")), "{name}");
             let a = ask(name, None).unwrap();
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn fonts() {
-        for (body, etag, name) in &MORE[2..] {
+        for (body, etag, name) in &MORE[3..] {
             let ask = |known: Option<&str>| second(&Request { path: (*name).into(), known: known.map(Into::into), ..Default::default() }).unwrap();
             let a = ask(None);
             assert_eq!((a.status, a.kind, &a.body[..4]), (200, "font/woff2", &b"wOF2"[..]));

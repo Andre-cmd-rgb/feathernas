@@ -792,8 +792,8 @@ function strip() {
     const { ask, names, bins, question } = j.name === 'bin' && j.result || {}, more = ask && question && bins?.length && ['Delete as well', () => {
       store.set('seen', j.at);
       asking = [j.at, sure('Delete for good?', [ask, names?.length > 5 && nameList(names)], 'Delete', shut => emptyBin(shut, ['bin', 'empty', 'sure', question, ...bins]), true)];
-    }];
-    const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)))
+    }] || j.name === 'pick' && j.state === 'done' && taken && ['Open the folder', () => visit(taken)];
+    const el = on ? h('div', { class: 'toast work' }, h('div', {}, h('div', { class: 'line' }, h('b', {}, j.text), h('span')), meter(j.text)), j.name === 'pick' && button('Cancel', async () => { const r = await change(['usb', 'stop']); if (!r.ok) say(r.text, 'warn'); }))
       : say(j.text, j.state === 'failed' ? 'bad' : ask ? 'info' : 'good', true, more);
     if (on) { toasts.append(el); speak(j.text); }
     else el.lastChild.addEventListener('click', () => store.set('seen', j.at));
@@ -838,7 +838,7 @@ async function poll() {
       // What the mirror does changes what the pages say about how safe the files are, and so does a disk that must be kept
       const doing = l => l?.arrays.map(a => a.work?.kind) + l?.alerts.filter(t => KEEP.test(t));
       if (old && doing(old) !== doing(live)) frame();
-      if (over && live.job?.name === 'bin' && page === 'folders' && inBin()) loadFiles();
+      if (over && page === 'folders' && (inBin() ? live.job?.name === 'bin' : live.job?.name === 'pick' && !onStick())) loadFiles();
       if (over && live.job?.name === 'update' && live.job.state === 'done' && !me.demo) return leaving('The NAS restarts', 'The update is in place. This page comes back by itself.', true);
       strip();
     }
@@ -1288,12 +1288,13 @@ function storage() {
 const USB = [['button', 'With the button on the front', 'The button compares every file completely. That takes longer, and finds any difference.', 'By button'], ['plugged', 'Also as soon as it is plugged in', 'By itself. A file with the same size and date as on the NAS counts as copied.', 'By itself']];
 const usbNow = () => USB.find(u => u[0] === conf?.conf?.usb) || USB[0];
 function sticks() {
-  const all = (conf?.disks || []).filter(d => d.usb && d.bytes), last = conf?.usb, self = usbNow()[0] === 'plugged';
+  const all = plugged(), last = conf?.usb, self = usbNow()[0] === 'plugged';
   const when = last && new Date(last.at * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length ? 'USB: ' + (all[0].model || 'disk') : 'USB')),
-    h('p', { class: 'soft' }, all.length ? label(all[0].bytes) + '. Like the copy button on the front, this compares every file completely.' : 'Push in a USB stick' + (self ? ': ' : ' and press the copy button next to it: ') + 'what is new on it is copied to the NAS.'),
+  return h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', {}, all.length > 1 ? 'USB sticks' : 'USB stick')),
+    all.length ? h('div', { class: 'rows' }, all.map(([place, name, size]) => h('div', {}, pic('usb'), h('div', { class: 'grow' }, h('b', {}, safe(name)), h('small', { class: 'soft' }, label(size))), button('Open', () => visit([place]), 'small', { id: 'open ' + place, 'aria-label': 'Open ' + safe(name) }))))
+      : h('p', { class: 'soft' }, self ? 'Push in a USB stick: what is new on it is copied to the NAS.' : 'Push one in to see here what is on it. The copy button next to it copies all of it.'),
     last && h('p', { class: 'last gap' }, !last.ok && icon('warn', '1rem'), ' ', when + ': ' + last.text),
-    all.length > 0 && work(button('Copy to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb'));
+    all.length > 0 && [h('p', { class: 'soft gap' }, 'As with the button on the front, all of it is copied, and every file compared completely.'), work(button('Copy all to the NAS', async () => { const r = await change(['usb', 'copy']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'usb' }), 'usb')]);
 }
 // A button that starts a job shows that it works until the job is over
 function work(b, name) {
@@ -1461,6 +1462,7 @@ const ending = r => r[1].match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase();
 const canSee = r => r[0] === 'f' && !inBin() && SEEN.includes(ending(r));
 function kindOf(r) {
   if (r[0] === 's') return 'Shared folder';
+  if (r[0] === 'u') return 'USB stick';
   if (r[0] === 'b') return 'Recycle bin';
   if (r[0] === 'd') return 'Folder';
   const end = ending(r);
@@ -1516,6 +1518,11 @@ const parts = names => {
 // something else in the meantime. `at`: the row with the frame. `fresh`: what has just been uploaded
 const F = { path: null, rows: [], head: {}, by: [1, 1], pick: new Set(), fresh: new Set(), at: 0, from: 0, H: 40, sizes: new Map() };
 const inBin = () => F.path[0] === BIN;
+// USB sticks that are plugged in, each part of one for itself: [its name for the NAS, where a shared folder has its own, the name one sees, its
+// size]. It changes when a stick is plugged in again. Nothing is read from a stick before somebody opens it, so nobody knows here what it is called
+const plugged = () => (conf?.disks || []).filter(d => d.usb && d.bytes).flatMap(d => (d.parts || []).map(([part, size], i, all) => [':usb-' + part + '-' + d.seq, (d.model || 'USB stick') + (all[1] ? ', part ' + (i + 1) : ''), size]));
+const onStick = () => !!F.path?.[0]?.startsWith(':usb-');
+const titled = path => onStick() ? [plugged().find(u => u[0] === path[0])?.[1] || 'USB stick', ...path.slice(1)] : path;
 // The name that is shown. In the recycle bin two things can have the same one, so `r[1]` is the whole place there
 const shownAs = r => r[5] ?? r[1];
 // Its place in the bin can have another number than the one where it was
@@ -1526,7 +1533,7 @@ const canWrite = () => F.path.length > 0 && F.head.can === 'write';
 const picked = () => F.rows.filter(r => F.pick.has(r[1]));
 const hashOf = path => '#folders' + path.map(p => '/' + code(p)).join('');
 const visit = path => { location.hash = hashOf(path); };
-const here = () => F.path[F.path.length - 1];
+const here = () => titled(F.path).at(-1);
 
 const crumbs = h('nav', { class: 'path', 'aria-label': 'Where you are' }), tools = h('div', { class: 'acts' });
 const lands = h('div', { class: 'lands' }), sum = h('div', { class: 'sum' });
@@ -1542,6 +1549,10 @@ function folders() {
   const path = location.hash.slice(1).split('/').slice(1).filter(Boolean).map(decode), was = F.path;
   if (was && path.join('/') === was.join('/')) {
     if (!path.length) shareRows();
+    if (onStick() && !plugged().some(u => u[0] === path[0])) {
+      stopList?.abort();
+      Object.assign(F, { rows: [], pick: new Set(), wait: false, wrong: 'The USB stick is not plugged in any more.' });
+    }
     drawFiles();
     // Back from another page: much may have happened since
     if (path.length && !filesView.isConnected) loadFiles();
@@ -1580,6 +1591,7 @@ function shareRows() {
   const at = framed(), text = seek.value.trim().toLowerCase();
   F.rows = shares().filter(f => f.name.toLowerCase().includes(text)).map(f => ['s', f.name, 0, 0, f]);
   if (conf.conf.can_bin && shares().some(f => f.bin) && 'recycle bin'.includes(text)) F.rows.push(['b', BIN, 0, 0, null, 'Recycle bin']);
+  for (const [place, name, size] of plugged()) if (name.toLowerCase().includes(text)) F.rows.push(['u', place, 0, size, null, name]);
   sortFiles(at);
 }
 
@@ -1641,14 +1653,14 @@ async function loadFiles(select, was = F.pick) {
 }
 // The frame stays with its name
 function sortFiles(at = framed()) {
-  const [by, way] = F.by, rank = r => r[0] === 'b' ? 2 : r[0] === 'f' && !inBin() ? 1 : 0;
+  const [by, way] = F.by, rank = r => r[0] === 'b' ? 2 : r[0] === 'u' || (r[0] === 'f' && !inBin()) ? 1 : 0;
   F.rows.sort((a, b) => rank(a) - rank(b) || (by > 1 ? way * (a[by] - b[by]) : 0) || (by > 1 ? 1 : way) * order(shownAs(a), shownAs(b)) || order(a[1], b[1]));
   if (at !== undefined) F.at = F.from = Math.max(0, F.rows.findIndex(r => r[1] === at));
 }
 
 const fileIcon = r => {
   // Whoever cannot see it hears what it is
-  const kind = kindOf(r), p = pic(r[0] === 'f' ? LINES[kind] ? kind : 'file' : r[0] === 'b' ? 'bin' : 'folders');
+  const kind = kindOf(r), p = pic(r[0] === 'f' ? LINES[kind] ? kind : 'file' : { b: 'bin', u: 'usb' }[r[0]] || 'folders');
   if (r[0] === 's' || r[0] === 'd') p.classList.add('fold');
   p.removeAttribute('aria-hidden');
   p.setAttribute('role', 'img');
@@ -1658,22 +1670,23 @@ const fileIcon = r => {
 };
 const freeHere = () => F.path.length && !inBin() ? F.head.free : (live?.volumes || []).reduce((a, [used, whole]) => a + whole - used, 0);
 // Who can use something, in one line. A folder without rules of its own has those of the nearest folder above that has some
-const ruled = r => r[0] === 'd' && !inBin() && conf?.conf?.can_rules;
+const ruled = r => r[0] === 'd' && !inBin() && !onStick() && conf?.conf?.can_rules;
 const placeOf = from => safe(from ? from.split('/').pop() : F.path[0]);
 const whoIn = r => r[0] === 's' ? whoOpens(r[4]) : !ruled(r) ? '' : r[4] ? (whoCan(r[4].access) ? 'Only ' + whoCan(r[4].access) : 'Nobody') : 'Same as ' + placeOf(F.head.rights?.from);
 // In the list only what differs: a rule of its own, or who opens a shared folder if there is more than one person
-const whoSays = r => inBin() ? safe(r[6]) : r[0] === 's' ? (people().length > 1 || whoIn(r) !== 'Only you') && whoIn(r) : r[4] && whoIn(r);
+const stickSays = r => 'USB stick, ' + label(r[3]);
+const whoSays = r => r[0] === 'u' ? small() && stickSays(r) : inBin() ? safe(r[6]) : r[0] === 's' ? (people().length > 1 || whoIn(r) !== 'Only you') && whoIn(r) : r[4] && whoIn(r);
 
 function drawFiles() {
   const { path, rows, head } = F, top = !path.length, write = canWrite(), bin = inBin();
   const title = top ? 'Folders' : bin ? 'Recycle bin' : safe(here());
   const step = (name, n) => [pic('next'), n === path.length ? h('h1', {}, safe(name)) : h('a', { href: hashOf(path.slice(0, n)) }, safe(name))];
-  fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), (bin ? [title] : path).map((p, i) => step(p, i + 1)));
+  fill(crumbs, top ? h('h1', {}, 'Folders') : h('a', { href: '#folders' }, 'Folders'), (bin ? [title] : titled(path)).map((p, i) => step(p, i + 1)));
   if (page === 'folders') setTitle(title);
   // Whoever is typing stays there
   const several = shares().length > 12;
   seekBox.hidden = !several;
-  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, connect, adding] : bin ? [people().length > 1 && byWhom, !deleter && !!rows.length && button('Empty', emptyAll, 'bad', { id: 'empty' })] : write && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
+  if (!top || !adding.isConnected) fill(tools, top ? [seekBox, connect, adding] : bin ? [people().length > 1 && byWhom, !deleter && !!rows.length && button('Empty', emptyAll, 'bad', { id: 'empty' })] : onStick() ? !!rows.length && button([pic('nas'), 'Copy to the NAS'], () => bringIn(picked()), 'main', { id: 'take' }) : write && [button([pic('plus'), 'New folder'], () => { newFolder(); }, '', { id: 'new' }), button([pic('send'), 'Upload'], chooseFiles, 'main', { id: 'upload' })]);
   const now = { 1: ['Z to A', 'A to Z'], 2: ['newest first', 'oldest first'], 3: ['largest first', 'smallest first'] }[F.by[0]][+(F.by[1] > 0)];
   const col = (n, text, cls) => h('button', { type: 'button', class: cls, 'aria-label': 'Sort by ' + text.toLowerCase() + (F.by[0] === n ? '. Now ' + now : ''), onclick: () => {
     F.by = [n, F.by[0] === n ? -F.by[1] : n === 1 ? 1 : -1];
@@ -1694,7 +1707,7 @@ function drawFiles() {
   sum.hidden = !rows.length || F.part;
   fill(sum, h('span', {}, head.all > 1000 ? 'The newest ' + num(rows.length, 0) + ' of ' + num(head.all, 0) : [dirs || top ? count(dirs, 'folder') : '', files ? count(files, 'file') : ''].filter(Boolean).join(', ')), free > 0 && h('span', {}, space(free) + ' free'));
   listBox.setAttribute('aria-label', title);
-  fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…' + (head.n ? ' ' + num(head.n, 0) : '')) : F.wrong ? [pic('folders'), h('b', {}, F.wrong)]
+  fill(noneBox, rows.length ? null : F.wait ? h('p', { class: 'start' }, 'Loading…' + (head.n ? ' ' + num(head.n, 0) : '')) : F.wrong ? [pic(onStick() ? 'usb' : 'folders'), h('b', {}, F.wrong)]
     : top && seek.value ? [pic('find'), h('b', {}, 'No folder with this name')]
     : top ? [pic('folders'), h('b', {}, 'No folders yet'), 'A folder is a place for files that others can open too.']
       : bin ? [pic('bin'), h('b', {}, 'Empty')]
@@ -1711,7 +1724,7 @@ function drawRows() {
   rowsBox.style.paddingTop = a * F.H + 'px';
   fill(rowsBox, F.rows.slice(a, b).map((r, i) => h('div', { class: 'file', role: 'option', id: 'file-' + (a + i), 'aria-selected': String(F.pick.has(r[1])), 'aria-posinset': a + i + 1, 'aria-setsize': n, 'data-at': a + i === F.at, 'data-new': F.fresh.has(r[1]) },
     fileIcon(r), h('b', {}, safe(shownAs(r))),
-    !F.path.length ? h('small', { class: 'where' }, r[4] && [road([r[1]]), copyRoad(r[1])]) : [h('small', { class: 'when' }, r[2] ? when(r[2]) : ''), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
+    !F.path.length ? h('small', { class: 'where' }, r[0] === 'u' ? stickSays(r) : r[4] && [road([r[1]]), copyRoad(r[1])]) : [h('small', { class: 'when' }, r[2] ? when(r[2]) : ''), h('small', { class: 'size' }, (r[0] === 'f' || inBin()) && bytes(r[3]))],
     h('small', { class: 'who' }, whoSays(r) && [pic('people'), whoSays(r)]), inBin() && h('small', { class: 'by' }, r[7]),
     h('button', { type: 'button', class: 'btn quiet round dots', tabindex: -1, 'aria-label': 'More for ' + safe(shownAs(r)) }, pic('more')))));
   // With its broken pixels, or the last of many rows would be somewhere else
@@ -1837,13 +1850,15 @@ addEventListener('keydown', e => {
 
 // [text, what it does, key]. All of it is for `all`, the rows that were on the screen, whatever is selected later
 function deeds(all) {
-  const r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite();
+  const r = all[0], one = all.length === 1, share = one && r[0] === 's', write = canWrite(), take = onStick() && ['Copy to the NAS', () => bringIn(all)];
   if (inBin()) return all.length ? [['Put back', () => putBack(all)], ['Delete', () => removeRows(all), 'Del']] : [];
   if (one && r[0] === 'b') return [['Open', () => openRow(r), 'Enter'], ['Empty', emptyAll]];
-  if (!all.length) return write ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? [] : [['Add a folder', addFolder]];
+  if (!all.length) return write ? [['New folder', newFolder], ['Upload', chooseFiles]] : F.path.length ? take && F.rows.length ? [take] : [] : [['Add a folder', addFolder]];
+  if (one && r[0] === 'u') return [['Open', () => openRow(r), 'Enter'], ['Copy to the NAS', () => bringIn(all)], ['Download', () => download(all)]];
   if (!F.path.length) return share ? [['Open', () => openRow(r), 'Enter'], ['Download', () => download(all)], ...(r[4].editable ? [['Who can use it', () => whoWindow(r)], conf.conf.can_bin && ['Recycle bin', () => binWindow(r[4])], ['Rename', () => renameRow(r), 'F2'], ['Remove', () => removeRows(all), 'Del']] : [])].filter(Boolean) : [];
   return [
     one && (r[0] !== 'f' || canSee(r)) && ['Open', () => openRow(r), 'Enter'],
+    take,
     ['Download', () => download(all)],
     one && write && ['Rename', () => renameRow(r), 'F2'],
     write && ['Delete', () => removeRows(all), 'Del'],
@@ -2010,12 +2025,24 @@ async function download(all, path = F.path) {
 
 // Pictures, videos and texts open in a window over the page. It is a script of its own, viewer.js, which comes when somebody opens
 // the first one
-let viewer = null, coming = null;
-const needViewer = () => coming ||= bring('/viewer-@MORE@.js', () => viewer).then(why => { if (why) coming = null; return why; });
+let viewer = null;
+// Asks for a script until it has come, and then never again
+const once = go => { let on; return () => on ||= go().then(why => { if (why) on = null; return why; }); };
+const needViewer = once(() => bring('/viewer-@MORE@.js', () => viewer));
 async function see(r) {
   const { path } = F, why = await needViewer();
   if (why) say(why === 'old' ? 'This page is from before an update. Load it again to look at files.' : SILENT, 'warn', true, ['Download', () => download([r], path)]);
   else if (page === 'folders' && F.path === path && !document.querySelector('dialog')) viewer.open(r);
+}
+// What somebody has chosen on a USB stick goes into a folder on the NAS. Without a choice it is everything that is in the open folder. The rest is a script of
+// its own, stick.js. `taken`: where the last copy went
+let takeOff = null, taken = null;
+const needStick = once(() => bring('/stick-@MORE@.js', () => takeOff));
+async function bringIn(all) {
+  const { path } = F, from = path.length ? path : [all[0][1]], every = !path.length || !all.length || (!F.wait && all.length === F.rows.length);
+  const title = 'Copy ' + (!path.length ? safe(all[0][5]) : every ? 'everything ' + (path[1] ? 'in ' : 'on ') + safe(here()) : what(all)) + ' to the NAS', why = await needStick();
+  if (why) say(why === 'old' ? 'This page is from before an update. Load it again to copy from the stick.' : SILENT, 'warn');
+  else if (page === 'folders' && F.path === path) takeOff(from, every ? [] : all.map(r => r[1]), title);
 }
 // A small preview at the end of the properties, for one picture. Nothing for anything else
 let glancing = 0;
@@ -2054,8 +2081,8 @@ function about(all, sheet) {
   const list = l => h('dl', { class: 'props' }, l.filter(x => x && x[1]).map(([k, v, go]) => h('div', {}, h('dt', {}, k),
     h('dd', {}, go ? h('button', { type: 'button', ...id(k), 'aria-label': k + ': ' + v, onclick: e => { e.currentTarget.focus({ preventScroll: true }); go(); } }, h('span', {}, v), pic('next')) : v))));
   // Nothing is selected: where one is
-  if (!all.length) return !F.wrong && !inBin() && [F.path.length ? named(['d', here()], safe(here())) : h('div', { class: 'named' }, pic('nas'), h('h2', {}, host())), where(),
-    F.head.can === 'read' && h('small', {}, 'You can look at this folder, but not change it.')];
+  if (!all.length) return !F.wrong && !inBin() && [F.path.length ? named(['d', here()], safe(here())) : h('div', { class: 'named' }, pic('nas'), h('h2', {}, host())), !onStick() && where(),
+    F.head.can === 'read' && h('small', {}, onStick() ? '“Copy to the NAS” takes what you select, or else everything here. On the stick, nothing is ever changed.' : 'You can look at this folder, but not change it.')];
   const deed = h('div', { class: 'deeds' }, deeds(all).filter(d => !/^(Open|Who|Recycle)/.test(d[0]))
     .map(([t, go]) => button(t, () => { if (sheet) document.querySelector('dialog')?.shut(); go(); }, /^(Del|Rem|Emp)/.test(t) ? 'bad' : '', id(t))));
   if (!one) {
@@ -2063,6 +2090,7 @@ function about(all, sheet) {
     return [named(r, all.length + ' selected'), deed, list([['Folders', dirs && num(dirs, 0)], ['Files', files && num(files, 0)], ['Size', (!dirs || inBin()) && bytes(all.reduce((a, x) => a + x[3], 0))]])];
   }
   if (r[0] === 'b') return [named(r, shownAs(r)), deed];
+  if (r[0] === 'u') return [named(r, safe(shownAs(r))), deed, list([['Kind', kindOf(r)], ['Size', label(r[3])]])];
   const share = r[0] === 's', bin = inBin(), dir = r[0] !== 'f' && !bin, inside = h('span', {}, '…'), size = h('span', {}, dir ? '…' : bytes(r[3]));
   if (dir) measure(path, s => {
     if (!s) return void (inside.textContent = size.textContent = '–');
@@ -2070,7 +2098,7 @@ function about(all, sheet) {
     size.textContent = bytes(s.bytes);
   });
   // The address of a shared folder stands in the list, if that has the room
-  return [named(r, safe(shownAs(r))), !bin && (!share || sheet) && where(), deed,
+  return [named(r, safe(shownAs(r))), !bin && !onStick() && (!share || sheet) && where(), deed,
     list([!dir && ['Kind', kindOf(r)], ['Size', size], dir && ['Inside', inside], bin && ['From', safe(r[6])], bin && ['Deleted by', r[7]], !share && r[2] && [bin ? 'Deleted' : 'Changed', dayOf(r[2], { year: 'numeric', hour: '2-digit', minute: '2-digit' })],
       (share ? r[4].editable : ruled(r)) && ['Who can use it', whoIn(r), () => whoWindow(r)],
       share && r[4].editable && conf.conf.can_bin && ['Recycle bin', r[4].bin ? 'Keeps files 30 days' : 'Off', () => binWindow(r[4])]]), look];
@@ -2500,7 +2528,7 @@ function settings() {
       c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress)),
 
     section('USB sticks',
-      entry('usb', 'usb-when', 'Copy a stick to the NAS', 'Only what is new on it', usbNow()[3], changeUsb)),
+      entry('usb', 'usb-when', 'Copy a whole stick', 'Only what is new on it', usbNow()[3], changeUsb)),
 
     section('Updates',
       u.version && line(pic('newer'), h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
@@ -2539,7 +2567,7 @@ const changePassword = () => dialog('Change your password', shut => {
 const changeUsb = () => dialog('Copy a USB stick', shut => {
   let when = usbNow()[0];
   return form(h('div', { class: 'body' }, choices('usb-when', 'When a stick is copied', USB.map(([v, title, text]) => [v, h('b', {}, title), h('small', {}, text)]), when, v => { when = v; }),
-    h('p', { class: 'soft gap' }, 'The copies are in the folder “USB copies”. Only you can open it until you give it to others. The button also works if sticks are copied by themselves. What was changed or deleted on the stick stays on the NAS.')),
+    h('p', { class: 'soft gap' }, 'The whole stick is copied to the folder “USB copies”. Only you can open it until you give it to others. What was changed or deleted on the stick stays on the NAS. To choose what is copied, and where it goes, open the stick on the page Folders.')),
   windowFoot(shut, submit('Save')), () => apply(shut, '', [['usb', 'when', when]]));
 }, 'input:checked');
 

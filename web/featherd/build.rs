@@ -1,6 +1,6 @@
 //! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
-//! security policy with the hashes of script and style. No other tools are needed. The page Downloads and the viewer for pictures,
-//! videos and texts are scripts of their own, which the first one loads when somebody needs them. Their hashes are in the same
+//! security policy with the hashes of script and style. No other tools are needed. The page Downloads, the viewer for pictures, videos and
+//! texts, and copying from a USB stick are scripts of their own, which the first one loads when somebody needs them. Their hashes are in the same
 //! policy, so nothing else could run in their place, and in their names, so that a page never gets the one of another version.
 
 use sha2::{Digest, Sha256};
@@ -65,11 +65,12 @@ fn pack(text: &str, to: &Path) -> String {
     format!("\"{}\"", name_of(&gz))
 }
 
-/// The scripts that are loaded later: the name, what the styles are called in it, and its files. The styles are `NAME.css`.
-/// What belongs to the VPN has files of its own
-const MORE: [(&str, &str, &[&str]); 2] = [
-    ("downloads", "SECOND", &["seal.js", "vpnfile.js", "downloads.js"]),
-    ("viewer", "VIEWER", &["viewer.js"]),
+/// The scripts that are loaded later: the name, what the styles are called in it, and its files. What belongs to the VPN has files
+/// of its own, and so has the window that asks for a folder: two of them need it
+const MORE: [(&str, &str, &[&str], &[&str]); 3] = [
+    ("downloads", "SECOND", &["downloads.css", "picker.css"], &["seal.js", "vpnfile.js", "picker.js", "downloads.js"]),
+    ("viewer", "VIEWER", &["viewer.css"], &["viewer.js"]),
+    ("stick", "STICK", &["picker.css"], &["picker.js", "stick.js"]),
 ];
 
 /// The fonts in `ui/fonts`. The page is the same on every device with them, and also without the internet
@@ -81,9 +82,9 @@ fn name_of(content: &[u8]) -> String {
 }
 
 /// One of them, with its styles as a text in it
-fn script(name: &str, styles: &str, files: &[&str]) -> String {
-    let css = tight(&slim(&read(&format!("{name}.css")), "/*"));
-    assert!(!css.contains("*/"), "each line of a comment in {name}.css begins with /*, or the rule after it is lost");
+fn script(styles: &str, sheets: &[&str], files: &[&str]) -> String {
+    let css: String = sheets.iter().map(|f| tight(&slim(&read(f), "/*"))).collect();
+    assert!(!css.contains("*/"), "each line of a comment in {sheets:?} begins with /*, or the rule after it is lost");
     let mut js = format!("const {styles} = {css:?};\n");
     for file in files {
         if Path::new("ui").join(file).exists() {
@@ -105,8 +106,8 @@ fn main() {
     let hash = |s: &str| base64(&Sha256::digest(s.as_bytes()));
 
     let (mut hashes, mut list) = (String::new(), String::from("&["));
-    for (name, styles, files) in MORE {
-        let text = script(name, styles, files);
+    for (name, styles, sheets, files) in MORE {
+        let text = script(styles, sheets, files);
         let (before, after) = (format!("/{name}-@MORE@.js"), format!("/{name}-{}.js", name_of(text.as_bytes())));
         assert_eq!(js.matches(&before).count(), 1, "app.js has to name {before} once");
         js = js.replace(&before, &after);
