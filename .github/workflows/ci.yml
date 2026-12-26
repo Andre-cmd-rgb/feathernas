@@ -27,38 +27,41 @@ defaults:
 
 jobs:
   quick:
-    name: Scripts and boot
+    name: ${{ matrix.name }}
     # A pull request from a try/ branch of this repository was tested by the push already. That of a fork was not
     if: ${{ !(startsWith(github.head_ref, 'try/') && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      # One computer each: nobody waits for the others, and most of them use all processors
+      matrix:
+        include:
+          - {name: 'Workflows, files, scripts', part: lint}
+          - {name: Boot tests, part: boot}
+          # The packages are not in deps.sh: every test in the emulator depends on that, and none on these
+          - {name: 'Tool for disks, signatures and USB sticks', part: tool, packages: dosfstools e2fsprogs exfatprogs fdisk ntfs-3g}
+          - {name: Two halves of a mirror, part: halves, packages: busybox-static, steps: 5}
+          - {name: 'Settings, with power cuts', part: system, packages: busybox-static}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Workflows, files, scripts
-        run: bash .github/scripts/lint.sh
-      - name: Boot tests
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/checks.sh "Boot tests" boot
-      - name: Tool for disks, signatures and USB sticks
-        if: ${{ !cancelled() }}
-        # Not in deps.sh: every test in the emulator depends on that, and none on these
-        run: |
-          sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends dosfstools e2fsprogs exfatprogs fdisk ntfs-3g > /dev/null
-          bash .github/scripts/checks.sh "Tool for disks, signatures and USB sticks" tool
-      - name: Two halves of a mirror, every order of events
-        if: ${{ !cancelled() }}
+      - name: What it needs
+        if: ${{ matrix.packages }}
         env:
-          STEPS: 5
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          command -v busybox > /dev/null || { sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends busybox-static > /dev/null; }
-          bash .github/scripts/checks.sh "Two halves of a mirror" halves
-      - name: Settings, with power cuts
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/checks.sh "Settings, with power cuts" system
+          sudo apt-get -qq update
+          xargs sudo apt-get -qq install -y --no-install-recommends <<< "$PACKAGES" > /dev/null
+      - name: ${{ matrix.name }}
+        env:
+          NAME: ${{ matrix.name }}
+          PART: ${{ matrix.part }}
+          STEPS: ${{ matrix.steps }} # more orders of events than "make check"
+        run: if [ "$PART" = lint ]; then bash .github/scripts/lint.sh; else bash .github/scripts/checks.sh "$NAME" "$PART"; fi
 
   web:
     name: Web programs
