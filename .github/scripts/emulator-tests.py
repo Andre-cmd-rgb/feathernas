@@ -25,6 +25,7 @@ import glob
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -276,19 +277,28 @@ def test_of(unit):
 
 
 # So many emulators run on one computer with 4 processors. Measured on 24 Dec 2026, a start and the way to a finished mirror:
-# one emulator 60 and 115 s, four 59 and 132 s. GitHub also has older computers, where three need 62 and 190 s
-LANES = 4
+# one emulator 60 and 115 s, four 59 and 132 s. GitHub also has older computers, where three need 62 and 190 s.
+# Its ARM computers are all alike. On 26 Dec 2026 the same 12 tests took 1210 s there with four emulators, 930 s with six and 810 s with eight, but
+# with eight the slowest tests hit their time limits. On the others it was 1050 to 1410 s with four, and with six they hit them too (run 51867617479)
+LANES = 6
+LANES_X86 = 4
 LANES_OLD = 3
 
 
 def lanes():
     if os.environ.get("LANES"):
         return int(os.environ["LANES"])
+    if platform.machine() != "aarch64":
+        return LANES_OLD if "EPYC 7763" in processor() else LANES_X86
+    return LANES
+
+
+def processor():
     try:
         with open("/proc/cpuinfo", encoding="ascii", errors="replace") as f:
-            return LANES_OLD if "EPYC 7763" in f.read() else LANES
+            return f.read()
     except OSError:
-        return LANES
+        return ""
 
 
 AIM = 360  # seconds that each lane should take. Fewer computers are taken if that is enough
@@ -623,9 +633,11 @@ def run(p, job, image, work, out):
 
 
 def faster_clock(work):
-    """It was built together with the image, see tests/clock.c"""
-    if os.path.exists(os.path.join(work, "clock.so")):
-        os.environ["FEATHER_CLOCK"] = os.path.join(work, "clock.so")
+    """See tests/clock.c. Made here, because it has to fit the processor of this computer. Without a compiler the tests only take longer"""
+    if shutil.which("gcc"):
+        clock = os.path.join(work, "clock.so")
+        subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", clock, os.path.join(os.path.dirname(CODE), "clock.c")], check=True)
+        os.environ["FEATHER_CLOCK"] = clock
 
 
 def prepare(image, work, to):
