@@ -508,9 +508,21 @@ files() {
 	echo "The list of files on this page had stopped answering on $(clock). It was started again." > $run/notes/files
 }
 
+# --- 8. A place has not stored the settings ---
+# "settings save" says so, and has not noted them as stored. So it tries all places again, every ten minutes
+unsaved_next=''
+unsaved() {
+	[ -e /run/feather/alerts/settings ] || { unsaved_next=''; return 0; }
+	[ -n "$unsaved_next" ] || unsaved_next=$(($(up) + 600))
+	[ "$(up)" -ge "$unsaved_next" ] || return 0
+	unsaved_next=$(($(up) + 600))
+	later settings /usr/lib/feather/settings save
+}
+
 looked
 guard &
 while :; do
+	unsaved
 	stored
 	spots
 	compared
