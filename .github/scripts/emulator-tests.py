@@ -44,6 +44,7 @@ CODE = os.path.join(REPO, "tests", "tests.py")
 
 # --- Which file belongs to what. The first line that fits counts. What fits nowhere is "base", and every test needs that ---
 KINDS = [
+    ("none", r"tests/twin/"),  # another machine, with a workflow of its own (twin.yml)
     # Not in the image either, but install_again runs these scripts, and the commands that the guide has for a new beginning
     ("installer", r"boot/qts/|docs/install\.md$"),
     ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
