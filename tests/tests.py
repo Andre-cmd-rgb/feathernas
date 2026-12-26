@@ -5385,9 +5385,9 @@ class Moving:
         def read(c):
             c = bytearray(c)
             # Nobody reads what is behind the end of a copy. flash-ctl leaves there what was there before
-            for i, copy in ((1, copy1), (2, copy2)):
-                if copy:
-                    end = mkflash.COPY[i] + (len(copy) + mkflash.BLOCK - 1) // mkflash.BLOCK * mkflash.BLOCK
+            for i, ours in ((1, copy1), (2, copy2)):
+                if ours:
+                    end = mkflash.COPY[i] + (len(ours) + mkflash.BLOCK - 1) // mkflash.BLOCK * mkflash.BLOCK
                     c[end:mkflash.COPY[i] + mkflash.COPY_MAX] = bytes(mkflash.COPY[i] + mkflash.COPY_MAX - end)
             # The NAS itself may store its settings at any moment, and they have a place of their own there
             c[mkflash.SETTINGS:mkflash.CHOICE] = bytes(mkflash.CHOICE - mkflash.SETTINGS)
@@ -8814,10 +8814,16 @@ def good_disk_pulled(s):
     fail_second(s)
     n.smb("put src.bin newest.bin")
     use(n, 60)
-    pull_first = "echo 1 > /sys/block/$(/usr/lib/feather/bays | sed -n 's/^0 //p')/device/delete"
+    # By its serial number: a disk that is put in again may get another letter, and in the emulator the letters say which bay it is
+    name_of = lambda i: n.sh(f"for d in /sys/block/sd*; do [ $(/usr/lib/feather/disk-name serial ${{d##*/}}) != FEATHER{i} ] || echo ${{d##*/}}; done")
+
+    def pull_first():
+        name = name_of(0)
+        check(re.fullmatch(r"sd[a-z]", name), f"the good disk has no name, or two: {name!r}")
+        n.sh(f"echo 1 > /sys/block/{name}/device/delete")
 
     # The wrong one
-    n.sh(pull_first)
+    pull_first()
     check(n.wait(lambda: re.search(r"data: Only Disk \d \([^)]*HER1\) is there, and it had stopped working before\. Put the other disk in again", alerts(n)), 150, 3), f"{alerts(n)} {s.status()}")
     check(s.status()["state"] == "failed", f"it goes on with the old files: {s.status()}")
     d = json.loads(n.sh("/usr/lib/feather/disks list"))
@@ -8829,7 +8835,7 @@ def good_disk_pulled(s):
     note("A disk has failed, and the good one is pulled out and put in again", "the newest files are there")
 
     # Now the NAS starts with the failed one only, and later the good one is there
-    n.sh(pull_first)
+    pull_first()
     log = lambda: n.sh("dmesg | grep -v 'Child\\|Exit\\|ata[0-9]' | tail -40")
     check(n.wait(lambda: s.status()["state"] == "failed" and "data: Only Disk" in alerts(n), 150, 3), f"the good one is out for the second time: {s.status()} {alerts(n)} {log()}")
     n.sh("/usr/lib/feather/disks start", seconds=200)  # as at the next start
@@ -8840,7 +8846,7 @@ def good_disk_pulled(s):
     n.sh("echo side > /srv/data/Files/side; sync")
     n.sh(RESCAN)
     check(n.wait(lambda: "mirror: " in alerts(n), 150, 3), alerts(n))
-    first, second = disk_names(n)
+    first, second = (n.sh(f"/usr/lib/feather/disk-name known {name_of(i)}") for i in (0, 1))
     check("HER0" in first and "HER1" in second, f"{first}, {second}")
     check(f"mirror: {first} was used later than {second}, the disk in use, and may have newer files. Do not erase it. Restart the NAS, then it uses {short(first)}." in alerts(n), alerts(n))
     good = n.sh("for d in /sys/block/sd*; do d=${d##*/}; [ -e /sys/block/md0/slaves/${d}2 ] || echo $d; done")
