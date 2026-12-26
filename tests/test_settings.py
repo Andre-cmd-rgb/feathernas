@@ -1315,13 +1315,29 @@ def no_area():
     n.close()
 
 
+def too_large():
+    """More than one block can take: nothing is written, and it does not stay a secret"""
+    n = ready()
+    before = [n.blocks(p) for p in ("flash", "sda", "sdb")]
+    n.write("root/.ssh/authorized_keys", random.Random(5).randbytes(80 << 10))
+    w = n.writes()
+    said = lambda: "too large to be stored" in n.text("run/feather/alerts/settings")
+    check("settings that are too large: it says so", (n.set("two"), said()), (1, True))
+    check("  and nothing is written", (n.writes(), [n.blocks(p) for p in ("flash", "sda", "sdb")] == before), (w, True))
+    check("  a second try says the same", (n.run("save"), said()), (1, True))
+    n.write("root/.ssh/authorized_keys", "ssh-ed25519 AAAA\n")
+    check("  smaller again: stored, and the message is gone", (n.run("save"), values(n, "flash", "sda", "sdb"), n.read("run/feather/alerts/settings")), (0, [b"two"] * 3, None))
+    check("  also after a restart", (n.restart(), n.text("etc/feather/value")), ("loaded", "two"))
+    n.close()
+
+
 if __name__ == "__main__":
     if os.geteuid() == 0:                       # it needs no rights, so it shall have none
         os.setgroups([])
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, one_place_has_not, address_on_trial, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, one_place_has_not, address_on_trial, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased, too_large) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))
