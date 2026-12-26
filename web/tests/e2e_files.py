@@ -364,7 +364,28 @@ ok(upload(b"other", "2026", "new.bin", how="replace").status == 200 and open(on_
 os.rename(on_disk("Recycle bin"), on_disk("..", "bin of a moment ago"))
 r = upload(b"third", "2026", "new.bin", how="replace")
 ok(r.status == 400 and "no recycle bin any more" in r.body.decode() and open(on_disk("2026", "new.bin"), "rb").read() == b"other", "replace keeps its promise when the bin was switched off meanwhile", r.body)
-ok(upload(b"third", "2026", "new.bin", how="gone").status == 200 and open(on_disk("2026", "new.bin"), "rb").read() == b"third", "gone does it without a bin")
+
+
+def only_this():
+    """What the page sends after its question: the version of now may go"""
+    mark = last(ask("check", "2026", names=["new.bin"])).get("marks", [""])[0]
+    return "gone" + (f"&mark={mark}" if mark else "")
+
+
+def is_there():
+    with open(on_disk("2026", "new.bin"), "rb") as f:
+        return f.read()
+
+
+before = only_this()
+put(b"newer", "2026", "new.bin")
+r = upload(b"third", "2026", "new.bin", how=before)
+ok(r.status == 400 and "Somebody has changed this file" in r.body.decode() and is_there() == b"newer", "without a bin, a version that came after the question stays", (r.status, r.body, is_there()[:9]))
+r = midway(lambda: put(b"newest", "2026", "new.bin"), "2026", "new.bin", how=only_this())
+ok(r.status == 400 and "Somebody has changed this file" in r.body.decode() and is_there() == b"newest", "also one that comes while the other one is on its way", (r.status, r.body, is_there()[:9]))
+r = upload(b"third", "2026", "new.bin", how="gone")
+ok(r.status == 400 and "Load the page again" in r.body.decode() and is_there() == b"newest", "a page from before an update cannot say which one it has asked about, so nothing is replaced", (r.status, r.body, is_there()[:9]))
+ok(upload(b"third", "2026", "new.bin", how=only_this()).status == 200 and is_there() == b"third", "gone does it without a bin")
 os.rename(on_disk("..", "bin of a moment ago"), on_disk("Recycle bin"))
 ok(upload(b"x", "2026", "new.bin", how="somehow").status == 400, "nothing without a clear word")
 ok(upload(b"", "2026", "empty").status == 200 and os.path.getsize(on_disk("2026", "empty")) == 0, "an empty file")

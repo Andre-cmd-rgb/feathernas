@@ -2162,7 +2162,7 @@ const askTaken = (item, more, bin) => new Promise(done => {
   const d = dialog('There is already ' + safe(item.name) + (item.dir === F.path ? '' : ' in ' + safe(item.dir.at(-1))), shut => {
     const all = more > 0 && toggle(more > 1 ? 'The same for the other ' + num(more, 0) : 'The same for the other one', more > 1 && 'Everything that is there already');
     const go = (text, how, cls) => button(text, () => { done([how, !!all && all.input.checked]); shut(); }, cls);
-    return [h('div', { class: 'body' }, h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).replace(/^[TY]/, c => c.toLowerCase()) + '.'),
+    return [h('div', { class: 'body' }, item.again && h('p', {}, 'Somebody has just changed the other one.'), h('p', {}, 'The new one has ' + bytes(item.file.size) + ', changed ' + when(item.file.lastModified / 1000).replace(/^[TY]/, c => c.toLowerCase()) + '.'),
       h('p', { class: 'soft' }, item.folder ? 'The other one is a folder, so it cannot be replaced.' : bin ? 'If you replace it, the old one goes to the recycle bin.' : 'If you replace it, the old one is gone for good. This folder has no recycle bin.'), all),
       h('div', { class: 'foot' }, go('Skip', 'skip'), !item.folder && go('Replace', bin ? 'replace' : 'gone', bin ? '' : 'bad'), go('Keep both', 'both', 'main'))];
   });
@@ -2172,7 +2172,7 @@ const askTaken = (item, more, bin) => new Promise(done => {
 // `at`: where it was dropped. By now another folder may be open, with or without a recycle bin
 async function upload(items, at = begin()) {
   // The others go on. A whole folder may be the reason
-  const why = x => [...x.dir.slice(at.path.length), x.name].map(badName).find(Boolean), odd = items.filter(why);
+  const why = x => !x.again && [...x.dir.slice(at.path.length), x.name].map(badName).find(Boolean), odd = items.filter(why);
   if (odd.length) {
     say((odd.length === 1 ? safe(odd[0].name) + ' was' : count(odd.length, 'file') + ' were') + ' not uploaded. ' + (odd.length > 1 ? safe(odd[0].name) + ': ' : '') + why(odd[0]), 'warn');
     items = items.filter(x => !why(x));
@@ -2187,15 +2187,15 @@ async function upload(items, at = begin()) {
   let how = '', left = 0, free = Infinity;
   const taken = [];
   for (const group of dirs.values()) {
-    const old = new Set(), folders = new Set();
+    const old = new Map(), folders = new Set();
     for (const name of parts(group.map(x => x.name))) {
       const r = await talk('check', group[0].dir, { name });
       if (!r.ok) return say(me.user ? r.text : 'Nothing was uploaded.', 'bad');
       free = r.free ?? free;
-      r.taken.forEach(n => old.add(n));
+      r.taken.forEach((n, i) => old.has(n) || old.set(n, r.marks?.[i]));
       r.folders?.forEach(n => folders.add(n));
     }
-    for (const x of group) if (old.has(x.name)) { x.folder = folders.has(x.name); taken.push(x); }
+    for (const x of group) if (old.has(x.name)) { x.folder = folders.has(x.name); x.mark = old.get(x.name); taken.push(x); }
   }
   const need = items.reduce((a, x) => a + x.file.size, 0);
   if (need > free) return say('There is not enough space: ' + space(need) + ' are needed, ' + space(free) + ' are free.', 'bad');
@@ -2203,8 +2203,8 @@ async function upload(items, at = begin()) {
   for (const x of taken) {
     left--;
     if (!how || (how !== 'skip' && how !== 'both' && x.folder)) {
-      const [now, same] = await askTaken(x, left, at.bin);
-      if (now === 'stop') return say('Nothing was uploaded.', 'info');
+      const [now, same] = await askTaken(x, left, at.bin && !x.again);
+      if (now === 'stop') return say(x.again ? 'Nothing more was uploaded.' : 'Nothing was uploaded.', 'info');
       x.how = now;
       if (same) how = now;
     } else x.how = how;
@@ -2222,7 +2222,7 @@ async function upload(items, at = begin()) {
 
   let done = 0, n = 0, wrong = '';
   up.stopped = false;
-  const start = Date.now(), names = [], fresh = {};
+  const start = Date.now(), names = [], fresh = {}, again = [];
   const b = busy('Uploading', () => { up.stopped = true; up.xhr?.abort(); });
   while (up.list.length && !up.stopped && !wrong) {
     const x = up.list.shift(), all = () => done + x.file.size + up.list.reduce((a, y) => a + y.file.size, 0);
@@ -2232,9 +2232,12 @@ async function upload(items, at = begin()) {
       b.set(whole ? at / whole * 100 : 100, safe(x.name), [n + more > 1 && n + ' of ' + (n + more), speed(at / t), t > 3 && at && timeLeft(t * (whole - at) / at)].filter(Boolean).join(', '));
     });
     up.mine.set(x.key, performance.now());
-    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); } else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
+    if (r.ok) { done += x.file.size; names.push(r.name); (fresh[x.dir.join('/')] ||= []).push(r.name); }
+    // It is not the one any more that the question was about. So there is another question, when the others are done
+    else if (r.text.startsWith('Somebody has changed this file')) again.push({ dir: x.dir, name: x.name, file: x.file, again: true });
+    else if (!up.stopped) wrong = (r.text.includes(safe(x.name)) ? '' : safe(x.name) + ' was not uploaded. ') + r.text;
   }
-  const rest = up.list.length;
+  const rest = up.list.length + again.length;
   // They were not sent. But another one with the same name may have been, before
   for (const x of up.list.reverse()) if (up.mine.get(x.key) === Infinity) { if (x.before === undefined) up.mine.delete(x.key); else up.mine.set(x.key, x.before); }
   up.list = [];
@@ -2242,7 +2245,10 @@ async function upload(items, at = begin()) {
   b.end();
   if (up.stopped) say('Stopped. What was complete is on the NAS.', 'info');
   else if (wrong) say(wrong + (rest ? ' ' + count(rest, 'more file') + (rest > 1 ? ' were' : ' was') + ' not uploaded either.' : ''), 'bad');
-  else say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(n, 'file') + ' are on the NAS.');
+  else {
+    if (names.length) say(names.length === 1 ? safe(names[0]) + ' is on the NAS.' : count(names.length, 'file') + ' are on the NAS.');
+    if (again.length) upload(again, at);
+  }
   // Whatever folder is open now: is there something new in it, or below it?
   const open = F.path?.join('/');
   if (!open || !Object.keys(fresh).concat(at.path.join('/')).some(k => (k + '/').startsWith(open + '/'))) return;
@@ -2257,7 +2263,7 @@ const sendFile = (x, tell, again) => new Promise(done => {
   const q = up.xhr = new XMLHttpRequest(), used = me.token;
   q.open('POST', '/api/put');
   q.setRequestHeader('X-Feather-Token', used);
-  q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000));
+  q.setRequestHeader('X-Feather-File', 'path=' + [...x.dir, x.name].map(code).join('/') + '&how=' + (x.how || 'new') + '&time=' + Math.floor(x.file.lastModified / 1000) + (x.how === 'gone' && x.mark ? '&mark=' + x.mark : ''));
   q.upload.onprogress = e => tell(e.loaded);
   q.onload = async () => {
     if (q.status === 401) signedOut();

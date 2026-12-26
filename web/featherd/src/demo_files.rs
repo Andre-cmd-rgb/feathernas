@@ -2,6 +2,7 @@
 
 use crate::files::{good_name, shown_as, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
 use crate::undo::{Moves, Portion};
+use feather_common::files::Found;
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
 use std::collections::{HashMap, HashSet};
@@ -398,8 +399,8 @@ impl Store for DemoFiles {
         self.with(at, |n| Ok(if n.e.dir { n.e.clone() } else { sent(n) }))
     }
 
-    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<(Name, bool)>> {
-        self.with(at, |d| Ok(names.iter().filter_map(|n| Some((n.clone(), d.kids[d.like(n)?].e.dir))).collect()))
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<Found>> {
+        self.with(at, |d| Ok(names.iter().filter_map(|n| Some(Found { name: n.clone(), dir: d.kids[d.like(n)?].e.dir, ..Default::default() })).collect()))
     }
 
     fn shares(&self, me: &str) -> Vec<String> {
@@ -574,7 +575,7 @@ impl Store for DemoFiles {
         go(me, &top, &mut vec![], visit).map(|()| vec![])
     }
 
-    fn create<'a>(&'a self, me: &str, at: &Spot, _: u64, _: How) -> Res<Box<dyn Arriving + 'a>> {
+    fn create<'a>(&'a self, me: &str, at: &Spot, _: u64, _: How, _: &[u8]) -> Res<Box<dyn Arriving + 'a>> {
         assert!(good_name(at.path.last().map_or(b"", |n| n)));
         if at.path[0].eq_ignore_ascii_case(BIN.as_bytes()) {
             return Err("Nothing can be uploaded into the recycle bin.".into());
@@ -726,7 +727,7 @@ mod tests {
     }
 
     fn put(d: &DemoFiles, p: &str, how: How) -> Res<Done> {
-        let mut f = d.create("robin", &at(p), 3, how)?;
+        let mut f = d.create("robin", &at(p), 3, how, b"")?;
         f.write_all(b"new").unwrap();
         f.finish(how, None)
     }
@@ -821,7 +822,8 @@ mod tests {
         let d = demo();
         assert!(d.mkdir(&at("Photos/wallpaper.PNG")).is_err());
         let asked = [b"WALLPAPER.png".to_vec(), b"2025".to_vec(), b"free".to_vec()];
-        assert_eq!(d.taken(&at("Photos"), &asked).unwrap(), [(asked[0].clone(), false), (asked[1].clone(), true)]);
+        let taken: Vec<_> = d.taken(&at("Photos"), &asked).unwrap().into_iter().map(|f| (f.name, f.dir)).collect();
+        assert_eq!(taken, [(asked[0].clone(), false), (asked[1].clone(), true)]);
         assert!(matches!(put(&d, "Photos/WALLPAPER.png", How::New), Ok(Done::Taken)));
         assert!(matches!(put(&d, "Photos/WALLPAPER.png", How::Both), Ok(Done::Yes(n)) if n == b"WALLPAPER (2).png"));
         d.rename(&at("Photos/Wallpaper.png"), &at("Photos/wallpaper.png")).unwrap();
