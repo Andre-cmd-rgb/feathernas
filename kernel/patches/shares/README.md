@@ -3,10 +3,10 @@
 What patches 15 to 17 do is in [rules.md](rules.md), 18 is [below](#end-the-sessions-of-one-person), and so are
 21 to 23 and 25 ([a PC that stands still](#a-pc-that-stands-still)). The rest of this page is about the recycle bin.
 
-26 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. All but 22, 23 and 25 also apply together
+27 commits for Linux 6.18.71. Apply with `git am kernel/patches/shares/*.patch` after `fixes/`. All but 22, 23 and 25 also apply together
 with `dataplane` and `crypto`, every order gives the same source. Patches 22, 23 and 25 need `dataplane` before them. ksmbd-tools stays as it is.
 Reviewed and tested in the emulator on 24 December 2026, also with a real Windows 11 as the client. The recycle bin and the rules have been used on the
-real NAS since. Patches 18 to 26 are newer: they have seen neither the NAS nor a real Windows yet.
+real NAS since. Patches 18 to 27 are newer: they have seen neither the NAS nor a real Windows yet.
 
 ksmbd has no recycle bin: a deleted file is gone. There is nothing to take over from upstream: neither the ksmbd
 source of 24 December 2026 nor a web search shows any work on it.
@@ -125,6 +125,7 @@ older version has deleted it again, or if two notes contradict each other becaus
 | 24 | a folder in the bin whose name got a number says so | new |
 | 25 | a file that somebody has looked at since still counts as open for the others, see [below](#a-pc-that-stands-still) | new |
 | 26 | if ksmbd.mountd is slow, the login waits up to 8 s instead of 2. Without an answer it is "not enough resources", not "wrong password" | new |
+| 27 | a file that one PC gives back can still be closed to others by a second one: that is looked at again | new |
 
 1 to 10 fix bugs that ksmbd in 6.18.71 has with or without a bin. 9 and 10 are still open upstream, 8 partly. Three more
 that were found on the way are in `fixes/` now (0003 to 0005). The new
