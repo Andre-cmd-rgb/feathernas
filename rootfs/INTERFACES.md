@@ -565,8 +565,8 @@ What happens, in this order:
 4. When SSH (if there is a key), the web page, the network and the file server (if there is a data area) have worked for 30 s
    in a row: `boot-ctl good`, then `/run/feather/healthy`. On the very first start `good` refuses. That is no alert, the light
    keeps blinking green, and `healthy` appears after `boot-ctl good first`. A **trial** start also waits until the disks are open.
-5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version. If the disks are still being opened then,
-   for example because the files are repaired, it has 25 minutes.
+5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version. If opening the disks takes longer,
+   for example because the files are repaired, it has three minutes from then on, and 25 minutes in all.
 
 ## The tools of boot/
 The build copies `boot-ctl`, `flash-ctl`, `uboot-flash.txt`, `image/start-guard`, `image/rescue-once` and `layout.conf` from `boot/` to `/usr/lib/feather/`, and a

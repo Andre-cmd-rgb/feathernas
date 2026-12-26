@@ -26,12 +26,15 @@ opening() { [ -e $run/disks-opening ] && trial; }
 slot() { [ -n "$(/usr/lib/feather/boot-ctl running)" ]; } # nothing: whoever started this knows no copies, so there is nothing to confirm
 # Only a clear "trial=0" means that this version has worked before. No answer is a trial as well
 trial() { slot && ! /usr/lib/feather/boot-ctl state | grep -q 'trial=0'; }
-ok=0 last=x
+ok=0 last=x limit=600
 while [ $ok -lt 6 ]; do
+	now=$(cut -d. -f1 /proc/uptime)
+	# A repair of the files may take longer. After it there have to be some minutes left to show that everything works. In the end start-guard decides,
+	# after 25 minutes
+	[ ! -e $run/disks-opening ] || [ $((now + 180)) -le $limit ] || limit=$((now + 180))
 	if good; then ok=$((ok + 1)); else ok=0; fi
 	if [ "$why" != "$last" ]; then [ -z "$why" ] || echo "not ready: $why"; last=$why; fi
-	# While files are being repaired, only start-guard ends it, after 25 minutes
-	if [ "$(cut -d. -f1 /proc/uptime)" -gt 600 ] && [ ! -e $run/disks-opening ] && trial; then
+	if [ "$now" -gt $limit ] && trial; then
 		echo "the new version does not work, going back to the old one"
 		reboot
 		exit 1
