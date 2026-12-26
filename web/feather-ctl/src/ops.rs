@@ -552,8 +552,7 @@ fn renew_all(dir: &Path, depth: u32, account: u32, up: Option<marks::Event>) -> 
 /// The time of now, but the person and the day stay
 #[cfg(target_os = "linux")]
 fn renew_file(dir: &fs::File, name: &[u8], p: &Path, event: Option<marks::Event>) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let s = stat_open(&fs::File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(p)?)?;
+    let s = stat_path(p)?;
     let (who, day) = marks::deleted(marks::get(dir, name), &s, event);
     // A link gets the time of now with its note
     if s.is_file() {
@@ -594,9 +593,7 @@ fn note_empty(dir: &Path) {
 /// Whether somebody has noted when this file came here, or the tidying itself
 #[cfg(target_os = "linux")]
 fn is_noted(dir: &fs::File, name: &[u8], p: &Path) -> bool {
-    use std::os::unix::fs::OpenOptionsExt;
-    let s = fs::File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(p).and_then(|f| stat_open(&f));
-    s.is_ok_and(|s| marks::get(dir, name).is_some_and(|m| m.counts(&s)))
+    stat_path(p).is_ok_and(|s| marks::get(dir, name).is_some_and(|m| m.counts(&s)))
 }
 
 /// Folders inside folders. Each level keeps two files open, and nobody has that many
