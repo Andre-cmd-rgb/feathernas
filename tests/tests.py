@@ -5549,21 +5549,26 @@ def flash_setup_cuts(s):
     seen, got = [], ""
     # "test" writes what is there already, so nobody sees from outside when that is. test_setup.py has it
     for name, waits in (("save", [0.2]), ("test", []), ("env", [0])) * begins + (("copy2", [0, 2]),) * copy:
-        for wait in waits:
+        for k, wait in enumerate(waits):
             out = m.tool("install")
-            check(f"({name})" in out, f"{name} is not next: {out}")
+            check(f"({name})" in out or k, f"{name} is not next: {out}")
+            if f"({name})" not in out:           # the last cut came right after the end of this step
+                break
             if not m.cut("install --write" + " --qnap-ends" * ("--qnap-ends" in out), wait):
                 check(name == "env", f"{name} has damaged the settings of U-Boot")
                 n.burn(mkflash.ENV, m.old[mkflash.ENV:mkflash.ENV + mkflash.BLOCK])
             # Without a copy in the flash that starts, U-Boot has to start a disk, and that is an alert as soon as the head is there
-            seen.append(f"{name}: {m.up(alerts='flash' * n.chip(mkflash.HEAD, 64).startswith(emu.L['FLASH_MAGIC'].encode()))}")
+            chip = n.chip()
+            got = m.up(alerts="flash" * (chip[mkflash.HEAD:].startswith(emu.L["FLASH_MAGIC"].encode()) and flash_model.system(chip, 2) != "ours"))
+            seen.append(f"{name}: {got}")
         out = m.tool("install")
         if f"({name})" in out:
             out = m.tool("install --write" + " --qnap-ends" * ("--qnap-ends" in out))
         if name in ("env", "copy2") and "Restart now" in out:
             n.reboot()
             got = m.up()
-    check("(wrong)" in m.tool("install") and got == "copy 2" if copy else "(copy2)" in m.tool("install") and got in ("a", "b"), f"at the end: {got}")
+    out = m.tool("install")
+    check("(wrong)" in out and got == "copy 2" if copy else "(copy2)" in out and got in ("a", "b"), f"at the end {got!r} has started, and after the cuts {seen}. Next: {out}")
     note("The plug pulled in the middle of each step, and what started then", ", ".join(seen))
 
 
