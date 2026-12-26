@@ -17,8 +17,7 @@ it into `main` for that, and this merge is tested. The statuses are on the newes
 older run. A pull request from a **fork** may only read here: it gets no statuses, all its tests are in one run, and nobody else
 believes its results. One from a branch `try/...` of this repository was tested by the push, and is not tested again.
 
-**A new push while a run is still going:**
-a push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
+**A new push while a run is still going:** a push of the same work (`try/v15` after `try/v14`, with the older commit in it) ends the older run. What had
 passed there still counts, if nothing has changed for it: at once after a push to the same branch or pull request, which waits until the
 older run has put its results aside, and for a branch with a new name only in its next run.
 
@@ -51,7 +50,13 @@ file that fits no line of `KINDS` counts for every test.
 
 **How they run:** on GitHub's ARM computers, six emulators on each, every test by itself. One job sets up a NAS with a mirror and an account, and
 puts it aside while it runs (**Prepared NAS**). The tests that only need such a NAS go on from there, on every computer, which takes a second instead of
-two minutes. Those that make their own begin before that, see `FROM_SCRATCH`.
+two minutes. Those that make their own begin before that, see `FROM_SCRATCH`. The longest test of a computer gets its processor first, if it takes at least ten
+minutes (`LONG`): the whole run waits for it.
+
+**How long it takes,** when every test runs and the kernels are there already, measured on 26 December 2026 in run 51878206646 with 36 computers
+for the emulator: the first tests began 2.5 minutes after the push, the first red one was on the commit after 6 minutes, half of the computers were
+done after 18 minutes and all but two after 30. The last one took 42 minutes, because of `many_files`: 39 minutes alone for its first part, with 120,000 files.
+A new kernel comes first and takes 9 minutes. The free account has 40 computers at the same time for everything, so two such runs at once wait for each other.
 
 **The clock of the emulated NAS runs faster while it only waits** (`tests/clock.c`): when its processor has nothing to do, a second of the NAS
 takes a fifth of a second here, in tests that only wait a twentieth. While it computes, and while a disk is slow on purpose, both clocks go alike. The NAS sees its
