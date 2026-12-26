@@ -352,7 +352,20 @@ try:
         there = f.read(9)
     ok(looks and asked and there == b"other" and "late.txt was not uploaded" in p.js("T.toast()"), "also after a second question", (looks, asked, there, p.js("T.toast()")))
     p.js("talk = realTalk; return 1")
-    shutil.rmtree(disk("Way")), shutil.rmtree(disk("Away")), os.rename(folder + ".bin", disk("Recycle bin"))
+    shutil.rmtree(disk("Way")), shutil.rmtree(disk("Away"))
+
+    # A second yes means the same as the first one, also if this was the only file
+    put(b"old", "Way", "late.txt")
+    ours()
+    p.js("T.clear(); upload([T.file('late.txt', new Uint8Array(77), ['Pictures', 'Way'])]); return 1")
+    p.until("!!T.by('Replace')")
+    put(b"newer", "Way", "late.txt")
+    p.js("T.by('Replace').click(); return 1")
+    asked = p.until("/Somebody has just changed/.test(document.querySelector('dialog')?.innerText)")
+    p.js("T.clear(); T.by('Replace')?.click(); return 1")
+    p.until("!up.xhr && !!T.toast()")
+    ok(asked and ls("Way") == ["late.txt"] and os.path.getsize(disk("Way", "late.txt")) == 77, "a second yes replaces the file and stores no other one beside it", (asked, ls("Way"), p.js("T.toast()")))
+    shutil.rmtree(disk("Way")), os.rename(folder + ".bin", disk("Recycle bin"))
 
     # Signed out and in again in another tab: the cookie is a new one, the token of this page is old
     p.js("quiet = true; await fetch('/api/logout', { method: 'POST', headers: { 'X-Feather-Token': me.token } }); return 1")

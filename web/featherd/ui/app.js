@@ -2216,10 +2216,11 @@ async function upload(items, at = begin()) {
     } else x.how = how;
   }
   // Two of them can have the same name for the NAS, also in other capitals, or one is still on its way from before. The question was
-  // about another file, so the second must not take the place of the first
+  // about another file, so the second must not take the place of the first. After a second question the NAS compares it itself (`mark`),
+  // and the first try, which has stored nothing, may have ended in the same moment
   for (const x of items) if (x.how !== 'skip') {
     x.key = [...x.dir, x.name].join('/').toLowerCase();
-    if (up.mine.get(x.key) >= began) x.how = 'both';
+    if (!x.again && up.mine.get(x.key) >= began) x.how = 'both';
     x.before = up.mine.get(x.key);
     up.mine.set(x.key, Infinity);
     up.list.push(x);
