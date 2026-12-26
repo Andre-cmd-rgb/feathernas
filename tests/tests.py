@@ -5357,25 +5357,27 @@ class Moving:
         self.n.sh("echo keller > /etc/hostname; echo hello > /srv/data/Files/hello; printf 'robin:x' > /etc/feather/admin; touch /etc/feather/setup-done; " + KEEP)
         self.disks, self.old = [s.a, s.b], flash_model.stage1()
 
-    def begin(self, copy1=None, copy2=None, kept=""):
-        """copy1, copy2: what is there already. Then the flash memory of before is saved on both disks. kept: what flash-ctl remembers"""
+    def begin(self, copy1=None, copy2=None, kept="", env=False):
+        """copy1, copy2: what is there already. env: only U-Boot's settings for two copies. Then the flash memory of before is saved on both disks.
+        kept: what flash-ctl remembers"""
         if kept:
             self.n.sh(f"printf '{kept}' > /etc/feather/boot-flash; {KEEP}")
         self.n.reboot()
         self.n.is_mirror = False
-        if copy2:
+        if copy2 or env:
             head = (emu.L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(self.old).hexdigest() + "\n").encode().ljust(512, b"\0")
             for d in self.disks:
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED"], self.old)
                 d.write(emu.L["AREA_LBA"] + emu.L["SAVED_HEAD"], head)
-        self.n.burn(0, self.chip(copy1, copy2))
+        self.n.burn(0, self.chip(copy1, copy2, env=env))
         return self.up()
 
-    def chip(self, copy1=None, copy2=None, choice=1):
+    def chip(self, copy1=None, copy2=None, choice=1, env=False):
         """The flash memory with these copies in it"""
+        before, stock, after = self.old[:mkflash.ENV], uboot_emu.env_block(uboot_emu.STOCK_ENV), self.old[mkflash.ENV + mkflash.BLOCK:]
         if not copy2:
-            return self.old
-        chip = bytearray(mkflash.build(self.old[:mkflash.ENV] + uboot_emu.env_block(uboot_emu.STOCK_ENV) + self.old[mkflash.ENV + mkflash.BLOCK:], copy1 or copy2, copy2, choice))
+            return before + mkflash.make_env(stock)[0] + after if env else self.old
+        chip = bytearray(mkflash.build(before + stock + after, copy1 or copy2, copy2, choice))
         if not copy1:
             chip[mkflash.COPY[1]:mkflash.COPY[2]] = self.old[mkflash.COPY[1]:mkflash.COPY[2]]
         return bytes(chip)
@@ -5485,6 +5487,7 @@ def flash_steps(m, steps):
         if not then:
             check(n.chip() == m.old, f"{name} has changed the flash memory")
             continue
+        check(name != "env" or n.chip() == m.chip(env=True), "env has written something else than U-Boot's settings for two copies")
         n.reboot()
         got = m.up()
         check(got == then, f"after {name} starts {got}")
@@ -5521,10 +5524,14 @@ def flash_broken(s):
 def flash_setup_cuts(s):
     m = Moving(s)
     n = m.n
-    m.begin()
-    seen = []
+    begins, copy = s.case("save, test and env"), s.case("the first copy")
+    if begins:
+        m.begin()
+    else:  # flash_setup shows that the chip looks like this after "env"
+        m.begin(kept="setup=env before\\n", env=True)
+    seen, got = [], ""
     # "test" writes what is there already, so nobody sees from outside when that is. test_setup.py has it
-    for name, waits in (("save", [0.2]), ("test", []), ("env", [0]), ("copy2", [0, 2])):
+    for name, waits in (("save", [0.2]), ("test", []), ("env", [0])) * begins + (("copy2", [0, 2]),) * copy:
         for wait in waits:
             out = m.tool("install")
             check(f"({name})" in out, f"{name} is not next: {out}")
@@ -5539,7 +5546,7 @@ def flash_setup_cuts(s):
         if name in ("env", "copy2") and "Restart now" in out:
             n.reboot()
             got = m.up()
-    check(got == "copy 2" and "(wrong)" in m.tool("install"), f"at the end: {got}")
+    check("(wrong)" in m.tool("install") and got == "copy 2" if copy else "(copy2)" in m.tool("install") and got in ("a", "b"), f"at the end: {got}")
     note("The plug pulled in the middle of each step, and what started then", ", ".join(seen))
 
 
