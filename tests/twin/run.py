@@ -3,14 +3,15 @@
 """The tests on the twin: which, on which computer, and one report of all. What starts and judges them is .github/scripts/emulator-tests.py.
 
   run.py jobs                    jobs=["1", "2", ...] for the workflow, one computer each
-  run.py run JOB IMAGE WORK OUT  the tests of one computer -> OUT/tests/. What is red gets a status red/twin/NAME on the commit at once.
-                                 JOB can also be a list of tests, "setup smb"
+  run.py run JOB IMAGE WORK OUT  the tests of one computer -> OUT/tests/. What is red runs a second time with a slower clock, and what is red then as well
+                                 gets a status red/twin/NAME on the commit at once. JOB can also be a list of tests, "setup smb"
   run.py report FOLDER           FOLDER/**/*.json -> a report in Markdown. Fails if a test was red or has no result
 """
 import glob
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -28,6 +29,12 @@ emulator_tests.faster_clock = lambda work: None
 # their time limits
 COMPUTERS = 10
 PART = "TORRENTS_IMAGE"  # the tests that need the program for downloads have a computer of their own, "downloads"
+WARP, LANES = 8, 4
+# If the computer stands still for one second, which happens at GitHub, eight are over for the NAS, and it misses a time limit of ten without any fault. So
+# a red test gets a second try with a slower clock and more of the processor. A fault is still there then. The report names both tries. If more than
+# this many of one computer are red, there is a fault, and nobody waits for more
+SLOWER, SLOWER_LANES, AT_MOST = 3, 2, 6
+SECOND = "Only passed at the second try, with a slower clock. The first one"
 
 
 def tests():
@@ -47,10 +54,57 @@ def share():
 
 def run(job, image, work, out):
     names = [n for n, need in tests().items() if need == PART] if job == "downloads" else share().get(job) or job.split()
-    os.environ.update({"FEATHER_TWIN": "1", "FEATHER_WARP": os.environ.get("FEATHER_WARP", "8"), "FEATHER_WARP_SINCE": str(int(time.time())), "LANES": os.environ.get("LANES", "4")})
+    red = {}  # name -> why
     # A name of its own: the ARM board may run the same test for the same commit
-    status.result = lambda r: (status.passed if r["ok"] else lambda name: status.red(name, r["why"]))("twin/" + r["name"])
-    emulator_tests.some(image, work, out, names)
+    say = lambda r: (status.passed if r["ok"] else lambda name: status.red(name, r["why"]))("twin/" + r["name"])
+
+    def first(r):
+        if r["ok"]:
+            say(r)
+        else:
+            red[r["name"]] = r["why"]
+    status.result = first
+    start(names, image, work, out, os.environ.get("FEATHER_WARP", WARP), os.environ.get("LANES", LANES))
+    if not red:
+        return
+    if len(red) > AT_MOST:
+        for n, why in red.items():
+            status.red("twin/" + n, why)
+        sys.exit(1)
+    print(f"\nOnce more, with a slower clock: {', '.join(red)}", flush=True)
+    status.result = say
+    again = work.rstrip("/") + "-again"
+    os.makedirs(again, exist_ok=True)
+    for k in ("id", "id.pub"):
+        if os.path.exists(os.path.join(work, k)):
+            shutil.copy(os.path.join(work, k), again)
+    start(list(red), image, again, os.path.join(again, "out"), SLOWER, SLOWER_LANES)
+    bad = 0
+    for n, why in red.items():
+        here, there = (os.path.join(x, "tests", n) for x in (out, os.path.join(again, "out")))
+        # What the first try has left stays beside it. The result is that of the second one
+        for end in ("", ".txt"):
+            if os.path.exists(there + end):
+                shutil.move(there + end, f"{here}.again{end}")
+        with open(there + ".json", encoding="utf-8") as f:
+            r = json.load(f)[0]
+        if r["ok"]:
+            r["notes"].append([SECOND, why])
+        else:
+            r["why"] = f"{r['why']}. The first try: {why}"
+            bad += 1
+        with open(here + ".json", "w", encoding="utf-8") as f:
+            json.dump([r], f)
+    sys.exit(bool(bad))
+
+
+def start(names, image, work, out, warp, lanes):
+    os.environ.update({"FEATHER_TWIN": "1", "FEATHER_WARP": str(warp), "FEATHER_WARP_SINCE": str(int(time.time())), "LANES": str(lanes)})
+    try:
+        emulator_tests.some(image, work, out, names)
+    except SystemExit as e:
+        if e.code not in (None, 0, 1, True, False):  # a sentence: it did not even begin
+            raise
 
 
 def times():
@@ -71,18 +125,22 @@ def report(folder):
         with open(path, encoding="utf-8") as f:
             done.update({r["name"]: r for r in json.load(f)})
     cell = lambda x: str(x).replace("|", "\\|").replace("\n", " / ")[:600]
-    red, good = [], []
+    red, good, twice = [], [], []
     for n in tests():
         r = done.get(n, {"ok": False, "why": "did not finish, no result came", "seconds": "", "notes": []})
         skipped = [k for k, v in r["notes"] if "SKIPPED" in str(v)]
+        second = [v for k, v in r["notes"] if k == SECOND]
         if r["ok"] and not skipped:
             good.append(f"| {n} | ok | {r['seconds']} |")
+            if second:
+                twice.append(f"- `{n}`: {cell(second[0])}")
         else:
             red.append(f"| {n} | **red**: {cell(r['why'] or 'not tested, ' + skipped[0])} | {r['seconds']} |")
         if n not in done:
             status.red("twin/" + n, r["why"])
     print("\n".join(["# Tests on the twin", "", f"**{len(good)} of {len(good) + len(red)} passed**, commit {status.SHA[:7]}. The twin is a PC, see tests/twin/README.md. "
                      "Whether an image can be released is decided on the ARM board.", "", *times(),
+                     *(["**Only passed at the second try,** with a slower clock. If a name comes back here, its time limit or the NAS needs a look:", "", *twice, ""] if twice else []),
                      "| Test | Result | Seconds on the clock of the twin |", "|---|---|---|", *red, *good]))
     return bool(red)
 
