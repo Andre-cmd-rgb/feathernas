@@ -2596,7 +2596,8 @@ def standing_still(s):
         server = n.sh("pidof ksmbd.mountd")
         said = n.sh(f"echo {PW}-new | {ctl} user passwd marc 2>&1", seconds=120)
         check(n.sh("pidof ksmbd.mountd") == server, f"the file server was started again for everybody: {said}")
-    waits("they get a new password", 25, password)
+    # With a long queue that nobody will ever take. For each piece in it the file server must not read and sign something first
+    waits("they get a new password", 25, password, more=[Stuck(asks=440) for _ in range(5)])
     # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
     pw["marc"] = PW + "-new"
     stuck, t = Stuck(), time.monotonic()

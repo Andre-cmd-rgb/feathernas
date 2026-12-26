@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: featherNAS shares <shares@feathernas.invalid>
+Date: Sat, 26 Dec 2026 03:00:00 +0100
+Subject: [PATCH] ksmbd: do not read for a client that is gone
+
+A client can ask for hundreds of pieces of a file at once. If its connection
+ends before it has them, ksmbd still read and signed every one of them, only to
+find out that nobody takes the answer. The session is not over before that.
+
+After a new password or with fewer rights, somebody waits for the end of all
+sessions of this user, for six seconds at most. On a busy server that was too
+short for a long queue. Then the whole file server starts again, and the copies
+of everybody else stop.
+
+Look at the socket before reading. If it is closed, there is nothing to do for
+this request. Everything else that the client has asked for is still done: a
+WRITE that has arrived is not lost.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ fs/smb/server/connection.h    |  9 +++++++++
+ fs/smb/server/smb2pdu.c       | 10 ++++++++++
+ fs/smb/server/transport_tcp.c |  6 ++++++
+ 3 files changed, 25 insertions(+)
+
+diff --git a/fs/smb/server/connection.h b/fs/smb/server/connection.h
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -145,6 +145,8 @@ struct ksmbd_transport_ops {
+ 	void (*disconnect)(struct ksmbd_transport *t);
+ 	void (*abort)(struct ksmbd_transport *t);
+ 	void (*shutdown)(struct ksmbd_transport *t);
++	/* Nothing can be sent any more, and nothing is received */
++	bool (*gone)(struct ksmbd_transport *t);
+ 	/* Changes with each byte that arrives and each that the client takes */
+ 	u32 (*moved)(struct ksmbd_transport *t);
+ 	int (*read)(struct ksmbd_transport *t, char *buf,
+@@ -282,6 +284,13 @@ static inline bool ksmbd_conn_releasing(
+ 	return READ_ONCE(conn->status) == KSMBD_SESS_RELEASING;
+ }
+ 
++/* The client is not there any more, also if nobody has noticed it yet */
++static inline bool ksmbd_conn_gone(struct ksmbd_conn *conn)
++{
++	return conn->transport->ops->gone &&
++	       conn->transport->ops->gone(conn->transport);
++}
++
+ static inline void ksmbd_conn_set_new(struct ksmbd_conn *conn)
+ {
+ 	WRITE_ONCE(conn->status, KSMBD_SESS_NEW);
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -7437,6 +7437,16 @@ int smb2_read(struct ksmbd_work *work)
+ 		return smb2_read_pipe(work);
+ 	}
+ 
++	/*
++	 * Nobody takes the answer any more.  Hundreds of such requests can be
++	 * left when a connection ends, and whoever ends the session waits for
++	 * all of them.
++	 */
++	if (ksmbd_conn_gone(conn)) {
++		work->send_no_response = 1;
++		return 0;
++	}
++
+ 	if (work->next_smb2_rcv_hdr_off) {
+ 		req = ksmbd_req_buf_next(work);
+ 		rsp = ksmbd_resp_buf_next(work);
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -922,6 +922,11 @@ static void ksmbd_tcp_abort(struct ksmbd
+ 	tcp_abort(TCP_TRANS(t)->sock->sk, ECONNABORTED);
+ }
+ 
++static bool ksmbd_tcp_gone(struct ksmbd_transport *t)
++{
++	return inet_sk_state_load(TCP_TRANS(t)->sock->sk) == TCP_CLOSE;
++}
++
+ static u32 ksmbd_tcp_moved(struct ksmbd_transport *t)
+ {
+ 	const struct tcp_sock *tp = tcp_sk(TCP_TRANS(t)->sock->sk);
+@@ -1204,5 +1209,6 @@ static const struct ksmbd_transport_ops
+ 	.shutdown	= ksmbd_tcp_shutdown,
+ 	.free_transport = ksmbd_tcp_free_transport,
+ 	.abort		= ksmbd_tcp_abort,
++	.gone		= ksmbd_tcp_gone,
+ 	.moved		= ksmbd_tcp_moved,
+ };
