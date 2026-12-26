@@ -1,7 +1,7 @@
 From 63888c1028bbd93eb33816667b8cf9aa0c092e1b Mon Sep 17 00:00:00 2001
 From: featherNAS dataplane <dataplane@feathernas.invalid>
 Date: Thu, 24 Dec 2026 13:48:41 +0100
-Subject: [PATCH 21/25] net: mv643xx_eth: do not send into rings that are being freed
+Subject: [PATCH 21/27] net: mv643xx_eth: do not send into rings that are being freed
 
 ethtool -G and a change of the MTU call mv643xx_eth_stop() and then
 mv643xx_eth_open() on an interface that is up. Unlike when the interface is

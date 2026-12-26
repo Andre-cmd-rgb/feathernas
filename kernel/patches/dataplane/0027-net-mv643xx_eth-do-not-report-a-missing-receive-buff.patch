@@ -1,0 +1,74 @@
+From da1b2a4cdbf9034c9932828fe1366643fd5e48f1 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 17:24:55 +0100
+Subject: [PATCH 27/27] net: mv643xx_eth: do not report a missing receive buffer
+
+When the page cache has taken nearly all memory, the driver sometimes does not
+get a buffer from the interrupt handler. That does no harm: it tries again with
+the next batch of packets, and there are up to 1023 other buffers in the ring.
+But the page allocator prints a page of text about it, from the interrupt
+handler as well. With a serial console that takes longer than the ring
+lasts, and then packets are lost.
+
+Ask without a warning.
+
+If the ring runs empty, no packet arrives anymore, and a timer has to try
+again. Do that after 10 ms, not after 100.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/ethernet/marvell/mv643xx_eth.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/ethernet/marvell/mv643xx_eth.c b/drivers/net/ethernet/marvell/mv643xx_eth.c
+index 98ba1568d..d33957d45 100644
+--- a/drivers/net/ethernet/marvell/mv643xx_eth.c
++++ b/drivers/net/ethernet/marvell/mv643xx_eth.c
+@@ -498,6 +498,9 @@ static inline void wrlp(struct mv643xx_eth_private *mp, int offset, u32 data)
+ }
+ 
+ 
++/* Time until the next try when there was no memory for a receive buffer */
++#define OOM_RETRY		msecs_to_jiffies(10)
++
+ /*
+  * Enough for a packet that is held by a pause frame at 100 Mb/s: 65535 times 512
+  * bits. Usually it is a matter of microseconds.
+@@ -685,7 +688,9 @@ static struct sk_buff *rxq_alloc_skb(struct mv643xx_eth_private *mp)
+ 		return skb;
+ 	}
+ 
+-	skb = netdev_alloc_skb(mp->dev, mp->skb_size);
++	/* A failure is nothing to report, see mv643xx_eth_poll() */
++	skb = __netdev_alloc_skb(mp->dev, mp->skb_size,
++				 GFP_ATOMIC | __GFP_NOWARN);
+ 	if (skb && SKB_DMA_REALIGN)
+ 		skb_reserve(skb, SKB_DMA_REALIGN);
+ 	return skb;
+@@ -2616,8 +2621,13 @@ static int mv643xx_eth_poll(struct napi_struct *napi, int budget)
+ 	}
+ 
+ 	if (work_done < budget) {
++		/*
++		 * With the next packet there is another try, and the ring has
++		 * many more buffers. The timer is for the case that it is
++		 * empty, because then there is no next packet.
++		 */
+ 		if (mp->oom)
+-			mod_timer(&mp->rx_oom, jiffies + (HZ / 10));
++			mod_timer(&mp->rx_oom, jiffies + OOM_RETRY);
+ 		napi_complete_done(napi, work_done);
+ 		wrlp(mp, INT_MASK, mp->int_mask);
+ 	}
+@@ -2785,7 +2795,7 @@ static int mv643xx_eth_open(struct net_device *dev)
+ 	}
+ 
+ 	if (mp->oom) {
+-		mp->rx_oom.expires = jiffies + (HZ / 10);
++		mp->rx_oom.expires = jiffies + OOM_RETRY;
+ 		add_timer(&mp->rx_oom);
+ 	}
+ 
+-- 
+2.47.3
+

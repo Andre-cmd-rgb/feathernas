@@ -16,8 +16,18 @@ async function test() {
 	});
 	await one('settings', async () => {
 		await go('settings'); const parts = all('.part > h2').map(e => e.textContent).join(); ok(parts === 'You,Look,Network,USB sticks,Updates,Power', 'the parts', parts);
-		for (const [id, title] of [['passwd', 'Change your password'], ['name', 'Change the name'], ['address', 'Change the address'], ['usb-when', 'Copy a USB stick']]) { $('#' + id).focus(); $('#' + id).click(); await wait(80); const was = $('dialog')?.textContent; key('Escape'); await wait(80); ok(was?.startsWith(title) && document.activeElement.id === id, 'the whole row opens: ' + title, [was?.slice(0, 40), document.activeElement.id]); }
+		for (const [id, title] of [['passwd', 'Change your password'], ['name', 'Change the name'], ['address', 'Change the address'], ['signing', 'Sign copies'], ['usb-when', 'Copy a USB stick']]) { $('#' + id).focus(); $('#' + id).click(); await wait(80); const was = $('dialog')?.textContent; key('Escape'); await wait(80); ok(was?.startsWith(title) && document.activeElement.id === id, 'the whole row opens: ' + title, [was?.slice(0, 40), document.activeElement.id]); }
 		await wait(1200); const f = facts($('.device')); ok(phone || (f['Network cable'] === '1 Gbit/s' && f.Sent === '8 GB' && f.Temperature === '50 °C'), 'what is known about the NAS', f); ok(!/fine/.test($('.who').innerText) && $('.who .sr').textContent === 'Nothing needs your attention', 'nothing is said about it when nothing is wrong'); ok(all('.nas .slot:not(.hollow)').length === 2 && !$('.nas .is-bad'), 'the picture has both disks and no red light');
+	});
+	await one('signing', async () => {
+		const says = nas.says; nas.says = a => { if (a.startsWith('signing ')) nas.state.conf.signing = a.slice(8); return { ok: true, text: '' }; };
+		const open = async () => { $('#signing').click(); await wait(100); $('dialog').getAnimations().forEach(a => a.finish()); };
+		await go('settings'); ok(/Always/.test($('#signing').textContent), 'all copies are signed', $('#signing').textContent);
+		await open(); ok(all('dialog [name=signing]').length === 2 && $('#signing-always').checked && !$('#signing-pc').checkVisibility(), 'two choices, and nothing about PCs yet'); sent.length = 0; by('Save').click(); await wait(200); ok(!sent.length && !$('dialog'), 'the same again does not interrupt anybody', sent);
+		await open(); $('#signing-asked').click(); ok(/act as you on the NAS/.test($('dialog').textContent) && $('#signing-pc').checkVisibility() && /RequireSecuritySignature \$false/.test($('#signing-pc').textContent) && $('#signing-pc code').scrollWidth <= $('#signing-pc code').clientWidth + 1, 'what it means, and the whole command for the PC', $('#signing-pc').textContent);
+		by('Save').click(); await wait(400); ok(sent.join() === 'signing asked' && !$('dialog') && /If asked/.test($('#signing').textContent), 'the choice is stored', [sent, $('#signing').textContent]);
+		await open(); $('#signing-always').click(); by('Save').click(); await wait(400); ok(sent.at(-1) === 'signing always' && /Always/.test($('#signing').textContent), 'and back', sent); nas.says = says;
+		delete nas.state.conf.signing; await news(); await go('home'); await go('settings'); ok(!$('#signing'), 'a NAS that does not know it does not show it'); nas.state.conf.signing = 'always'; await news();
 	});
 	await one('copies', async () => {
 		const says = async copies => { nas.live.copies = copies; await news(); await go('home'); await go('settings'); return by('Copies of the system')?.closest('.part').innerText.replace(/\s+/g, ' ') || all('.part').map(e => e.innerText).find(t => /Copies of the system/.test(t))?.replace(/\s+/g, ' ') || ''; };

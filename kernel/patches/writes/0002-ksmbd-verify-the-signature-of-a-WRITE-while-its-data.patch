@@ -1,0 +1,604 @@
+From d22068269a155176fb9a83cafd56c61777d6bca9 Mon Sep 17 00:00:00 2001
+From: featherNAS dataplane <dataplane@feathernas.invalid>
+Date: Thu, 24 Dec 2026 10:55:30 +0100
+Subject: [PATCH 2/2] ksmbd: verify the signature of a WRITE while its data arrives
+
+If a client has only one request outstanding, the steps of a WRITE follow
+each other: receive a megabyte, wait for the crypto engine, copy it to the page
+cache, answer. On a TS-219P+ receiving takes about 9 ms and the engine
+about 12 ms, and the CPU is idle for most of it. More than 30 MB/s are not
+possible that way, although every part is much faster.
+
+Hand the data to the engine in pieces while the rest is on its way. The last
+piece is left to smb3_check_sign_req(), which waits for the engine and compares
+the signature as before, so no request is accepted earlier than before. If
+the header or the key are not those the computation was started with, or if
+anything goes wrong, the signature is computed again as a whole.
+
+Only two requests can be handled like this at the same time, and nobody waits
+for that. A client that sends slowly cannot keep others from anything. If more
+requests of the client are at work already, the engine is busy, and there is
+nothing to gain.
+
+It is off until verify_early is set, and it needs direct_write_signed.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ fs/smb/server/auth.c          |  19 ++-
+ fs/smb/server/auth.h          |   2 +
+ fs/smb/server/connection.c    |  10 ++
+ fs/smb/server/ksmbd_work.c    |   5 +
+ fs/smb/server/ksmbd_work.h    |   6 +
+ fs/smb/server/sign.c          | 252 +++++++++++++++++++++++++++++++++-
+ fs/smb/server/sign.h          |  10 ++
+ fs/smb/server/smb2pdu.c       |  35 ++++-
+ fs/smb/server/smb2pdu.h       |   2 +
+ fs/smb/server/transport_tcp.c |   6 +
+ 10 files changed, 337 insertions(+), 10 deletions(-)
+
+diff --git a/fs/smb/server/auth.c b/fs/smb/server/auth.c
+index 78242c987..fee3fe891 100644
+--- a/fs/smb/server/auth.c
++++ b/fs/smb/server/auth.c
+@@ -557,17 +557,22 @@ int ksmbd_sign_smb3_pdu_sw(struct ksmbd_conn *conn, char *key,
+ int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 			int n_vec, char *sig)
+ {
+-	char engine_sig[SMB2_CMACAES_SIZE];
+-	int rc;
+-
+-	if (ksmbd_sign_cmac_async(key, iov, n_vec, engine_sig))
++	if (ksmbd_sign_cmac_async(key, iov, n_vec, sig))
+ 		return ksmbd_sign_smb3_pdu_sw(conn, key, iov, n_vec, sig);
+ 
+-	if (!ksmbd_sign_check_due()) {
+-		memcpy(sig, engine_sig, sizeof(engine_sig));
++	if (!ksmbd_sign_check_due())
+ 		return 0;
+-	}
++	return ksmbd_sign_smb3_pdu_compare(conn, key, iov, n_vec, sig);
++}
++
++/* Replace a signature that came from the engine by one from software */
++int ksmbd_sign_smb3_pdu_compare(struct ksmbd_conn *conn, char *key,
++				struct kvec *iov, int n_vec, char *sig)
++{
++	char engine_sig[SMB2_CMACAES_SIZE];
++	int rc;
+ 
++	memcpy(engine_sig, sig, sizeof(engine_sig));
+ 	rc = ksmbd_sign_smb3_pdu_sw(conn, key, iov, n_vec, sig);
+ 	if (!rc && crypto_memneq(sig, engine_sig, sizeof(engine_sig)))
+ 		ksmbd_sign_engine_wrong();
+diff --git a/fs/smb/server/auth.h b/fs/smb/server/auth.h
+index 75ee85960..9532c69ff 100644
+--- a/fs/smb/server/auth.h
++++ b/fs/smb/server/auth.h
+@@ -56,6 +56,8 @@ void ksmbd_sign_smb2_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 			 int n_vec, char *sig);
+ int ksmbd_sign_smb3_pdu(struct ksmbd_conn *conn, char *key, struct kvec *iov,
+ 			int n_vec, char *sig);
++int ksmbd_sign_smb3_pdu_compare(struct ksmbd_conn *conn, char *key,
++				struct kvec *iov, int n_vec, char *sig);
+ int ksmbd_sign_smb3_pdu_sw(struct ksmbd_conn *conn, char *key,
+ 			   struct kvec *iov, int n_vec, char *sig);
+ int ksmbd_gen_smb30_signingkey(struct ksmbd_session *sess,
+diff --git a/fs/smb/server/connection.c b/fs/smb/server/connection.c
+index 760ca20f8..62920727c 100644
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -26,6 +26,11 @@ module_param(direct_write_signed, bool, 0644);
+ MODULE_PARM_DESC(direct_write_signed,
+ 		 "The same for signed WRITE requests of SMB3, if direct_write is on (default: N)");
+ 
++static bool verify_early;
++module_param(verify_early, bool, 0644);
++MODULE_PARM_DESC(verify_early,
++		 "Let a crypto engine start on the signature of a WRITE while its data arrives, needs direct_write_signed (default: N)");
++
+ /* Below this, handling the socket buffers does not pay off against copying */
+ #define KSMBD_WRITE_PAYLOAD_MIN_IO_SIZE	SZ_64K
+ 
+@@ -523,6 +528,11 @@ static int ksmbd_conn_read_write_req(struct ksmbd_conn *conn,
+ 	memcpy(conn->request_buf, rfc1002, 4);
+ 	memcpy(conn->request_buf + 4, req, sizeof(*req));
+ 
++	/* With more requests at work, the engine has something to do already */
++	if ((req->hdr.Flags & SMB2_FLAGS_SIGNED) && READ_ONCE(verify_early) &&
++	    !atomic_read(&conn->req_running))
++		smb3_verify_early(conn, req);
++
+ 	ret = t->ops->read_payload(t, conn->write_payload, data_size,
+ 				   KSMBD_TCP_PATIENTLY);
+ 	if (ret < 0) {
+diff --git a/fs/smb/server/ksmbd_work.c b/fs/smb/server/ksmbd_work.c
+index 0d5aae128..ce0664754 100644
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -14,6 +14,7 @@
+ #include "server.h"
+ #include "connection.h"
+ #include "ksmbd_work.h"
++#include "sign.h"
+ #include "mgmt/ksmbd_ida.h"
+ 
+ static struct kmem_cache *work_cache;
+@@ -40,6 +41,7 @@ struct ksmbd_write_payload *ksmbd_write_payload_alloc(size_t len)
+ 	if (!payload)
+ 		return NULL;
+ 
++	payload->size = len;
+ 	__skb_queue_head_init(&payload->skbs);
+ 	INIT_LIST_HEAD(&payload->pages);
+ 	/* Enough for full Ethernet frames, it grows if they are smaller */
+@@ -61,6 +63,9 @@ void ksmbd_write_payload_free(struct ksmbd_write_payload *payload)
+ 	if (!payload)
+ 		return;
+ 
++	/* The engine may still be reading what is freed below */
++	ksmbd_sign_stream_free(payload);
++
+ 	__skb_queue_purge(&payload->skbs);
+ 	list_for_each_entry_safe(page, tmp, &payload->pages, lru) {
+ 		list_del(&page->lru);
+diff --git a/fs/smb/server/ksmbd_work.h b/fs/smb/server/ksmbd_work.h
+index e40066bdd..bb908ce5a 100644
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -12,6 +12,7 @@
+ 
+ struct ksmbd_conn;
+ struct ksmbd_session;
++struct ksmbd_sign_stream;
+ struct ksmbd_tree_connect;
+ struct bio_vec;
+ struct page;
+@@ -53,6 +54,11 @@ struct ksmbd_write_payload {
+ 	unsigned int		nr_bvecs;
+ 	unsigned int		nr_alloc;
+ 	size_t			len;
++	/* What @len is going to be when everything has arrived */
++	size_t			size;
++
++	/* The signature so far, if it is computed while the data comes in */
++	struct ksmbd_sign_stream *sign;
+ };
+ 
+ /* one of these for every pending CIFS request at the connection */
+diff --git a/fs/smb/server/sign.c b/fs/smb/server/sign.c
+index d64b87ed4..d158e1ade 100644
+--- a/fs/smb/server/sign.c
++++ b/fs/smb/server/sign.c
+@@ -12,6 +12,7 @@
+ #include <crypto/aes.h>
+ #include <crypto/hash.h>
+ #include <crypto/utils.h>
++#include <linux/bvec.h>
+ #include <linux/highmem.h>
+ #include <linux/mm.h>
+ #include <linux/moduleparam.h>
+@@ -20,7 +21,10 @@
+ #include <linux/uio.h>
+ 
+ #include "glob.h"
++#include "ksmbd_work.h"
+ #include "sign.h"
++#include "smb_common.h"
++#include "smb2pdu.h"
+ 
+ static bool sign_offload = true;
+ module_param(sign_offload, bool, 0644);
+@@ -38,6 +42,19 @@ MODULE_PARM_DESC(sign_check,
+  */
+ #define KSMBD_ASYNC_SIGN_MIN	SZ_2K
+ 
++/*
++ * Requests whose signature is computed while they arrive, for all clients
++ * together. A client can take as long as it likes to send one, so nobody ever
++ * waits for one of these.
++ */
++#define KSMBD_MAX_SIGN_STREAMS	2
++
++/* Give the engine at least this much at a time, each time costs an interrupt */
++#define KSMBD_SIGN_STREAM_MIN	SZ_64K
++
++/* Memory areas for one round. Usually one for each Ethernet frame */
++#define KSMBD_SIGN_STREAM_SG	256
++
+ /*
+  * Messages that can be with the engine at the same time. One is processed, the
+  * others keep it busy while their successors are read, received or sent.
+@@ -123,7 +140,12 @@ static struct sign_ctx *sign_ctx_alloc(struct sign_pool *pool)
+ 	return ctx;
+ }
+ 
+-static struct sign_ctx *sign_ctx_get(struct sign_pool *pool)
++static struct sign_pool stream_pool = {
++	.init_ctx	= cmac_init_ctx,
++	.exit_ctx	= cmac_exit_ctx,
++};
++
++static struct sign_ctx *sign_ctx_get(struct sign_pool *pool, bool wait)
+ {
+ 	struct sign_ctx *ctx;
+ 
+@@ -145,6 +167,8 @@ static struct sign_ctx *sign_ctx_get(struct sign_pool *pool)
+ 			break;
+ 		}
+ 		spin_unlock(&pool->lock);
++		if (!wait)
++			return NULL;
+ 		/* Not only for an idle one: those that exist may be given up */
+ 		wait_event(pool->wait, READ_ONCE(pool->unavailable) ||
+ 				       !list_empty(&pool->idle) ||
+@@ -283,7 +307,7 @@ int ksmbd_sign_cmac_async(const char *key, struct kvec *iov, int n_vec,
+ 	if (total < KSMBD_ASYNC_SIGN_MIN || !READ_ONCE(sign_offload))
+ 		return -EOPNOTSUPP;
+ 
+-	ctx = sign_ctx_get(&cmac_pool);
++	ctx = sign_ctx_get(&cmac_pool, true);
+ 	if (!ctx)
+ 		return -ENOENT;
+ 	tfm = crypto_ahash_reqtfm(ctx->hash_req);
+@@ -315,6 +339,228 @@ int ksmbd_sign_cmac_async(const char *key, struct kvec *iov, int n_vec,
+ 	return rc;
+ }
+ 
++/*
++ * A large request takes the engine about as long as the network. If nothing
++ * else is to be done meanwhile, start with the first part while the rest is on
++ * its way. The result is the same as if everything was computed at the end, and
++ * nobody looks at it before that.
++ */
++struct ksmbd_sign_stream {
++	struct sign_ctx		*ctx;
++	/* The start of the message, as the signature needs it */
++	struct smb2_write_req	hdr;
++	/* What the engine has got: @done bytes, up to @off in entry @idx */
++	size_t			done;
++	unsigned int		idx;
++	unsigned int		off;
++	bool			hdr_done;
++	bool			pending;
++	int			err;
++};
++
++/**
++ * ksmbd_sign_stream_start() - compute a signature while the data arrives
++ * @payload:	data of a WRITE request, nothing has been received yet
++ * @hdr:	the struct smb2_write_req in front of it
++ * @key:	signing key
++ *
++ * If this is not possible for any reason, nothing happens.
++ */
++void ksmbd_sign_stream_start(struct ksmbd_write_payload *payload,
++			     const void *hdr, const char *key)
++{
++	struct ksmbd_sign_stream *s;
++	struct sign_ctx *ctx;
++	struct crypto_ahash *tfm;
++
++	if (payload->size < 2 * KSMBD_SIGN_STREAM_MIN ||
++	    !READ_ONCE(sign_offload) || READ_ONCE(cmac_pool.unavailable))
++		return;
++
++	s = kzalloc(sizeof(*s), KSMBD_DEFAULT_GFP);
++	if (!s)
++		return;
++
++	ctx = sign_ctx_get(&stream_pool, false);
++	if (!ctx)
++		goto free;
++	s->ctx = ctx;
++	tfm = crypto_ahash_reqtfm(ctx->hash_req);
++
++	if (!ctx->sg) {
++		ctx->sg = kmalloc_array(KSMBD_SIGN_STREAM_SG, sizeof(*ctx->sg),
++					KSMBD_DEFAULT_GFP);
++		if (!ctx->sg)
++			goto put;
++		ctx->sg_cnt = KSMBD_SIGN_STREAM_SG;
++	}
++
++	if (!ctx->key_set || crypto_memneq(ctx->key, key, sizeof(ctx->key))) {
++		ctx->key_set = !crypto_ahash_setkey(tfm, key, sizeof(ctx->key));
++		if (!ctx->key_set)
++			goto put;
++		memcpy(ctx->key, key, sizeof(ctx->key));
++	}
++
++	memcpy(&s->hdr, hdr, sizeof(s->hdr));
++	memset(s->hdr.hdr.Signature, 0, SMB2_SIGNATURE_SIZE);
++
++	ahash_request_set_callback(ctx->hash_req, CRYPTO_TFM_REQ_MAY_BACKLOG |
++				   CRYPTO_TFM_REQ_MAY_SLEEP,
++				   crypto_req_done, &ctx->wait);
++	if (crypto_wait_req(crypto_ahash_init(ctx->hash_req), &ctx->wait))
++		goto put;
++
++	payload->sign = s;
++	return;
++
++put:
++	sign_ctx_put(&stream_pool, ctx);
++free:
++	kfree(s);
++}
++
++static int sign_stream_wait(struct ksmbd_sign_stream *s)
++{
++	if (s->pending) {
++		s->pending = false;
++		s->err = crypto_wait_req(-EINPROGRESS, &s->ctx->wait);
++	}
++	return s->err;
++}
++
++/* Describe what has arrived since the last time */
++static unsigned int sign_stream_fill(struct ksmbd_write_payload *payload)
++{
++	struct ksmbd_sign_stream *s = payload->sign;
++	struct scatterlist *sg = s->ctx->sg;
++	unsigned int n = 0, len = 0;
++
++	sg_init_table(sg, s->ctx->sg_cnt);
++	if (!s->hdr_done) {
++		sg_set_buf(&sg[n++], &s->hdr, sizeof(s->hdr));
++		len += sizeof(s->hdr);
++		s->hdr_done = true;
++	}
++
++	while (s->idx < payload->nr_bvecs && n < s->ctx->sg_cnt) {
++		struct bio_vec *bv = &payload->bvec[s->idx];
++		unsigned int bytes = bv->bv_len - s->off;
++
++		if (bytes) {
++			sg_set_page(&sg[n++], bv->bv_page, bytes,
++				    bv->bv_offset + s->off);
++			len += bytes;
++			s->done += bytes;
++			s->off = bv->bv_len;
++		}
++		/* The last entry can still grow, come back to it */
++		if (s->idx == payload->nr_bvecs - 1)
++			break;
++		s->idx++;
++		s->off = 0;
++	}
++	if (n)
++		sg_mark_end(&sg[n - 1]);
++	return len;
++}
++
++/* Is there something to do for the engine, and has it got the time? */
++bool ksmbd_sign_stream_wants_data(struct ksmbd_write_payload *payload)
++{
++	struct ksmbd_sign_stream *s = payload->sign;
++
++	/* The end is left to ksmbd_sign_stream_finish() */
++	return s && !s->err && payload->len < payload->size &&
++	       payload->len - s->done >= KSMBD_SIGN_STREAM_MIN &&
++	       (!s->pending || completion_done(&s->ctx->wait.completion));
++}
++
++/* Give the engine what has arrived, without waiting for it */
++void ksmbd_sign_stream_feed(struct ksmbd_write_payload *payload)
++{
++	struct ksmbd_sign_stream *s = payload->sign;
++	struct ahash_request *req = s->ctx->hash_req;
++	unsigned int len;
++	int rc;
++
++	if (sign_stream_wait(s))
++		return;
++
++	len = sign_stream_fill(payload);
++	ahash_request_set_crypt(req, s->ctx->sg, NULL, len);
++	rc = crypto_ahash_update(req);
++	if (rc == -EINPROGRESS || rc == -EBUSY)
++		s->pending = true;
++	else
++		s->err = rc;
++}
++
++/**
++ * ksmbd_sign_stream_finish() - the rest of the message, and the signature
++ * @payload:	data of the request, complete
++ * @hdr:	the struct smb2_write_req in front of it, with an empty signature
++ * @key:	signing key
++ * @sig:	where to store the signature
++ *
++ * This works once. The engine is free for another request afterwards, before the
++ * data is written to the file.
++ *
++ * Return:	0 on success, an error if the signature has to be computed in
++ *		another way, because it was not started, went wrong, or was
++ *		started with something else than @hdr and @key.
++ */
++int ksmbd_sign_stream_finish(struct ksmbd_write_payload *payload,
++			     const void *hdr, const char *key, char *sig)
++{
++	struct ksmbd_sign_stream *s = payload->sign;
++	struct ahash_request *req;
++	unsigned int len;
++	bool last;
++	int rc;
++
++	if (!s)
++		return -ENOENT;
++	rc = sign_stream_wait(s);
++	if (rc)
++		goto out;
++	rc = -EINVAL;
++	if (payload->len != payload->size ||
++	    memcmp(&s->hdr, hdr, sizeof(s->hdr)) ||
++	    crypto_memneq(s->ctx->key, key, sizeof(s->ctx->key)))
++		goto out;
++
++	req = s->ctx->hash_req;
++	do {
++		len = sign_stream_fill(payload);
++		last = s->done == payload->size;
++		/* There is always something left, see _wants_data() */
++		if (WARN_ON_ONCE(!len)) {
++			rc = -EINVAL;
++			break;
++		}
++		ahash_request_set_crypt(req, s->ctx->sg, sig, len);
++		rc = last ? crypto_ahash_finup(req) : crypto_ahash_update(req);
++		rc = crypto_wait_req(rc, &s->ctx->wait);
++	} while (!rc && !last);
++
++out:
++	ksmbd_sign_stream_free(payload);
++	return rc;
++}
++
++void ksmbd_sign_stream_free(struct ksmbd_write_payload *payload)
++{
++	struct ksmbd_sign_stream *s = payload->sign;
++
++	if (!s)
++		return;
++	payload->sign = NULL;
++	sign_stream_wait(s);
++	sign_ctx_put(&stream_pool, s->ctx);
++	kfree(s);
++}
++
+ /* Whether to compute a signature that came from the engine in software as well */
+ bool ksmbd_sign_check_due(void)
+ {
+@@ -359,9 +605,11 @@ static void sign_pool_exit(struct sign_pool *pool)
+ void ksmbd_sign_init(void)
+ {
+ 	sign_pool_init(&cmac_pool, KSMBD_MAX_ASYNC_SIGN);
++	sign_pool_init(&stream_pool, KSMBD_MAX_SIGN_STREAMS);
+ }
+ 
+ void ksmbd_sign_exit(void)
+ {
+ 	sign_pool_exit(&cmac_pool);
++	sign_pool_exit(&stream_pool);
+ }
+diff --git a/fs/smb/server/sign.h b/fs/smb/server/sign.h
+index 426e1e3bd..958545871 100644
+--- a/fs/smb/server/sign.h
++++ b/fs/smb/server/sign.h
+@@ -8,12 +8,22 @@
+ 
+ #include <linux/types.h>
+ 
++struct ksmbd_write_payload;
+ struct kvec;
+ 
+ int ksmbd_sign_cmac_async(const char *key, struct kvec *iov, int n_vec,
+ 			  char *sig);
+ bool ksmbd_sign_check_due(void);
+ void ksmbd_sign_engine_wrong(void);
++
++void ksmbd_sign_stream_start(struct ksmbd_write_payload *payload,
++			     const void *hdr, const char *key);
++bool ksmbd_sign_stream_wants_data(struct ksmbd_write_payload *payload);
++void ksmbd_sign_stream_feed(struct ksmbd_write_payload *payload);
++int ksmbd_sign_stream_finish(struct ksmbd_write_payload *payload,
++			     const void *hdr, const char *key, char *sig);
++void ksmbd_sign_stream_free(struct ksmbd_write_payload *payload);
++
+ void ksmbd_sign_init(void);
+ void ksmbd_sign_exit(void);
+ 
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index e01ad5a22..60d4198c1 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -9678,6 +9678,30 @@ void smb2_set_sign_rsp(struct ksmbd_work *work)
+ 	memcpy(hdr->Signature, signature, SMB2_SIGNATURE_SIZE);
+ }
+ 
++/**
++ * smb3_verify_early() - start with the signature of a request that is arriving
++ * @conn:	connection with an empty write_payload
++ * @req:	header of the request
++ *
++ * This only gives the engine a head start. smb3_check_sign_req() looks up the
++ * session and its key again, and decides.
++ */
++void smb3_verify_early(struct ksmbd_conn *conn,
++		       const struct smb2_write_req *req)
++{
++	struct ksmbd_session *sess;
++	struct channel *chann;
++
++	sess = ksmbd_session_lookup_all(conn, le64_to_cpu(req->hdr.SessionId));
++	if (!sess)
++		return;
++	chann = lookup_chann_list(sess, conn);
++	if (chann)
++		ksmbd_sign_stream_start(conn->write_payload, req,
++					chann->smb3signingkey);
++	ksmbd_user_session_put(sess);
++}
++
+ /*
+  * Describe the message of a WRITE request whose data is still in the socket
+  * buffers. The file system gets exactly this memory after the signature has been
+@@ -9774,8 +9798,17 @@ int smb3_check_sign_req(struct ksmbd_work *work)
+ 		one.iov_len = len;
+ 	}
+ 
+-	if (ksmbd_sign_smb3_pdu(conn, signing_key, iov, n_vec, signature))
++	if (work->write_payload &&
++	    !ksmbd_sign_stream_finish(work->write_payload, hdr, signing_key,
++				      signature)) {
++		if (ksmbd_sign_check_due() &&
++		    ksmbd_sign_smb3_pdu_compare(conn, signing_key, iov, n_vec,
++						signature))
++			goto out;
++	} else if (ksmbd_sign_smb3_pdu(conn, signing_key, iov, n_vec,
++				       signature)) {
+ 		goto out;
++	}
+ 
+ 	if (crypto_memneq(signature, signature_req, SMB2_SIGNATURE_SIZE)) {
+ 		/* A broken crypto engine must not lock clients out */
+diff --git a/fs/smb/server/smb2pdu.h b/fs/smb/server/smb2pdu.h
+index 8072d330f..8f4924bbd 100644
+--- a/fs/smb/server/smb2pdu.h
++++ b/fs/smb/server/smb2pdu.h
+@@ -347,6 +347,8 @@ bool smb2_is_sign_req(struct ksmbd_work *work, unsigned int command);
+ int smb2_check_sign_req(struct ksmbd_work *work);
+ void smb2_set_sign_rsp(struct ksmbd_work *work);
+ int smb3_check_sign_req(struct ksmbd_work *work);
++void smb3_verify_early(struct ksmbd_conn *conn,
++		       const struct smb2_write_req *req);
+ void smb3_set_sign_rsp(struct ksmbd_work *work);
+ int find_matching_smb2_dialect(int start_index, __le16 *cli_dialects,
+ 			       __le16 dialects_count);
+diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
+index ca273b416..e2425dba7 100644
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -10,6 +10,7 @@
+ #include "server.h"
+ #include "auth.h"
+ #include "connection.h"
++#include "sign.h"
+ #include "transport_tcp.h"
+ 
+ #define IFACE_STATE_DOWN		BIT(0)
+@@ -734,6 +735,11 @@ static int ksmbd_tcp_read_payload(struct ksmbd_transport *kt,
+ 			break;
+ 		}
+ 		if (ret > 0) {
++			if (ksmbd_sign_stream_wants_data(payload)) {
++				release_sock(sk);
++				ksmbd_sign_stream_feed(payload);
++				lock_sock(sk);
++			}
+ 			timeo = KSMBD_TCP_LOOK;
+ 			since = jiffies;
+ 			WRITE_ONCE(conn->receiving_stands, 0);
+-- 
+2.47.3
+

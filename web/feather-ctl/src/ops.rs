@@ -110,6 +110,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::UpdatesUndo => update_undo(env),
         Cmd::UsbCopy => usb_copy(env, false),
         Cmd::UsbWhen { when } => env.write(USB, &format!("{when}\n"), 0o644, None).map(|()| String::new()),
+        Cmd::Signing { which } => signing(env, which),
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
@@ -1182,6 +1183,25 @@ fn host_name(env: &Env, name: &str) -> Res<String> {
     Ok(String::new())
 }
 
+/// Which transfers have a signature. The script `name` writes it into the image's part of ksmbd.conf, at every start as well. The
+/// file server takes it only when it starts, so everybody is disconnected for a moment, and afterwards nobody has a connection of the old kind
+fn signing(env: &Env, which: &str) -> Res<String> {
+    let before = env.read(SIGNING);
+    env.write(SIGNING, &format!("{which}\n"), 0o644, None)?;
+    match env.run("name", &["signing"], Duration::from_secs(60)) {
+        Some(r) if r.ok() => Ok(String::new()),
+        _ => {
+            // The page must not say "always" while it is not so. Once more, because the server may just have come up with the other one
+            match before {
+                Some(b) => env.write(SIGNING, &b, 0o644, None)?,
+                None => drop(fs::remove_file(env.path(SIGNING))),
+            }
+            env.run("name", &["signing"], Duration::from_secs(60));
+            Err("File sharing did not take the change. Restart the NAS, then try again.".into())
+        }
+    }
+}
+
 pub fn apply_name(env: &Env) {
     env.run("name", &["apply"], Duration::from_secs(60));
 }
@@ -1369,6 +1389,7 @@ fn rescue(env: &Env) -> Res<String> {
 const COPIES: &str = "USB copies";
 
 pub const USB: &str = "/etc/feather/usb";
+pub const SIGNING: &str = "/etc/feather/signing";
 /// The button was pressed, and nobody has done anything about it yet. "usb-copy new" makes the second out of it when it has
 const PRESS: &str = "/run/feather/usb-press";
 const PRESS_DONE: &str = "/run/feather/usb-press-done";
@@ -1570,6 +1591,7 @@ pub fn publish(env: &Env) -> Res<()> {
         "name": Json::str(env.read(HOST).unwrap_or_default().trim()),
         "look": Json::str(settings::look(env.read(LOOK).as_deref())),
         "usb": Json::str(settings::usb(env.read(USB).as_deref())),
+        "signing": Json::str(settings::signing(env.read(SIGNING).as_deref())),
         "network": net.map_or(Json::Null, |w| Json::Arr(w.iter().map(Json::str).collect())),
         "sharing": Json::Bool(env.tool("ksmbd.adduser").is_some()),
         "bad_line": Json::opt(c.bad_line()),

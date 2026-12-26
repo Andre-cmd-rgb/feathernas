@@ -132,12 +132,13 @@ names of older versions from USB sticks. None = UTC.
 | `/usr/lib/feather/network apply` | tries `/etc/feather/network` (`mode = auto`, or `mode = fixed` with `address`, `gateway`, `dns`, `-` = none). **Goes back by itself after 120 s** unless confirmed. Do not call `settings save` in between |
 | `/usr/lib/feather/network confirm` | keeps it and saves the settings. Call it when the page is opened under the new address. `/run/feather/network.good` exists while a trial runs |
 | `/usr/lib/feather/name apply` | reads `/etc/hostname`, tells the file server and the discovery services, saves the settings. Cuts running file copies |
+| `/usr/lib/feather/name signing` | reads `/etc/feather/signing` (a setting): with `asked`, only a device that asks for signatures gets them (`server signing = auto`). Anything else, or no such file: every transfer has one (`mandatory`). Restarts the file server, because it reads that only then. Exit 0 = done. The page changes it with `feather-ctl signing always` or `asked` |
 
 With a fixed address the NAS also keeps 169.254.100.100, so plugging it straight into a PC always works. It never gives a fixed address
 up. If another device has it too, `/run/feather/alerts/address` says so, until that is over (it looks every 30 s).
 
 With an address from the router: `/run/feather/lease` has it, and how long it runs. When the cable comes in, the NAS first asks the router
-that has given the address (`network plugged`). If that one is silent for 2 s, it asks everybody, and also for the address that it has. It
+that has given the address (`network plugged`). If that one is silent for 4 s, it asks everybody, and also for the address that it has. It
 keeps that as long as the lease runs and nobody else has it, also if no router answers. Then it has 169.254.100.100 as well.
 
 With both addresses, the name service (`mdnsd`) says both after each start, the normal one first, until somebody on the network asks a

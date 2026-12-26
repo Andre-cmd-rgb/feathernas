@@ -830,7 +830,8 @@ code i { margin: 0 .1em; font-style: normal; }
 /* The button to press */
 .step:has(.press) .copy { fill: var(--main); stroke: color-mix(in srgb, var(--main) 38%, transparent); stroke-width: 6; }
 .way { margin-top: 1.1rem; }
-.way .addr { margin-top: .5rem; }
+.way .addr, #signing-pc .addr { margin-top: .5rem; }
+#signing-pc .addr code { white-space: normal; padding: .4286rem 0; }
 .step .way .addr { max-width: 26rem; }
 .step .foot > .quiet:last-child { margin-right: -1.05rem; }
 .someone { display: flex; align-items: center; gap: .7rem; }

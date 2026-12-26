@@ -83,7 +83,8 @@ The file system is ext4, on Linux software RAID. So you can read the disks with 
 
 ## Sharing files
 The file server is **ksmbd**, a part of the Linux kernel. It speaks SMB3, which Windows 8 and later, macOS, Linux and
-phones understand. Older versions of SMB and guests without a password are refused. Every transfer is signed or encrypted.
+phones understand. Older versions of SMB and guests without a password are refused. Every transfer is signed or encrypted, unless the
+owner has [switched that off](guide.md#faster-copies).
 
 - For each folder you choose who can open it and who can change it. Everybody with a login sees the names of all
   folders.
@@ -93,9 +94,9 @@ phones understand. Older versions of SMB and guests without a password are refus
 - A USB stick is copied to the folder "USB copies" when you press the button on the front, and only what is new on it. What it replaces is kept
   as an older version. It can also be copied as soon as it is plugged in, if you choose that. Or you open it on the page and choose
   what is copied, and where it goes. The stick is only read. [How](../rootfs/INTERFACES.md#copy-button-and-usb-sticks).
-- Our [kernel patches](../kernel/patches/README.md) come in five series. `fixes` is always there: without it, Windows 11
-  refuses files that it reads from the NAS. The others are for speed, for signing with the crypto engine, for a
-  recycle bin and rules for single folders, and so that file copies go before the tunnel of the torrents.
+- Our [kernel patches](../kernel/patches/README.md) come in seven series. `fixes` is always there: without it, Windows 11
+  refuses files that it reads from the NAS. The others are for speed (three), for signing with the crypto engine, for a recycle bin and rules for
+  single folders, and so that file copies go before the tunnel of the torrents.
 - Encrypted SMB is switched off if the kernel does not have the `dataplane` series. Without it, encryption is not safe
   on this processor.
 

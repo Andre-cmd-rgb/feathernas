@@ -4,10 +4,15 @@ What people who use or build featherNAS notice. The newest release is at the top
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
 ## Unreleased
+
 - **A USB stick that you plug in is not copied by itself any more.** Press the button on the front, and all of it is copied as before. If you want the
   old way, choose it in the Settings, "Copy a whole stick". If you have chosen something there already, that stays.
 - **See on the page what is on a USB stick, and copy what you want to where you want.** A stick is beside your folders as soon as it is plugged in. Open it, look at pictures
   and texts, select files and folders, and choose the folder on the NAS. Nothing on the NAS is ever replaced, and only the owner sees the stick.
+- **Faster copies.** Less work for the processor, more memory kept free for the network, and fewer interruptions. The numbers are in the
+  [measurements](docs/measurements.md).
+- **Sign copies, or not:** Settings, "Sign copies". Signatures stay on. Whoever switches them off gets much faster copies, and gives up that nobody in
+  the network can change files on their way. The page says what else a PC with Windows 11 needs. [More](docs/guide.md#faster-copies).
 
 ## v1.0.0
 The first version that is published. The number says that everything which a simple file server needs is there. It does not say that it

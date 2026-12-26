@@ -4,7 +4,7 @@ Measure the NAS one layer at a time, and check that every byte arrives. MB/s mea
 
 | Where | What |
 |---|---|
-| `nas/` | `layers.sh` and `nasbench`: memory, disks, mirror, TCP, with CPU use. Run on the NAS |
+| `nas/` | `layers.sh` and `nasbench`: memory, disks, mirror, TCP, with CPU use. Run on the NAS. `percopy.sh` says what a copy costs, and needs nothing but the image |
 | `kmod/` | `feather_cachetest`: does the cache maintenance work on this CPU? `feather_membench`: copies, cache maintenance, uncached memory, buffers, XOR engine |
 | `windows/` | `Test-Speed.ps1` (starts slowly), `Test-Integrity.ps1`. Run on the PC |
 | `integrity.sh` | The same integrity test with smbclient, from Linux, unsigned, signed and encrypted |
@@ -43,19 +43,31 @@ tests of the image do not:
 
 ```
 W=~/.cache/feathernas/transfer
-../../rootfs/kernel-tree.sh $W/linux crypto dataplane shares
+../../rootfs/kernel-tree.sh $W/linux crypto dataplane shares writes fast
 OUT=$W/kernel EXTRA=$PWD/emu/qemu.config ../../scripts/build-kernel-qemu.sh $W/linux
 emu/mkrootfs.sh                                    # once, Debian armel with ksmbd-tools. Needs mmdebstrap
 emu/run-emu.sh start
 ./integrity.sh -s //127.0.0.1/data -p 10445 -U test%test -r "bash emu/run-emu.sh do" -R /srv/data
 emu/stress.sh                                      # truncation, overwriting, disconnects, disk errors ...
-emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ...
+emu/stress.sh reread                               # one file, 1000 downloads, while the page cache is dropped all the time
+emu/pause.sh                                       # flow control and changes of the network driver during copies
+emu/hostile.py                                     # wrong lengths, forged signatures, requests in pieces, locks ... -S: signed
 emu/hostile.py keep; kill -9 $(cat $W/qemu.pid); emu/run-emu.sh start; emu/hostile.py kept    # power cut
 emu/run-emu.sh stop
 ```
 
 `emu/nic/build-qemu.sh` builds a QEMU with a model of the network chip, so that the real driver and the real
 Feroceon CPU code run. `emu/jumbo.sh` uses it for large frames. With `CRYPTO=1` it has the crypto engine as well.
+
+Signed copies go through the crypto engine only with a QEMU that has one: `CRYPTO=1`, `NICARGS` with `model=mv643xx-eth`, and
+`DTB` with the result of `emu/nic/mkdtb.sh`. Without an engine `verify_early` does nothing. `emu/probes.sh` shows which way the data went.
+
+For a kernel that checks memory, locks and DMA, add `emu/checks.config` to `EXTRA`. The network driver of plain Linux uses up the
+one message about DMA right after the start. So before a test, in the machine:
+`cd /sys/kernel/debug/dma-api; echo marvell-cesa > driver_filter; echo 1 > all_errors`.
+With such a kernel, start the tests with `SLOW=8`. Otherwise smbclient gives up requests that are
+only slow, and that looks like a fault of the server. smbclient says nothing at all if a download ends too early, so
+`stress.sh` compares the content of every copy. `emu/wherewrong.py` says what is wrong with one: where, and whose data it is.
 
 QEMU has no caches, so a forgotten flush goes unnoticed. `emu/cachealias.c` is a plugin for it that follows every
 access to memory with two addresses and reports stale data. Compile it with the command below, use the CPU "feroceon",

@@ -1,7 +1,7 @@
 From b8ff040e41ccc9e2993522492c6a93b550254ff8 Mon Sep 17 00:00:00 2001
 From: featherNAS dataplane <dataplane@feathernas.invalid>
 Date: Thu, 24 Dec 2026 13:48:45 +0100
-Subject: [PATCH 24/25] net: mv643xx_eth: optionally let the other side pause us
+Subject: [PATCH 24/27] net: mv643xx_eth: optionally let the other side pause us
 
 A receiver with a small buffer, like a gigabit adapter at a USB port, loses
 packets when they arrive at the full speed of the wire and its host needs a

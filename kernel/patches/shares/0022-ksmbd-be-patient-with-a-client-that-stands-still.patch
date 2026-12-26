@@ -453,8 +453,8 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
  		}
  
  		/* Once, then wait for any data, with the normal timeout */
-@@ -784,19 +814,30 @@
- 	return ret;
+@@ -855,19 +885,30 @@
+ 	release_sock(sk);
  }
  
 -static int ksmbd_tcp_send_iter(struct socket *sock, struct iov_iter *iter,
@@ -486,18 +486,18 @@ diff --git a/fs/smb/server/transport_tcp.c b/fs/smb/server/transport_tcp.c
  		iov_iter_advance(iter, ret);
  		sent += ret;
  	}
-@@ -812,7 +853,7 @@
- 	int ret;
+@@ -883,7 +924,7 @@
  
+ 	ksmbd_tcp_shape(TCP_TRANS(t));
  	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, size);
 -	ret = ksmbd_tcp_send_iter(TCP_TRANS(t)->sock, &iter, 0);
 +	ret = ksmbd_tcp_send_iter(TCP_TRANS(t), &iter, 0);
  	/* See ksmbd_tcp_write_read_payload() */
  	if (ret < 0)
  		ksmbd_conn_abort(t->conn);
-@@ -843,13 +884,13 @@
- 	int ret;
+@@ -915,13 +956,13 @@
  
+ 	ksmbd_tcp_shape(tcp);
  	iov_iter_kvec(&iter, ITER_SOURCE, iov, nvecs, head_len);
 -	ret = ksmbd_tcp_send_iter(tcp->sock, &iter, MSG_MORE);
 +	ret = ksmbd_tcp_send_iter(tcp, &iter, MSG_MORE);

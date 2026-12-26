@@ -54,6 +54,65 @@ deep and with rules for single folders 141.5 s and 71.5 s.
   the reading back, and is being worked on.
 - The cache test found no wrong byte with the patches. Without cache maintenance 81 % were wrong, so it does see mistakes.
 
+## Version 1.0.0, 26 December 2026
+The published image, after an update from 2026.12.25.714 and a restart, nothing set by hand. One file of 1.6 GB, signed, copied twice each way from
+Windows 11, all copies identical.
+
+| | Result |
+|---|---|
+| To the NAS | 49.4 and 54.3 MB/s |
+| From the NAS | 72.7 and 71.9 MB/s |
+| From the start of Linux until this start is confirmed | 54 s |
+| From "restart" until somebody can sign in again and the start is confirmed | 81 s |
+| "Undo update", until the version before is confirmed | 91 s |
+| Other rights for a person | 1.4 s |
+| Memory in use, of 494 MB | 22 MB |
+
+On the same day, an image with four switches for copying that are not in 1.0.0, the same file once each way in each round. They save the processor work, but
+copies are not faster with them, so they stayed out. What limits them is below.
+
+| | To the NAS | Idle | From the NAS | Idle |
+|---|---|---|---|---|
+| All off, first and last round | 56.2 and 54.9 MB/s | 7 and 6 % | 72.8 and 72.2 MB/s | 21 and 24 % |
+| `rx_build_skb`, `read_pages`, `write_dontcache` and `direct_write_signed`, two rounds | 57.0 and 55.8 MB/s | 20 and 29 % | 72.6 and 72.3 MB/s | 32 and 29 % |
+| The same without `write_dontcache` | 57.2 MB/s | 29 % | 72.4 MB/s | 29 % |
+| The same without `direct_write_signed`, two rounds | 50.2 and 43.3 MB/s | 23 and 25 % | 72.4 and 72.4 MB/s | 31 and 26 % |
+
+What limits a copy was measured the same day, with that image and three of the four switches (without `write_dontcache`), in the order of the lines.
+Every copy that was read back was identical. Without signatures was only a setting for the measurement, 1.0.0 always signs.
+
+| | To the NAS | Idle | From the NAS | Idle |
+|---|---|---|---|---|
+| Three switches and fewer interrupts (`ethtool -C eth0 tx-usecs 250 rx-usecs 500`), two rounds | 57.1 and 58.8 MB/s | 17 and 25 % | 72.2 and 71.6 MB/s | 18 and 21 % |
+| + `vm.min_free_kbytes=32768`, `vm.swappiness=10` | 61.7 MB/s | 22 % | 71.5 MB/s | 22 % |
+| The same with the standard of `vm.swappiness`, 100, two rounds | 61.3 and 61.4 MB/s | 21 and 20 % | | |
+| The same with the interrupts as the driver sets them (0 and 250), two rounds | 54.0 and 59.7 MB/s | 28 and 20 % | | |
+| + packets of 2,076 bytes from the PC, two rounds | 57.9 and 63.2 MB/s | 31 and 24 % | 72.3 and 72.2 MB/s | 25 and 23 % |
+| The same **without signatures**, two rounds | 72.8 and 87.2 MB/s | 13 and 1 % | 107.6 and 109.0 MB/s | 23 and 29 % |
+| **Without signatures**, ordinary packets, two rounds | 72.1 and 81.0 MB/s | 12 and 1 % | 107.9 and 106.2 MB/s | 21 and 32 % |
+
+- With signatures the limit is the crypto engine and not the processor or the disks. Without them it is the processor on the way to the NAS and the
+  network on the way from it.
+- 70 to 220 packets of each signed copy to the NAS were lost on arrival, and none without signatures. The network card probably waits too long for the memory
+  that it shares with the crypto engine.
+- The first copy after a break or a restart of file sharing is slower than the second. Nobody knows why yet. It is not the second look at the first 64
+  signatures: without it the first copy was as slow.
+- The network adapter of the PC (Realtek, USB) cannot cut packets with more than 2,047 bytes of data by itself. With 2,100 it sent very small ones. A limit
+  of 2,036 (`advmss`) works.
+
+Then an image with the best of these as its defaults (2026.12.26.839), nothing set by hand. Signatures were switched off and on with the setting "Sign copies":
+
+| | To the NAS | Idle | From the NAS | Idle |
+|---|---|---|---|---|
+| Signed, first copy after a break, two rounds | 55.1 and 54.1 MB/s | 29 and 29 % | 72.5 and 71.7 MB/s | 23 and 22 % |
+| Signed, after that, five rounds | 60.6 to 62.1 MB/s | 21 to 24 % | 70.9 to 72.9 MB/s | 21 to 25 % |
+| Without signatures, first copy and second | 70.4 and 78.7 MB/s | 12 and 0 % | 109.0 and 109.4 MB/s | 41 and 17 % |
+
+- In two of the five rounds the crypto engine kept its descriptor for a whole signature instead of loading it for every 1920 bytes. That made no difference,
+  so it was taken out again.
+- 1,680 signatures of 260 files of all sizes and one of 384 MB were computed a second time by the processor. All were the same, and so was every hash.
+- Seen with such an image: 82 s from "restart" until the start is confirmed.
+
 ## QTS alone, 23 December 2026
 An earlier run, before anything was changed.
 
