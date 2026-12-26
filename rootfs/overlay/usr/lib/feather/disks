@@ -1215,6 +1215,7 @@ partition() { # disk sectors-for-data
 	dd if=/dev/zero of="/dev/$1" bs=4096 seek=$(((AREA_LBA + PARTNER) / 8)) count=1 conv=notrunc,fsync 2> /dev/null # also the note about a partner, see "note"
 	# A system on it that is not ours never starts here: first its markers go. Then the name of the area, so that "boot-ctl disk" gives it
 	# our system like a new disk, also if it is in the bay from which the NAS has started
+	# shellcheck disable=SC2154 # FLAG_a is in layout.conf
 	! strange "$1" || dd if=/dev/zero of="/dev/$1" bs=4096 seek=$(((AREA_LBA + FLAG_a) / 8)) count=$(((PROBE - FLAG_a) / 8)) conv=notrunc,fsync 2> /dev/null
 	$lib/settings take "$1" # whoever had it before, it is ours now
 	! strange "$1" || dd if=/dev/zero of="/dev/$1" bs=4096 seek=$((AREA_LBA / 8)) count=1 conv=notrunc,fsync 2> /dev/null
