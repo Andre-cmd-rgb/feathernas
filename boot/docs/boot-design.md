@@ -56,6 +56,9 @@ gets a copy of the running version, as the second choice.
 - An update goes over the copy, and the version before stays as the way back, as without a copy. After an update that did
   not work, its image stays in the slot. So there is no copy then, until the next update.
 - `boot-ctl state` does not call the copy another version, so the page does not offer to go back to it.
+- A disk that is brought to the state of the other one gets its images in the same order: the first sector last. By that sector alone the next
+  start knows whether an image is there, so a half one must not have it.
+- While a version is on trial, the other slot is the way back, and `boot-ctl write` refuses.
 - Before each of these steps the disk has stored the step before, also past its own cache. `boot-ctl` asks only the disks that
   it uses for this. A plain `sync` would wait for every disk of the NAS, also for one that is there but answers nothing.
 - If a disk is taken out while `boot-ctl` works, and another one is put in, that one gets nothing: `boot-ctl` keeps its disks open, so the kernel
@@ -64,6 +67,20 @@ gets a copy of the running version, as the second choice.
   A copy that finds another one writing tries again every minute, for half an hour. After `boot-ctl disk` there is always a new look,
   because a copy that began while the disks got their partitions has not found them. None of this happens in a trial: it needs
   a start that is confirmed. Usually a person confirms the first start and sets the disks up right after that, so this is no rare case.
+
+## A disk that was away during an update
+It comes back with the version before as its first choice, and U-Boot takes the first choice that it finds first. So the NAS may run the older
+version again. If that one were confirmed as usual, the older version would go over the newer one, and an update would be undone without a word.
+
+So every disk has a number that says how often the versions on it were changed (`CHANGES` in `layout.conf`). `boot-ctl write` and `boot-ctl try`
+raise it before anything else, on every disk that is there. At the confirmation `boot-ctl good` compares the numbers:
+
+- **The disk that has started the NAS has the highest number, or all are equal:** as always, the other disks get what this one has, and its number.
+- **Another disk has a higher number, and its first choice has worked before:** nothing goes over it. It becomes the first choice again, and the running
+  version the second one. The page says that the next restart brings the newer version back. After that restart both disks have it.
+- If the newer version was started like this three times and never confirmed, the older one stays.
+
+Disks from before this number count as 0.
 
 ## The boot area
 64 MB that end exactly at 1 GB (sector 1966080, 131072 sectors), numbers in `layout.conf`. In QNAP's layout
@@ -109,6 +126,7 @@ Rules, all tested:
 | A dying disk on port 0 that is there but fails its reset | QNAP's page: U-Boot then cannot use port 1 either | pull the dead disk out |
 | Disk on port 0 missing **and** U-Boot does not see port 1 | QNAP's page | put the good disk into the other bay |
 | Either disk missing, disks swapped | our system | nothing |
+| Disk that was out during an update comes back | our system, maybe the older version, and a note about it | restart once: then both disks have the newer one |
 | New or foreign disk in one bay | our system, disk is not touched | set it up on the web page |
 | **Disk with a QNAP system in one bay**, ours in the other | our system. But if QTS ever starts now, it **erases our disk by itself**, see [qts.md](qts.md) | take it out and [wipe it on another computer](../../docs/install.md#wipe-a-qnap-disk-on-another-computer) |
 | Disk from another featherNAS in one bay | our settings, a message, the disk is left alone apart from one start marker | set it up on the web page, or take it out. Take it out if our system does not start |

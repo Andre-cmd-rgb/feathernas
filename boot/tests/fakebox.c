@@ -105,13 +105,14 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) // qemu-arm-static answers /proc/cpuinfo itself
 		if (!strcmp(argv[i], "/proc/cpuinfo")) argv[i] = "/proc/cpuinfo.nas";
 	const char *in = 0, *out = 0;
-	long bs = 512, seek = 0, count = -1;
+	long bs = 512, seek = 0, skip = 0, count = -1;
 	if (argc > 1 && !strcmp(argv[1], "dd"))
 		for (int i = 2; i < argc; i++) {
 			if (!strncmp(argv[i], "if=", 3)) in = argv[i] + 3;
 			if (!strncmp(argv[i], "of=", 3)) out = argv[i] + 3;
 			if (!strncmp(argv[i], "bs=", 3)) bs = atol(argv[i] + 3);
 			if (!strncmp(argv[i], "seek=", 5)) seek = atol(argv[i] + 5);
+			if (!strncmp(argv[i], "skip=", 5)) skip = atol(argv[i] + 5);
 			if (!strncmp(argv[i], "count=", 6)) count = atol(argv[i] + 6);
 		}
 	if ((in && !strcmp(in, silent)) || (out && !strcmp(out, silent))) { sleep(100); return 1; }
@@ -122,7 +123,7 @@ int main(int argc, char **argv)
 		_exit(127);
 	}
 	int fi = open(in, O_RDONLY), fo = open(out, (flash ? O_WRONLY : O_RDWR) | O_CLOEXEC);
-	if (fi < 0 || fo < 0) return 1;
+	if (fi < 0 || fo < 0 || (skip && lseek(fi, skip * bs, SEEK_SET) < 0)) return 1;
 	long want = count < 0 ? (long)sizeof buf : count * bs, len = 0, r;
 	while (len < want && (r = read(fi, buf + len, want - len)) > 0) len += r;
 	long n = num("/ctl/n", 0) + 1, at = 0;
