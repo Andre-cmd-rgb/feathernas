@@ -4757,8 +4757,11 @@ def copy_broken_off(s):
     s.up()
     n.sh("echo newest > /etc/feather/some-setting; " + KEEP)
     check("sdb" not in n.sh("/usr/lib/feather/boot-ctl armed"), "the new disk can start the NAS already, so this shows nothing")
-    check(n.wait(lambda: "sdb" in n.sh("/usr/lib/feather/boot-ctl armed"), 240, 3), f"the new disk never gets the system: {n.sh('dmesg | tail -20')}")
+    # Only a look at the marker, which comes last. "armed" reads whole images: asked again and again it takes the processor away from the copy
+    marker = f"dd if=/dev/sdb bs=512 skip={emu.L['AREA_LBA'] + emu.L['FLAG_a']} count=1 2> /dev/null | head -c 4"
+    check(n.wait(lambda: n.sh(marker) == "FN1+", 400, 4), f"the new disk never gets the system: {n.sh('dmesg | grep -v dropbear | tail -20')}")
     time.sleep(10)
+    check("sdb" in n.sh("/usr/lib/feather/boot-ctl armed", seconds=200), "the new disk cannot start the NAS")
     n.kill()
     check(n.start(disks=[None, new]) != "QTS", "the new disk cannot start the NAS")
     s.up()
