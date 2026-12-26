@@ -634,11 +634,11 @@ impl Store for DemoFiles {
             [1, ..] => format!("Copied from HOLIDAYS to {to}: 1 file."),
             [n, ..] => format!("Copied from HOLIDAYS to {to}: {n} files."),
         };
-        match done {
-            [1.., 1, _] => said += " One was left out because its name is taken.",
-            [1.., n @ 2.., _] => said += &format!(" {n} were left out because their names are taken."),
-            [_, _, 1] => said += " One got a number behind its name.",
-            [_, _, n @ 2..] => said += &format!(" {n} got a number behind their names."),
+        match (done[0], done[1], done[2]) {
+            (1.., 1, _) => said += " One was left out because its name is taken.",
+            (1.., n @ 2.., _) => said += &format!(" {n} were left out because their names are taken."),
+            (_, _, 1) => said += " One got a number behind its name.",
+            (_, _, n @ 2..) => said += &format!(" {n} got a number behind their names."),
             _ => {}
         }
         (self.job)(Some(said))

@@ -148,7 +148,8 @@ fn answer(top: &Dir, alive: &Alive, s: UnixStream) {
 
 fn content(f: &File, mut at: u64, size: u64, t: &mut Talk) -> io::Result<()> {
     while at < size {
-        match send_file(t.raw(), f, &mut at, size - at) {
+        let left = size - at;
+        match send_file(t.raw(), f, &mut at, left) {
             Ok(0) => break,
             Err(e) if e.kind() != ErrorKind::Interrupted => return Err(e),
             _ => {}
