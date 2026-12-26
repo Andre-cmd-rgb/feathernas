@@ -4892,7 +4892,7 @@ def separate_again(s):
     n.sh("/usr/lib/feather/disks adopt " + json.loads(n.sh(LIST))["disks"][0]["detail"], seconds=400)
     check("This is one of two separate disks. The other one is not there" in notes(n), f"nobody says that there is a second one: {notes(n)!r}")
     n.reboot()
-    s.boot([a, b])
+    s.boot([a, b], odd=True)
     s.up()
     d = {x["name"]: x for x in json.loads(n.sh(LIST))["disks"]}
     check(d["sdb"]["files"] is True and n.ssh("mountpoint -q /srv/data2 && echo yes") == "", f"{d}")
@@ -4900,6 +4900,15 @@ def separate_again(s):
     check(code != 0 and "ERASE MY FILES" in said, f"offered as a second copy: {code} {said}")
     n.ssh("/usr/lib/feather/disks replace sdb", seconds=300)
     check(n.code != 0 and "ERASE MY FILES" in n.err, f"the script has erased: {n.code} {n.err}")
+    # Its files cannot be read at first, neither the beginning of the file system nor its copy: the first disk stays in use, and the downloads go on
+    running = lambda: n.sh("sv status torrents").startswith("run:")
+    check(n.wait(running, 60, 1), n.sh("sv status torrents"))
+    start = AREA_END + struct.unpack("<Q", b.read(AREA_END + 8, 1)[128:136])[0]
+    n.fault(1, bad_read=[[start, 8], [start + (128 << 11), 8]])
+    out = n.ssh("/usr/lib/feather/disks adopt " + d["sdb"]["detail"], seconds=400) + n.err
+    check(n.code != 0 and "cannot be opened. Nothing was erased." in out and json.loads(n.sh(LIST))["mode"] == "single", f"files that cannot be read: {n.code} {out}")
+    check(n.wait(running, 30, 1), f"the downloads stay off: {n.sh('sv status torrents')}")
+    n.fault(1)
     n.sh("/usr/lib/feather/disks adopt " + d["sdb"]["detail"], seconds=400)
     check(both(), f"the second one is not open: {alerts(n)}")
     n.reboot()

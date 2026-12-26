@@ -1295,6 +1295,7 @@ adopt() {
 		start
 		if ! mountpoint -q /srv/data2; then
 			stop md1
+			sv up torrents # "stop" has ended them, and the first disk is still in use
 			rm -f /run/feather/alerts/data2
 			mode=single uuid2=''
 			remember
