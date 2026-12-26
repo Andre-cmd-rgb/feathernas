@@ -2590,7 +2590,13 @@ def standing_still(s):
     # Several at once: together they must not take all workers of the file server
     many = [Stuck(asks=440) for _ in range(5)]
     waits("somebody else signs in, and five more stand still", 12, lambda _: login("anna").close_session(), more=many)
-    waits("they get a new password", 10, lambda _: n.sh(f"echo {PW}-new | {ctl} user passwd marc", seconds=120))
+    def password(_):
+        """Their connections end at once, and nobody else's. If that does not work, the file server starts again, for everybody. The time
+        alone does not show which of the two it was"""
+        server = n.sh("pidof ksmbd.mountd")
+        said = n.sh(f"echo {PW}-new | {ctl} user passwd marc 2>&1", seconds=120)
+        check(n.sh("pidof ksmbd.mountd") == server, f"the file server was started again for everybody: {said}")
+    waits("they get a new password", 25, password)
     # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
     pw["marc"] = PW + "-new"
     stuck, t = Stuck(), time.monotonic()
