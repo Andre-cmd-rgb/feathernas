@@ -302,7 +302,7 @@ changes it with `feather-ctl usb when WORD`. The button works with both.
 | `/usr/lib/feather/usb-sticks` | the names of the USB disks that are plugged in. `usb-sticks new`: as above |
 | `/usr/lib/feather/usb-mount` | the only place that opens or closes the file system of a stick, for all of this. Always for reading only, and the folder around it is closed to everybody but root (0700) |
 | `/usr/lib/feather/usb-open PART NUMBER` | shows the page what is on a part of a stick, see [below](#one-stick-on-the-page). `NUMBER` is the `diskseq`, so nobody gets another stick than the one that was asked for. `usb-open end` closes all of them |
-| `/usr/lib/feather/usb-pick PART NUMBER HOW DATA` | copies what somebody has chosen on the page. `usb-pick end` clears up behind one that was killed |
+| `/usr/lib/feather/usb-pick PART NUMBER HOW DATA` | copies what somebody has chosen on the page. `usb-pick end` ends it and clears up. `feather-ctl serve` does that when it starts and finds a copy that has gone on without it |
 
 **On the disks.** `usb_copy_to=USB copies` in `/etc/feather/board.conf` is the folder below `/srv/data`. In it, each file system has one of its own:
 
@@ -399,7 +399,9 @@ asks for it.
 | The owner opens it | `featherd` asks `feather-ctl serve` over `/run/feather/sticks.sock`, and that starts `usb-open`. One for each part of a stick |
 | It is open | `feather-ctl stick` answers what the page asks, at `/run/feather/stick/PART-NUMBER.sock` |
 | Nobody asks for 5 minutes, or it is pulled out | `feather-ctl stick` ends, and `usb-open` closes the file system |
-| The button, "Copy all to the NAS", or the end of the system | `usb-open end` first. ext4 tells of damage only once, so the copy of a whole stick must be the first one to open it |
+| The button, or "Copy all to the NAS" | `usb-open end` first. ext4 tells of damage only once, so the copy of a whole stick must be the first one to open it |
+
+At the end of the system, nothing closes it: it is open for reading only, so it can go away at any time.
 
 - **`feather-ctl stick` has no rights.** It is the user `feather-usb` (904), sees the stick as its whole file system (`chroot`), and seccomp takes away what
   only others need. It keeps one right of root: to read what belongs to other accounts, as on a stick with ext4 or NTFS (`CAP_DAC_READ_SEARCH`). There is
@@ -411,6 +413,9 @@ asks for it.
   can be anything. While it works it has the rights of the file helper and not those of root. So new files belong to `feather-files` and get the rules of the folder
   they are in, and it cannot get anywhere that the page could not.
 - **Nothing is replaced.** A folder that is there already gets what is in the new one. A file whose name is taken is left out, or gets a number: the page asks.
+  In the shared folder itself, `Recycle bin` and `lost+found` always get a number, however they are written: nothing from a stick is put into the real ones.
+- **Long names.** FAT, exFAT and NTFS allow 255 characters, the NAS 255 bytes, which is 85 Chinese or Japanese characters. The page shows such files and can
+  download them. They cannot be copied, and the message at the end names them.
 - **The same as with the whole stick:** no file has a name before it is read back from the disk and compared, 2 % (at most 4 GB) stay free, links and
   devices are left out, and files that are only in the cloud or that only Windows can read are named.
 - **It never says that the stick can be emptied.** It is one round, and proves nothing about the rest of the stick.
