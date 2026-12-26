@@ -124,7 +124,8 @@ class Suite:
         s = self.nas.healthy(seconds)
         check(s, "did not become healthy; " + self.why())
         # Then it confirms this version, which takes a few seconds more, or waits for a person at the very first start
-        check(self.nas.wait(lambda: {"healthy", "first-start"} & set(self.nas.ssh("ls /run/feather").split()), 90), "ready, but never confirmed")
+        # With other emulators beside it this alone has taken more than 90 s: it reads whole images
+        check(self.nas.wait(lambda: {"healthy", "first-start"} & set(self.nas.ssh("ls /run/feather").split()), 300), "ready, but never confirmed: " + self.why())
         return s
 
     def why(self):
