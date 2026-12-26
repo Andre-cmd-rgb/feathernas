@@ -387,7 +387,7 @@ def from_mirror(name, parts):
 
 
 def left_to_twin(name):
-    return ARM_ONLY is not None and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("EVERYTHING") and name not in CORE | set(ARM_ONLY)
+    return name not in {"smb", "small_files", "server_limits", "speed_switches", "hostile", "standing_still", "whose_file", "others_keep_copying", "hanging_request"}
 
 
 def by_version(name, parts):
