@@ -5,7 +5,7 @@
 #                     here and put into DIR for the others. Prints name=... and new=true or false. "build" goes on with it
 # parts.sh build DIR [VERSION]  builds DIR/torrents.tar.xz, and the compiler before if it is not there. VERSION: of a release.
 #                     Without one it is for the tests
-# parts.sh sources DIR VERSION  after "build": DIR/torrents-sources.tar, source and licences of everything in it
+# parts.sh sources DIR VERSION  DIR/torrents-sources.tar, source and licences of everything in it. Builds nothing
 # Env: WORK, OUT, BUILD_CONTAINER; for get and compiler GH_TOKEN
 # SPDX-License-Identifier: GPL-2.0-or-later
 # shellcheck source=lib.sh
@@ -62,6 +62,7 @@ build)
 sources)
 	# shellcheck source=../../rootfs/versions.sh
 	. rootfs/versions.sh
+	VERSION=$3 bash parts/torrents/build.sh settings > /tmp/part-legal.log 2>&1 || { tail -n 30 /tmp/part-legal.log; failed "Sources of the part" "Buildroot cannot be made ready"; }
 	top=feathernas-torrents-$3-sources dl=${BR2_DL_DIR:-${WORK:?}/dl}
 	t=$(mktemp -d -p "$WORK")
 	trap 'rm -rf "${t:?}"' EXIT

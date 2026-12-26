@@ -4,13 +4,15 @@
 #   parts/torrents/build.sh [mbedtls|openssl] [Os|O2] [pie]     makes $OUT/transmission-daemon, and $OUT/ask/ for the VPN
 #   (with mbedtls only)
 #   parts/torrents/build.sh toolchain       only the compiler
+#   parts/torrents/build.sh settings        builds nothing, only makes $WORK/br-torrents ready, for "make legal-info", and fetches the certificates
 # Env: VERSION, WORK, OUT, JOBS, BR2_DL_DIR as for rootfs/build.sh. It has a compiler of its own, because the one of the image has no C++
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../../rootfs/versions.sh
 . "$here/../../rootfs/versions.sh"
 CACERT=2026-12-03 CACERT_SHA256=e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12 # change both together
-only= && [ "${1:-}" != toolchain ] || { only=toolchain && shift; }
+only=
+case ${1:-} in toolchain | settings) only=$1 && shift ;; esac
 tls=${1:-mbedtls} speed=${2:-Os} pie=${3:-}
 export WORK=${WORK:-$HOME/.cache/feathernas}
 export OUT=${OUT:-$WORK/out}
@@ -35,7 +37,13 @@ mk() { env -u CC -u CFLAGS PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 mk -s torrents_defconfig
 missing=$(grep -E '^(BR2_|# BR2_.* is not set)' "$tree/configs/torrents_defconfig" | while IFS= read -r l; do grep -qxF "$l" "$o/.config" || echo "$l"; done)
 [ -z "$missing" ] || { echo "not applied: $missing" >&2; exit 1; }
-[ -z "$only" ] || { mk toolchain; exit; }
+[ "$only" != toolchain ] || { mk toolchain; exit; }
+# The authorities that sign certificates, as Mozilla knows them. For trackers with https
+pem=$BR2_DL_DIR/cacert-$CACERT.pem
+mkdir -p "$BR2_DL_DIR"
+[ -s "$pem" ] || wget -q -O "$pem" "https://curl.se/ca/cacert-$CACERT.pem"
+echo "$CACERT_SHA256  $pem" | sha256sum -c --quiet
+[ "$only" != settings ] || exit 0
 # Buildroot does not notice such changes
 now="$tls $speed $(cat "$tree"/package/*/* "$tree"/patches/*/* "$tree"/ask/* | sha256sum | cut -c1-12)"
 if [ -d "$o/build" ] && [ "$(cat "$o/.made" 2> /dev/null || true)" != "$now" ]; then
@@ -44,10 +52,6 @@ fi
 echo "$now" > "$o/.made"
 echo "$tls" > "$o/.tls"
 mk
-# The authorities that sign certificates, as Mozilla knows them. For trackers with https
-pem=$BR2_DL_DIR/cacert-$CACERT.pem
-[ -s "$pem" ] || wget -q -O "$pem" "https://curl.se/ca/cacert-$CACERT.pem"
-echo "$CACERT_SHA256  $pem" | sha256sum -c --quiet
 grep -v "^#" "$pem" > "$OUT/cacert.pem"
 cp "$o/target/usr/bin/transmission-daemon" "$OUT/transmission-daemon"
 if [ "$tls" = mbedtls ]; then
