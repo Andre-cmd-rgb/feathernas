@@ -4543,8 +4543,12 @@ def foreign_settings(s):
         got = n.sh(NAME)
         check(got.startswith("ours\nloaded\nforeign-sd") and before == area(theirs), f"{what}, second start: {got}")
         seen[what] = "left alone"
-    # Now somebody decides to use it. (This last one has no mark, and its number is far above ours)
+    # Now somebody decides to use it. (This last one has no mark, and its number is far above ours. Its versions were changed more often than ours, too)
+    changes = emu.L["AREA_LBA"] + emu.L["CHANGES"]
+    n.sh(f"printf 'changes=77\\n' | dd of=/dev/sdb bs=512 seek={changes} conv=sync,notrunc,fsync 2> /dev/null")
     n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
+    check(theirs.read(changes, 1) == ours.read(changes, 1), f"its versions still count: {theirs.read(changes, 1)[:16]}")
+    check(all(theirs.flag(x) == ours.flag(x) for x in "ab") and theirs.has_area() and theirs.slot("a") == ours.slot("a"), "it did not get our system")
     check(n.sh("ls /run/feather/alerts") == "" and "foreign" not in n.sh("cat /run/feather/foreign"), "still a message")
     for d in (ours, theirs):
         b = d.settings()
@@ -11001,6 +11005,13 @@ def way_back(s):
             check(m.reachable(), f"{name}: not reachable")
             m.sh(harm)
             check("healthy" not in m.sh("ls /run/feather || true").split(), f"{name}: the test was too slow, it was confirmed already")
+    # And one where nothing is dead, but opening the disks takes longer than those ten minutes, as when files are repaired
+    slow = machines["slow disks"] = Nas(os.path.join(s.work, "back-slow"), s.key)
+    slow.mine = [copy_of(d, slow.work) for d in (s.a, s.b)]
+    check(slow.start(disks=slow.mine, extra="ignore_loglevel") != was, "slow disks: the trial was not started")
+    check(slow.reachable(), "slow disks: not reachable")
+    slow.sh("""(f=/run/feather/disks-opening; while [ $(cut -d. -f1 /proc/uptime) -lt 640 ]; do : > $f; sleep 1; done; rm -f $f) > /dev/null 2>&1 &""")
+    check("healthy" not in slow.sh("ls /run/feather || true").split(), "slow disks: the test was too slow, it was confirmed already")
     try:
         for name, (harm, after, words) in cases.items():
             m = machines[name]
@@ -11011,6 +11022,10 @@ def way_back(s):
             check(words in log and "ready after" not in log, f"{name}: restarted for another reason: {log[-1500:]}")
             check(took > after - 60, f"{name}: too early, after {took:.0f} s")
             note(f"New version, {name}", f"restart after {took / 60:.1f} min")
+        check(slow.wait(lambda: "healthy" in slow.ssh("ls /run/feather").split(), 600, 5), f"slow disks: it was not confirmed: {slow.console()[-1500:]}")
+        check("going back" not in slow.console(), "slow disks: it went back")
+        note("New version, slow disks", f"confirmed after {float(slow.sh('cat /proc/uptime').split()[0]) / 60:.1f} min")
+        machines.pop("slow disks").kill()
         for name, m in machines.items():
             check(m.start(disks=m.mine) == was, f"{name}: the old version was not started")
             check(m.healthy(), f"{name}: the old version does not come up")
@@ -11018,7 +11033,7 @@ def way_back(s):
             check(st["state"] == "rolled-back" and st["slot"] == was, f"{name}: {st}")
             m.kill()
     finally:
-        for m in machines.values():
+        for m in [slow, *machines.values()]:
             m.kill()
     s.again([s.a, s.b])
     n.is_mirror = True
