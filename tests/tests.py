@@ -2012,8 +2012,8 @@ def quiet_log(s):
 
 
 class Copy:
-    """A copy with smbclient that we feed through a pipe, 1 MB per second, until finish(). So it is certainly under way when something
-    happens, and it never stands still for as long as the file server waits. smbclient asks for many megabytes ahead, and alone it gives up
+    """A copy with smbclient that we feed through a pipe, 1 MB per second, until finish(), and only 100 KB per second after the first half. So it is certainly
+    under way when something happens, however slow this computer is, and it never stands still for as long as the file server waits. smbclient asks for many megabytes ahead, and alone it gives up
     if an answer takes more than 20 s. At this speed that happens on a busy computer, so it gets more time"""
     PIECE = 512 << 10
 
@@ -2039,7 +2039,7 @@ class Copy:
                 self.broken = True
                 return
             self.done += len(piece)
-            self.fast.wait(0.5)
+            self.fast.wait(0.5 if self.done < len(self.data) // 2 else 5)
 
     def said(self):
         with open(self.log, encoding="utf-8", errors="replace") as f:
