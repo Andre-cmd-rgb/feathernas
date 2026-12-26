@@ -7,7 +7,7 @@ the crypto engine.
 |---|---|
 | `ts219p.config` | settings for the NAS, on top of Linux's own `mvebu_v5_defconfig`. Each group says what it is for |
 | `qemu-armv5.config` | settings for the emulator, on top of `versatile_defconfig` |
-| [patches/](patches/README.md) | our patches in six series, and what each is good for |
+| [patches/](patches/README.md) | our patches in seven series, and what each is good for |
 
 The version and its checksum are in [`rootfs/versions.sh`](../rootfs/versions.sh).
 
