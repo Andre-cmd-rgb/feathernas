@@ -2,7 +2,7 @@
 
 use crate::files::{good_name, shown_as, Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit};
 use crate::undo::{Moves, Portion};
-use feather_common::files::Found;
+use feather_common::files::{Found, Stick};
 use feather_common::shares::{Access, Level, BIN};
 use feather_common::Res;
 use std::collections::{HashMap, HashSet};
@@ -131,6 +131,9 @@ bed 2   06:15    8 min
 More about sowing: [a calendar for vegetables](https://example.org/calendar). The timer is set with `mode 2`.
 ";
 
+/// The stick that is plugged into the made-up NAS: its disk, the number of that, and what its shared folder is called
+pub const STICK: (&str, &str, &str) = ("sdc", "3", ":usb-sdc1-3");
+
 /// `IMG_0412.jpg` and so on
 fn photos(first: u64, count: u64, days: i64) -> Vec<Node> {
     let size = |i: u64| 1_900_000 + (i * 2_654_435_761 % 4_100_000);
@@ -191,7 +194,14 @@ fn first_files() -> Vec<(String, Node)> {
         file("birthday.mp4", 144, 940 * mb),
         text("notes.txt", 145, "Which films are still missing?\n"),
     ];
-    vec![("Photos".into(), dir("", 0, photos_)), ("Documents".into(), dir("", 0, documents)), ("Films".into(), dir("", 0, films))]
+    let stick = vec![
+        dir("DCIM", 6, vec![dir("100CANON", 6, photos(1200, 146, 6)), dir("101CANON", 2, photos(1346, 38, 2))]),
+        dir("Films", 9, (1..=6).map(|i| Node::file(format!("Clip {i:02}.mp4"), 9, 380 * mb + i * 22_000_000)).collect()),
+        file("Tickets.pdf", 30, 420_000),
+        file("Wallpaper.png", 80, 6_100_000),
+        text("notes.txt", 4, "Copy the photos of the last day as well.\n"),
+    ];
+    vec![("Photos".into(), dir("", 0, photos_)), ("Documents".into(), dir("", 0, documents)), ("Films".into(), dir("", 0, films)), (STICK.2.into(), dir("", 0, stick))]
 }
 
 /// Name, folder on the disk, access and recycle bin of a share, from the made-up settings
@@ -203,6 +213,8 @@ pub struct DemoFiles {
     start: Instant,
     tree: Mutex<Tree>,
     shares: Box<dyn Fn() -> Vec<DemoShare> + Send + Sync>,
+    /// Asks whether a copy from the stick can begin, and then lets it run and says this at the end
+    pub job: Box<dyn Fn(Option<String>) -> Res<()> + Send + Sync>,
 }
 
 const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
@@ -215,6 +227,26 @@ fn walk_to<'a>(n: &'a mut Node, path: &[Name]) -> Option<&'a mut Node> {
     })
 }
 
+/// From the stick into a folder. Counts the files, what was left out, and what got a number
+fn bring(d: &mut Node, mut n: Node, both: bool, done: &mut [u64; 3]) {
+    if let Some(i) = d.kid(&n.e.name).filter(|i| n.e.dir && d.kids[*i].e.dir) {
+        return n.kids.into_iter().for_each(|k| bring(&mut d.kids[i], k, both, done));
+    }
+    if d.like(&n.e.name).is_some() {
+        if !both && !n.e.dir {
+            done[1] += 1;
+            return;
+        }
+        done[2] += 1;
+        n.e.name = free_name(d, &n.e.name);
+    }
+    fn files(n: &Node) -> u64 {
+        if n.e.dir { n.kids.iter().map(files).sum() } else { 1 }
+    }
+    done[0] += files(&n);
+    d.kids.push(n);
+}
+
 /// `a.txt` becomes `a (2).txt`, or the next number that is free
 fn free_name(dir: &Node, name: &[u8]) -> Name {
     let dot = name.iter().rposition(|b| *b == b'.').filter(|i| *i > 0 && name.len() - i <= 16).unwrap_or(name.len());
@@ -224,7 +256,7 @@ fn free_name(dir: &Node, name: &[u8]) -> Name {
 
 impl DemoFiles {
     pub fn new(shares: impl Fn() -> Vec<DemoShare> + Send + Sync + 'static) -> DemoFiles {
-        DemoFiles { start: Instant::now(), tree: Mutex::new(first_files()), shares: Box::new(shares) }
+        DemoFiles { start: Instant::now(), tree: Mutex::new(first_files()), shares: Box::new(shares), job: Box::new(|_| Ok(())) }
     }
 
     fn now(&self) -> i64 {
@@ -405,7 +437,7 @@ impl Store for DemoFiles {
     }
 
     fn shares(&self, me: &str) -> Vec<String> {
-        (self.shares)().into_iter().filter(|s| s.2.iter().any(|a| a.0 == me && a.1 != Level::None)).map(|s| s.0).collect()
+        (self.shares)().into_iter().filter(|s| !Stick::is(s.0.as_bytes()) && s.2.iter().any(|a| a.0 == me && a.1 != Level::None)).map(|s| s.0).collect()
     }
 
     fn deleted(&self, me: &str, share: &str, each: &mut dyn FnMut(Option<Entry>) -> bool) -> Res<()> {
@@ -582,6 +614,34 @@ impl Store for DemoFiles {
             return Err("Nothing can be uploaded into the recycle bin.".into());
         }
         Ok(Box::new(Arrives { files: self, me: me.into(), at: at.clone(), size: 0, data: vec![], start: Instant::now() }))
+    }
+
+    fn pick(&self, me: &str, from: &Spot, names: &[Name], into: &Spot, both: bool, _: &mut dyn FnMut(u64) -> bool) -> Res<()> {
+        (self.job)(None)?;
+        let chosen = |k: &&Node| names.is_empty() || names.contains(&k.e.name);
+        let all: Vec<Node> = self.with(from, |d| Ok(d.kids.iter().filter(chosen).cloned().collect()))?;
+        let mut done = [0; 3];
+        self.with(into, |d| {
+            if all.iter().any(|n| d.kid(&n.e.name).is_some_and(|i| d.kids[i].not_mine(me).is_some())) {
+                return Err("Nothing was copied, because you can only open a part of the folder there. Change who can use it first.".into());
+            }
+            all.into_iter().for_each(|n| bring(d, n, both, &mut done));
+            Ok(())
+        })?;
+        let to = String::from_utf8_lossy(into.path.last().map_or(into.share.as_bytes(), |n| n)).into_owned();
+        let mut said = match done {
+            [0, _, _] => format!("Nothing was copied, because these names are taken in {to}."),
+            [1, ..] => format!("Copied from HOLIDAYS to {to}: 1 file."),
+            [n, ..] => format!("Copied from HOLIDAYS to {to}: {n} files."),
+        };
+        match (done[0], done[1], done[2]) {
+            (1.., 1, _) => said += " One was left out because its name is taken.",
+            (1.., n @ 2.., _) => said += &format!(" {n} were left out because their names are taken."),
+            (_, _, 1) => said += " One got a number behind its name.",
+            (_, _, n @ 2..) => said += &format!(" {n} got a number behind their names."),
+            _ => {}
+        }
+        (self.job)(Some(said))
     }
 }
 
@@ -788,6 +848,30 @@ mod tests {
         d.set_rules("Photos", "2025", Some(vec![("robin".into(), Level::Read)])).unwrap();
         assert_eq!(back(&d, &m).left.len(), 1);
         assert_eq!(names(&d, "Photos/Recycle bin/2025/Garden").len(), 1, "it stays in the bin");
+    }
+
+    #[test]
+    fn from_a_stick() {
+        let robin = |l| vec![("robin".to_string(), l)];
+        let share = move |n: &str, l| (n.to_string(), format!("/srv/data/{n}"), robin(l), false);
+        let d = DemoFiles::new(move || vec![share("Photos", Level::Write), share("Films", Level::Write), share(STICK.2, Level::Read)]);
+        let pick = |names: &[&str], into: &str, both| {
+            let names: Vec<Name> = names.iter().map(|n| n.as_bytes().to_vec()).collect();
+            d.pick("robin", &at(STICK.2), &names, &at(into), both, &mut |_| true)
+        };
+        assert_eq!((names(&d, STICK.2).len(), d.shares("robin").len()), (5, 2), "it has no recycle bin to look into");
+        pick(&["DCIM", "notes.txt"], "Films/Holidays", false).unwrap();
+        assert_eq!((names(&d, "Films/Holidays").len(), names(&d, "Films/Holidays/DCIM/100CANON").len()), (33, 146));
+        // Once more: the folder is the same one, and what is in it stays as it is
+        pick(&["DCIM", "notes.txt"], "Films/Holidays", false).unwrap();
+        assert_eq!((names(&d, "Films/Holidays").len(), names(&d, "Films/Holidays/DCIM/100CANON").len()), (33, 146));
+        pick(&["notes.txt"], "Films/Holidays", true).unwrap();
+        assert!(names(&d, "Films/Holidays").contains(&"notes (2).txt".into()));
+        d.set_rules("Films", "Holidays/DCIM/101CANON", Some(vec![("robin".into(), Level::Read)])).unwrap();
+        assert!(pick(&["DCIM"], "Films/Holidays", true).is_err());
+        pick(&[], "Photos", true).unwrap();
+        assert!(names(&d, "Photos").contains(&"Wallpaper (2).png".into()));
+        assert_eq!(names(&d, STICK.2).len(), 5);
     }
 
     #[test]

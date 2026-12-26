@@ -7,7 +7,7 @@ A simple file server for one home:
 - shared folders for Windows, with a list of people for each, and rules for single folders
 - a mirror of two disks, or one large area, or two separate ones
 - one page for everything: files, people, disks, settings, and one recycle bin for 30 days
-- a USB stick is copied when it is plugged in, only what is new on it
+- a USB stick is copied, only what is new on it
 - torrents, through your own VPN or without, off until you switch them on
 - signed updates after a click, and a way back to the version before
 

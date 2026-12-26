@@ -62,6 +62,7 @@ KINDS = [
     ("parts", r"parts/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/(part|torrents)$|etc/sv/torrents/)|web/(common|feather-ctl)/src/(torrents|world)\.rs$"
               r"|web/featherd/src/(nas_)?downloads\.rs$"),
     ("page", r"web/featherd/(ui/|build\.rs$)"),
+    ("usb", r"web/feather-ctl/src/sticks?\.rs$"),
     ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
     ("web", r"web/|rootfs/overlay/etc/sv/(web|ctl)/"),
     ("boot", r"boot/"),
@@ -73,7 +74,7 @@ KINDS = [
                 r"|rootfs/patches/(mdnsd/|busybox/\d+-udhcpc-)"),
     ("update", r"rootfs/overlay/usr/lib/feather/(update$|daily\.d/)|rootfs/(update\.pub|sign\.sh)$|rootfs/package/feather-tools/src/tool\.c$"),
     ("start", r"rootfs/overlay/(usr/lib/feather/(healthy|rearm|last-end)$|sbin/)"),
-    ("usb", r"rootfs/overlay/usr/lib/feather/(usb-(copy|sticks|plugged)|button-copy)$|rootfs/package/feather-tools/src/usb\.c$"),
+    ("usb", r"rootfs/overlay/usr/lib/feather/(usb-(copy|sticks|plugged|mount|open|pick)|button-copy)$|rootfs/package/feather-tools/src/usb\.c$"),
     ("board", r"rootfs/package/feather-tools/src/board\.c$|rootfs/overlay/etc/sv/board/"),
 ]
 # A patch for the kernel belongs to what it changes, if that is one thing alone. "chips": what only the NAS has. The kernel of the emulator is made
@@ -289,6 +290,9 @@ TESTS = {
     "usb_moved": (313, "usb disks board web"),
     "usb_beyond": (301, "usb disks board web"),
     "usb_cuts": (900, "usb disks board web"),
+    "usb_pick": (700, "usb disks board web files settings shares"),
+    "usb_pick_names": (300, "usb disks board web files settings"),
+    "usb_pick_ends": (900, "usb disks board web files settings", 3),
     "usb_many": (2113, "usb disks board web shares"),
     "idle": (314, "disks watch board settings start network"),
     "idle_new": (502, "disks watch board settings start network"),

@@ -3,6 +3,8 @@
 // feather-tool parts DISK SYS      is there a disk in SYS (/sys/block/sdc) for every partition in the table of DISK? Exit 0: yes, or no table
 // feather-tool idle DISK NUMBER   is partition NUMBER, which cannot be read, one that systems make for themselves, or empty? Exit 0: yes
 // feather-tool unclean DEVICE     was this file system not closed properly? Exit 0: it was, 1: it was not, 2: and it is not to be copied
+// feather-tool unused DEVICE      has nobody opened the file system on it? Exit 0: nobody
+// feather-tool pick STATUS STOP LIST DATA FROM NAME HOW   copies what somebody has chosen on a stick, see the end of this file
 //
 // Brings what is new or changed on USB sticks to the NAS. FROM is where a file system is mounted, for reading only. Each one
 // has a folder of its own in TO, found by its IDENTITY (an attribute of that folder, so people may rename it). A new one gets
@@ -34,7 +36,10 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
+#include <linux/capability.h>
+#include <linux/openat2.h>
 #include <locale.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -45,18 +50,22 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #ifndef FILES_UID
 #define FILES_UID 1000 // user and group feather-files, see users.txt
 #endif
+#define OWNER_GID 1001 // group feather-owner: may do everything in folders with rules of their own
 #ifndef IDENTITY
 #define IDENTITY "trusted.feather-usb" // only root sees it, and the file server never shows it
 #endif
@@ -160,7 +169,21 @@ static struct {
 		unsigned unsure;       // copying: files of that kind that could not be read. They have a name in the message
 		time_t bad_since;      // copying: nothing could be read since then, by the clock that nobody sets. 0: the last file was good
 		int older;             // copying: this copy's folder in Older versions, -1: not needed yet
+		bool top;              // "pick": this goes into the shared folder itself
 	} round;
+
+	// Only for "pick"
+	struct {
+		bool on;
+		int status;            // the file for the page, open since before the rights of root went away
+		const char *stop;      // as soon as this file is there, nobody wants the rest any more
+		bool both;             // a name that is taken: the new one gets a number. Else it is left out
+		bool stopped, all;     // all: the source is the stick itself, not a folder on it
+		bool top;              // the target is the shared folder itself
+		size_t above;          // bytes of the path from the shared folder to the target
+		bool moved;            // a folder that was being filled is not where it was any more
+		unsigned folders, there, renamed;
+	} pick;
 } usb = { .out = -1 };
 
 // Not in there: what has a value at the start is in the file of the program, and that is always in RAM
@@ -207,8 +230,11 @@ static void keep_up(void)
 	for (int i = 0; i < count; i++) hear(&sticks[i]);
 }
 
+static void tell(const char *state);
+
 static void status(const char *state)
 {
+	if (usb.pick.on) return tell(state);
 	char path[160], label[200] = "";
 	time_t t = time(NULL);
 	keep_up();
@@ -242,7 +268,7 @@ static void stop(const char *what)
 	if (usb.stop) return;
 	usb.stop = true;
 	if (e == EROFS) snprintf(usb.error, sizeof usb.error, "The disks of the NAS can only be read right now, so nothing more was copied.");
-	else if (e == ENOSPC || e == EDQUOT) snprintf(usb.error, sizeof usb.error, "The NAS is full. What was copied so far is complete. Make room, then plug the stick in again.");
+	else if (e == ENOSPC || e == EDQUOT) snprintf(usb.error, sizeof usb.error, "The NAS is full. What was copied so far is complete. Make room, then %s.", usb.pick.on ? "copy the rest" : "plug the stick in again");
 	else snprintf(usb.error, sizeof usb.error, "%s: %s.", what, strerror(e));
 }
 
@@ -375,6 +401,7 @@ static void hopeless(void)
 static void pulled_out(struct stick *s)
 {
 	s->proven = false;
+	if (usb.pick.on) return end(s, "%s was pulled out too early. What was copied so far is complete.");
 	end(s, "%s was pulled out too early. What was copied so far is complete. Plug it in again, and the rest follows.");
 }
 
@@ -615,7 +642,7 @@ static bool same_on_disk(int fd, const uint8_t *p, size_t n, off_t at)
 // A new file without a name, in the folder where it will get one
 static int new_file(int dir)
 {
-	int fd = openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+	int fd = openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, usb.pick.on ? 0664 : 0600);
 	if (fd < 0) stop("The NAS cannot store a file");
 	return fd;
 }
@@ -649,14 +676,19 @@ static bool must_look(const struct timespec *time) { return usb.round.now->all |
 static bool finish(int fd, off_t size, const struct timespec *time)
 {
 	struct timespec times[2] = { as_kept(*time), as_kept(*time) };
-	if (ftruncate(fd, size) == 0 && fchown(fd, FILES_UID, FILES_UID) == 0 && fchmod(fd, 0660) == 0 && futimens(fd, times) == 0) return true;
+	// Something that was picked has its owner already, and its rules from the folder that it is in
+	bool ours = usb.pick.on || (fchown(fd, FILES_UID, FILES_UID) == 0 && fchmod(fd, 0660) == 0);
+	if (ours && ftruncate(fd, size) == 0 && futimens(fd, times) == 0) return true;
 	return stop("The NAS cannot store a file"), false;
 }
+
+static void name_picked(int fd, int dir, const char *name);
 
 // The file is complete: now it gets its name, and what had that name before moves away
 static void name_it(int fd, int dir, const char *name, const char *path, const struct timespec *time, bool changed)
 {
 	char proc[40];
+	if (usb.pick.on) return name_picked(fd, dir, name);
 	if (usb.stop || (changed && !put_aside(dir, name, path))) return;
 	snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
 	if (linkat(AT_FDCWD, proc, dir, name, AT_SYMLINK_FOLLOW) == 0) {
@@ -1057,6 +1089,12 @@ static int unclean(int fd)
 	return have == (wide ? 0x03fffff8u : 0x3ff8u);
 }
 
+// The kernel gives a partition to one file system only. So this does not work as long as one is open, also if its place is gone already
+int usb_unused(const char *device)
+{
+	return open(device, O_RDONLY | O_EXCL | O_CLOEXEC) < 0;
+}
+
 int usb_unclean(const char *device)
 {
 	int fd = open(device, O_RDONLY | O_CLOEXEC);
@@ -1310,8 +1348,6 @@ static void open_stick(struct stick *s)
 		if (bad == 1) s->unclean = "%s was not removed safely from the computer, so files may be missing or incomplete. Plug it into the computer once more, eject it there, and then plug it in here again.";
 		if (bad == 2) return end(s, "%s was not removed safely from the computer, so it was not copied: the newest files are not where they belong yet. Plug it into the computer once more, eject it there, and then plug it in here again.");
 	}
-	s->home = home_of(s->id, sticks, s - sticks);
-	if (s->home >= 0) s->files = open_dir(s->home, FILES);
 }
 
 // Is what was copied still in the folder for the copies? Somebody may have deleted it on the page, and this program goes on in the recycle bin,
@@ -1350,7 +1386,10 @@ int usb_copy(int argc, char **argv)
 		char **arg = argv + 2 + count * 4;
 		*s = (struct stick){ .from = arg[0], .id = arg[1], .all = strcmp(arg[2], "new"), .name = arg[3], .in = -1, .files = -1, .home = -1, .raw = -1, .log = -1 };
 		if (count >= MOST) end(s, "%s was not copied, because this is too much at once. Plug it in alone.");
-		else if (!usb.stop) open_stick(s);
+		else if (!usb.stop) {
+			open_stick(s);
+			if (!s->ended && (s->home = home_of(s->id, sticks, count)) >= 0) s->files = open_dir(s->home, FILES);
+		}
 	}
 	status("counting");
 	for (int i = 0; i < count && !usb.stop; i++)
@@ -1398,4 +1437,431 @@ int usb_copy(int argc, char **argv)
 	status(done ? "done" : usb.stop ? "failed" : "doubt");
 	fprintf(stderr, "usb: %u new, %u changed, %llu bytes. %s\n", usb.files, usb.changed, usb.bytes, usb.message);
 	return !done;
+}
+
+// --- What somebody has chosen on a stick ---
+// feather-tool pick STATUS STOP LIST DATA FROM NAME HOW
+//
+// Copies some files and folders from the stick that is mounted at FROM into a folder that somebody has chosen on the page. LIST is a file with
+// texts, each one ends with a zero byte: the shared folder below DATA, the folder in it, the folder on the stick (both may be empty), and
+// then the names of what is to be copied from there. Without names it is everything. HOW is "skip" or "both", for files whose name is taken.
+//
+// The same as with the whole stick: only files that were read back from the disks get a name, nothing is written over, links are left out, the
+// same space stays free. Different:
+// - A folder that is there already gets what is in the new one. A file whose name is taken is left out, or gets a number.
+// - It does not have the rights of root while it works, but those of the file helper: new things belong to feather-files and get the rules of
+//   the folder that they are in. The one right that is left lets it read what belongs to other accounts on the stick.
+// - It is one round, and proves nothing. So it never says that the stick can be emptied.
+
+// A folder below another one. No link and no ".." leads anywhere, not even to another place in it
+static int below(int at, const char *path)
+{
+	for (const char *p = path; *path;) {
+		size_t len = strcspn(p, "/");
+		if (!len || (len < 3 && !strncmp(p, "..", len))) return errno = EXDEV, -1;
+		if (!p[len]) break;
+		p += len + 1;
+	}
+	struct open_how how = { .flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV };
+	return syscall(SYS_openat2, at, *path ? path : ".", &how, sizeof how);
+}
+
+static void tell(const char *state)
+{
+	static char text[sizeof usb.message + 700];
+	char name[200];
+	struct stick *s = sticks;
+	if (!strcmp(state, "counting") || !strcmp(state, "copying")) {
+		time_t now = seconds();
+		if (now == usb.shown) return;
+		usb.shown = now;
+		keep_up();
+		if (!usb.stop && access(usb.pick.stop, F_OK) == 0) usb.stop = usb.pick.stopped = true;
+	}
+	clean(name, 0, sizeof name, s->name[0] ? s->name : "the USB stick", 60);
+	int n = snprintf(text, sizeof text, "{\"state\":\"%s\",\"stick\":\"%s\",\"files\":%u,\"folders\":%u,\"there\":%u,\"renamed\":%u,\"skipped\":%u,\"failed\":%u,\"bytes\":%llu,\"total\":%llu,\"message\":\"%s\"}\n",
+		state, name, usb.files, usb.pick.folders, usb.pick.there, usb.pick.renamed, s->skipped, s->failed, usb.bytes, usb.total, usb.message);
+	// Not a new file each time: only root could make one there. Whoever reads half of it sees that, and looks again
+	if (pwrite(usb.pick.status, text, n, 0) != n || ftruncate(usb.pick.status, n) < 0) return;
+}
+
+// The names in the folder of the NAS that is being filled, as numbers, in small letters: for Windows, "a.jpg" and "A.JPG" are the same.
+// The lowest bits say what it is
+enum { OURS = 1, FOLDER = 2, TAKEN = 4 };
+struct taken { uint64_t *slot; size_t size, used; };
+
+static uint64_t folded(const char *name)
+{
+	mbstate_t st = { 0 };
+	wchar_t w;
+	uint64_t h = 0xcbf29ce484222325;
+	for (size_t left = strlen(name); left;) {
+		size_t len = mbrtowc(&w, name, left, &st);
+		uint32_t c;
+		if (len == 0 || len > left) { // not UTF-8
+			memset(&st, 0, sizeof st);
+			c = 0x200000 + (uint8_t)*name;
+			len = 1;
+		} else c = towlower(w);
+		h = (h ^ c) * 0x100000001b3;
+		name += len;
+		left -= len;
+	}
+	return (h ^ h >> 29) << 3 | TAKEN;
+}
+
+static uint64_t *slot_of(const struct taken *t, uint64_t key) // where it is, or where it would be
+{
+	size_t i = (key >> 3) % t->size;
+	while (t->slot[i] && (t->slot[i] | OURS | FOLDER) != (key | OURS | FOLDER)) i = (i + 1) % t->size;
+	return &t->slot[i];
+}
+
+static int is_taken(const struct taken *t, const char *name) { return t->size ? *slot_of(t, folded(name)) & (OURS | FOLDER | TAKEN) : 0; }
+
+static void take(struct taken *t, const char *name, int what)
+{
+	if (t->used * 2 >= t->size) {
+		struct taken more = { .size = t->size ? t->size * 2 : 256, .used = t->used };
+		more.slot = calloc(more.size, sizeof *more.slot);
+		if (!more.slot) return stop("The NAS has too little memory for so many files");
+		for (size_t i = 0; i < t->size; i++) if (t->slot[i]) *slot_of(&more, t->slot[i]) = t->slot[i];
+		free(t->slot);
+		*t = more;
+	}
+	uint64_t *at = slot_of(t, folded(name));
+	if (*at) return;
+	*at = folded(name) | what;
+	t->used++;
+}
+
+static void read_names(struct taken *t, int folder)
+{
+	struct dirent *e;
+	int fd = open_dir(folder, ".");
+	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+	if (!dir) return stop("The NAS has a problem with its files");
+	while (!usb.stop && (errno = 0, e = readdir(dir))) {
+		struct stat st;
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+		bool is_dir = e->d_type == DT_DIR || (e->d_type == DT_UNKNOWN && fstatat(folder, e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode));
+		take(t, e->d_name, is_dir ? FOLDER : 0);
+	}
+	if (!usb.stop && errno) stop("The NAS has a problem with its files");
+	closedir(dir);
+}
+
+// Characters that nobody sees, and that make no difference for whoever compares names like the file server and Windows ("Default_Ignorable_Code_Point" of Unicode)
+static bool unseen(uint32_t c)
+{
+	static const uint32_t all[][2] = {
+		{ 0xad, 0xad }, { 0x34f, 0x34f }, { 0x61c, 0x61c }, { 0x115f, 0x1160 }, { 0x17b4, 0x17b5 }, { 0x180b, 0x180f }, { 0x200b, 0x200f }, { 0x202a, 0x202e }, { 0x2060, 0x206f },
+		{ 0x3164, 0x3164 }, { 0xfe00, 0xfe0f }, { 0xfeff, 0xfeff }, { 0xffa0, 0xffa0 }, { 0xfff0, 0xfff8 }, { 0x1bca0, 0x1bca3 }, { 0x1d173, 0x1d17a }, { 0xe0000, 0xe0fff },
+	};
+	for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (c >= all[i][0] && c <= all[i][1]) return true;
+	return false;
+}
+
+// Is it this name (in small letters, ASCII), however somebody writes it?
+static bool reads_as(const char *name, const char *want)
+{
+	mbstate_t st = { 0 };
+	wchar_t w;
+	for (size_t left = strlen(name); left;) {
+		size_t len = mbrtowc(&w, name, left, &st);
+		if (len == 0 || len > left) return false; // not UTF-8
+		name += len;
+		left -= len;
+		if (unseen(w)) continue;
+		if ((w == 0xfb05 || w == 0xfb06) && !strncmp(want, "st", 2)) want += 2; // "st" as one character
+		else if ((w == 0x17f ? 's' : towlower(w)) == (wint_t)(uint8_t)*want && *want) want++; // 0x17f: a long s
+		else return false;
+	}
+	return !*want;
+}
+
+// In the shared folder itself, these are not what they would look like: the page hides both, and one of them is emptied some day. So nothing from
+// a stick gets such a name there, and nothing is put into one that is there. web/featherd/src/nas_files.rs (any_closed) relies on that
+static bool reserved(const char *name) { return usb.round.top && (reads_as(name, "recycle bin") || reads_as(name, "lost+found")); }
+
+// "name (2).ext", never longer than 255 bytes. The same as numbered() of the file helper and recycle_lookup() of the kernel
+static void with_number(char to[256], const char *name, unsigned n, bool folder)
+{
+	char number[16];
+	size_t len = strlen(name), digits = snprintf(number, sizeof number, " (%u)", n);
+	const char *dot = folder ? NULL : strrchr(name, '.');
+	if (!dot || dot == name || name + len - dot > 16) dot = name + len;
+	size_t whole = dot - name, stem = whole, ending = len - whole;
+	if (stem + digits + ending > 255) stem = 255 - digits - ending;
+	while (stem > 1 && stem < whole && ((uint8_t)name[stem] & 0xc0) == 0x80) stem--; // never cuts a character in two
+	memcpy(to, name, stem);
+	memcpy(to + stem, number, digits);
+	memcpy(to + stem + digits, dot, ending + 1);
+}
+
+// The name that it gets on the NAS. False: there is none
+static bool free_name(char to[256], struct taken *t, const char *name, bool folder)
+{
+	if (strlen(name) > 255) return false;
+	for (unsigned n = 1; n < 10000 && !usb.stop; n++) {
+		if (n == 1) strcpy(to, name);
+		else with_number(to, name, n, folder);
+		if (reserved(to) || is_taken(t, to)) continue;
+		take(t, to, OURS | (folder ? FOLDER : 0));
+		usb.pick.renamed += n > 1;
+		return !usb.stop;
+	}
+	return false;
+}
+
+// It had a free name when it was read. If somebody else was quicker, it gets a number, whatever HOW says: it is on the NAS already, only without a name
+static void name_picked(int fd, int dir, const char *name)
+{
+	char proc[40], to[256];
+	snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+	for (unsigned n = 1; n < 10000 && !usb.stop; n++) {
+		if (n == 1) snprintf(to, sizeof to, "%s", name);
+		else with_number(to, name, n, false);
+		if (linkat(AT_FDCWD, proc, dir, to, AT_SYMLINK_FOLLOW) == 0) {
+			usb.files++;
+			usb.pick.renamed += n > 1;
+			return;
+		}
+		if (errno == EEXIST) continue;
+		if (errno == EINVAL || errno == ENAMETOOLONG || errno == EILSEQ) return failed(name);
+		if (errno == ENOENT) return stop("The folder on the NAS was deleted meanwhile, so nothing more was copied");
+		return stop("The NAS cannot store a file");
+	}
+	failed(name);
+}
+
+static void pick_dir(int from, int to, const char *name, char *path, int depth);
+
+// FAT, exFAT and NTFS have names with 255 characters, the NAS with 255 bytes. In Chinese or Japanese that is a third of it
+static void no_name(const char *name) { failed_as(name, strlen(name) > 255 ? " (the name is too long)" : ""); }
+
+static void pick_file(int from, int to, struct taken *t, const char *name, const char *path, const struct stat *st)
+{
+	char as[256];
+	int is = reserved(name) ? 0 : is_taken(t, name);
+	if (is && !(is & OURS) && !usb.pick.both) {
+		if (usb.round.counting) return;
+		if (is & FOLDER) return failed_as(name, " (there is a folder with that name)");
+		usb.pick.there++;
+		return;
+	}
+	if (usb.round.counting) {
+		unsigned long long blocks = (unsigned long long)st->st_blocks * 512, size = st->st_size; // holes need no space
+		usb.total += (blocks < size ? blocks : size) + PER_FILE;
+		usb.more++;
+		return;
+	}
+	int in = openat(from, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (in < 0) return failed(name);
+	const char *why = elsewhere(in, st);
+	if (why) failed_as(name, why);
+	else if (!free_name(as, t, name, false)) no_name(name);
+	else {
+		usb.bytes += PER_FILE;
+		if (st->st_size <= CHUNK) copy_small(in, to, as, path, st, false);
+		else copy_large(in, to, as, path, st, false);
+	}
+	close(in);
+	status("copying");
+}
+
+static void pick_folder(int from, int to, struct taken *t, const char *name, char *path, const struct stat *st, int depth)
+{
+	size_t len = strlen(path);
+	char as[256] = "";
+	struct stat old, now;
+	int in = depth < DEPTH ? open_dir(from, name) : -1, out = -1, is = reserved(name) ? 0 : is_taken(t, name);
+	if (in < 0) return failed(name);
+	// The page cannot open what lies deeper than this
+	if (usb.pick.above + len + strlen(name) + 2 > 3900) {
+		close(in);
+		return failed_as(name, " (too many folders inside each other)");
+	}
+	const char *why = elsewhere(in, st);
+	if (why) failed_as(name, why); // and what it does show is copied
+	// Only if it is written in the same way. One in other letters may have rules that nobody has looked at
+	if (is && !(is & OURS) && fstatat(to, name, &old, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(old.st_mode)) {
+		if ((out = open_dir(to, name)) < 0) stop("A folder on the NAS cannot be opened");
+	} else if (is && !(is & (OURS | FOLDER)) && !usb.pick.both) failed_as(name, " (there is a file with that name)");
+	else if (usb.round.counting) {
+		usb.total += PER_FILE;
+		usb.more++;
+	} else if (!free_name(as, t, name, true)) no_name(name);
+	else {
+		if ((mkdirat(to, as, 0775) < 0 && errno != EEXIST) || (out = open_dir(to, as)) < 0) {
+			if (errno == ENAMETOOLONG || errno == EINVAL || errno == EILSEQ) failed(name);
+			else stop("A folder cannot be made on the NAS");
+		} else usb.pick.folders++;
+		usb.bytes += PER_FILE;
+	}
+	if (over() || (out < 0 && (!usb.round.counting || (is && !(is & (OURS | FOLDER)) && !usb.pick.both)))) return (void)close(in);
+	sprintf(path + len, "%s/", name);
+	pick_dir(in, out, name, path, depth + 1);
+	path[len] = 0;
+	if (out < 0) return;
+	// Somebody may have deleted or moved it meanwhile. Then all of it went on into the recycle bin, or wherever it is now
+	if (!usb.round.counting && (fstat(out, &old) < 0 || fstatat(to, *as ? as : name, &now, AT_SYMLINK_NOFOLLOW) < 0 || now.st_ino != old.st_ino || now.st_dev != old.st_dev)) usb.pick.moved = true;
+	close(out);
+}
+
+static void pick_one(int from, int to, struct taken *t, const char *name, char *path, int depth)
+{
+	struct stat st;
+	time_t since = seconds();
+	bool known = fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) == 0, first = !depth;
+	if (seconds() - since > 1 && (usb.round.now->wasted += seconds() - since) > PATIENCE) hopeless();
+	if (first && usb.pick.all && private(from, name)) return;
+	usb.round.top = first && usb.pick.top;
+	if (++usb.round.entries > ENTRIES) end(usb.round.now, "%s has too many files, or its file system is damaged, so nothing was copied. Look at it with a PC.");
+	else if (strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..") || !known) failed(name);
+	else if (S_ISREG(st.st_mode)) pick_file(from, to, t, name, path, &st);
+	else if (S_ISDIR(st.st_mode) && st.st_dev == usb.round.now->dev) pick_folder(from, to, t, name, path, &st, depth);
+	else usb.round.skipped++;
+	status(usb.round.counting ? "counting" : "copying");
+}
+
+// Closes `from`. `to` is -1 while counting, if the folder is not there yet
+static void pick_dir(int from, int to, const char *name, char *path, int depth)
+{
+	struct taken t = { 0 };
+	struct dirent *e;
+	DIR *dir = fdopendir(from);
+	if (!dir) {
+		close(from);
+		return failed(name);
+	}
+	if (to >= 0) read_names(&t, to);
+	while (!over() && (errno = 0, e = readdir(dir)))
+		if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) pick_one(from, to, &t, e->d_name, path, depth);
+	if (!over() && errno) failed(name);
+	closedir(dir);
+	free(t.slot);
+}
+
+// `names` ends with an empty text. Without any, it is everything in this folder
+static void all_picked(struct stick *s, int from, const char *names, bool counting)
+{
+	static char path[4096];
+	usb.round = (struct round){ .now = s, .counting = counting, .older = -1 };
+	path[0] = 0;
+	if (!*names) {
+		int fd = open_dir(from, ".");
+		if (fd < 0) failed("everything");
+		else pick_dir(fd, usb.out, "everything", path, 0);
+	} else {
+		struct taken t = { 0 };
+		read_names(&t, usb.out);
+		for (const char *n = names; *n && !over(); n += strlen(n) + 1) pick_one(from, usb.out, &t, n, path, 0);
+		free(t.slot);
+	}
+	flush();
+	s->skipped = usb.round.skipped;
+}
+
+// From here on it is the user feather-files, like the file helper, and may still read everything
+static bool no_longer_root(void)
+{
+	gid_t more = OWNER_GID;
+	struct __user_cap_header_struct head = { .version = _LINUX_CAPABILITY_VERSION_3 };
+	struct __user_cap_data_struct can[2] = { { .effective = 1u << CAP_DAC_READ_SEARCH, .permitted = 1u << CAP_DAC_READ_SEARCH } };
+	prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	if (getuid() || !FILES_UID) return true; // tests/test_tool.py
+	return prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) == 0 && setgroups(1, &more) == 0 && setresgid(FILES_UID, FILES_UID, FILES_UID) == 0 &&
+		setresuid(FILES_UID, FILES_UID, FILES_UID) == 0 && syscall(SYS_capset, &head, can) == 0 && setuid(0) < 0;
+}
+
+// The next text of the list. An empty one behind the last
+static const char *next_text(const char **at)
+{
+	const char *t = *at;
+	*at += strlen(t) + 1;
+	return t;
+}
+
+int usb_pick(char **argv)
+{
+	static char list[1 << 20]; // its last bytes stay zero
+	char a[32], b[32], name[80], target[4400];
+	struct stat now, then = { 0 };
+	int from = -1, data = -1, fd = open(argv[2], O_RDONLY | O_CLOEXEC);
+	ssize_t length = fd < 0 ? -1 : read(fd, list, sizeof list - 8);
+	const char *at = list, *share = next_text(&at), *into = next_text(&at), *source = next_text(&at);
+	if (fd >= 0) close(fd);
+	usb.pick.on = true;
+	usb.pick.stop = argv[1];
+	usb.pick.both = !strcmp(argv[6], "both");
+	usb.pick.all = !*source;
+	usb.pick.top = !*into;
+	usb.pick.above = strlen(into);
+	usb.pick.status = open(argv[0], O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	usb.began = time(NULL);
+	setlocale(LC_CTYPE, "C.UTF-8");
+	umask(0); // files and folders get the mode that they are made with, or the rules of the folder around them
+	setpriority(PRIO_PROCESS, 0, 10);
+	sticks = calloc(1, sizeof *sticks);
+	if (!sticks || usb.pick.status < 0 || length <= 0) return 1;
+	struct stick *s = sticks;
+	*s = (struct stick){ .from = argv[4], .id = "", .name = argv[5], .in = -1, .files = -1, .home = -1, .raw = -1, .log = -1 };
+	open_stick(s); // needs root: the log of the kernel, and the partition itself
+	count = 1;
+	usb.round.now = s;
+	if (snprintf(target, sizeof target, "%s%s%s", share, *into ? "/" : "", into) >= (int)sizeof target) return 1;
+	if (!no_longer_root()) stop("The NAS cannot give away the rights of root");
+	else if ((data = open(argv[3], O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 || (usb.out = below(data, target)) < 0 || fstat(usb.out, &then) < 0) {
+		usb.stop = true;
+		snprintf(usb.error, sizeof usb.error, "The folder on the NAS is not there any more, so nothing was copied.");
+	}
+	if (!over() && (from = below(s->in, source)) < 0) end(s, there(s) ? "This folder on %s cannot be opened, so nothing was copied." : "%s was pulled out, so nothing was copied.");
+	listen(s);
+	status("counting");
+	if (!over()) all_picked(s, from, at, true);
+	if (!over() && !there(s)) pulled_out(s);
+	unsigned long long have = over() ? 0 : room();
+	if (!over() && usb.total > have) {
+		usb.stop = true;
+		snprintf(usb.error, sizeof usb.error, "The NAS has not enough space: %s would be new, and there is room for %s. Nothing was copied.",
+			size_of(usb.total, a, sizeof a), size_of(have, b, sizeof b));
+	}
+	struct statvfs v;
+	if (!over() && fstatvfs(usb.out, &v) == 0 && v.f_files && usb.more + v.f_files / 50 > v.f_favail) {
+		usb.stop = true;
+		snprintf(usb.error, sizeof usb.error, "The NAS cannot hold so many more files: %llu would be new. Nothing was copied. Delete some, or pack those on the stick into an archive.", usb.more);
+	}
+	if (!over()) all_picked(s, from, at, false);
+	// Also after an early end: what is complete stays, and this is said below
+	if (usb.out >= 0 && syncfs(usb.out) < 0) stop("The NAS cannot store the files");
+	if (!s->ended && !there(s)) pulled_out(s);
+
+	bool good = !usb.stop && !s->ended, doubt = false;
+	clean(name, 0, sizeof name, s->name[0] ? s->name : "The USB stick", 60);
+	if (usb.error[0]) add("%s", usb.error);
+	if (s->ended) add(s->ended, name);
+	if (s->unclean) doubt = true, add(s->unclean, name);
+	if (s->failed) {
+		doubt = true;
+		add("Could not be copied: %s", s->names);
+		if (s->failed > 5) add("and %u more", s->failed - 5);
+		strcat(usb.message, "."); // add() has left room
+	}
+	if (!s->ended && complained(s)) {
+		doubt = true;
+		if (s->damaged || s->disk_said || refused(s) != s->errors) add("%s has bad places or a damaged file system, so something may be missing.", name);
+		else add("Some messages of the system were lost while %s was read, so nobody can say whether something is missing.", name); // the kernel's log was full
+	}
+	fd = data < 0 ? -1 : below(data, target);
+	if (usb.files + usb.pick.folders && (fd < 0 || fstat(fd, &now) < 0 || now.st_ino != then.st_ino || now.st_dev != then.st_dev)) {
+		doubt = true;
+		add("The folder on the NAS was moved or deleted meanwhile. What was copied is in it.");
+	} else if (usb.pick.moved && !usb.error[0]) {
+		doubt = true;
+		add("A folder on the NAS was moved or deleted while it was filled. What was copied is in it.");
+	}
+	status(usb.pick.stopped && !usb.error[0] ? "stopped" : !good ? "failed" : doubt ? "doubt" : "done");
+	fprintf(stderr, "usb: picked: %u files, %u folders, %llu bytes. %s\n", usb.files, usb.pick.folders, usb.bytes, usb.message);
+	return !good || doubt;
 }

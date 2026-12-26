@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 import zlib
 
 import emu
@@ -10107,7 +10108,8 @@ PACK = "/usr/lib/feather/"
 
 
 def usb_nas(s, n, when="plugged", **k):
-    """Gives this NAS, from s.mirror(), an owner, a finished setup and USB ports"""
+    """Gives this NAS, from s.mirror(), an owner, a finished setup and USB ports. `when` a stick is copied is always chosen: most of these
+    tests are about the copy by itself, which is not the standard"""
     if not n.usb_ports:
         n.sh(PACK + "button-copy")
         n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin; {PACK}feather-ctl setup finish; {PACK}feather-ctl usb when {when}", seconds=120)
@@ -10308,7 +10310,7 @@ def usb(s):
     n.usb = []
 
 
-@test("USB sticks: only with the button, not before the setup is finished, and not again after a crash")
+@test("USB sticks: nothing by itself if nobody has chosen that, not before the setup is finished, and not again after a crash")
 def usb_when(s):
     n = s.mirror()
     d = os.path.join(n.work, "stick")
@@ -10318,6 +10320,7 @@ def usb_when(s):
     n.usb_ports = True
     n.reboot()
     s.again([s.a, s.b])
+    n.sh("echo plugged > /etc/feather/usb")  # as if it had been chosen before
     quiet = lambda: usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data") and n.pic.last("usb") in (None, "usb-off")
     # A NAS that has no owner yet, then one whose setup is not finished
     n.plug_stick(p)
@@ -10332,17 +10335,18 @@ def usb_when(s):
     _, j, told = usb_after(n, lambda: n.sh(PACK + "feather-ctl setup finish", seconds=60))
     check(j["files"] == 1 and told["ok"], f"{j} {told}")
     n.pull_stick("stick1")
-    # Only with the button, and never
+    # Only with the button. That is the standard, also if there is no choice stored
     rnd_file(f"{d}/b.bin", 1000, 2)
     p = stick_image(n, "two", d)
-    for when in ("button",):
-        n.sh(f"{PACK}feather-ctl usb when {when}; rm -f /run/feather/usb-last.json")
+    for when in ("", "button"):
+        n.sh((f"{PACK}feather-ctl usb when {when}" if when else "rm /etc/feather/usb") + "; rm -f /run/feather/usb-last.json")
         at = n.plug_stick(p)
         check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
         n.rest(15)
-        check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when}: copied by itself")
+        check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when or 'nothing stored'}: copied by itself")
+        check("usbstick" not in n.sh("cat /proc/mounts"), "opened although nobody has asked for it")
         _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
-        check(j["files"] == 2 and told["ok"], f"{when}, with the button: {j} {told}")
+        check(j["files"] == 2 and told["ok"], f"{when or 'nothing stored'}, with the button: {j} {told}")
         n.pull_stick(at)
         n.sh(f"rm -rf '{COPIES}/TWO'")
     _, _, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
@@ -11336,6 +11340,438 @@ def usb_cloud(s):
     n.pull_stick(at)
 
 
+def file_page(b, word, path, *names, **more):
+    """One question about files, as the page asks it. Names are text, or bytes if they are not UTF-8. -> (the last line of the answer, the others)"""
+    q = urllib.parse.quote
+    body = f"do={word}&path={q(path)}" + "".join(f"&name={q(x)}" for x in names) + "".join(f"&{k}={q(v)}" for k, v in more.items())
+    r = urllib.request.Request(b.base + "/api/files", data=body.encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+    try:
+        with urllib.request.urlopen(r, timeout=300) as a:
+            text = a.read()
+    except urllib.error.HTTPError as e:
+        text = e.read()
+    lines = [json.loads(x) for x in text.decode().split("\n") if x]
+    return lines[-1], lines[:-1]
+
+
+def file_got(b, word, path, *names):
+    """What a download has in it, or what the page shows of a file"""
+    j, _ = file_page(b, word, path, *names)
+    check(j.get("ok"), f"{word} {path} {names}: {j}")
+    with urllib.request.urlopen(urllib.request.Request(b.base + "/get/" + j["id"], headers={"Cookie": b.cookie}), timeout=300) as a:
+        return a.read()
+
+
+def stick_place(n, b):
+    """Waits until the page knows a stick. -> its first part, for file_page()"""
+    there = lambda: [f":usb-{p[0]}-{d['seq']}" for d in b.ask("/api/state")[1]["disks"] if d["usb"] and d["bytes"] for p in d["parts"]]
+    found = n.wait(there, 60)
+    check(found, f"the page knows of no stick: {b.ask('/api/state')[1]['disks']}")
+    return found[0]
+
+
+def usb_open(n):
+    """What of a stick is open now"""
+    return [x for x in n.sh("cat /proc/mounts").splitlines() if " /run/feather/usb" in x]
+
+
+def pick_state(n):
+    try:
+        return json.loads(n.ssh("cat /run/feather/pick.json 2>/dev/null"))
+    except ValueError:  # it is just being written
+        return {}
+
+
+def hold_pick(n, share, seconds=200):
+    """Waits until so much (0 to 1) of what was chosen is copied"""
+    def there():
+        j = pick_state(n)
+        return j.get("state") == "copying" and j["total"] and j["bytes"] / j["total"] >= share
+    check(n.wait(there, seconds, 0.2), f"the copy does not get that far: {pick_state(n)}")
+
+
+def picked(n, b, place, names, into, how="both", between=None, seconds=600):
+    """Copies what is chosen on a stick, and waits until that has ended. between: is done while it runs. -> its numbers, the job as the page sees it"""
+    j, _ = file_page(b, "pick", place, *names, into=into, how=how)
+    check(j.get("ok"), f"not begun: {names} to {into}: {j}")
+    if between:
+        between()
+
+    def over():
+        job = b.ask("/api/live")[1].get("job") or {}
+        return job if job.get("name") == "pick" and job.get("state") != "run" else None
+    job = n.wait(over, seconds)
+    check(job, f"it does not end: {b.ask('/api/live')[1].get('job')} {pick_state(n)}")
+    check("empty" not in job["text"], f"nobody has proven that: {job}")
+    check(not [x for x in usb_open(n) if "usbpick" in x] and n.pic.last("usb") == "usb-off", f"still open, or the light still blinks: {usb_open(n)}")
+    n.untouched()
+    return pick_state(n), job
+
+
+def tree_of(n, at):
+    """./path -> sum, for all files in a folder of the NAS"""
+    return {x[66:]: x[:64] for x in n.sh(f"cd '{at}' && find . -type f -exec sha256sum {{}} +", seconds=600).splitlines()}
+
+
+def tree_here(folder, *only):
+    """The same for a folder of this computer, or for some things in it"""
+    all_ = {os.path.relpath(os.path.join(d, f), folder): sha(os.path.join(d, f)) for d, _, fs in os.walk(folder) for f in fs}
+    return {k: v for k, v in all_.items() if not only or k.split("/")[0] in only}
+
+
+@test("A USB stick on the page: nothing by itself, then one looks around and copies a part of it to where one wants. FAT, exFAT, NTFS and ext4, and only the owner")
+def usb_pick(s):
+    n = usb_nas(s, s.mirror(), "button")
+    b = owner(n)
+    b.do("share", "add", "Photos", "robin=write")
+    n.sh(f"echo {PW} | {PACK}feather-ctl user add anna Photos=write", seconds=60)
+    d, flat = os.path.join(n.work, "whole"), os.path.join(n.work, "flat")
+    os.makedirs(f"{d}/DCIM/100")
+    os.makedirs(flat)
+    for name, size in (("DCIM/100/bild ä.jpg", 3 << 20), ("DCIM/100/b.bin", 100000), ("notiz.txt", 1234), ("privat.txt", 99)):
+        rnd_file(f"{d}/{name}", size, size)
+    with open(f"{d}/DCIM/small.txt", "w") as f:
+        f.write("hello")
+    rnd_file(f"{flat}/notiz.txt", 1234, 8)
+    rnd_file(f"{flat}/Größe und ein langer Name.bin", 2 << 20, 11)
+    sticks = {k: stick_image(n, "pick" + k, flat if k == "ntfs" else d, k) for k in ("vfat", "exfat", "ntfs")}
+    # Windows allows 255 characters, the NAS 255 bytes
+    long = "写" * 100 + ".txt"
+    subprocess.run(["ntfscp", sticks["ntfs"], f"{flat}/notiz.txt", long], check=True, capture_output=True)
+    # On ext4 everything belongs to somebody, and nobody else may read it
+    for top, dirs, files in os.walk(d):
+        for x in dirs + files:
+            os.chmod(os.path.join(top, x), 0o700 if x in dirs else 0o600)
+    sticks["ext4"] = stick_image(n, "pickext4", d, "ext4")
+    opened = lambda: n.sh("dmesg | grep -c 'usb: opening' || true")
+    for kind, p in sticks.items():
+        here, chosen, before, was = flat if kind == "ntfs" else d, ("notiz.txt",) if kind == "ntfs" else ("DCIM", "notiz.txt"), sha(p), opened()
+        at = n.plug_stick(p, serial=kind)
+        place = stick_place(n, b)
+        n.rest(12)
+        check(not usb_open(n) and opened() == was and usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data"), f"{kind}: something was done by itself: {usb_open(n)}")
+        # Looking around
+        last, rows = file_page(b, "list", place)
+        check(last.get("ok") and rows[0]["can"] == "read" and {x[1] for x in rows[1:]} == set(os.listdir(here)) | ({long} if kind == "ntfs" else set()), f"{kind}: {last} {rows}")
+        mount = usb_open(n)
+        check(len(mount) == 1 and mount[0].split()[3].startswith("ro,nosuid,nodev,noexec"), f"{kind}: {mount}")
+        check(file_got(b, "get", place, "notiz.txt") == open(f"{here}/notiz.txt", "rb").read(), f"{kind}: a download is not the file")
+        if kind != "ntfs":
+            check(file_got(b, "see", place + "/DCIM", "small.txt") == b"hello", f"{kind}: a text")
+            with zipfile.ZipFile(io.BytesIO(file_got(b, "get", place, "DCIM"))) as z:
+                got = {x: hashlib.sha256(z.read(x)).hexdigest() for x in z.namelist() if not x.endswith("/")}
+            check(got == tree_here(d, "DCIM"), f"{kind}: a folder as a zip: {sorted(got)}")
+        else:
+            check(file_got(b, "get", place, long) == open(f"{here}/notiz.txt", "rb").read(), "a long name: a download is not the file")
+            with zipfile.ZipFile(io.BytesIO(file_got(b, "get", place))) as z:
+                check({x.split("/")[-1] for x in z.namelist() if not x.endswith("/")} == {long, *os.listdir(flat)}, f"a long name: a zip of everything: {z.namelist()}")
+            last, _ = file_page(b, "count", place)
+            check((last.get("files"), last.get("folders")) == (3, 0), f"a long name: how much is on it: {last}")
+        # It is only read
+        for word, name, more in (("new", "x", {}), ("name", "notiz.txt", {"to": "x"}), ("del", "notiz.txt", {"how": "gone", "id": "ab" * 16}), ("del", "notiz.txt", {"how": "bin", "id": "ab" * 16})):
+            last, _ = file_page(b, word, place, name, **more)
+            check(last.get("ok") is False and "only reads USB sticks" in last["text"], f"{kind}: {word}: {last}")
+        # Copying what was chosen, and nothing else
+        check(file_page(b, "new", "Photos", kind)[0].get("ok"), "a new folder")
+        j, job = picked(n, b, place, chosen, "Photos/" + kind)
+        want = tree_here(here, *chosen)
+        check(j["state"] == "done" and job["state"] == "done" and job["text"] == f"Copied from PICK{kind.upper()} to {kind}: {len(want)} file{'s' * (len(want) > 1)}.", f"{kind}: {j} {job}")
+        check({k[2:]: v for k, v in tree_of(n, f"/srv/data/Photos/{kind}").items()} == want, f"{kind}: not the same files: {tree_of(n, f'/srv/data/Photos/{kind}')}")
+        check(n.sh(f"stat -c '%U %a' /srv/data/Photos/{kind}/notiz.txt") == "feather-files 664", "owner and mode of a file")
+        check(usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data"), f"{kind}: it was copied a second time")
+        if kind == "ntfs":
+            last, _ = file_page(b, "check", "Photos/" + kind, long, "notiz.txt")
+            check(last.get("taken") == ["notiz.txt"], f"a long name: what is taken: {last}")
+            j, job = picked(n, b, place, [long, "Größe und ein langer Name.bin"], "Photos/" + kind)
+            check((j["files"], j["failed"], j["state"], job["state"]) == (1, 1, "doubt", "failed") and "(the name is too long)" in job["text"], f"a long name: {j} {job}")
+        if kind != "ext4":
+            n.pull_stick(at)
+            check(sha(p) == before, f"{kind}: something was written to the stick")
+            check(n.wait(lambda: not usb_open(n), 60), f"{kind}: pulled out, and still open: {usb_open(n)}")
+            last, _ = file_page(b, "list", place)
+            check(last.get("ok") is False and "not plugged in any more" in last["text"], f"{kind}: pulled out: {last}")
+    # Who reads there has no rights, and nobody else gets anywhere near it
+    out = n.sh("for p in $(pidof feather-ctl); do if tr '\\0' ' ' < /proc/$p/cmdline | grep -q 'feather-ctl stick'; then grep -E '^(Uid|CapEff|Seccomp):' /proc/$p/status; fi; done")
+    check(re.fullmatch(r"Uid:\s904\s904\s904\s904\nCapEff:\s0*4\nSeccomp:\s2", out), f"the process that reads the stick: {out}")
+    check(n.sh("stat -c '%U:%G %a' /run/feather/sticks.sock /run/feather/stick/*.sock").splitlines() == ["root:feather 660"] * 2, "who can ask")
+    for who in ("feather", "feather-files", "feather-torrents", "nobody"):
+        for what in ("ls /run/feather/usblook/*", "ls /run/feather/usbpick/*", "cat /run/feather/pick.json"):
+            out = n.ssh(f"chpst -u {who} sh -c '{what}' 2>&1")
+            check("denied" in out, f"{who}: {what}: {out}")
+    j, _ = file_page(b, "get", place, "notiz.txt")
+    other = Browser(n)
+    code, said = other.ask("/api/login", [("name", "anna"), ("password", PW)])
+    check(code != 200, f"somebody else can sign in on the page: {said}")
+    for word in ("list", "get", "see", "count"):
+        last, rows = file_page(other, word, place, *(["notiz.txt"] if word in ("get", "see") else []))
+        check(last.get("ok") is False and not rows, f"{word} without a login: {last} {rows}")
+    code, said = other.ask("/get/" + j["id"])
+    check(code in (401, 403, 404) and said != open(f"{d}/notiz.txt", "rb").read(), f"a download without a login: {code}")
+    check(other.ask("/api/state")[0] == 401, "what is plugged in, without a login")
+    for who in ("anna", "robin"):
+        for share in (place, "usblook"):
+            n.smb("ls", user=f"{who}%{PW}", share=share)
+            check(n.code != 0, f"{who} gets to {share} over the network")
+    # A folder with rules of its own: what is copied into it has them as well
+    check(file_page(b, "new", "Photos", "Private")[0].get("ok"), "a new folder")
+    b.do("folder", "access", "Photos", "Private", "robin=write", "anna=none")
+    j, job = picked(n, b, place, ["DCIM", "notiz.txt"], "Photos/Private")
+    check(j["files"] == 4 and job["state"] == "done", f"{j} {job}")
+    for where, name in (("Private", "notiz.txt"), ("Private/DCIM", "small.txt")):
+        n.smb(f"cd {where}; get {name} got.txt", user=f"robin%{PW}", share="Photos")
+        check(n.code == 0, f"the owner cannot read {where}/{name}")
+        n.smb(f"cd {where}; get {name} got.txt", user=f"anna%{PW}", share="Photos")
+        check(n.code != 0, f"somebody can read {where}/{name} who may not")
+    # One that the owner may only look at, and one in which there is such a folder
+    for folder in ("Closed", "Around", "Around/DCIM"):
+        up, _, name = ("Photos/" + folder).rpartition("/")
+        check(file_page(b, "new", up, name)[0].get("ok"), f"a new folder {folder}")
+    for folder in ("Closed", "Around/DCIM"):
+        b.do("folder", "access", "Photos", folder, "robin=read", "anna=none")
+    for into, names, why in (("Closed", ["notiz.txt"], "cannot change"), ("Around", ["DCIM"], "only open a part"), ("Around", [], "only open a part")):
+        last, _ = file_page(b, "pick", place, *names, into="Photos/" + into, how="both")
+        check(last.get("ok") is False and tree_of(n, "/srv/data/Photos/" + into) == {}, f"into {into}, {names}: {last}")
+        note(f"Into a folder with too few rights ({why})", last["text"])
+    # Names that are taken: nothing is ever replaced
+    check(file_page(b, "new", "Photos", "Twice")[0].get("ok"), "a new folder")
+    n.sh("cd /srv/data/Photos/Twice && echo mine > notiz.txt && mkdir DCIM && echo mine > DCIM/small.txt && chown -R feather-files:feather-files .")
+    mine = hashlib.sha256(b"mine\n").hexdigest()
+    last, _ = file_page(b, "check", "Photos/Twice", "DCIM", "notiz.txt", "privat.txt")
+    check(sorted(last["taken"]) == ["DCIM", "notiz.txt"] and last["folders"] == ["DCIM"], f"what is taken: {last}")
+    j, job = picked(n, b, place, ["DCIM", "notiz.txt"], "Photos/Twice", "skip")
+    got = tree_of(n, "/srv/data/Photos/Twice")
+    check((j["files"], j["there"], j["renamed"]) == (2, 2, 0) and len(got) == 4 and got["./notiz.txt"] == got["./DCIM/small.txt"] == mine and "2 were left out" in job["text"], f"left out: {j} {job} {got}")
+    j, job = picked(n, b, place, ["notiz.txt"], "Photos/Twice", "both")
+    got = tree_of(n, "/srv/data/Photos/Twice")
+    check(j["renamed"] == 1 and got["./notiz.txt"] == mine and got["./notiz (2).txt"] == sha(f"{d}/notiz.txt") and "got a number" in job["text"], f"with a number: {j} {job} {got}")
+    # It closes the stick after some quiet minutes, and opens it when somebody comes back
+    check(usb_open(n) and n.wait(lambda: not usb_open(n), 420, 2), f"never closed: {usb_open(n)}")
+    check(file_page(b, "list", place)[0].get("ok"), "not opened again")
+    n.pull_stick(at)
+
+
+@test("A USB stick on the page with names and places that want to get out of it")
+def usb_pick_names(s):
+    n = usb_nas(s, s.mirror(), "button")
+    b = owner(n)
+    b.do("share", "add", "Photos", "robin=write")
+    d = os.path.join(n.work, "evil").encode()
+    os.makedirs(d)
+    names = [b"\xff\xfe name", b"line\nbreak.txt", b"CON", b"a:b?.txt", b"dot.", b" space ", b"-rf", b"quote\"'`$(reboot)", b"back\\slash", b"%2e%2e", b"<b>x<b>", b"\xe2\x80\xaegpj.exe", b"x" * 255, b"Upper.txt", b"upper.txt"]
+    for name in names:
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(name)
+    os.makedirs(os.path.join(d, b"Recycle bin"))
+    with open(os.path.join(d, b"Recycle bin", b"inside"), "wb") as f:
+        f.write(b"inside")
+    odd = {b"link": "/etc/shadow", b"root": "/", b"up": "..", b"disk": "/srv/data"}
+    for name, to in odd.items():
+        os.symlink(to, os.path.join(d, name))
+    os.mkfifo(os.path.join(d, b"pipe"))
+    left = len(odd) + 1
+    if os.geteuid() == 0:
+        os.mknod(os.path.join(d, b"device"), 0o060666, os.makedev(8, 0))  # the first disk
+        left += 1
+    at = n.plug_stick(stick_image(n, "evil", d.decode(), "ext4"))
+    place = stick_place(n, b)
+    last, rows = file_page(b, "list", place)
+    check(last.get("ok") and {x[1] for x in rows[1:]} == {os.fsdecode(x) for x in names} | {"Recycle bin"}, f"the list: {last} {rows}")
+    for name in names:
+        check(file_got(b, "get", place, name) == name, f"{name}: a download is not the file")
+    # Places that are none: out of the stick, another disk, another stick
+    disks = {x: n.sh(f"cat /sys/block/{x}/diskseq") for x in ("sda", "sdb", "md0")}
+    part, number = place[5:].split("-")
+    shadow = n.sh("cat /etc/shadow | head -n 1")
+    for where in (*(f"{place}/{x}" for x in ("..", ".", "../..", "link", "root", "root/etc", "up", "disk", "pipe", "%2e%2e/..", "CON")), *(f":usb-{x}{y}-{q}" for x, q in disks.items() for y in ("", "1", "3")),
+                  f":usb-{part}-{int(number) + 1}", f":usb-{part}", ":usb-", ":usb-../sda-1", f":usb-{part}-{number}/../../..", f":usb-{part}/x-{number}"):
+        for word in ("list", "count"):
+            last, rows = file_page(b, word, where)
+            check(last.get("ok") is not True and not [x for x in rows if isinstance(x, list)], f"{word} {where}: {last} {rows[:3]}")
+    for name in (*odd, b"pipe", b"..", b"../../etc/shadow", b"root/etc/shadow"):
+        for word in ("get", "see"):
+            last, _ = file_page(b, word, place, name)
+            if last.get("ok"):  # it is only looked up when it is sent
+                code, got = b.ask("/get/" + last["id"])
+                check(code != 200 or shadow not in (got if isinstance(got, bytes) else b"").decode(errors="replace"), f"{word} {name}: {code} {got[:200]}")
+    # The same for where it goes
+    for into in ("Photos/..", "Photos/../..", "Photos/../../etc", "Nowhere", "Recycle bin", "Photos/Recycle bin", place, "", "/etc", "Photos/not there"):
+        last, _ = file_page(b, "pick", place, "CON", into=into, how="both")
+        if last.get("ok"):
+            job = n.wait(lambda: (lambda j: j if j.get("name") == "pick" and j.get("state") != "run" else None)(b.ask("/api/live")[1].get("job") or {}), 60)
+            check(job["state"] == "failed", f"into {into}: {job}")
+    check(n.sh("find / -xdev -name CON 2>/dev/null; find /srv/data -name CON; true") == "", "something was copied to a place that is none")
+    last, _ = file_page(b, "pick", "Photos", "CON", into="Photos", how="both")
+    check(last.get("ok") is not True, f"from a folder that is no stick: {last}")
+    last, _ = file_page(b, "pick", place, "CON", into="Photos", how="replace")
+    check(last.get("ok") is not True, f"another word: {last}")
+    # Everything on it. A name that differs only in its capitals gets a number, links and devices are left out
+    check(file_page(b, "new", "Photos", "Evil")[0].get("ok"), "a new folder")
+    j, job = picked(n, b, place, [], "Photos/Evil")
+    last, rows = file_page(b, "list", "Photos/Evil")
+    got = {os.fsencode(x[1]) for x in rows[1:]}
+    check(got - {b"Upper.txt", b"upper.txt", b"Upper (2).txt", b"upper (2).txt"} == {b"Recycle bin", *names} - {b"Upper.txt", b"upper.txt"} and len(got) == len(names) + 1, f"what has come: {got}")
+    check((j["files"], j["renamed"], j["skipped"], j["failed"], j["state"]) == (len(names) + 1, 1, left, 0, "done"), f"{j} {job}")
+    for name in names[:-2]:
+        check(file_got(b, "get", "Photos/Evil", name) == name, f"{name}: the copy is not the file")
+    for name in odd:
+        j, job = picked(n, b, place, [name], "Photos/Evil")
+        check((j["files"], j["skipped"]) == (0, 1) and shadow not in n.sh("cat /srv/data/Photos/Evil/* 2>/dev/null; true"), f"{name}: {j} {job}")
+    # The real recycle bin of a shared folder is emptied some day, and the page hides it
+    check("Recycle bin" in n.sh("ls /srv/data/Photos"), "this shared folder has no recycle bin")
+    for how in ("skip", "both"):
+        j, job = picked(n, b, place, ["Recycle bin"], "Photos", how)
+        check((j["files"], j["renamed"], j["state"]) == (1, 1, "done"), f"a folder called Recycle bin, {how}: {j} {job}")
+    got = n.sh("cd /srv/data/Photos && find . -name inside | sort").splitlines()
+    check(got == ["./Evil/Recycle bin/inside", "./Recycle bin (2)/inside", "./Recycle bin (3)/inside"], f"a folder called Recycle bin: {got}")
+    n.pull_stick(at)
+
+
+@test("A USB stick on the page: pulled out in the middle, the button, Cancel, no room, a restart, a power cut and more while a part of it is copied")
+def usb_pick_ends(s):
+    n = usb_nas(s, s.mirror(), "button")
+    owner(n).do("share", "add", "Photos", "robin=write")
+    d = os.path.join(n.work, "stick")
+    os.makedirs(f"{d}/deep")
+    for i in range(12):
+        rnd_file(f"{d}/deep/{i}.bin", 12 << 20, i)
+    for i in range(100):
+        rnd_file(f"{d}/deep/small {i}", 100 + i, 1000 + i)
+    p = stick_image(n, "long", d, mb=200)
+    before, want = sha(p), {"./" + k: v for k, v in tree_here(d).items()}
+
+    def fresh(name):
+        """The page, the stick, and an empty folder"""
+        b = owner(n)
+        check(file_page(b, "new", "Photos", name)[0].get("ok"), "a new folder")
+        n.sh("rm -f /run/feather/usb-last.json")
+        at = n.plug_stick(p)
+        return b, at, stick_place(n, b), "Photos/" + name
+
+    def whole(into, what):
+        """No half file, whatever has happened. -> how many there are"""
+        got = tree_of(n, "/srv/data/" + into)
+        wrong = [k for k, v in got.items() if want.get(k) != v]
+        check(not wrong, f"{what}: not whole, or not from the stick: {wrong[:5]}")
+        return len(got)
+
+    # The one process that copies what was chosen. The NAS has no pgrep
+    copier = "$(for q in $(pidof feather-tool); do tr '\\0' ' ' < /proc/$q/cmdline | grep -q 'feather-tool pick ' && echo $q; done)"
+
+    def slow():
+        """From now on it copies like from a very slow stick, so that it is not at the end before something else has happened. Ends with the copy"""
+        n.sh(f"p={copier}; kill -STOP $p || exit 1; (while sleep 1 && kill -CONT $p && sleep 0.1 && kill -STOP $p; do :; done > /dev/null 2>&1 < /dev/null &)")
+    if s.case("pulled out"):
+        b, at, place, into = fresh("Pulled")
+        check(file_page(b, "list", place)[0].get("ok"), "the page has it open as well")
+
+        def pull():
+            hold_pick(n, 0.4)
+            n.pull_stick(at)
+        j, job = picked(n, b, place, ["deep"], into, between=pull)
+        check(job["state"] == "failed" and "LONG was pulled out too early. What was copied so far is complete." in job["text"], f"{j} {job}")
+        check(0 < whole(into, "pulled out") < len(want), "nothing was copied, or everything")
+        check(n.wait(lambda: not usb_open(n), 60), f"still open: {usb_open(n)}")
+        check(sha(p) == before, "something was written to the stick")
+        # The shared folders have their own helper
+        check(file_page(b, "list", "Photos")[0].get("ok"), "the shared folders do not answer")
+        # The rest, when it is plugged in again
+        at = n.plug_stick(p)
+        j, job = picked(n, b, stick_place(n, b), ["deep"], into, "skip")
+        check(job["state"] == "done" and whole(into, "the rest") == len(want), f"the rest: {j} {job}")
+        n.pull_stick(at)
+    if s.case("the button"):
+        b, at, place, into = fresh("Button")
+        check(file_page(b, "list", place)[0].get("ok"), "the page has it open as well")
+        began = time.time()
+        check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
+        hold_pick(n, 0.1)
+        n.sh(PACK + "button-copy")
+        check(usb_told(n) is None, "the whole stick was copied at the same time")
+        told = n.wait(lambda: usb_told(n), 900)
+        check(told and told["ok"] and usb_honest(n, "LONG", d, told, "the button") == 0, f"the press is lost: {told} {pick_state(n)}")
+        check(pick_state(n)["state"] == "done" and whole(into, "what was chosen") == len(want), f"what was chosen: {pick_state(n)}")
+        check(n.wait(lambda: n.pic.last("usb") == "usb-off", 20) and [x for x in n.pic.since(began) if x.startswith("beep")] == ["beep-short"], f"the beep belongs to the whole stick: {n.pic.since(began)}")
+        # While the whole stick is copied, nobody can begin another copy, but one can look at it
+        n.sh(f"rm -rf '{COPIES}/LONG' /run/feather/usb-last.json; ({PACK}button-copy > /dev/null 2>&1 &)")
+        hold_at(n, 0.1)
+        last, _ = file_page(b, "pick", place, "deep", into=into, how="both")
+        check(last.get("ok") is False, f"two copies at the same time: {last}")
+        note("Copying while the whole stick is copied", last["text"])
+        check(file_page(b, "list", place)[0].get("ok"), "it cannot be opened while it is copied")
+        told = n.wait(lambda: usb_told(n), 900)
+        check(told and told["ok"] and usb_honest(n, "LONG", d, told, "while somebody looks") == 0, f"while somebody looks at it: {told}")
+        n.pull_stick(at)
+    if s.case("Cancel"):
+        b, at, place, into = fresh("Cancel")
+
+        def cancel():
+            hold_pick(n, 0.2)
+            b.do("usb", "stop")
+        j, job = picked(n, b, place, ["deep"], into, between=cancel)
+        check(j["state"] == "stopped" and job["text"].startswith("Stopped. Copied from LONG to Cancel: ") and 0 < whole(into, "Cancel") < len(want), f"{j} {job}")
+        n.pull_stick(at)
+    if s.case("no room"):
+        b, at, place, into = fresh("Full")
+        free = int(n.sh("df -m /srv/data | tail -n 1 | awk '{print $4}'"))
+        n.sh(f"dd if=/dev/zero of=/srv/data/fill bs=1M count={free - 120}; sync", seconds=600)
+        j, job = picked(n, b, place, ["deep"], into)
+        check(job["state"] == "failed" and "not enough space" in job["text"] and "Nothing was copied" in job["text"] and n.sh(f"ls '/srv/data/{into}'") == "", f"{j} {job}")
+        n.sh("rm /srv/data/fill")
+        n.pull_stick(at)
+    for how in ("a restart", "a power cut"):
+        if not s.case(how):
+            continue
+        b, at, place, into = fresh(how)
+        check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
+        hold_pick(n, 0.3)
+        if how == "a restart":
+            slow()
+            check(n.reboot(120) == "reset", "the copy holds up the restart")
+        else:
+            n.kill()
+        n.usb = [p]
+        s.again([s.a, s.b])
+        log = n.sh("dmesg")
+        check(how != "a restart" or ("not clean" not in log and "recovering journal" not in log), "the disks were not closed cleanly")
+        n.rest(20)
+        some = whole(into, how)
+        check(0 < some < len(want) and not usb_open(n) and usb_told(n) is None and not pick_state(n), f"after {how}, something went on by itself: {some} {usb_open(n)} {pick_state(n)}")
+        b = owner(n)
+        j, job = picked(n, b, stick_place(n, b), ["deep"], into, "skip")
+        check(job["state"] == "done" and whole(into, "the rest") == len(want) and j["there"] == some, f"the rest after {how}: {j} {job}")
+        n.usb = []
+        n.pull_stick("first0")
+        check(sha(p) == before, "something was written to the stick")
+    if s.case("the service ends"):
+        b, at, place, into = fresh("Service")
+        check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
+        hold_pick(n, 0.2)
+        slow()
+        n.sh("kill -9 $(cat /etc/sv/ctl/supervise/pid)")
+        # Nobody could see or cancel it any more, so it ends as well
+        left = lambda: usb_open(n) or n.ssh(f"echo {copier}; ls /run/feather/pick.list 2>/dev/null").strip()
+        check(n.wait(lambda: not left(), 90), f"it goes on without the service: {left()}")
+        some = whole(into, "the service has ended")
+        check(0 < some < len(want) and n.wait(lambda: n.pic.last("usb") == "usb-off", 20), f"after the end of the service: {some} files, {n.pic.last('usb')}")
+        job = n.wait(lambda: (lambda j: j if j.get("state") != "run" else None)(b.ask("/api/live")[1].get("job") or {"state": "run"}), 30)
+        check(job and job["state"] == "failed" and "interrupted" in job["text"], f"what the page says: {job}")
+        j, job = picked(n, b, place, ["deep"], into, "skip")
+        check(job["state"] == "done" and whole(into, "the rest") == len(want) and j["there"] == some, f"the rest: {j} {job}")
+        n.pull_stick(at)
+    if s.case("messages of the kernel are lost"):
+        b, at, place, into = fresh("Lost")
+
+        def flood():
+            """More than its log can hold, while the one who reads it cannot"""
+            hold_pick(n, 0.1)
+            n.sh(f"p={copier}; kill -STOP $p || exit 1; x=$(head -c 900 /dev/zero | tr '\\0' x); i=0; "
+                 "while [ $i -lt 700 ]; do echo \"somebody else: $x\" > /dev/kmsg; i=$((i + 1)); done; kill -CONT $p", seconds=300)
+        j, job = picked(n, b, place, ["deep"], into, between=flood)
+        check((j["state"], job["state"]) == ("doubt", "failed") and "messages of the system were lost" in job["text"], f"nobody knows whether the stick is damaged, and it says {j} {job}")
+        check(whole(into, "lost messages") == len(want), "not everything was copied")
+        n.pull_stick(at)
+
+
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")
 def usb_many(s):
     n = s.fresh("usbmany")
@@ -11346,6 +11782,7 @@ def usb_many(s):
     check(n.reachable(), "SSH")
     browser_setup(s, n, ["sda", "sdb"], by_button=True)
     n.sh("echo frozen > /sys/block/md0/md/sync_action")  # 40 GB of nothing need not be copied to the other disk
+    n.sh(PACK + "feather-ctl usb when plugged")
     who = dict(user=f"robin%{PW}", share="Our photos")
     d = os.path.join(n.work, "stick")
     count = 100000

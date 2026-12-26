@@ -2,5 +2,6 @@ feather 900 feather 900 * - - - web page
 feather-net 901 feather-net 901 * - - - network discovery
 feather-torrents 902 feather-torrents 902 * - - - torrent program. Firewall rules go by this number
 feather-vpn 903 feather-vpn 903 * - - - reads certificates and TLS of strangers
+feather-usb 904 feather-usb 904 * - - - reads USB sticks for the web page
 feather-files 1000 feather-files 1000 * - - - owner of shared files
 - - feather-owner 1001 * - - - may do everything in folders with rules of their own

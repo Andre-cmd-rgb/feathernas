@@ -20,6 +20,10 @@
 //! | `gone` | `thing`... | out of the recycle bin, for good |
 //! | `get` | `path` `name`... | prepares a download: one file as it is, anything else as a zip |
 //! | `see` | `path` `name` | the same for one picture, video or text that the page shows. Only names that end like in `SHOWN` |
+//! | `pick` | `path` `name`... `into` `how` | copies from a USB stick into the folder `into`, all of `path` without a name. `how`, if a name is taken there: `skip` or `both` |
+//!
+//! A `path` can also lead to a USB stick: then its shared folder is `:usb-`, the part, `-` and the number of the disk, such as `:usb-sdc1-12`.
+//! `list`, `count`, `get`, `see` and `pick` work there, nothing else does.
 //!
 //! A `thing` is the shared folder and the path in its recycle bin, as `bin` gives it. No other word leads into one.
 //!
@@ -33,10 +37,10 @@ use crate::http::{raw_form, Conn, Out, Request, Response};
 use crate::os::StepBack;
 use crate::undo::{Moves, Portion, Running, Undo};
 use crate::zip::Zip;
-use feather_common::files::Found;
+use feather_common::files::{Found, Stick};
 use feather_common::json::{quote_name, Json};
 pub use feather_common::rules::{good_name, Rights};
-use feather_common::rules::good_path;
+use feather_common::rules::{good_path, stick_name, stick_path};
 use feather_common::shares::{Level, BIN};
 use feather_common::util::{hex, now_nanos, random};
 use feather_common::{log, obj, Res};
@@ -109,9 +113,19 @@ impl Spot {
         Spot { share: self.share.clone(), path: std::iter::once(BIN.into()).chain(self.path.iter().cloned()).collect() }
     }
 
+    /// On a USB stick, where everything can only be read
+    pub fn is_stick(&self) -> bool {
+        Stick::is(self.share.as_bytes())
+    }
+
+    /// What a zip of this is called
+    fn title(&self) -> Name {
+        self.path.last().cloned().unwrap_or_else(|| if self.is_stick() { b"USB stick".to_vec() } else { self.share.clone().into_bytes() })
+    }
+
     /// The recycle bin itself or something in it
     pub fn in_bin(&self) -> bool {
-        self.path.first().is_some_and(|n| n == BIN.as_bytes())
+        !self.is_stick() && self.path.first().is_some_and(|n| n == BIN.as_bytes())
     }
 }
 
@@ -119,7 +133,7 @@ pub fn spot(path: &[u8]) -> Option<Spot> {
     let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
     let share = std::str::from_utf8(&path[..end]).ok().filter(|s| good_name(s.as_bytes()))?;
     let rest = path.get(end + 1..);
-    rest.is_none_or(good_path).then(|| Spot::new(share, rest.unwrap_or(b"")))
+    rest.is_none_or(if Stick::is(share.as_bytes()) { stick_path } else { good_path }).then(|| Spot::new(share, rest.unwrap_or(b"")))
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -164,12 +178,21 @@ pub trait Arriving: Write {
     fn finish(self: Box<Self>, how: How, time: Option<i64>) -> Res<Done>;
 }
 
+/// A file that we cannot have open ourselves. Its content comes from somebody else, piece by piece
+pub trait Far: Read + std::fmt::Debug + Send {
+    /// Goes on from this byte
+    fn at(&mut self, from: u64) -> io::Result<()>;
+}
+
 /// What is in a file. A real one can be sent without going through our memory
 #[derive(Debug)]
 pub enum Content {
     /// Together with its mark from the moment when it was opened
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     File(std::fs::File, Vec<u8>),
+    /// On a USB stick
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Far(Box<dyn Far>),
     #[cfg_attr(target_arch = "arm", allow(dead_code))]
     Memory(io::Cursor<Vec<u8>>),
 }
@@ -178,6 +201,7 @@ impl Read for Content {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
         match self {
             Content::File(f, _) => f.read(to),
+            Content::Far(f) => f.read(to),
             Content::Memory(c) => c.read(to),
         }
     }
@@ -276,6 +300,9 @@ pub trait Store {
     /// `me` puts the old one into the recycle bin, if one is replaced. `seen`: what `taken` has said about it, in hex.
     /// `into`: the same for the folder. If it is empty, any folder with this path will do
     fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How, seen: &[u8], into: &[u8]) -> Res<Box<dyn Arriving + 'a>>;
+    /// Copies these things in a folder of a USB stick, or everything in it, into a folder of the NAS. If a name is taken there, a file gets a
+    /// number with `both`, and is left out without. Comes back when that has begun: it goes on as the job `pick`. `tell` as above
+    fn pick(&self, me: &str, from: &Spot, names: &[Name], into: &Spot, both: bool, tell: &mut dyn FnMut(u64) -> bool) -> Res<()>;
 }
 
 /// Work whose result is sent while it is done
@@ -289,6 +316,7 @@ pub enum Work {
     /// `who`: only what this person has deleted
     Bin { who: String },
     Gone { moves: Moves, sure: bool, seen: u64 },
+    Pick { from: Spot, names: Vec<Name>, into: Spot, both: bool },
     File { content: Content, from: u64, len: u64 },
     Zip { at: Spot, names: Vec<Name> },
 }
@@ -370,6 +398,8 @@ pub struct Kept {
     looking: Turns,
     /// Lists, counting and deleting. The file helper can do a few more things than all of these together
     working: Turns,
+    /// Everything on USB sticks. One that does not answer takes no place from the shared folders, and leaves two connections for the page
+    sticks: Turns,
 }
 
 impl Default for Kept {
@@ -380,6 +410,7 @@ impl Default for Kept {
             sending: Turns::new(6, 4),
             looking: Turns::new(10, 4),
             working: Turns::new(8, 5),
+            sticks: Turns::new(6, 4),
         }
     }
 }
@@ -454,6 +485,7 @@ pub const NO_CHANGE: &str = "You can only open this folder. Change who can use i
 /// Folders in the recycle bin have the rules of the place that things came from, and nobody can change them there
 pub const ONLY_ALL: &str = "It comes from a folder that you can only open. Put it back, or empty the recycle bin.";
 const NO_LOOK: &str = "You have no access to this folder.";
+const ONLY_READ: &str = "The NAS only reads USB sticks. It never changes anything on them.";
 const NOT_SHOWN: &str = "The page cannot show this. Download it instead.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
@@ -511,6 +543,7 @@ struct Asked {
     who: String,
     sure: bool,
     seen: String,
+    into: Option<Spot>,
 }
 
 /// `clock`: `now_nanos()`. When a list is read, for `now`: milliseconds since 1970, and how long before that this program has begun by the same clock. If the
@@ -535,14 +568,14 @@ fn seen_at(text: &str, clock: u64) -> Res<u64> {
 fn asked(body: &[u8]) -> Option<Asked> {
     let mut a = Asked {
         word: String::new(), at: Spot::default(), names: vec![], things: Moves::default(), to: vec![], how: String::new(), id: String::new(), who: String::new(),
-        sure: false, seen: String::new(),
+        sure: false, seen: String::new(), into: None,
     };
     for (k, v) in raw_form(body, MAX_NAMES + 8)? {
         let text = |v: Vec<u8>| String::from_utf8(v).ok();
         match k.as_str() {
             "do" => a.word = text(v)?,
             "path" => a.at = spot(&v)?,
-            "name" => a.names.push(Some(v).filter(|v| good_name(v))?),
+            "name" => a.names.push(Some(v).filter(|v| stick_name(v))?),
             "thing" => {
                 let was = spot(&v).filter(|s| !s.path.is_empty())?;
                 a.things.push(&was.share, &was.deleted().inside(), &was.inside(), b"");
@@ -553,10 +586,15 @@ fn asked(body: &[u8]) -> Option<Asked> {
             "who" => a.who = text(v)?,
             "sure" => a.sure = v == b"1",
             "seen" => a.seen = text(v)?,
+            "into" => a.into = Some(spot(&v)?),
             _ => return None,
         }
     }
-    Some(a)
+    if a.word == "check" {
+        // Whether these are taken. Nothing on the NAS can have a name that is longer
+        a.names.retain(|n| good_name(n));
+    }
+    (a.at.is_stick() || a.names.iter().all(|n| good_name(n))).then_some(a)
 }
 
 impl App {
@@ -568,6 +606,7 @@ impl App {
         }
         match (need, store.level(me, at)?) {
             (_, Level::None) => Err(NO_LOOK.into()),
+            (Level::Write, Level::Read) if at.is_stick() => Err(ONLY_READ.into()),
             (Level::Write, Level::Read) => Err(NO_CHANGE.into()),
             _ => Ok(store),
         }
@@ -582,8 +621,9 @@ impl App {
     }
 
     fn files_do(&self, me: &str, ip: IpAddr, a: Asked) -> Res<Response> {
+        let turns = if a.at.is_stick() { &self.kept.sticks } else { &self.kept.working };
         let job = |w| {
-            let turn = self.kept.working.take(ip).ok_or(BUSY)?;
+            let turn = turns.take(ip).ok_or(BUSY)?;
             Ok(Response { job: Some(Box::new(Job(w, turn))), ..Response::json(200, String::new()) })
         };
         let ok = || yes(obj! { "ok": Json::Bool(true) });
@@ -671,6 +711,8 @@ impl App {
             "see" => {
                 let name = one()?;
                 let kind = Some(shown_as(name).ok_or(NOT_SHOWN)?);
+                // This asks the stick as well
+                let _turn = if a.at.is_stick() { Some(self.kept.sticks.wait(ip).ok_or(BUSY)?) } else { None };
                 // A folder can have the name of a picture
                 if self.can(me, &a.at, Level::Read)?.look(&a.at.with(name))?.dir {
                     return Err(NOT_SHOWN.into());
@@ -678,6 +720,17 @@ impl App {
                 let id = new_id()?;
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
+            }
+            "pick" => {
+                let into = a.into.filter(|_| a.at.is_stick()).ok_or(OLD_PAGE)?;
+                let both = match a.how.as_str() {
+                    "both" => true,
+                    "skip" => false,
+                    _ => return Err(OLD_PAGE.into()),
+                };
+                self.can(me, &a.at, Level::Read)?;
+                self.can(me, &into, Level::Write)?;
+                job(Work::Pick { from: a.at, names: a.names, into, both })
             }
             _ => Err(OLD_PAGE.into()),
         }
@@ -689,7 +742,11 @@ impl App {
         let Some(t) = lock(&self.kept.tickets).iter().find(|t| t.id == id).cloned() else {
             return Response::text(404, gone);
         };
-        let turn = if t.kind.is_some() { self.kept.looking.wait(ip) } else { self.kept.sending.take(ip) };
+        let turn = match t.kind {
+            _ if t.at.is_stick() => self.kept.sticks.wait(ip),
+            Some(_) => self.kept.looking.wait(ip),
+            None => self.kept.sending.take(ip),
+        };
         let Some(turn) = turn else {
             return Response { headers: "Retry-After: 30\r\n".into(), ..Response::text(503, format!("{BUSY}\n")) };
         };
@@ -713,8 +770,7 @@ impl App {
         let safe = "Content-Security-Policy: sandbox; default-src 'none'\r\nCache-Control: no-store\r\n";
         let (kind, how) = t.kind.map_or(("application/octet-stream", "attachment"), |k| (k, "inline"));
         let Some(Opened { entry: e, tag, content }) = one else {
-            let first = t.names.first().filter(|_| t.names.len() == 1).or(t.at.path.last());
-            let mut name = first.cloned().unwrap_or_else(|| t.at.share.clone().into_bytes());
+            let mut name = t.names.first().filter(|_| t.names.len() == 1).cloned().unwrap_or_else(|| t.at.title());
             name.extend(b".zip");
             let headers = format!("{safe}{}", disposition(how, &name));
             return Response { status: 200, kind, headers, job: Some(Box::new(Job(Work::Zip { at: t.at, names: t.names }, turn))), ..Default::default() };
@@ -818,7 +874,7 @@ impl App {
                 let rights = store.rights(at).unwrap_or_default();
                 let head = obj! {
                     "can": Json::str(store.level(me, at).unwrap_or(Level::None).name()),
-                    "bin": Json::Bool(store.look(&Spot { share: at.share.clone(), path: vec![BIN.into()] }).is_ok_and(|e| e.dir)),
+                    "bin": Json::Bool(!at.is_stick() && store.look(&Spot { share: at.share.clone(), path: vec![BIN.into()] }).is_ok_and(|e| e.dir)),
                     "free": Json::opt(store.free(at)),
                 };
                 let mut head = head.text();
@@ -929,6 +985,12 @@ impl App {
                 }
                 o.write_all(end(Ok(all), None, "deleted").as_bytes())
             }
+            Work::Pick { from, names, into, both } => {
+                let r = store.pick(me, &from, &names, &into, both, &mut |n| {
+                    !due() || (!o.is_gone() && writeln!(o, "{{\"n\":{n}}}").and_then(|()| o.flush()).is_ok())
+                });
+                o.write_all(said(r).as_bytes())
+            }
             Work::File { mut content, from, len } => {
                 let _slow = StepBack::new();
                 o.content(&mut content, from, len)
@@ -941,10 +1003,10 @@ impl App {
                 let mut missing = vec![];
                 for name in tops {
                     let top = name.map_or(at.clone(), |n| at.with(n));
-                    let base = name.or(at.path.last()).cloned().unwrap_or_else(|| at.share.clone().into_bytes());
+                    let base = name.cloned().unwrap_or_else(|| at.title());
                     let left = store.walk(me, &top, &mut |below, e, content| {
                         // Deleted files are not part of the folder
-                        if top.path.is_empty() && below.first().is_some_and(|n| n == BIN.as_bytes()) {
+                        if top.path.is_empty() && !top.is_stick() && below.first().is_some_and(|n| n == BIN.as_bytes()) {
                             return Ok(());
                         }
                         let path = std::iter::once(&base).chain(below).cloned().collect::<Vec<_>>();
@@ -1094,6 +1156,19 @@ mod tests {
         }
         assert!(spot(format!("A/{}", "x".repeat(256)).as_bytes()).is_none());
         assert!(spot(format!("A{}", "/x".repeat(2000)).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn names_that_are_too_long_for_the_nas() {
+        let (long, stick) = ("x".repeat(256), ":usb-sdc1-12");
+        assert_eq!(spot(format!("{stick}/{long}").as_bytes()).unwrap().path.len(), 1);
+        for bad in ["..", "a/../b", "a//b", ".", &"x".repeat(766)] {
+            assert_eq!(spot(format!("{stick}/{bad}").as_bytes()), None, "{bad}");
+        }
+        let names = |word: &str, path: &str| asked(format!("do={word}&path={path}&name={long}&name=a").as_bytes()).map(|a| a.names.len());
+        assert_eq!((names("get", stick), names("pick", stick)), (Some(2), Some(2)));
+        assert_eq!((names("get", "Photos"), names("new", "Photos"), names("del", "Photos")), (None, None, None));
+        assert_eq!(names("check", "Photos"), Some(1), "that one cannot be taken");
     }
 
     #[test]

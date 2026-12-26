@@ -61,6 +61,7 @@ async function pages(look, dark, [w, h]) {
 
 	// Four things that need attention, and one to know
 	const note = 'The NAS restarted by itself on 24 December at 11:23, because the system had crashed.';
+	n.state.disks.push({ dev: 'sdc', seq: '9', bytes: 6.4e10, model: 'DataTraveler 3.0', bay: null, usb: true, health: null, parts: [['sdc1', 3.2e10], ['sdc2', 3.2e10]] });
 	Object.assign(n.live, { volumes: [[8.6e11, 9e11]], fan: false, chip: 85, alerts: ['The fan is slower than it should be. Clean it.', note], notes: [note], rev: 'b' }); n.live.arrays[0].working = 1; await wait(1300); await look2('home with warnings');
 	ok(/^4 things/.test(W.document.querySelector('h1').textContent), name + 'four warnings', W.document.querySelector('h1').textContent);
 	for (const p of ['disks', 'folders', 'people', 'settings']) { await open(p); await look2(p); }
@@ -68,6 +69,7 @@ async function pages(look, dark, [w, h]) {
 	W.document.getElementById('add').click(); await wait(200); await look2('a new download'); W.document.querySelector('dialog .input.to').click(); await wait(300); await look2('where it goes'); run('closeAll()'); n.loads.state = 'off'; n.loads.network = 'none'; await until('#set-up'); await look2('downloads are off'); W.document.getElementById('set-up').click(); await until('.route'); await look2('downloads, setting up'); n.loads = null;
 	await open('folders/Photos'); W.document.getElementById('files').dispatchEvent(new W.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); await wait(300); await look2('files');
 	ok(W.document.querySelector('.file[aria-selected=true]'), name + 'a file is selected', W.document.getElementById('files').innerText.slice(0, 200));
+	await open('folders/%3Ausb-sdc2-9'); await wait(300); await look2('a USB stick'); ok(/DataTraveler 3\.0, part 2/.test(W.document.querySelector('h1').textContent), name + 'a USB stick', W.document.querySelector('h1').textContent);
 	await open('people'); run("addPerson(['Photos']); say('The NAS could not store that.', 'bad')"); await wait(300); await look2('a window'); W.document.querySelector('dialog .pick')?.click(); await wait(200); await look2('a list'); run('closeAll()');
 	await open('settings'); run('changePassword()'); await wait(200); W.document.querySelector('dialog .main').click(); await wait(200); ok(W.document.querySelector('dialog .error:not(:empty)'), name + 'a mistake is shown'); await look2('a mistake'); run('closeAll()');
 	run("me.phase = 'setup'; stepName()"); await wait(200); await look2('setup');

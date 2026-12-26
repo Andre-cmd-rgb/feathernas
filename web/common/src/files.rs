@@ -5,6 +5,9 @@
 //! Answer:   any number of pieces, each kind(u8) length(u16) content. The last one is `Yes` or `No`.
 //!
 //! Names are bytes. An open file travels beside the first byte of a question or piece.
+//!
+//! The same protocol leads to a USB stick that is open on the page: at `Stick::socket`, `feather-ctl stick` answers `Look`, `List`, `Count`,
+//! `Walk`, `Open` and `Read`. No open file of a stick ever leaves that process. At `STICKS`, `feather-ctl serve` answers `Stick` and `Pick`.
 
 use crate::kernel::{is_over, receive, send_with};
 use crate::rules::Folder;
@@ -15,6 +18,42 @@ use std::time::Duration;
 
 pub const SOCKET: &str = "run/feather/files.sock";
 pub type Name = Vec<u8>;
+
+/// Where `feather-ctl serve` opens sticks and begins to copy from them, apart from everything else: a stick can keep it waiting for minutes
+pub const STICKS: &str = "run/feather/sticks.sock";
+
+/// One file system on a USB stick. For the page it is a shared folder with a name that no real one can have, `:usb-sdc1-12`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stick {
+    /// `sdc1`, or `sdc` for one without partitions
+    pub part: String,
+    /// The kernel gives every disk that is plugged in a new number, so this never means another one
+    pub seq: String,
+}
+
+impl Stick {
+    pub const PREFIX: &str = ":usb-";
+
+    pub fn parse(share: &[u8]) -> Option<Stick> {
+        let (part, seq) = std::str::from_utf8(share).ok()?.strip_prefix(Stick::PREFIX)?.split_once('-')?;
+        let number = |s: &str| s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0');
+        let disk = part.trim_end_matches(|c: char| c.is_ascii_digit());
+        let good = crate::names::disk(disk).is_ok() && number(&part[disk.len()..]) && !seq.is_empty() && number(seq);
+        good.then(|| Stick { part: part.into(), seq: seq.into() })
+    }
+
+    pub fn is(share: &[u8]) -> bool {
+        share.starts_with(Stick::PREFIX.as_bytes())
+    }
+
+    pub fn id(&self) -> String {
+        format!("{}-{}", self.part, self.seq)
+    }
+
+    pub fn socket(&self) -> String {
+        format!("run/feather/stick/{}.sock", self.id())
+    }
+}
 
 /// Sentences for the page that both sides know
 pub const GONE: &str = "It is not there any more. Somebody may have moved or deleted it.";
@@ -80,12 +119,20 @@ pub enum Word {
     /// (`Stat::id`), the names are the number of the torrent, and what `WHERE` has answered. The answer: 8 bytes with what it is, 8 with
     /// which folder it is in, and then the path of that folder, a zero byte and its name
     Place,
+    /// Only for a stick: the entry, the mark as from `Open`, and behind the answer the content itself from the byte `number` on. It ends when
+    /// one side hangs up, so whoever reads it has to know how much there is
+    Read,
+    /// Opens the stick that is the shared folder of this question. The answer comes when it can be asked
+    Stick,
+    /// Copies the names in this folder of a stick, or everything without any. The first two are the shared folder and the path in it where they
+    /// go. With the flag, a file whose name is taken gets a number, else it is left out. The answer comes when the job has begun
+    Pick,
 }
 
-const WORDS: [Word; 18] = [
+const WORDS: [Word; 21] = [
     Word::Look, Word::List, Word::Count, Word::Taken, Word::Free, Word::Folder, Word::Rename, Word::Delete, Word::Restore, Word::Open,
     Word::Walk, Word::New, Word::Finish, Word::Steps, Word::Rules,
-    Word::Deleted, Word::Home, Word::Place,
+    Word::Deleted, Word::Home, Word::Place, Word::Read, Word::Stick, Word::Pick,
 ];
 
 /// What `Finish` does if the name is taken
@@ -400,6 +447,16 @@ impl Talk {
         self.at == self.buf.len() && is_over(&self.s)
     }
 
+    /// `Read`: how long the other side may be silent from now on
+    pub fn patience(&mut self, limit: Duration) -> io::Result<()> {
+        self.s.set_read_timeout(Some(limit))
+    }
+
+    /// `Read`: the content behind the answer. Nothing goes through `say` any more
+    pub fn raw(&mut self) -> &UnixStream {
+        &self.s
+    }
+
     /// `Walk`: asks for the next file, or waits until the other side does
     pub fn next(&mut self) -> io::Result<()> {
         (&self.s).write_all(&[1])
@@ -485,6 +542,34 @@ mod tests {
         a.ask(&Ask::default(), Some(&f)).unwrap();
         b.asked().unwrap();
         assert!(b.file().is_some());
+    }
+
+    #[test]
+    fn sticks() {
+        let ok = |s: &str| Stick::parse(s.as_bytes()).map(|s| s.id());
+        assert_eq!(ok(":usb-sdc1-12").as_deref(), Some("sdc1-12"));
+        assert_eq!(ok(":usb-sdc-9").as_deref(), Some("sdc-9"));
+        assert_eq!(Stick::parse(b":usb-sdc15-3").unwrap().socket(), "run/feather/stick/sdc15-3.sock");
+        for s in ["", "usb-sdc1-12", ":usb-", ":usb-sdc1", ":usb-sdc1-", ":usb-sdc1-x", ":usb-sdc1-1-2", ":usb-sdc01-1", ":usb-sdc1-01", ":usb-md0-1", ":usb-sdaa1-1", ":usb-sdc1/../sda1-1", ":usb-../x-1",
+                  ":usb-sdc1p1-1", ":usb--1", ":usb-1-1", ":usb-SDC1-1", ":usb-sdc1-1 ", ":usb-sdc1-1234567890", ":usb-sdc\u{661}-1"] {
+            assert_eq!(ok(s), None, "{s}");
+        }
+        assert!(Stick::is(b":usb-../x") && !Stick::is(b"usb") && crate::names::share(":usb-sdc1-12").is_err(), "no shared folder can have such a name");
+    }
+
+    /// What comes behind an answer is not lost, also if both were read in one go
+    #[test]
+    fn content_behind_an_answer() {
+        let (mut a, mut b) = pair();
+        b.say(&Say::Entry(Found::default()), None).unwrap();
+        b.say(&Say::Yes(b"mark".into()), None).unwrap();
+        b.raw().write_all(b"content").unwrap();
+        drop(b);
+        a.said().unwrap();
+        assert_eq!(a.said().unwrap(), Say::Yes(b"mark".into()));
+        let mut all = String::new();
+        a.read_to_string(&mut all).unwrap();
+        assert_eq!(all, "content");
     }
 
     /// A film can be on its way for hours, and the next file still has to come after it

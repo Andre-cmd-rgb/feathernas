@@ -58,19 +58,35 @@ const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
 const BIN_GONE: &str = "This folder has no recycle bin any more, so the old file would be gone for good. Nothing was changed.";
 const NO_FILE: &str = "There is a folder with that name.";
-const DAMAGED: &str = "The NAS could not do that.";
+pub const DAMAGED: &str = "The NAS could not do that.";
+pub const UNREADABLE: &str = "The disk could not read this. Look at its health on the page Disks.";
 const MORE_OPEN: &str = "This comes from a folder with rules of its own, and other people can use the place where it was. Put it back all the same?";
 
-pub fn run(env: &Env) -> Res<String> {
-    let path = env.root.join(SOCKET);
-    let failed = |e: io::Error| crate::env::failed(SOCKET, &e);
+/// A socket for the page and root, and the number of the user that the page runs as
+pub fn socket(env: &Env, name: &str) -> Res<(UnixListener, Option<u32>)> {
+    let path = env.root.join(name);
+    let failed = |e: io::Error| crate::env::failed(name, &e);
     let _ = std::fs::remove_file(&path);
     // Connecting needs the right to write, which only root has until the next step
     let listener = UnixListener::bind(&path).map_err(failed)?;
     let web = env.id("/etc/group", WEB);
     chown(&path, None, web).map_err(failed)?;
     std::fs::set_permissions(&path, Permissions::from_mode(if web.is_some() { 0o660 } else { 0o600 })).map_err(failed)?;
-    let web = env.id("/etc/passwd", WEB);
+    Ok((listener, env.id("/etc/passwd", WEB)))
+}
+
+/// Whether the other side is the page, root or ourselves
+pub fn is_known(s: &UnixStream, web: Option<u32>) -> bool {
+    let who = kernel::peer(s);
+    let known = who.is_some() && (who == Some(0) || who == Some(kernel::my_uid()) || who == web);
+    if !known {
+        log!("feather-ctl: refused a request about files from user {who:?}");
+    }
+    known
+}
+
+pub fn run(env: &Env) -> Res<String> {
+    let (listener, web) = socket(env, SOCKET)?;
 
     // It keeps a right that this program gives away in the next step. Without it everything works but the names
     if let Err(e) = marks::start(env) {
@@ -97,13 +113,11 @@ pub fn run(env: &Env) -> Res<String> {
                 continue;
             }
         };
-        let who = kernel::peer(&s);
-        if who.is_none() || !(who == Some(0) || who == Some(kernel::my_uid()) || who == web) {
-            log!("feather-ctl files: refused a request from user {who:?}");
+        if !is_known(&s, web) {
             continue;
         }
         // Without an owner nobody can be signed in. Something of an earlier login may still be on its way
-        if who == web && !env.has(ADMIN) {
+        if kernel::peer(&s) == web && !env.has(ADMIN) {
             continue;
         }
         *busy.1.wait_while(busy.0.lock().unwrap(), |n| *n >= MAX_THREADS).unwrap() += 1;
@@ -168,7 +182,7 @@ pub fn answer(env: &Env, s: UnixStream) {
 }
 
 /// Why something was not done
-enum Fail {
+pub enum Fail {
     /// A sentence for the page
     No(Msg),
     /// A question. It will be done after a yes
@@ -176,10 +190,10 @@ enum Fail {
     /// Nobody wants it any more
     Stopped,
 }
-type Do<T> = Result<T, Fail>;
+pub type Do<T> = Result<T, Fail>;
 
 impl Fail {
-    fn text(self) -> Msg {
+    pub fn text(self) -> Msg {
         match self {
             Fail::No(m) | Fail::Ask(m) => m,
             Fail::Stopped => "Stopped.".into(),
@@ -206,7 +220,7 @@ impl From<io::Error> for Fail {
             Some(libc::ENAMETOOLONG) => "This name is too long, or there are too many folders inside each other.",
             Some(libc::EIO | libc::EUCLEAN) => {
                 log!("feather-ctl files: {e}");
-                "The disk could not read this. Look at its health on the page Disks."
+                UNREADABLE
             }
             Some(libc::EINVAL) => "A folder cannot be moved into itself.",
             // The page has gone away
@@ -227,23 +241,28 @@ fn is(e: &io::Error, code: i32) -> bool {
 
 // --- Places -----------------------------------------------------------------------------------
 
-/// Opens a shared folder. Only what is in the settings of the file server, and on a data disk.
-fn share(env: &Env, name: &[u8]) -> Do<Dir> {
+/// Where a shared folder is: the data area, and the path in it. Only what is in the settings of the file server, and on a data disk.
+pub fn place_of(env: &Env, name: &[u8]) -> Do<(&'static str, String)> {
     let c = Conf::parse(&env.read(CONF).unwrap_or_default());
     let known = c.sections().into_iter().find(|s| s.as_bytes() == name && !s.eq_ignore_ascii_case("global"));
     let path = known.and_then(|s| c.get(s, "path")).ok_or(NO_SHARE)?.trim_end_matches('/');
     for d in DATA {
         if let Some(rest) = path.strip_prefix(d).and_then(|p| p.strip_prefix('/')) {
             if good_path(rest.as_bytes()) {
-                return Ok(Dir::top(&env.path(d))?.dir(rest.as_bytes())?);
+                return Ok((d, rest.into()));
             }
         }
     }
     Err("This folder was set up by hand. The page cannot open it.".into())
 }
 
+fn share(env: &Env, name: &[u8]) -> Do<Dir> {
+    let (data, path) = place_of(env, name)?;
+    Ok(Dir::top(&env.path(data))?.dir(path.as_bytes())?)
+}
+
 /// The folder and the last name of a path
-fn split(path: &[u8]) -> (&[u8], &[u8]) {
+pub fn split(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|b| *b == b'/') {
         Some(i) => (&path[..i], &path[i + 1..]),
         None => (b"", path),
@@ -255,7 +274,7 @@ fn ends(p: &[u8]) -> Vec<usize> {
     (1..=p.len()).filter(|i| *i == p.len() || p[*i] == b'/').collect()
 }
 
-fn join(path: &[u8], name: &[u8]) -> Name {
+pub fn join(path: &[u8], name: &[u8]) -> Name {
     if path.is_empty() { name.to_vec() } else { [path, b"/", name].concat() }
 }
 
@@ -398,7 +417,7 @@ impl Used {
 
 // --- Questions --------------------------------------------------------------------------------
 
-struct News(Instant);
+pub struct News(Instant);
 
 /// Tells how far the work is, now and then, and ends it if nobody waits any more
 fn tell(t: &mut Talk, news: &mut News, sum: Sum) -> Do<()> {
@@ -429,7 +448,11 @@ fn left(t: &mut Talk, asked: &mut bool, name: &[u8], r: Do<()>) -> Do<()> {
 }
 
 impl News {
-    fn due(&mut self) -> bool {
+    pub fn new() -> News {
+        News(Instant::now())
+    }
+
+    pub fn due(&mut self) -> bool {
         let now = self.0.elapsed() >= NEWS;
         if now {
             self.0 = Instant::now();
@@ -439,7 +462,7 @@ impl News {
 }
 
 /// What the page gets to know. Links, pipes and devices do not exist for it
-fn entry(name: &[u8], s: &Stat) -> Option<Found> {
+pub fn entry(name: &[u8], s: &Stat) -> Option<Found> {
     let size = if s.is_file() { s.size } else { 0 };
     (s.is_dir() || s.is_file()).then(|| Found { dir: s.is_dir(), time: s.time.0, size, name: name.to_vec(), ..Found::default() })
 }
@@ -468,11 +491,7 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::List => list(&root.dir(path)?, path.is_empty(), t).and(nothing),
         Word::Deleted => deleted(&root, t).and(nothing),
         Word::Count => {
-            let mut c = Counter { t, sum: Sum::default(), news: News(Instant::now()), top: path.is_empty() };
-            tour(&root.dir(path)?, &mut c)?;
-            let Counter { t, sum, .. } = c;
-            t.say(&Say::Sum(sum), None)?;
-            nothing
+            count(&root.dir(path)?, path.is_empty(), hidden, t).and(nothing)
         }
         Word::Taken => {
             let mut want: Vec<(Name, &Name)> = a.names.iter().map(|n| (fold(n), n)).collect();
@@ -596,6 +615,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
             Ok(if to.is_empty() { vec![] } else { mark_of(&d, spelled(&d, to, takes_place(a.flag))?.as_deref().unwrap_or(to)) })
         }
         Word::Place => place(env, &root, a, t),
+        // Others answer these
+        Word::Read | Word::Stick | Word::Pick => Err(DAMAGED.into()),
         Word::Finish => {
             changeable(path)?;
             finish(&root, path, a, t)
@@ -682,7 +703,7 @@ fn list(d: &Dir, top: bool, t: &mut Talk) -> Do<()> {
 // --- Whole folders ----------------------------------------------------------------------------
 
 /// What to do in each folder of a tree
-trait Visitor {
+pub trait Visitor {
     /// Names in `below` are visited later. `path` is empty for the first folder
     fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()>;
     /// Everything below it was visited
@@ -697,7 +718,7 @@ trait Visitor {
 
 /// Counts what is kept in mind, over all threads. Gives it back when it is dropped
 #[derive(Default)]
-struct Mind(usize);
+pub struct Mind(usize);
 
 static IN_MIND: AtomicUsize = AtomicUsize::new(0);
 
@@ -721,10 +742,10 @@ impl Drop for Mind {
 
 /// Names of folders in one piece of memory, because there can be very many
 #[derive(Default)]
-struct Below(Vec<u8>, Mind);
+pub struct Below(Vec<u8>, Mind);
 
 impl Below {
-    fn push(&mut self, n: &[u8]) -> Do<()> {
+    pub fn push(&mut self, n: &[u8]) -> Do<()> {
         self.1.more(n.len() + 1)?;
         self.0.extend(n);
         self.0.push(0);
@@ -741,7 +762,7 @@ impl Below {
 
 /// Visits a folder and everything below it. No function calls itself, only one folder is open at a time, and each one is
 /// opened from the top by the kernel. So neither a deep tree nor somebody who moves folders meanwhile can do harm.
-fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
+pub fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
     let (mut path, mut todo) = (vec![], vec![Below::default()]);
     v.enter(top, b"", &mut todo[0])?;
     while let Some(level) = todo.last_mut() {
@@ -771,8 +792,16 @@ fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
 }
 
 /// The file system says what something is; only some old ones make us ask for each
-fn is_folder(d: &Dir, kind: u8, name: &[u8]) -> bool {
+pub fn is_folder(d: &Dir, kind: u8, name: &[u8]) -> bool {
     kind == libc::DT_DIR || (kind == libc::DT_UNKNOWN && d.stat(name).is_ok_and(|s| s.is_dir()))
+}
+
+/// Tells how much is in a folder. `hidden`: what is no part of it, by whether this is the top, the path and the name
+pub fn count(d: &Dir, top: bool, hidden: fn(bool, &[u8], &[u8]) -> bool, t: &mut Talk) -> Do<()> {
+    let mut c = Counter { t, sum: Sum::default(), news: News::new(), top, hidden };
+    tour(d, &mut c)?;
+    let Counter { t, sum, .. } = c;
+    Ok(t.say(&Say::Sum(sum), None)?)
 }
 
 /// Not a part of what somebody counts or downloads
@@ -785,6 +814,7 @@ struct Counter<'a> {
     sum: Sum,
     news: News,
     top: bool,
+    hidden: fn(bool, &[u8], &[u8]) -> bool,
 }
 
 impl Visitor for Counter<'_> {
@@ -793,7 +823,7 @@ impl Visitor for Counter<'_> {
         let mut buf = vec![0; PORTION];
         while let Some(v) = d.next(&mut buf)? {
             for (_, kind, n) in v {
-                if hidden(self.top, path, n) {
+                if (self.hidden)(self.top, path, n) {
                 } else if is_folder(d, kind, n) {
                     below.push(n)?;
                 } else if let Ok(s) = d.stat(n) {

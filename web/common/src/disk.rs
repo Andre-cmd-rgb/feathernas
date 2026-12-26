@@ -102,6 +102,17 @@ pub fn list(root: &Path, set: &Settings) -> Vec<Disk> {
     v
 }
 
+/// The parts of a disk, each with its size in bytes. The disk itself if it has none, as some USB sticks
+pub fn parts(root: &Path, dev: &str) -> Vec<(String, u64)> {
+    let dir = root.join("sys/block").join(dev);
+    let size = |d: &Path| read_small(&d.join("size"), 64).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0) * 512;
+    let number = |n: &str| n.strip_prefix(dev)?.parse::<u32>().ok();
+    // One that only holds others has two sectors
+    let mut v: Vec<_> = names_in(&dir).filter_map(|n| Some((number(&n)?, size(&dir.join(&n)), n))).filter(|p| p.1 > 1024).collect();
+    v.sort();
+    if v.is_empty() { vec![(dev.into(), size(&dir))] } else { v.into_iter().map(|(_, bytes, n)| (n, bytes)).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +135,24 @@ mod tests {
         assert_eq!(place(&usb, &set, &[2, 3]), Some(Place::Usb));
         assert_eq!(place(&usb, &set, &[]), Some(Place::Usb));
         assert_eq!(place("", &set, &[2, 3]), Some(Place::Cable));
+    }
+
+    #[test]
+    fn parts_of_a_stick() {
+        let root = std::env::temp_dir().join(format!("feather-parts-{}", std::process::id()));
+        let put = |f: &str, sectors: u64| {
+            fs::create_dir_all(root.join("sys/block").join(f)).unwrap();
+            fs::write(root.join("sys/block").join(f).join("size"), format!("{sectors}\n")).unwrap();
+        };
+        put("sdc", 5000);
+        fs::create_dir_all(root.join("sys/block/sdc/device")).unwrap();
+        let all = || parts(&root, "sdc").into_iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>();
+        assert_eq!(all(), ["sdc 2560000"]);
+        for (n, sectors) in [("sdc10", 100), ("sdc1", 1000), ("sdc2", 2), ("sdc5", 3000)] {
+            put(&format!("sdc/{n}"), sectors);
+        }
+        assert_eq!(all(), ["sdc1 512000", "sdc5 1536000", "sdc10 51200"], "in their order, and none that only holds others");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

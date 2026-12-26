@@ -19,8 +19,9 @@ pub fn look(stored: Option<&str>) -> &'static str {
     LOOKS.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&LOOK)
 }
 
-/// When a USB stick is copied. The button on the front always works. The first one is the standard
-pub const USB: [&str; 2] = ["plugged", "button"];
+/// When a whole USB stick is copied. The button on the front always works. The first one is the standard, also on a NAS that has nothing stored:
+/// a stick is only plugged in, and somebody chooses on the page what to copy
+pub const USB: [&str; 2] = ["button", "plugged"];
 
 pub fn usb(stored: Option<&str>) -> &'static str {
     USB.iter().find(|l| Some(**l) == stored.map(str::trim)).unwrap_or(&USB[0])
@@ -164,7 +165,7 @@ mod tests {
 
     #[test]
     fn usb_sticks() {
-        assert_eq!((usb(None), usb(Some("button\n")), usb(Some("never"))), ("plugged", "button", "plugged"));
+        assert_eq!((usb(None), usb(Some("plugged\n")), usb(Some("never"))), ("button", "plugged", "button"));
     }
 
     #[test]

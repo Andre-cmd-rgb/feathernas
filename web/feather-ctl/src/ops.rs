@@ -47,6 +47,9 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     if let Cmd::Torrents(d) = cmd {
         return torrents::run(env, d);
     }
+    if *cmd == Cmd::UsbStop {
+        return pick_stop(env);
+    }
     let r = match cmd {
         Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
         Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)).inspect(|_| torrents::renamed(env, old, new)),
@@ -111,7 +114,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
-        Cmd::Torrents(_) => Ok(String::new()),
+        Cmd::Torrents(_) | Cmd::UsbStop => Ok(String::new()),
         #[cfg(target_os = "linux")]
         Cmd::Vpn(v) => crate::vpn::run(env, v, secrets.first().unwrap_or(&"")),
         #[cfg(not(target_os = "linux"))]
@@ -1505,6 +1508,18 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
             Err(e) => Err(e),
         }
     })
+}
+
+/// Whoever copies what was chosen on a stick looks for this file, see `sticks.rs`
+pub const PICK_STOP: &str = "/run/feather/pick.stop";
+
+/// Nothing happens if that has just ended
+pub fn pick_stop(env: &Env) -> Res<String> {
+    let j = env.read(job::FILE).and_then(|t| Json::parse(&t)).unwrap_or(Json::Null);
+    if j.get("name").as_str() == Some("pick") && j.get("state").as_str() == Some("run") {
+        env.write(PICK_STOP, "", 0o600, None)?;
+    }
+    Ok(String::new())
 }
 
 /// The line on the page Disks

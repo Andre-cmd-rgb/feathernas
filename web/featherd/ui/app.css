@@ -1013,8 +1013,8 @@ code i { margin: 0 .1em; font-style: normal; }
   .files .top { display: flex !important; min-height: 2.75rem; row-gap: .25rem; margin-bottom: .5rem; }
   .path { min-height: 2.75rem; }
   .files .acts { flex: 1; justify-content: flex-end; }
-  .files .acts:has(#new, .seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
-  #new, #upload { flex: 1; }
+  .files .acts:has(#new, #take, .seek:not([hidden])) { flex: 1 0 100%; flex-wrap: nowrap; }
+  #new, #upload, #take { flex: 1; }
   /* Only its sign */
   #connect { width: var(--tall); padding: 0; font-size: 0; gap: 0; }
   #connect .pic { margin: 0; width: 1.25rem; height: 1.25rem; }

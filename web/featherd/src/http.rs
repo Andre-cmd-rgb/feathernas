@@ -404,6 +404,10 @@ impl<'a, 'b> Out<'a, 'b> {
                 copy(f, self, len, |_| ())?;
                 c.check()
             }
+            Content::Far(f) => {
+                f.at(from)?;
+                copy(f, self, len, |_| ())
+            }
             Content::Memory(c) => {
                 c.set_position(from);
                 copy(c, self, len, |_| ())

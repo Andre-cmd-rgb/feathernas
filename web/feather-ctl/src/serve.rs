@@ -61,6 +61,11 @@ pub fn run(env: &Env) -> Res<String> {
     std::thread::spawn(move || chores(&env2));
 
     let web = env.id("/etc/passwd", "feather");
+    // Without it everything works but looking at USB sticks
+    #[cfg(target_os = "linux")]
+    if let Err(e) = crate::sticks::listen(env) {
+        feather_common::log!("feather-ctl: USB sticks: {e}");
+    }
     let env2 = env.clone();
     std::thread::spawn(move || own.incoming().flatten().for_each(|s| answer(&env2, web, s)));
 

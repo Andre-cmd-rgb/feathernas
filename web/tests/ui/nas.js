@@ -11,7 +11,7 @@ const nas = {
 		sleep: {}, alerts: [], job: null, rev: '1' },
 	state: { now: 1798110000, check: null, trial: false, update: {}, disks: [disk(1), disk(2)],
 		scan: { data: 'ok', mode: 'mirror', modes: [], looking: false, disks: [{ ...disk(1), state: 'member' }, { ...disk(2), state: 'member' }] },
-		conf: { owner: 'robin', ready: true, name: 'nas', look: 'sunset', usb: 'plugged', signing: 'always', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
+		conf: { owner: 'robin', ready: true, name: 'nas', look: 'sunset', usb: 'button', signing: 'always', network: null, sharing: true, can_rescue: true, can_update: true, can_bin: true, can_address: true, users: ['dad', 'robin'], version: '2026.12.24.7', release: '', built: 1798000000,
 			shares: [{ name: 'Photos', path: '/srv/data/Photos', editable: true, custom: false, bin: true, access: { dad: 'read', robin: 'write' } }] } },
 };
 T.nas = nas;
@@ -46,12 +46,14 @@ nas.restart = async time => {
 };
 // Downloads as in web/README.md: a test puts the answer here. null: a system without them. `load`: what was asked for, returns the answer
 nas.loads = null;
-nas.second = 200;
+nas.second = nas.stick = 200;
 nas.load = () => ({ ok: true, text: '' });
 window.fetch = async (url, o) => {
 	// `second`: the status of its script, 0 if the NAS does not answer
 	if (url.startsWith('/downloads-') && nas.second !== 200) { asked.push('second'); if (!nas.second) throw new TypeError('Failed to fetch'); return { ok: false, status: nas.second, text: async () => '' }; }
 	if (url.startsWith('/downloads-')) return { ok: true, status: 200, text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
+	// What copies from a USB stick. `stick`: the status of its script, 0 if the NAS does not answer
+	if (url.startsWith('/stick-')) { asked.push('stick'); if (!nas.stick) throw new TypeError('Failed to fetch'); return { ok: nas.stick === 200, status: nas.stick, text: async () => 'const STICK = ' + JSON.stringify(document.getElementById('stick-css').textContent) + ';\n' + document.getElementById('stick').textContent }; }
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));

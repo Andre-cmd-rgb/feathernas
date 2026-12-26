@@ -184,6 +184,11 @@ impl Sys {
         names.sort();
         for n in &names {
             h = mix(h, n.as_encoded_bytes());
+            // A card in a reader comes and goes without that, and the kernel finds the parts of a stick a moment later than the stick
+            let Some(dev) = n.to_str().filter(|n| n.starts_with("sd")) else { continue };
+            if fs::read_link(self.root.join("sys/block").join(dev)).is_ok_and(|p| p.to_string_lossy().contains("/usb")) {
+                h = mix(h, format!("{} {:?}", self.read(&format!("sys/block/{dev}/diskseq")), disk::parts(&self.root, dev)).as_bytes());
+            }
         }
         for a in arrays {
             // Not the progress, that changes all the time
@@ -287,6 +292,9 @@ impl Sys {
                 "model": Json::str(&d.model),
                 "bay": bay(&d),
                 "usb": Json::Bool(d.place == Place::Usb),
+                "parts": if d.place == Place::Usb {
+                    Json::Arr(disk::parts(&self.root, &d.dev).into_iter().map(|(n, bytes)| Json::Arr(vec![Json::Str(n), Json::num(bytes)])).collect())
+                } else { Json::Null },
                 "health": info.unwrap_or(Json::Null),
             }
         });

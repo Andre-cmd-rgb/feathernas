@@ -12,7 +12,7 @@ shared folders for Windows, Mac and phones, and one web page to look after them.
 
 - **Your files on two disks**, as a mirror if you like, with a list of people for each folder and rules for single folders.
 - **One page for everything:** files, people, disks, settings, and a recycle bin for 30 days.
-- **A USB stick is copied** when you plug it in, only what is new on it.
+- **A USB stick is copied** when you press the button on the front, only what is new on it. Or open it on the page and choose what goes where.
 - **Torrents**, through your own VPN or without. Off until you switch them on.
 - **It looks after itself:** it runs from memory, so the disks can sleep. A system that hangs is restarted, and an update that does not work is
   undone. Updates are signed, and nothing is installed without a click.
