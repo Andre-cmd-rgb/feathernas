@@ -8808,9 +8808,11 @@ def good_disk_pulled(s):
 
     # Now the NAS starts with the failed one only, and later the good one is there
     n.sh(pull_first)
-    check(n.wait(lambda: s.status()["state"] == "failed" and "data: Only Disk" in alerts(n), 150, 3), f"{s.status()} {alerts(n)}")
+    log = lambda: n.sh("dmesg | grep -v 'Child\\|Exit\\|ata[0-9]' | tail -40")
+    check(n.wait(lambda: s.status()["state"] == "failed" and "data: Only Disk" in alerts(n), 150, 3), f"the good one is out for the second time: {s.status()} {alerts(n)} {log()}")
     n.sh("/usr/lib/feather/disks start", seconds=200)  # as at the next start
-    check(s.status()["state"] == "degraded", f"{s.status()} {alerts(n)}")
+    now = s.status()
+    check(now["state"] == "degraded", f"started with the failed one: {now}, and now {s.status()} {alerts(n)} {log()}")
     check(re.search(r"failed-sdb: Disk \d \([^)]*HER1\) had stopped working on \d+ \w+, and it is the only disk in use now\. Newer files may be on the other disk: put that one in and restart the NAS\.", alerts(n)), alerts(n))
     check("Replace" not in alerts(n) and "mirror:" not in alerts(n), f"this disk must not be replaced or erased, it is the only one: {alerts(n)}")
     n.sh("echo side > /srv/data/Files/side; sync")
