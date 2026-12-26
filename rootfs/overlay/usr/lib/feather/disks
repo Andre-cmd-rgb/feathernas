@@ -1196,6 +1196,14 @@ plan() {
 	[ $n2 -gt 1048576 ] || fail "$1 is too small."
 }
 
+of_this_start() { grep -qxF "$1 $(cat "/sys/block/$1/diskseq" 2> /dev/null)" $run/boot-ctl.disks 2> /dev/null; } # disk: was the start confirmed with it?
+# What lies in its boot area is the system of another NAS, or an old one of ours, and there is another disk from which it can get the right one
+strange() (
+	! of_this_start "$1" || exit 1
+	for other in $bays; do ! of_this_start "$other" || exit 0; done
+	exit 1
+)
+
 partition() { # disk sectors-for-data
 	plan "$1"
 	$lib/feather-tool partition "/dev/$1" "$AREA_LBA" "$AREA_SECTORS" $s2 "$2" || fail "$1 cannot be partitioned."
@@ -1204,7 +1212,13 @@ partition() { # disk sectors-for-data
 	# Traces of whatever was there before
 	clear_front "${1}2"
 	dd if=/dev/zero of="/dev/${1}2" bs=1M seek=$(($2 / 2048 - 2)) count=2 conv=fsync 2> /dev/null
+	dd if=/dev/zero of="/dev/$1" bs=4096 seek=$(((AREA_LBA + PARTNER) / 8)) count=1 conv=notrunc,fsync 2> /dev/null # also the note about a partner, see "note"
+	# A system on it that is not ours never starts here: first its markers go. Then the name of the area, so that "boot-ctl disk" gives it
+	# our system like a new disk, also if it is in the bay from which the NAS has started
+	# shellcheck disable=SC2154 # FLAG_a is in layout.conf
+	! strange "$1" || dd if=/dev/zero of="/dev/$1" bs=4096 seek=$(((AREA_LBA + FLAG_a) / 8)) count=$(((PROBE - FLAG_a) / 8)) conv=notrunc,fsync 2> /dev/null
 	$lib/settings take "$1" # whoever had it before, it is ours now
+	! strange "$1" || dd if=/dev/zero of="/dev/$1" bs=4096 seek=$((AREA_LBA / 8)) count=1 conv=notrunc,fsync 2> /dev/null
 	$lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
 }
 
@@ -1340,6 +1354,10 @@ adopt() {
 	pair_separate
 	[ ! -e $run/settings.merged ] || $lib/settings folders
 	list=$({ halves "$uuid"; [ -z "$uuid2" ] || halves "$uuid2"; } | sed 's/[0-9]*$//' | sort -u)
+	# Its files are wanted, not its system: how often that was changed says nothing about ours, see "ahead" in boot-ctl
+	for d in $list; do
+		! strange "$d" || dd if=/dev/zero of="/dev/$d" bs=4096 seek=$(((AREA_LBA + CHANGES) / 8)) count=1 conv=notrunc,fsync 2> /dev/null
+	done
 	$lib/settings take $list
 	for d in $list; do forget_failed "$d"; done
 	say_failed
