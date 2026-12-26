@@ -634,11 +634,18 @@ pub fn is_it(s: &Stat, noted: &[u8]) -> bool {
     s.id() != 0 && s.id().to_string().as_bytes() == noted
 }
 
-/// Nothing has no mark
-/// Nothing has no mark. Without a time of birth nobody can know that it is still the same one, so then no two answers are alike
+/// Which folder this is, and which version of a file is there: nothing more if there is none. Without a time of birth nobody can know
+/// that it is still the same one, so then no two answers are alike
 fn mark_of(d: &Dir, name: &[u8]) -> Vec<u8> {
     static ANOTHER: AtomicUsize = AtomicUsize::new(0);
-    d.stat(name).map_or(vec![], |s| if s.id() != 0 { s.mark() } else { [s.mark(), ANOTHER.fetch_add(1, Relaxed).to_be_bytes().to_vec()].concat() })
+    let mut m = stat_open(d).map_or(0, |s| s.id()).to_be_bytes().to_vec();
+    if let Ok(s) = d.stat(name) {
+        m.extend(s.mark());
+        if s.id() == 0 {
+            m.extend(ANOTHER.fetch_add(1, Relaxed).to_be_bytes());
+        }
+    }
+    m
 }
 
 /// Damaged means closed, as for the kernel
@@ -1790,6 +1797,11 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
 fn finish(root: &Dir, path: &[u8], a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let f = &t.file().ok_or(DAMAGED)?;
     let d = root.dir(split(path).0)?;
+    // Another folder can have this name by now, and other people can open that one
+    let now = stat_open(&d)?.id().to_be_bytes();
+    if a.names.first().is_some_and(|m| !m.is_empty() && !m.starts_with(&now)) {
+        return Err(GONE.into());
+    }
     // Before it has a name: else a power cut or a disk that refuses could leave half a file that looks like a whole one.
     // `sync_all` and nothing less: it also empties the cache of the disk, which the journal does too late with a mirror
     f.sync_all()?;

@@ -227,7 +227,8 @@ The body is the file, any size (up to 15 digits), with `Content-Length`. Everyth
 Any other `how` is `400`. Only a file is replaced: `400` if there is a folder, or for the recycle bin.
 
 Answer: `{"ok":true,"name":"the name it has now"}`, **only after `fsync` of the file and its folder**: somebody may delete the original next.
-`400` with a sentence: no right, no space, the disk refuses. After an answer that comes before the whole body was read, the server
+`400` with a sentence: no right, no space, the disk refuses. The right to change the folder is asked for again when the file is complete. If the folder
+was moved or renamed until then, the file is not stored, also if there is another folder with its name. After an answer that comes before the whole body was read, the server
 reads on for up to 5 s, so that the browser sees the reason, and closes the connection. The file has no name until it is complete, so a
 connection that is cut leaves nothing behind. The page sends one file after the other and asks `check` before. An upload counts as use of
 the session, so that a long film does not end it.
