@@ -7853,10 +7853,11 @@ def swapped(s):
     number = lambda: n.sh(f"cat /sys/block/{name()}/diskseq")
     was, before = number(), new.digest(AREA_END)
     # It has to wait, and meanwhile the disk is another one (here: the same one, put in again, which gets a new number)
-    n.sh("(flock /run/feather/disks.lock sleep 12; :) > /dev/null 2>&1 < /dev/null &")
+    # Replace waits 20 s at most, and whoever deals with the disk that went and came is in front of it. So it is held no longer than needed
+    n.sh("flock /run/feather/disks.lock true; (flock /run/feather/disks.lock sh -c 'while [ ! -e /run/swapped ]; do sleep 0.2; done') > /dev/null 2>&1 < /dev/null &")
     n.sh(f"(/usr/lib/feather/disks replace sdb:{was}; echo $?) > /tmp/said 2>&1 < /dev/null &")
     time.sleep(1)
-    n.sh("echo 1 > /sys/block/sdb/device/delete; sleep 2; " + RESCAN)
+    n.sh("echo 1 > /sys/block/sdb/device/delete; sleep 2; " + RESCAN + "; touch /run/swapped")
     check(n.wait(lambda: "Nothing was erased" in n.sh("cat /tmp/said"), 90, 1), f"it went on: {n.sh('cat /tmp/said')}")
     check(n.wait(lambda: len(n.sh("ls /sys/block | grep '^sd'").split()) == 2, 60, 1) and number() != was and s.status()["action"] == "idle" and new.digest(AREA_END) == before, "it was written")
 
@@ -9836,7 +9837,9 @@ def moving(s):
     note("Straight at a PC, cable out for 3 s: then away for", f"{gap:.0f} s")
     check(gap < 5, f"away for {gap:.0f} s after the cable was out for a moment")
     note("From the PC back to that router", arrives(n, *other, replug(n, [router])))
-    check(not near.who_has(*pc), "169.254.100.100 is still there although a router has given an address")
+    # The address of the router was there all the time, as its lease still ran. The one for a PC goes when the router has answered, and "network plugged"
+    # gives it 4 s before it begins anew
+    check(n.wait(lambda: not near.who_has(*pc), 20, 1), "169.254.100.100 is still there although a router has given an address")
     note("Back into the first network", arrives(n, *home, replug(n, [], qemu=True)))
     check(not near.who_has(*other), "the address of the second network is still there")
     check(n.reachable(60), "no login after all the moves")
