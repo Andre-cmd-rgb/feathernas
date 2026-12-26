@@ -128,6 +128,8 @@ pub enum Cmd {
     UpdatesUndo,
     /// Same as the button on the front
     UsbCopy,
+    /// Ends the copy of what somebody has chosen on a stick
+    UsbStop,
     /// When a stick is copied: one of `settings::USB`
     UsbWhen { when: String },
     PowerRestart,
@@ -258,6 +260,7 @@ impl Cmd {
             ["updates", "install"] => Cmd::UpdatesInstall,
             ["updates", "undo"] => Cmd::UpdatesUndo,
             ["usb", "copy"] => Cmd::UsbCopy,
+            ["usb", "stop"] => Cmd::UsbStop,
             ["usb", "when", when] if USB.contains(when) => Cmd::UsbWhen { when: when.to_string() },
             ["power", "restart"] => Cmd::PowerRestart,
             ["power", "off"] => Cmd::PowerOff,
@@ -330,6 +333,7 @@ impl Cmd {
             Cmd::UpdatesInstall => own(&["updates", "install"]),
             Cmd::UpdatesUndo => own(&["updates", "undo"]),
             Cmd::UsbCopy => own(&["usb", "copy"]),
+            Cmd::UsbStop => own(&["usb", "stop"]),
             Cmd::UsbWhen { when } => own(&["usb", "when", when]),
             Cmd::PowerRestart => own(&["power", "restart"]),
             Cmd::PowerOff => own(&["power", "off"]),
@@ -428,6 +432,7 @@ mod tests {
             "share|empty-bin|x|sure",
             "updates|undo",
             "usb|copy",
+            "usb|stop",
             "usb|when|plugged",
             "usb|when|button",
             "disks|speed|sda",
@@ -463,7 +468,7 @@ mod tests {
             "share|rename|global|x", "user|add|root", "user|add|-a", "user|add|anna|secret", "user|add|anna|../x=read",
             "user|access|anna|x=read|X=write", "power", "power|off|now", "rescue-once|x",
             "--root|/tmp|share|remove|x", "admin|reset", "admin|code", "admin|setup", "admin|setup|root", "listen",
-            "status|publish", "usb", "usb|plugged", "usb|when", "usb|when|x", "usb|when|never", "usb|when|button|x", "look", "look|", "look|purple", "look|Sunset", "look|../admin", "look|sunset|midnight", "name|NAS", "name|a;b", "network|fixed|1.2.3.4/24|-|-", "network|fixed",
+            "status|publish", "usb", "usb|plugged", "usb|stop|x", "usb|when", "usb|when|x", "usb|when|never", "usb|when|button|x", "look", "look|", "look|purple", "look|Sunset", "look|../admin", "look|sunset|midnight", "name|NAS", "name|a;b", "network|fixed|1.2.3.4/24|-|-", "network|fixed",
             "disks|plan|safe", "disks|plan|safe|sda|sda", "disks|plan|safe|sda|sdb|sdc", "disks|plan|x|sda",
             "disks|plan|safe|sda1", "disks|plan|safe|../sda", "disks|create", "disks|create|x|ERASE",
             "disks|plan|safe|sda", "disks|plan|single|sda|sdb", "disks|adopt", "disks|adopt|--erase", "disks|adopt|a b",

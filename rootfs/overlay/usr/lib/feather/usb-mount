@@ -12,7 +12,7 @@ is_open() { grep -q "^[^ ]* $1 " /proc/mounts; } # "mountpoint" says no as well 
 case ${1:-} in
 open)
 	part=$2 in=$3 first='' at=$3/$2
-	mkdir -p -m 700 "$in" # what is on a stick is private, also for the other programs of the NAS
+	mkdir -p "$in" && chmod 700 "$in" # what is on a stick is private, also for the other programs of the NAS
 	exec 8> "$run/usb-mount-$part.lock"
 	i=0
 	until flock -n 8; do # somebody else is at it, and may never come to an end

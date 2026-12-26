@@ -42,6 +42,8 @@ pub struct Stat {
     pub changed: (i64, u32),
     /// When it was made. Nobody can change that, and it stays with it wherever it goes on its disk
     pub born: (i64, u32),
+    /// What it really takes on the disk, in bytes
+    pub taken: u64,
 }
 
 impl Stat {
@@ -91,6 +93,7 @@ fn stat(dir: RawFd, name: &CStr, flags: i32) -> io::Result<Stat> {
         time: (s.stx_mtime.tv_sec, s.stx_mtime.tv_nsec),
         changed: (s.stx_ctime.tv_sec, s.stx_ctime.tv_nsec),
         born: if s.stx_mask & libc::STATX_BTIME == 0 { (0, 0) } else { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) },
+        taken: s.stx_blocks * 512,
     })
 }
 
@@ -329,6 +332,14 @@ impl Access {
     }
 }
 
+/// The marks that Windows has put on a file or folder of NTFS. Nothing on other file systems
+pub fn windows_marks(f: &impl AsRawFd) -> Option<u32> {
+    let mut b = [0u8; 4];
+    // SAFETY: the name ends with a zero byte, pointer and length describe `b`.
+    let n = unsafe { libc::fgetxattr(f.as_raw_fd(), c"system.ntfs_attrib".as_ptr(), b.as_mut_ptr().cast(), b.len()) };
+    (n == 4).then(|| u32::from_ne_bytes(b))
+}
+
 /// Sends part of a file without copying it through our memory. Returns how much, 0 at the end of the file.
 pub fn send_file(to: &impl AsRawFd, from: &File, at: &mut u64, most: u64) -> io::Result<u64> {
     let mut place = *at as libc::off_t;
@@ -453,6 +464,28 @@ pub fn is_over(s: &UnixStream) -> bool {
     unsafe { libc::recv(s.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) == 0 }
 }
 
+/// Waits until somebody connects. False: nobody did
+pub fn somebody_comes(l: &impl AsRawFd, limit: std::time::Duration) -> bool {
+    let mut p = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    unsafe { libc::poll(&mut p, 1, limit.as_millis() as libc::c_int) > 0 }
+}
+
+/// Whoever reads what this program prints hears that it was all
+pub fn close_the_output(null: &File) {
+    // SAFETY: both descriptors are open.
+    unsafe { libc::dup2(null.as_raw_fd(), 1) };
+}
+
+/// Ends a program that was started in a process group of its own, and everything that it has started
+pub fn kill_group(leader: u32) {
+    // 0 would mean ourselves, and 1 everybody
+    if leader > 1 {
+        // SAFETY: no pointers.
+        unsafe { libc::kill(-(leader as libc::pid_t), libc::SIGKILL) };
+    }
+}
+
 /// Something has arrived, or the other side is gone
 pub fn has_news(s: &UnixStream) -> bool {
     let mut b = [0u8];
@@ -497,9 +530,17 @@ pub struct Limits {
 /// Started as root to open a port or a socket: becomes another user, for good. `also` is a group that it gets as well,
 /// if the system has it. Not started as root, only the limits are set.
 pub fn become_user(root: &Path, user: &str, also: &str, limits: &Limits) -> Result<(), String> {
+    become_number(user, number(root, user), id(root, "etc/group", also).filter(|g| *g != 0), limits)
+}
+
+type Numbers = (Option<u32>, Option<u32>);
+
+fn number(root: &Path, user: &str) -> Numbers {
+    (id(root, "etc/passwd", user), id(root, "etc/group", user))
+}
+
+fn become_number(user: &str, ids: Numbers, more: Option<u32>, limits: &Limits) -> Result<(), String> {
     let fail = |what: &str| format!("{what}: {}", io::Error::last_os_error());
-    let ids = (id(root, "etc/passwd", user), id(root, "etc/group", user));
-    let more = id(root, "etc/group", also).filter(|g| *g != 0);
     let set = |what, most: Option<u32>| {
         if let Some(n) = most {
             let l = libc::rlimit { rlim_cur: n.into(), rlim_max: n.into() };
@@ -572,9 +613,41 @@ pub fn become_user_who_marks(root: &Path, user: &str, also: &str) -> Result<(), 
     filter(&MARKS_ONLY, false, false).map_err(|e| format!("no seccomp: {e}"))
 }
 
+/// For the program that shows what is on a USB stick: from here on it sees nothing but what is in `place`, is this user, and keeps one right of
+/// root, to read what belongs to other accounts there. Returns the open folder `place`. Not started as root, only the limits are set
+pub fn become_user_on_a_stick(root: &Path, user: &str, place: &Path, limits: &Limits) -> Result<Dir, String> {
+    const CAP_DAC_READ_SEARCH: u32 = 2;
+    let fail = |what: &str| format!("{what}: {}", io::Error::last_os_error());
+    let top = Dir::top(place).map_err(|e| format!("cannot open the stick: {e}"))?;
+    let ids = number(root, user);
+    let was_root = my_uid() == 0;
+    if was_root {
+        // SAFETY: plain system calls, both texts end with a zero byte.
+        let shut = unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) == 0 && libc::fchdir(top.as_raw_fd()) == 0 && libc::chroot(c".".as_ptr()) == 0 && libc::chdir(c"/".as_ptr()) == 0 };
+        if !shut {
+            return Err(fail("cannot shut itself in"));
+        }
+    }
+    become_number(user, ids, None, limits)?;
+    if was_root {
+        let head = [0x2008_0522u32, 0];
+        let mine = [1 << CAP_DAC_READ_SEARCH, 1 << CAP_DAC_READ_SEARCH, 0u32, 0, 0, 0];
+        // SAFETY: both pointers are to what this version of the call expects.
+        if unsafe { libc::syscall(libc::SYS_capset, head.as_ptr(), mine.as_ptr()) } != 0 {
+            return Err(fail("cannot keep the right to read"));
+        }
+    }
+    Ok(top)
+}
+
 /// From here on the kernel refuses these calls, for this program and all of its threads.
 pub fn refuse_the_rest() -> io::Result<()> {
     filter(&REFUSED, true, false)
+}
+
+/// The same for the program of a USB stick. Its one right would also open files by their number, wherever they are
+pub fn refuse_the_rest_on_a_stick() -> io::Result<()> {
+    filter(&[&REFUSED[..], &[libc::SYS_open_by_handle_at, libc::SYS_name_to_handle_at, libc::SYS_setns, libc::SYS_kill]].concat(), true, false)
 }
 
 /// `refuse`: these calls and no others. Else only these. `network`, together with `refuse`: only sockets of the usual kinds, nothing that

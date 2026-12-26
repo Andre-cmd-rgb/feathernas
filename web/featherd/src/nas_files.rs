@@ -1,17 +1,17 @@
 //! The files of a real NAS. This program cannot open any of them. It asks the file helper, `feather-ctl files`, for each
 //! single thing and gets an open file, a list or a result. See `common/src/files.rs`.
 
-use crate::files::{Arriving, Content, Delete, Done, Entry, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE, OLD_PAGE, ONLY_ALL};
+use crate::files::{Arriving, Content, Delete, Done, Entry, Far, How, Name, Opened, Report, Rights, Spot, Store, Sum, Visit, NO_CHANGE, OLD_PAGE, ONLY_ALL};
 use crate::undo::{Moves, Portion};
-use feather_common::files::{how, Ask, Found, Say, Talk, Word, CHANGED, GONE, OWN_RULES, SOCKET, TAKEN};
+use feather_common::files::{how, Ask, Found, Say, Stick, Talk, Word, CHANGED, GONE, OWN_RULES, SOCKET, STICKS, TAKEN};
 use feather_common::json::Json;
 use feather_common::kernel::stat_open;
 use feather_common::rules::{self, Folder, People};
-use feather_common::shares::{inside_data, Access, Level};
+use feather_common::shares::{inside_data, Access, Level, BIN};
 use feather_common::util::{hex, read_small};
 use feather_common::{log, Res};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +19,13 @@ use std::time::Duration;
 /// Disks that sleep need some seconds to wake up, one after the other
 const SILENT: Duration = Duration::from_secs(90);
 const AWAY: &str = "The files are not available right now. Restart the NAS if this stays.";
+/// The same for a USB stick, which does not sleep. A damaged one can be silent for ever
+const SILENT_STICK: Duration = Duration::from_secs(40);
+/// Until a stick is open, or a copy from it has begun. A little longer than `feather-ctl` tries it
+const OPENING: Duration = Duration::from_secs(100);
+const NO_STICK: &str = "The USB stick does not answer. Pull it out and plug it in again.";
+/// So many folders of a stick are looked at in one go
+const SOME: usize = 500;
 const STOPPED: &str = "Stopped.";
 
 pub struct NasFiles {
@@ -83,10 +90,42 @@ impl NasFiles {
         NasFiles { root: root.into() }
     }
 
+    /// Opens a USB stick or begins to copy from one, see `Word::Stick` and `Word::Pick`
+    fn ask_sticks(&self, a: &Ask) -> Res<()> {
+        let talk = || -> io::Result<Say> {
+            let mut t = Talk::new(UnixStream::connect(self.root.join(STICKS))?, OPENING)?;
+            t.ask(a, None)?;
+            t.said()
+        };
+        match talk() {
+            Ok(Say::Yes(_)) => Ok(()),
+            Ok(Say::No(m)) => Err(m.into()),
+            r => {
+                log!("featherd: feather-ctl does not answer about a USB stick: {:?}", r.err());
+                Err(NO_STICK.into())
+            }
+        }
+    }
+
+    /// Who reads this USB stick. If nobody does, somebody begins to
+    fn stick(&self, share: &str) -> Res<Talk> {
+        let stick = Stick::parse(share.as_bytes()).ok_or(GONE)?;
+        let talk = || UnixStream::connect(self.root.join(stick.socket())).and_then(|s| Talk::new(s, SILENT_STICK));
+        talk().or_else(|_| {
+            self.ask_sticks(&question(Word::Stick, &Spot::new(share, b"")))?;
+            talk().map_err(|_| NO_STICK.into())
+        })
+    }
+
     /// One question. `each` gets the pieces of the answer until it returns false.
     fn ask(&self, a: &Ask, file: Option<&File>, each: Each) -> Res<Vec<u8>> {
+        let share = std::str::from_utf8(&a.share).ok().filter(|_| Stick::is(&a.share));
         let mut talk = || -> io::Result<Res<Vec<u8>>> {
-            let mut t = Talk::new(UnixStream::connect(self.root.join(SOCKET))?, SILENT)?;
+            let mut t = match share.map(|s| self.stick(s)) {
+                None => Talk::new(UnixStream::connect(self.root.join(SOCKET))?, SILENT)?,
+                Some(Ok(t)) => t,
+                Some(Err(m)) => return Ok(Err(m)),
+            };
             t.ask(a, file)?;
             loop {
                 match t.said()? {
@@ -102,8 +141,8 @@ impl NasFiles {
             }
         };
         talk().unwrap_or_else(|e| {
-            log!("featherd: feather-ctl files does not answer: {e}");
-            Err(AWAY.into())
+            log!("featherd: feather-ctl {} does not answer: {e}", share.unwrap_or("files"));
+            Err(if share.is_some() { NO_STICK } else { AWAY }.into())
         })
     }
 
@@ -150,6 +189,10 @@ impl NasFiles {
 
     fn known(&self, share: &str) -> Known {
         let state = self.state();
+        if Stick::parse(share.as_bytes()).is_some() {
+            // Nobody has any rights there, so only the owner sees it, see `Known::level`
+            return Known { owner: state.get("owner").as_str().unwrap_or("").to_string(), share: Some(vec![]), people: vec![], can_rules: false };
+        }
         let of = |s: &Json| -> Access {
             let Json::Obj(o) = s.get("access") else { return vec![] };
             o.iter().map(|(u, l)| (u.clone(), l.as_str().and_then(Level::parse).unwrap_or(Level::None))).collect()
@@ -238,8 +281,18 @@ impl NasFiles {
         Ok((Portion { share: p.share.clone(), now: p.now.clone(), before: first.name, names }, !first.dir))
     }
 
-    fn space(&self, at: &Spot) -> Option<(u64, u64)> {
+    /// Whether one of these is a folder that is there already, and has a part that this person may not change
+    fn any_closed(&self, me: &str, at: &Spot, names: Vec<Name>, k: &Known, tell: &mut dyn FnMut(u64) -> bool) -> Res<bool> {
+        // At the top, these two get another name in any case
+        let own = |n: &Name| at.path.is_empty() && [BIN, "lost+found"].iter().any(|o| n.eq_ignore_ascii_case(o.as_bytes()));
+        let names: Vec<Name> = names.into_iter().filter(|n| !own(n)).collect();
+        Ok(!names.is_empty() && self.rules_inside(me, at, &names, k, tell)?.iter().any(|o| o.1 != Level::Write))
+    }
 
+    fn space(&self, at: &Spot) -> Option<(u64, u64)> {
+        if at.is_stick() {
+            return None;
+        }
         let b = self.simple(&question(Word::Free, at)).ok()?;
         let (free, room) = b.split_at_checked(8)?;
         Some((u64::from_be_bytes(free.try_into().ok()?), u64::from_be_bytes(room.try_into().ok()?)))
@@ -400,6 +453,11 @@ impl Store for NasFiles {
     }
 
     fn open(&self, at: &Spot) -> Res<Opened> {
+        if at.is_stick() {
+            let (mut all, mark) = self.found(&question(Word::Open, at))?;
+            let entry = entry(all.pop().ok_or(NO_STICK)?);
+            return Ok(Opened { tag: hex(&mark), entry, content: Content::Far(Box::new(FromStick::new(self, at.clone(), Some(mark)))) });
+        }
         let mut got = None;
         let mark = self.ask(&question(Word::Open, at), None, &mut |t, s| {
             if let (Say::Entry(f), Some(file)) = (s, t.file()) {
@@ -424,6 +482,20 @@ impl Store for NasFiles {
             };
             let e = entry(f);
             let below: Vec<Name> = e.name.split(|b| *b == b'/').filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect();
+            if at.is_stick() && !e.dir {
+                let file = Spot { share: at.share.clone(), path: at.path.iter().chain(&below).cloned().collect() };
+                let mut from = FromStick::new(self, file, None);
+                // One that cannot be read is no reason to end all the others
+                let done = match from.begin(0) {
+                    Ok(()) => visit(&below, &e, Some(Content::Far(Box::new(from)))),
+                    Err(why) => {
+                        missing.push((e.name, why.into_owned()));
+                        Ok(())
+                    }
+                };
+                bad = done.and_then(|()| t.next()).err();
+                return bad.is_none();
+            }
             let content = if e.dir { None } else { t.file().and_then(|f| Some((stat_open(&f).ok()?, f))).map(|(s, f)| Content::File(f, s.mark())) };
             let file = content.is_some();
             let done = if file || e.dir { visit(&below, &e, content) } else { Err(io::ErrorKind::InvalidData.into()) };
@@ -457,6 +529,89 @@ impl Store for NasFiles {
             return Err(if seen.is_empty() { OLD_PAGE } else { CHANGED }.into());
         }
         Ok(Box::new(Arrives { files: self, at: at.clone(), who: self.known(&at.share).number(me), old, file: file.ok_or(AWAY)? }))
+    }
+
+    fn pick(&self, me: &str, from: &Spot, names: &[Name], into: &Spot, both: bool, tell: &mut dyn FnMut(u64) -> bool) -> Res<()> {
+        // A folder that is there already gets what is in the one of the stick, on every level
+        let k = self.known(&into.share);
+        let mut closed = Ok(false);
+        if !names.is_empty() {
+            closed = self.any_closed(me, into, names.to_vec(), &k, tell);
+        } else if k.can_rules {
+            let mut some = vec![];
+            let r = self.list(from, &mut |e| {
+                if e.dir {
+                    some.push(e.name.clone());
+                }
+                if some.len() == SOME {
+                    closed = self.any_closed(me, into, std::mem::take(&mut some), &k, tell);
+                }
+                matches!(closed, Ok(false))
+            });
+            if matches!(closed, Ok(false)) {
+                closed = r.and_then(|()| self.any_closed(me, into, some, &k, tell));
+            }
+        }
+        if closed? {
+            return Err("Nothing was copied, because you can only open a part of the folder there. Change who can use it first.".into());
+        }
+        let names = [into.share.clone().into_bytes(), into.inside()].into_iter().chain(names.iter().cloned()).collect();
+        self.ask_sticks(&Ask { flag: both as u8, names, ..question(Word::Pick, from) })
+    }
+}
+
+/// A file on a USB stick. Nobody gives us the open file, so its content comes over a connection
+struct FromStick {
+    files: NasFiles,
+    at: Spot,
+    /// From the moment when we were told how large it is
+    mark: Option<Vec<u8>>,
+    talk: Option<Talk>,
+}
+
+impl FromStick {
+    fn new(files: &NasFiles, at: Spot, mark: Option<Vec<u8>>) -> FromStick {
+        FromStick { files: NasFiles::new(&files.root), at, mark, talk: None }
+    }
+
+    fn begin(&mut self, from: u64) -> Res<()> {
+        let mut t = self.files.stick(&self.at.share)?;
+        let silent = |e: io::Error| {
+            log!("featherd: a USB stick does not answer: {e}");
+            NO_STICK
+        };
+        t.ask(&Ask { number: from, ..question(Word::Read, &self.at) }, None).map_err(silent)?;
+        loop {
+            match t.said().map_err(silent)? {
+                Say::Yes(mark) if self.mark.as_ref().is_none_or(|m| *m == mark) => break,
+                Say::Yes(_) => return Err(GONE.into()),
+                Say::No(why) => return Err(why.into()),
+                _ => {}
+            }
+        }
+        self.talk = Some(t);
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for FromStick {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a file on a USB stick")
+    }
+}
+
+impl Read for FromStick {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        self.talk.as_mut().map_or(Ok(0), |t| t.read(to))
+    }
+}
+
+impl Far for FromStick {
+    fn at(&mut self, from: u64) -> io::Result<()> {
+        self.begin(from).map_err(|why| {
+            log!("featherd: a file on a USB stick cannot be sent: {why}");
+            io::Error::other(why)
+        })
     }
 }
 

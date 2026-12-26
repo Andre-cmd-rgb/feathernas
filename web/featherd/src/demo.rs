@@ -1,7 +1,7 @@
 //! Made-up data for `--demo` and for tests. Everything is invented and lives in memory. The rules for
 //! names, folders and access are the real ones. Not part of the program for the NAS.
 
-use crate::demo_files::DemoFiles;
+use crate::demo_files::{DemoFiles, STICK};
 use crate::past::{Past, STEP};
 use feather_common::cmd::{secret_lines, Cmd, Mode, Vpn};
 use feather_common::conf::Conf;
@@ -52,6 +52,8 @@ struct Inner {
     host: String,
     look: String,
     usb: String,
+    /// One is plugged in
+    stick: bool,
     net: Net,
     /// `mirror`, `stripe`, `separate`, `single`, or empty before the setup
     mode: &'static str,
@@ -191,6 +193,7 @@ impl Demo {
                 host: if fresh { "feathernas" } else { "nas" }.into(),
                 look: settings::LOOK.into(),
                 usb: settings::USB[0].into(),
+                stick: kind.is_empty(),
                 net: Net::Auto,
                 mode: if fresh { "" } else { "mirror" },
                 plan: None,
@@ -206,10 +209,25 @@ impl Demo {
                 rev: 1,
         }));
         let see = inner.clone();
-        let files = DemoFiles::new(move || {
+        let mut files = DemoFiles::new(move || {
             let i = see.lock().unwrap();
             let all = shares::list(&i.conf, &i.users).into_iter();
-            all.map(|s| (i.bins.contains(&s.name), s)).map(|(bin, s)| (s.name, s.path, s.access, bin)).collect()
+            // Only the owner sees what is on a stick
+            let owner = i.login.as_ref().and_then(|l| Some((l.split_once(':')?.0.to_string(), Level::Read)));
+            let stick = i.stick.then(|| (STICK.2.to_string(), STICK.2.to_string(), owner.into_iter().collect(), false));
+            all.map(|s| (i.bins.contains(&s.name), s)).map(|(bin, s)| (s.name, s.path, s.access, bin)).chain(stick).collect()
+        });
+        let begin = inner.clone();
+        files.job = Box::new(move |said| {
+            let mut i = begin.lock().unwrap();
+            if let Some(w) = i.work.as_ref().filter(|w| !w.done && w.start.elapsed() < w.takes) {
+                return Err(format!("The NAS is still busy: {}. Try again when it is done.", w.text).into());
+            }
+            if let Some(said) = said {
+                let takes = Duration::from_secs(8);
+                i.work = Some(Work { name: "pick", text: "Copying from HOLIDAYS", start: Instant::now(), takes, percent: true, said, result: Json::Null, after: |_| (), done: false });
+            }
+            Ok(())
         });
         Demo { start: Instant::now(), inner, files, loads: crate::demo_downloads::DemoLoads::new(kind) }
     }
@@ -443,7 +461,11 @@ impl Demo {
                 "users": Json::Arr(i.users.iter().map(Json::str).collect()),
                 "shares": Json::Arr(list.collect()),
             },
-            "disks": Json::Arr(vec![disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)]),
+            "disks": Json::Arr([disk(1, 28_114, 23, if i.trouble { 8 } else { 0 }), disk(2, 19_320, 22, 0)].into_iter().chain(i.stick.then(|| obj! {
+                "dev": Json::str(STICK.0), "seq": Json::str(STICK.1), "bytes": Json::num(64_023_257_088u64),
+                "model": Json::str("DataTraveler 3.0"), "bay": Json::Null, "usb": Json::Bool(true),
+                "parts": Json::Arr(vec![Json::Arr(vec![Json::str("sdc1"), Json::num(64_022_208_512u64)])]), "health": Json::Null,
+            })).collect()),
             "left": Json::num(1),
             "scan": Self::scan(&i),
             "update": obj! {
@@ -634,6 +656,12 @@ impl Demo {
                 i, "usb", "Copying the USB stick", 9, true,
                 "Copied from HOLIDAYS: 214 files new, 3 changed. You can take it out.", Json::Null, |_| (),
             ),
+            Cmd::UsbStop => {
+                if let Some(w) = i.work.as_mut().filter(|w| w.name == "pick" && !w.done) {
+                    (w.takes, w.said) = (Duration::ZERO, format!("Stopped. {}", w.said));
+                }
+                ok
+            }
             Cmd::UpdatesCheck => work(i, "update-check", "Looking for updates", 2, false, "", Json::Null, |i| i.update = true),
             Cmd::UpdatesInstall => work(
                 i, "update", "Downloading and checking the update", 7, true,

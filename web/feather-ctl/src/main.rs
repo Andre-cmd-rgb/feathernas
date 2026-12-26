@@ -19,6 +19,10 @@ mod ops;
 mod pty;
 #[cfg(unix)]
 mod serve;
+#[cfg(target_os = "linux")]
+mod stick;
+#[cfg(target_os = "linux")]
+mod sticks;
 #[cfg(test)]
 mod tests;
 mod torrents;
@@ -65,7 +69,8 @@ System
   network auto | fixed ADDRESS/PREFIX ROUTER DNS | keep       - stands for none
   updates check|install|undo
   usb copy                               brings what is new on the USB sticks to the NAS
-  usb when plugged|button                when a stick is copied. The button always works
+  usb when button|plugged                when a stick is copied. The button always works
+  usb stop                               ends the copy of what somebody has chosen on a stick
 Downloads (torrents)
   torrents on|off
   torrents set share=NAME path=PATH speed=KB up=KB after=none|fair|long
@@ -85,7 +90,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|end, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), stick PLACE ID (shows the page what is on it), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|end, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -107,6 +112,8 @@ fn main() -> ExitCode {
         ["serve"] => serve::run(&env),
         #[cfg(target_os = "linux")]
         ["files"] => files::run(&env),
+        #[cfg(target_os = "linux")]
+        ["stick", place, id] => stick::run(&env, place, id),
         #[cfg(target_os = "linux")]
         ["marks"] => marks::serve(&env.root, feather_common::shares::FILE_OWNER, files::HELPER_GROUP),
         #[cfg(target_os = "linux")]
