@@ -11409,8 +11409,8 @@ def picked(n, b, place, names, into, how="both", between=None, seconds=600):
 
 
 def tree_of(n, at):
-    """path -> sum, for all files in a folder of the NAS"""
-    return {x[68:]: x[:64] for x in n.sh(f"cd '{at}' && find . -type f -exec sha256sum {{}} +", seconds=600).splitlines()}
+    """./path -> sum, for all files in a folder of the NAS"""
+    return {x[66:]: x[:64] for x in n.sh(f"cd '{at}' && find . -type f -exec sha256sum {{}} +", seconds=600).splitlines()}
 
 
 def tree_here(folder, *only):
@@ -11435,6 +11435,9 @@ def usb_pick(s):
     rnd_file(f"{flat}/notiz.txt", 1234, 8)
     rnd_file(f"{flat}/Größe und ein langer Name.bin", 2 << 20, 11)
     sticks = {k: stick_image(n, "pick" + k, flat if k == "ntfs" else d, k) for k in ("vfat", "exfat", "ntfs")}
+    # Windows allows 255 characters, the NAS 255 bytes
+    long = "写" * 100 + ".txt"
+    subprocess.run(["ntfscp", sticks["ntfs"], f"{flat}/notiz.txt", long], check=True, capture_output=True)
     # On ext4 everything belongs to somebody, and nobody else may read it
     for top, dirs, files in os.walk(d):
         for x in dirs + files:
@@ -11449,7 +11452,7 @@ def usb_pick(s):
         check(not usb_open(n) and opened() == was and usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data"), f"{kind}: something was done by itself: {usb_open(n)}")
         # Looking around
         last, rows = file_page(b, "list", place)
-        check(last.get("ok") and rows[0]["can"] == "read" and {x[1] for x in rows[1:]} == set(os.listdir(here)), f"{kind}: {last} {rows}")
+        check(last.get("ok") and rows[0]["can"] == "read" and {x[1] for x in rows[1:]} == set(os.listdir(here)) | ({long} if kind == "ntfs" else set()), f"{kind}: {last} {rows}")
         mount = usb_open(n)
         check(len(mount) == 1 and mount[0].split()[3].startswith("ro,nosuid,nodev,noexec"), f"{kind}: {mount}")
         check(file_got(b, "get", place, "notiz.txt") == open(f"{here}/notiz.txt", "rb").read(), f"{kind}: a download is not the file")
@@ -11458,6 +11461,12 @@ def usb_pick(s):
             with zipfile.ZipFile(io.BytesIO(file_got(b, "get", place, "DCIM"))) as z:
                 got = {x: hashlib.sha256(z.read(x)).hexdigest() for x in z.namelist() if not x.endswith("/")}
             check(got == tree_here(d, "DCIM"), f"{kind}: a folder as a zip: {sorted(got)}")
+        else:
+            check(file_got(b, "get", place, long) == open(f"{here}/notiz.txt", "rb").read(), "a long name: a download is not the file")
+            with zipfile.ZipFile(io.BytesIO(file_got(b, "get", place))) as z:
+                check({x.split("/")[-1] for x in z.namelist() if not x.endswith("/")} == {long, *os.listdir(flat)}, f"a long name: a zip of everything: {z.namelist()}")
+            last, _ = file_page(b, "count", place)
+            check((last.get("files"), last.get("folders")) == (3, 0), f"a long name: how much is on it: {last}")
         # It is only read
         for word, name, more in (("new", "x", {}), ("name", "notiz.txt", {"to": "x"}), ("del", "notiz.txt", {"how": "gone", "id": "ab" * 16}), ("del", "notiz.txt", {"how": "bin", "id": "ab" * 16})):
             last, _ = file_page(b, word, place, name, **more)
@@ -11470,6 +11479,11 @@ def usb_pick(s):
         check({k[2:]: v for k, v in tree_of(n, f"/srv/data/Photos/{kind}").items()} == want, f"{kind}: not the same files: {tree_of(n, f'/srv/data/Photos/{kind}')}")
         check(n.sh(f"stat -c '%U %a' /srv/data/Photos/{kind}/notiz.txt") == "feather-files 664", "owner and mode of a file")
         check(usb_told(n) is None and "USB copies" not in n.sh("ls /srv/data"), f"{kind}: it was copied a second time")
+        if kind == "ntfs":
+            last, _ = file_page(b, "check", "Photos/" + kind, long, "notiz.txt")
+            check(last.get("taken") == ["notiz.txt"], f"a long name: what is taken: {last}")
+            j, job = picked(n, b, place, [long, "Größe und ein langer Name.bin"], "Photos/" + kind)
+            check((j["files"], j["failed"], j["state"], job["state"]) == (1, 1, "doubt", "failed") and "(the name is too long)" in job["text"], f"a long name: {j} {job}")
         if kind != "ext4":
             n.pull_stick(at)
             check(sha(p) == before, f"{kind}: something was written to the stick")
@@ -11543,10 +11557,13 @@ def usb_pick_names(s):
     b.do("share", "add", "Photos", "robin=write")
     d = os.path.join(n.work, "evil").encode()
     os.makedirs(d)
-    names = [b"\xff\xfe name", b"line\nbreak.txt", b"CON", b"a:b?.txt", b"dot.", b" space ", b"-rf", b"quote\"'`$(reboot)", b"back\\slash", b"%2e%2e", b"<b>x</b>", b"\xe2\x80\xaegpj.exe", b"x" * 255, b"Upper.txt", b"upper.txt"]
+    names = [b"\xff\xfe name", b"line\nbreak.txt", b"CON", b"a:b?.txt", b"dot.", b" space ", b"-rf", b"quote\"'`$(reboot)", b"back\\slash", b"%2e%2e", b"<b>x<b>", b"\xe2\x80\xaegpj.exe", b"x" * 255, b"Upper.txt", b"upper.txt"]
     for name in names:
         with open(os.path.join(d, name), "wb") as f:
             f.write(name)
+    os.makedirs(os.path.join(d, b"Recycle bin"))
+    with open(os.path.join(d, b"Recycle bin", b"inside"), "wb") as f:
+        f.write(b"inside")
     odd = {b"link": "/etc/shadow", b"root": "/", b"up": "..", b"disk": "/srv/data"}
     for name, to in odd.items():
         os.symlink(to, os.path.join(d, name))
@@ -11558,7 +11575,7 @@ def usb_pick_names(s):
     at = n.plug_stick(stick_image(n, "evil", d.decode(), "ext4"))
     place = stick_place(n, b)
     last, rows = file_page(b, "list", place)
-    check(last.get("ok") and {x[1] for x in rows[1:]} == {os.fsdecode(x) for x in names}, f"the list: {last} {rows}")
+    check(last.get("ok") and {x[1] for x in rows[1:]} == {os.fsdecode(x) for x in names} | {"Recycle bin"}, f"the list: {last} {rows}")
     for name in names:
         check(file_got(b, "get", place, name) == name, f"{name}: a download is not the file")
     # Places that are none: out of the stick, another disk, another stick
@@ -11592,17 +11609,24 @@ def usb_pick_names(s):
     j, job = picked(n, b, place, [], "Photos/Evil")
     last, rows = file_page(b, "list", "Photos/Evil")
     got = {os.fsencode(x[1]) for x in rows[1:]}
-    check(got - {b"Upper.txt", b"upper.txt", b"Upper (2).txt", b"upper (2).txt"} == set(names) - {b"Upper.txt", b"upper.txt"} and len(got) == len(names), f"what has come: {got}")
-    check((j["files"], j["renamed"], j["skipped"], j["failed"], j["state"]) == (len(names), 1, left, 0, "done"), f"{j} {job}")
+    check(got - {b"Upper.txt", b"upper.txt", b"Upper (2).txt", b"upper (2).txt"} == {b"Recycle bin", *names} - {b"Upper.txt", b"upper.txt"} and len(got) == len(names) + 1, f"what has come: {got}")
+    check((j["files"], j["renamed"], j["skipped"], j["failed"], j["state"]) == (len(names) + 1, 1, left, 0, "done"), f"{j} {job}")
     for name in names[:-2]:
         check(file_got(b, "get", "Photos/Evil", name) == name, f"{name}: the copy is not the file")
     for name in odd:
         j, job = picked(n, b, place, [name], "Photos/Evil")
         check((j["files"], j["skipped"]) == (0, 1) and shadow not in n.sh("cat /srv/data/Photos/Evil/* 2>/dev/null; true"), f"{name}: {j} {job}")
+    # The real recycle bin of a shared folder is emptied some day, and the page hides it
+    check("Recycle bin" in n.sh("ls /srv/data/Photos"), "this shared folder has no recycle bin")
+    for how in ("skip", "both"):
+        j, job = picked(n, b, place, ["Recycle bin"], "Photos", how)
+        check((j["files"], j["renamed"], j["state"]) == (1, 1, "done"), f"a folder called Recycle bin, {how}: {j} {job}")
+    got = n.sh("cd /srv/data/Photos && find . -name inside | sort").splitlines()
+    check(got == ["./Evil/Recycle bin/inside", "./Recycle bin (2)/inside", "./Recycle bin (3)/inside"], f"a folder called Recycle bin: {got}")
     n.pull_stick(at)
 
 
-@test("A USB stick on the page: pulled out in the middle, the button, Cancel, no room, a restart and a power cut while a part of it is copied")
+@test("A USB stick on the page: pulled out in the middle, the button, Cancel, no room, a restart, a power cut and more while a part of it is copied")
 def usb_pick_ends(s):
     n = usb_nas(s, s.mirror(), "button")
     owner(n).do("share", "add", "Photos", "robin=write")
@@ -11710,6 +11734,33 @@ def usb_pick_ends(s):
         n.usb = []
         n.pull_stick("first0")
         check(sha(p) == before, "something was written to the stick")
+    if s.case("the service ends"):
+        b, at, place, into = fresh("Service")
+        check(file_page(b, "pick", place, "deep", into=into, how="both")[0].get("ok"), "not begun")
+        hold_pick(n, 0.2)
+        n.sh("kill -9 $(cat /etc/sv/ctl/supervise/pid)")
+        # Nobody could see or cancel it any more, so it ends as well
+        left = lambda: usb_open(n) or n.ssh("pgrep -f '^/usr/lib/feather/feather-tool pick'; ls /run/feather/pick.list 2>/dev/null").strip()
+        check(n.wait(lambda: not left(), 90), f"it goes on without the service: {left()}")
+        some = whole(into, "the service has ended")
+        check(0 < some < len(want) and n.wait(lambda: n.pic.last("usb") == "usb-off", 20), f"after the end of the service: {some} files, {n.pic.last('usb')}")
+        job = n.wait(lambda: (lambda j: j if j.get("state") != "run" else None)(b.ask("/api/live")[1].get("job") or {"state": "run"}), 30)
+        check(job and job["state"] == "failed" and "interrupted" in job["text"], f"what the page says: {job}")
+        j, job = picked(n, b, place, ["deep"], into, "skip")
+        check(job["state"] == "done" and whole(into, "the rest") == len(want) and j["there"] == some, f"the rest: {j} {job}")
+        n.pull_stick(at)
+    if s.case("messages of the kernel are lost"):
+        b, at, place, into = fresh("Lost")
+
+        def flood():
+            """More than its log can hold, while the one who reads it cannot"""
+            hold_pick(n, 0.1)
+            n.sh("p=$(pgrep -f '^/usr/lib/feather/feather-tool pick'); kill -STOP $p; x=$(head -c 900 /dev/zero | tr '\\0' x); i=0; "
+                 "while [ $i -lt 700 ]; do echo \"somebody else: $x\" > /dev/kmsg; i=$((i + 1)); done; kill -CONT $p", seconds=300)
+        j, job = picked(n, b, place, ["deep"], into, between=flood)
+        check((j["state"], job["state"]) == ("doubt", "failed") and "messages of the system were lost" in job["text"], f"nobody knows whether the stick is damaged, and it says {j} {job}")
+        check(whole(into, "lost messages") == len(want), "not everything was copied")
+        n.pull_stick(at)
 
 
 @test("A USB stick with 100,000 small files, and a copy over the network at the same time")

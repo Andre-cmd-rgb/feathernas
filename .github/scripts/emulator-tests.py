@@ -292,7 +292,7 @@ TESTS = {
     "usb_cuts": (900, "usb disks board web"),
     "usb_pick": (700, "usb disks board web files settings shares"),
     "usb_pick_names": (300, "usb disks board web files settings"),
-    "usb_pick_ends": (500, "usb disks board web files settings", 3),
+    "usb_pick_ends": (900, "usb disks board web files settings", 3),
     "usb_many": (2113, "usb disks board web shares"),
     "idle": (314, "disks watch board settings start network"),
     "idle_new": (502, "disks watch board settings start network"),
