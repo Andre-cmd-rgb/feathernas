@@ -2594,10 +2594,17 @@ def standing_still(s):
         """Their connections end at once, and nobody else's. If that does not work, the file server starts again, for everybody. The time
         alone does not show which of the two it was"""
         server = n.sh("pidof ksmbd.mountd")
-        said = n.sh(f"echo {PW}-new | {ctl} user passwd marc 2>&1", seconds=120)
+        # Other work on the NAS at the same time. The kernel waits just six seconds for the end of their connections
+        busy = n.sh("for i in 1 2 3; do (while :; do :; done) > /dev/null 2>&1 < /dev/null & echo $!; done").split()
+        try:
+            t = time.monotonic()
+            said = n.sh(f"echo {PW}-new | {ctl} user passwd marc 2>&1", seconds=240)
+            print(f"the new password on a busy NAS: {time.monotonic() - t:.1f} s", flush=True)
+        finally:
+            n.ssh(f"kill {' '.join(busy)}")
         check(n.sh("pidof ksmbd.mountd") == server, f"the file server was started again for everybody: {said}")
     # With a long queue that nobody will ever take. For each piece in it the file server must not read and sign something first
-    waits("they get a new password", 25, password, more=[Stuck(asks=440) for _ in range(5)])
+    waits("they get a new password", 90, password, more=[Stuck(asks=440) for _ in range(5)])
     # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
     pw["marc"] = PW + "-new"
     stuck, t = Stuck(), time.monotonic()
