@@ -958,7 +958,7 @@ def many_files(s):
         m = re.fullmatch(r"(\d+)\nVmPeak:\s+(\d+) kB\nVmHWM:\s+(\d+) kB\nMax address space\s+(\d+)\s+(\d+)\s+bytes\s*", out + "\n")
         check(m, f"the file helper: {out}")
         return [int(x) for x in m.groups()]
-    here = lambda: int(n.sh(f"ls '{base}/Many' 2> /dev/null | wc -l"))
+    here = lambda: int(n.sh(f"ls '{base}/Many' 2> /dev/null | wc -l", seconds=600))  # a computer with other tests on it takes minutes to sort them
     pid, _, _, soft, hard = helper()
     check(soft == hard == 64 << 20, f"limit of the file helper: {soft} {hard}")
     # A folder with this name is in the bin already, so all of them are moved one by one, and told one by one
@@ -6877,6 +6877,12 @@ def cut_between(s, late, first, place, new, busy=False):
     if busy:
         n.sh("for i in 1 2 3 4; do (sleep $i; while :; do dd if=/dev/zero of=/srv/data/Files/large bs=4k seek=$i count=1 conv=notrunc oflag=direct; done) > /dev/null 2>&1 & done")
         time.sleep(25)
+        # Until md has noted on the disk that something was written completely since the start. It does that every five seconds, and each step of
+        # the slow disk takes four. A busy computer needs longer for all of it
+        noted = lambda: struct.unpack("<4x4x16xQQ", first.read(AREA_END + 16, 1)[:40])[1] == first.md_events()
+        end = time.time() + 150
+        while not noted() and time.time() < end:
+            time.sleep(1)
     threading.Thread(target=lambda: n.ssh(command, seconds=300), daemon=True).start()
     has = lambda disk: disk.read(place, 1)[:len(new)] == new.encode()
     end = time.time() + 240  # each step of the slow disk takes 4 s
