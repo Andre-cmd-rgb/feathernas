@@ -80,10 +80,10 @@ also needs a change in a script that is in the key.
 The page of every run has a short summary: ✅ passed, ❌ failed, ⚠️ **not tested**, with the reason.
 Only the emulator is tested here. What needs the real NAS is not covered by a green run.
 
-**Most boot tests** need two private files (the U-Boot of a real NAS and a part of QTS) that are never uploaded, see
-[boot/README.md](../boot/README.md#tests).
-Their runs say "not tested". CI runs them with an imitation of U-Boot instead, which follows the text of our settings but cannot say
-whether the real U-Boot understands it. Run the real ones where these files are before a release that changes `boot/`.
+**The boot tests** run in **CI** with an imitation of U-Boot, which follows the text of our settings but cannot say whether the real U-Boot
+understands it. **Real start program** runs the same tests with the real one, in about two hours. QNAP does not allow others to hand it on, so
+the run loads QNAP's own recovery CD for this model from QNAP and keeps nothing of it. Start it before a release that changes `boot/`: Actions,
+**Real start program**, "Run workflow". With the backup of your own NAS the tests also run on your PC, see [boot/README.md](../boot/README.md#tests).
 
 **What is tested is what is shipped:** the emulator gets the same system file as the NAS, plus a throwaway SSH key
 and a kernel for the emulated machine. Which patch series are in the kernel is `KERNEL_SERIES` in
@@ -113,7 +113,8 @@ turns a tag into both, on GitHub and on the PC.
   are two different data areas, for example of a disk from an earlier featherNAS, the page still takes the first one. It erases nothing, and
   [the guide](install.md#begin-with-nothing) says to take such a disk out. To choose one of them is on the [roadmap](roadmap.md#after-10).
 - [ ] `test_uboot.py`, `test_image.py` and `test_qts.py` have run with the real files, see [boot/README.md](../boot/README.md#tests), on the
-  commit that gets the tag or with the same `boot/`. The imitation cannot say whether the real U-Boot understands the settings.
+  commit that gets the tag or with the same `boot/`: the workflow **Real start program**. The imitation cannot say whether the real U-Boot
+  understands the settings.
 
 ## Make a release
 1. In [CHANGELOG.md](../CHANGELOG.md), the part at the top must have the name of the release: `## v1.0.0`, not "Next". Without it, **Release** stops
