@@ -10,7 +10,7 @@ use crate::env::Env;
 use crate::marks;
 use crate::ops::{ADMIN, CLOCK_IS_RIGHT, CONF};
 use feather_common::conf::Conf;
-use feather_common::files::{how, step, Ask, Found, Name, Say, Sum, Talk, Word, GONE, OWN_RULES, SOCKET, TAKEN, TICK};
+use feather_common::files::{how, step, Ask, Found, Name, Say, Sum, Talk, Word, CHANGED, GONE, OWN_RULES, SOCKET, TAKEN, TICK};
 use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
@@ -58,7 +58,6 @@ const NO_BIN: &str = "This folder has no recycle bin.";
 const NO_SPACE: &str = "There is not enough space on the disk.";
 const BIN_GONE: &str = "This folder has no recycle bin any more, so the old file would be gone for good. Nothing was changed.";
 const NO_FILE: &str = "There is a folder with that name.";
-const CHANGED: &str = "Somebody has changed this file while the new one was on its way. Look at it before you replace it.";
 const DAMAGED: &str = "The NAS could not do that.";
 const MORE_OPEN: &str = "This comes from a folder with rules of its own, and other people can use the place where it was. Put it back all the same?";
 
@@ -478,17 +477,15 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         Word::Taken => {
             let mut want: Vec<(Name, &Name)> = a.names.iter().map(|n| (fold(n), n)).collect();
             want.sort_unstable();
-            let mut found = vec![];
             let d = root.dir(path)?;
             names(&d, |kind, n| {
                 let small = fold(n);
                 let from = want.partition_point(|w| w.0 < small);
-                found.extend(want[from..].iter().take_while(|w| w.0 == small).map(|w| (w.1, is_folder(&d, kind, n))));
-                true
+                want[from..].iter().take_while(|w| w.0 == small).all(|w| {
+                    let home = mark_of(&d, if d.stat(w.1).is_ok() { w.1 } else { n });
+                    t.say(&Say::Entry(Found { name: w.1.clone(), dir: is_folder(&d, kind, n), home, ..Default::default() }), None).is_ok()
+                })
             })?;
-            for (n, dir) in found {
-                t.say(&Say::Entry(Found { name: n.clone(), dir, ..Default::default() }), None)?;
-            }
             nothing
         }
         Word::Free => {
