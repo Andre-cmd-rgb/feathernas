@@ -69,15 +69,20 @@ check_python() {
 }
 
 check_boot() {
-	local t log why
-	log=$(mktemp)
+	local t log why all=()
+	log=$(mktemp -d)
+	# Side by side: each has a folder of its own, and the slowest two take most of the time
 	for t in boot/tests/test_*.py; do
-		echo "-- $t"
-		python3 "$t" > "$log" 2>&1 || bad "$t"
-		tail -n 20 "$log"
-		! why=$(grep -m 1 '^SKIPPED' "$log") || not_tested "${t##*/}, ${why#SKIPPED: }"
+		python3 "$t" > "$log/${t##*/}" 2>&1 &
+		all+=("$! $t")
 	done
-	rm -f "$log"
+	for t in "${all[@]}"; do
+		echo "-- ${t#* }"
+		wait "${t%% *}" || bad "${t#* }"
+		tail -n 20 "$log/${t##*/}"
+		! why=$(grep -m 1 '^SKIPPED' "$log/${t##*/}") || not_tested "${t##*/}, ${why#SKIPPED: }"
+	done
+	rm -rf "$log"
 }
 
 # The library for the signatures, the same file that Buildroot uses
