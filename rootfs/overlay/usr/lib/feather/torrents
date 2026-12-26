@@ -8,7 +8,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -u
 run=/run/feather lib=/usr/lib/feather user=feather-torrents
-world=$run/part/torrents/world log=$run/torrents.log base=/srv/data/.feather/torrents
+world=$run/part/torrents/world logs=$run/torrents.logs log=$run/torrents.logs/log base=/srv/data/.feather/torrents
 conf() { sed -n "s/^$1 *= *//p" /etc/feather/torrents.conf 2> /dev/null; }
 # Which way torrents go. Anything but exactly "open" is the VPN. Read only once for each start, see "run"
 read_way() {
@@ -93,7 +93,9 @@ run)
 	why=$($lib/feather-ctl torrents prepare $way 2>&1) || { say failed "$(echo "$why" | tail -n 1 | tr -d '"\\')"; sleep 30 8>&-; exit; }
 	echo $way > $run/torrents.began
 	cut -d" " -f1 /proc/uptime > $run/torrents.went
-	# Names of torrents never get into the log of the system. This one is in memory, short, and only for root
+	# Names of torrents never get into the log of the system. This one is in memory, and only for root. It has a place of its own with an end:
+	# whoever makes the program write more and more takes no memory from the others. What does not fit in is lost
+	mountpoint -q $logs || { mkdir -p $logs && mount -t tmpfs -o size=256k,mode=700,nosuid,nodev,noexec logs $logs; } || log=/dev/null
 	umask 077
 	exec $lib/feather-ctl torrents enter $way > $log 2>&1 ;;
 ended)
