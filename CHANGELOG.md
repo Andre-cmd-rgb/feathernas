@@ -60,6 +60,10 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
   closes it for you, the file is not stored, and the page says why. It went into another folder if that had got the old name.
 - **Many wrong passwords** for the shared folders: the page tells you, with the name that was tried. Guesses with names that
   do not exist are not counted.
+- **A right password is not called wrong any more when the disks are busy.** The login waits up to eight seconds, and after that the PC hears that the
+  NAS cannot do it now.
+- **A file that others may only read stays so** when two PCs wait for the same one. Both could get it, although neither of them shared it.
+- **Links in the recycle bin** go after 30 days, too. Until now they stayed for ever, and the folder around them.
 - **A USB stick is copied as soon as it is plugged in**, and only what is new on it. Each stick has one folder in "USB copies". What was changed or
   deleted on the stick is kept, and every file is read back and compared. The page only says that all is well if nothing speaks against it. Otherwise it says what
   may be missing, and not to empty the stick yet: a bad spot, a stick that was not removed safely, pulled out too early. Only the owner can open the
@@ -110,6 +114,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 - **A disk that does not answer**, or far too slowly, no longer keeps the NAS from starting. It goes on with the other one and says so.
 - The monthly comparison of the two disks puts small differences right by itself. The red light comes only if there are new ones right after.
 - Restart and Shut down also work while a disk does not answer, and files that are still on their way to the disks get the time they need.
+- **The settings are on both disks, or the page says so.** If one has not stored the last change, there is a message, and the NAS tries again. The same if
+  they have become too large. What the NAS notes by itself while a disk is away never counts more than a change of yours on that disk.
 - If the NAS was started with a disk of another featherNAS and your own disk is put in later, your settings stay as they are.
 - If a disk is exchanged while the NAS writes a copy of its system, the new disk gets nothing of it. Before, files on it could be damaged.
 - **A new disk can always start the NAS alone.** It gets a copy of the system in the first seconds. If the NAS was restarted or lost its power just

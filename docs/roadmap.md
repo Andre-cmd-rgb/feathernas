@@ -64,8 +64,9 @@ Small things that are known and were left for later. The [guide](guide.md) says 
 - **Put back for others:** each person puts back their own deleted files, and only the owner those of somebody else. Perhaps whoever may change
   a folder should be able to do that as well.
 - **Finished downloads** can be removed together with their files in every folder, also in one without a recycle bin.
-- **A NAS that hangs for more than two seconds** just when somebody signs in to a folder says "wrong password", although the password is right.
-  A second try works. It should say that it is busy. Seen in the emulator only.
+- **Rare cases in the recycle bin.** A file whose name got a number there, such as `a (2).txt`, comes back with that name. If somebody sets the clock
+  back and right again between a question and the yes, something that was deleted in between can go with the rest. A folder that was moved into the bin
+  by hand, without a note, is not told apart from what was deleted in it before. `share empty-bin NAME sure` over SSH asks nothing.
 - **More tests:** the five presses while something is being loaded, both disks gone while the VPN is on, and a new part for downloads while the
   old one is working.
 
