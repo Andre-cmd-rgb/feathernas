@@ -47,6 +47,7 @@ $lib/last-end look
 $lib/update start
 cp /etc/feather/network $run/network 2> /dev/null
 
-$lib/disks start &
+: > $run/disks-opening # for "healthy"
+{ $lib/disks start; rm -f /run/feather/disks-opening; } &
 $lib/healthy &
 touch $run/started

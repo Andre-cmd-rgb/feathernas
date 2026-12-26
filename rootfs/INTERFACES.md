@@ -415,6 +415,7 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
 | `/run/feather/copies` | only if the system lives in the flash memory: one line for each copy, `1 good`, `2 damaged`, `sda good`. From `flash-ctl spare`, 10 minutes after a start and once a week |
 | `/run/feather/healthy` | exists once this start is confirmed good |
+| `/run/feather/disks-opening` | the start is still opening the disks. A version on trial is not good before that has ended |
 | `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21`, in a published version also `RELEASE=v1.0.0` |
 
 ## Updates: the whole image
@@ -562,8 +563,9 @@ What happens, in this order:
 3. If the settings name a data area, it is started, with one disk if the other is missing.
 4. When SSH (if there is a key), the web page, the network and the file server (if there is a data area) have worked for 30 s
    in a row: `boot-ctl good`, then `/run/feather/healthy`. On the very first start `good` refuses. That is no alert, the light
-   keeps blinking green, and `healthy` appears after `boot-ctl good first`.
-5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version.
+   keeps blinking green, and `healthy` appears after `boot-ctl good first`. A **trial** start also waits until the disks are open.
+5. A **trial** start that is not healthy after 10 minutes restarts and gets the old version. If opening the disks takes longer,
+   for example because the files are repaired, it has three minutes from then on, and 25 minutes in all.
 
 ## The tools of boot/
 The build copies `boot-ctl`, `flash-ctl`, `uboot-flash.txt`, `image/start-guard`, `image/rescue-once` and `layout.conf` from `boot/` to `/usr/lib/feather/`, and a
