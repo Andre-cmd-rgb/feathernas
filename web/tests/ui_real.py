@@ -312,7 +312,47 @@ try:
     p.js("T.clear(); T.by('Replace')?.click(); return 1")
     ok(p.until("!up.xhr && /later.txt is on the NAS/.test(T.toast())") and os.path.getsize(disk("2026", "later.txt")) == 77, "after a second yes it is replaced", p.js("T.toast()"))
     ok(os.path.getsize(disk("2026", "first.bin")) == 80_000_000, "and the other file has arrived")
-    os.remove(disk("2026", "first.bin")), os.remove(disk("2026", "later.txt")), os.rename(folder + ".bin", disk("Recycle bin"))
+    os.remove(disk("2026", "first.bin")), os.remove(disk("2026", "later.txt"))
+
+    def another_way(*names):
+        """The folder gets another name, and there is a new one with the old name"""
+        os.rename(disk("Way"), disk("Away"))
+        for n in names:
+            put(b"other", "Way", n)
+        os.makedirs(disk("Way"), exist_ok=True)
+        for x in [disk("Way")] + [disk("Way", n) for n in names]:
+            os.chown(x, 1000, 1000)
+
+    # Two files for two folders. The second one still waits when that happens to its folder
+    os.mkdir(disk("Way")), os.chown(disk("Way"), 1000, 1000)
+    p.js("T.clear(); upload([T.file('first.bin', new Uint8Array(80_000_000)), T.file('late.txt', new Uint8Array(77), ['Pictures', 'Way'])]); return 1")
+    p.until("!!up.xhr")
+    another_way()
+    waits = p.js("up.list.length")
+    p.until("!up.xhr && !!T.toast()", 60)
+    ok(waits == 1 and not ls("Way") and not ls("Away") and "late.txt was not uploaded" in p.js("T.toast()"), "a file that waits only goes into the folder that it was meant for", (waits, ls("Way"), ls("Away"), p.js("T.toast()")))
+    os.remove(disk("2026", "first.bin")), shutil.rmtree(disk("Way")), shutil.rmtree(disk("Away"))
+
+    # The same between the two questions: the second one is about the file in the other folder. The page looks again when the test lets it
+    put(b"old", "Way", "late.txt")
+    ours()
+    p.js("""T.clear(); window.realTalk = talk; window.seenChecks = 0; window.letGo = false;
+        talk = async (...a) => { if (a[0] === 'check' && ++seenChecks === 2) while (!letGo) await new Promise(r => setTimeout(r, 50)); return realTalk(...a); };
+        upload([T.file('late.txt', new Uint8Array(77), ['Pictures', 'Way'])]); return 1""")
+    p.until("!!T.by('Replace')")
+    put(b"newer", "Way", "late.txt")
+    p.js("T.by('Replace').click(); return 1")
+    looks = p.until("seenChecks === 2")
+    another_way("late.txt")
+    p.js("letGo = true; return 1")
+    asked = p.until("!!T.by('Replace')")
+    p.js("T.clear(); T.by('Replace')?.click(); return 1")
+    p.until("!up.xhr && !!T.toast()")
+    with open(disk("Way", "late.txt"), "rb") as f:
+        there = f.read(9)
+    ok(looks and asked and there == b"other" and "late.txt was not uploaded" in p.js("T.toast()"), "also after a second question", (looks, asked, there, p.js("T.toast()")))
+    p.js("talk = realTalk; return 1")
+    shutil.rmtree(disk("Way")), shutil.rmtree(disk("Away")), os.rename(folder + ".bin", disk("Recycle bin"))
 
     # Signed out and in again in another tab: the cookie is a new one, the token of this page is old
     p.js("quiet = true; await fetch('/api/logout', { method: 'POST', headers: { 'X-Feather-Token': me.token } }); return 1")

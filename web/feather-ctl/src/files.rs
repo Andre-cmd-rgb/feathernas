@@ -486,7 +486,8 @@ fn work(env: &Env, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
                     t.say(&Say::Entry(Found { name: w.1.clone(), dir: is_folder(&d, kind, n), home, ..Default::default() }), None).is_ok()
                 })
             })?;
-            nothing
+            // Nothing has no name
+            Ok(mark_of(&d, b""))
         }
         Word::Free => {
             let (free, usable) = space(&root.dir(path)?)?;

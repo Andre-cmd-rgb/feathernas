@@ -244,8 +244,8 @@ pub trait Store {
     }
     fn look(&self, at: &Spot) -> Res<Entry>;
     /// Which of these names exist in a folder, and whether each is a folder. In `home` is what `create` wants to see before that one
-    /// is gone for good
-    fn taken(&self, at: &Spot, names: &[Name]) -> Res<Vec<Found>>;
+    /// is gone for good. And which folder this is, or nothing if the store does not know
+    fn taken(&self, at: &Spot, names: &[Name]) -> Res<(Vec<Found>, Vec<u8>)>;
     /// All shared folders that this person may open, by name
     fn shares(&self, me: &str) -> Vec<String>;
     /// What this person may see in the recycle bin of a shared folder, in any order. The name is the path in there, the time is when
@@ -273,8 +273,9 @@ pub trait Store {
     fn open(&self, at: &Spot) -> Res<Opened>;
     /// Returns what could not be read, and why
     fn walk(&self, me: &str, at: &Spot, visit: &mut Visit) -> io::Result<Vec<(Name, String)>>;
-    /// `me` puts the old one into the recycle bin, if one is replaced. `seen`: what `taken` has said about it, in hex
-    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How, seen: &[u8]) -> Res<Box<dyn Arriving + 'a>>;
+    /// `me` puts the old one into the recycle bin, if one is replaced. `seen`: what `taken` has said about it, in hex.
+    /// `into`: the same for the folder. If it is empty, any folder with this path will do
+    fn create<'a>(&'a self, me: &str, at: &Spot, size: u64, how: How, seen: &[u8], into: &[u8]) -> Res<Box<dyn Arriving + 'a>>;
 }
 
 /// Work whose result is sent while it is done
@@ -624,7 +625,8 @@ impl App {
             "check" => {
                 let store = self.can(me, &a.at, Level::Write)?;
                 let (mut taken, mut folders, mut marks) = (String::new(), String::new(), String::new());
-                for f in store.taken(&a.at, &a.names)? {
+                let (there, into) = store.taken(&a.at, &a.names)?;
+                for f in there {
                     add(&mut taken, &f.name);
                     add(&mut marks, hex(&f.home).as_bytes());
                     if f.dir {
@@ -632,7 +634,7 @@ impl App {
                     }
                 }
                 let free = Json::opt(store.room(&a.at)).text();
-                Ok(Response::json(200, format!("{{\"ok\":true,\"taken\":[{taken}],\"folders\":[{folders}],\"marks\":[{marks}],\"free\":{free}}}")))
+                Ok(Response::json(200, format!("{{\"ok\":true,\"taken\":[{taken}],\"folders\":[{folders}],\"marks\":[{marks}],\"into\":\"{}\",\"free\":{free}}}", hex(&into))))
             }
             "del" => {
                 self.can(me, &a.at, Level::Write)?;
@@ -737,8 +739,8 @@ impl App {
 
     /// `POST /api/put`. What of the body was not read is seen by `Conn::is_stuck`
     pub fn upload(&self, me: &str, ip: IpAddr, r: &Request, c: &mut Conn) -> Response {
-        let (mut at, mut how, mut time, mut seen) = (None, How::New, None, vec![]);
-        for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 4)).unwrap_or_default() {
+        let (mut at, mut how, mut time, mut seen, mut folder) = (None, How::New, None, vec![], vec![]);
+        for (k, v) in r.file.as_ref().and_then(|f| raw_form(f.as_bytes(), 5)).unwrap_or_default() {
             match (k.as_str(), &v[..]) {
                 ("path", p) => at = spot(p),
                 ("how", b"new") => {}
@@ -748,6 +750,7 @@ impl App {
                 ("how", _) => return no(400, OLD_PAGE),
                 ("time", t) => time = std::str::from_utf8(t).ok().and_then(|t| t.parse().ok()),
                 ("mark", m) => seen = m.to_vec(),
+                ("into", i) => folder = i.to_vec(),
                 _ => {}
             }
         }
@@ -763,7 +766,7 @@ impl App {
             if store.room(&into).is_some_and(|f| f < r.length) {
                 return Err("There is not enough space on the disk.".into());
             }
-            let mut file = store.create(me, &at, r.length, how, &seen)?;
+            let mut file = store.create(me, &at, r.length, how, &seen, &folder)?;
             let (mut buf, mut last) = (vec![0; 64 * 1024], Instant::now());
             loop {
                 // A film can take longer than a session lives without a request
