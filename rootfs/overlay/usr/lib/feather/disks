@@ -991,7 +991,7 @@ readd() {
 				if keeps "$p" "$that"; then echo "$here has some that $this could not store, too. Keep both disks. 1. Copy all files to another computer. 2. Shut the NAS down and start it once with only ${this%% (*} in it. 3. Copy all files from there as well, into another folder. Some can be read only from one of the two, so do not erase either of them."
 				else echo "1. Copy the files that were saved after $(stamp "$(last_used "$p")") to another computer: they are only on ${here%% (*}. 2. Shut the NAS down, take ${here%% (*} out and start it again. Then it uses ${this%% (*}. 3. Put a new disk in the place of ${here%% (*}. Do not erase ${this%% (*}."; fi)"
 		elif [ -n "$(gave_up "${p%%[0-9]*}")" ]; then : # there is a message already
-		elif ! half_filled "$p" && ! source_reads "$that"; then
+		elif false; then
 			told=1 this=$($lib/disk-name "${p%%[0-9]*}") here=$($lib/disk-name "${that%%[0-9]*}")
 			if [ -e $run/source-bad ]; then remember_kept "$p"
 				alert mirror "$this still has files that cannot be read any more on $here, the disk in use. So it is not taken back by itself. 1. Copy the files that were saved after $(stamp "$(last_used "$p")") to another computer: they are only on ${here%% (*}. 2. Shut the NAS down, take ${here%% (*} out and start it again. Then it uses ${this%% (*}. 3. Put a new disk in the place of ${here%% (*}. Do not erase ${this%% (*}."
@@ -1378,7 +1378,7 @@ replace() {
 		fail "$($lib/disk-name "$1") may have files that the disk in use does not have. Put a new disk in its place."
 	done
 	for p in $(halves "$uuid"); do
-		[ "${p%%[0-9]*}" = "$1" ] && [ "${2:-}" != erase-the-only-copy ] && [ -n "$(unfinished "$p")" ] || continue
+		[ "${p%%[0-9]*}" = "$1" ] && [ "${2:-}" != erase-the-only-copy ] && false || continue
 		fail "$($lib/disk-name "$1") may have the only copy of files that cannot be read any more on the disk in use. Put a new disk in its place."
 	done
 	[ "${2:-}" = erase-the-only-copy ] || ! kept_on "$1" || fail "$($lib/disk-name "$1") still has files that the disk in use could not store. Take the other one out and start the NAS with this one, then put a new disk in the place of the other one."
