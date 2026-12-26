@@ -1090,22 +1090,32 @@ def older_comes_back(b):
         got += [b.power_on()[1], b.power_on()[1]]
         b.ctl("good")
     check("  the newer one does not start any more: after three times the older one stays", got == [2, 1, 2, 1, 2, 1, 1, 1], (got, b.out))
+    # It was away during two updates, so both disks have their first choice in slot b. U-Boot marks both of them as tried, but the newer one was not started
+    b.bay(0, "two"), b.bay(1, "one")
+    b.install("one", v1), b.install("two", v1)
+    b.power_on(), b.ctl("good first"), b.ctl("write b /tmp/img", img=v2), b.ctl("try b"), b.power_on(), b.ctl("good")
+    b.bay(0, None)
+    v3, v4 = image(3), image(4)
+    b.power_on(), b.ctl("good"), b.ctl("write a /tmp/img", img=v3), b.ctl("try a"), b.power_on(), b.ctl("good")
+    b.ctl("write b /tmp/img", img=v4), b.ctl("try b"), b.power_on(), b.ctl("good")
+    b.bay(0, "two")
+    got = b.power_on()[1], b.ctl("good"), FileDisk(b.loops["one"]).read(A + int(L["INFO_b"]), 1).startswith(b"confirmed=1\nfails=0"), b.power_on()[1], b.ctl("good"), slot("two", "b") == v4
+    check("a disk that was away during two updates: the newer version is not blamed for this start, and comes next", got == (2, 0, True, 4, 0, True), (got, b.out))
     # Version 2 is on trial. Its way back must not be overwritten, whatever somebody installs now
     b.bay(0, "one"), b.bay(1, "two")
     b.install("one", v1), b.install("two", v1)
     b.power_on(), b.ctl("good first"), b.ctl("write b /tmp/img", img=v2), b.ctl("try b")
     check("an update while the last one is on trial: refused, nothing is written",
           b.power_on()[1] == 2 and b.ctl("write a /tmp/img", img=image(3)) == 1 and not b.log and slot("one", "a") == slot("two", "a") == v1 and b.power_on()[1] == 1, b.out)
-    # A new disk gets its boot area later than its place in the mirror: the note about its partner stays
-    for what, kept in (b"partner 1:2 3:4 5:6 7 abcdef\nlast 3:4 1", True), (b"something else", False):
-        b.bay(1, "two")
-        b.install("one", v1), b.power_on(), b.ctl("good first")
-        b.wipe("two")
-        place = FileDisk(b.loops["two"])
-        place.write(A + int(L["PARTNER"]), what.ljust(4096, b"\0"))
-        ok = b.ctl("disk sda") == 0 and place.read(A + int(L["PARTNER"]), 8) == (what.ljust(4096, b"\0") if kept else bytes(4096)) and slot("two", "a") == v1
-        rest = place.read(A + 80, int(L["SETTINGS_0"]) - 80)
-        check("a new disk gets the system: the note about its partner %s" % ("stays" if kept else "is made anew"), ok and rest == bytes(len(rest)), b.out)
+    # A new disk gets its boot area later than its place in the mirror: the note about its partner stays, everything else in front of the images goes
+    b.bay(1, "two")
+    b.install("one", v1), b.power_on(), b.ctl("good first")
+    b.wipe("two")
+    place, what = FileDisk(b.loops["two"]), b"partner 1:2 3:4 5:6 7 abcdef\nlast 3:4 1".ljust(4096, b"\0")
+    place.write(A + 48, b"x" * 512 * 16), place.write(A + int(L["PARTNER"]), what), place.write(A + 80, b"x" * 512 * 40)
+    ok = b.ctl("disk sda") == 0 and place.read(A + int(L["PARTNER"]), 8) == what and slot("two", "a") == v1
+    rest = place.read(A + 80, int(L["SETTINGS_0"]) - 80)
+    check("a new disk gets the system: the note about its partner stays", ok and rest == bytes(len(rest)) and place.read(A + 49, 15) == bytes(15 * 512), b.out)
 
 
 def flushes(b):

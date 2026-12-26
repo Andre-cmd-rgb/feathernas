@@ -474,7 +474,12 @@ ahead() { # prints DISK SLOT FAILS of a newer first choice that has worked. If i
 		[ "$(changes "$d")" -gt "$(changes "$FROM")" ] || continue
 		for s in a b; do
 			n=$(info "$d" $s fails)
-			case "$(flag_get "$d" $s) $(info "$d" $s confirmed)" in "FN1+ 1") ;; "FN1- 1") n=$((n + 1)) ;; *) continue ;; esac
+			case "$(flag_get "$d" $s) $(info "$d" $s confirmed)" in
+			"FN1+ 1") ;;
+			# If this start was the first choice from the same slot, U-Boot has used up the marker for this one, on every disk
+			"FN1- 1") [ "$s $(flag_get "$FROM" "$s")" = "$RUN FN1-" ] || n=$((n + 1)) ;;
+			*) continue ;;
+			esac
 			[ $n -le 2 ] && [ "$(head_of "$d" $s)" != "$(head_of "$FROM" "$RUN")" ] && slot_ok "$d" $s || continue
 			echo "$d $s $n"
 			return
@@ -842,8 +847,8 @@ disk() { # DISK
 	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done
 	if ! area_is_ours "$1"; then
 		$BB dd if=/dev/zero of="$T/zero" bs=512 count="$SLOT_a" 2> /dev/null
-		# This may come later than planned, see "disk_later". By then "disks" has noted in 8 sectors here which disk is the partner of this one
-		if [ "$(disk_get "$1" "$PARTNER" 1 | $BB dd bs=8 count=1 2> /dev/null)" = "partner " ]; then s=$((PARTNER + 8)); else s=$PARTNER; fi
+		# Not the 8 sectors in which "disks" notes the partner of this disk: it has cleared them itself, and may have written there since, see "disk_later"
+		s=$((PARTNER + 8))
 		disk_put "$1" 0 "$PARTNER" "$T/zero" "zeros: clears markers" $((SLOT_a - PARTNER))
 		disk_put "$1" "$s" $((SLOT_a - s)) "$T/zero" "zeros: clears settings" "$s"
 		if [ -z "$FROM" ]; then
