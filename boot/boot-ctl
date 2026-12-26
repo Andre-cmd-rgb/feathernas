@@ -79,18 +79,19 @@ file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
 
 # --- writing: the only place that touches a disk --------------------------------------------------
 same_disk() { :; } # DISK: is it still the one that we have looked at? boot-ctl has its own, QTS cannot tell
-disk_put() { # DISK START COUNT FILE WHAT
+disk_put() { # DISK START COUNT FILE WHAT [SKIP]: without the first SKIP sectors of FILE
+	local skip=${6:-0}
 	case " $INTERNAL " in *" $1 "*) ;; *) die "disk_put: $1 is not a built-in disk" ;; esac
 	[ "$2" -ge 0 ] && [ "$3" -gt 0 ] && [ $(($2 + $3)) -le "$AREA_SECTORS" ] || die "disk_put: $2+$3 is outside the boot area"
 	[ -b "/dev/$1" ] && [ -f "$4" ] || die "disk_put: /dev/$1 or $4 is missing"
-	[ "$(bytes "$4")" -le $(($3 * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
+	[ "$(bytes "$4")" -le $((($3 + skip) * 512)) ] || die "disk_put: $4 is larger than $3 sectors"
 	same_disk "$1" || die "disk_put: $1 was taken out, or it is another disk now"
 	if [ "$WRITE" != 1 ]; then
 		say "would write  /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
 		return 0
 	fi
 	say "writing      /dev/$1  sector $((AREA_LBA + $2)) to $((AREA_LBA + $2 + $3 - 1))  $5"
-	$BB dd if="$4" of="/dev/$1" bs=512 seek=$((AREA_LBA + $2)) count="$3" conv=notrunc 2> /dev/null || die "writing /dev/$1 failed"
+	$BB dd if="$4" of="/dev/$1" bs=512 skip="$skip" seek=$((AREA_LBA + $2)) count="$3" conv=notrunc 2> /dev/null || die "writing /dev/$1 failed"
 }
 
 # A legacy uImage for this board, padded with zeros to whole sectors, with our load address
@@ -272,15 +273,45 @@ info_put() { # DISK SLOT CONFIRMED FAILS
 }
 mark() { [ "$(flag_get "$1" "$2")" = "$3" ] || flag_put "$1" "$2" "$3"; } # no write if nothing changes
 
+changes() { # DISK: how often the versions on it were changed
+	local v
+	v=$(disk_get "$1" "$CHANGES" 1 | $BB tr '\000' '\n' | $BB sed -n 's/^changes=\([0-9]\{1,9\}\)$/\1/p')
+	echo "${v:-0}"
+}
+most_changes() { # of all disks
+	local d n most=0
+	for d in $DISKS; do
+		n=$(changes "$d")
+		[ "$n" -le $most ] || most=$n
+	done
+	echo $most
+}
+changes_put() { # DISK NUMBER
+	[ "$(changes "$1")" != "$2" ] || return 0
+	$BB dd if=/dev/zero of="$T/changes" bs=512 count=1 2> /dev/null
+	echo "changes=$2" | $BB dd of="$T/changes" conv=notrunc 2> /dev/null
+	disk_put "$1" "$CHANGES" 1 "$T/changes" "note: the versions were changed $2 times"
+	[ "$WRITE" != 1 ] || fresh "$1"
+}
+
 copy_slot() { # FROM TO SLOT. The marker of the target stays off
+	local start rest=$((SLOT_SECTORS - 1))
+	start=$(at SLOT "$3")
 	mark "$2" "$3" off
-	disk_get "$1" "$(at SLOT "$3")" "$SLOT_SECTORS" > "$T/slot"
-	disk_put "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" "$T/slot" "image $3, copied from $1"
+	disk_get "$1" "$start" "$SLOT_SECTORS" > "$T/slot"
+	$BB dd if="$T/slot" of="$T/header" bs=512 count=1 2> /dev/null
+	# The first sector comes last: by this one alone "settle" knows a copy, so one that the power has cut in the middle must not have it
+	disk_put "$2" $((start + 1)) $rest "$T/slot" "image $3, copied from $1" 1
 	if [ "$WRITE" = 1 ]; then
 		fresh "$2"
-		[ "$(disk_get "$2" "$(at SLOT "$3")" "$SLOT_SECTORS" | md5)" = "$(file_md5 "$T/slot")" ] || die "$2: image $3 reads back differently"
+		[ "$(disk_get "$2" $((start + 1)) $rest | md5)" = "$($BB dd if="$T/slot" bs=512 skip=1 2> /dev/null | md5)" ] || die "$2: image $3 reads back differently"
 	fi
 	$BB rm -f "$T/slot"
+	disk_put "$2" "$start" 1 "$T/header" "first sector of image $3"
+	if [ "$WRITE" = 1 ]; then
+		fresh "$2"
+		[ "$(head_of "$2" "$3")" = "$(file_md5 "$T/header")" ] || die "$2: image $3 reads back differently"
+	fi
 	info_put "$2" "$3" "$(info "$1" "$3" confirmed)" "$(info "$1" "$3" fails)"
 }
 
@@ -432,6 +463,23 @@ settle() { # DISK: brings one disk to the state that "good" has decided on
 		mark "$1" "$o" "$back"
 	fi
 	mark "$1" keep FNK+ # a version of ours works here, so U-Boot need not end in QTS any more
+	changes_put "$1" "$most" # it has everything now
+}
+
+# A disk that was away during an update and is back again has the older version as its first choice, and U-Boot may take that one. Then the newer
+# version is only on the other disk, and nothing may go over it
+ahead() { # prints DISK SLOT FAILS of a newer first choice that has worked. If it was started and not confirmed since, that is one failure more
+	local d s n
+	for d in $DISKS; do
+		[ "$(changes "$d")" -gt "$(changes "$FROM")" ] || continue
+		for s in a b; do
+			n=$(info "$d" $s fails)
+			case "$(flag_get "$d" $s) $(info "$d" $s confirmed)" in "FN1+ 1") ;; "FN1- 1") n=$((n + 1)) ;; *) continue ;; esac
+			[ $n -le 2 ] && [ "$(head_of "$d" $s)" != "$(head_of "$FROM" "$RUN")" ] && slot_ok "$d" $s || continue
+			echo "$d $s $n"
+			return
+		done
+	done
 }
 
 good() { # [first]
@@ -445,7 +493,19 @@ good() { # [first]
 		last_chance
 		die "first start on this NAS. Say \"$0 good first\" by hand within 15 minutes, or it goes back to QTS"
 	fi
-	local o d n case=normal back=off done= bad=
+	local o d n case=normal back=off done= bad= most
+	set -- $(ahead)
+	if [ $# = 3 ]; then
+		info_put "$1" "$2" 1 "$3"
+		mark "$1" "$2" FN1+
+		mark "$FROM" "$RUN" FN2+ # the next start takes the newer one, and this one only if that does not work
+		[ "$WRITE" = 1 ] || return 0
+		$BB mkdir -p /run/feather/notes && $BB touch /run/feather/confirmed
+		echo "A disk that was away during an update is back, and the NAS has started with the older version from it. The next restart brings the newer one back." > /run/feather/notes/older
+		echo "$1 has a newer version. The next start takes that one"
+		return 0
+	fi
+	most=$(most_changes)
 	o=$(other "$RUN")
 	case "$(flag_get "$FROM" "$RUN") $(flag_get "$FROM" "$o")" in
 	FN2?\ FN1?)
@@ -629,10 +689,16 @@ write() { # SLOT FILE
 	case $1 in a | b) ;; *) die "slot a or b" ;; esac
 	[ -n "$DISKS" ] || die "no disk with a boot area"
 	[ "$1" != "$RUN" ] || die "slot $1 is running now"
+	# While this version is on trial, the other slot is the way back
+	[ -z "$RUN" ] || { need_run; [ "$(info "$FROM" "$RUN" confirmed)" = 1 ] || die "the running system is not confirmed yet"; }
 	image_ok "$2" || die "$2: $WHY"
-	local d want
+	local d want most
 	want=$(file_md5 "$2")
-	for d in $DISKS; do mark "$d" "$1" off; done
+	most=$(($(most_changes) + 1))
+	for d in $DISKS; do
+		changes_put "$d" $most
+		mark "$d" "$1" off
+	done
 	for d in $DISKS; do
 		info_put "$d" "$1" 0 0
 		disk_put "$d" "$(at SLOT "$1")" "$IMG_SECTORS" "$2" "image $1"
@@ -649,10 +715,15 @@ try() { # SLOT
 	need_run
 	[ "$1" = "$(other "$RUN")" ] || die "slot $1 is running now, or there is no such slot"
 	[ "$(info "$FROM" "$RUN" confirmed)" = 1 ] || die "the running system is not confirmed yet"
-	local d
+	local d most
 	for d in $DISKS; do slot_ok "$d" "$1" || die "$d: slot $1 has no complete image: $WHY"; done
+	most=$(($(most_changes) + 1))
 	# New one first: whatever happens in between, one of the two is armed
-	for d in $DISKS; do info_put "$d" "$1" 0 0; mark "$d" "$1" FN1+; done
+	for d in $DISKS; do
+		changes_put "$d" $most
+		info_put "$d" "$1" 0 0
+		mark "$d" "$1" FN1+
+	done
 	for d in $DISKS; do mark "$d" "$RUN" FN2+; done
 }
 
@@ -771,11 +842,14 @@ disk() { # DISK
 	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done
 	if ! area_is_ours "$1"; then
 		$BB dd if=/dev/zero of="$T/zero" bs=512 count="$SLOT_a" 2> /dev/null
-		disk_put "$1" 0 "$SLOT_a" "$T/zero" "zeros: clears markers and settings"
+		# This may come later than planned, see "disk_later". By then "disks" has noted in 8 sectors here which disk is the partner of this one
+		if [ "$(disk_get "$1" "$PARTNER" 1 | $BB dd bs=8 count=1 2> /dev/null)" = "partner " ]; then s=$((PARTNER + 8)); else s=$PARTNER; fi
+		disk_put "$1" 0 "$PARTNER" "$T/zero" "zeros: clears markers" $((SLOT_a - PARTNER))
+		disk_put "$1" "$s" $((SLOT_a - s)) "$T/zero" "zeros: clears settings" "$s"
 		if [ -z "$FROM" ]; then
 			# No other disk to copy from: an empty area, which can at least hold settings and updates
-			echo "$AREA_MAGIC" | $BB dd of="$T/zero" conv=notrunc 2> /dev/null
-			disk_put "$1" "$HEAD" "$SLOT_a" "$T/zero" "name of the area"
+			echo "$AREA_MAGIC" | $BB dd bs=512 conv=sync of="$T/name" 2> /dev/null
+			disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
 			place_made "$1"
 			return
 		fi
@@ -789,6 +863,7 @@ disk() { # DISK
 	place_made "$1"
 	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
+	changes_put "$1" "$(changes "$FROM")"
 }
 
 # The next start asks the flash memory first. A new version on the disks would wait there for nothing

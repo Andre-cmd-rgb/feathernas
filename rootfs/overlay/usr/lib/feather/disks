@@ -1204,6 +1204,7 @@ partition() { # disk sectors-for-data
 	# Traces of whatever was there before
 	clear_front "${1}2"
 	dd if=/dev/zero of="/dev/${1}2" bs=1M seek=$(($2 / 2048 - 2)) count=2 conv=fsync 2> /dev/null
+	dd if=/dev/zero of="/dev/$1" bs=4096 seek=$(((AREA_LBA + PARTNER) / 8)) count=1 conv=notrunc,fsync 2> /dev/null # also the note about a partner, see "note"
 	$lib/settings take "$1" # whoever had it before, it is ours now
 	$lib/boot-ctl disk "$1" || echo "$1 will not be able to start the system"
 }

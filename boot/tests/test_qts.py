@@ -523,7 +523,7 @@ def cuts(nas, quick):
             nas.reset()
         for c in before:
             nas.start() if c == "START" else nas.sh(c)
-        saved = nas.save()
+        saved, flash = nas.save(), nas.flash()
         while True:
             k += 1
             is_flash = hit = None
@@ -541,6 +541,9 @@ def cuts(nas, quick):
                 if not set(got) <= may | ({"OURS"} if NEW == nas.flash() else set()) or "QTS" not in got:
                     bad.append((k, mode, nas.log[-1], got))
                 rc = nas.sh(cmd)
+                if rc and cmd == env and "installed" in name and nas.flash() == flash and "arm.sh pause" in nas.out:
+                    # Nothing was written, and the three starts have armed the version of before again. It says what to do, and then it works
+                    rc = nas.sh(pause) or nas.sh(cmd)
                 if rc and cmd == env and "damaged block" in nas.out:
                     rc = nas.sh(undo) or nas.flash() != OLD or nas.sh(pause if "installed" in name else probe) or nas.sh(cmd) or nas.flash() != NEW
                 if rc:
