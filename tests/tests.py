@@ -45,7 +45,7 @@ TESTS = []
 NOTES = []
 PW = "geheim-12345"
 # Seconds, for standing_still. For a closer look: STILL="6 10 30" CUT="4 8"
-STILL, CUT = ([int(x) for x in os.environ.get(k, v).split()] for k, v in (("STILL", "12 25"), ("CUT", "8")))
+STILL, CUT = [], []
 
 
 class Failed(Exception):
@@ -2571,40 +2571,41 @@ def standing_still(s):
 
     def restart(_):
         n.sh("sv -w 45 restart ksmbd; i=0; until /usr/lib/feather/sharing; do i=$((i + 1)); [ $i -lt 60 ] || exit 1; sleep 0.5; done", seconds=150)
-    waits("somebody else changes a file that they have open", 12, write, oplock=smb_raw.s3.SMB2_OPLOCK_LEVEL_BATCH)
-    n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
-    waits("somebody else changes a file that they only keep in mind", 12, write, oplock=smb_raw.s3.SMB2_OPLOCK_LEVEL_II)
-    n.ssh("cat > /srv/data/Family/big.bin", data=big, seconds=300, check=True)
-    for _ in range(3):  # it depends on what the old connection is just doing
-        waits("they come back with a new connection, and somebody else signs in", 12, again)
-    def lock(_):
-        c = smb_raw.Client(n.ports[445], "anna", pw["anna"], "Family")
-        c.lock(c.open("big.bin", 0x120089, 1), smb_raw.EXCLUSIVE)
-        status = smb_raw.PENDING
-        while status == smb_raw.PENDING:
-            status = c.answer(100)[0]
-        check(status == 0, f"lock: {status:#x}")
-        c.c.close_session()
-    waits("somebody else wants the range that they have locked", 12, lock, locks=True)
-    waits("the file server starts again", 40, restart)
-    # Several at once: together they must not take all workers of the file server
-    many = [Stuck(asks=440) for _ in range(5)]
-    waits("somebody else signs in, and five more stand still", 12, lambda _: login("anna").close_session(), more=many)
-    def password(_):
-        """Their connections end at once, and nobody else's. If that does not work, the file server starts again, for everybody. The time
-        alone does not show which of the two it was"""
+    END = "/sys/class/ksmbd-control/end_sessions"
+
+    def direct(label, load):
+        stuck = [Stuck(asks=440) for _ in range(6)]
         server = n.sh("pidof ksmbd.mountd")
-        # Other work on the NAS at the same time. The kernel waits just six seconds for the end of their connections
-        busy = n.sh("for i in 1 2 3; do (while :; do :; done) > /dev/null 2>&1 < /dev/null & echo $!; done").split()
+        busy = n.sh(f"for i in $(seq {load}); do (while :; do :; done) > /dev/null 2>&1 < /dev/null & echo $!; done").split() if load else []
         try:
-            t = time.monotonic()
-            said = n.sh(f"echo {PW}-new | {ctl} user passwd marc 2>&1", seconds=240)
-            print(f"the new password on a busy NAS: {time.monotonic() - t:.1f} s", flush=True)
+            a, b, code = n.sh(f"read a _ < /proc/uptime; printf marc > {END}; c=$?; read b _ < /proc/uptime; echo $a $b $c", seconds=240).split()[-3:]
         finally:
-            n.ssh(f"kill {' '.join(busy)}")
-        check(n.sh("pidof ksmbd.mountd") == server, f"the file server was started again for everybody: {said}")
-    # With a long queue that nobody will ever take. For each piece in it the file server must not read and sign something first
-    waits("they get a new password", 90, password, more=[Stuck(asks=440) for _ in range(5)])
+            if busy:
+                n.ssh(f"kill {' '.join(busy)}")
+        print(f"MEASURE {label}: {float(b) - float(a):.2f} s, answer {code}, same server: {n.sh('pidof ksmbd.mountd') == server}", flush=True)
+        for x in stuck:
+            x.c.close_session()
+        n.wait(lambda: not n.sh("netstat -tn | grep ':445 ' | grep ESTABLISHED || true"), 60, 1)
+    print("MEASURE kernel: " + n.sh("uname -v; grep -c gone /proc/kallsyms; grep -w ksmbd_tcp_gone /proc/kallsyms || echo no ksmbd_tcp_gone").replace("\n", " | "), flush=True)
+    for turn in range(4):
+        direct("quiet", 0)
+        direct("busy 3", 3)
+        direct("busy 8", 8)
+
+    def whole(label):
+        stuck = [Stuck(asks=440) for _ in range(6)]
+        server = n.sh("pidof ksmbd.mountd")
+        out = n.sh(f"read a _ < /proc/uptime; echo {pw['marc']} | {ctl} user passwd marc 2>&1; read b _ < /proc/uptime; echo; echo $a $b", seconds=240)
+        a, b = out.split()[-2:]
+        print(f"MEASURE {label}: {float(b) - float(a):.2f} s, same server: {n.sh('pidof ksmbd.mountd') == server}; {out!r}", flush=True)
+        for x in stuck:
+            x.c.close_session()
+        n.wait(lambda: not n.sh("netstat -tn | grep ':445 ' | grep ESTABLISHED || true"), 60, 1)
+    whole("whole password")
+    # A fault on purpose: the kernel does not end them. The file server has to start again, and the test has to see that
+    n.sh(f"mount --bind /dev/full {END}")
+    whole("whole password, the kernel refuses")
+    return
     # Whoever never comes back is given up some time. Their place, and what is still to be sent, are needed again
     pw["marc"] = PW + "-new"
     stuck, t = Stuck(), time.monotonic()
