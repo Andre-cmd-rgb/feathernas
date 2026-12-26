@@ -75,8 +75,7 @@ pack)
 	cp "$OUT/test/emulator.uimg" "$to/"
 	# One of the tests looks at the unpacked system
 	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/usr/share/feather/authorized_keys"
-	gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$WORK/tests/clock.so" tests/clock.c
-	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub tests/clock.so br/target/etc br/target/root br/target/usr/share/feather
+	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
 	;;
 prepare)
 	from=$(cd "$2" && pwd) to=$3 t=$SECONDS
