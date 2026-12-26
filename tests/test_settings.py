@@ -113,18 +113,24 @@ class Nas:
             code = re.sub(r"(^|[ ;])#.*", "", line).replace("/dev/null", "").replace(self.t, "T")
             assert not re.search(r'(^|[ =(<>])"?/[A-Za-z$*. ]', code) or "$((" in code, line
         # What reads is the real "dd", without what a file in memory cannot do
-        s = s.replace("set -u\n", """set -u
+        s, n = re.subn("\nset -u\n", f"\nset -u\n. {self.t}/bin/instead\n", s)
+        assert n == 1
+        a = "sh -c '"                                   # a program that is asked aside, see \"ask\"
+        assert s.count(a) == 1
+        s = s.replace(a, f"busybox sh -c '. {self.t}/bin/instead; ")
+        self.write("bin/instead", """
 dd() {
 	dd_=
 	# Written to what is open already
 	case " $* " in *" of="*) ;; *" seek="*) %s/bin/dd "$@" of="$(readlink /proc/self/fd/4)"; return ;; esac
 	for dd_a; do case $dd_a in of=%s/dev/*) %s/bin/dd "$@"; return ;; iflag=*) ;; *) dd_="$dd_ $dd_a" ;; esac; done
-	case $dd_ in *if=*/dev/*skip=*) dd_f=${dd_#*if=} dd_s=${dd_#*skip=}; ! grep -qx "${dd_f%%%% *} ${dd_s%%%% *}" %s/noread || return 1 ;; esac
+	case $dd_ in *if=*/dev/*skip=*) dd_f=${dd_#*if=} dd_s=${dd_#*skip=}; ! grep -qx "${dd_f%%%% *} ${dd_s%%%% *}" %s/noread || return 1
+		sleep "$(sed -n "s#^${dd_f%%%% *} ${dd_s%%%% *} ##p" %s/slow-places)0" ;; esac
 	command dd $dd_
 }
 mdadm() { cat %s/mdadm/"${2##*/}" 2> /dev/null; }
 mountpoint() { [ -d "$2" ]; }
-""" % (self.t, self.t, self.t, self.t, self.t), 1)
+""" % (self.t, self.t, self.t, self.t, self.t, self.t))
         self.write("usr/lib/feather/settings", s)
         self.write("usr/lib/feather/bays", f"#!/bin/sh\ncat {self.t}/bays\n")
         self.write("usr/lib/feather/looking", f"#!/bin/sh\n[ -s {self.t}/looking ] || exit 1\nhead -n 1 {self.t}/looking | sh\nsed -i 1d {self.t}/looking\n")
@@ -136,6 +142,8 @@ mountpoint() { [ -d "$2" ]; }
         self.write("dev/kmsg", "")
         self.write("looking", "")
         self.write("noread", "")
+        self.write("slow-places", "")
+        os.symlink("/proc/uptime", self.t + "/proc/uptime")
         self.write("usr/lib/feather/disks", "#!/bin/sh\n[ -e %s/slow ] && sleep 100\ncat %s/list 2> /dev/null && exit\n" % (self.t, self.t)
                    + """echo '{"data":"none"}'; sed 's/.* \\(.*\\)/{"name":"\\1","state":"foreign"}/' %s/bays\n""" % self.t)
         self.seq = 0
@@ -183,6 +191,10 @@ mountpoint() { [ -d "$2" ]; }
     def noread(self, *places):
         """("sda", 0) = this block gives a read error, ("sda", None) = the name of the boot area does. Nothing = all can be read"""
         self.write("noread", "".join(f"{self.t}/dev/{d} {AREA // 512 if s is None else (AREA + SLOT[s]) // KB64}\n" for d, s in places))
+
+    def slow(self, *places):
+        """("sda", 0, 2) = this block needs 20 seconds for each answer"""
+        self.write("slow-places", "".join(f"{self.t}/dev/{d} {(AREA + SLOT[s]) // KB64} {tens}\n" for d, s, tens in places))
 
     def bays(self, *disks):
         self.write("bays", "".join(f"{i} {d}\n" for i, d in enumerate(disks) if d))
@@ -244,7 +256,7 @@ mountpoint() { [ -d "$2" ]; }
         other.t = tempfile.mkdtemp(prefix="feather-settings-")
         shutil.rmtree(other.t)
         subprocess.run(["cp", "-a", "--sparse=always", self.t, other.t], check=True)
-        for f in ("usr/lib/feather/settings", "usr/lib/feather/bays", "usr/lib/feather/looking", "bin/dd"):
+        for f in ("usr/lib/feather/settings", "usr/lib/feather/bays", "usr/lib/feather/looking", "bin/dd", "bin/instead"):
             other.write(f, self.read(f).replace(self.t.encode(), other.t.encode()))
         return other
 
@@ -871,8 +883,8 @@ def few_requests():
     """A dying disk takes long for each request. So a block is one request, and "save" asks for it once"""
     n = ready("qts", 2)
     n.run("save")
-    s = n.text("usr/lib/feather/settings") + "\n"
-    n.write("usr/lib/feather/settings", s.replace("dd() {\n", "dd() {\n\tcase \" $* \" in *\" iflag=direct \"*) echo \"$*\" >> %s/asked ;; esac\n" % n.t, 1))
+    s = n.text("bin/instead") + "\n"
+    n.write("bin/instead", s.replace("dd() {\n", "dd() {\n\tcase \" $* \" in *\" iflag=direct \"*) echo \"$*\" >> %s/asked ;; esac\n" % n.t, 1))
     n.write("asked", "")
     check("a change is stored", (n.set("two"), values(n, "sda", "sdb")), (0, [b"two"] * 2))
     asked = n.text("asked").splitlines()
@@ -1296,13 +1308,40 @@ def too_large():
     n.close()
 
 
+def slow_answers():
+    """At the start the watchdog gives two minutes. A disk that needs longer for its settings must not use them up"""
+    n = ready()
+    b = n.read("dev/sdb")
+    n.slow(("sdb", 0, 10), ("sdb", 1, 10))
+    t = time.monotonic()
+    got = n.restart(), n.text("etc/feather/value"), "cannot be read" in n.text("run/feather/alerts/settings-unread-sdb")
+    check("one disk needs 100 s for each answer: the others have the settings", got, ("loaded", "one", True))
+    n.set("two")                                         # the start stores as well, and does not ask it again
+    took = time.monotonic() - t
+    check("  and the start has the time for it: %.0f s" % took, took < 30)
+    check("  nothing is written to it", (values(n, "flash", "sda"), n.read("dev/sdb") == b), ([b"two"] * 2, True))
+    n.slow()
+    n.write("run/feather/started", "")
+    check("  after the start there is no limit, and it gets them", (n.set("three"), values(n, "flash", "sda", "sdb"), n.read("run/feather/alerts/settings-unread-sdb")), (0, [b"three"] * 3, None))
+    n.close()
+    n = ready("qts", 1)
+    n.data_area("sda")
+    b = n.read("dev/sda")
+    n.slow(("sda", 0, 10), ("sda", 1, 10))
+    t = time.monotonic()
+    check("the only disk is that slow: lost, and not a new NAS", (n.restart(), n.set("x"), n.read("dev/sda") == b, time.monotonic() - t < 30), ("lost", 0, True, True))
+    n.slow(("sda", 1, 1))
+    check("a disk that needs 10 s once is waited for", (n.restart(), n.text("etc/feather/value"), n.read("run/feather/alerts/settings-unread-sda")), ("loaded", "one", None))
+    n.close()
+
+
 if __name__ == "__main__":
     if os.geteuid() == 0:                       # it needs no rights, so it shall have none
         os.setgroups([])
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased, too_large) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased, too_large, slow_answers) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

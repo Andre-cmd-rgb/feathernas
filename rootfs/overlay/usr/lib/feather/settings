@@ -26,6 +26,34 @@ tmp=$run/settings.tmp.d
 
 say() { (umask 022; echo "$2" > "$run/$1"); }
 number_of() { seq=''; { read -r seq < "/sys/block/$1/diskseq"; } 2> /dev/null; echo "$1 $seq"; } # a disk that is put in again gets a new one
+up() { read -r up _ < /proc/uptime; up=${up%.*}; } # sets up: seconds
+# Until the start is over only the kernel feeds the watchdog, and not for longer than two minutes. A dying disk can need that for a few answers. So until
+# then each disk has $patience seconds for all that is asked of it here, and after that it counts as one that cannot be read. Nothing can end a program that
+# waits for a disk: it stays behind, without our locks, and nobody looks at its answer
+patience=15
+used_up() { # disk. Sets used: its seconds so far
+	number_of "$1" > /dev/null
+	slow=$run/settings.slow-$1-$seq used=0
+	[ ! -e "$slow" ] || read -r used < "$slow"
+	[ "$used" -ge $patience ]
+}
+ask() { # disk command... > what it answers
+	[ ! -e $run/started ] || { shift; "$@" 2> /dev/null; return; }
+	! used_up "$1" || return 1
+	answer=$tmp/answer-$1-$seq
+	shift
+	[ ! -e "$answer.code" ] || rm "$answer.code"
+	# In a new shell: a copy of this one keeps all pipes open, and whoever reads from them would wait for the disk after all
+	sh -c '"$@" > "$0"; echo $? > "$0.code"' "$answer" "$@" < /dev/null > /dev/null 2>&1 5<&- 6<&- 7<&- 8<&- 9>&- &
+	up
+	since=$((up - used))
+	while [ ! -s "$answer.code" ] && [ $((up - since)) -lt $patience ]; do
+		sleep 0.02 2> /dev/null || sleep 1
+		up
+	done
+	echo $((up - since)) > "$slow"
+	[ -s "$answer.code" ] && cat "$answer" && read -r code < "$answer.code" && return "$code"
+}
 
 # --- Places ---
 
@@ -94,7 +122,7 @@ name_of() { case $1 in disk:*) $lib/disk-name "${1#disk:}" ;; *) echo "The flash
 has_area() { # disk. 0 = yes, 1 = no, 2 = it cannot be read, nobody knows
 	area_id=$(number_of "$1")
 	! grep -qx "$area_id" $run/no-area 2> /dev/null || return 1
-	area_name=$(dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 2> /dev/null && echo) || return 2 # perhaps later
+	area_name=$(ask "$1" dd if="/dev/$1" bs=512 skip=$((AREA_LBA + HEAD)) count=1 && echo) || return 2 # perhaps later
 	case $area_name in "$AREA_MAGIC"*) return 0 ;; esac
 	case $area_id in *' ') ;; *) echo "$area_id" >> $run/no-area ;; esac
 	return 1
@@ -115,7 +143,7 @@ fetch() { # place slot: into the file "as"
 read_slot() { fetch "$1" "$2" && cat "$as"; } # place slot > file
 read_place() { # place slot > file. Past the cache, so that "save" checks what is on the disk or in the chip (mtd, not mtdblock)
 	case $1 in
-	disk:*) dd if="/dev/${1#disk:}" bs=64k skip=$(($(disk_seek "$2") / SETTINGS_SECTORS)) count=1 iflag=direct 2> /dev/null ;; # one request: a slow disk takes long for each
+	disk:*) ask "${1#disk:}" dd if="/dev/${1#disk:}" bs=64k skip=$(($(disk_seek "$2") / SETTINGS_SECTORS)) count=1 iflag=direct ;; # one request: a slow disk takes long for each
 	mtd:*) dd if="/dev/mtd${1#mtd:}" bs=64k skip="$(mtd_seek "${1#mtd:}" "$2")" count=1 2> /dev/null ;;
 	esac
 }
@@ -269,8 +297,9 @@ lost() { # no settings of ours can be read. Has there ever been something of our
 	for d in $(bays); do
 		[ "$(verdict "$d")" != foreign ] || continue
 		for q in "/sys/block/$d/$d"*[0-9]; do
-			[ ! -e "$q" ] || ! mdadm --examine "/dev/${q##*/}" 2> /dev/null | grep -q '^ *Name : .*feather-data' || return 0
+			[ ! -e "$q" ] || ! ask "$d" mdadm --examine "/dev/${q##*/}" | grep -q '^ *Name : .*feather-data' || return 0
 		done
+		! used_up "$d" || return 0 # nobody knows what it has
 	done
 	return 1
 }
@@ -279,7 +308,7 @@ other_area() { # is there a data area of ours that these settings do not know?
 		[ "$(verdict "$d")" != foreign ] || continue
 		for q in "/sys/block/$d/$d"*[0-9]; do
 			[ -e "$q" ] || continue
-			mdadm --examine "/dev/${q##*/}" 2> /dev/null > $tmp/md
+			ask "$d" mdadm --examine "/dev/${q##*/}" > $tmp/md
 			grep -q '^ *Name : .*feather-data' $tmp/md || continue
 			u=$(sed -n 's/^ *Array UUID : *\([^ ]*\).*/\1/p' $tmp/md)
 			[ -n "$u" ] && grep -qx -e "uuid=$u" -e "uuid2=$u" /etc/feather/data.conf 2> /dev/null || return 0
@@ -339,7 +368,9 @@ older() { # place: its slot that is written next. It has the older block, or non
 load() {
 	# Wait for the disks, at most 45 s. One is enough if it has our mark, unless its settings say that there are two: the other
 	# one may have newer settings. If only the flash has them so far, a disk may have newer ones: it is written first
-	i=0
+	# Slow disks do not make it longer than a minute, see "ask"
+	up
+	i=0 end=$((up + 60))
 	while :; do
 		rm -f /run/feather/foreign /run/feather/settings.tmp.d/slot-*
 		who
@@ -348,7 +379,8 @@ load() {
 		ours=$(own_places) # also those where only a newer version may write: what we can read there counts
 		all=$(blocks $ours)
 		set -- $(echo "$all" | tail -n 1)
-		[ $i -lt 45 ] && $lib/looking || break
+		up
+		[ $i -lt 45 ] && [ $up -lt $end ] && $lib/looking || break
 		if [ "${2:-}" = "${me:-none}" ] && echo "$all" | grep -q "^$1 [^ ]* disk:"; then
 			unpack "$3" "$4"
 			grep -qE '^mode=(mirror|stripe|separate)' $tmp/files/etc/feather/data.conf 2> /dev/null || break

@@ -40,7 +40,13 @@ $lib/name config
 [ ! -x $lib/feather-ctl ] || $lib/feather-ctl people apply
 # Everything that this start has changed, at once: a new key, a new version's part of ksmbd.conf, numbers for people, the mark in old settings, and the
 # newest settings for a disk that has only older ones. Normally nothing has changed, then it does nothing
-$lib/settings save
+# A disk that needs very long for it does not hold up the start, or the watchdog would end that: after 20 s this goes on in the background
+{ $lib/settings save; : > $run/start-saved; } &
+i=0
+while [ ! -e $run/start-saved ] && [ $i -lt 200 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
 ip link set lo up
 [ ! -s /etc/feather/timezone ] || cp /etc/feather/timezone /etc/TZ
 $lib/last-end look
