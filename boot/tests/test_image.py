@@ -997,6 +997,127 @@ def cuts(b, copy=False):
     check("%d power cuts during an update%s: always starts a working version, at most one detour" % (n, " over a copy" if copy else ""), n > 20 and not bad, bad[:4])
 
 
+def away_cuts(b):
+    """A disk that was away during an update gets the new version when the next start is confirmed. The plug is pulled in the middle of that,
+    also right after the first sector, by which "good" knows a copy"""
+    v2 = image(2)
+    at = {s: int(L["SLOT_" + s]) for s in "ab"}
+    slot = lambda name, s: FileDisk(b.loops[name]).read(A + at[s], len(v2) // 512)
+    armed = lambda name: {s for s in "ab" if FileDisk(b.loops[name]).read(A + int(L["FLAG_" + s]), 1)[:4].strip(b"\0")[-1:] == b"+"}
+    b.foreign = set()
+    for i, name in enumerate(("one", "two")):
+        b.bay(i, name)
+        b.install(name, image(4))
+    b.power_on(), b.ctl("good first")
+    b.ctl("write b /tmp/img", img=image(1)), b.ctl("try b"), b.power_on(), b.ctl("good")
+    b.bay(1, None)
+    b.power_on(), b.ctl("good")
+    b.ctl("write a /tmp/img", img=v2), b.ctl("try a"), b.power_on(), b.ctl("good")  # into slot a: U-Boot looks there first, on both disks
+    b.bay(1, "two")
+    r = b.power_on()
+    assert r[:2] == ("OURS", 2) and slot("two", "a") != v2, (r, b.out)
+    saved = b.save()
+    n, k, bad = 0, 0, []
+    while True:
+        k += 1
+        for mode in ("none", "512", "half", "late", "all"):
+            b.restore(saved)
+            b.ctl("good", cut=(k, mode))
+            hit = b.cut
+            if not hit:
+                break
+            n += 1
+            first = [(b.power_on()[1], b.confirm()) for _ in range(2)]  # the first start may have the older version, from the disk that was away
+            ok = first[1] == (2, 0) and slot("one", "a") == slot("two", "a") == v2 and "a" in armed("two")
+            b.bay(0, None)
+            alone = b.power_on()
+            if not ok or alone[:2] != ("OURS", 2):
+                bad.append((k, mode, first, alone, armed("two"), slot("two", "a") == v2, b.out))
+            b.bay(0, "one")
+        if not hit:
+            break
+    check("%d power cuts while a disk that was away gets the new version: the next start gives it all of it, and it can start the NAS alone" % n, n >= 20 and not bad, bad[:3])
+
+
+def older_comes_back(b):
+    """A disk that was away during an update is put back while the NAS is off. U-Boot looks at slot a first, on any disk, so the older version from
+    this disk starts. It must not go over the newer one"""
+    v1, v2, bad2 = image(1), image(2), image(2, False)
+    slot = lambda name, s: FileDisk(b.loops[name]).read(A + int(L["SLOT_" + s]), len(v1) // 512)
+
+    def start(at):
+        """The disk "one" is in bay `at` and has version 2 in slot b, "two" was away and has version 1. Returns what starts"""
+        b.foreign = set()
+        for i, name in ((at, "one"), (1 - at, "two")):
+            b.bay(i, name)
+            b.install(name, v1)
+        b.power_on(), b.ctl("good first")
+        b.bay(1 - at, None)
+        b.power_on(), b.ctl("good")
+        b.ctl("write b /tmp/img", img=v2), b.ctl("try b"), b.power_on(), b.ctl("good")
+        b.bay(1 - at, "two")
+        return b.power_on()[1]
+    for at in (0, 1):
+        got = start(at), b.ctl("good"), slot("one", "b") == v2, os.path.exists(R + "/run/feather/notes/older")
+        check("an older version comes back with a disk (bay %d): it starts, and the newer one stays" % at, got == (1, 0, True, True), (got, b.out))
+        got = b.power_on()[1], b.ctl("good"), slot("one", "b") == slot("two", "b") == v2, os.path.exists(R + "/run/feather/notes/older")
+        check("  the next start has the newer one again, and now both disks have it", got == (2, 0, True, False), (got, b.out))
+        b.bay(at, None)
+        check("  and the disk that was away can start it alone", b.power_on()[1] == 2 and b.ctl("good") == 0, b.out)
+    n, k, bad = 0, 0, []
+    while True:
+        k += 1
+        for mode in ("none", "half", "all"):
+            start(0)
+            b.ctl("good", cut=(k, mode))
+            hit = b.cut
+            if not hit:
+                break
+            n += 1
+            seen = []
+            for _ in range(3):
+                seen.append(b.power_on()[1])
+                b.ctl("good")
+            if seen[-1] != 2 or not slot("one", "b") == slot("two", "b") == v2:
+                bad.append((k, mode, seen, b.out))
+        if not hit:
+            break
+    check("  %d power cuts in between: always ends with the newer one on both" % n, n >= 3 and not bad, bad[:3])
+    start(0), b.ctl("good")
+    FileDisk(b.loops["one"]).write(A + int(L["SLOT_b"]), bad2)  # as if it no longer starts
+    got = []
+    for _ in range(4):  # it gets two more chances, as somebody may only have pulled the plug
+        got += [b.power_on()[1], b.power_on()[1]]
+        b.ctl("good")
+    check("  the newer one does not start any more: after three times the older one stays", got == [2, 1, 2, 1, 2, 1, 1, 1], (got, b.out))
+    # It was away during two updates, so both disks have their first choice in slot b. U-Boot marks both of them as tried, but the newer one was not started
+    b.bay(0, "two"), b.bay(1, "one")
+    b.install("one", v1), b.install("two", v1)
+    b.power_on(), b.ctl("good first"), b.ctl("write b /tmp/img", img=v2), b.ctl("try b"), b.power_on(), b.ctl("good")
+    b.bay(0, None)
+    v3, v4 = image(3), image(4)
+    b.power_on(), b.ctl("good"), b.ctl("write a /tmp/img", img=v3), b.ctl("try a"), b.power_on(), b.ctl("good")
+    b.ctl("write b /tmp/img", img=v4), b.ctl("try b"), b.power_on(), b.ctl("good")
+    b.bay(0, "two")
+    got = b.power_on()[1], b.ctl("good"), FileDisk(b.loops["one"]).read(A + int(L["INFO_b"]), 1).startswith(b"confirmed=1\nfails=0"), b.power_on()[1], b.ctl("good"), slot("two", "b") == v4
+    check("a disk that was away during two updates: the newer version is not blamed for this start, and comes next", got == (2, 0, True, 4, 0, True), (got, b.out))
+    # Version 2 is on trial. Its way back must not be overwritten, whatever somebody installs now
+    b.bay(0, "one"), b.bay(1, "two")
+    b.install("one", v1), b.install("two", v1)
+    b.power_on(), b.ctl("good first"), b.ctl("write b /tmp/img", img=v2), b.ctl("try b")
+    check("an update while the last one is on trial: refused, nothing is written",
+          b.power_on()[1] == 2 and b.ctl("write a /tmp/img", img=image(3)) == 1 and not b.log and slot("one", "a") == slot("two", "a") == v1 and b.power_on()[1] == 1, b.out)
+    # A new disk gets its boot area later than its place in the mirror: the note about its partner stays, everything else in front of the images goes
+    b.bay(1, "two")
+    b.install("one", v1), b.power_on(), b.ctl("good first")
+    b.wipe("two")
+    place, what = FileDisk(b.loops["two"]), b"partner 1:2 3:4 5:6 7 abcdef\nlast 3:4 1".ljust(4096, b"\0")
+    place.write(A + 48, b"x" * 512 * 16), place.write(A + int(L["PARTNER"]), what), place.write(A + 80, b"x" * 512 * 40)
+    ok = b.ctl("disk sda") == 0 and place.read(A + int(L["PARTNER"]), 8) == what and slot("two", "a") == v1
+    rest = place.read(A + 80, int(L["SETTINGS_0"]) - 80)
+    check("a new disk gets the system: the note about its partner stays", ok and rest == bytes(len(rest)) and place.read(A + 49, 15) == bytes(15 * 512), b.out)
+
+
 def flushes(b):
     """At the very end, over everything that boot-ctl was called for"""
     check("boot-ctl never waits for all disks, and flushes each disk that it has written", not b.flush_faults, sorted(b.flush_faults))
@@ -1126,6 +1247,10 @@ if __name__ == "__main__":
             cuts(b, copy=True)
         elif only == "silent":
             silent_cases(b)
+        elif only == "away":
+            away_cuts(b)
+        elif only == "older":
+            older_comes_back(b)
         elif a:
             life(b, a[0], a[1] if len(a) > 1 else 200)
         else:
@@ -1136,6 +1261,8 @@ if __name__ == "__main__":
             silent_cases(b)
             cuts(b)
             cuts(b, copy=True)
+            away_cuts(b)
+            older_comes_back(b)
             for s in range(1, 5):
                 life(b, s, 120)
             for s in range(100, 112):                                           # the time after an installation: one version and its copy

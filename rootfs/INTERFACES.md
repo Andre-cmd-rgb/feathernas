@@ -416,6 +416,7 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | `/run/feather/copies` | only if the system lives in the flash memory: one line for each copy, `1 good`, `2 damaged`, `sda good`. From `flash-ctl spare`, 10 minutes after a start and once a week |
 | `/run/feather/healthy` | exists once this start is confirmed good |
 | `/run/feather/disks-opening` | the start is still opening the disks. A version on trial is not good before that has ended |
+| `/run/feather/notes/older` | the NAS has started with an older version, from a disk that was away during an update. The next start takes the newer one (from `boot-ctl good`) |
 | `/etc/feather-release` | `VERSION=2026.12.24` `BUILT=<unix time>` `KERNEL=6.18.71` `BUILDROOT=2025.02.21`, in a published version also `RELEASE=v1.0.0` |
 
 ## Updates: the whole image
@@ -573,9 +574,9 @@ test compares them.
 
 | `/usr/lib/feather/boot-ctl` | Does |
 |---|---|
-| `write a FILE` | puts a checked uImage into slot a on all disks and reads it back. Refuses the running slot |
+| `write a FILE` | puts a checked uImage into slot a on all disks and reads it back. Refuses the running slot, and everything while the running version is on trial: the other slot is its way back |
 | `try b` | next start: b as first choice, the running one as second |
-| `good` | this start is confirmed: the running slot is armed again and is the first choice. From the first time on, U-Boot no longer goes to QTS when all tries are used up |
+| `good` | this start is confirmed: the running slot is armed again and is the first choice. From the first time on, U-Boot no longer goes to QTS when all tries are used up. If this start came from a disk that was away during an update, the newer version on the other disk becomes the first choice instead |
 | `rescue` | the next start is QTS, once. Use `rescue-once`, which also tells the stop script |
 | `state` | one line: `default=a next=a trial=0 failed=0 other=2026.11.30`. `trial=1`: started, not confirmed. `failed=1`: the last update did not come up and this is the old version. `other`: the version in the other slot |
 | `disk sdb` | copies the whole boot area to a disk that has none |
