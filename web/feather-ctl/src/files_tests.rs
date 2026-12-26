@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 struct Nas(Env, #[allow(dead_code)] Turn);
 
@@ -1578,6 +1578,48 @@ fn a_download_is_handed_over_once() {
         for _ in 0..2 {
             assert_eq!(go(step::CHECK, what, dir).0, 1);
             let _ = fs::remove_dir(n.at(&from));
+        }
+    }
+}
+
+const ALBUM: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A finished download of two songs, six bytes each and from some time ago, and the folder "In" for it. `copy`: they get files of their own
+/// there, as on another disk
+fn album(name: &str, copy: bool) -> Nas {
+    let n = Nas::new(&format!("{name}{}", u8::from(copy)));
+    fs::create_dir_all(n.0.root.join("etc/feather")).unwrap();
+    fs::write(n.0.root.join("etc/feather/torrents.network"), "open").unwrap();
+    for f in ["1.mp3", "2.mp3"] {
+        let f = format!(".feather/torrents/open/files/{ALBUM}/Album/{f}");
+        n.put(&f, "loaded");
+        fs::set_permissions(n.at(&f), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+        fs::File::options().write(true).open(n.at(&f)).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+    }
+    fs::create_dir_all(n.at("Photos/In")).unwrap();
+    n
+}
+
+/// One step for it. The answer: what it is
+fn album_step(n: &Nas, flag: u8, number: u64) -> u64 {
+    placed(&n.ask(&Ask { flag, number, names: vec![ALBUM.into()], ..ask(Word::Place, "Photos", "In") }).1.unwrap()).0
+}
+
+/// Before Transmission's own files go, the owner must have exactly these, and not others with the same names and sizes
+#[test]
+fn only_the_same_files_count() {
+    for copy in [false, true] {
+        let n = album("same", copy);
+        let what = album_step(&n, step::MAKE, 0);
+        album_step(&n, step::NAME, what);
+        assert_eq!(album_step(&n, step::CHECK, what), 1, "copy {copy}");
+        // Where it was put, and after somebody has moved all of it
+        for at in ["Photos/In/Album", "Photos/Album"] {
+            let _ = fs::rename(n.at("Photos/In/Album"), n.at(at));
+            assert_eq!(n.tree(at), ["1.mp3", "2.mp3"]);
+            fs::remove_file(n.at(at).join("1.mp3")).unwrap();
+            n.put(&format!("{at}/1.mp3"), "others");
+            assert_eq!(album_step(&n, step::CHECK, what), 2, "copy {copy}, {at}");
         }
     }
 }

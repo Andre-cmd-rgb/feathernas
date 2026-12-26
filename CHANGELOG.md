@@ -68,6 +68,8 @@ is proven: it has run on **one** NAS, since 24 December 2026. Keep a second copy
 ### Downloads (torrents)
 - **The NAS loads by itself,** also when the PC is off. A magnet link or a .torrent file on the page, a folder for each one, and
   the files appear there when they are complete. It is off until you switch it on, and loads its own signed part then.
+- **What was loaded only goes when you have all of it.** At the end of the sharing the NAS deletes what it keeps itself. It keeps it if files in your folder
+  were moved, renamed, changed or deleted, and asks you.
 - **Only through a VPN, if you want:** drop the WireGuard file of your provider, for example Mullvad, on the page. The torrent program
   then lives in a network in which there is nothing but the tunnel. If the VPN is down, it waits and reaches nobody. File sharing never goes
   through the tunnel. Without a VPN it works as well, after a clear question: then everybody who loads the same thing sees the address of

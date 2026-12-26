@@ -301,6 +301,8 @@ old and new never meet: after an update, an open page gets a 404 and says that i
   complete, it asks `feather-ctl` to take the files, and then the file helper to put them into their folder.
 - **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 4 MB and only read as data, its names are only text, and it can never say
   where files go. That stands in a list that only `feather-ctl` writes.
+- **Before Transmission deletes its own files,** the owner must have each of them: a second name of the same file, or the copy that was made, which has its
+  size and time and no second name. Another file that is called the same and is as long does not count, and neither does one that was changed.
 
 ## How it stays quiet
 Everything the page shows comes from memory. Disk health is read by the image's board service while a disk is

@@ -297,7 +297,7 @@
     return el;
   }
   const free = d => dialog('Delete the second copy of ' + safe(d.name) + '?', shut => form(h('div', { class: 'body' },
-    h('p', {}, 'The NAS has kept ' + bytes(d.size) + ' for itself, because some of the files are not where they were, or have another name. Look into your folder first: is there all that you want? Then this copy only takes space.')), windowFoot(shut, submit('Delete', 'danger')), async () => {
+    h('p', {}, 'The NAS has kept ' + bytes(d.size) + ' for itself, because some of the files were moved, renamed, changed or deleted. Look into your folder first: is there all that you want? Then this copy only takes space.')), windowFoot(shut, submit('Delete', 'danger')), async () => {
     const r = await order('free', { id: d.id });
     if (!r.ok) return r.text;
     shut();
