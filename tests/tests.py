@@ -362,6 +362,7 @@ def unconfirmed(s):
     for d in (a, b):
         d.make_area(s.image, "a", s.seed())
     n.start(disks=[a, b], extra=SHORT)
+    n.hurry(10)  # until the end: every start here only waits
     check(n.ended(400) == "reset", "two disks: no restart")
     check("nobody confirmed this start" in n.console(), "restarted for another reason: " + n.console()[-500:])
     check(n.start(disks=[a, b]) == "QTS", "QTS does not come next")
@@ -1955,17 +1956,17 @@ def quiet_log(s):
     mark()
     n.sh("cp /etc/ksmbd/ksmbd.conf /tmp/good; echo 'this line is wrong' >> /etc/ksmbd/ksmbd.conf")
     n.ssh("sv force-restart ksmbd", seconds=60)
-    time.sleep(60)
+    n.rest(60)
     note("Lines after a minute with a file server that cannot start", f"{ours()} of the file server, {lines()} in all")
     check("this line is wrong" in n.sh("dmesg"), "the log does not say why the file server does not start")
     check(still() and ours() < 60, f"a file server that cannot start fills the log: {n.sh('dmesg | tail -20')}")
     n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
     check(n.wait(lambda: n.ssh("/usr/lib/feather/sharing; echo $?") == "0", 60, 2), "the file is right again, but the file server does not come back")
-    time.sleep(10)
+    n.rest(10)
     n.sh("ksmbd.control --reload; /usr/lib/feather/sharing")
     check("Reloaded config" in n.sh("dmesg"), "after such a loop the file server says nothing any more")
     # A crash first, and only then the wrong line: the log must not stop at the crash
-    time.sleep(20)  # one that has worked for less is still part of the loop above
+    n.rest(20)  # one that has worked for less is still part of the loop above
     worker = "for p in $(pidof ksmbd.mountd); do for q in $(pidof ksmbd.mountd); do grep -q \"^PPid:[[:space:]]*$q$\" /proc/$p/status && echo $p; done; done; true"
     n.sh(f"dmesg -c > /dev/null; echo 'wrong after a crash' >> /etc/ksmbd/ksmbd.conf; kill -9 $({worker})")
     check(n.wait(lambda: "wrong after a crash" in n.sh("dmesg"), 30, 2), f"the log says only that it has crashed: {n.sh('dmesg | grep ksmbd | tail -20')}")
@@ -1982,7 +1983,7 @@ def quiet_log(s):
     tried = lambda: int(n.sh("until read -r count _ < /run/feather/ksmbd.again && [ -n \"$count\" ]; do sleep 0.2; done; echo $count"))
     before = tried()
     n.sh("dmesg -c > /dev/null")
-    time.sleep(45)
+    n.rest(45)
     log, more = n.sh("dmesg"), tried() - before
     check(more > 0, f"{more} tries in 45 s: this proves nothing")
     check("wrong for" not in log, f"the same line of the same file is told again: {log[-1500:]}")
@@ -5834,12 +5835,12 @@ def refusing_disk(s):
     note("One of two disks refuses a place", alerts(n))
     # Now the good one dies. The other one goes on, although it has given up some spots earlier. "watch" has to look once in between:
     # it cannot know whether what it sees for the first time then is older, and in doubt it stops everything
-    time.sleep(25)
+    n.rest(25)
     n.fault(0, fail=True)
     out = n.smb("put src.bin x.bin")
     n.sh("sync", seconds=300)
     check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"{s.status()}")
-    time.sleep(45)
+    n.rest(45)
     out = n.smb("put src.bin after.bin")
     check(n.code == 0 and "NT_STATUS" not in out and "readonly" not in alerts(n), f"one disk is enough: {out} {alerts(n)}")
     # And then it refuses something new
@@ -5860,7 +5861,7 @@ def refusing_disk(s):
     note("The last disk refuses to be written", f"{accepted} copies of 24 MB looked successful, after {refused:.0f} s every copy was refused: {out.splitlines()[-1][:90]}")
     out = n.smb("get old.bin back.bin")
     check(n.code == 0 and sha(os.path.join(n.work, "back.bin")) == want, f"old files must stay readable: {out}")
-    time.sleep(60)
+    n.rest(60)
     check(n.pic.since(started).count("beep-long") == 1 and "readonly" in alerts(n), f"one beep, and the message stays: {n.pic.since(started)}")
     # A restart helps for the moment. If the disk still refuses the place, it stops again and says that it must be replaced
     n.ssh("reboot", seconds=30)
@@ -5927,7 +5928,7 @@ def dying_disk(s):
     check(n.wait(lambda: spots() != "", 300, 3), f"the disk has refused nothing: {s.status()}")
     took = time.time() - t
     n.fault(1)
-    time.sleep(10)
+    n.rest(10)
     check(s.status()["missing"] == 0 and "failed-" not in alerts(n), f"thrown out for one bad spot: {s.status()} {alerts(n)} {n.sh('dmesg | grep -i raid1 | tail -5')}")
     check(spots().split()[1:] == ["8"], f"more than one spot: {spots()!r}")
     check(took > 15, f"only {took:.0f} s, this proves nothing")
@@ -5995,7 +5996,7 @@ def refusing_stretch(s):
     check(n.code == 0 and "NT_STATUS" not in out, f"one disk is enough: {out}")
     n.sh("sync -f /srv/data", seconds=200)
     check(n.wait(lambda: s.status()["missing"] == 1 and "failed-sda" in alerts(n), 120, 3), f"{s.status()} {alerts(n)}")
-    time.sleep(25)
+    n.rest(25)
     # Only files, not the journal: without it the file system would stop by itself, and nobody would have to
     begin = AREA_END + 300_000
     check(begin < journal, f"the journal is at {journal}, this test proves nothing")
@@ -6008,7 +6009,7 @@ def refusing_stretch(s):
     check(told, f"files are lost, and nobody says so: {first} {alerts(n)} {n.ssh('dmesg | grep -v Child | tail -15; ps | grep watch')}")
     note("The last disk refuses a long stretch", f"told {time.time() - t:.0f} s after the copy began; the file system {'is stopped already' if n.sh('grep -c emergency_ro /proc/mounts || true') != '0' else 'still waits for the disk'}")
     check(n.wait(lambda: "status-red" in n.pic.since(t) and "beep-long" in n.pic.since(t), 30), f"light and sound: {n.pic.since(t)}")
-    time.sleep(45)
+    n.rest(45)
     check("readonly:" in alerts(n) and "watch:" not in alerts(n), f"the message must stay, and the looks go on: {alerts(n)}")
     # The mark for after the restart waits behind md's repeats, too, each single request of it. Without the limit in the kernel
     # (fixes/0012) that took 621 s with this disk, and after a power cut in that time nobody would have been told. With it 247 s
@@ -6047,7 +6048,7 @@ def only_reading(s):
     # some folders point to things that are not there
     n.sh("(cd /srv/data/Files; mkdir small; i=0; while :; do echo $i > small/$i; mkdir -p small/d$((i % 40)); mv small/$i small/d$((i % 40))/; "
          "rm -rf small/d$(((i + 20) % 40)); i=$((i + 1)); done) > /dev/null 2>&1 &")
-    time.sleep(40)
+    n.rest(40)
     n.kill()
     everything = {"bad_write": [[0, os.path.getsize(s.b.path) // 512]]}
     older = hashlib.sha256(s.a.read(AREA_END, 65536)).hexdigest()  # md's notes and the start of the file system
@@ -6440,7 +6441,7 @@ def refusing_journal(s):
     n.fault(0, fail=True)
     n.sh("dd if=/dev/zero of=/srv/data/Files/w bs=64k count=100 conv=fsync 2> /dev/null", seconds=300)
     check(n.wait(lambda: s.status()["missing"] == 1, 120, 3), f"{s.status()}")
-    time.sleep(30)  # "watch" has seen the last disk alone
+    n.rest(30)  # "watch" has seen the last disk alone
     check("readonly" not in alerts(n), alerts(n))
     n.fault(1, bad_write=[[journal + 8, 60000]])
     when = time.time()
@@ -6491,7 +6492,7 @@ def unreadable_spot(s):
     n.smb("get marked.bin back.bin")
     n.sh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/Files/marked.bin > /dev/null 2>&1 || true")
     check(unread_line(n, "sdb", two), "the place could be read, this test proves nothing")
-    time.sleep(45)
+    n.rest(45)
     check("readonly" not in alerts(n), f"stopped because of an old file: {alerts(n)} {n.sh('dmesg | tail -30')}")
     saves("after")
     check(n.sh("sync; sha256sum /srv/data/Files/after.bin", seconds=200).startswith(want), "after.bin")
@@ -6675,7 +6676,7 @@ def refused_once(s):
 
     def refuse(what, places, write):
         """It refuses these places once, and works again after the restart"""
-        time.sleep(25)  # "watch" has seen the disk alone
+        n.rest(25)  # "watch" has seen the disk alone
         n.fault(0, bad_write=places)
         n.ssh(write, seconds=300)
         check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {why()}")
@@ -6714,7 +6715,7 @@ def both_refuse(s):
             n.fault(i, bad_write=places)
         n.ssh(write, seconds=300)
         check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), f"{what}: nobody says it: {why()}")
-        time.sleep(30)  # everything that "watch" starts then is done
+        n.rest(30)  # everything that "watch" starts then is done
         check("failed-" not in alerts(n), f"{what}: one of them was thrown out, but none is better than the other: {why()}")
         n.fault(0)
         n.fault(1)
@@ -6749,7 +6750,7 @@ def both_refuse(s):
     check(n.wait(lambda: s.status()["action"] == "recover", 60, 2) and belong(s.a, new), why())
     n.sh("echo test > /sys/fs/ext4/md0/trigger_fs_error")
     check(n.wait(lambda: "readonly: Nothing is saved any more" in alerts(n), 90, 2), why())
-    time.sleep(30)
+    n.rest(30)
     check(belong(s.a, new), f"parted, although no disk has refused anything: {s.a.partner()} {new.partner()} {why()}")
     n.ssh("reboot")
     check(n.ended(300), "no restart")
@@ -6778,7 +6779,7 @@ def torn_on_both(s):
         s.up()
         s.synced()
         place = find(s.a, b"OLDCONTENT")
-        time.sleep(30)  # the bitmap has nothing any more
+        n.rest(30)  # the bitmap has nothing any more
         n.sh("head -c 65536 /dev/urandom > /tmp/torn")
         parts = lambda: [d.read(place, 128) for d in (s.a, s.b)]
         before = parts()
@@ -6832,7 +6833,7 @@ def torn_on_both(s):
             s.synced()
             n.sh("echo 3000 > /proc/sys/dev/raid/speed_limit_max; echo 1000 > /proc/sys/dev/raid/speed_limit_min; : > /etc/feather/compare")
             check(n.wait(lambda: s.status()["action"] == "check", 120, 1) and wish(), f"{what}: not compared: {s.status()}")
-            time.sleep(25)
+            n.rest(25)
             check(s.status()["action"] == "check" and wish(), f"{what}: taken back before the end: {s.status()}")
             # Interrupted while the NAS runs: that is not the end either. It begins again, from the front
             n.sh("echo idle > /sys/block/md0/md/sync_action")
@@ -6866,7 +6867,7 @@ def cut_between(s, late, first, place, new, busy=False):
     n.fault(late, delay=4)
     if busy:
         n.sh("for i in 1 2 3 4; do (sleep $i; while :; do dd if=/dev/zero of=/srv/data/Files/large bs=4k seek=$i count=1 conv=notrunc oflag=direct; done) > /dev/null 2>&1 & done")
-        time.sleep(25)
+        n.rest(25)
     threading.Thread(target=lambda: n.ssh(command, seconds=300), daemon=True).start()
     has = lambda disk: disk.read(place, 1)[:len(new)] == new.encode()
     end = time.time() + 240  # each step of the slow disk takes 4 s
@@ -6894,7 +6895,7 @@ def cut_one_missing(s):
     s.up()
     place = find(s.a, b"OLDCONTENT")
     check(find(s.b, b"OLDCONTENT") == place, "the place is not the same on both")
-    time.sleep(30)  # the bitmap has nothing any more
+    n.rest(30)  # the bitmap has nothing any more
     cut_between(s, 1, s.a, place, "NEWCONTENT", busy=True)
     # Only then md took the marks for old ones: something was written completely since the mirror is in use, see bitmap_load
     cleared = struct.unpack("<4x4x16xQQ", s.a.read(AREA_END + 16, 1)[:40])
@@ -7060,13 +7061,13 @@ def kept_by_partner(s, ways):
         check(n.wait(lambda: n.ssh("cat /sys/block/md0/md/dev-sda2/bad_blocks") != "", 20, 0.5), f"{what}: not noted, this test proves nothing")
         n.fault(0)
         if what.startswith("loose"):
-            time.sleep(30)
+            n.rest(30)
             n.sh("echo 1 > /sys/block/sdb/device/delete; " + block.replace("count=1", "count=1 " + near) + RESCAN)
             held_back(what)
             n.reboot()
         else:
             if "after some rest" in what:
-                time.sleep(40)
+                n.rest(40)
             if "power cut" in what:
                 if "next to it" in what:
                     n.ssh(f"(while :; do {block.replace('count=1', 'count=1 ' + near)} done) > /dev/null 2>&1 &")
@@ -7157,7 +7158,7 @@ def weak_source(s, ways):
         s.boot([s.a, s.b], odd=True)
         s.up()
         if "loose" in what or "in between" in what:
-            time.sleep(30)
+            n.rest(30)
             n.sh("echo none > /run/feather/source-read; echo 1 > /sys/block/sdb/device/delete; " + block)
             n.fault(0, **weak)
             if "in between" in what:  # the NAS has read everything, and then the spot goes bad
@@ -7225,7 +7226,7 @@ def weak_source(s, ways):
             # Both have everything now. If the disk goes away once more, nobody may say that it has files of its own
             n.sh(f"echo 1 > /sys/block/{other()}/device/delete; " + block)
             check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{what}: {s.status()}")
-            time.sleep(25)
+            n.rest(25)
             check("kept:" not in alerts(n) and "nowhere else" not in notes(n), f"{what}: whole again, and still a disk to keep: {alerts(n)} {notes(n)}")
             n.sh(RESCAN)
             check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
@@ -7260,7 +7261,7 @@ def weak_source_twice(s):
     n.is_mirror = False
     s.boot([s.a, s.b], odd=True)
     s.up()
-    time.sleep(30)
+    n.rest(30)
     n.ssh("(while :; do dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync; sleep 0.2; done) > /dev/null 2>&1 &")
     other = lambda: n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
     n.sh(f"echo 1 > /sys/block/{other()}/device/delete")
@@ -7268,7 +7269,7 @@ def weak_source_twice(s):
     n.sh(RESCAN)
     check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"the first time: {s.status()} {alerts(n)}")
     s.synced()
-    time.sleep(30)
+    n.rest(30)
     n.sh(f"echo 1 > /sys/block/{other()}/device/delete")
     n.fault(0, bad_read=[[place, 8]])
     time.sleep(8)
@@ -7445,7 +7446,7 @@ def replaced_and_cut(s, spot):
     s.boot([s.a, new], odd=True)
     s.up()
     look = right(s, 500 if spot else None)
-    time.sleep(10)
+    n.rest(10)
     record_writes(n, s.a, new)
     out = n.ssh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300) + n.err
     check(n.wait(lambda: s.status()["action"] == "recover", 60, 1), f"not being filled: {out} {s.status()}")
@@ -7476,10 +7477,10 @@ def back_cut(s):
     if loose:
         s.boot([s.a, s.b], odd=True)
         s.up()
-        time.sleep(30)
+        n.rest(30)
         n.sh("echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
         look = right(s)
-        time.sleep(10)
+        n.rest(10)
         record_writes(n, s.a, s.b)
         n.sh(RESCAN)
         check(n.wait(lambda: s.status()["missing"] == 0, 120, 1), f"not back: {s.status()} {alerts(n)}")
@@ -7494,7 +7495,7 @@ def back_cut(s):
     look = right(s)
     n.ssh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
     check(n.wait(lambda: s.status()["action"] == "recover", 60, 1), f"not being filled: {s.status()}")
-    time.sleep(20)
+    n.rest(20)
     n.reboot()
     record_writes(n, s.a, new)
     s.boot([s.a, new], odd=True)
@@ -7516,7 +7517,7 @@ def setup_cut(s):
     n.sh("/usr/lib/feather/disks setup mirror sda sdb", seconds=400)
     n.sh("mkdir -p /srv/data/Files; head -c 8388608 /dev/urandom > /srv/data/Files/marked.bin; sync; /usr/lib/feather/settings save", seconds=200)
     look = right(s)
-    time.sleep(10)
+    n.rest(10)
     n.kill()
     # Not the first ones: until the end of Set up nobody knows of these disks. The last ones, when there are files
     both_orders(s, ours, s.b, look, last=True, start=lambda disks: n.start(image=s.image, settings="flash", disks=disks, odd=True))
@@ -7531,7 +7532,7 @@ def not_read_at_once(s):
     n.is_mirror = False
     s.boot([s.a, s.b], odd=True)
     s.up()
-    time.sleep(30)
+    n.rest(30)
     nothing = {"bad_read": [[0, os.path.getsize(s.b.path) // 512]]}
     for what in s.cases(("some seconds", "for good")):
         other = n.sh("ls /sys/block | grep '^sd' | grep -vx sda")
@@ -7541,7 +7542,7 @@ def not_read_at_once(s):
         n.fault(1, **nothing)
         n.sh(RESCAN)
         check(n.wait(lambda: len(n.sh("ls /sys/block | grep '^sd'").split()) == 2, 60, 1), "the disk is not there")
-        time.sleep(15)
+        n.rest(15)
         if what == "some seconds":
             check(s.status()["missing"] == 1, f"it could be read, this test proves nothing: {s.status()}")
             n.fault(1)
@@ -7621,7 +7622,7 @@ def ended_by_md(s, record=False, newer=False, slow=0):
     weak = {"bad_read": [[place, 8]]}
     s.boot([s.a, s.b], odd=True)
     s.up()
-    time.sleep(30)
+    n.rest(30)
     n.sh("echo none > /run/feather/source-read; echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=501 conv=notrunc,fsync 2> /dev/null")
     if newer:
         n.sh("dd if=/dev/urandom of=/srv/data/Files/marked.bin bs=4k count=1 seek=500 conv=notrunc,fsync 2> /dev/null; sync; echo 3 > /proc/sys/vm/drop_caches")
@@ -7709,7 +7710,7 @@ def weak_source_restart(s):
     n.is_mirror = False
     s.boot([s.a, s.b], odd=True)
     s.up()
-    time.sleep(30)
+    n.rest(30)
     n.sh(f"echo none > /run/feather/source-read; echo 1 > /sys/block/sdb/device/delete; dd if=/dev/urandom of=/srv/data/Files/wide.bin bs=4k count=1 seek={block} conv=notrunc,fsync 2> /dev/null")
     n.fault(0, slow_read=[[place, 8, 4]])
     n.wait(lambda: n.sh("test -e /run/feather/source-read || echo gone") == "gone", 30, 1)
@@ -7775,7 +7776,7 @@ def much_missed(s):
     n.is_mirror = False
     s.boot([s.a, s.b], odd=True)
     s.up()
-    time.sleep(30)
+    n.rest(30)
     n.fault(1, fail=True)
     # The same content once more, in places 64 MB apart. That is new for md, and nothing for the files
     n.sh("i=0; while [ $i -lt 26 ]; do at=$((i * 16384 + 9000)); dd if=/dev/md0 of=/tmp/same bs=4k count=1 skip=$at iflag=direct && dd if=/tmp/same of=/dev/md0 bs=4k count=1 seek=$at oflag=direct conv=notrunc; i=$((i + 1)); done 2> /dev/null", seconds=200)
@@ -7907,7 +7908,7 @@ def loose_and_quiet(s):
     """md does not see that a disk is gone before it writes to it. It waited for the old name, and the state was "ok" with only one disk in use"""
     n = s.mirror()
     s.synced()
-    time.sleep(60)  # nothing is on its way any more
+    n.rest(60)  # nothing is on its way any more
     for one in ("sdb", "sda"):
         there = set(n.sh("cd /sys/block; ls -d sd*").split())
         one = one if one in there else (there - {"sda", "sdb"}).pop()
@@ -7922,7 +7923,7 @@ def loose_and_quiet(s):
             return len(disks) == 2 and sorted(used) == [f"dev-{d}2/state" for d in sorted(disks)]
         check(n.wait(both, 90, 3), f"{one} is back, and not in use: {s.status()} {alerts(n)} {n.sh('cat /proc/mdstat; dmesg | grep md | tail')}")
         check(s.status()["state"] == "ok" and s.status()["missing"] == 0 and "mirror:" not in alerts(n) and "failed-" not in alerts(n), f"{s.status()} {alerts(n)}")
-        time.sleep(30)
+        n.rest(30)
     n.smb("mkdir After")
     s.synced()
 
@@ -8102,7 +8103,7 @@ def dead_services(s):
     # If it does not help, it is not tried for ever: each time cuts what may still work
     tries = lambda: int(n.sh("dmesg | grep -c 'starting the file server again' || true"))
     check(n.wait(lambda: tries() == 3, 500, 5), f"{tries()} times")
-    time.sleep(90)
+    n.rest(90)
     check(tries() == 3 and "sharing:" in alerts(n), f"{tries()} times; {alerts(n)}")
     # The name is a link to the program behind all "ksmbd." commands, also behind the one that "watch" asks with. And what is just
     # running cannot be unmounted: runsv starts it again and again
@@ -8139,7 +8140,7 @@ def failed_disk(s):
     if s.case("pulled out while writing"):
         n.sh(f"({fill}; {fill}) > /dev/null 2>&1 & sleep 1; echo 1 > /sys/block/sdb/device/delete")
         check(n.wait(lambda: s.status()["missing"] == 1, 60, 2), f"{s.status()}")
-        time.sleep(60)
+        n.rest(60)
         check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
         n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
         check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
@@ -8259,7 +8260,7 @@ def begin_bad_disk(s):
     check(n.sh("test -s /etc/feather/failed-disks && echo there") == "there", "the note about the bad disk is gone")
     # It answers again, but the NAS still runs without it
     n.fault(1)
-    time.sleep(35)
+    n.rest(35)
     refused("The same disk, answering again", "[ $(/usr/lib/feather/disks list | grep -o '\"name\"' | wc -l) = 1 ] && echo as planned", "did not answer when the NAS started")
 
 
@@ -8644,7 +8645,7 @@ def good_disk_pulled(s):
     fail_second(s)
     stamp = "stat -c '%i %Y %Z' /run/feather/alerts/failed-sdb"
     first = n.sh(stamp)
-    time.sleep(40)
+    n.rest(40)
     check(n.sh(stamp) == first, "the same message is made again and again, and each time it beeps")
     d = json.loads(n.sh("/usr/lib/feather/disks list"))["disks"]
     check([x["failed"] > 0 for x in d] == [False, True] and d[1]["state"] == "feather", f"the page cannot offer anything: {d}")
@@ -8862,7 +8863,7 @@ def separate_dying(s):
         out = n.ssh("/usr/lib/feather/disks setup single " + ("sdb" if bad else "sda")) + n.err
         check("already set up" in out and n.sh(f"cat {folder[good]}/old") == ("second" if good else "first"), f"setup: {out}")
         # One minute without use, then the disk would go to sleep
-        time.sleep(130)
+        n.rest(130)
         check("put to sleep" not in n.sh("dmesg") and "asleep" not in n.sh("cat /run/feather/board.json"), f"{what}: put to sleep: {why()}")
         mark = n.sh("cat /etc/feather/disks-refused")
         check("could not store everything" not in notes(n), f"{what}: it still refuses, and the note says that it is over: {notes(n)}")
@@ -9147,7 +9148,7 @@ def crash_report(s):
     check(got == "clean", f"the note must be gone after a normal restart: {got}")
     # The plug is pulled in the middle of writing
     n.sh("(while :; do dd if=/dev/zero of=/srv/data/x bs=64k count=20 conv=fsync; done) > /dev/null 2>&1 &")
-    time.sleep(10)
+    n.rest(10)
     n.kill()
     n.start(disks=[ours, None], stay=True)
     s.up()
@@ -9191,7 +9192,7 @@ def sleep(s):
     check(n.wait(lambda: json.loads(n.ssh("cat /run/feather/board.json") or "{}").get("disks") == {"sda": "asleep", "sdb": "asleep"}, 20), "board.json")
     stat = "cat /sys/block/sd[ab]/stat | awk '{print $1, $5}'"
     before = n.sh(stat)
-    time.sleep(300)
+    n.rest(300)
     after = n.sh(stat)
     check(before == after, f"disk access while idle: {before} -> {after}")
     check(n.near.who_has("10.0.2.15", "10.0.2.77"), "no answer while the disks sleep")
@@ -9220,7 +9221,7 @@ def nightly(s):
     n.sh("date -s \"@$(($(date +%s) / 86400 * 86400 + 2 * 86400 + 12 * 3600))\"")
     began = time.time()
     check(n.wait(lambda: jumped() != first, 60, 2), "the NAS does not store that its clock has jumped")
-    time.sleep(10)
+    n.rest(10)
     n.sh("sync")
     check(n.wait(asleep, 300, 5), "not asleep after the jump: " + n.sh("cat /run/feather/board.json"))
     # From noon to that night is less than a day, so it is no jump
@@ -9230,7 +9231,7 @@ def nightly(s):
     check(len(was) == 2 and all(r > 0 for r, w in was), f"counting does not work: {was}")
     looked = lambda: json.loads(n.sh("cat /run/feather/update.json"))["checked"] >= since
     check(n.wait(looked, 240, 5), f"nobody has looked for updates at 04:10: {n.sh('date; cat /run/feather/update.json')}")
-    time.sleep(30)  # the jobs after it, and what is still on its way
+    n.rest(30)  # the jobs after it, and what is still on its way
     now, took = n.disk_access(), time.time() - began
     check(took < 570, f"{took:.0f} s since the clock has jumped: what is stored after ten minutes may be in it, so this proves nothing")
     check(was == now and kept() == before, f"(reads, writes) {was} -> {now}, {before} -> {kept()}; {n.sh('dmesg | tail -20')}")
@@ -9739,11 +9740,11 @@ def late_internet(s):
     near.mine.add("10.0.2.77")
     n.sh("echo nameserver 10.0.2.77 > /etc/resolv.conf; sv kill time")
     # The worst moment for it to come: right after the NAS has asked in vain
-    time.sleep(200)
+    n.rest(200)
     asked = lambda: sum(u[3] == 53 for u in near.udp)
     before = asked()
     check(n.wait(lambda: asked() > before, 300), "the NAS does not ask for the time servers any more")
-    time.sleep(15)
+    n.rest(15)
     near.clock = 86400 * 3
     t = time.time()
     check(n.wait(lambda: int(n.sh("date +%s")) - time.time() > 86400 * 2, 600, 2), "the clock was not set")
@@ -10005,11 +10006,11 @@ def usb_when(s):
     # A NAS that has no owner yet, then one whose setup is not finished
     n.plug_stick(p)
     check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
-    time.sleep(15)
+    n.rest(15)
     check(quiet(), "copied before there was an owner")
     n.sh(PACK + "button-copy")
     n.sh(f"printf 'button\\n{PW}\\n' | {PACK}feather-ctl admin setup robin", seconds=60)
-    time.sleep(15)
+    n.rest(15)
     check(quiet(), "copied before the setup was finished")
     # Then the stick that waits is copied
     _, j, told = usb_after(n, lambda: n.sh(PACK + "feather-ctl setup finish", seconds=60))
@@ -10022,7 +10023,7 @@ def usb_when(s):
         n.sh(f"{PACK}feather-ctl usb when {when}; rm -f /run/feather/usb-last.json")
         at = n.plug_stick(p)
         check(n.wait(lambda: "sd" in n.sh(PACK + "usb-sticks new"), 30), "the stick is not there")
-        time.sleep(15)
+        n.rest(15)
         check(usb_told(n) is None and "TWO" not in n.sh(f"ls '{COPIES}'"), f"{when}: copied by itself")
         _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
         check(j["files"] == 2 and told["ok"], f"{when}, with the button: {j} {told}")
@@ -10048,7 +10049,7 @@ def usb_when(s):
     s.up()
     check(n.sh("cat /run/feather/last-end") == "crash", "the NAS does not know that it has crashed")
     check("not copied by itself" in n.sh("cat /run/feather/notes/usb"), "no word about the stick")
-    time.sleep(15)
+    n.rest(15)
     check("TWO" not in n.sh(f"ls '{COPIES}'"), "copied again after a crash")
     _, j, told = usb_after(n, lambda: n.sh(PACK + "button-copy"))
     check(j["files"] == 2 and told["ok"] and not n.ssh("ls /run/feather/notes/usb 2>/dev/null"), f"with the button after a crash: {j} {told}")
@@ -10144,7 +10145,7 @@ def usb_trouble(s):
     twin = "11111111-2222-4333-8444-555555555555"
     q = stick_image(n, "a", small, uuid=twin, label="TWIN")
     at = n.plug_stick(q, serial="A")
-    time.sleep(20)
+    n.rest(20)
     check(usb_told(n) is None, "copied although the disks can only be read")
     _, j, told = usb_after(n, lambda: n.sh("rm /run/feather/alerts/readonly; sv start watch"))
     check(j["files"] == 1, f"{j} {told}")
@@ -10387,7 +10388,7 @@ def usb_cards(s):
     began = time.time()
     n.card(reader)
     check(n.wait(lambda: n.sh(PACK + "usb-sticks") == "", 30), "the card is still there")
-    time.sleep(12)
+    n.rest(12)
     check(usb_told(n) is None and "beep-long" not in n.pic.since(began), f"a card that was taken out: {usb_told(n)}")
     # Another one, of another size
     _, j, told = usb_after(n, lambda: n.card(reader, cards[2]))
@@ -10687,7 +10688,7 @@ def usb_press(s):
     at, j, told = usb_after(n, in_the_middle, 900)
     check(told["ok"] and j["changed"] + j["same"] >= 1 and usb_honest(n, "VERA", d, told, "pressed in the middle") == 0, f"pressed in the middle: {j} {told}")
     check(n.sh(f"cat '{COPIES}/VERA/Older versions/'*/vault.hc | sha256sum").split()[0] == old, "the old version is gone")
-    time.sleep(35)  # one press is one copy, also for the service that looks every half minute
+    n.rest(35)  # one press is one copy, also for the service that looks every half minute
     beeps = [b for b in n.pic.since(began) if b.startswith("beep")]
     check(beeps == ["beep-short"], f"one press, one beep: {beeps}")
     check(n.sh("ls /run/feather | grep usb-press$ || true") == "", "the press is still waiting")
@@ -10758,7 +10759,7 @@ def usb_refused(s):
     # Not again and again
     n.sh("rm -f /run/feather/usb-last.json")
     began = time.time()
-    time.sleep(35)
+    n.rest(35)
     check(usb_told(n) is None and "beep-long" not in n.pic.since(began), f"it tries again: {usb_told(n)} {n.pic.since(began)}")
     # The button does, and so does plugging it in again
     began = time.time()
@@ -11066,8 +11067,10 @@ def usb_many(s):
 def fifteen_minutes(s):
     n = s.fresh("fifteen")
     n.start(image=s.image, extra="ignore_loglevel")
-    check(n.ended(1300) == "reset" and "nobody confirmed this start" in n.console(), "no restart: " + n.console()[-500:])
-    note("No disk, nobody confirms: restart after", f"{(time.time() - n.began) / 60:.0f} min")
+    with n.hurried(10):
+        n.ended(1300)
+    check(not n.alive() and "nobody confirmed this start" in n.console(), "no restart: " + n.console()[-500:])
+    note("No disk, nobody confirms: restart after", f"{n.age() / 60:.0f} min")
 
 
 @test("A new version that does not work goes back by itself: page, network or file server dead, or never confirmed")
@@ -11091,6 +11094,7 @@ def way_back(s):
     for name, (harm, after, words) in cases.items():
         m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
         m.mine = []
+        m.hurry(10)  # they do nothing but wait
         for d in (s.a, s.b):
             m.mine.append(copy_of(d, m.work))
         net = {} if harm else {"dhcp": False, "neighbour": False, "nic": False}
@@ -11102,8 +11106,8 @@ def way_back(s):
     try:
         for name, (harm, after, words) in cases.items():
             m = machines[name]
-            got = m.ended(max(1, after + 240 - (time.time() - m.began)))
-            took = time.time() - m.began
+            got = m.ended(max(1, after + 240 - m.age()))
+            took = m.age()
             log = m.console()
             check(got == "reset", f"{name}: no restart after {took:.0f} s. The log ends with: {log[-1500:]}")
             check(words in log and "ready after" not in log, f"{name}: restarted for another reason: {log[-1500:]}")
@@ -11140,7 +11144,7 @@ def quiet(n, disks, what):
     time.sleep(5)
     before = n.disk_access()
     check(len(before) == disks and all(r > 0 for r, w in before), f"counting does not work: {before}")
-    time.sleep(minutes * 60)
+    n.rest(minutes * 60, 20)
     after = n.disk_access()
     check(before == after, f"{what}, {minutes} idle minutes: (reads, writes) {before} -> {after}; {n.ssh('dmesg | tail -20')}")
     # Now somebody looks at the page: that shall not wake them either

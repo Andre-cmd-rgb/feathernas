@@ -533,6 +533,7 @@ def run(p, job, image, work, out):
     with_mirror = [n for n in names if from_mirror(test_of(n), uses)]
     ready = threading.Event()
     lock = threading.Lock()
+    faster_clock(work)
     if p.get("everything") == "release":
         os.environ["REAL_WAITS"] = "1"  # a release wants no shorter waiting. Nothing in tests/ reads it yet
 
@@ -621,9 +622,16 @@ def run(p, job, image, work, out):
     sys.exit(not all(good))
 
 
+def faster_clock(work):
+    """It was built together with the image, see tests/clock.c"""
+    if os.path.exists(os.path.join(work, "clock.so")):
+        os.environ["FEATHER_CLOCK"] = os.path.join(work, "clock.so")
+
+
 def prepare(image, work, to):
     """For all computers of a run"""
     work = os.path.abspath(work)
+    faster_clock(work)
     sys.exit(subprocess.run([sys.executable, "-u", CODE, os.path.abspath(image), "--work", work, "--prepare", os.path.abspath(to)]).returncode)
 
 
