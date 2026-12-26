@@ -39,7 +39,7 @@ pub enum Word {
     List,
     /// How much is in it: `Sum` now and then, the whole at the end
     Count,
-    /// Which of the names exist, also in other letters: `Entry` for each
+    /// Which of the names exist, also in other letters: `Entry` for each. The answer is which folder this is, as in the mark from `New`
     Taken,
     /// Free bytes, and how many of them an upload may use
     Free,
