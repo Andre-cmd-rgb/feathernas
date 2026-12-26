@@ -540,7 +540,7 @@ class Service(Lab):
             except urllib.error.HTTPError as e:
                 self.said = f"{e.code} {e.read()[:300]}"
             return isinstance(self.said, dict) and self.said.get("ok")
-        T.check(self.n.wait(upload, 120, 3), f"the page does not take the torrent: {self.said} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log')}")
+        T.check(self.n.wait(upload, 120, 3), f"the page does not take the torrent: {self.said} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.logs/log')}")
 
     def have(self):
         return int(self.n.ssh(f"du -kc {HOME_OF}/*/files 2> /dev/null | tail -n 1 | cut -f1") or 0)
@@ -557,7 +557,7 @@ class Service(Lab):
             super().break_it()
 
     def why(self):
-        return self.n.ssh(f"cat /run/feather/torrents.json /run/feather/torrents.conf /etc/feather/torrents.conf; tail -5 /run/feather/torrents.log; ls -la {HOME_OF}/*/")
+        return self.n.ssh(f"cat /run/feather/torrents.json /run/feather/torrents.conf /etc/feather/torrents.conf; tail -5 /run/feather/torrents.logs/log; ls -la {HOME_OF}/*/")
 
 
 # --- Cases ---

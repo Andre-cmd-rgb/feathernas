@@ -3689,7 +3689,7 @@ class Loads:
 
     def until(self, what, seconds, why):
         got = self.n.wait(what, seconds, 2)
-        check(got, f"{why}: {self.view()} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.log; dmesg | grep -v Pubkey | tail -15; ps | grep -i -E \"torrent|transmission\"; ls -laR /run/feather/part | head -50')}")
+        check(got, f"{why}: {self.view()} {self.n.ssh('cat /run/feather/torrents.json /run/feather/torrents.logs/log; dmesg | grep -v Pubkey | tail -15; ps | grep -i -E \"torrent|transmission\"; ls -laR /run/feather/part | head -50')}")
         return got
 
     def upload(self, t, where=None):
@@ -3774,6 +3774,12 @@ def downloads(s):
     until(lambda: one(early)["state"] == "shared", 120, "a link that was added before the program was there")
     same(early, "/srv/data/Downloads")
     check([x["id"] for x in view()["list"]] == [early.id], f"something else is on the list: {view()['list']}")
+    # Much that it says stays in a small place of its own. The rest of the memory does not feel it
+    room = lambda: int(n.sh("df -k /run | awk 'NR == 2 { print $4 }'"))
+    before = room()
+    n.ssh("dd if=/dev/zero of=/proc/$(pidof transmission-daemon)/fd/2 bs=64k count=64 2> /dev/null")
+    kb = int(n.sh("du -k /run/feather/torrents.logs/log | cut -f1"))
+    check(100 < kb <= 256 and room() > before - 512, f"4 MB for the log: {kb} KB are there, {before - room()} KB of /run are gone")
 
     # What Transmission is, and what it can see
     out = n.sh("p=$(pidof transmission-daemon); grep -E '^(Uid|Gid|Groups|CapEff|NoNewPrivs|Seccomp|VmRSS)' /proc/$p/status; ls /proc/$p/root/ /proc/$p/root/run -l; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat; ls -ld /srv/data/.feather /srv/data/.feather/torrents")
