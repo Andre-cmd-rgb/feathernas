@@ -67,6 +67,9 @@ Small things that are known and were left for later. The [guide](guide.md) says 
 - **Rare cases in the recycle bin.** A file whose name got a number there, such as `a (2).txt`, comes back with that name. If somebody sets the clock
   back and right again between a question and the yes, something that was deleted in between can go with the rest. A folder that was moved into the bin
   by hand, without a note, is not told apart from what was deleted in it before. `share empty-bin NAME sure` over SSH asks nothing.
+- **A power cut while a finished download is handed over** can leave a second folder "Left from a download" beside it. Nothing is lost, and it can be
+  deleted.
+- **The card in the reader exchanged during a copy:** the warning about the first card is gone after two seconds. The page should keep it.
 - **More tests:** the five presses while something is being loaded, both disks gone while the VPN is on, and a new part for downloads while the
   old one is working.
 

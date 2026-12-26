@@ -65,7 +65,9 @@ done
 grep -q ' feathernas-torrents.part$' "$tmp/r/SHA256SUMS" || failed "Signing the part for downloads" "it is not in SHA256SUMS"
 passed "Signing the part for downloads" "$([ -s "${3:-}" ] && echo "the one of this run" || echo "a made-up one, this run has none"): accepted by the NAS's own checker. A changed one, another kind, and image and part for each other are refused"
 for o in $older; do
-	if git -c safe.directory="$repo" show "${o%%:*}:rootfs/package/feather-tools/src/tool.c" > "$tmp/old.c" 2> /dev/null && grep -q '"unpack"' "$tmp/old.c"; then
+	old() { git -c safe.directory="$repo" show "${o%%:*}:rootfs/package/feather-tools/src/$1" 2> /dev/null; }
+	old usb.c > "$tmp/usb.c" || rm -f "$tmp/usb.c" # versions before 1.0 have none
+	if old tool.c > "$tmp/old.c" && grep -q '"unpack"' "$tmp/old.c"; then
 		accepts "$tmp/old.c" "${o#*:}"
 		passed "Update from ${o#*:}" "its checker accepts the signed file"
 	else
