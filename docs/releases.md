@@ -28,6 +28,7 @@ what, and which test depends on what.
   input, and no later one was red with it: its own code, the code that starts and judges all tests, what it uses of `tests/emu.py`, and every file that it depends on. The report then says "not tested, unchanged since run NUMBER",
   with a link. Four tests run after every change of the image, and after every change of what chooses and starts the tests
   (`runner` in the table).
+- **In a pull request** only the tests in `CORE` and `ARM_ONLY` run on the emulated ARM board, those that the twin cannot do. The twin runs the others.
 - **`[all tests]`** in the text of the commit runs all of them. So does "Run workflow" by hand.
 - **On `main`** every test must have passed with exactly this image. If a run on `try/` or of a pull request has done
   that, its result counts, with a link. Only documents and other tests may have changed since.

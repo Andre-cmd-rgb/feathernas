@@ -20,7 +20,7 @@ on:
       - '!.github/scripts/release-draft.sh'
       - '!.github/scripts/sources.sh'
   push: # on main nothing is tested here, but only what main has built can be used by every pull request
-    branches: [main, 'claude/twin**']
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 
