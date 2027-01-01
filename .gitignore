@@ -10,6 +10,7 @@ zImage*
 # Kernel modules in bench/
 *.ko
 *.mod
+!go.mod
 *.mod.c
 .*.cmd
 Module.symvers
