@@ -11,7 +11,7 @@ use feather_common::json::Json;
 use feather_common::settings::Settings;
 use feather_common::shares::DATA;
 use feather_common::util::{hex, random, same};
-use feather_common::{disk, md, obj, Msg, Res};
+use feather_common::{disk, log, md, obj, Msg, Res};
 use std::time::Duration;
 
 const PLAN: &str = "/run/feather/plan.json";
@@ -42,6 +42,8 @@ pub fn scan(env: &Env) -> Res<Json> {
             "detail": text("detail"),
             // A data area of ours that is not in use: nobody can see these files now
             "files": Json::Bool(s.get("files").as_bool() == Some(true)),
+            // And it is not the one of the settings in use. If that one cannot be started, the page offers to open this one
+            "other": Json::Bool(s.get("other").as_bool() == Some(true)),
             // When it stopped working (unix time). Then the mirror does without it until somebody decides
             "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
             // It has files that the disk in use could not store, so nobody shall pull it out or erase it
@@ -54,6 +56,8 @@ pub fn scan(env: &Env) -> Res<Json> {
     let now = now.and_then(|r| Json::parse(r.out.trim())).unwrap_or(Json::Null);
     let k = obj! {
         "data": Json::str(j.get("data").as_str().unwrap_or("none")),
+        // Of two separate disks: where the folders were that nobody can open now
+        "gone": Json::opt_str(DATA.iter().find(|d| j.get("data").as_str() == Some("half") && !env.is_mounted(d)).map(|d| format!("{d}/"))),
         "mode": Json::str(j.get("mode").as_str().unwrap_or("")),
         "modes": j.get("modes").clone(),
         // A disk may still show up: the page says so and offers nothing yet
@@ -82,8 +86,8 @@ fn pick(all: &Json, mode: Mode, disks: &[String]) -> Res<Vec<Json>> {
     let data = all.get("data").as_str().unwrap_or("none");
     let modes = all.get("modes").items();
     if mode == Mode::Repair {
-        // One disk without RAID can also get a partner
-        if data != "degraded" && !(data == "ok" && all.get("mode").as_str() == Some("single")) {
+        // One disk without RAID can also get a partner, and "half" is one of two separate disks without the other one
+        if !matches!(data, "degraded" | "half") && !(data == "ok" && all.get("mode").as_str() == Some("single")) {
             return Err("The mirror is complete. It does not need another disk.".into());
         }
     } else if !matches!(data, "none" | "failed") {
@@ -150,7 +154,8 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     let exact: Vec<String> = plan.get("disks").items().iter()
         .filter_map(|d| Some(format!("{}:{}", d.get("dev").as_str()?, d.get("seq").as_str()?)))
         .collect();
-    let now_there = pick(&scan(env)?, mode, &disks)?;
+    let all = scan(env)?;
+    let now_there = pick(&all, mode, &disks)?;
     if now_there != plan.get("disks").items() || disks.len() != mode.disks() || exact.len() != disks.len() {
         return Err("The disks have changed. Nothing was erased. Look at the list again.".into());
     }
@@ -158,7 +163,12 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     if !files && has_files(env, now_there.as_slice()) {
         return Err("Your files are still on these disks, and they are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES.".into());
     }
-    let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
+    let half = all.get("data").as_str() == Some("half");
+    let what = match mode {
+        Mode::Repair if half => "Setting up the new disk",
+        Mode::Repair => "Adding the disk to the mirror",
+        _ => "Setting up the disks",
+    };
     job::start(env, "disks", what, move |env, _| {
         let w = word(mode);
         let mut args: Vec<&str> = if mode == Mode::Repair { vec![w] } else { vec!["setup", w] };
@@ -171,11 +181,21 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
         if !r.ok() {
             return Err(r.why("The disks could not be set up. Try again, or try with one disk."));
         }
-        if !env.is_mounted(DATA[0]) {
+        if !env.is_mounted(DATA[0]) || half && !env.is_mounted(DATA[1]) {
             return Err("The disks were set up but do not open. Restart the NAS and look again.".into());
         }
+        change_folders(env, |e| crate::ops::folders_again(e, matches!(mode, Mode::Safe | Mode::Big | Mode::Single)));
         Ok((String::new(), Json::Null))
     })
+}
+
+fn change_folders(env: &Env, change: impl FnOnce(&Env) -> Res<()>) {
+    // The page may change folders meanwhile. A command at a console has the lock already
+    let lock = if job::in_service() { env.lock().map(Some) } else { Ok(None) };
+    if let Err(e) = lock.and_then(|_lock| change(env)) {
+        log!("feather-ctl: the folders were not made: {e}");
+    }
+    after(env);
 }
 
 pub fn adopt(env: &Env, id: &str) -> Res<String> {
@@ -190,7 +210,9 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
     }
     let id = id.to_string();
     job::start(env, "disks", "Opening your data", move |env, _| {
-        let r = env.run("disks", &["adopt", &id], Duration::from_secs(600)).ok_or(NOT_READY)?;
+        // A damaged file system is repaired first, and with large disks that can take very long. At the limit only the script ends: e2fsck would go on
+        // without the one who stops it when the disk refuses, and nobody opens the data afterwards
+        let r = env.run("disks", &["adopt", &id], Duration::from_secs(24 * 3600)).ok_or(NOT_READY)?;
         after(env);
         if !r.ok() {
             return Err(r.why("The data on these disks could not be opened. Nothing was erased."));
@@ -198,12 +220,19 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
         if !env.is_mounted(DATA[0]) {
             return Err("The data on these disks could not be opened. Nothing was erased.".into());
         }
+        change_folders(env, crate::ops::folders_follow);
         Ok((String::new(), Json::Null))
     })
 }
 
 /// Gives a disk that had stopped working another chance. Erases nothing.
 pub fn retry(env: &Env) -> Res<String> {
+    // While disks are opened or set up, their script has its lock, and a repair can take hours. Everything else, also the button, would wait
+    // for this one meanwhile
+    let of_disks = |j: Json| j.get("name").as_str() == Some("disks") && j.get("state").as_str() == Some("run");
+    if env.read(job::FILE).and_then(|t| Json::parse(&t)).is_some_and(of_disks) && job::busy(env) {
+        return Err(format!("{}: {}. Try again when it is done.", job::BUSY, job::running(env)).into());
+    }
     let r = env.run("disks", &["retry"], Duration::from_secs(120)).ok_or(NOT_READY)?;
     after(env);
     if r.ok() { Ok(String::new()) } else { Err(r.why("The disk was not taken back yet. The page Disks says what to do.")) }

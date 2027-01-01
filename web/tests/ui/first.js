@@ -60,7 +60,7 @@ async function test() {
 	});
 	await one('button', async () => {
 		await first(); await login('robin', 'long-enough'); ok(h1() === 'Press the button on the NAS', 'then the button', h1());
-		by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
+		by('Use a setup code instead').click(); ok(/log in by SSH\. Run there: feather-ctl admin code/.test($('main').innerText), 'where the setup code is from, and for whom', $('main').innerText); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
 		button = 'yours'; await wait(2600); ok(h1() === 'Name your NAS' && claims.at(-1).code === '', 'the button counts, whatever stands in the field for the code', [h1(), claims]);
 	});
 	await one('lost claim', async () => {
@@ -118,6 +118,17 @@ async function test() {
 		ok(/does not answer/.test(wrong()) && !by('Access for dora: Can change') && by('Access for ben: Can change'), 'who was removed on another device leaves the list', [wrong(), $('main').innerText]);
 		await finish();
 		ok(JSON.stringify(conf.shares[0]?.access) === '{"robin":"write","anna":"write","carl":"read","kid":"none","emil":"write","fritz":"none","ben":"write"}' && h1() === 'Your NAS is ready', 'all of them get the folder', [conf.shares, h1(), wrong()]);
+	});
+
+	// The settings are lost, and the files are still there: nobody should think that they have to begin with a new folder
+	await one('kept', async () => {
+		const disks = nas.state.scan.disks; conf.shares = []; draft.may = {}; draft.folder = undefined; Object.assign(nas.state.scan, { data: 'none', disks: [{ ...disks[0], state: 'feather', detail: '0123abcd:4567cdef:89ab0123:cdef4567', files: true }] });
+		await start(); await wait(200); by('Keep my files').click(); await wait(300); nas.live.job = { name: 'disks', state: 'done', text: '' }; nas.state.scan.data = 'ok'; await wait(2500);
+		ok(h1() === 'Share your folders again' && /exactly the name that it had/.test($('main').innerText) && input('Folder name').value === '', 'who keeps the files is asked for the folders that were there', [h1(), $('main').innerText]);
+		await start(); await wait(200); ok(h1() === 'Share your folders again', 'also after the page was loaded again', h1());
+		nas.state.scan.data = 'none'; await start(); await wait(200); nas.state.scan.data = 'ok'; await start(); await wait(200);
+		ok(h1() === 'Make your first folder' && input('Folder name').value === 'Photos', 'but not if other disks were set up after all', h1());
+		nas.state.scan.disks = disks; nas.live.job = null; conf.shares = [{ name: 'Family', editable: true, access: { robin: 'write', anna: 'write', carl: 'read' } }];
 	});
 
 	await one('people', async () => {

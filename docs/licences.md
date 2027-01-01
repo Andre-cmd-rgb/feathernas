@@ -42,7 +42,19 @@ and the licence texts of everything in this list, our patches, all settings, and
 | C++ library of GCC | | GPL-3.0 with the GCC exception |
 | list of certificate authorities of Mozilla | whom to trust | MPL-2.0 |
 
-**Only used to build**, not in the image: Buildroot with its compiler, and the crates zopfli (Apache-2.0), simd-adler32 (MIT), bumpalo, crc32fast, log and const-oid (MIT or Apache-2.0).
+**In the part for Tailscale**, which only a NAS loads where somebody switches it on. Its source is in `feathernas-tailscale-NAME-sources.tar`:
+
+| Part | What it does here | Licence |
+|---|---|---|
+| Tailscale 1.106.8 | reaches the NAS from anywhere | BSD-3-Clause |
+| WireGuard in Go, in the version of Tailscale | the encryption | MIT |
+| Go's standard library 1.27.5 | | BSD-3-Clause |
+| the other modules that Tailscale needs | | each with its licence in [the list of the part](../parts/tailscale/README.md) |
+| list of certificate authorities of Mozilla | whom to trust | MPL-2.0 |
+
+Tailscale is a service of Tailscale Inc.; featherNAS is not made or endorsed by them. Only the code in this list is theirs, the program around it is ours.
+
+**Only used to build**, not in the image: Buildroot with its compiler, the compiler of Go, and the crates zopfli (Apache-2.0), simd-adler32 (MIT), bumpalo, crc32fast, log and const-oid (MIT or Apache-2.0).
 
 **Not from us and not in here:** U-Boot, the start program in the flash memory of your NAS, and QTS, which featherNAS replaces. They are QNAP's, and nothing of them is in this repository or in a release.
 

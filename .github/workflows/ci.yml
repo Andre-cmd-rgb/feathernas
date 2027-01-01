@@ -42,7 +42,7 @@ jobs:
           - {name: 'Workflows, files, scripts', part: lint}
           - {name: Boot tests, part: boot}
           # The packages are not in deps.sh: every test in the emulator depends on that, and none on these
-          - {name: 'Tool for disks, signatures and USB sticks', part: tool, packages: dosfstools e2fsprogs exfatprogs fdisk ntfs-3g}
+          - {name: 'Tool for disks, signatures and USB sticks', part: tool, packages: dosfstools e2fsprogs exfatprogs fdisk gcc-multilib ntfs-3g}
           - {name: Two halves of a mirror, part: halves, packages: busybox-static, steps: 5}
           - {name: 'Settings, with power cuts', part: system, packages: busybox-static}
     steps:

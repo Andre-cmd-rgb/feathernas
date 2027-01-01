@@ -92,3 +92,16 @@ def stage1():
     qts = F.uimage(random.Random(7).randbytes(1500000), 0x8000, 0x8000, 2, "Linux of QNAP")
     f[F.COPY[1]:F.COPY[1] + len(qts)] = qts
     return bytes(f)
+
+
+HERE, THERE = "02:00:00:00:00:01", "02:00:00:00:00:02"                             # made up
+
+
+def unit(chip, address, qnap=None, env=mkenv.make):
+    """this flash memory in another NAS. address: of its network port, "" if U-Boot does not know it. qnap: other settings of QNAP"""
+    block = uboot_emu.env_block([(k, address if k == "ethaddr" else v) for k, v in uboot_emu.STOCK_ENV if address or k != "ethaddr"])
+    chip = bytearray(chip)
+    chip[F.ENV:F.ENV + F.BLOCK] = env(block)[0]
+    if qnap:
+        chip[0xC0000:0x200000] = random.Random(qnap).randbytes(0x140000)
+    return bytes(chip)

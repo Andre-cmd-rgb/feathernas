@@ -79,19 +79,22 @@ own_places() {
 	done
 }
 places() { # where "save" may write: not over settings in a format that only a newer version can read
-	rm -f /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread-* /run/feather/alerts/other-files-*
 	: > $tmp/apart
+	: > $tmp/told
 	for d in $(bays); do [ -n "$(verdict "$d")" ] || unread "disk:$d"; done # nobody could read whose disk it is
 	for p in $(own_places); do
 		if ! readable "$p"; then unread "$p"
-		elif newer "$p"; then say alerts/settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
+		elif newer "$p"; then tell settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
 		elif apart "$p"; then
 			echo "$p" >> $tmp/apart
-			say "alerts/other-files-${p#*:}" "$(name_of "$p") has settings and files of its own, from another use of this NAS. They are not in use, and nothing on it is changed. To use them, shut the NAS down, take the other disk out and start it again. If you do not need them any more, erase this disk on the page Disks."
+			tell "other-files-${p#*:}" "$(name_of "$p") has settings and files of its own, from another use of this NAS. They are not in use, and nothing on it is changed. To use them, shut the NAS down, take the other disk out and start it again. If you do not need them any more, erase this disk on the page Disks."
 		else echo "$p"; fi
 	done
+	for f in /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread-* /run/feather/alerts/other-files-*; do grep -qxF "${f##*/}" $tmp/told || rm -f "$f"; done
 }
-unread() { say "alerts/settings-unread-${1#*:}" "$(name_of "$1") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."; }
+# What is still true keeps its file as it is: the NAS beeps for each new one
+tell() { echo "$1" >> $tmp/told; [ "$2" = "$(cat "$run/alerts/$1" 2> /dev/null)" ] || say "alerts/$1" "$2"; }
+unread() { tell "settings-unread-${1#*:}" "$(name_of "$1") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."; }
 chosen() { case $1 in disk:*) grep -qx "$(number_of "${1#disk:}")" $run/settings.taken 2> /dev/null ;; *) return 1 ;; esac; } # place: by a person, see "take"
 readable() { # place: could both blocks be read once in this start? A block that gives an error is not an empty one: it may be the newest
 	case $1 in disk:*) place_id=$(number_of "${1#disk:}") ;; *) place_id=$1 ;; esac
@@ -112,6 +115,12 @@ apart() { # place
 	if [ -n "$b" ] && ! forgotten_on "$1" "$b" && (unpack "$1" "$b" > /dev/null); then
 		names $tmp/files/etc/feather/data.conf > $tmp/theirs
 		[ ! -s $tmp/theirs ] || grep -qxF -f $tmp/theirs $tmp/ours || return 0
+		# One of two separate disks, and a new one has its place: both name the same second disk. So also ask which data area is on this very disk
+		for q in "/sys/block/${1#disk:}/${1#disk:}"*[0-9]; do
+			[ -e "$q" ] || continue
+			u=$(ask "${1#disk:}" mdadm --examine "/dev/${q##*/}" | sed -n 's/^ *Array UUID : *\([^ ]*\).*/\1/p')
+			[ -z "$u" ] || ! grep -qxF -e "$u" $tmp/theirs || grep -qxF -e "$u" $tmp/ours || return 0
+		done
 	fi
 	echo "$place_id" >> $run/settings.same
 	return 1
@@ -538,7 +547,7 @@ unshared() {
 	done | sort -u | head -n 20 | join
 }
 folders() {
-	[ -s $run/settings.merged ] && mountpoint -q /srv/data || return 0
+	[ -s $run/settings.merged ] && { mountpoint -q /srv/data || mountpoint -q /srv/data2; } || return 0
 	x=$(unshared)
 	while read -r f; do
 		[ -n "$x" ] && [ -s "/etc/feather/notes/$f" ] || continue
@@ -629,7 +638,7 @@ save() {
 	files_now > $tmp/files.now
 	pack $number || {
 		if [ "$size" -gt $limit ]; then say alerts/settings "The settings have become too large to be stored, so the last changes are gone after a restart. Take back what you have added last, for example a long key or a folder."
-		else say alerts/settings "The settings could not be stored."; fi
+		else say alerts/settings "The settings could not be stored, so the last changes are gone after a restart. Make the last change once more. If this message stays, look at the page Disks: a disk may be failing."; fi
 		return 1
 	}
 	# From here on, some places may have the new ones and others not. Until all have the same, no state counts as stored, also not the one from before:
@@ -653,7 +662,7 @@ save() {
 		case $failed in *" $p "*) continue ;; esac
 		! chosen "$p" || { grep -vx "$(number_of "${p#disk:}")" $run/settings.taken > $tmp/taken; mv $tmp/taken $run/settings.taken; }
 	done
-	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
+	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored, so the last changes are gone after a restart. Make the last change once more. If this message stays, look at the page Disks: a disk may be failing."; return 1; }
 	[ -n "$late" ] || rm -f /run/feather/alerts/settings-late
 	rm -f /run/feather/alerts/settings-lost
 	if [ $bad = 0 ]; then rm -f /run/feather/alerts/settings

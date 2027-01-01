@@ -3,7 +3,7 @@
 # ksmbd.mountd is two processes: the one that has just ended, and its worker that answers the kernel. A worker that hangs is
 # still there, and nothing but this ends it
 killall -q -9 ksmbd.mountd
-mountpoint -q /srv/data || exit 0
+mountpoint -q /srv/data || mountpoint -q /srv/data2 || exit 0
 # It gives up with 1, for example because of a wrong line in ksmbd.conf, and would do so again at once. After the fifth time it waits
 # 20 s between two tries. Of such a loop, only the first two tries and then one every ten minutes write into the log: the second,
 # because the first may have ended for another reason, and the later ones, because the reason may change. One that has worked for 20 s

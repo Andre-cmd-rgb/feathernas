@@ -357,6 +357,9 @@ def boot_tools(s):
 # The two waits are read from the environment. The kernel hands words it does not know on its command line to
 # the first program as environment, so the tests can shorten them and the image needs no switch for it
 SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=300"  # far enough apart for a slow computer
+# Ends "healthy". It starts others for its questions, and one that is over by itself before `kill` comes to it is no fault
+NOT_HEALTHY = ("i=0; while p=$(ps | grep -v grep | grep feather/healthy | awk '{print $1}'); [ -n \"$p\" ]; do "
+               "i=$((i + 1)); [ $i -lt 30 ] || exit 1; kill -9 $p 2> /dev/null; sleep 1; done")
 
 
 @test("A first start that nobody confirms goes back to QTS; without a disk it restarts")
@@ -376,7 +379,7 @@ def unconfirmed(s):
     # start-guard alone, when "healthy" is broken
     n.start(image=s.image, extra=SHORT)
     check(n.reachable(), "SSH")
-    n.ssh("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')")
+    n.sh(NOT_HEALTHY)
     check(n.ended(700) == "reset", "start-guard did nothing")
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
@@ -1447,6 +1450,12 @@ def late_disk(s):
     t = s.up()
     check(s.status()["state"] == "degraded", f"{s.status()}")
     check(n.wait(lambda: json.loads(n.sh(disks + "list"))["looking"] is False, 60, 3), "looks for ever")
+    # A dead disk can hold its connection longer than the 45 s after which feather-board looks for the last time, and then nothing comes
+    n.sh("while [ $(cut -d. -f1 /proc/uptime) -lt 50 ]; do sleep 1; done; cd /usr/lib/feather; cp -p looking /tmp; printf '#!/bin/sh\\n[ ! -e /tmp/quiet ]\\n' > looking; setsid ./event disks > /dev/null 2>&1 < /dev/null &", seconds=100)
+    check(n.wait(lambda: published()["looking"] is True, 60, 2), f"{published()}")
+    n.sh(": > /tmp/quiet")
+    check(n.wait(lambda: published()["looking"] is False, 60, 2), "the page says for ever that the NAS looks for disks")
+    n.sh("cp -p /tmp/looking /usr/lib/feather")
     note("Start with a mirror whose second disk is really gone", f"{t} s, emulator")
 
 
@@ -1487,6 +1496,8 @@ def setup(s):
     # The test put settings without a mark on the disks, like version .4. Now they have the mark of this NAS
     check([d.settings()[-1][1] for d in (s.a, s.b)] == [mark()] * 2, f"marks: {[(b[0], b[1]) for d in (s.a, s.b) for b in d.settings()]}")
     check(re.search(r"^rootfs / \S+ \S*nosuid", n.sh("cat /proc/mounts"), re.M), "programs can still become root: " + n.sh("grep ' / ' /proc/mounts"))
+    # /tmp has a limit. Anywhere else, every account could fill the memory of the whole system
+    check((got := n.sh("find / -xdev -type d -perm -002").split()) in ([], ["/tmp"]), f"every account may write in {got}")
     check(n.sh("cat /proc/sys/kernel/randomize_va_space") == "2", "address randomization")
     check(n.sh("readlink -f /etc/resolv.conf; ls /tmp | grep -c resolv || true") == "/run/feather/resolv.conf\n0", "resolv.conf: " + n.sh("ls -l /etc/resolv.conf"))
     check(n.sh("/usr/lib/feather/boot-ctl state").startswith("default=a next=a trial=0"), "boot state")
@@ -3206,6 +3217,14 @@ def server_limits(s):
     check(r == {"refused": [0xc0000022], "after": 0}, f"700 refused requests on one connection, then a right one: {r}")
     r = raw("sessions")
     check(r["sessions"] == 64, f"logins on one connection: {r}")
+    r = raw("inside")
+    check(r == {"wrong": {}, "copies": 8}, f"copies inside one file, damaged pages for each: {r}")
+    r = raw("encrypted")
+    check(r == {"has": 0, "wait": 0x103, "unlock": 0, "then": 0, "in_clear_text": 0}, f"somebody with encryption who has to wait for a lock: {r}")
+    n.sh("dmesg -c > /dev/null")
+    r = raw("behind")
+    check(r == {"answers": [0xc000007f] + [0xc000000d] * 4, "after": 0, "content": "featherN"}, f"writes behind the end of what a file can have: {r}")
+    check("WARNING" not in n.sh("dmesg"), f"the kernel complains about a write: {n.sh('dmesg')[-800:]}")
     # Many tries at a folder of somebody else, on one connection, and then the own folder
     n.sh("printf '\\n[Other]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nobody-here\\n' >> /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/sharing")
     out = n.smb("; ".join(["tdis"] + ["tcon Other"] * 70 + ["tcon Files", "ls"]))
@@ -3376,6 +3395,7 @@ def full(s):
     n = s.mirror()
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 24 << 20, 1)
+    n.sh("cd /srv/data/Files; chpst -u feather-files dd if=/dev/urandom of=source.bin bs=1M count=3 2>/dev/null")
     n.sh("cd /srv/data/Files; k=$(df -k . | awk 'NR == 2{print $4}'); chpst -u feather-files dd if=/dev/zero of=fill bs=1M count=$((k / 1024 - 10)) 2>/dev/null; sync", seconds=600)
     # ksmbd may use the 1 % that ext4 keeps for the system, so it takes a few files until nothing fits. Every
     # file that was accepted without an error must be complete, also after it had to be read from the disk
@@ -3392,9 +3412,17 @@ def full(s):
     for i in good:
         check(n.sh(f"sha256sum /srv/data/Files/big{i}.bin").startswith(want), f"big{i}.bin was accepted but is damaged")
     note("Full disk", f"{len(good)} more file(s) of 24 MB fitted and are complete, then a clear error")
+    # Room for one and a half of the three parts that the NAS copies by itself. ext4 always keeps some blocks for itself
+    n.sh("cd /srv/data/Files; dd if=/dev/zero of=rest bs=1M 2>/dev/null; sync; room=$((384 + $(cat /sys/fs/ext4/md0/reserved_clusters) - $(stat -f -c %f .)));"
+         "truncate -s $(($(stat -c %s fill) - room * 4096)) fill; sync")
+    r = raw_smb(n, "copy")
+    check(r["status"] == 0xc000007f, f"a copy by the NAS itself, without room for all of it: {r}, {n.sh('ls -l /srv/data/Files; df -k /srv/data')}")
     check(json.loads(n.sh("cat /run/feather/board.json"))["fan"], "board service died")
-    out = n.smb("del fill; del big*.bin; put src.bin fits.bin; del fits.bin")
+    out = n.smb("del fill; del rest; del big*.bin; put src.bin fits.bin; del fits.bin")
     check(n.code == 0 and "FULL" not in out, f"after making space: {out}")
+    r = raw_smb(n, "copy")
+    check(r["status"] == 0, f"the same copy with room for it: {r}")
+    n.sh("cmp /srv/data/Files/source.bin /srv/data/Files/copy.bin")
 
 
 # --- Updates ---
@@ -3576,7 +3604,7 @@ def update_server(s):
             if self.path in ("/404", "/500"):
                 self.send_error(int(self.path[1:]))
                 return
-            if self.path == "/open":
+            if self.path.startswith("/open"):
                 self.wfile.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
                 over.wait(300)  # and the connection stays open
                 return
@@ -3682,6 +3710,13 @@ def update_server(s):
         n.ssh("/usr/lib/feather/update install")
         check(n.code == 1 and "No published version was found" in n.err, f"install, an open connection: {n.code} {n.err}")
     check(time.monotonic() - begin < 60 * emu.SLOW, f"check and two times install, an open connection: {time.monotonic() - begin:.0f} s")
+    # The parts come from the same folder
+    secure("open/feathernas.img")
+    begin = time.monotonic()
+    for _ in range(2):
+        n.ssh("/usr/lib/feather/part get torrents")
+        check(n.code == 1 and "could not be loaded" in n.err, f"part, an open connection: {n.code} {n.err}")
+    check(time.monotonic() - begin < 40 * emu.SLOW, f"two times part, an open connection: {time.monotonic() - begin:.0f} s")
     over.set()
     server("page")
     # A restart remembers it. It is stored when it turns, but not twice within a day
@@ -3732,16 +3767,21 @@ def update_server(s):
     n.is_mirror = True
 
 
-def torrents_part(s, version, key="sign.key"):
-    """The part "torrents", signed with a key of the tests. A NAS takes none that is older than its own system"""
-    path = os.path.join(s.work, f"torrents-{version}.part")
+def signed_part(s, name, version, key="sign.key"):
+    """This part as a release has it, signed with a key of the tests. A NAS takes none that is older than its own system"""
+    path = os.path.join(s.work, f"{name}-{version}.part")
     key = os.path.join(s.work, key)
     if not os.path.exists(key):
         pub = subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--new-key", key], capture_output=True, text=True, check=True).stdout.strip()
         open(key + ".pub", "w").write(pub)
     env = dict(os.environ, FEATHER_SIGNING_KEY=open(key).read())
-    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", open(f"{HERE}/../parts/torrents/kind").read().strip(), version, os.environ["TORRENTS_IMAGE"], path], env=env, check=True, capture_output=True)
+    kind = open(f"{HERE}/../parts/{name}/kind").read().strip()
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", kind, version, os.environ[f"{name.upper()}_IMAGE"], path], env=env, check=True, capture_output=True)
     return open(path, "rb").read()
+
+
+def torrents_part(s, version, key="sign.key"):
+    return signed_part(s, "torrents", version, key)
 
 
 class Loads:
@@ -3920,6 +3960,10 @@ def downloads(s):
     owner = n.sh("stat -c '%U' /srv/data/.feather/torrents/open/state/settings.json")
     check(owner == "feather-torrents", f"it writes its settings itself: {owner}")
     note("Memory of Transmission at rest", re.search(r"VmRSS:\s*(.*)", out).group(1))
+    # The last digit of the flags: 0 is only to read
+    out = n.sh("p=$(pidof transmission-daemon); cd /proc/$p/fd; for f in *; do grep -q '^flags:.*0$' ../fdinfo/$f 2> /dev/null || readlink $f; done; true").split("\n")
+    own = ("/run/feather/part/torrents/world/", "/run/feather/torrents.logs/log", "socket:", "pipe:", "anon_inode:")
+    check(len(out) > 5 and all(x.startswith(own) for x in out), f"open for writing: {out}")
     check("not permitted" in n.ssh("chpst -u nobody ls /srv/data/.feather/torrents 2>&1; chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower() or "denied" in n.ssh("chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower(), "others see the folder of the torrents")
 
     # A folder with many files, into the standard folder, and the PC opens it
@@ -4430,6 +4474,188 @@ def downloads_many(s):
     w.start()
     w.until(lambda: w.view()["state"] == "on" and len(w.view()["list"]) == 200, 300, "after a restart")
     w.end()
+
+
+class Tailnet:
+    """A made-up tailnet on this computer: a server, a relay, and the device "phone", from which somebody comes to the NAS. See parts/tailscale/README.md"""
+    def __init__(self, s):
+        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), "tailscale-world")
+        os.chmod(program, 0o755)  # what comes from another job of GitHub has lost it
+        self.p = subprocess.Popen([program, "-listen", "127.0.0.1", "-nas", "10.0.2.2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TMPDIR=s.work))
+        j = json.loads(self.p.stdout.readline())
+        self.server, self.api = j["server"], j["api"]
+
+    def ask(self, what, **o):
+        q = urllib.request.Request(f"{self.api}/{what}", json.dumps(o).encode(), {"Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=90) as r:
+            return json.load(r)
+
+    def end(self):
+        self.p.stdin.close()
+        self.p.wait(30)
+
+
+@test("Tailscale: from the switch on the page to a folder that is opened from outside, with a tailnet of our own")
+def tailscale(s):
+    if not os.environ.get("TAILSCALE_IMAGE"):
+        note("Tailscale", "SKIPPED, no part (TAILSCALE_IMAGE)")
+        return
+    import http.server
+    n, net, offer = s.mirror(), Tailnet(s), {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            d = offer.get(self.path)
+            self.send_response(200 if d else 404)
+            self.send_header("Content-Length", str(len(d or b"")))
+            self.end_headers()
+            self.wfile.write(d or b"")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
+    n.reboot()
+    s.again([s.a, s.b], neighbour=False, host=True)
+    n.is_mirror = False  # the others want one of their own afterwards
+    b = Browser(n)
+    code = re.search(r"[a-z2-9]{4}(-?[a-z2-9]{4}){3}", n.sh(CTL + "admin code")).group(0)
+    c, j = b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
+    check(c == 200, f"login: {c} {j}")
+    b.do("setup", "finish")
+    view = lambda: b.ask("/api/live")[1]["tailscale"]
+
+    how = lambda: n.ssh("cat /run/feather/tailscale.json; dmesg | grep -v Pubkey | tail -60; ps | grep -i tailscale; ls -laR /run/feather/part | head -30; nft list table ip tailscale; "
+                        "netstat -tn; cat /proc/net/dev; free")
+
+    def until(state, seconds, why, more=lambda j: True):
+        end = n.wait(lambda: (lambda j: j["state"] == state and more(j) and j)(view()), seconds, 2)
+        check(end, f"{why}: {view()} {how()}")
+        return end
+
+    def reached(why):
+        """The first packets need their time: both sides have to find the relay, and agree on keys"""
+        check(n.wait(lambda: net.ask("try", name=name, proto="tcp", port=445)["result"] == "open", 120, 2), f"{why}: {view()} {net.ask('path', name=name)} {how()}")
+
+    def stays():
+        """Its service starts it again, so nobody would notice"""
+        log = n.sh("dmesg | grep -i tailscale || true")
+        check("The program for Tailscale" not in log and "panic" not in log, f"the program has ended by itself: {log}")
+    gone = lambda: n.sh("ls -d /sys/class/net/tailscale0 /run/feather/part/tailscale/VERSION 2> /dev/null; nft list tables | grep tailscale; pidof tailscale; true")
+    tun = n.sh("ls /dev/net/tun; grep -c ' tun$' /proc/misc; true").split()
+    check(tun == ["/dev/net/tun", "1"], f"the kernel has no TUN device: {tun}")
+
+    # Off, as on a new NAS: nothing of it is there, and nothing has been loaded
+    check((view()["on"], view()["says"]) == (False, "Off") and not gone(), f"before: {view()} {gone()}")
+    # With the free pages that the kernel keeps for its next work. They are in no line of meminfo
+    free = lambda: int(n.sh("sync; echo 3 > /proc/sys/vm/drop_caches; sleep 2; awk '/^MemAvailable/ { m += $2 } $1 == \"count:\" { m += 4 * $2 } END { print m }' /proc/meminfo /proc/zoneinfo"))
+    # The page does not choose the server. With root one can
+    check(not b.ask("/api/do", [("a", x) for x in ("tailscale", "server", net.server)])[1]["ok"], "the page can choose the server")
+    n.sh(CTL + f"tailscale server {net.server}")
+    # Signed by somebody else, then an old one, then the real one. It tries again by itself
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2098.01.01")
+    n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
+    b.do("tailscale", "on")
+    until("failed", 120, "a part with a wrong signature", lambda j: "not from featherNAS" in j["text"])
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2026.01.01")
+    b.do("tailscale", "on")
+    until("failed", 120, "an old part", lambda j: "older than this system" in j["text"])
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2098.01.01")
+    # Everything of this tailnet is at home, where the program may speak with nobody but the server. On the internet nothing is in the way of the relay
+    relay = lambda: n.sh("for i in $(seq 100); do nft insert rule ip tailscale program ip daddr 10.0.2.2 accept 2> /dev/null && exit; sleep 1; done; exit 1", seconds=150)
+    t0 = time.time()
+    b.do("tailscale", "on")
+    relay()
+    j = until("login", 240, "a link to sign in", lambda j: j["url"])
+    note("Tailscale: from the switch to the link", f"{time.time() - t0:.0f} s, emulator")
+    check(j["url"].startswith(net.server + "/"), f"the link leads to {j['url']}")
+    check(net.ask("open", url=j["url"])["ok"], "nobody can sign in")
+    j = until("connected", 120, "after signing in", lambda j: j["online"])
+    name, address = j["name"].split(".")[0], j["address"]
+    check(j["says"] == "Connected" and not j["url"] and not j["worry"] and address.startswith("100."), f"connected: {j}")
+    check(n.sh("hostname").lower() == name, f"its name there is {j['name']}")
+
+    # What the program may do: nothing
+    out = n.sh("p=$(pidof tailscale); grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|NoNewPrivs|Seccomp|VmRSS|Threads)' /proc/$p/status; readlink /proc/$p/root; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat")
+    for want in ("Uid:\t905\t905\t905\t905", "Gid:\t905\t905\t905\t905", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "Seccomp_filters:\t2", "/run/feather/part/tailscale/world", "\n700\n10"):
+        check(want in out, f"{want!r} is missing: {out}")
+    note("Tailscale: memory of its program", re.search(r"VmRSS:\s*(.*)", out).group(1))
+
+    # From outside only these three ports, and no others
+    reached("nobody gets in")
+    want = {"22": "open", "80": "open", "445": "open", "53": "silent", "111": "silent", "5353": "silent", "8080": "silent"}
+    seen = {p: net.ask("try", name=name, proto="tcp", port=int(p))["result"] for p in want}
+    check(seen == want, f"ports: {seen}")
+
+    # The folders from outside: what goes in comes out again, and the file server takes it for the same person
+    far = {p: net.ask("forward", name=name, port=p)["port"] for p in (80, 445)}
+    what = rnd_file(os.path.join(n.work, "far.bin"), 3 << 20, 905)
+
+    def smb(commands, user="nas%" + PW):  # with more than 20 s for each answer, see Copy in emu.py
+        r = subprocess.run(["smbclient", "//127.0.0.1/Files", "-p", str(far[445]), "-U", user, "-m", "SMB3", "--client-protection=sign", "-t", "300", "-c", commands],
+                           cwd=n.work, capture_output=True, text=True, timeout=600 * emu.SLOW)
+        return r.returncode, r.stdout + r.stderr
+    code, out = smb("put far.bin; get far.bin back.bin; ls")
+    check(code == 0 and sha(os.path.join(n.work, "back.bin")) == what, f"a file through the tailnet: {out}")
+    code, out = smb("ls", "nas%wrong")
+    check(code != 0 and "LOGON_FAILURE" in out, f"a wrong password from outside: {out}")
+    check(n.sh("sha256sum /srv/data/Files/far.bin").split()[0] == what, "on the disk it is another file")
+    n.smb("del far.bin")
+
+    # The page from outside, by its address and its name there. Any other name is refused: a page of a stranger could have it
+    def page(host, path="/api/hello"):
+        c = http.client.HTTPConnection("127.0.0.1", far[80], timeout=120)
+        c.request("GET", path, headers={"Host": host})
+        r = c.getresponse()
+        return r.status, r.read()
+    for host in (address, j["name"], name):
+        code, text = page(host)
+        check(code == 200 and json.loads(text)["phase"] == "ready" and "10.0.2" not in text.decode(), f"the page as {host}: {code} {text[:300]}")
+    code, text = page("evil.example")
+    check(code != 200 and b"phase" not in text, f"the page under a strange name: {code} {text[:200]}")
+    check(page(address, "/api/live")[0] == 401, "the numbers of the NAS without a login")
+
+    stays()
+
+    # The plug is pulled. Nobody has to sign in again, and everything of it is as before. The part lies on the disks
+    offer.clear()
+    n.sh("sync")
+    n.kill()
+    s.again([s.a, s.b], neighbour=False, host=True)
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")  # after a start it knows only the real one
+    b = Browser(n)
+    c, k = b.ask("/api/login", [("name", "nas"), ("password", PW)])
+    check(c == 200, f"login after a start: {c} {k}")
+    b.do("tailscale", "on")  # "Try again", or it waits longer and longer for a part that it can take
+    relay()
+    k = until("connected", 300, "after a power cut", lambda j: j["online"])
+    check((k["address"], k["name"]) == (address, j["name"]), f"after a power cut it is another device: {k}, before {j}")
+    reached("nobody gets in after a power cut")
+    alerts = n.sh("ls /run/feather/alerts")
+    check("tailscale" not in alerts, f"alerts: {alerts}")
+
+    # Off and on again is no new sign-in either. Out is
+    b.do("tailscale", "off")
+    check(n.wait(lambda: view()["says"] == "Off" and not gone(), 30), f"after switching it off: {view()} {gone()}")
+    off = free()
+    b.do("tailscale", "on")
+    relay()
+    check(until("connected", 300, "on again", lambda j: j["online"])["address"] == address, "on again with another address")
+    reached("nobody gets in after off and on")
+    b.do("tailscale", "out")
+    check(n.wait(lambda: view()["says"] == "Off" and not gone(), 60), f"after signing out: {view()} {gone()}")
+    again = free()
+    note("Tailscale: memory that is free after it was off once, and twice", f"{off >> 10} MB, {again >> 10} MB")
+    check(again > off - (8 << 10), f"it does not give its memory back: {off} kB, then {again} kB")
+    left = [x["state"] for x in net.ask("nodes")["nodes"] if x["name"].startswith(name)]
+    check(left == ["out"], f"the server still knows it as {left}")
+    stays()
+    log = n.sh("dmesg | grep -i 'tailscale' || true")
+    check(address not in log and "10.0.2.2" not in log and j["name"] not in log, f"private things in the log: {log}")
+    srv.shutdown()
+    net.end()
 
 
 # --- docs/install.md from step 10 on, the way a person goes: the page, the button, the plug ---
@@ -6557,7 +6783,8 @@ def partner_notes(s):
     s.boot([s.a, new])
     s.up()
     check(n.wait(lambda: "has only a part of your files" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"it must ask: {s.status()} {alerts(n)}")
-    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    # Slowly again: the limits did not outlive the power cut. On a quick computer this small disk would be filled before "replace" has ended
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
     check(n.wait(lambda: s.status()["action"] == "recover" and "mirror:" not in alerts(n), 60, 2) and belong(s.a, new), f"and \"Replace\" must work: {s.status()} {alerts(n)}")
     # The old one is put in by mistake while the new one is out. It is left alone, and that ends nothing: the new one is taken back by itself
     n.sh("echo 200000 > /proc/sys/dev/raid/speed_limit_max")
@@ -9115,11 +9342,65 @@ def separate_pulled(s):
     mount = "grep ' /srv/data ' /proc/self/mountinfo | cut -d' ' -f1"
     before = n.sh(mount)
     n.sh("echo 1 > /sys/block/sdb/device/delete")
-    check(n.wait(lambda: "data2: The second disk cannot be started" in alerts(n), 150, 3), alerts(n))
+    check(n.wait(lambda: re.search(r"data2: \S.* is missing or does not work\. .* works, and its folders can be used as always\.", alerts(n)), 150, 3), alerts(n))
     check(before != "" and n.sh(mount) == before, "the first disk was stopped as well")
     n.sh("echo x > /srv/data/x; sync; " + RESCAN)
     check(n.wait(lambda: n.ssh("mountpoint -q /srv/data2 && echo yes") == "yes" and "data2" not in alerts(n), 150, 3), f"the second disk is back: {alerts(n)}")
     check(n.sh(mount) == before, "the first disk was stopped when the second came back")
+
+
+@test("Two separate disks, and the first one is gone: a file server that hangs is found and started again also then")
+def separate_server(s):
+    """The look at the file server asked only for the first disk, but it also runs for the second one alone"""
+    n = s.fresh("server")
+    n.seed_flash(s.seed())
+    pair = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"]
+    n.start(image=s.image, settings="flash", disks=pair)
+    s.up()
+    b = owner(n)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    b.do("share", "add", "Second", "on=2", "robin=write")
+    b.do("setup", "finish")
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    n.start(image=s.image, settings="flash", disks=[None, pair[1]])
+    s.up(600)
+    login = lambda: "NT_STATUS" not in n.smb("ls", user=f"robin%{PW}", share="Second") and n.code == 0
+    check(n.wait(login, 60, 2), f"no login: {alerts(n)}")
+    n.sh("kill -STOP $(pidof ksmbd.mountd)")
+    check(not login(), "the program is not needed for a login? Then this test proves nothing")
+    check(n.wait(login, 180, 3), f"it was not started again: {alerts(n)} {n.sh('ps | grep ksmbd; dmesg | tail -20')}")
+
+
+@test("Two separate disks: one with a bad spot is pulled out, and a new one is put in while the NAS runs. Nothing that was said about the old one is said about the new one")
+def separate_hot(s):
+    n = s.fresh("hot")
+    n.seed_flash(s.seed())
+    pair, new = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"], s.disk("new.img")
+    n.start(image=s.image, settings="flash", disks=pair, late=new, odd=True)
+    s.up()
+    b = owner(n)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    for name, more in ("First", []), ("Second", ["on=2"]):
+        b.do("share", "add", name, *more, "robin=write")
+    b.do("setup", "finish")
+    n.sh("{ printf MARKHERE0001; dd if=/dev/zero bs=4k count=64; } > /srv/data/First/old; echo second > /srv/data2/Second/old; sync")
+    place, bad = find(pair[0], b"MARKHERE0001"), short(disk_names(n)[0])
+    n.fault(0, bad_read=[[place, 8]])
+    n.ssh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/First/old > /dev/null", seconds=200)
+    check(n.wait(lambda: f"spots: Some spots on {bad}" in alerts(n), 90, 3), f"no warning: {alerts(n)} {n.sh('dmesg | tail')}")
+    n.sh("echo 1 > /sys/block/sda/device/delete")
+    check(n.wait(lambda: re.search(r"data: \S.* is missing or does not work", alerts(n)), 150, 3), alerts(n))
+    check(n.wait(lambda: "spots:" not in alerts(n), 60, 3), alerts(n))
+    n.plug()
+    check(n.wait(lambda: n.ssh("/usr/lib/feather/bays").count("sd") == 2, 90, 3), n.ssh("/usr/lib/feather/bays; cat /proc/partitions"))
+    dev = next(d["name"] for d in json.loads(n.sh(LIST))["disks"] if d["state"] != "member")
+    said = set_up(n, b, "repair", [dev], "ERASE")
+    note("Put in while it runs", f"{dev}: {said[-300:]}")
+    check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", f"{said} {alerts(n)}")
+    check(n.sh("cat /srv/data2/Second/old") == "second" and not exists(n, "/srv/data/First/old"), n.sh("ls -laR /srv"))
+    n.rest(60)
+    check(alerts(n) == "", f"about the new disk {dev}: {alerts(n)}")
 
 
 @test("Two separate disks, and one of them is dying: the message names that one, nobody shall touch the other one, and it is not put to sleep")
@@ -9164,8 +9445,8 @@ def separate_dying(s):
             text = said(alert)
             check(short(names[good]) not in text and "Copy the files from this disk" in text and "Leave the other disk in the NAS and do not erase it." in text
                   and not re.search("[Ss]et the NAS up|put a new disk", text) and len(text) < 1000, f"{what}, {reason}: {text}")
-            # Files are shared only while the first disk is there
-            check(("Copy the files from the other disk as well" in text) == (bad == 0) and ("goes on alone" in text) == (bad == 1), f"{what}, {reason}: {text}")
+            # Each of them works without the other one, and a new one can take its place once this one is out
+            check("Copy the files from the other disk as well" not in text and "The other one goes on alone." in text and "a new disk can take the place of this one" in text, f"{what}, {reason}: {text}")
         # Nothing is offered that would be refused, or make the NAS forget the healthy one
         check(json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], "a new setup is offered")
         out = n.ssh("/usr/lib/feather/disks setup single " + ("sdb" if bad else "sda")) + n.err
@@ -9198,6 +9479,199 @@ def separate_dying(s):
     restart({1: {"bad_read": [[at, 2_000_000]]}})
     check(n.wait(lambda: said("data2").startswith(f"{names[1]} is there, but it is damaged"), 120, 3) and said("data") == "" and not ro(0), f"nothing can be read: {why()}")
     check("Leave the other disk in the NAS" in said("data2") and json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], f"{why()}")
+
+
+def set_up(n, b, mode, devs, word):
+    """Disks are set up with this word, as the page does it, up to the end -> what it says"""
+    said = json.dumps(b.do("disks", "plan", mode, *devs))
+    code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", re.search(r'token\W+([0-9a-f]{8,})', said).group(1)), ("a", word), ("s", PW)], 400)
+    if j.get("ok"):
+        check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 400, 2), f"{b.ask('/api/live')}")
+    return said + json.dumps(j) + json.dumps(b.ask("/api/live")[1].get("job", ""))
+
+
+@test("Two separate disks, and one of them is gone: the folders on the other one stay open, nothing is written in its place, and a new disk can take it")
+def separate_alone(s):
+    """Before, nobody reached the folders on the second disk without the first one, and there was no way back to two"""
+    n = s.fresh("alone")
+    n.seed_flash(s.seed())
+    pair, me, folder, names = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"], f"robin%{PW}", ("/srv/data", "/srv/data2"), ("First", "Second")
+
+    def start(disks):
+        if n.starts:
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+        n.start(image=s.image, settings="flash", disks=disks)
+        s.up(600)
+        return owner(n)
+
+    def opened(b, name):
+        """What the page gets when somebody opens this folder"""
+        q = urllib.request.Request(b.base + "/api/files", data=f"do=list&path={name}".encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        try:
+            with urllib.request.urlopen(q, timeout=120) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.read().decode()
+
+    mounts = lambda: {d: n.ssh(f"grep ' {d} ' /proc/self/mountinfo") for d in folder}
+    b = start(pair)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    hello = lambda i: n.sh(f"echo hello {i} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
+    for i in (0, 1):
+        b.do("share", "add", names[i], *["on=2"] * i, "robin=write")
+        hello(i)
+    b.do("setup", "finish")
+
+    for gone in s.cases((0, 1), lambda i: f"disk {i + 1} is gone"):
+        works, what = 1 - gone, f"disk {gone + 1} is gone"
+        b = start([None if i == gone else d for i, d in enumerate(pair)])
+        why = lambda: f"{what}: {alerts(n)} {n.sh(LIST)} {n.ssh('sv status ksmbd; cat /proc/mdstat; grep srv /proc/mounts; dmesg | tail -20')}"
+        # The message: which one it is, which one works, and what to do. A single disk has the number of the first bay in the emulator, whichever it is in
+        good = n.sh("/usr/lib/feather/disk-name known sda")
+        bad = {"Disk 1": "Disk 2", "Disk 2": "Disk 1"}[short(good)]
+        says = f"data{'2' * gone}: {bad} is missing or does not work. The folders on it cannot be opened. {good} works, and its folders can be used as always. 1. Shut the NAS down, push {bad} in firmly"
+        check(n.wait(lambda: alerts(n).startswith(says), 60, 2) and alerts(n).endswith(f"Leave {short(good)} in the NAS and do not erase it."), why())
+        scan = json.loads(n.sh(LIST))
+        check((scan["data"], scan["mode"], scan["modes"]) == ("half", "separate", []), why())
+        # Two times: also when the file server has been restarted
+        for _ in range(2):
+            check(n.wait(lambda: "NT_STATUS" not in n.smb("get hello back.txt", user=me, share=names[works]) and n.code == 0, 60, 2), why())
+            check(open(os.path.join(n.work, "back.txt")).read() == f"hello {works}\n", why())
+            out = n.smb("put back.txt lost", user=me, share=names[gone])
+            check(n.code != 0 and "NT_STATUS" in out, f"{what}: its folder is open: {out}")
+            n.sh("sv -w 45 restart ksmbd", seconds=100)
+        check("hello" in opened(b, names[works]), f"{what}: {opened(b, names[works])}")
+        check("is missing or does not work. The page Disks says what to do." in opened(b, names[gone]), f"{what}: {opened(b, names[gone])}")
+        # Nobody can write where the other one was, also not root. It would be in memory, and gone with the next start
+        for cmd in (f"mkdir {folder[gone]}/x", f"echo x > {folder[gone]}/x", "mkdir /srv/x"):
+            n.ssh(cmd)
+            check(n.code != 0 and "Read-only" in n.err, f"{what}, {cmd}: {n.code} {n.err}")
+        if gone == 0:  # the programs for Downloads and Tailscale are kept on the first one
+            out = n.ssh("/usr/lib/feather/part open torrents 2>&1")
+            check(n.code != 0 and "missing or does not work" in out, f"{what}: a part: {n.code} {out}")
+        code, j = b.ask("/api/do", [("a", x) for x in ("share", "add", "There", "on=2", "robin=write")])
+        check(bool(j.get("ok")) == (works == 1), f"{what}: a folder on the second disk: {j}")
+        b.do("share", "add", f"New {works}", "robin=write")
+        check(exists(n, f"{folder[works]}/New {works}") and n.sh(f"ls -A {folder[gone]}") == "", why())
+        b.do("share", "remove", "There") if works == 1 else None
+
+        # A new one in its place: with the same word as everywhere, and the other one does not notice it
+        old, pair[gone] = pair[gone], s.disk(f"new{gone}.img", serial=f"NEW{gone}")
+        b = start(pair)
+        before, dev, server = mounts(), "sdb" if gone else "sda", n.sh("pidof ksmbd.mountd")
+        check(before[folder[gone]] == "" and before[folder[works]] != "", why())
+        said = set_up(n, b, "repair", [dev], "erase it")
+        check("Type ERASE" in said and mounts() == before and pair[gone].read(AREA_END, 2048).strip(b"\0") == b"", f"{what}: erased without the word: {said}")
+        said = set_up(n, b, "repair", [dev], "ERASE")
+        check('"state": "done"' in said and mounts()[folder[works]] == before[folder[works]] and mounts()[folder[gone]] != "", f"{said} {why()}")
+        check(n.wait(lambda: alerts(n) == "", 60, 2) and json.loads(n.sh(LIST))["data"] == "ok", why())
+        check(n.sh(f"cat {folder[works]}/{names[works]}/hello") == f"hello {works}" and n.sh("pidof ksmbd.mountd") == server, f"copies to the other disk were cut off: {why()}")
+        b.do("share", "add", f"Fresh {gone}", *["on=2"] * gone, "robin=write")
+        n.smb("put back.txt first", user=me, share=f"Fresh {gone}")
+        check(n.code == 0 and exists(n, f"{folder[gone]}/Fresh {gone}/first"), why())
+
+        # The folder that was on the old one is there again, empty, for the same people
+        check(n.wait(lambda: "NT_STATUS" not in n.smb("put back.txt again; get again again.txt", user=me, share=names[gone]) and n.code == 0, 60, 2), why())
+        check(sorted(n.sh(f"ls {folder[gone]}/{names[gone]}").splitlines()) == ["Recycle bin", "again"], why())
+
+        # The old one comes back. It has files, so one word is not enough, and it is not touched
+        content = old.digest(AREA_END)
+        b = start([old if i == gone else d for i, d in enumerate(pair)])
+        said = set_up(n, b, "repair", [dev], "ERASE")
+        check("ERASE MY FILES" in said and '"state": "done"' not in said, f"{what}: the old disk: {said}")
+        n.ssh(f"/usr/lib/feather/disks replace {dev}", seconds=100)
+        check(n.code != 0 and "ERASE MY FILES" in n.err, f"{what}: the script has erased: {n.code} {n.err}")
+        check(old.digest(AREA_END) == content, f"{what}: something has changed on the old disk")
+        b = start(pair)
+        check(alerts(n) == "" and all(mounts().values()) and exists(n, f"{folder[gone]}/Fresh {gone}/first"), f"{what}, after a restart: {why()}")
+        hello(gone)  # the new disk does not have it, and the next case wants to read it
+
+
+@test("Two separate disks, and a new one has the place of one of them: the old one is put in again, first beside the other one and then alone. Its files can be opened")
+def separate_back(s):
+    """Both pairs name the same other disk, so the settings of the old one were replaced, and alone it was called dead"""
+    me, names, folder = f"robin%{PW}", ("First", "Second"), ("/srv/data", "/srv/data2")
+    for old in s.cases((0, 1), lambda i: f"the old one was disk {i + 1}"):
+        n = s.fresh("back")
+        n.seed_flash(s.seed())
+
+        def start(*disks):
+            if n.starts:
+                n.ssh("reboot")
+                check(n.ended(300), "no restart")
+            n.start(image=s.image, settings="flash", disks=list(disks))
+            s.up(600)
+            return owner(n)
+
+        def opens(name):
+            check(n.wait(lambda: "NT_STATUS" not in n.smb("get hello back.txt", user=me, share=name) and n.code == 0, 400, 3), f"{name}: {alerts(n)} {n.sh(LIST)} {n.sh('grep path /etc/ksmbd/ksmbd.conf')}")
+            check(open(os.path.join(n.work, "back.txt")).read() == f"hello {name}\n", f"{name}: {alerts(n)}")
+        pair, new = [s.disk(f"old{i}.img", serial=f"OLD{i}") for i in (1, 2)], s.disk("new1.img", serial="NEW1")
+        b = start(*pair)
+        set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+        for i in (0, 1):
+            b.do("share", "add", names[i], *["on=2"] * i, "robin=write")
+            n.sh(f"echo hello {names[i]} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
+        b.do("setup", "finish")
+        b = start(*[new if i == old else d for i, d in enumerate(pair)])
+        said = set_up(n, b, "repair", ["sdb" if old else "sda"], "ERASE")
+        check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", said)
+        b = start(*pair)
+        check("has files from before" in alerts(n) and "is gone" not in alerts(n), f"beside the other one: {alerts(n)}")
+        opens(names[1 - old])
+        b = start(*[d if i == old else None for i, d in enumerate(pair)])
+        d = json.loads(n.sh(LIST))
+        check(d["data"] == "failed" and d["disks"][0].get("other") is True, f"alone, and the page cannot know that these are other files: {d} {alerts(n)}")
+        b.do("disks", "adopt", d["disks"][0]["detail"])
+        opens(names[old])
+        if old == 1:  # it has the place of the first one now. That one comes later, and gets the other place
+            b = start(*pair)
+            d = json.loads(n.sh(LIST))
+            b.do("disks", "adopt", next(x["detail"] for x in d["disks"] if x["state"] == "feather"))
+            for name in names:
+                opens(name)
+
+
+@test("Big, and one of the disks is dead: with a new one it begins again, and the folders are there, empty, for the same people")
+def big_dead(s):
+    n = s.fresh("bigdead")
+    n.seed_flash(s.seed())
+    old, dead, new = (s.disk(f"{x}.img", serial=x) for x in ("OLD1", "OLD2", "NEW2"))
+
+    def start(disks):
+        if n.starts:
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+        n.start(image=s.image, settings="flash", disks=disks)
+        s.up(600)
+        return owner(n)
+    b = start([old, dead])
+    set_up(n, b, "big", ["sda", "sdb"], "ERASE")
+    b.do("share", "add", "Photos", "robin=write")
+    n.sh("echo x > /srv/data/Photos/old; sync")
+    b.do("setup", "finish")
+    b = start([old, new])
+    why = lambda: f"{alerts(n)} {n.sh(LIST)}"
+    check(n.wait(lambda: "They were set up as Big" in alerts(n) and "offers to begin again" in alerts(n), 60, 2), why())
+    # What is left on the old one is worth nothing, but only the owner can say so
+    said = set_up(n, b, "big", ["sda", "sdb"], "ERASE")
+    check("type ERASE MY FILES" in said and json.loads(n.sh(LIST))["data"] == "failed", said)
+    # Somebody stores the settings in the middle of it, while they still name the data area from before. For that, these disks must not count as disks of
+    # another NAS afterwards: they would never get the settings again
+    n.sh("cp /etc/feather/data.conf /tmp/was; (while cmp -s /etc/feather/data.conf /tmp/was; do /usr/lib/feather/settings save; sleep 1; done) > /dev/null 2>&1 < /dev/null &")
+    said = set_up(n, b, "big", ["sda", "sdb"], "ERASE MY FILES")
+    check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", f"{said} {why()}")
+    with open(os.path.join(n.work, "hello"), "w") as f:
+        f.write("hello\n")
+    for turn in ("first", "after a restart"):
+        # A change is stored, and for that all disks are looked at. Each time the messages are made anew, so nobody may be doing it while we read them
+        b.do("share", "add", f"New {turn}", "robin=write")
+        check(n.sh("flock /run/feather/settings.lock ls /run/feather/alerts", seconds=100) == "", f"{turn}: {why()}")
+        check(n.wait(lambda: "NT_STATUS" not in n.smb(f"put hello {turn[:5]}", user=f"robin%{PW}", share="Photos") and n.code == 0, 60, 2), f"{turn}: {why()}")
+        check(exists(n, "/srv/data/Photos/first") and not exists(n, "/srv/data/Photos/old"), f"{turn}: {n.sh('ls -la /srv/data/Photos')}")
+        if turn == "first":
+            b = start([old, new])
 
 
 @test("Both disks are gone for a moment, and one is back 12 seconds after the other: still one mirror, also after a restart")
@@ -10794,6 +11268,21 @@ def folder_blocks(image, folder):
     return int(size), [int(b) for b in out]
 
 
+def ntfs_remains(image):
+    """Gives a FAT32 stick without "-s" of 200 MB and more the marks of NTFS, and there a list of two entries whose lengths are wrong"""
+    with open(image, "r+b") as f:
+        b = f.read(512)
+        cluster = b[13] * struct.unpack_from("<H", b, 11)[0]
+        mft = struct.unpack_from("<Q", b, 48)[0] * cluster  # FAT32 has other numbers there, and they stay
+        check(mft + 4096 <= os.path.getsize(image), f"the stick ends before {mft}")
+        f.seek(3)
+        f.write(b"NTFS    ")
+        f.seek(64)
+        f.write(b"\xf6")  # 1024 bytes each
+        f.seek(mft + 3 * 1024)
+        f.write((b"FILE" + struct.pack("<HH", 48, 3) + bytes(12) + struct.pack("<H", 56)).ljust(56, b"\0") + struct.pack("<II16xII", 0x10, 24, 0x30, (1 << 32) - 24))
+
+
 @test("USB sticks with a damaged file system: what the kernel says once is not forgotten, and a spot that can be read the second time is no damage")
 def usb_damaged(s):
     n = usb_nas(s, s.mirror())
@@ -10851,13 +11340,25 @@ def usb_damaged(s):
         n.sh(f"rm -rf '{COPIES}/{name}'")
     note("Damaged file systems that were not called complete", ", ".join(seen))
     # A spot in a folder on FAT that cannot be read the first time only
-    if not s.case("ONCE"):
-        return
-    p = stick_image(n, "once", d, "vfat")
-    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
-    check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
-    check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
-    n.pull_stick(at)
+    if s.case("ONCE"):
+        p = stick_image(n, "once", d, "vfat")
+        at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
+        check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
+        check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
+        n.pull_stick(at)
+    # FAT with damaged remains of NTFS: whatever looks at them comes to an end, and the next stick is copied as well
+    if s.case("REMAINS"):
+        few = os.path.join(n.work, "few")
+        os.makedirs(few)
+        for i in range(5):
+            rnd_file(f"{few}/picture {i}.jpg", 30000 + i, 500 + i)
+        for name, mb in (("QEMU HARDDISK", 220), ("AFTER", 48)):  # the first one shows no name of its own
+            p = stick_image(n, f"remains{mb}", few, "vfat", mb=mb, label="AFTER")
+            if mb == 220:
+                ntfs_remains(p)
+            at, j, told = usb_after(n, lambda: n.plug_stick(p, serial=name), 300)
+            check(usb_honest(n, name, few, told, name) == 0, f"{name}: {j} {told}")
+            n.pull_stick(at)
 
 
 @test("Two USB sticks at once, and two partitions of one: what is wrong with one of them does not concern the other one")
@@ -11857,11 +12358,11 @@ def way_back(s):
     cases = {"network dead": (None, 600, ten),
              "page dead": (ruin("/usr/bin/featherd", "web"), 600, ten),
              "file server dead": (ruin("/usr/sbin/ksmbd.mountd", "ksmbd"), 600, ten),
-             "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
+             "nothing dead, but the check itself never confirms": (NOT_HEALTHY, 1500, "start-guard: this start was never confirmed")}
     cases = {name: case for name, case in cases.items() if s.case(name)}
     machines = {}
     for name, (harm, after, words) in cases.items():
-        m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
+        m = machines[name] = Nas(os.path.join(s.work, f"back-{len(machines)}"), s.key)  # short: the path of a socket has 107 characters at most
         m.mine = []
         m.hurry(10)  # they do nothing but wait
         for d in (s.a, s.b):

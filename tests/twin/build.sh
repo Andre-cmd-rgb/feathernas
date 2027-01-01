@@ -7,7 +7,8 @@
 #   build.sh toolchain     only the compiler                               -> $WORK/br
 #   build.sh system        the root file system, with the web programs     -> $OUT/rootfs.cpio
 #   build.sh kernel        its kernel                                      -> $OUT/bzImage
-#   build.sh part DIR      the program for downloads                       -> DIR/torrents.tar.xz
+#   build.sh part-keys NAME  the same as "keys", for one part, see parts/
+#   build.sh part NAME DIR   that part, for example torrents               -> DIR/NAME.tar.xz
 #   build.sh image DIR     both together and what the tests need, like "for-tests" of image.yml
 # Env: WORK, OUT, WEB_DIST, KERNEL_SRC, VERSION as in .github/build.env and image.yml
 set -euo pipefail
@@ -32,9 +33,15 @@ keys)
 	bash "$scripts/buildroot.sh" keys | while IFS='=' read -r name key; do echo "$name=$({ echo "$key"; cat "$here/defconfig.sed"; } | sum)"; done
 	echo "kernel=$({ bash "$scripts/kernels.sh" key; lines kernel; cat "$here"/{twin.config,twin-flash.c}; } | sum)"
 	echo "web=$({ bash "$scripts/web.sh" key; lines web; } | sum)"
-	echo "part=$({ bash "$scripts/parts.sh" key; lines part; cat "$here/defconfig.sed"; } | sum)"
-	echo "part_compiler=$({ grep '^BUILDROOT' "$repo/rootfs/versions.sh"; grep -hE '^BR2_' "$repo/parts/torrents/configs/torrents_defconfig" | grep -vE 'BR2_(PACKAGE|TARGET_ROOTFS|GLOBAL_PATCH)_'
-		cat "$here/defconfig.sed"; echo "${BUILD_CONTAINER:-}"; } | sum)"
+	;;
+part-keys)
+	echo "part=$({ bash "$scripts/parts.sh" key "$2"; lines part; cat "$here/defconfig.sed"; } | sum)"
+	config=$repo/parts/$2/configs/$2_defconfig
+	# Only what Buildroot makes has a compiler of its own
+	if [ -s "$config" ]; then
+		echo "part_compiler=$({ grep '^BUILDROOT' "$repo/rootfs/versions.sh"; grep -hE '^BR2_' "$config" | grep -vE 'BR2_(PACKAGE|TARGET_ROOTFS|GLOBAL_PATCH)_'
+			cat "$here/defconfig.sed"; echo "${BUILD_CONTAINER:-}"; } | sum)"
+	else echo part_compiler=; fi
 	;;
 web)
 	# Where the source asks for the processor of the NAS, it means "in the NAS and not on somebody's PC"
@@ -79,19 +86,16 @@ kernel)
 	ls -l "$OUT/bzImage" "$built/vmlinux"
 	;;
 part)
-	# As in parts.sh
+	# parts.sh as it is, only for another processor. Buildroot reads that in a copy, and for Go it is a variable
 	copy=$WORK/part-twin
-	mkdir -p "$copy/rootfs" "$2"
-	rsync -a --delete "$repo/parts" "$copy/"
-	cp "$repo/rootfs/versions.sh" "$copy/rootfs/"
+	mkdir -p "$copy" "$3"
+	to=$(cd "$3" && pwd)
+	rsync -a --delete "$repo/parts" "$repo/rootfs" "$repo/.github" "$copy/"
 	sed -i -f "$here/defconfig.sed" "$copy/parts/torrents/configs/torrents_defconfig"
 	sed -i "/^BR2_SSP_STRONG=y\$/d" "$copy/parts/torrents/configs/torrents_defconfig" # Buildroot has no such compiler for this processor and musl
-	export VERSION=2027.01.01 OUT=$OUT/parts
-	bash "$copy/parts/torrents/build.sh"
-	bash "$copy/parts/torrents/pack.sh" "$VERSION" "$OUT"
-	cp "$OUT/feathernas-torrents-$VERSION.tar.xz" "$2/torrents.tar.xz"
+	GOARCH=386 bash "$copy/.github/scripts/parts.sh" build "$2" "$to"
 	# For the next time without the unpacked sources, like buildroot.sh trim
-	find "$WORK/br-torrents/build" -mindepth 2 -maxdepth 2 ! -path '*/buildroot-config/*' ! -name '.stamp_*' ! -name '.files-list*' -exec rm -rf {} +
+	[ ! -d "$WORK/br-$2/build" ] || find "$WORK/br-$2/build" -mindepth 2 -maxdepth 2 ! -path '*/buildroot-config/*' ! -name '.stamp_*' ! -name '.files-list*' -exec rm -rf {} +
 	;;
 image)
 	to=$2 key=usr/share/feather/authorized_keys
@@ -118,5 +122,5 @@ image)
 	install -m 644 "$WORK/tests/id.pub" "$WORK/br/target/$key"
 	tar -C "$WORK" -czf "$to/work.tar.gz" tests/id tests/id.pub br/target/etc br/target/root br/target/usr/share/feather
 	;;
-*) sed -n '4,12s/^# *//p' "$0"; exit 2 ;;
+*) sed -n '4,13s/^# *//p' "$0"; exit 2 ;;
 esac

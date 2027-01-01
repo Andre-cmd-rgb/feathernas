@@ -1,0 +1,125 @@
+From 7258c9fe9b2092086b38535c821858f86bded7a4 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Tue, 7 Jul 2026 00:46:32 +0900
+Subject: [PATCH] ksmbd: preserve data during overlapping copy chunk
+
+commit fd309860ef24558963b3d6461041373a7af2e41d upstream.
+
+Copying an overlapping range within the same file through
+do_splice_direct() can overwrite source data that has not yet been
+read. This corrupts the destination when the target range starts
+inside and after the source range.
+
+Handle overlapping ranges with a bounded temporary buffer. Copy from
+the end when the destination follows the source and from the beginning
+otherwise, providing memmove semantics without allocating the entire
+copy length.
+
+[feathernas: linux/splice.h stays, our reading of files needs it]
+
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/vfs.c | 75 +++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 66 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 3357853..71089ed 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -16,6 +16,7 @@
+ #include <linux/fsnotify.h>
+ #include <linux/dcache.h>
+ #include <linux/slab.h>
++#include <linux/sizes.h>
+ #include <linux/vmalloc.h>
+ #include <linux/sched/xacct.h>
+ #include <linux/crc32c.h>
+@@ -1941,6 +1942,66 @@ int ksmbd_vfs_xattr_stream_name(char *stream_name, char **xattr_stream_name,
+ 	return 0;
+ }
+ 
++static ssize_t ksmbd_vfs_copy_file_range_overlap(struct file *src_file,
++						 struct file *dst_file,
++						 loff_t src_off, loff_t dst_off,
++						 size_t len)
++{
++	size_t buf_size = min_t(size_t, len, SZ_1M);
++	size_t copied = 0;
++	char *buf;
++	ssize_t ret = 0;
++
++	if (src_off == dst_off)
++		return len;
++
++	buf = kvmalloc(buf_size, KSMBD_DEFAULT_GFP);
++	if (!buf)
++		return -ENOMEM;
++
++	while (copied < len) {
++		size_t chunk_size = min(buf_size, len - copied);
++		size_t done = 0;
++		loff_t src_pos, dst_pos;
++
++		if (dst_off > src_off) {
++			src_pos = src_off + len - copied - chunk_size;
++			dst_pos = dst_off + len - copied - chunk_size;
++		} else {
++			src_pos = src_off + copied;
++			dst_pos = dst_off + copied;
++		}
++
++		while (done < chunk_size) {
++			ret = kernel_read(src_file, buf + done,
++					  chunk_size - done, &src_pos);
++			if (ret <= 0) {
++				if (!ret)
++					ret = -EIO;
++				goto out;
++			}
++			done += ret;
++		}
++
++		done = 0;
++		while (done < chunk_size) {
++			ret = kernel_write(dst_file, buf + done,
++					   chunk_size - done, &dst_pos);
++			if (ret <= 0) {
++				if (!ret)
++					ret = -EIO;
++				goto out;
++			}
++			done += ret;
++		}
++		copied += chunk_size;
++	}
++	ret = copied;
++out:
++	kvfree(buf);
++	return ret;
++}
++
+ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 			       struct ksmbd_file *src_fp,
+ 			       struct ksmbd_file *dst_fp,
+@@ -1998,16 +2059,12 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 		if (src_off + len > src_file_size)
+ 			return -E2BIG;
+ 
+-		/*
+-		 * vfs_copy_file_range does not allow overlapped copying
+-		 * within the same file.
+-		 */
++		/* vfs_copy_file_range does not support overlapping ranges. */
+ 		if (file_inode(src_fp->filp) == file_inode(dst_fp->filp) &&
+-				dst_off + len > src_off &&
+-				dst_off < src_off + len)
+-			ret = do_splice_direct(src_fp->filp, &src_off,
+-					dst_fp->filp, &dst_off,
+-					min_t(size_t, len, MAX_RW_COUNT), 0);
++		    dst_off + len > src_off && dst_off < src_off + len)
++			ret = ksmbd_vfs_copy_file_range_overlap(src_fp->filp,
++							 dst_fp->filp, src_off,
++							 dst_off, len);
+ 		else
+ 			ret = vfs_copy_file_range(src_fp->filp, src_off,
+ 					dst_fp->filp, dst_off, len, 0);

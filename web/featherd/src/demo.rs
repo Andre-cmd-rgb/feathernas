@@ -3,12 +3,12 @@
 
 use crate::demo_files::{DemoFiles, STICK};
 use crate::past::{Past, STEP};
-use feather_common::cmd::{secret_lines, Cmd, Mode, Vpn};
+use feather_common::cmd::{secret_lines, Cmd, Mode, Tailscale, Vpn};
 use feather_common::conf::Conf;
 use feather_common::json::Json;
 use feather_common::settings::{self, Net};
 use feather_common::shares::{self, Level, DATA};
-use feather_common::util::{files, hex, random};
+use feather_common::util::{self, files, hex, random};
 use feather_common::{names, obj, password, Res};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -71,6 +71,101 @@ struct Inner {
     pressed: bool,
     rev: u64,
     vpn: DemoVpn,
+    tail: DemoTail,
+}
+
+/// Seconds, and what Tailscale says in them. The last one stays. With a `+` there is a link to sign in as well
+type Steps = &'static [(u64, &'static str)];
+
+/// Tailscale: what happens since when. Somebody signs in by themselves after a moment
+#[derive(Default)]
+struct DemoTail {
+    runs: Option<(Instant, Steps)>,
+    /// The NAS has an identity from before: the next time nobody has to sign in
+    known: bool,
+    /// How long its key is good, in days
+    days: u64,
+    /// This page has come through it
+    far: bool,
+}
+
+const TAIL_FIRST: Steps = &[(5, "loading"), (2, "starting"), (15, "login+"), (5, "approval"), (0, "connected")];
+const TAIL_LINK: Steps = &[(1, "login"), (15, "login+"), (5, "approval"), (0, "connected")];
+const TAIL_AGAIN: Steps = &[(2, "starting"), (0, "connected")];
+const TAIL_RENEW: Steps = &[(1, "connected"), (15, "connected+"), (0, "connected")];
+const TAIL_LATE: Steps = &[(1, "expired"), (15, "expired+"), (0, "connected")];
+
+impl DemoTail {
+    fn new(kind: &str) -> DemoTail {
+        let stays: Steps = match kind {
+            "loading" => &[(0, "loading")],
+            "waiting" => &[(0, "waiting")],
+            "starting" => &[(0, "starting")],
+            "login" => &[(0, "login+")],
+            "approval" => &[(0, "approval")],
+            "connected" | "soon" | "far" => &[(0, "connected")],
+            "expired" => &[(0, "expired")],
+            "failed" => &[(0, "failed")],
+            _ => return DemoTail { days: 180, ..Default::default() },
+        };
+        DemoTail { runs: Some((Instant::now(), stays)), known: true, days: if kind == "soon" { 5 } else { 180 }, far: kind == "far" }
+    }
+
+    /// And whether it has come there by itself, and stays
+    fn state(&self) -> Option<(&'static str, bool)> {
+        let (since, steps) = self.runs?;
+        let (mut at, last) = (since.elapsed().as_secs(), steps.len() - 1);
+        for (takes, state) in &steps[..last] {
+            if at < *takes {
+                return Some((state, false));
+            }
+            at -= takes;
+        }
+        Some((steps[last].1, last > 0))
+    }
+
+    /// As `feather-ctl tailscale run` writes it
+    fn json(&self) -> Json {
+        let Some((state, done)) = self.state() else { return obj! { "on": Json::Bool(false) } };
+        let (state, link) = state.strip_suffix('+').map_or((state, false), |s| (s, true));
+        let text = match state {
+            "waiting" => "Tailscale waits for the disks.",
+            "failed" => "The NAS could not load its program from the internet. It tries again in 10 minutes.",
+            _ => "",
+        };
+        // Whoever has signed in just now has a new key
+        let days = if done { 180 } else { self.days };
+        let there = ["connected", "expired"].contains(&state);
+        let expires = if state == "expired" { util::now() - 86400 } else { util::now() + days * 86400 + 3600 };
+        obj! {
+            "on": Json::Bool(true),
+            "state": Json::str(state),
+            "text": Json::str(text),
+            "url": Json::str(if link { "https://login.tailscale.com/a/1de0de0de0de0" } else { "" }),
+            "address": Json::str(if there { "100.100.1.2" } else { "" }),
+            "name": Json::str(if there { "nas.tail1234.ts.net" } else { "" }),
+            "account": Json::str(if there { "you@example.com" } else { "" }),
+            "expires": Json::num(if there { expires } else { 0 }),
+            "online": Json::Bool(there),
+            "server": Json::str(""),
+        }
+    }
+
+    fn run(&mut self, t: &Tailscale) -> Res<String> {
+        let now = Instant::now();
+        match t {
+            Tailscale::On if self.runs.is_none() => self.runs = Some((now, if self.known { TAIL_AGAIN } else { TAIL_FIRST })),
+            Tailscale::On => {}
+            Tailscale::Off => (self.known, self.runs, self.far) = (self.known || self.state().is_some_and(|s| s.0.starts_with("connected")), None, false),
+            Tailscale::Login => match self.state() {
+                None => return Err("Tailscale is off. Switch it on first.".into()),
+                Some((s, _)) => self.runs = Some((now, if s.starts_with("expired") { TAIL_LATE } else if s.starts_with("connected") { TAIL_RENEW } else { TAIL_LINK })),
+            },
+            Tailscale::Out => *self = DemoTail::new(""),
+            Tailscale::Server { .. } => return Err("The demo has no other server.".into()),
+        }
+        Ok(String::new())
+    }
 }
 
 /// The VPN of the torrents: which way, and since when there is a file. Its content does not matter here
@@ -208,6 +303,7 @@ impl Demo {
                 looked: None,
                 pressed: false,
                 vpn: Default::default(),
+                tail: DemoTail::new(kind.strip_prefix("tailscale-").unwrap_or("")),
                 rev: 1,
         }));
         let see = inner.clone();
@@ -322,7 +418,6 @@ impl Demo {
         };
         let notes: Vec<Json> = i.notes.iter().map(Json::str).collect();
         let alerts = [
-            (i.trouble, "The fan is slower than it should be. Clean it."),
             (i.failed, "Disk 2 (serial number ending in 0002) stopped working on 24 December. Replace it, or try it again."),
             (i.readonly, "The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS."),
         ];
@@ -348,7 +443,7 @@ impl Demo {
             "arrays": arrays,
             "chip": Json::num(54),
 
-            "fan": Json::Bool(true),
+            "fan": Json::Bool(!i.trouble),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
             "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
             "notes": Json::Arr(notes),
@@ -419,6 +514,20 @@ impl Demo {
         self.lock().vpn.json()
     }
 
+    pub fn tailnet(&self) -> String {
+        self.lock().tail.json().text()
+    }
+
+    pub fn far(&self) -> bool {
+        self.lock().tail.far
+    }
+
+    /// Also without a login, which the page cannot do
+    #[cfg(test)]
+    pub fn connect(&self) {
+        self.lock().tail = DemoTail::new("connected");
+    }
+
     pub fn state(&self) -> Json {
         let i = self.lock();
         let list = shares::list(&i.conf, &i.users).into_iter().map(|s| {
@@ -456,6 +565,7 @@ impl Demo {
                 "can_bin": Json::Bool(true),
                 "can_rules": Json::Bool(true),
                 "can_address": Json::Bool(true),
+                "can_tailscale": Json::Bool(true),
                 "update_state": Json::str("good"),
                 "other_version": Json::str("2026.11.30"),
                 "version": Json::str("2026.12.24.7"),
@@ -679,6 +789,7 @@ impl Demo {
                 ok
             }
             Cmd::Vpn(v) => i.vpn.run(v),
+            Cmd::Tailscale(t) => i.tail.run(t),
             Cmd::PowerRestart | Cmd::PowerOff | Cmd::RescueOnce | Cmd::UpdatesUndo => {
                 Err("This is only a demo, there is no NAS to restart.".into())
             }
@@ -712,6 +823,17 @@ mod tests {
             for j in [d.live(0), d.state(), d.past(false), d.past(true)] {
                 assert_eq!(Json::parse(&j.text()), Some(j));
             }
+        }
+        for (kind, says) in [
+            ("", "Off"), ("loading", "Loading"), ("waiting", "Loading"), ("starting", "Loading"), ("login", "Sign in"), ("approval", "Needs attention"),
+            ("connected", "Connected"), ("far", "Connected"), ("soon", "Needs attention"), ("expired", "Needs attention"), ("failed", "Needs attention"),
+        ] {
+            let d = Demo::new(&format!("tailscale-{kind}"));
+            let t = crate::tailscale::Tailnet::parse(&d.tailnet()).unwrap();
+            let j = t.json(util::now(), None);
+            assert_eq!((t.on, j.get("says").as_str(), d.far()), (!kind.is_empty(), Some(says), kind == "far"), "{kind}");
+            // What is made up has to look like a real one, or it would not be shown
+            assert_eq!(j.get("url").as_str() != Some(""), kind == "login", "{kind}");
         }
         assert!((0..20_000).all(|t| sine(t, 9_000) <= 1000));
         for f in [to_pc, to_nas, busy, programs] {

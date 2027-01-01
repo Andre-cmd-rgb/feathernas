@@ -18,6 +18,7 @@ on:
       - '!.github/scripts/upstream*'
       - '!.github/scripts/release-check.sh'
       - '!.github/scripts/release-draft.sh'
+      - '!.github/scripts/rehearse-release.sh'
       - '!.github/scripts/sources.sh'
   push: # on main nothing is tested here, but only what main has built can be used by every pull request
     branches: [main]
@@ -199,11 +200,16 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  # The program for downloads, see parts/torrents. It has a compiler of its own
+  # The programs for Downloads and for Tailscale, see parts/. The one for Downloads has a compiler of its own
   part:
-    name: Part for downloads
+    name: Part ${{ matrix.part }}
+    needs: jobs
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.jobs.outputs.parts) }}
     container: *box
     env: *env
     steps:
@@ -211,50 +217,57 @@ jobs:
       - *checkout
       - *settings
       - *tools
-      - *keys
+      - name: Which one?
+        id: keys
+        env:
+          PART: ${{ matrix.part }}
+        run: bash tests/twin/build.sh part-keys "$PART" | tee -a "$GITHUB_OUTPUT"
       - name: The one from last time
         id: part
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: part
-          key: twin-part-${{ steps.keys.outputs.part }}
+          key: twin-part-${{ matrix.part }}-${{ steps.keys.outputs.part }}
       - name: Its compiler from last time
         id: compiler
-        if: ${{ steps.part.outputs.cache-hit != 'true' }}
+        if: ${{ steps.part.outputs.cache-hit != 'true' && steps.keys.outputs.part_compiler != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /root/feathernas/br-torrents
+          path: /root/feathernas/br-${{ matrix.part }}
           key: twin-part-compiler-${{ steps.keys.outputs.part_compiler }}
       - name: Build it
         if: ${{ steps.part.outputs.cache-hit != 'true' }}
-        run: bash tests/twin/build.sh part part > /tmp/part.log 2>&1 || { tail -n 60 /tmp/part.log; exit 1; }
+        env:
+          PART: ${{ matrix.part }}
+        run: bash tests/twin/build.sh part "$PART" part > /tmp/twin-part.log 2>&1 || { tail -n 60 /tmp/twin-part.log; exit 1; }
       - name: Keep its compiler
-        if: ${{ steps.part.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-hit != 'true' }}
+        if: ${{ steps.part.outputs.cache-hit != 'true' && steps.keys.outputs.part_compiler != '' && steps.compiler.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /root/feathernas/br-torrents
+          path: /root/feathernas/br-${{ matrix.part }}
           key: twin-part-compiler-${{ steps.keys.outputs.part_compiler }}
       - name: Keep it
         if: ${{ steps.part.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: part
-          key: twin-part-${{ steps.keys.outputs.part }}
+          key: twin-part-${{ matrix.part }}-${{ steps.keys.outputs.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: twin-part
+          name: twin-part-${{ matrix.part }}
           path: part/
           compression-level: 0
           retention-days: 3
 
-  # Which tests, and on which computer: tests/twin/run.py
+  # Which parts there are, which tests, and on which computer: tests/twin/run.py
   jobs:
     name: Plan
-    if: ${{ github.ref != 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.jobs.outputs.jobs }}
+      parts: ${{ steps.jobs.outputs.parts }}
+      with_part: ${{ steps.jobs.outputs.with_part }}
     steps:
       - *checkout
       - id: jobs
@@ -263,6 +276,7 @@ jobs:
   tests:
     name: Tests ${{ matrix.job }}
     needs: [jobs, system, kernel]
+    if: ${{ github.ref != 'refs/heads/main' }}
     permissions: &says
       contents: read
       statuses: write # red/twin/NAME
@@ -301,7 +315,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ ! -s parts/torrents.tar.xz ] || export TORRENTS_IMAGE=$PWD/parts/torrents.tar.xz
+          # TORRENTS_IMAGE, TAILSCALE_IMAGE
+          for f in parts/*.tar.xz; do [ ! -s "$f" ] || { n=${f##*/} n=${n%.tar.xz} && export "${n^^}_IMAGE=$PWD/$f"; }; done
           python3 tests/twin/run.py run "$JOB" for-tests/emulator.uimg "$WORK/tests" result
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -310,22 +325,26 @@ jobs:
           path: result/
           retention-days: 3
 
-  # The same steps. Only these tests wait for the part
-  downloads:
-    name: Tests (downloads)
-    needs: [system, kernel, part]
+  # The same steps, one computer for the tests of each part. Only these wait for the parts
+  with_part:
+    name: Tests (${{ matrix.part }})
+    needs: [jobs, system, kernel, part]
     if: ${{ github.ref != 'refs/heads/main' }}
     permissions: *says
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.jobs.outputs.with_part) }}
     container: *kvm
     env:
-      JOB: downloads
+      JOB: ${{ matrix.part }}
     steps: *tests
 
   report:
     name: Report
-    needs: [tests, downloads]
+    needs: [tests, with_part]
     if: ${{ !cancelled() && github.ref != 'refs/heads/main' }}
     permissions:
       contents: read

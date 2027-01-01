@@ -2,9 +2,10 @@
 //! front of the NAS during setup. All of it lives in memory only.
 
 use feather_common::settings::Settings;
+use feather_common::tailscale::in_tailnet;
 use feather_common::util::{hex, random, same, unhex};
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 pub const COOKIE: &str = "feather";
@@ -16,8 +17,9 @@ const MAX_IDLE: Duration = Duration::from_secs(3600);
 
 /// A malicious page can point its own name at our address ("DNS rebinding"). The browser then takes
 /// that page for ours. But it still sends the page's name as `Host`, so only our own names pass.
-/// Names with other endings can be allowed in feather.conf.
-pub fn good_host(host: &str, name: &str, set: &Settings) -> bool {
+/// Names with other endings can be allowed in feather.conf. `far` is the name in the tailnet, for somebody who has come through it:
+/// whole, or only its beginning. Empty for everybody else, so it opens nothing at home.
+pub fn good_host(host: &str, name: &str, far: &str, set: &Settings) -> bool {
     let bare = if let Some(rest) = host.strip_prefix('[') {
         // IPv6: "[::1]:80"
         let Some((ip, port)) = rest.split_once(']') else { return false };
@@ -37,6 +39,9 @@ pub fn good_host(host: &str, name: &str, set: &Settings) -> bool {
     if set.hosts.contains(&bare) {
         return true;
     }
+    if !far.is_empty() && (bare == far || far.split('.').next() == Some(&bare)) {
+        return true;
+    }
     // Endings that nobody can register on the internet
     if name.is_empty() {
         return false;
@@ -50,6 +55,22 @@ pub fn good_host(host: &str, name: &str, set: &Settings) -> bool {
 
 fn is_port(s: &str) -> bool {
     s.strip_prefix(':').is_some_and(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Who gets an answer at all. `ours` is the address of the NAS in the tailnet, nothing while Tailscale is off. Somebody from there is let
+/// in only at exactly that address: at some homes the internet provider has strangers with such addresses at the other end of the cable
+pub fn let_in(ip: IpAddr, local: IpAddr, ours: impl FnOnce() -> Option<Ipv4Addr>) -> bool {
+    match (through_tailnet(ip), through_tailnet(local)) {
+        (true, true) => ours().is_some_and(|a| local.to_canonical() == IpAddr::V4(a)),
+        (false, false) => from_home(ip),
+        // Nobody from home gets there without Tailscale, and nobody else comes from there
+        _ => false,
+    }
+}
+
+/// Of the address of a visitor, or the one of ours that they have opened
+pub fn through_tailnet(ip: IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V4(a) if in_tailnet(a))
 }
 
 /// The page is for the home network. This also holds if a router forwards the port by mistake.
@@ -316,16 +337,69 @@ mod tests {
             "nas", "NAS", "nas:8080", "nas.local", "Nas.Local:80", "nas.lan", "nas.home.arpa", "192.168.1.5",
             "192.168.1.5:80", "127.0.0.1:8080", "localhost:8080", "[fe80::1]", "[::1]:80", "nas.example.org",
         ] {
-            assert!(good_host(h, "nas", &set), "{h}");
+            assert!(good_host(h, "nas", "", &set), "{h}");
         }
         for h in [
             "", "evil.com", "nas.evil.com", "nas.fritz.box", "nas.com", "xnas", "nas.", "nas.local.", "nas.local.evil.com",
             "192.168.1.5.evil.com", "192.168.1", "nas:", "nas:x", "nas:80:80", "nas:123456", "[::1", "[::1]x", "[evil.com]",
             "nas@evil.com", "nas local", "0x7f.1", "localhost.evil.com",
         ] {
-            assert!(!good_host(h, "nas", &set), "{h}");
+            assert!(!good_host(h, "nas", "", &set) && !good_host(h, "nas", "box.tail1234.ts.net", &set), "{h}");
         }
-        assert!(!good_host("", "", &set) && !good_host(".local", "", &Settings::default()));
+        assert!(!good_host("", "", "", &set) && !good_host(".local", "", "", &Settings::default()));
+    }
+
+    #[test]
+    fn hosts_in_the_tailnet() {
+        let (set, far) = (Settings::default(), "box.tail1234.ts.net");
+        for h in ["box", "BOX", "box:80", "box.tail1234.ts.net", "Box.Tail1234.ts.net:80", "nas", "nas.local", "100.100.1.2"] {
+            assert!(good_host(h, "nas", far, &set), "{h}");
+        }
+        for h in [
+            "", "box.", "box.local", "box.tail1234", "box.tail1234.ts.net.", "box.tail1235.ts.net", "x.box.tail1234.ts.net", "box.tail1234.ts.net.evil.com",
+            "tail1234.ts.net", "nas.tail1234.ts.net", "xbox", "box.evil.com", "box.tail1234.ts.net:x",
+        ] {
+            assert!(!good_host(h, "nas", far, &set), "{h}");
+        }
+        // At home it is no name of the NAS, and without one nothing matches by being empty as well
+        assert!(!good_host("box", "nas", "", &set) && !good_host(far, "nas", "", &set) && !good_host("", "", "", &set));
+        assert!(good_host("box", "", "box", &set) && !good_host("", "nas", "box", &set));
+    }
+
+    /// Every visitor at every address of the NAS, also as IPv6 writes them
+    #[test]
+    fn who_is_let_in() {
+        let homes = ["192.168.1.2", "10.1.1.1", "172.16.0.9", "169.254.7.7", "127.0.0.1", "::1", "fe80::1", "fd00::1"];
+        let ours = ["100.64.0.0", "100.100.1.2", "100.127.255.255"];
+        let strangers = ["8.8.8.8", "100.63.255.255", "100.128.0.0", "101.64.0.1", "172.32.0.1", "2001:db8::1", "fd7a:115c:a1e0::1:2"];
+        let far: Ipv4Addr = "100.100.1.2".parse().unwrap();
+        let forms = |a: &str| -> Vec<IpAddr> {
+            let ip: IpAddr = a.parse().unwrap();
+            match ip {
+                IpAddr::V4(v4) => vec![ip, v4.to_ipv6_mapped().into()],
+                _ => vec![ip],
+            }
+        };
+        let kind = |a: &str| if homes.contains(&a) { 'h' } else if ours.contains(&a) { 't' } else { 's' };
+        let all: Vec<&str> = homes.iter().chain(&ours).chain(&strangers).copied().collect();
+        for visitor in &all {
+            for local in &all {
+                for (v, l) in forms(visitor).into_iter().flat_map(|v| forms(local).into_iter().map(move |l| (v, l))) {
+                    let on = match (kind(visitor), kind(local)) {
+                        ('t', 't') => *local == "100.100.1.2",
+                        ('h', 'h' | 's') => true,
+                        // Its own network in our IPv6 is one of a home, as before
+                        ('s', 'h' | 's') => visitor.starts_with("fd7a"),
+                        _ => false,
+                    };
+                    assert_eq!(let_in(v, l, || Some(far)), on, "{v} at {l} with Tailscale");
+                    let off = on && kind(visitor) != 't';
+                    assert_eq!(let_in(v, l, || None), off, "{v} at {l} without");
+                }
+            }
+        }
+        // At home nobody looks into the file about Tailscale
+        assert!(let_in("192.168.1.2".parse().unwrap(), "192.168.1.5".parse().unwrap(), || panic!()));
     }
 
     #[test]

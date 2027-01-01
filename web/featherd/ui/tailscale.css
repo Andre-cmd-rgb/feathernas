@@ -1,0 +1,8 @@
+/* The window for Tailscale, see tailscale.js */
+.tail > * + *, .tail > div > * + * { margin-top: .8572rem; }
+.tail .state { white-space: normal; font-size: 1.143rem; }
+.tail .state svg { align-self: flex-start; margin-top: .2rem; }
+.tail > div > .way, .tail > div > .props { margin-top: 1.1rem; }
+/* One has to read all of an address, and maybe type it on a phone */
+.tail .addr code { white-space: normal; overflow-wrap: anywhere; padding: .4286rem 0; }
+.tail .props { padding-top: .7143rem; border-top: 1px solid var(--hair); }

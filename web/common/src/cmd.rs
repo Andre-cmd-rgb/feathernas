@@ -3,6 +3,7 @@
 
 use crate::settings::{Net, LOOKS, SIGNING, USB};
 use crate::shares::{Access, Level, MAX_SHARES, MAX_USERS};
+use crate::tailscale::Server;
 use crate::torrents::Do as Torrents;
 use crate::{names, Msg, Res};
 
@@ -62,6 +63,20 @@ pub enum Vpn {
     Forget,
     /// How torrents go out: through the VPN only, or through the normal network
     Way { open: bool },
+}
+
+/// Reaching the NAS from anywhere, see `feather-ctl/src/tailscale`
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tailscale {
+    On,
+    /// Keeps who the NAS is there, so it needs no new login
+    Off,
+    /// Asks for a new link
+    Login,
+    /// Signs the NAS out, forgets who it was, and switches off
+    Out,
+    /// A control server of somebody's own. `None`: Tailscale's
+    Server(Option<Server>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +155,7 @@ pub enum Cmd {
     /// Downloads, see `torrents.rs`
     Torrents(Torrents),
     Vpn(Vpn),
+    Tailscale(Tailscale),
 }
 
 const BAD: Msg = Msg::Borrowed("The NAS did not understand that request.");
@@ -280,6 +296,15 @@ impl Cmd {
                 ["way", "open", "sure"] => Vpn::Way { open: true },
                 _ => return Err(BAD),
             }),
+            ["tailscale", rest @ ..] => Cmd::Tailscale(match rest {
+                ["on"] => Tailscale::On,
+                ["off"] => Tailscale::Off,
+                ["login"] => Tailscale::Login,
+                ["out"] => Tailscale::Out,
+                ["server", "-"] => Tailscale::Server(None),
+                ["server", url] => Tailscale::Server(Some(Server::parse(url)?)),
+                _ => return Err(BAD),
+            }),
             _ => return Err(BAD),
         })
     }
@@ -351,6 +376,13 @@ impl Cmd {
                 Vpn::Forget => own(&["vpn", "forget"]),
                 Vpn::Way { open: false } => own(&["vpn", "way", "vpn"]),
                 Vpn::Way { open: true } => own(&["vpn", "way", "open", "sure"]),
+            },
+            Cmd::Tailscale(t) => match t {
+                Tailscale::On => own(&["tailscale", "on"]),
+                Tailscale::Off => own(&["tailscale", "off"]),
+                Tailscale::Login => own(&["tailscale", "login"]),
+                Tailscale::Out => own(&["tailscale", "out"]),
+                Tailscale::Server(s) => own(&["tailscale", "server", &s.as_ref().map_or("-".into(), Server::text)]),
             },
         }
     }
@@ -456,6 +488,13 @@ mod tests {
             "vpn|forget",
             "vpn|way|vpn",
             "vpn|way|open|sure",
+            "tailscale|on",
+            "tailscale|off",
+            "tailscale|login",
+            "tailscale|out",
+            "tailscale|server|-",
+            "tailscale|server|https://head.example.org",
+            "tailscale|server|http://192.168.1.5:8080",
         ] {
             let v: Vec<&str> = a.split('|').collect();
             assert_eq!(Cmd::parse(&v).unwrap().args(), v);
@@ -482,6 +521,9 @@ mod tests {
             "signing", "signing|", "signing|never", "signing|off", "signing|asked|x", "signing|Always",
             "vpn", "vpn|key|x", "vpn|file|x", "vpn|forget|x",
             "vpn|way", "vpn|way|open", "vpn|way|open|yes", "vpn|way|vpn|sure", "vpn|run", "vpn|file|/etc/passwd",
+            "tailscale", "tailscale|", "tailscale|On", "tailscale|on|x", "tailscale|off|now", "tailscale|login|x", "tailscale|out|sure", "tailscale|run",
+            "tailscale|enter", "tailscale|server", "tailscale|server|", "tailscale|server|-|x", "tailscale|server|head.example.org",
+            "tailscale|server|http://head.example.org", "tailscale|server|https://a/b", "tailscale|server|https://a\non = yes",
         ] {
             let v: Vec<&str> = a.split('|').collect();
             assert!(Cmd::parse(&v).is_err(), "{a:?} must be refused");

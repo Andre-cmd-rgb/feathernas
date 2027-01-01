@@ -20,9 +20,15 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
     cargo run -p featherd -- --demo=trouble    a NAS that needs attention
     cargo run -p featherd -- --demo=failed     a disk stopped working, with notes about what happened
     cargo run -p featherd -- --demo=readonly   the disks refuse to be written, and there is no internet
+    cargo run -p featherd -- --demo=tailscale-connected   the window for Tailscale in one state, --help has them all
 
 The demo invents its data, says so on the page and works on Windows, macOS and Linux. In the setup demo the
 button on the front presses itself after 12 seconds; the setup code is `abcd-efgh-jkmn-pqrs`.
+
+As root, for example in a container, it says "the user `feather` is missing" and stops: it never stays root, and only the NAS has that user. Start it as somebody else:
+
+    cargo build -p featherd && install -m 755 target/debug/featherd /tmp/
+    setpriv --reuid=nobody --regid=nogroup --clear-groups /tmp/featherd --demo
 
 ## Build and test
     ./build.sh                                 for the NAS, into dist/ (what the image needs: dist/INSTALL.md)
@@ -147,7 +153,7 @@ The page cuts long lists of names into several requests, each under 120 KB.
 | `name` | `path` `name` `to` | another name in the same folder. Never replaces anything |
 | `check` | `path` `name`... | `{"ok":true,"taken":["a.txt","Old"],"folders":["Old"],"marks":["9f...","03..."],"into":"9f...","free":5000}`: which of these names exist, and which of those are folders. The names as they were asked. `marks`, in the order of `taken`: which version it is, and in which folder (numbers of both, size, time of the content, time of the last change of anything). `into`: which folder this is, 16 hex digits, also if none of the names exists. Before an upload |
 | `del` | `path` `name`... `how=bin` or `gone`, `id` | `{"n":120}` while it works, then the last line as below. `bin`: into the recycle bin as the file server does it (kernel series `shares`). Refused if there is none, and nothing is deleted. `gone`: for good. Any other `how`: `400` |
-| `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped |
+| `undo` | `id` | takes back everything that was deleted with this `id`. Waits up to 20 s until that has really stopped, and until an earlier `undo` with this `id` has. If that one has brought everything back, the answer is `{"ok":true}`. If it is still going on after that time: `"ok":false` with `"undo":"ID"`, so it can be asked for again |
 | `bin` | `who` | what is in the recycle bins of all shared folders: `{"n":120}` while they are read, then the newest 1000 things, the newest first, `["f","Photos/2026/a.jpg",TIME,SIZE]`: the place where it was, when it was deleted (0: nobody knows), and for a folder the size of all that is in it. A fifth value is the name of the person who has deleted it. It is missing if nobody knows it, or if several people have deleted what is in a folder. A sixth value is the place where it really was, if that is not its place in the bin: `Photos/Own (2)/a.jpg` in there can be from `Photos/Own`. Without a name the fifth is `null` then. With `who`: only what this person has deleted. Then `{"all":2300,"now":"1798200000123-1798100000456"}`, how many there are, when the reading began (in milliseconds since 1970, and when `featherd` has begun by the same clock), and the last line. A folder that is not in the share any more is one thing. Of a folder that is still there, each deleted file is one |
 | `gone` | `thing`... `seen` | deletes these things from the recycle bin for good. `thing` is a place as in `bin`. `seen` is the `now` of the list that somebody has chosen from: what has come or changed since then stays, and is named in `left`. Nothing is deleted without `seen`, or if the clock was set since then. May ask as below |
 | `back` | `thing`... | from the recycle bin back to where it was: `{"ok":true,"place":"Photos/Own"}`. Missing folders are made. A folder that is there already gets the content, only files get a number. If it is not certain where it was, it asks first and names the place |
@@ -218,7 +224,13 @@ ID is gone. An ID works until there are 16 newer ones of the same sort (download
 hundred pictures later the film in another tab still plays.
 What somebody looks at has places of its own: ten, four of them for one device. If they are taken, the request waits for up to 3 s, because a
 player that jumps in a film cuts its old connection at the same moment. After that, and for a download at once, the answer is `503`.
-A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file.
+A download has six places, four of them for one device. If they are taken, `get` already says so, because the page can show that and a browser cannot.
+A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file. So does one that somebody
+writes to meanwhile, if it is downloaded alone.
+
+One thing that is odd does not take all the others from a zip. What could not be read, such as a folder that the helper may not open, is named in
+`NOT IN THIS ZIP.txt` at its end, and a file that was changed while it was read in `CHANGED MEANWHILE.txt`. What still breaks it: a file that gets
+shorter, and something that was selected and is not there any more.
 
 ### `POST /api/put`
 The body is the file, any size (up to 15 digits), with `Content-Length`. Everything else is in one header, again as a form:
@@ -254,12 +266,12 @@ the session, so that a long film does not end it.
 - `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
 
 `me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
-The list at the end of a zip stays in memory, at most 24 MB.
+The list at the end of a zip stays in memory, at most 24 MB, enough for some 200,000 files. The first note says how many had no room in it.
 
 ### Looking at files
 The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens
 the first file or selects the first picture. `SEEN` in `app.js` is the same list as `SHOWN` in `files.rs`, and a unit test compares them.
-What copies from a USB stick (`ui/stick.js`) is another one. The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
+What copies from a USB stick (`ui/stick.js`) is another one, and so are the window for Tailscale (`ui/tailscale.js`) and the steps for a disk that is missing, new or dead (`ui/repair.js`). The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
 
 - The NAS only sends the file as it is. Nothing is made smaller there, its processor is too slow for that.
 - One picture is loaded ahead, never more. Whatever is not on the screen any more is stopped, so that the NAS is free again.
@@ -312,7 +324,7 @@ old and new never meet: after an update, an open page gets a 404 and says that i
 - What Transmission says about a fault goes into the log without names. The page gets a sentence of our own (`fault()` in `downloads.rs`).
 - `featherd` asks Transmission every 2 seconds while somebody looks, else every 15, or every 2 minutes if there is nothing to do. When something is
   complete, it asks `feather-ctl` to take the files, and then the file helper to put them into their folder.
-- **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 4 MB and only read as data, its names are only text, and it can never say
+- **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 1 MB, have a minute, and are only read as data, its names are only text, and it can never say
   where files go. That stands in a list that only `feather-ctl` writes.
 - **Before Transmission deletes its own files,** the owner must have each of them: a second name of the same file, or the copy that was made, which has its
   size and time and no second name. Another file that is called the same and is as long does not count, and neither does one that was changed.
@@ -334,7 +346,7 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 |---|---|
 | Paths | Only shared folders of `ksmbd.conf` that are on a data disk. Below them the kernel resolves every path itself (`openat2` with `BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`, `NO_XDEV`), all other calls take one name in an open folder. So nobody can swap in a link between a check and its use |
 | Download | The helper opens the file and hands it over (`SCM_RIGHTS`), `featherd` sends it with `sendfile`. A slow browser keeps nothing busy here |
-| Upload | Into a file without a name (`O_TMPFILE`) that gets one when all of it is on the disk. If the connection or the power is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. 2 % of the disk, at most 4 GB, stay free |
+| Upload | Into a file without a name (`O_TMPFILE`) that gets one when all of it is on the disk. If the connection or the power is cut, it is gone. `replace` swaps old and new in one step, so a version that somebody saves at that moment lands in the bin as well. If the power goes at that very moment, both can be in the folder, one of them with a long number behind its name. 2 % of the disk, at most 4 GB, stay free |
 | Recycle bin | The same layout as the file server makes, see `kernel/patches/shares`. A folder that is not in the bin yet moves as a whole. In a folder with rules of its own only root can make the place in the bin, so `featherd` asks `feather-ctl serve` for it (`bin prepare`) and then the helper once more |
 | A place with a number | If a folder has got other rules since something of it was deleted, the next things go to `Own (2)` in the bin. Whoever makes that folder, ksmbd or the helper, notes it on it (`trusted.feather-number`), so the list and "Put back" know that it was `Own`. Without the note, from an older version, `Own (2)` may be right or not: then there is a question that names the place. Two such places in a folder that comes back as a whole are joined, unless they have other rights than each other |
 | 30 days | The daily tidying (`tidy_bins` in `ops.rs`) deletes a file 30 days after its note says that it came into the bin. The same for a link and for an empty folder. What is unsure stays: a thing without a note, and everything in a folder that the tidying sees for the first time, waits 30 days from then on. For that it writes the same note, without a name if nobody knows it. If it cannot, nothing is deleted. And only if the clock can be trusted, see `clock.rs`. Until then the tidying writes notes and deletes nothing |
@@ -345,15 +357,41 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
 
 New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
-Known limit: folders whose path has more than 4096 bytes can be moved into the bin, but not opened, counted or deleted for good.
+Known limit: folders whose path has more than 4096 bytes can be moved into the bin and are in the list, but cannot be opened, counted or deleted for good.
+
+## Tailscale
+The row in the Settings is only there if the system has the part for it (`can_tailscale`). `feather-ctl` does the work and writes `/run/feather/tailscale.json`,
+`featherd/src/tailscale.rs` reads it, and the page shows it. What is in the file comes partly from a program that talks to the internet, so nothing is passed on as it is:
+
+- The file may have 8 KB. Each field is checked and made anew: the address must be in 100.64.0.0/10, the name one of the internet, account and text without signs that
+  nobody sees. A damaged file is shown as `failed`, never as off.
+- **The link to sign in** must be `https` at `login.tailscale.com` or at the server that the owner has chosen, and `http` only if that server has none. Until somebody has used it, it is
+  worth as much as a password: whoever opens it first gets the NAS into their network. So it is only in the answers for somebody who is signed in, and only while it is needed.
+- `GET /api/live` has it as `tailscale`. `says` is the word in the row, `worry` a sentence for Home, or empty. `here` is the name of the NAS for somebody who has come through
+  Tailscale, else empty, and `home` its address at home. With `here`, the addresses of folders have that name too, and the window says before it
+  switches off that this page ends and where the other one is.
+
+Who is let in is `let_in` in `auth.rs`:
+
+| Visitor | What they have opened | |
+|---|---|---|
+| at home | an address at home | as always |
+| in 100.64.0.0/10 | the address of the NAS in Tailscale, while it is on | let in. They need the login like everybody else |
+| in 100.64.0.0/10 | any other address | not let in. Some internet providers give such addresses to their customers, so they can be strangers |
+| at home | the address in Tailscale | not let in, nobody gets there this way |
+
+- This is looked at again for each request, so a connection that is still open ends when Tailscale is switched off.
+- The name in Tailscale, whole or only its beginning, counts only for a visitor from there. At home it is none of the NAS.
+- **A NAS without an owner does not get one through Tailscale.** Its page says that the login has to be made at home.
+- The address of the NAS cannot be changed from there, because somebody has to open the page at the new one within two minutes.
 
 ## Security
 **The page uses plain HTTP and is meant for the home network only.** Someone who can listen in on the network,
 for example on a Wi-Fi with a known password, can read the password while you sign in and can take over the
 session. A certificate that browsers trust is not possible for a device at home without outside help. For a
 safe way over a network you do not trust, use SSH: `ssh -L 8080:localhost:80 root@nas`, then
-`http://localhost:8080`. `featherd` refuses visitors that do not come from a private address, so a port opened
-in the router by mistake does not show the page to the internet.
+`http://localhost:8080`, or [Tailscale](#tailscale), which encrypts all the way to the NAS. `featherd` refuses visitors that do not come from a private
+address or through Tailscale, so a port opened in the router by mistake does not show the page to the internet.
 
 What is done against the two attackers we planned for:
 
@@ -378,7 +416,7 @@ What is done against the two attackers we planned for:
 - Passwords are stored with scrypt, at a cost measured on the machine itself. The check is refused before any
   work is done if it is too early, so it cannot be used to keep the processor busy.
 - Limits: 8 KB per head and body, 5 seconds for each, 32 connections, 12 per device. When all are taken, the
-  oldest one without a login has to go.
+  oldest one without a login has to go, and somebody who is just signing in goes last.
 - Erasing disks after the setup needs the password again, not only a session.
 
 **A malicious page open in the same browser**
@@ -396,6 +434,8 @@ What is done against the two attackers we planned for:
   the file helper, also in folders with rules of their own: the owner may do all this on the page, and the helper cannot know who asks.
   What they cannot do that way: get out of the shared folders, read passwords or settings, or start programs.
 - An update is kept in files that only root can open while it is checked and stored.
+- It can switch Tailscale on and sees the link, so it could take the NAS into a tailnet of somebody else. From there nobody gets more than from home: the same
+  page and the same folders, with the same passwords.
 - Disks can only be erased with a token for exactly the disks that were shown, once, within 15 minutes, with the
   word ERASE, and after the setup with the password.
 

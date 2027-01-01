@@ -52,7 +52,7 @@ const LINES = {
   down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
-  link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.600a3 3 0 0 0-4.200-4.200L10 5.800M11.500 8.500a3 3 0 0 0-4.200 0l-2.600 2.600a3 3 0 0 0 4.200 4.200L10 14.200',
+  link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2L10 5.8M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2L10 14.2',
   downloads: 'M10 3v9.5M6 8.8l4 4 4-4M3.5 14v1.5A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5V14',
   find: 'M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.3 13.3L17 17',
   shield: 'M10 2.8l6 2.2v4.5c0 3.7-2.5 6.3-6 7.7-3.5-1.4-6-4-6-7.7V5zM7.3 10l2 2 3.5-3.8',
@@ -60,22 +60,22 @@ const LINES = {
   both: 'M6.5 8L10 4.5 13.5 8M6.5 12l3.5 3.5 3.5-3.5',
   key: 'M12.5 11a4 4 0 1 0-3.8-2.8L3.5 13.4v3.1h3v-2h2v-2l1.2-1.2a4 4 0 0 0 2.8-.3zM13.5 6.5h.01',
   leave: 'M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M13 13.5l3.5-3.5L13 6.5M16.5 10H8',
-  colours: 'M10 3.5a6.5 6.5 0 0 0 0 13c1.5 0 1.5-1.2 1-2-.6-1 .2-2 1.3-2H14c1.5 0 2.5-1 2.5-2.5 0-3.7-3-6.5-6.500-6.500zM7 8.500h.01M10 6.500h.01M13 8.500h.01',
-  tag: 'M3.500 4.500a1 1 0 0 1 1-1h5.200l7 7-6.200 6.200-7-7zM7 7h.01',
-  globe: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2 2.800 4.500 2.800 7S12 15 10 17c-2-2-2.800-4.500-2.800-7S8 5 10 3z',
-  newer: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 13.500V7M7.200 9.500L10 6.700l2.800 2.800',
-  before: 'M4.200 11.500A6 6 0 1 0 5.500 6L3.500 8M3.500 4v4h4M10 7v3.300l2.300 1.300',
-  power: 'M10 3v6.500M6.200 5.600a6 6 0 1 0 7.600 0',
-  nas: 'M5 3.500h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.500v13M12 3.500v13',
-  plus: 'M10 4.500v11M4.500 10h11',
-  send: 'M10 16V4.500M5.500 9L10 4.500 14.500 9',
-  Video: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM8.500 7.500v5l4-2.500z',
-  Picture: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM3.500 14l4-4 3.500 3.500 2-2 3.500 3.500M13 8h.01',
-  Music: 'M7.500 14.500V5l8-1.500V13M7.500 14.500a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15.500 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
-  read: 'M2.500 10S5 5 10 5s7.500 5 7.500 5-2.500 5-7.500 5-7.500-5-7.500-5zM10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
-  write: 'M4 16l.8-3.200L13 4.600a1.700 1.700 0 0 1 2.400 2.400L7.200 15.200zM11.500 6l2.500 2.500',
+  colours: 'M10 3.5a6.5 6.5 0 0 0 0 13c1.5 0 1.5-1.2 1-2-.6-1 .2-2 1.3-2H14c1.5 0 2.5-1 2.5-2.5 0-3.7-3-6.5-6.5-6.5zM7 8.5h.01M10 6.5h.01M13 8.5h.01',
+  tag: 'M3.5 4.5a1 1 0 0 1 1-1h5.2l7 7-6.2 6.2-7-7zM7 7h.01',
+  globe: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2 2.8 4.5 2.8 7S12 15 10 17c-2-2-2.8-4.5-2.8-7S8 5 10 3z',
+  newer: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 13.5V7M7.2 9.5L10 6.7l2.8 2.8',
+  before: 'M4.2 11.5A6 6 0 1 0 5.5 6L3.5 8M3.5 4v4h4M10 7v3.3l2.3 1.3',
+  power: 'M10 3v6.5M6.2 5.6a6 6 0 1 0 7.6 0',
+  nas: 'M5 3.5h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.5v13M12 3.5v13',
+  plus: 'M10 4.5v11M4.5 10h11',
+  send: 'M10 16V4.5M5.5 9L10 4.5 14.5 9',
+  Video: 'M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4zM8.5 7.5v5l4-2.5z',
+  Picture: 'M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4zM3.5 14l4-4 3.5 3.5 2-2 3.5 3.5M13 8h.01',
+  Music: 'M7.5 14.5V5l8-1.5V13M7.5 14.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15.5 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+  read: 'M2.5 10S5 5 10 5s7.5 5 7.5 5-2.5 5-7.5 5-7.5-5-7.5-5zM10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  write: 'M4 16l.8-3.2L13 4.6a1.7 1.7 0 0 1 2.4 2.4L7.2 15.2zM11.5 6l2.5 2.5',
   none: 'M7 10h6',
-  usb: 'M10 17V3.500M7.500 6L10 3.500 12.500 6M10 13.500l-4-2V9M10 11.500l4-2V7',
+  usb: 'M10 17V3.5M7.5 6L10 3.5 12.5 6M10 13.5l-4-2V9M10 11.5l4-2V7',
 };
 const pic = (name, cls = '') => s('svg', { class: 'pic ' + cls, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
 
@@ -117,7 +117,8 @@ const and = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and '
 const store = {
   now: {},
   get(k) { try { return store.now[k] ?? JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+  // A private window keeps nothing
+  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
 };
 
 // --- Talking to the NAS ----------------------------------------------------------------------------
@@ -188,7 +189,7 @@ const button = (text, go, cls = '', props) => {
 };
 
 async function copy(text, near) {
-  if (window.isSecureContext) try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
+  if (window.isSecureContext) try { await navigator.clipboard.writeText(text); return true; } catch { }
   // The modern way needs HTTPS, this one works everywhere
   const t = h('textarea', { class: 'sr', readonly: true, value: text });
   near.after(t);
@@ -565,8 +566,11 @@ if (window.visualViewport) visualViewport.addEventListener('resize', () => {
 
 const LEVELS = [['none', 'No access', 'Cannot open the folder'], ['read', 'Can open', 'Can look at files and copy them'], ['write', 'Can change', 'Can also add, change and delete files']];
 const host = () => conf?.conf?.name || me.name || 'nas';
-const windows = share => '\\\\' + host() + '\\' + share;
-const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
+// The name of the NAS in Tailscale if this page has come through it: then the one at home leads nowhere
+const far = () => live?.tailscale?.here;
+const windows = share => '\\\\' + (far() || host()) + '\\' + share;
+const local = () => far() || host() + '.local';
+const mac = path => 'smb://' + local() + '/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
 // The same as one reads it: nas/Photos/2026. Only what is copied has the form that the device wants
@@ -576,7 +580,7 @@ const copyRoad = (path, id) => copySign(address(path), id, 'Copy the address');
 function ways(f, ip) {
   const way = (t, text, to) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), addr(f ? to : to.replace(/[\\/]$/, '')));
   const finder = 'In the Finder, choose Go, then Connect to Server.', apps = 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.';
-  return [way('Windows', 'Paste this into the address bar of the Explorer.', windows(f || '')), way('Mac', finder, mac(f || '')), way('iPhone and Android', apps, 'smb://' + (ip || host() + '.local'))];
+  return [way('Windows', 'Paste this into the address bar of the Explorer.', windows(f || '')), way('Mac', finder, mac(f || '')), way('iPhone and Android', apps, 'smb://' + (ip || local()))];
 }
 const shares = () => [...conf?.conf?.shares || []].sort((a, b) => order(a.name, b.name));
 const people = () => conf?.conf?.users || [];
@@ -590,7 +594,9 @@ const inside = () => (conf?.disks || []).filter(d => d.bay);
 const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.';
 
 function whoOpens(f) {
-  const can = whoCan(f.access);
+  const can = whoCan(f.access), { gone } = conf?.scan || {};
+  // On the one of two separate disks that is not there
+  if (gone && f.path?.startsWith(gone)) return 'Its disk is missing or does not work';
   return can === me.user ? 'Only you' : can || 'Nobody yet';
 }
 function whoCan(access) {
@@ -602,8 +608,9 @@ function whoCan(access) {
 const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed;
 // It has files that the disk in use could not store, or maybe newer ones. Nobody shall pull it out, erase it or copy over it
 const keeper = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.keep;
-// The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back
-const KEEP = / still has files that | is back\. Before anything |brought up to date| used without each other, | used later than /;
+// The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back, and for one that is
+// there but cannot be opened
+const KEEP = / still has files that | is back\. Before anything |brought up to date| used without each other, | used later than | is there, but it is damaged /;
 const kept = () => (live?.alerts || []).find(t => KEEP.test(t) && !live.notes?.includes(t));
 function health(d) {
   const i = d.health;
@@ -637,12 +644,13 @@ function worries() {
   live.volumes.forEach(([used, all]) => {
     if (used / all > .9) warn.push(['The disks are nearly full. ' + space(all - used) + ' left.', 'folders']);
   });
-  if (!live.fan) warn.push(['The fan does not answer.']);
-  if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
+  if (!live.fan) bad.push(['The fan does not turn. Shut the NAS down and look at it: without it the disks get too hot.']);
+  if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders. Restart the NAS, in the Settings.', 'settings']);
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
-  if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
+  if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly, or the NAS was switched off before its first start. The version before is running.', 'settings']);
   const u = noUpdates();
   if (u?.late) warn.push([u.text, 'settings']);
+  if (live.tailscale?.worry) warn.push([live.tailscale.worry, 'settings']);
   // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
   for (const t of live.alerts) {
     if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
@@ -665,14 +673,6 @@ function noUpdates() {
   return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
 }
 
-const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', (d ? onLabel(d) : 'It') + ' has failed once. It is safer to replace it.', 'Try again', async shut => {
-  const r = await change(['disks', 'retry']);
-  if (!r.ok) return r.text;
-  await refresh();
-  shut();
-  say(r.text || 'The disk is in use again.', r.text ? 'info' : 'good');
-  poll();
-});
 const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
 // Everything that is known ends with the sign-in. Every restart of the NAS ends that as well, and after it the NAS counts from 0
@@ -724,7 +724,8 @@ const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href },
 const folks = () => [...people()].sort((a, b) => (b === me.user) - (a === me.user) || order(a, b));
 const face = name => h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
 async function signOut() {
-  try { await ask('logout', {}); } catch { /* signed out anyway */ }
+  // Without an answer one is signed out anyway
+  try { await ask('logout', {}); } catch { }
   signedOut('');
 }
 function setTitle(t) { document.title = (t ? t + ' · ' : '') + host(); }
@@ -817,8 +818,8 @@ async function refresh() {
 
 async function poll() {
   clearTimeout(timer);
-  // Nothing runs while nobody looks at the page
-  if (document.hidden || quiet || !me.user) return;
+  // Nothing runs while nobody looks at the page. But one large file can take longer than an unused login lasts, and the next one needs it
+  if ((document.hidden && !up.xhr) || quiet || !me.user) return;
   try {
     const now = await ask('live');
     // After a sleep of this device or a restart of the NAS, the NAS knows what happened in between
@@ -1059,7 +1060,7 @@ function home() {
       }, { high: above([.3, .5, .8, 1]), tag: whole, unit: '%', say: cent }),
       ring('chip', 'Temperature', () => {
         if (!live?.chip) return null;
-        const d = inside().filter(d => d.health?.temp), fan = !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) && 'Look at the fan';
+        const d = inside().filter(d => d.health?.temp), fan = !live.fan && 'Fan does not turn';
         return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: fan ? [d.length ? 'Disks ' + and(d.map(x => x.health.temp + '°')) : 'Processor', fan] : d.length ? d.map(x => bayName(x) + ': ' + x.health.temp + '°') : ['Processor'] };
       }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: '°', say: degrees }, 80 / 90)),
     h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
@@ -1092,8 +1093,8 @@ const follow = lines => h('dl', { class: 'props' }, lines.map(([t, get]) => {
 }));
 const props = list => h('dl', { class: 'props' }, list.filter(x => x[1]).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
 const cable = () => live?.net && (live.net.link === 0 ? 'Not connected' : !live.net.speed ? 'Connected' : live.net.speed >= 1000 ? live.net.speed / 1000 + ' Gbit/s' : live.net.speed + ' Mbit/s');
-// The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message
-const redLight = () => (live?.alerts || []).some(t => !live.notes?.includes(t));
+// The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message, or if the fan does not turn
+const redLight = () => live?.fan === false || (live?.alerts || []).some(t => !live.notes?.includes(t));
 // `lights`: before anybody has signed in, nothing is known about the disks. Then the NAS has only these lights, "good" or "off"
 function scene(lights) {
   const lamp = (kind, cx, cy, r) => s('circle', { class: 'is-' + kind, cx, cy, r });
@@ -1109,7 +1110,7 @@ function scene(lights) {
     box.now = now;
     box.replaceChildren(s('rect', { class: 'case', x: 1, y: 1, width: 118, height: 148, rx: 13 }), ...slot(bays()[0], 36), ...slot(bays()[1], 77),
       lamp(lights || (redLight() ? 'bad' : 'good'), 18.5, 24, 2.3), lamp(lights || (live?.net?.link === 0 ? 'off' : 'good'), 18.5, 34, 2.3),
-      s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
+      s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.5 118.5v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
   });
   // It stands in a landscape, with the sun or the moon behind the hills
   const hill = (c, d) => s('path', { class: c, d: d + 'V120H0z' });
@@ -1217,13 +1218,15 @@ function disks() {
   const members = new Set((live?.arrays || []).flatMap(a => a.disks));
   const broken = (live?.arrays || []).find(a => isMirror(a) && a.working < a.places);
   const alone = scan.mode === 'single' && scan.data === 'ok';
-  const wanted = (broken || alone) && !broken?.work;
+  // One of two separate disks works, and the other one does not: its number
+  const lost = scan.data === 'half' && [1, 2].find(b => !all.some(d => d.bay === b && members.has(d.dev)));
+  const wanted = (broken || alone || lost) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
-  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
+  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = !lost && scan.data !== 'failed' && all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : / without each other,/.test(keep) ? ['bad', 'Keep both disks', 'Each may have files that the other one does not have.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
-    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
+    : lost ? ['bad', fresh ? bayName(fresh) + ' is not in use' : 'Disk ' + lost + ' is missing or does not work', 'The folders on ' + (fresh ? 'the old one' : 'it') + ' cannot be opened. The other disk works.'] : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? ['Looking for disks…', 'One can need up to a minute to get going.', meter('Looking').set()]
-    : [all.length ? 'No disk ' + bay : 'No disk', alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
+    : [all.length ? 'No disk ' + bay : 'No disk', alone ? 'Push in a second disk to keep a copy of everything.' : lost ? 'Push the old one in again, or a new one.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
   const others = all.filter(d => d.bay > 2).map(tray);
   return [head(title, text, null, kind && icon(kind, '1.5715rem')), h('div', { class: 'two' },
     h('div', { class: 'col' }, bays().map(bay => {
@@ -1232,7 +1235,7 @@ function disks() {
       const [title, text, more] = vacant(bay);
       return h('section', { class: 'card tray vacant' }, h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, title), h('small', { class: 'bay' }, bayAt(bay)))), h('p', { class: 'soft' }, text), more);
     }), others),
-    h('div', { class: 'col' }, help(gone, fresh, missing, alone, keep), storage(), mirror(), sticks()))];
+    h('div', { class: 'col' }, (keep || gone || fresh || lost || missing && !alone || scan.data === 'failed') && steps(gone, fresh, missing, alone, keep, lost), storage(), mirror(), sticks()))];
 }
 const bayAt = bay => bay > 2 ? '' : sideOf(bay) ? sideOf(bay) + ' bay' : 'bay ' + bay;
 // Files of ours that are not in use now. To erase them is not beside the button that keeps them
@@ -1242,33 +1245,16 @@ const adopt = async d => {
   return r.ok;
 };
 const hidden = b => h('details', { class: 'slim gap' }, h('summary', {}, 'I do not need my files any more', pic('down')), h('div', { class: 'acts' }, b));
-// One step after the other, for somebody who has never done it
-function help(gone, fresh, missing, alone, keep) {
-  const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
-  const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
-  const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
-  // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
-  if (keep) {
-    const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.')); // "Disk 1. 2. Shut": the number of a step comes after a full stop
-    return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
-  }
-  const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);
-  if (old && old.state === 'unknown') return card(h('p', { class: 'soft' }, bayName(fresh) + ' cannot be read at an important place, and may have files. Restart the NAS first.'),
-    hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
-  if (old) return card(h('p', { class: 'soft' }, bayName(fresh) + ' has files that are not in use. To see them, start the NAS with it alone.'),
-    alone && button('Open its files', () => adopt(old), 'main'), hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
-  if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
-    use());
-  const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
-  // About 100 MB/s
-  const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
-  const back = [h('b', {}, 'Come back to this page'), h('small', {}, 'It asks you once, then copies everything by itself' + (hours ? ': about ' + many(hours, 'hour') + ', longer while you use it.' : '.'))];
-  const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
-  // The number on the label is the last word: nobody should take out the good one
-  const onLabel = d => d?.health?.serial ? 'Look at its label: the serial number ends in ' + d.health.serial.slice(-4) + '. ' : '';
-  if (gone) return card(steps([[h('b', {}, 'Pull out ' + at(gone.bay)), h('small', {}, onLabel(gone) + 'The NAS can stay on.' + (other ? ' Your files are safe on disk ' + other.bay + '.' : ''))], [h('b', {}, 'Push in a new disk'), h('small', {}, size)], back]),
-    button('Try the old disk again', () => { retry(gone); }, '', { id: 'again' }));
-  return missing && !alone && card(steps([[h('b', {}, 'Push in a new ' + at(missing)), h('small', {}, size + ' The NAS can stay on.')], back]));
+// Asks for a script until it has come, and then never again
+const once = go => { let on; return () => on ||= go().then(why => { if (why) on = null; return why; }); };
+// The steps for a disk that is missing, new or dead are a script of their own, repair.js
+let repair = null;
+const needRepair = once(() => bring('/repair-@MORE@.js', () => repair));
+function steps(...what) {
+  if (repair) return repair(...what);
+  const card = h('section', { class: 'card' }, h('h2', {}, 'What to do now'));
+  needRepair().then(why => { why ? card.append(h('p', { class: 'soft' }, why === 'old' ? 'This page is from before an update.' : SILENT), button('Load the page again', () => location.reload())) : card.replaceWith(repair(...what) || ''); });
+  return card;
 }
 function storage() {
   const rows = h('div');
@@ -1977,7 +1963,7 @@ function removeRows(all) {
   }
   const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = all[0].seen;
   const go = async how => {
-    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
+    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names), part = F.wait;
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
     // They are gone from the list at once. If something goes wrong, the list is read again.
     // Only the frame goes to the next one: a second press by mistake must not delete that too
@@ -2001,7 +1987,8 @@ function removeRows(all) {
     if (r.ok) say(how === 'bin' ? what(all) + ' moved to the recycle bin.' : 'Deleted.', 'good', false, undo);
     else if (r.stopped) say(how === 'bin' ? 'Stopped. Some of it may be in the recycle bin.' : 'Stopped. Some of it may be deleted.', 'info', true, undo);
     else say(r.text, 'bad', true, undo);
-    if (!r.ok || path.length === 1 || F.path !== path) at.again();
+    // `part`: the rest of the list was still on its way, and that brings them back
+    if (!r.ok || part || path.length === 1 || F.path !== path) at.again();
   };
   if (F.head.bin) return go('bin');
   return void sure('Delete ' + what(all) + ' for good?', [which(all), ...out ? ['This cannot be undone.'] : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.']], 'Delete', shut => { shut(); go('gone'); }, true);
@@ -2026,8 +2013,6 @@ async function download(all, path = F.path) {
 // Pictures, videos and texts open in a window over the page. It is a script of its own, viewer.js, which comes when somebody opens
 // the first one
 let viewer = null;
-// Asks for a script until it has come, and then never again
-const once = go => { let on; return () => on ||= go().then(why => { if (why) on = null; return why; }); };
 const needViewer = once(() => bring('/viewer-@MORE@.js', () => viewer));
 async function see(r) {
   const { path } = F, why = await needViewer();
@@ -2415,7 +2400,8 @@ function torrents() {
 // Everybody in one list, and beside it who is open: the account, and the folders with what this person may do there. A choice counts at once,
 // there is nothing to save
 let chosen = '';
-const wished = new Map();   // "folder/person": what was chosen, until the NAS has stored it
+// "folder/person": what was chosen, until the NAS has stored it
+const wished = new Map();
 const levelOf = (f, u) => wished.get(f.name + '/' + u) ?? f.access[u] ?? 'none';
 let storing = Promise.resolve();
 function allow(name, u, level, back) {
@@ -2514,6 +2500,8 @@ function settings() {
     mood.className = n ? 'soft' : 'sr';
     mood.textContent = n ? (n > 1 ? n + ' things need' : 'One thing needs') + ' your attention' : CALM;
   });
+  const reach = entry('link', 'tailscale', 'Tailscale', 'Reach the NAS from anywhere', 'Off', openTailscale);
+  tick.push(() => { reach.querySelector('.value').textContent = live?.tailscale?.says || 'Off'; });
   return [head('Settings'), h('div', { class: 'two settings' }, h('div', { class: 'col' },
     section('You',
       line(face(me.user), h('b', {}, me.user), 'Opens this page and your folders', button('Sign out', signOut, '', { id: 'logout' })),
@@ -2524,18 +2512,19 @@ function settings() {
     section('Network',
       entry('tag', 'name', 'Name of the NAS', '', host(), changeName),
       c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress),
-      c.signing && entry('shield', 'signing', 'Sign copies', 'So that nobody changes files on their way', signingNow()[3], changeSigning)),
+      c.signing && entry('shield', 'signing', 'Sign copies', 'So that nobody changes files on their way', signingNow()[3], changeSigning),
+      c.can_tailscale && reach),
 
     section('USB sticks',
       entry('usb', 'usb-when', 'Copy a whole stick', 'Only what is new on it', usbNow()[3], changeUsb)),
 
     section('Updates',
       u.version && line(pic('newer'), h('b', {}, 'New: ' + called(u)), u.notes, opener('install', 'Install', () =>
-        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')),
+        sure('Install ' + (u.release || 'version ' + u.version) + '?', ['The NAS downloads the update, checks its signature and restarts by itself.', 'Copies that are running will stop. If the new version does not start properly, the NAS goes back to this one.'], 'Install and restart', shut => apply(shut, 'The update begins.', [['updates', 'install']])), 'main')),
       line(pic(u.version ? 'check' : 'newer'), c.version ? called(c) : 'Version unknown', no ? h('span', { class: 'near' }, no.late && icon('warn', '1rem'), h('span', {}, no.text)) : [old && !u.version && 'That is old, look for an update.', u.checked && !u.version && 'Nothing newer on ' + day(u.checked) + '.'].filter(Boolean).join(' '),
         c.can_update && work(button('Look for updates', async () => { const r = await change(['updates', 'check']); if (!r.ok) say(r.text, 'warn'); await poll(); }, '', { id: 'look' }), 'update-check')),
       c.other_version && line(pic('before'), 'Version before', c.other_version, opener('undo', 'Go back', () =>
-        sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
+        sure('Go back to version ' + c.other_version + '?', ['The NAS restarts with that version. Copies that are running will stop.', 'Your files and settings stay.'], 'Go back and restart', () => power(['updates', 'undo'], true))))),
 
     live?.copies && section('Copies of the system', line(pic('check'), copiesNow(), '')),
 
@@ -2584,6 +2573,15 @@ const changeSigning = () => dialog('Sign copies', shut => {
   windowFoot(shut, submit('Save')), () => which === signingNow()[0] ? shut() : apply(shut, '', [['signing', which]]));
 }, 'input:checked');
 
+// The window for it is a script of its own, tailscale.js. What its row says comes from the NAS, and so does what needs attention
+let tailscale = null;
+const needTailscale = once(() => bring('/tailscale-@MORE@.js', () => tailscale));
+async function openTailscale() {
+  const why = await needTailscale();
+  if (why) say(why === 'old' ? 'This page is from before an update. Load it again.' : SILENT, 'warn');
+  else if (page === 'settings') tailscale();
+}
+
 const changeName = () => dialog('Change the name', shut => {
   const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'The page is at a new address afterwards. Copies that are running stop.');
   return form(h('div', { class: 'body' }, f), windowFoot(shut, submit('Change')), async () => {
@@ -2591,7 +2589,8 @@ const changeName = () => dialog('Change the name', shut => {
     if (n === host()) return shut();
     const r = await change(['name', n]);
     if (!r.ok) return r.text;
-    moved(n);
+    // Somebody far away does not reach the name at home, and the one of Tailscale changes as well
+    moved(far() ? live.tailscale.address : n);
   });
 }, 'input');
 
@@ -2701,8 +2700,9 @@ let step = 0;
 // What was typed stays when going back or loading the page again. Never passwords.
 const draft = (() => {
   let d = {};
-  try { d = JSON.parse(sessionStorage.getItem('draft')) || {}; } catch { /* start empty */ }
-  return new Proxy(d, { set(o, k, v) { o[k] = v; try { sessionStorage.setItem('draft', JSON.stringify(o)); } catch { /* only kept until reload */ } return true; } });
+  // What cannot be read starts empty, and what cannot be stored is only kept until the page is loaded again
+  try { d = JSON.parse(sessionStorage.getItem('draft')) || {}; } catch { }
+  return new Proxy(d, { set(o, k, v) { o[k] = v; try { sessionStorage.setItem('draft', JSON.stringify(o)); } catch { } return true; } });
 })();
 const keep = (f, k) => { f.input.addEventListener('input', () => { draft[k] = f.input.value; }); return f; };
 
@@ -2776,7 +2776,7 @@ function stepYou() {
     waiting = t => { if (err.textContent !== t) err.textContent = t; };
     const other = button('Use a setup code instead', () => {
       other.remove();
-      code = field('Setup code', { maxlength: 24, required: true }, 'On the NAS, run: feather-ctl admin code');
+      code = field('Setup code', { maxlength: 24, required: true }, 'Only for those who can log in by SSH. Run there: feather-ctl admin code');
       withCode.append(form(code, h('div', { class: 'acts' }, submit('Go on')), async () => { try { return await claim(code.input.value); } catch { return SILENT; } }));
       code.input.focus();
     }, 'quiet');
@@ -2859,12 +2859,13 @@ function stepDisks(looked) {
   }
   if (!found.length) return wizard(2, '', title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), again(), foot(1));
 
+  draft.kept = 0;
   const earlier = found.find(d => d.state === 'feather' && d.detail);
   const dark = found.find(d => d.state === 'unknown');
   const why = [failed && h('p', { class: 'error', role: 'alert' }, failed.text), dark && h('p', { class: 'near' }, icon('warn'), h('span', {}, bayName(dark) + ' cannot be read at an important place, and may have files. Restart the NAS before you erase anything.'))];
   if (earlier && !draft.erase) {
     return wizard(2, '', title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
-      h('div', { class: 'acts' }, button('Keep my files', async () => await adopt(earlier) && working(), 'main')),
+      h('div', { class: 'acts' }, button('Keep my files', async () => { if (await adopt(earlier)) { draft.kept = 1; working(); } }, 'main')),
       hidden(button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
   }
 
@@ -2912,7 +2913,7 @@ function working() {
 
 function stepFolder() {
   if (shares().length) return finish(shares()[0].name);
-  const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
+  const name = keep(field('Folder name', { value: draft.folder ?? (draft.kept ? '' : 'Photos'), maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
   // Whoever the NAS knows already has a row: also those who were added here before the folder was refused, or the page was loaded again
   const may = {}, rows = h('div'), added = h('div'), all = h('fieldset', {}, rows, added), extra = [];
   // The folder that got no answer
@@ -2934,7 +2935,8 @@ function stepFolder() {
     n.input.focus();
   });
   all.append(h('div', { class: 'acts' }, more));
-  wizard(3, 'input', stepForm([h('h1', {}, 'Make your first folder'), h('p', {}, 'You can add more folders and people later.'), name,
+  wizard(3, 'input', stepForm([h('h1', {}, draft.kept ? 'Share your folders again' : 'Make your first folder'),
+    h('p', {}, draft.kept ? 'Your files are still there, but the NAS does not know any more which folders were shared. Give a folder exactly the name that it had, and its files are back. Add the others later, on the page Folders.' : 'You can add more folders and people later.'), name,
     all], 2, 'Finish', async () => {
     const twice = [...Object.keys(may), ...extra.map(x => x.n.text())].find((n, i, a) => a.indexOf(n) < i);
     if (twice) return twice + ' is there twice. Leave one out.';
@@ -2986,7 +2988,7 @@ function stepDone() {
     warning(QNAP_PAGE),
     draft.fixed && warning('The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.'),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {
-      try { sessionStorage.removeItem('draft'); } catch { /* nothing kept */ }
+      try { sessionStorage.removeItem('draft'); } catch { }
       if (to === '/') { e.preventDefault(); me.phase = 'ready'; location.hash = ''; frame(); poll(); }
     } }, 'Open home page')));
 }

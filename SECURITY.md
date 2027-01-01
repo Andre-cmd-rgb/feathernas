@@ -16,7 +16,8 @@ well.
 
 ## What it is made for
 A home network behind a router, with people you mostly trust. **Do not open ports 80 or 445 to the internet.** The NAS
-refuses visitors from public addresses, but that is only a safety net.
+refuses visitors from public addresses, but that is only a safety net. The way in from outside is
+[Tailscale](docs/guide.md#from-anywhere-with-tailscale), off until you switch it on.
 
 How the web page defends itself is in [web/README.md](web/README.md#security).
 
@@ -34,7 +35,7 @@ You do not need to report these:
   featherNAS disk without asking.
   [Wipe such a disk on another computer first](docs/install.md#wipe-a-qnap-disk-on-another-computer).
 - **The web page is not encrypted.** Whoever can listen in on the network can read the password while you sign in,
-  and use your session.
+  and use your session. Through Tailscale all of it is encrypted on its way.
 - **File transfers are signed**, so nobody in the network can change files on the way. A device that cannot sign cannot open the shared
   folders. The owner can switch that off for more speed: Settings, "Sign copies". Then only a device that asks for signatures gets them. The
   files of the others could be changed on their way by somebody who is already in your network. Such a person could also misuse the sign-in of
@@ -61,5 +62,16 @@ You do not need to report these:
 - **A VPN does not make anybody untraceable.** What it hides and what not: [docs/vpn.md](docs/vpn.md#what-it-does-not-hide).
 - **Torrents without a VPN** show the internet address of your home to everybody who loads the same thing. A torrent program that was
   taken over cannot reach your PCs or the NAS itself, but that depends on firewall rules, not on a network of its own.
+- **With Tailscale, every device that your Tailscale network lets through reaches the sign-in of the NAS:** of the page and of the shared folders, and SSH if there is a
+  key for it. A name and a password of the NAS are needed as at home, and the first setup is not possible from there. Who else may come as far as that, you say in the rules at Tailscale.
+- **Whoever steals your Tailscale account** can put a device of their own into your network and is then at the same place: before the sign-in, not at the files. They can also throw the NAS out.
+  Protect that account with a second factor or a passkey, and give everybody on the NAS a good password.
+- **Tailscale's server** knows your account, your devices, their names and addresses, also the internet address of your home, and when they are connected. It does not see what goes between them: that is encrypted from
+  device to device, also when a server of Tailscale has to pass it on. But it says which devices belong to your network. In the wrong hands it could add one, which is then before the sign-in of the NAS as well.
+- **The link for the sign-in at Tailscale** works for whoever opens it first, and the page that shows it is not encrypted in your home. Somebody who listens there and is faster has the NAS in their own network, before its
+  sign-in. The page shows which account it is.
+- **The key of the NAS for Tailscale is on the disks**, not encrypted. Whoever has a disk can be this NAS in your Tailscale network, until you remove it from the list of your devices there.
+- **A taken-over Tailscale program** has no rights on the NAS: it reaches the sign-in like a device from outside, but no files and no settings. Of the devices in your home it reaches the name server, and the others only by UDP from one port and not at the usual ports of routers, printers and computers: it needs that for a direct connection to one that has Tailscale too. That depends on firewall rules.
+  It holds the key of the NAS, though, so it can speak in its name to your other devices in the Tailscale network, as far as your rules there allow.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new
   versions from you. The page always shows how old your version is.

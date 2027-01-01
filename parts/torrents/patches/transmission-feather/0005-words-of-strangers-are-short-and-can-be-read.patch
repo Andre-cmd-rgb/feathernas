@@ -1,0 +1,48 @@
+Words of strangers are short, and everybody can read them
+
+What a tracker says and the name of a torrent went on to whoever asks over RPC as they came: in any letters, and of any length. So the
+answer about all downloads could be no good JSON, or too long for the one who asks. featherd takes 1 MB for 200 of them, and a test there
+reads the three lengths from here.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/libtransmission/torrent.cc
++++ b/libtransmission/torrent.cc
+@@ -81,14 +81,14 @@
+ void tr_torrent::Error::set_tracker_warning(tr_interned_string announce_url, std::string_view errmsg)
+ {
+     announce_url_ = announce_url;
+-    errmsg_.assign(errmsg);
++    errmsg_ = tr_strv_convert_utf8(errmsg.substr(0U, 300U));
+     error_type_ = TR_STAT_TRACKER_WARNING;
+ }
+ 
+ void tr_torrent::Error::set_tracker_error(tr_interned_string announce_url, std::string_view errmsg)
+ {
+     announce_url_ = announce_url;
+-    errmsg_.assign(errmsg);
++    errmsg_ = tr_strv_convert_utf8(errmsg.substr(0U, 300U));
+     error_type_ = TR_STAT_TRACKER_ERROR;
+ }
+ 
+@@ -96,6 +96,10 @@
+ {
+     announce_url_.clear();
+     errmsg_.assign(errmsg);
++    if (std::size(errmsg) > 300U) // the path of a file is in the middle, and the reason at the end
++    {
++        errmsg_ = tr_strv_convert_utf8(fmt::format("{:s}{:s}", errmsg.substr(0U, 150U), errmsg.substr(std::size(errmsg) - 150U)));
++    }
+     error_type_ = TR_STAT_LOCAL_ERROR;
+ }
+ 
+--- a/libtransmission/magnet-metainfo.cc
++++ b/libtransmission/magnet-metainfo.cc
+@@ -195,7 +195,7 @@
+ 
+ void tr_magnet_metainfo::set_name(std::string_view name)
+ {
+-    name_ = tr_strv_convert_utf8(name);
++    name_ = tr_strv_convert_utf8(name.substr(0U, 255U)); // no file system takes more
+ }
+ 
+ void tr_magnet_metainfo::add_webseed(std::string_view webseed)

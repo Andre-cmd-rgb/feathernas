@@ -11,8 +11,8 @@ const MAX_KEPT: usize = 16;
 const MAX_BYTES: usize = 8 << 20;
 /// For one question to the file helper
 const PORTION: usize = 100 * 1024;
-/// How long an Undo waits for the end of its own deletion
-const WAIT: Duration = Duration::from_secs(20);
+/// How long an Undo waits for the end of its own deletion, or of an earlier Undo
+pub const WAIT: Duration = Duration::from_secs(20);
 
 /// How something is called now, how it was called before (empty: the same), and its number on the disk, so that nothing
 /// else that has got this name in the meantime is taken for it (empty: nobody knows it)
@@ -98,9 +98,22 @@ struct Deletion {
 pub struct Undo {
     list: Mutex<VecDeque<Deletion>>,
     running: Arc<Mutex<Vec<String>>>,
+    /// The last ones of which everything is back
+    back: Mutex<VecDeque<String>>,
 }
 
-/// A deletion that is not over yet
+/// What somebody hears who wants to take a deletion back
+#[derive(Debug)]
+pub enum Again {
+    Yours(Running),
+    /// An Undo that was asked for before has brought everything back
+    Back,
+    /// It is still going on, or an Undo of it is
+    Busy,
+    Late,
+}
+
+/// A deletion, or an Undo of it, that is not over yet
 #[derive(Debug)]
 pub struct Running(Arc<Mutex<Vec<String>>>, pub String);
 
@@ -145,16 +158,38 @@ impl Undo {
         yes
     }
 
-    /// Whether this can be undone. Somebody who has just pressed Cancel has to wait until the deletion has really stopped
-    pub fn wait(&self, id: &str) -> bool {
-        let end = Instant::now() + WAIT;
-        while lock(&self.running).iter().any(|r| r == id) {
+    /// Whether this can be undone. Somebody who has just pressed Cancel has to wait until the deletion has really stopped, and who
+    /// has lost the connection to an Undo, until that one is over
+    pub fn again(&self, id: &str, wait: Duration) -> Again {
+        let end = Instant::now() + wait;
+        let on = loop {
+            let mut r = lock(&self.running);
+            if !r.iter().any(|r| r == id) {
+                r.push(id.into());
+                break Running(self.running.clone(), id.into());
+            }
+            drop(r);
             if Instant::now() > end {
-                return false;
+                return Again::Busy;
             }
             std::thread::sleep(Duration::from_millis(50));
+        };
+        if lock(&self.list).iter().any(|d| d.id == id && !d.moves.is_empty()) {
+            Again::Yours(on)
+        } else if lock(&self.back).iter().any(|b| b == id) {
+            Again::Back
+        } else {
+            Again::Late
         }
-        lock(&self.list).iter().any(|d| d.id == id && !d.moves.is_empty())
+    }
+
+    /// Everything of this deletion is where it was
+    pub fn all_back(&self, id: &str) {
+        let mut b = lock(&self.back);
+        b.push_back(id.into());
+        if b.len() > MAX_KEPT {
+            b.pop_front();
+        }
     }
 
     pub fn take(&self, id: &str) -> Moves {
@@ -166,6 +201,10 @@ impl Undo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn can(u: &Undo, id: &str) -> bool {
+        matches!(u.again(id, WAIT), Again::Yours(_))
+    }
 
     fn moves(n: usize) -> Moves {
         let mut m = Moves::default();
@@ -194,16 +233,16 @@ mod tests {
         for _ in 0..100 {
             assert!(u.add("one", moves(1000)));
         }
-        assert!(!u.add("nothing", Moves::default()) && !u.wait("nothing"));
-        assert!(u.wait("one"));
+        assert!(!u.add("nothing", Moves::default()) && !can(&u, "nothing"));
+        assert!(can(&u, "one"));
         let m = u.take("one");
         assert!(m.portions().all(|p| p.names.len() < 10_000));
         assert_eq!(m.portions().map(|p| p.names.len()).sum::<usize>(), 100_000);
-        assert!(!u.wait("one") && u.take("one").is_empty(), "only once");
+        assert!(!can(&u, "one") && u.take("one").is_empty(), "only once");
         for i in 0..20 {
             u.add(&i.to_string(), moves(1));
         }
-        assert!(!u.wait("3") && u.wait("4") && u.wait("19"));
+        assert!(!can(&u, "3") && can(&u, "4") && can(&u, "19"));
     }
 
     #[test]
@@ -214,7 +253,7 @@ mod tests {
         for _ in 0..100 {
             yes = u.add("huge", moves(10_000));
         }
-        assert!(!yes && !u.wait("huge"), "too much for the memory");
+        assert!(!yes && !can(&u, "huge"), "too much for the memory");
         assert!(!u.add("huge", moves(1)), "and the end of it alone is not an Undo");
         assert!(u.add("new", moves(1)));
     }
@@ -224,11 +263,32 @@ mod tests {
         let u = Arc::new(Undo::default());
         let running = u.start("x".into());
         let v = u.clone();
-        let t = std::thread::spawn(move || v.wait("x"));
+        let t = std::thread::spawn(move || can(&v, "x"));
         std::thread::sleep(Duration::from_millis(120));
         assert!(!t.is_finished());
         u.add("x", moves(1));
         drop(running);
         assert!(t.join().unwrap());
+    }
+
+    /// The connection is lost in the middle of an Undo, and the page asks again
+    #[test]
+    fn asked_for_twice() {
+        let u = Undo::default();
+        u.add("x", moves(3));
+        let Again::Yours(first) = u.again("x", WAIT) else { panic!("it can be undone") };
+        // Also before the first one has taken anything out of the list, and without "too late"
+        assert!(matches!(u.again("x", Duration::ZERO), Again::Busy));
+        u.take("x");
+        assert!(matches!(u.again("x", Duration::ZERO), Again::Busy));
+        u.all_back("x");
+        drop(first);
+        assert!(matches!(u.again("x", WAIT), Again::Back), "it is done, and not too late");
+        // More was deleted with the same number
+        u.add("x", moves(1));
+        assert!(can(&u, "x"));
+        (0..MAX_KEPT).for_each(|i| u.all_back(&i.to_string()));
+        u.take("x");
+        assert!(matches!(u.again("x", WAIT), Again::Late), "only the last ones");
     }
 }

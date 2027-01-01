@@ -305,7 +305,8 @@ try:
     p.until("!!up.xhr")
     put(b"newer", "2026", "later.txt")
     waits = p.js("up.list.length")
-    p.until("!!T.by('Replace') || !up.xhr && /NAS/.test(T.toast())", 60)
+    # First the page says that first.bin is there, and only then it asks. Without a question, its words are also about the other file
+    p.until("!!T.by('Replace') || !up.xhr && /later\\.txt|2 files are/.test(T.toast())", 60)
     with open(disk("2026", "later.txt"), "rb") as f:
         there = f.read(9)
     ok(waits == 1 and there == b"newer" and p.js("!!T.by('Replace')"), "a version that came after the question stays, and there is another question", (waits, there, p.js("T.toast()")))

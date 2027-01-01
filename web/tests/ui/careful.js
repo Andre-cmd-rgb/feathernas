@@ -120,7 +120,9 @@ async function test() {
 	});
 	await one('9 very many files', async () => {
 		const x = file('x').file, dir = F.path; let bad = ''; arrives = 1e6;
-		upload(Array.from({ length: 200000 }, (_, i) => ({ dir, name: 'n' + i, file: x }))).catch(e => { bad = String(e); }); await wait(4000); ok(!bad && /1 of 200000/.test(said()), '9: 200,000 files are not too many', [bad, said()]); by('Cancel')?.click(); await wait(300); arrives = 60;
+		upload(Array.from({ length: 200000 }, (_, i) => ({ dir, name: 'n' + i, file: x }))).catch(e => { bad = String(e); });
+		for (let i = 0; i < 150 && !bad && !/of 200000/.test(said()); i++) await wait(200); // a slow computer needs more than 4 s
+		ok(!bad && /1 of 200000/.test(said()), '9: 200,000 files are not too many', [bad, said()]); by('Cancel')?.click(); await wait(300); arrives = 60;
 	});
 	await one('10 half characters', async () => {
 		tree.Photos.push('["d","caf\\udce9",1798106400,0]'); await go('folders'); await go('folders/Photos'); await wait(200);
@@ -208,6 +210,11 @@ async function test() {
 	await one('Mac and phone', async () => {
 		Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh', configurable: true }); tree['Photos/2026'].push('["f","caf\\udce9 1.txt",1798106400,5]', ['d', 'a b', T0, 0]); await go('folders/Photos/2026'); await wait(200); press('a b'); await wait(50); const text = () => $('.side .addr code').textContent, real = copy, copied = async () => { let got; copy = async t => { got = t; }; $('.side .addr button').click(); await wait(50); copy = real; return got; };
 		if (innerWidth >= 1000) { const c = await copied(); ok(text() === 'nas/Photos/2026/a b' && c === 'smb://nas.local/Photos/2026/a%20b', 'the address of a folder is easy to read, and copied as a Mac wants it', [text(), c]); press('caf� 1.txt'); await wait(50); const e = await copied(); ok(/caf%e9%201\.txt$/.test(e), 'also if its name is not UTF-8', e); } delete navigator.userAgent;
+	});
+	await one('deleted while the rest of the list is on its way', async () => {
+		const real = nas.files; let n = 0; tree['Photos/2026'] = ['a.jpg', 'b.jpg', 'c.jpg'].map(f); nas.files = async (body, signal) => { const l = await real(body, signal); return /^do=list/.test(body) && !n++ ? [...l.slice(0, 3), 1500, ...l.slice(3)] : l; };
+		await go('folders/Photos/2026'); await wait(500); ok(at('a.jpg') && F.part, 'the first part is there'); press('a.jpg'); key('Delete'); await wait(2500); nas.files = real;
+		ok(dels() === 'a.jpg' && !F.wait && !at('a.jpg') && at('b.jpg') && at('c.jpg'), 'what was deleted does not come back with the rest of the list', [dels(), all('.file b').map(b => b.textContent)]);
 	});
 	await one('Cancel stays where it is', async () => {
 		arrives = 6000; $('#toasts').style.maxWidth = '19rem'; const real = Date.now, spot = () => { const r = by('Cancel').getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); };

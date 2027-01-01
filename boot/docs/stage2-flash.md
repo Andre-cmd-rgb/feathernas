@@ -153,6 +153,9 @@ disk, and the start after that writes copy 1 by itself. For that one disk is eno
 `flash-ctl back --write` writes the saved flash memory again, from its end to its start, U-Boot's settings last. It needs a disk that
 starts, and writes only blocks that differ. U-Boot itself is only compared, never written.
 
+**Whose flash memory is saved on a disk** is said by the address of the network port in U-Boot's settings, or by QNAP's settings if there is none. The one
+of another NAS is never written back, and only `save` or a new copy from the other disk may replace it. If nobody can tell, `install` and `back` say so.
+
 The first five steps of the table [above](#options-and-risk) are not in the tool: they need somebody at the NAS and a PC.
 
 ## What runs then

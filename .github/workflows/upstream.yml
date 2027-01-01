@@ -1,4 +1,4 @@
-# Every Monday: are there new versions of Linux, Buildroot or the other parts? If so, a pull request with
+# Every Monday: are there new versions of Linux, Buildroot, Tailscale or the others? If so, a pull request with
 # the new versions and checksums, and the full tests on its branch. It never merges and never releases.
 name: Upstream
 on:
@@ -27,7 +27,7 @@ jobs:
   look:
     name: Look for new versions
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     # This job reads things from the internet, so it may not change anything
     permissions:
       contents: read

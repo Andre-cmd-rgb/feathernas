@@ -23,6 +23,8 @@ mod serve;
 mod stick;
 #[cfg(target_os = "linux")]
 mod sticks;
+#[cfg(target_os = "linux")]
+mod tailscale;
 #[cfg(test)]
 mod tests;
 mod torrents;
@@ -82,6 +84,11 @@ VPN for the torrents
   vpn next | check                       another server | asks which address others see
   vpn forget                             forgets the key
   vpn way vpn | way open sure            open: torrents through the normal network, everybody sees the address of your home
+Tailscale: reaches the NAS from anywhere
+  tailscale on | off                     off keeps who the NAS is, so it needs no new login
+  tailscale login                        asks for a new link, for example before the login ends
+  tailscale out                          signs the NAS out, forgets who it was, and switches off
+  tailscale server URL | server -        a control server of your own, such as https://head.example.org. Only while it is off. - is Tailscale's
 Login for the web page
   admin code                             shows the setup code
   admin reset                            forgets the login, makes a new setup code
@@ -91,7 +98,7 @@ Login for the web page
 
   --root DIR works on a copy of the system in DIR, for tests
 
-For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), stick PLACE ID (shows the page what is on it), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|end, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be)";
+For the image: serve and files (services), files ping (does it still answer?), button copy (front button), usb plugged (a stick has come), stick PLACE ID (shows the page what is on it), tidy (the daily tidying of the recycle bins, now), status publish, people apply, torrents publish|end, torrents prepare|enter WAY, vpn run (service), vpn enter in DIR PROGRAM ... (as the torrent user, where torrents may be), tailscale run (service), tailscale enter (only the service starts it)";
 
 fn main() -> ExitCode {
     // Every file gets its mode explicitly. This is for the image's scripts that we start
@@ -127,6 +134,10 @@ fn main() -> ExitCode {
         ["vpn", "run"] => vpn::service(&env),
         #[cfg(target_os = "linux")]
         ["vpn", "enter", "in", dir, program, ref args @ ..] => vpn::enter(&env, dir, program, args),
+        #[cfg(target_os = "linux")]
+        ["tailscale", "run"] => tailscale::service(&env),
+        #[cfg(target_os = "linux")]
+        ["tailscale", "enter"] => tailscale::enter(&env),
         ["status", "publish"] => ops::publish(&env).map(|()| String::new()),
         ["people", "apply"] => ops::start_people(&env),
         ["torrents", "publish"] => torrents::publish(&env).map(|()| String::new()),

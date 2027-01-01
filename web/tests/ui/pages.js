@@ -45,12 +45,77 @@ async function test() {
 	await one('bays', async () => { const [a, b] = nas.state.disks; [a.bay, b.bay] = [2, 1]; await news(); ok(/Disk 2/.test(says('Right')) && $('#speed-sda').closest('.tray') === tray('Right') && $('#speed-sdb').closest('.tray') === tray('Left'), 'the bay counts, not the name of the disk'); [a.bay, b.bay] = [1, 2]; await news({ left: 2 }); ok(/Disk 2/.test(says('Left')) && /Disk 1/.test(says('Right')) && all('.tray h2').map(e => e.textContent).join() === 'Disk 2,Disk 1', 'and the NAS says which bay is the left one');
 		await news({ left: null }); ok(!/\b(left|right)\b/i.test(main()) && /\bbay 1\b/.test(main()), 'and if it does not know, nobody hears left or right', main()); await news({ left: 1 }); });
 	await one('asleep', async () => { nas.live.sleep = { sda: 'asleep' }; await wait(2300); ok(/asleep/.test(says('Left')) && /–\s*°C/.test(says('Left')) && !/–\s*°C/.test(says('Right')), 'a disk that sleeps has no temperature', says('Left')); nas.live.sleep = {}; });
-	await one('red light', async () => { await go('home'); const red = () => all('.nas .is-bad').length, off = () => all('.nas .is-off').length; ok(!red() && !off(), 'the drawing on Home has no red light'); nas.live.alerts = ['The fan is slower than it should be. Clean it.']; await news(); ok(red() === 1, 'the light of the NAS is red with it', red()); nas.live.alerts = []; nas.live.net.link = 0; await news(); ok(!red() && off() === 1, 'without a cable the second one is off', [red(), off()]); nas.live.net.link = 1; await news(); await go('disks'); await wait(300); });
+	await one('red light', async () => { await go('home'); const red = () => all('.nas .is-bad').length, off = () => all('.nas .is-off').length; ok(!red() && !off(), 'the drawing on Home has no red light'); nas.live.alerts = ['The data disks cannot be started.']; await news(); ok(red() === 1, 'the light of the NAS is red with it', red()); nas.live.alerts = []; nas.live.fan = false; await news(); ok(red() === 1 && $('h1').textContent === 'The fan does not turn' && /Shut the NAS down/.test($('.top').innerText), 'also if the fan does not turn, and it says what to do', $('.top').innerText); nas.live.fan = true; nas.live.net.link = 0; await news(); ok(!red() && off() === 1, 'without a cable the second one is off', [red(), off()]); nas.live.net.link = 1; await news(); await go('disks'); await wait(300); });
+	await one('no sharing', async () => { await go('home'); nas.state.conf.sharing = false; await news(); ok(/Restart the NAS/.test($('.top').innerText) && $('.top a.btn')?.hash === '#settings', 'without file sharing it says what to do, and leads there', $('.top').innerText); delete nas.state.conf.sharing; await news(); await go('disks'); await wait(300); });
+	await one('a restart', async () => {
+		nas.state.update = { version: '202701010000', checked: 1798110000, notes: '' }; nas.state.conf.other_version = '202611010000'; await news(); await go('settings'); await wait(300);
+		for (const b of ['Install', 'Go back', 'Restart']) { by(b).click(); await wait(150); ok(/Copies that are running will stop/.test($('dialog')?.innerText), b + ' says that copies stop', $('dialog')?.innerText); key('Escape'); await wait(100); }
+		nas.state.update = {}; delete nas.state.conf.other_version; await news(); await go('disks'); await wait(300);
+	});
 	await one('missing', async () => {
 		const both = nas.state.disks; Object.assign(nas.live.arrays[0], { working: 1, disks: ['sda'] }); await news({ disks: [both[0]] }); ok($('h1').textContent === 'One disk is missing' && /No disk 2/.test(says('Right')) && /Push in a new disk 2, at the right/.test(main()), 'a bay that is empty', main());
 		nas.state.scan.disks[1].state = 'blank'; await news({ disks: both }); ok($('h1').textContent === 'Disk 2 is not in use' && by('Use this disk').matches('.main'), 'a new disk is offered', main().slice(0, 200));
 		nas.live.arrays[0].disks = ['sda', 'sdb']; nas.live.arrays[0].work = { kind: 'recovery', done: 430, minutes: 118 }; await news(); ok(/Being filled/.test(says('Right')) && /43 %/.test(main()) && /only one copy/.test(main()) && !by('Use this disk') && !/Pull out/.test(main()), 'while it is filled nobody has to do anything', main());
 		nas.state.scan.disks[1].state = 'member'; Object.assign(nas.live.arrays[0], { working: 2, work: null }); await news();
+	});
+	// Two separate disks, and one of them is dead: it must be clear which one, what still works, and that a new one can take its place
+	await one('separate', async () => {
+		const { disks: both, scan, conf } = nas.state, disk = n => both[n - 1], array = nas.live.arrays, was = conf.shares, says = nas.says, out = (n, more = {}) => ({ data: 'half', mode: 'separate', modes: [], looking: false, gone: n === 1 ? '/srv/data/' : '/srv/data2/', disks: [{ ...disk(3 - n), state: 'member' }], ...more });
+		conf.shares = [{ ...was[0] }, { ...was[0], name: 'Music', path: '/srv/data2/Music' }];
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE', disks: [disk(+(a.at(-1) === 'b') + 1)] }) : '' });
+		for (const n of [1, 2]) {
+			nas.live.arrays = [{ name: 'md' + (2 - n), level: 'raid1', places: 1, working: 1, failed: [], disks: [disk(3 - n).dev], work: null }];
+			nas.state.scan = out(n); await news({ disks: [disk(3 - n)] }); await go('disks'); await wait(300);
+			ok($('h1').textContent === `Disk ${n} is missing or does not work` && new RegExp(`Try disk ${n}, at the ${n === 1 ? 'left' : 'right'}, once more`).test(main()) && /Leave the other disk where it is/.test(main()) && all('.steps li').length === 3, `without disk ${n} it says what to do`, main());
+			ok(!/only one copy|mirror|at least as large/i.test(main()) && !by('Use this disk'), 'and nothing about a mirror', main());
+			await go('folders'); await wait(200); const line = name => all('.file[role=option]').find(r => r.querySelector('b').textContent === name).innerText, [dead, works] = n === 1 ? ['Photos', 'Music'] : ['Music', 'Photos'];
+			ok(/Its disk is missing/.test(line(dead)) && !/missing/.test(line(works)), 'the folders on it are marked, the others are not', [line(dead), line(works)]);
+			// It is there, but it does not answer: the same steps. Then a new one, and one with files of its own
+			await news({ disks: [disk(1), disk(2)] }); await go('disks'); await wait(300); ok($('h1').textContent === `Disk ${n} is missing or does not work` && all('.steps li').length === 3 && !by('Use this disk'), 'the same if it is there and silent', main());
+			nas.state.scan = out(n, { disks: [{ ...disk(n), state: 'blank' }, { ...disk(3 - n), state: 'member' }] }); await news(); await wait(300);
+			ok($('h1').textContent === `Disk ${n} is not in use` && /does not come back/.test(main()) && by('Use this disk').matches('.main'), 'a new one can take its place', main());
+			sent.length = 0; by('Use this disk').click(); await wait(200); ok(sent.join() === `disks plan repair ${disk(n).dev}`, 'and only that one is erased', sent); ok(/Erase this disk/.test($('dialog').textContent) && $('dialog').textContent.includes('Disk ' + n) && !$('dialog').textContent.includes('Disk ' + (3 - n)), 'and it says which one', $('dialog').textContent); closeAll(); await wait(50);
+			nas.state.scan.disks[0] = { ...disk(n), state: 'feather', detail: 'x', files: true }; await news(); await wait(300); ok(/has files that are not in use/.test(main()) && !by('Use this disk'), 'not one with files, as if it were free', main());
+		}
+		conf.shares = was; nas.says = says; nas.live.arrays = array; nas.state.scan = scan; await news({ disks: both }); await go('disks'); await wait(300);
+	});
+	// It is there and its array runs, but nothing on it can be opened ("disks" has tried to repair it). Only its message knows the steps
+	await one('damaged', async () => {
+		const { scan } = nas.state, array = nas.live.arrays, both = nas.state.disks, [first, second] = both, volumes = nas.live.volumes, says = nas.says;
+		nas.live.arrays = both.map((d, i) => ({ ...array[0], name: 'md' + i, places: 1, working: 1, disks: [d.dev], work: null }));
+		nas.state.scan = { data: 'half', mode: 'separate', modes: [], looking: false, gone: '/srv/data2/', disks: both.map(d => ({ ...d, state: 'member' })) };
+		nas.live.alerts = ['Disk 2 is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not erase this disk: a program for data recovery may still find your files. Leave the other disk in the NAS, it goes on alone.'];
+		await news(); await go('disks'); await wait(300);
+		ok($('h1').textContent === 'Keep disk 2' && /What to do now[^]*Shut the NAS down, wait a minute/.test(main()) && !by('Use this disk'), 'one of two separate disks is damaged: the page does not look as if all was well', main());
+		// A mirror, and only the disk that had failed is there: that is not "your files are fine", and no step can be wrong
+		nas.live.arrays = []; nas.live.alerts = ['Only Disk 2 is there, and it had stopped working before. Put the other disk in again, it has the newer files. If you do not have it any more, restart the NAS to use Disk 2.'];
+		nas.live.volumes = [];
+		nas.state.scan = { data: 'failed', mode: 'mirror', modes: [], looking: false, disks: [{ ...second, state: 'feather', detail: 'x', failed: 1798000000 }] };
+		await news({ disks: [second] }); await wait(300); ok(!/files are fine/.test(main()) && /not available/.test($('.top').innerText), 'nothing is open, so the files are not "fine"', main());
+		// One of the two has to be kept: what the NAS offers is for the other one
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE', disks: [second] }) : '' });
+		nas.live.alerts = []; nas.state.scan = { data: 'failed', mode: 'mirror', modes: ['single'], looking: false, disks: [{ ...first, state: 'feather', detail: 'x', keep: true }, { ...second, state: 'blank' }] };
+		sent.length = 0; await news({ disks: both }); await wait(300); $('details summary').click(); await wait(100); by('Set up this disk')?.click(); await wait(200); ok(sent.join() === 'disks plan single sdb', 'what the NAS offers has a button, and not for the disk to keep', [sent, main()]); closeAll(); await wait(50);
+		nas.says = says; nas.live.alerts = []; nas.live.arrays = array; nas.live.volumes = volumes; nas.state.scan = scan; await news({ disks: both }); await wait(300);
+	});
+	// Nothing can be opened: a dead disk of "Big", or a new one in the place of the only one. From here the owner could not go on
+	await one('new disks', async () => {
+		const { disks: both, scan } = nas.state, array = nas.live.arrays, volumes = nas.live.volumes, says = nas.says; nas.live.arrays = nas.live.volumes = [];
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE MY FILES', disks: both }) : '' });
+		const state = (modes, disks) => ({ data: 'failed', mode: 'stripe', modes, looking: false, disks: disks.map(d => ({ ...d, state: 'feather', detail: 'x', files: true })) });
+		nas.state.scan = state([], both); await news({ disks: both }); await go('disks'); await wait(300); ok(!/What to do now/.test(main()), 'not if the NAS would not take them', main());
+		// The same when the script of the steps has just been loaded. `its`: the test has it already
+		const its = repair, box = h('div'); repair = null; box.append(steps(null, null, false, false, '', false)); repair = its; await wait(100); ok(box.textContent === '', 'nothing to do is not a word', box.textContent);
+		nas.state.scan = state(['mirror', 'separate', 'stripe', 'single'], both); await news(); await wait(300); ok(/Push both disks in until they click, and restart the NAS\./.test(main()) && /folders come back empty, for the same people/.test(main()) && !by('Set up as Safe').checkVisibility(), 'first what costs nothing, and the rest is behind a press', main());
+		$('details summary').click(); await wait(100); const names = all('details button').map(b => b.textContent).join(); ok(names === 'Set up as Safe,Set up as Big,Set up as Separate', 'the three ways for two disks', names);
+		sent.length = 0; by('Set up as Big').click(); await wait(300); ok(sent.join() === 'disks plan big sda sdb' && /Erase both disks/.test($('dialog').textContent) && /ERASE MY FILES/.test($('dialog').textContent), 'both are erased, and only after the longer word', [sent, $('dialog')?.textContent]);
+		const [word, , pw] = all('dialog input'); type(word, 'ERASE'); type(pw, 'secret secret'); sent.length = 0; by('Erase').click(); await wait(200); ok(!sent.length && $('dialog'), 'one word is not enough', sent);
+		type(word, 'ERASE MY FILES'); by('Erase').click(); await wait(500); ok(sent.join() === 'disks create T ERASE MY FILES | secret secret' && !$('dialog'), 'then it begins', [sent, $('dialog')?.innerText]);
+		nas.state.scan = state(['single'], [both[1]]); await news({ disks: [both[1]] }); await wait(300); $('details summary').click(); await wait(100); sent.length = 0; by('Set up this disk').click(); await wait(300); ok(all('details button').length === 1 && sent.join() === 'disks plan single sdb', 'one disk is set up alone', sent); closeAll();
+		// An old disk that a new one had replaced, alone in the NAS: its files are not lost
+		nas.state.scan = state(['single'], [both[0]]); nas.state.scan.disks[0].other = true; await news({ disks: [both[0]] }); await wait(300); ok(!/what was on it is lost/.test(main()) && by('Open its files')?.matches('.main'), 'a disk with files from before is opened, not called lost', main());
+		sent.length = 0; by('Open its files')?.click(); await wait(200); ok(sent.join() === 'disks adopt x', 'by one press', sent);
+		nas.says = says; nas.live.arrays = array; nas.live.volumes = volumes; nas.state.scan = scan; await news({ disks: both }); await wait(300);
 	});
 	await one('people', async () => {
 		const conf0 = nas.state.conf, share = (name, access, more) => ({ ...conf0.shares[0], name, access, ...more }), field = (u, f) => document.getElementById('may ' + u + '/' + f);

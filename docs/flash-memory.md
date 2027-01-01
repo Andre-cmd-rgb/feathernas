@@ -31,6 +31,10 @@ The NAS starts without any disk, a disk that hangs cannot stop it from starting,
 **While a step writes, do not switch the NAS off.** If the power fails all the same, it starts from a disk or from the other copy, and you give the
 same command again. It goes on where it was. This was tried in the emulator at every single write.
 
+**One exception: step 3, and the very end of `flash-ctl back`.** They write the settings of the start program. If the power fails in that second, **QNAP's system starts, and
+at every start from then on.** Set nothing up on its page: that erases the disks. Nothing is lost. After step 3: go on as [Newer settings](install.md#newer-settings-for-an-installed-nas)
+says for a power cut during the write, at its end. When featherNAS runs again, do step 3 once more.
+
 ## The steps
 Each time first **look**, then **do**. Looking never writes anything:
 
@@ -55,6 +59,9 @@ If a line begins with `NO`, nothing is written. The line says what is missing.
 "The data disks cannot be started. Check that they are plugged in." Switch it off, put each disk back into its bay, switch it on. The red light is gone. In the Settings it says now: *Stored 4 times: twice in the flash memory and on both
 disks.* That line comes about ten minutes after the start.
 
+**If a disk was in another NAS before,** the old flash memory of that NAS may still be on it. Step 1 replaces it, and says so before. It may be the only one
+that is left of it: if you still need the other NAS, take it to your PC first, with the command that stands there.
+
 **If you see something else than this page says: stop.** Give no other command, leave the disks in, and ask. The NAS goes on running.
 
 ### How long it takes
@@ -77,6 +84,7 @@ before. If you want QNAP's system on it again, go on with [Restore from your bac
 ## Later
 | What happens | What the NAS does | What you do |
 |---|---|---|
+| A disk is replaced | the new one gets featherNAS and the old flash memory from the other disk | nothing |
 | An update does not work | takes the version before | nothing |
 | One copy in the flash memory gets damaged | starts from the other one, and writes the damaged one again by itself | nothing |
 | **Both copies are damaged, a disk is in the NAS** | starts from the disk, with a red light and a message | **leave the disks in and do not switch it off.** `flash-ctl install`, and if it says `(repair)`, `flash-ctl install --write`. Restart. The rest happens by itself. One good disk is enough |

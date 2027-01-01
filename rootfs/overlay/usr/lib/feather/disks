@@ -138,6 +138,12 @@ settle() { # disk time: what was noted before that about its failures is over
 	cat $run/settled.new > $settled
 }
 whole() { # both halves are in use: a failure from before they came together says nothing any more. It is stored with the next change
+	# If md needed too long for the place of a new one, "add_new" has written no notes. It is filled now, and without them the next start would leave it out
+	set -- $(in_sync)
+	if [ $# = 2 ]; then
+		! ordered_by "$1" "$2" || pair "$2" "$1"
+		! ordered_by "$2" "$1" || pair "$1" "$2"
+	fi
 	for p in $(halves "$uuid"); do
 		set -- "$p" $(note_of "$p")
 		case ${2:-} in '' | '?' | -) continue ;; esac
@@ -208,10 +214,13 @@ pair() ( # new-half old-half. What the old one knows about others, the new one k
 # papers as well. If the power fails in between, everybody knows that a person has ordered it, and that nothing on it counts. md writes its papers on
 # both disks at the same time. If only the old one has them, the empty one looked complete, and the start "repaired" that mixture on both (fixes/0032)
 is_spare() { [ "$(examine "/dev/$1" 'Device Role')" != Active ]; } # half: has it no place in the mirror by its own papers?
-ordered() { # half-in-use other-half: is it to be filled from the front, without asking?
+ordered_by() { # half other-half: does its note still say that this one is being added to it?
 	k=$($lib/disk-name serial "${2%%[0-9]*}")
+	[ -n "$k" ] && [ "$(note_of "$1" | cut -d' ' -f1)" = "new:$k" ]
+}
+ordered() { # half-in-use other-half: is it to be filled from the front, without asking?
 	[ -z "$(gave_up "${2%%[0-9]*}")" ] || return 1 # it has failed meanwhile: not again and again
-	[ -n "$k" ] && [ "$(note_of "$1" | cut -d' ' -f1)" = "new:$k" ] && half_filled "$2" && ! refused_something && [ -z "$(unfinished "$2")" ]
+	ordered_by "$1" "$2" && half_filled "$2" && ! refused_something && [ -z "$(unfinished "$2")" ]
 }
 clear_front() { dd if=/dev/zero of="/dev/$1" bs=1M count=8 conv=fsync 2> /dev/null; } # half: md's papers, its bitmap and its list of bad blocks
 add_new() { # half-in-use new-half: its papers are cleared, and the note "new" is written
@@ -803,7 +812,7 @@ say_repaired() { # directory, or two if it is about what was refused on one of t
 
 start() {
 	[ -n "$uuid" ] || return 0
-	only='' unsure='' why='' opened=''
+	only='' unsure='' why='' opened='' lost=''
 	rm -f /run/feather/only-failed
 	! start_array md0 "$uuid" || [ "$mode" != mirror ] || [ "$(attr md0 raid_disks)" != 1 ] || {
 		# The setting says two, but it is an array of one disk. Nobody shall believe that there are two copies, and "Replace" makes it a mirror
@@ -816,9 +825,12 @@ start() {
 		: > $run/only-failed
 		alert data "Only $only is there, and it had stopped working before. Put the other disk in again, it has the newer files. If you do not have it any more, restart the NAS to use $only."
 	elif [ -n "$why" ]; then
-		alert data "$(damaged_disk "$uuid") is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not set the NAS up again with this disk: a program for data recovery may still find your files."
+		alert data "$(damaged_disk "$uuid") is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not $([ -n "$uuid2" ] && echo erase this disk || echo set the NAS up again with this disk): a program for data recovery may still find your files.${uuid2:+ Leave the other disk in the NAS, it goes on alone.}"
+	elif [ -n "$uuid2" ]; then lost=1 # what to do depends on the other one
 	else
 		text='The data disks cannot be started. Check that they are plugged in.'
+		[ "$mode" != stripe ] || text='The data disks cannot be started. They were set up as Big, so the files can only be opened with both of them, and one is missing or does not work. Shut the NAS down, push both in firmly and start it again. If that does not help, the files are lost. With a new disk in the place of the dead one, the page Disks offers to begin again.'
+		[ "$mode" != single ] || text='The disk with the files cannot be started: it is missing or does not work. Shut the NAS down, push it in firmly and start the NAS again. If that does not help, put a new one in its place. The page Disks then offers to begin again with it.'
 		if [ "$mode" = mirror ]; then
 			for p in $(halves "$uuid"); do
 				[ -z "$(unfinished "$p")" ] || text="$($lib/disk-name "${p%%[0-9]*}") was being brought up to date and has only a part of your files, so it cannot be started alone. Put the other disk in again and restart the NAS. Do not erase either of them. If you do not have the other one any more, a program for data recovery may still find files on this one."
@@ -828,14 +840,32 @@ start() {
 	fi
 	[ -n "$uuid2" ] || return 0
 	why=''
-	if start_array md1 "$uuid2" && mount_data md1 /srv/data2; then rm -f /run/feather/alerts/data2
+	if start_array md1 "$uuid2" && mount_data md1 /srv/data2; then
+		rm -f /run/feather/alerts/data2
+		[ -z "$lost" ] || alert data "$(one_gone "$uuid" md1)"
+		lost=''
 	elif [ -n "$why" ]; then
 		alert data2 "$(damaged_disk "$uuid2") is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not erase this disk: a program for data recovery may still find your files. Leave the other disk in the NAS, it goes on alone."
+	elif mountpoint -q /srv/data; then alert data2 "$(one_gone "$uuid2" md0)"
+	elif [ -n "$lost" ]; then rm -f /run/feather/alerts/data2 # one message for both, below
 	else alert data2 "The second disk cannot be started. Check that it is plugged in."; fi
+	[ -z "$lost" ] || alert data 'The data disks cannot be started. Check that they are plugged in.'
 	# Only if one of them was opened just now, and none has a new problem
 	[ -n "$opened" ] && [ -e /etc/feather/disks-refused ] && mountpoint -q /srv/data && mountpoint -q /srv/data2 || return 0
 	for d_ in md0 md1; do [ ! -e "$run/only-read-$d_" ] && [ ! -e "$run/watch/$d_.refused" ] || return 0; done
 	say_repaired /srv/data /srv/data2
+}
+one_gone() { # uuid of the one that is not there, md of the other one, which is in use: the message. Two separate disks do not need each other
+	d_=$(halves "$1" | head -n 1) good=$(ls "/sys/block/$2/slaves" | head -n 1)
+	good=$($lib/disk-name "${good%%[0-9]*}") before=''
+	[ -n "$d_" ] || for d in $bays; do in_use "$d" || for p in $(parts "$d"); do case $(area_name "$p") in feather-data*) before=$($lib/disk-name "$d") ;; esac; done; done
+	if [ -n "$before" ]; then # a new one has taken its place, and now it is here again
+		echo "$before has files from before. It is not the disk that was used last together with ${good%% (*}, so its files are not open, and nothing on it is changed. To see them, shut the NAS down, take ${good%% (*} out and start it again. $good works, and its folders can be used as always. Do not erase either of them as long as you need its files."
+		return
+	fi
+	if [ -n "$d_" ]; then d_=$($lib/disk-name "${d_%%[0-9]*}")
+	else case $good in "Disk 1"*) d_="Disk 2" ;; "Disk 2"*) d_="Disk 1" ;; *) d_="The other disk" ;; esac; fi # somebody may have put in a new one there
+	echo "$d_ is missing or does not work. The folders on it cannot be opened. $good works, and its folders can be used as always. 1. Shut the NAS down, push ${d_%% (*} in firmly and start the NAS again. 2. If this message comes back, put a new disk in the place of ${d_%% (*}. The page Disks then offers to use it. What was only on the old one is gone. Leave ${good%% (*} in the NAS and do not erase it."
 }
 pair_separate() { # both are in use, and the settings say that they belong together. Those that an older version has made do not say it themselves yet
 	[ "$mode" = separate ] && running md0 && running md1 && [ ! -e $run/only-read-md0 ] && [ ! -e $run/only-read-md1 ] || return 0
@@ -1128,7 +1158,9 @@ list() {
 		files=false # of ours, and nobody can see them now
 		[ "$state" != feather ] || in_service "$*" || files=true
 		[ "$state" != unknown ] || files=true # maybe
-		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep}"
+		other=false # not the data area of the settings in use, which could not be started. The page offers to open it if that one is gone
+		[ "$state:$files" != feather:true ] || [ "$*" = "$uuid" ] || [ "$*" = "$uuid2" ] || other=true
+		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep,\"other\":$other}"
 		sep=,
 	done
 	modes=''
@@ -1142,8 +1174,10 @@ list() {
 	printf '{"data":"%s","mode":"%s","looking":%s,"modes":[%s],"disks":[%s]}\n' "$(state)" "$mode" $looking "$modes" "$out"
 }
 
+is_open() { running "$1" && mountpoint -q "$2"; } # md directory
 state() {
 	if [ -z "$uuid" ]; then echo none
+	elif [ -n "$uuid2" ] && { is_open md0 /srv/data || is_open md1 /srv/data2; } && ! { is_open md0 /srv/data && is_open md1 /srv/data2; }; then echo half
 	elif ! running md0 || ! mountpoint -q /srv/data || { [ -n "$uuid2" ] && ! mountpoint -q /srv/data2; }; then echo failed
 	elif degraded md0 || { [ "$mode" = mirror ] && alone_md0; }; then echo degraded
 	else echo ok; fi
@@ -1234,6 +1268,7 @@ make_fs() { # device label
 create() { # device name level disks...
 	dev=$1 name=$2 level=$3; shift 3
 	list=$(for d; do echo "/dev/${d}2"; done)
+	rm -f "/run/feather/watch/$dev."* # what "watch" has seen was about other disks, and the new one may have the same name
 	bitmap='' # remembers what was being written, so a power cut needs seconds to check, not hours
 	[ "$level" != 1 ] || bitmap=--bitmap=internal
 	mdadm --create "/dev/$dev" --run --force --metadata=1.2 --homehost=any --name="$name" --level="$level" \
@@ -1281,6 +1316,8 @@ setup() {
 	make_fs md0 feather-data
 	mode=$new
 	remember
+	# Somebody may have stored the settings since "partition", and they still name the area from before. Such a disk would count as one of another NAS
+	$lib/settings take "$@"
 	start
 	mountpoint -q /srv/data || fail "The new data area cannot be used."
 	for d; do forget_failed "$d"; done
@@ -1298,6 +1335,8 @@ remember() { printf 'mode=%s\nuuid=%s\nuuid2=%s\n' "$mode" "$uuid" "$uuid2" > $c
 # Then a person has to choose it by itself
 adopt_facts() { $lib/settings facts $(for u; do [ -z "$u" ] || halves "$u"; done | sed 's/[0-9]*$//' | sort -u); } # before anything is started, see "settings"
 adopt() {
+	# It would be forgotten: the new setting has only the other one
+	[ "$(state)" != half ] || fail "One of your two separate disks is in use. To see the files on this one, shut the NAS down and start it with only this disk in it."
 	if running md0; then # the second one of two separate disks, which was not there or could not be opened before
 		[ "$mode" = single ] && [ "$1" != "$uuid" ] || fail "The data area is already in use."
 		first=$(halves "$1" | head -n 1)
@@ -1319,6 +1358,7 @@ adopt() {
 	else
 		first=$(halves "$1" | head -n 1)
 		[ -n "$first" ] || fail "No disk has this data area."
+		was='' && [ -z "$uuid" ] || was=$(cat $conf) # there were others, which could not be started
 		uuid=$1 uuid2='' text=''
 		case $(examine "/dev/$first" 'Raid Level'):$(examine "/dev/$first" 'Raid Devices') in
 		raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
@@ -1348,6 +1388,7 @@ adopt() {
 		start
 		if ! mountpoint -q /srv/data; then
 			for p in $(halves "$uuid"); do rm -f "/etc/feather/notes/settings-${p%%[0-9]*}"; done
+			[ -z "$was" ] || echo "$was" > $conf
 			fail "The data area cannot be started."
 		fi
 		[ -z "$text" ] || { mkdir -p /etc/feather/notes; echo "$text" > /etc/feather/notes/second-disk; }
@@ -1368,8 +1409,28 @@ adopt() {
 	$lib/settings save
 }
 
+# One of two separate disks is gone for good. The new one gets a data area of its own in its place, and nothing on the other one changes
+replace_separate() { # disk
+	if is_open md0 /srv/data; then here=md0 dev=md1 name=feather-data2 dir=/srv/data2; else here=md1 dev=md0 name=feather-data dir=/srv/data; fi
+	[ "$(state)" = half ] && ! running $dev || fail "No new disk is needed: none of the two separate disks is missing. Restart the NAS if one of them does not work."
+	[ ! -e "$run/only-read-$here" ] || fail "The other disk does not accept anything new. Copy its files to another computer first."
+	plan "$1"
+	partition "$1" $n2
+	forget_kept "$1"
+	new=$(create $dev $name 1 "$1") || exit 1
+	make_fs $dev $name
+	if [ $dev = md0 ]; then uuid=$new; else uuid2=$new; fi
+	remember
+	start
+	mountpoint -q $dir || fail "The new data area cannot be used."
+	pair_separate
+	forget_failed "$1"
+	$lib/settings save # not "serve": somebody may be copying to the other disk
+}
+
 replace() {
 	check_disk "$1"
+	[ "$mode" != separate ] || { replace_separate "$1"; return; }
 	case $mode in mirror | single) ;; *) fail "Only a mirror has a second half." ;; esac
 	running md0 || fail "The data area is not running."
 	[ ! -e $run/only-read-md0 ] || fail "The disk with your files is opened for reading only, so no other one can be filled from it. Copy your files to another computer first."

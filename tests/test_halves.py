@@ -18,6 +18,7 @@ What must hold after each step, whatever came before:
   same     the same two halves: the same one is in use, as long as neither was used without the other
   newest   if only one of them had a confirmed start since they were together, that one is in use. With a clock that was always right: the one
            that had the last confirmed start
+  together a new disk that was filled is still in use after a restart
   free     a half that was never used without the disk in use can come back or be replaced
   stays    a half that must stay does so until a person decides, or until the disk in use has everything
 """
@@ -133,13 +134,13 @@ mdadm() {
 		for x; do case $x in *sd??) new=${x##*/} ;; esac; done
 		old=$(in_mirror)
 		case "$*" in *--re-add*) echo "copy $old $new" >> "$T/log" ;; *) echo "fill $old $new" >> "$T/log" ;; esac
-		case "$*" in *--add*) h_name=$NEW h_state=AA h_events=0 h_time=$NOW h_filled=0 h_numbers=2 && put "$new" ;; esac
+		case "$*" in *--add*) h_name=$NEW h_state=AA h_events=0 h_time=$NOW h_filled=$place h_numbers=2 && put "$new" ;; esac
 		half < "$T/dev/$new"; both=${h_numbers%% *}
 		half < "$T/dev/$old"; both="$both ${h_numbers%% *}"
 		case $both in "0 "*) ;; *" 0") both="0 ${both% *}" ;; *) both="1 2" ;; esac # in the order of the numbers
 		h_state=AA h_events=$((h_events + 4)) h_time=$NOW h_numbers="${h_numbers%% *} $both"; put "$old"; most=$h_events
 		half < "$T/dev/$new"; h_state=AA h_events=$most h_time=$NOW h_numbers="${h_numbers%% *} $both"
-		case "$*" in *--re-add*) h_filled=1; member "$new" in_sync; echo 0 > "$T/sys/block/md0/md/degraded" ;; *) h_filled=0; member "$new" spare ;; esac
+		case "$*" in *--re-add*) h_filled=1; member "$new" in_sync; echo 0 > "$T/sys/block/md0/md/degraded" ;; *) h_filled=$place; member "$new" spare ;; esac
 		put "$new" ;;
 	esac
 }
@@ -170,7 +171,7 @@ sleep() { :; }
 main() { # NOW NEW what...: each command, then what is in use and what must stay
 	NOW=$1 NEW=$2
 	shift 2
-	mode=mirror uuid=M uuid2=''
+	mode=mirror uuid=M uuid2='' place=0
 	look
 	for what; do
 		c=${what%%:*}
@@ -178,6 +179,7 @@ main() { # NOW NEW what...: each command, then what is in use and what must stay
 		result) result "${what#*:}" ;;
 		healthy) : > "$run/healthy" ;;
 		late) NOW=${what#*:} ;;
+		slow) place=-1 ;; # md gives a new disk its place only after the script has stopped waiting for it
 		replace) (replace "${what#*:}") 2> "$T/refused" && echo replaced >> "$T/log" ;;
 		*) command_"$c" ;;
 		esac
@@ -320,7 +322,7 @@ NOW = {"": RIGHT + 40 * HOUR, "2000": 946_684_800, "ahead": RIGHT + 200_000_000}
 CUTS = ("1-", "1+", "2-", "2+", "3-", "3+", "4+")
 STEPS = [("start", x, silent, cut, good) for x in ("A", "B", "C", "AB", "AC", "BC") for silent in ("", *(x if len(x) == 2 else "")) for cut, good in
          [("", True), ("", False), *((c, True) for c in CUTS if not silent and len(x) == 2)]]
-STEPS += [("late",), ("file",), ("empty",), ("ahead",), ("right",), ("confirm",), *(("replace", x) for x in ("", *CUTS))]
+STEPS += [("late",), ("file",), ("empty",), ("ahead",), ("right",), ("confirm",), *(("replace", x) for x in ("", "slow", *CUTS))]
 
 
 # As the last step only what the rules can say something about: two halves that can be read. Everything else is only of use before others
@@ -334,7 +336,7 @@ def name_of(step):
         _, x, silent, cut, good = step
         return " and ".join(x) + (" alone" if len(x) == 1 else "") + (f", {silent} silent" if silent else "") + (f", power cut at note {cut}" if cut else "") + ("" if good else ", not confirmed")
     return {"late": "the other one is put in", "file": "a file is saved", "empty": "the battery is empty: every start begins in 2000", "ahead": "the clock is years ahead",
-            "right": "the clock is put right", "confirm": "and now confirmed", "replace": "Replace with a new disk" + (f", power cut at note {step[1]}" if step[1:] and step[1] else "")}[step[0]]
+            "right": "the clock is put right", "confirm": "and now confirmed", "replace": "Replace with a new disk" + {"": "", "slow": ", and md is slow"}.get("".join(step[1:]), f", power cut at note {''.join(step[1:])}")}[step[0]]
 
 
 class Wrong(Exception):
@@ -396,6 +398,8 @@ def step(s, what, known):
                 return None
             cut, labels = what[1], used[0] + "C"
             silent, line = "", f"replace:{bay_of('C', labels)} result:end"
+            if cut == "slow":
+                cut, line = "", "slow " + line
             run.pop("silent", None)
             s["disks"]["C"], s["files"]["C"], s["notes"]["C"] = None, frozenset(), ""
     bays = {x: bay_of(x, labels) for x in labels}
@@ -479,6 +483,9 @@ def rules(s, what, used, r, back):
     # Which of two is in use? since: who had a confirmed start without the other one since they were together or have met
     if len(readable) == 2 and out and what[0] == "start":
         x, since, before = out[0], s["since"].get(readable), s["choice"].get(readable)
+        # Not the two from a version without notes: after one start alone nobody can know it
+        if since == frozenset() and not before and not s["wrong"] and s["disks"][x][1] == "AA" and "C" in readable:
+            raise Wrong(f"together: {readable} were in use together until the end, and now {x} is left out: {r['said']}")
         if since in (None, frozenset()) and before and before != used[0]:
             raise Wrong(f"same: {before} was in use the last time, now it is {used[0]}, and nothing has happened in between")
         if since and len(since) == 1 and used[0] not in since:

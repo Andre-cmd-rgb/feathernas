@@ -9,7 +9,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log torrents vpn` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log torrents vpn tailscale` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list. Starts `feather-ctl marks`, a small process that only notes who has deleted something. `feather-ctl files ping` (root) asks it for an answer: exit 0, or 1 after at most 10 s and a sentence. Wakes no disk; if it fails, `sv restart files`. While a disk is silent, a deletion can end with an error on the page, and files can be in the bin all the same, some of them without an Undo. Nothing is lost. `feather-ctl tidy` (root) does the daily tidying of the recycle bins at once, for tests |
@@ -148,17 +148,19 @@ other only the normal one.
 ## Disks and first setup
 At the first start there may be no disk, blank disks, or disks with other people's data. The page must
 work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `replace` names it.**
+`/srv/data` and `/srv/data2` are empty folders in memory until a disk is opened there. `/srv` is read-only for everybody, so nothing can end up in them.
 
 | Command | Does |
 |---|---|
 | `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","files":false,"failed":0,"keep":false}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
+| `feather-ctl disks create`, which the page calls for `setup` and `replace` | afterwards the shared folders that are in the settings and not on the disks are made anew, empty. If there is only one data area now, those of the second one come into the first |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
 | `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |
 | `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are opened together if both name each other at `PARTNER` (see below). Otherwise, or if one of them comes later, `adopt` with its uuid adds it to a single disk. A pair that an older version has made gets these notes at the next start with both |
-| `disks replace sdb` | **ERASES** sdb and makes it the second half |
+| `disks replace sdb` | **ERASES** sdb and makes it the second half. Of two separate disks, if `data` is `half`: sdb gets a new area in the place of the one that is missing, and the other disk is not touched |
 | `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
 
@@ -166,7 +168,8 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 connection. **Do not offer a setup then, say "Looking for disks".** `feather-ctl disks scan` is called by the
 image after every change of the disks, and once more 45 s after the start; also call it when the setup or
 the Disks page opens.
-`data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `failed` (was set up,
+`data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `half` (of two separate
+disks only one works, and its folders are shared; `feather-ctl disks scan` adds `"gone":"/srv/data2/"`, where the other folders were), `failed` (was set up,
 cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
@@ -279,6 +282,8 @@ A part of the system that not everybody needs, so it is not in the image. It is 
   use the folder can put something in there. Then it stays and gets a name that people see, "Left from a download".
 - **What Transmission has loaded is deleted in one place only** (`release` in `featherd`), and only if the owner has all of it, or has said "Remove anyway" or
   "Delete the second copy". If some of it was renamed, moved or deleted, it stays and the page says so (`kept`). The sharing ends in any case when its time is over.
+  If the power fails in the middle of that, `torrents prepare` brings it to its end. It knows it by the closed folder `...__XXXXXX`, into which
+  Transmission moves everything first.
 - **After a power cut or crash,** everything that was not complete is compared with its checksums before it counts. `feather-ctl torrents prepare`
   marks each of them in `list` before Transmission starts (`check`), and the mark goes when that check has come to its end. A restart or a pause
   in the middle of it changes nothing about that. `running` says whether the last end was a clean one, `/run/feather/torrents.went` that it runs now.
@@ -445,6 +450,35 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | Users | `feather-torrents` (902): the torrent program and nobody else. `feather-vpn` (903): `ask` |
 | Firewall | set `tunnel` in `table ip feather`: server, its port, our port. Set `partners`: the port for callers from outside, only without VPN. `table ip torrents`: only without VPN |
 
+## Tailscale
+Reaches the page and the folders from anywhere. Off until somebody switches it on, and while it is off nothing of it is loaded, and only its service sleeps. Its
+program is a part of its own, as Transmission: see "Parts" above. All the rest is in `web/feather-ctl/src/tailscale`.
+
+| What | Where |
+|---|---|
+| `tailscale` | runs `/usr/lib/feather/feather-ctl tailscale run` as root. Off: takes away what is left, and sleeps. On: waits for clock and disks, gets the part, makes the device, loads the firewall, starts the program and stays with it. May be restarted at any time: the program and the device end with it. If anything fails it tries again, later each time, at most after 10 minutes, without an end: the owner may be far away |
+| Settings | `/etc/feather/tailscale.conf` (0600): `on = yes\|no`, `server = URL` (only if it is not Tailscale's own). Changed with `feather-ctl tailscale on\|off\|login\|out\|server` |
+| Who the NAS is | `/etc/feather/tailscale.state` (0600, a setting): JSON, `state` from the program, `of` = the mark of this NAS, `server` = where it is valid. **Whoever has it is the NAS in that tailnet.** On another NAS it is not used. Stored before the program goes on, 8 times at once and then once in 15 minutes at most |
+| How it is | `/run/feather/tailscale.json` (0640, group `feather`): `{"on":false}`, or `on`, `state` (`loading`, `waiting`, `starting`, `login`, `approval`, `connected`, `expired`, `failed`), `text` (a whole sentence, or empty), `url` (the link to sign in), `address`, `name`, `account`, `expires` (unix time or 0), `online`, `server`. **The link lets anybody take the NAS into their tailnet**, so nobody else may read it |
+| `/run/feather/tailscale.sock` | only for root: `feather-ctl` asks the service for `login`, `out` or `again` |
+| The device | `tailscale0`, a TUN device with the MTU 1280, `IFF_NO_PI` and `IFF_VNET_HDR`. It has one address as /32, and the way to 100.64.0.0/10. The port for the encrypted packets is UDP 41641 |
+| The world of the program | `/run/feather/part/tailscale/world`: chroot, user `feather-tailscale` (905), no rights, no sockets but the usual ones, a list of calls that it may not use. It can write nowhere. Before each start the service writes `etc/resolv.conf` there, and again when the router names other name servers. Open files: 3 = the device, 4 = the line to the service, 2 = messages, which get into the log without addresses, names and links, and only some each minute |
+| Its limits | 128 MB of memory that it can write (the addresses do not count, Go reserves 512 MB of them), 64 threads, 256 files |
+| Firewall | `table ip tailscale`, only while it is on. In `table ip feather` only what is without effect while there is no `tailscale0`, and the set `tailscale` with the UDP port |
+
+- **From the tailnet** only TCP 22, 80, 445 and a ping get in, only from 100.64.0.0/10, and only to our address there. Nothing in the NAS can open a
+  connection into the tailnet. The program itself reaches the internet, and at home only the name servers, a control server of your own, and other devices
+  by UDP from its port.
+- **Nothing that the program says is believed.** An address outside of 100.64.0.0/10, a link to somewhere else, a strange name: left out. A line that nobody
+  understands, too many lines, or 120 seconds without one: the program is ended and started again.
+- **If the network at home uses 100.64.0.0/10 itself,** for the NAS or its name server, Tailscale stays off and says so: its way would cut the NAS off.
+- **`tailscale out`** tells the server, for at most 20 seconds, and forgets who the NAS was in any case. `tailscale off` keeps it.
+- **After five presses of the button** on a new NAS both files are as they were before that login, so normally gone: somebody else may have taken the NAS into
+  a network of theirs.
+- **The file server** needs nothing: ksmbd listens on each interface that comes up, and stops when it goes.
+
+`tests/test_tailscale.py` plays the program, with a real device, real packets and the real firewall.
+
 ## Status files
 | File | Content |
 |---|---|
@@ -454,9 +488,10 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | `/run/feather/notes/<name>` | like an alert, but without the red light: good to know, nothing is wrong now. `last-end`: "The NAS restarted by itself on 24 December at 11:23, because the system had crashed." Gone after the next normal restart |
 | `/etc/feather/notes/<name>` | the same, but a setting: it stays, also over restarts, until somebody has read it (`feather-ctl note read TEXT`). `repaired`: files may be missing after a repair of the data area |
 | `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
+| `/run/feather/notes/start` | a disk in use cannot start the system, because it did not get its copy (from `boot-ctl disk` and `spare`). Gone as soon as it has one |
 | `/run/feather/notes/passwords` | 50 wrong passwords for the shared folders within about an hour, and the last name (from `ksmbd.mountd`) |
 | `/run/feather/clock-at-start` | what the clock said before the network was there, and the seconds since the start. For `clock.rs` of `feather-ctl`, which keeps `/etc/feather/clock-steady`: since when the clock has run evenly. The recycle bins need 30 days |
-| `/etc/feather/claimed` | the first login is new: for how long, and accounts, access and small settings from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
+| `/etc/feather/claimed` | the first login is new: for how long, and accounts, access, small settings and Tailscale from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
 | `/run/feather/notes/usb` | a stick was not copied by itself after a crash. Gone with the next copy |
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
 | `/run/feather/copies` | only if the system lives in the flash memory: one line for each copy, `1 good`, `2 damaged`, `sda good`. From `flash-ctl spare`, 10 minutes after a start and once a week |
@@ -479,6 +514,7 @@ By hand: put the file into `/tmp` (RAM, 16 MB: room for one version, the largest
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
+While Tailscale is on, also UDP 41641, from everywhere: it takes only what is encrypted by a device of the same tailnet.
 
 ## When a disk refuses to be written
 A PC hears "done" as soon as a file is in the memory of the NAS. When no disk takes it then (the last one of a mirror, or one of a
@@ -492,8 +528,8 @@ warning (`spots`), and saving goes on. After a restart it works again, until som
 that was there can be read, every other request gets "write protected", and `/run/feather/only-read-md0` is there (`only-read-md1` for the second one of two separate disks). What decides is a write to a sector that belongs
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
 of the mirror is never taken or filled by itself. Until somebody has copied the files off, no disk goes to sleep: it may never start again.
-The message names the disk, with the end of its serial number. **With two separate disks** it has other steps, because somebody could touch the healthy one: a single new
-disk cannot be set up beside it yet (`setup` refuses that, and the page does not offer it), and files are only shared while the first disk is there.
+The message names the disk, with the end of its serial number. **With two separate disks** it has other steps, because somebody could touch the healthy one. Each of them
+works without the other one. `setup` refuses a single new disk beside it. `replace` takes one, but only once the bad one is out.
 
 **What the last disk refuses is not noted as bad.** md notes a refused place in `bad_blocks` and never reads it again. That is right if the other disk has taken the write. If
 nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). That also holds for two disks that both refuse the same write: none is
@@ -647,6 +683,7 @@ afterwards.
 | buttons, clock | `INPUT_EVDEV`, `RTC_HCTOSYS`, `RTC_SYSTOHC` |
 | network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
 | VPN of the torrents | `NAMESPACES`, `NET_NS`, `WIREGUARD`. All other namespaces stay off, above all `USER_NS` |
+| Tailscale | `TUN`. Its program is written in Go and also needs `FUTEX`, `EPOLL`, `EVENTFD`, `POSIX_TIMERS` and `KUSER_HELPERS`, which are on by themselves |
 | disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |
 | USB sticks | `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1` |
 | settings in the flash memory (stage 2) | `MTD_BLOCK` |

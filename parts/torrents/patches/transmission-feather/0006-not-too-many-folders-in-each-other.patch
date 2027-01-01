@@ -1,0 +1,18 @@
+Not too many folders in each other
+
+feather-ctl and the file helper follow about 60. A torrent with more was loaded, never taken, and then read again from the beginning every ten
+minutes, for ever.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/libtransmission/torrent-metainfo.cc
++++ b/libtransmission/torrent-metainfo.cc
+@@ -460,7 +460,8 @@
+     {
+         bool ok = true;
+ 
+-        if (std::empty(file_subpath_))
++        auto const path = file_subpath_.sv();
++        if (std::empty(path) || std::count(std::begin(path), std::end(path), '/') > 50)
+         {
+             context.error.set(EINVAL, fmt::format("invalid path [{:s}]", file_subpath_));
+             ok = false;

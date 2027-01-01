@@ -22,8 +22,12 @@ fi
 git checkout -q -B "$branch"
 git apply --index "$dir/upstream.patch"
 # Only the files that hold versions and checksums may change, whatever the patch looks like
-bad=$(git diff --cached --name-status HEAD | grep -vE '^M	(rootfs/versions\.sh|rootfs/package/[a-z0-9-]+/[a-z0-9-]+\.(mk|hash)|\.github/tools\.env)$' || true)
+build=parts/tailscale/build.sh
+bad=$(git diff --cached --name-status HEAD | grep -vE "^M	(rootfs/versions\.sh|rootfs/package/[a-z0-9-]+/[a-z0-9-]+\.(mk|hash)|\.github/tools\.env|$build|parts/tailscale/go\.(mod|sum))\$" || true)
 [ -z "$bad" ] || failed "Upstream" "the patch touches other files: $bad"
+# That one is a program. Only the version of Go and its checksums may be different in it
+without_go() { git show "$1:$build" | sed -E 's/\b(GO|GO_SHA256|GO_SRC_SHA256)=[0-9a-f.]+/\1=/'; }
+[ "$(without_go HEAD)" = "$(without_go '')" ] || failed "Upstream" "the patch changes more in $build than Go"
 git commit -q -m "$title"
 if [ -n "$old" ] && git diff --quiet "$old" HEAD; then
 	note "Upstream" "nothing changed since the last pull request, no new tests"

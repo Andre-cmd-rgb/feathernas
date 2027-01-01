@@ -35,7 +35,7 @@
 use crate::api::App;
 use crate::http::{raw_form, Conn, Out, Request, Response};
 use crate::os::StepBack;
-use crate::undo::{Moves, Portion, Running, Undo};
+use crate::undo::{Again, Moves, Portion, Running, Undo, WAIT};
 use crate::zip::Zip;
 use feather_common::files::{Found, Stick};
 use feather_common::json::{quote_name, Json};
@@ -208,8 +208,8 @@ impl Read for Content {
 }
 
 impl Content {
-    /// Somebody has written to the file since it was opened, so what was read may be half old and half new. Then the
-    /// answer must not look complete
+    /// Somebody has written to the file since it was opened, so what was read may be half old and half new. Then a
+    /// download of it alone must not look complete, and in a zip a note names it
     pub fn check(&self) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if let Content::File(f, mark) = self {
@@ -311,7 +311,7 @@ pub enum Work {
     List { at: Spot },
     Count { at: Spot },
     Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
-    Undo { id: String, sure: bool },
+    Undo { id: Running, sure: bool },
     Back { moves: Moves, sure: bool },
     /// `who`: only what this person has deleted
     Bin { who: String },
@@ -487,6 +487,7 @@ pub const ONLY_ALL: &str = "It comes from a folder that you can only open. Put i
 const NO_LOOK: &str = "You have no access to this folder.";
 const ONLY_READ: &str = "The NAS only reads USB sticks. It never changes anything on them.";
 const NOT_SHOWN: &str = "The page cannot show this. Download it instead.";
+const TOO_LATE: &str = "It is too late to undo this.";
 const BUSY: &str = "The NAS is still busy with other files. Try again when that is done.";
 
 /// The last line for a deletion or its opposite
@@ -629,10 +630,14 @@ impl App {
         let ok = || yes(obj! { "ok": Json::Bool(true) });
         let one = || a.names.first().filter(|_| a.names.len() == 1).ok_or(OLD_PAGE);
         if a.word == "undo" {
-            if !self.kept.undo.wait(&a.id) {
-                return Err("It is too late to undo this.".into());
-            }
-            return job(Work::Undo { id: a.id, sure: a.sure });
+            // With the number, so that the page offers it again
+            let busy = || Response::json(400, end(Err(BUSY.into()), Some(&a.id), ""));
+            return match self.kept.undo.again(&a.id, WAIT) {
+                Again::Yours(id) => Ok(job(Work::Undo { id, sure: a.sure }).unwrap_or_else(|_| busy())),
+                Again::Back => Ok(ok()),
+                Again::Busy => Ok(busy()),
+                Again::Late => Err(TOO_LATE.into()),
+            };
         }
         // The page never changes the bin itself, only what is in it
         let bin = |names: &[Name]| a.at.path.is_empty() && names.iter().any(|n| n == BIN.as_bytes());
@@ -704,6 +709,10 @@ impl App {
             "bin" => job(Work::Bin { who: a.who }),
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
+                // The page can say this. A browser would only say that the file is not there
+                if !a.at.is_stick() {
+                    self.kept.sending.take(ip).ok_or(BUSY)?;
+                }
                 let id = new_id()?;
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind: None });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))
@@ -926,8 +935,18 @@ impl App {
                 o.write_all(end(r, undo, "deleted").as_bytes())
             }
             Work::Undo { id, sure } => {
-                let (r, rest) = put_back(store, me, &self.kept.undo.take(&id), sure, o, &mut due);
-                let undo = self.kept.undo.add(&id, rest).then_some(&id[..]);
+                let moves = self.kept.undo.take(&id.1);
+                if moves.is_empty() {
+                    // Other deletions have needed its place since the question
+                    return o.write_all(end(Err(TOO_LATE.into()), None, "").as_bytes());
+                }
+                let (r, rest) = put_back(store, me, &moves, sure, o, &mut due);
+                let whole = rest.is_empty();
+                let undo = self.kept.undo.add(&id.1, rest).then_some(&id.1[..]);
+                // Who lost the connection and asks again waits for this one, and hears that it is done
+                if whole {
+                    self.kept.undo.all_back(&id.1);
+                }
                 o.write_all(end(Ok(r), undo, "put back").as_bytes())
             }
             Work::Back { moves, sure } => {
@@ -1000,7 +1019,7 @@ impl App {
                 let mut z = Zip::new(o);
                 let all = [None];
                 let tops: Vec<Option<&Name>> = if names.is_empty() { all.to_vec() } else { names.iter().map(Some).collect() };
-                let mut missing = vec![];
+                let (mut missing, mut changed, mut over) = (vec![], vec![], 0u64);
                 for name in tops {
                     let top = name.map_or(at.clone(), |n| at.with(n));
                     let base = name.cloned().unwrap_or_else(|| at.title());
@@ -1009,18 +1028,37 @@ impl App {
                         if top.path.is_empty() && !top.is_stick() && below.first().is_some_and(|n| n == BIN.as_bytes()) {
                             return Ok(());
                         }
+                        // One that breaks off after hours would be worth nothing, and nobody would know why
+                        if z.is_full() {
+                            over += 1;
+                            // Nothing is sent meanwhile, so nobody else would notice that the browser has hung up
+                            return if over % 500 == 0 && z.to().is_gone() { Err(io::ErrorKind::BrokenPipe.into()) } else { Ok(()) };
+                        }
                         let path = std::iter::once(&base).chain(below).cloned().collect::<Vec<_>>();
                         match content {
-                            Some(mut c) => z.file(&path, e.time, e.size, &mut c).and_then(|()| c.check()),
+                            // A file that grows all the time, such as a log, is no reason to do without all the others
+                            Some(mut c) => z.file(&path, e.time, e.size, &mut c).map(|()| {
+                                if c.check().is_err() {
+                                    changed.extend([&path.join(&b'/')[..], b"\r\n"].concat());
+                                }
+                            }),
                             None => z.folder(&path, e.time),
                         }
                     })?;
                     missing.extend(left.into_iter().map(|(n, why)| [&base, &b"/"[..], &n, b": ", why.as_bytes(), b"\r\n"].concat()));
                 }
-                if !missing.is_empty() {
-                    let text = [b"These files could not be read, so they are not in this zip:\r\n\r\n".to_vec(), missing.concat()].concat();
-                    let now = feather_common::util::now();
-                    z.file(&[b"NOT IN THIS ZIP.txt".to_vec()], now as i64, text.len() as u64, &mut &text[..])?;
+                if over > 0 {
+                    missing.push(format!("{over} more, because one zip has no room for so many. Load the folders in it one by one.\r\n").into_bytes());
+                }
+                let now = feather_common::util::now() as i64;
+                for (name, why, list) in [
+                    (&b"NOT IN THIS ZIP.txt"[..], &b"These files could not be read, so they are not in this zip:\r\n\r\n"[..], missing.concat()),
+                    (b"CHANGED MEANWHILE.txt", b"Somebody has written to these files while they were read, so they may be damaged in this zip:\r\n\r\n", changed),
+                ] {
+                    if !list.is_empty() {
+                        let text = [why, &list].concat();
+                        z.file(&[name.to_vec()], now, text.len() as u64, &mut &text[..])?;
+                    }
                 }
                 z.end()
             }
@@ -1243,6 +1281,21 @@ mod tests {
         let j = Json::parse(std::str::from_utf8(&a.body).unwrap()).unwrap();
         let text = |k: &str| j.get(k).as_str().unwrap_or_default().to_string();
         if a.status == 200 { Ok(text("id")) } else { Err(text("text")) }
+    }
+
+    /// Nobody can take a deletion back whose number the page has forgotten, and it forgets it without one in the answer
+    #[test]
+    fn undo_while_the_nas_is_busy() {
+        let (app, id) = (demo(), "ab".repeat(16));
+        let mut m = Moves::default();
+        m.push("Photos", b"Recycle bin/a", b"a", b"");
+        app.kept.undo.add(&id, m);
+        let all: Vec<Turn> = std::iter::from_fn(|| app.kept.working.take(HERE)).collect();
+        let ask = || { let a = app.files("robin", HERE, format!("do=undo&id={id}").as_bytes()); (a.status, String::from_utf8(a.body.to_vec()).unwrap(), a.job.is_some()) };
+        let a = ask();
+        assert!(a.1.contains(BUSY) && a.1.contains(&format!("\"undo\":\"{id}\"")), "{a:?}");
+        drop(all);
+        assert!(ask().2, "and then it works");
     }
 
     fn part(range: Option<&str>) -> Request {

@@ -25,11 +25,16 @@ const NOTE: &str = "/etc/feather/notes/start-over";
 const UNKNOWN: &str = "The first login was deleted, but accounts and access to the folders were not put back, because nothing is known from before it. Please look at both.";
 const NOT_DONE: &str = "The login was deleted, but not everything that was made with it could be taken back. Restart the NAS, then choose your login: it tries once more.";
 /// What is put back. The network comes last, see `put_back`
-const KEPT: [&str; 12] =
-    [ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, ops::USB, ops::SIGNING, SWITCH, WAY, vpn::CONF, ops::WANTED, ops::NET];
+const KEPT: [&str; 14] = [
+    ops::USERS, ops::CONF, folders::PEOPLE, ops::HOST, ops::LOOK, ops::USB, ops::SIGNING, SWITCH, WAY, vpn::CONF, ops::WANTED, FAR, LOGIN, ops::NET,
+];
 /// Downloads: whether they are on, which way they go, and the file of the VPN. They change only while their service has ended
 const SWITCH: &str = feather_common::torrents::CONF;
 const WAY: &str = feather_common::torrents::NETWORK;
+/// Tailscale: whether it is on, and who the NAS is there. Whoever had the first login may have taken the NAS into a network of their own,
+/// and could come in from anywhere with that. Normally there was nothing before, so it is off and forgotten afterwards
+const FAR: &str = feather_common::tailscale::CONF;
+const LOGIN: &str = feather_common::tailscale::IDENTITY;
 /// So long the login counts as new, in seconds that the NAS has run
 const HOUR: u64 = 3600;
 /// So often it is written down how much of it is over. A restart loses no more than that, and the hour gets longer by it
@@ -301,6 +306,9 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
     let downloads = env.has("/etc/sv/torrents") && !LOADS.into_iter().all(same);
     // If that does not work, the accounts and their access go back all the same
     let ended = if downloads { stop(env, "torrents") } else { Ok(()) };
+    // Its service could still store who it is
+    let far = env.has("/etc/sv/tailscale") && !(same(FAR) && same(LOGIN));
+    let closed = if far { stop(env, "tailscale") } else { Ok(()) };
     for f in KEPT {
         if ended.is_err() && LOADS.contains(&f) {
             continue;
@@ -313,7 +321,7 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
         match old {
             Some(text) => {
                 let mode = fs::metadata(env.path(f)).map_or(0o600, |m| m.permissions().mode() & 0o777);
-                env.write(f, text, if [ops::USERS, vpn::CONF].contains(&f) { 0o600 } else { mode.max(0o644) }, None)?;
+                env.write(f, text, if [ops::USERS, vpn::CONF, FAR, LOGIN].contains(&f) { 0o600 } else { mode.max(0o644) }, None)?;
             }
             // The script for the network needs a file
             None if f == ops::NET => env.write(f, "mode = auto\n", 0o644, None)?,
@@ -325,6 +333,10 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
         env.run("sv", &["-w", "7", "force-restart", "vpn"], SHORT);
         let _ = torrents::publish(env);
         env.run("sv", &["start", "torrents"], SHORT);
+    }
+    if far {
+        // Also if it did not end: with these files it finds nothing any more that it could use
+        env.run("sv", &["-w", "7", "force-restart", "tailscale"], SHORT);
     }
     ops::apply_people(env)?;
     if changed.contains(&ops::HOST) {
@@ -344,5 +356,5 @@ fn put_back(env: &Env, before: &Json) -> Res<()> {
             return Err(format!("{f} is not as it was.").into());
         }
     }
-    ended
+    ended.and(closed)
 }

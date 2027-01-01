@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 const SILENT: &str = "The program for the downloads does not answer. Try again in a minute.";
 const THERE: &str = "This is on the list already.";
-/// More than 200 torrents with the longest names. Transmission is not trusted: it speaks with strangers
-const MAX_ANSWER: u64 = 4 << 20;
+/// More than 200 torrents with the longest names and words. Transmission is not trusted: it speaks with strangers
+const MAX_ANSWER: usize = 1 << 20;
 /// The page asks every two seconds. After this long without a question nobody looks
 const LOOKS: Duration = Duration::from_secs(10);
 /// How long until a search that has led to nothing is tried again
@@ -134,6 +134,20 @@ fn in_its_folder(t: &Json, id: &str) -> bool {
     t.get("download_dir").as_str().is_none_or(|d| d.strip_prefix("/files/") == Some(id))
 }
 
+/// All of it in this time
+fn whole_answer(mut s: impl Read, time: Duration) -> io::Result<Vec<u8>> {
+    let (mut b, mut part, end) = (vec![], [0; 16 << 10], Instant::now() + time);
+    loop {
+        match s.read(&mut part)? {
+            0 => return Ok(b),
+            n => b.extend_from_slice(&part[..n]),
+        }
+        if b.len() > MAX_ANSWER || Instant::now() > end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+}
+
 /// Status, the session of Transmission if it names one, and the body
 fn parse(b: &[u8]) -> Option<(u16, Option<String>, &[u8])> {
     let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -169,9 +183,7 @@ impl NasLoads {
         );
         s.write_all(head.as_bytes())?;
         s.write_all(body.as_bytes())?;
-        let mut b = vec![];
-        s.take(MAX_ANSWER).read_to_end(&mut b)?;
-        Ok(b)
+        whole_answer(s, Duration::from_secs(60))
     }
 
     /// `Err` is a sentence for the page
@@ -187,7 +199,8 @@ impl NasLoads {
                 (m.session, m.told) = (session.clone(), None);
                 continue;
             }
-            let j = std::str::from_utf8(rest).ok().and_then(Json::parse).ok_or(SILENT)?;
+            // A tracker may answer in other letters than UTF-8, and Transmission gives its words on as they are
+            let j = Json::parse(&String::from_utf8_lossy(rest)).ok_or(SILENT)?;
             return match j.get("error") {
                 Json::Null => Ok(j.get("result").clone()),
                 e => {
@@ -953,11 +966,11 @@ mod tests {
 
     /// A made-up Transmission. It gives these answers to "torrent_get", the last one again and again, and writes down what it is asked
     #[cfg(target_os = "linux")]
-    fn made_up(root: &Path, answers: &[&str]) -> Arc<Mutex<Vec<String>>> {
+    fn made_up<T: AsRef<[u8]>>(root: &Path, answers: &[T]) -> Arc<Mutex<Vec<String>>> {
         let at = root.join(WORLD.trim_start_matches('/')).join(SOCKET);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         let door = std::os::unix::net::UnixListener::bind(&at).unwrap();
-        let mut answers: Vec<String> = answers.iter().rev().map(|a| a.to_string()).collect();
+        let mut answers: Vec<Vec<u8>> = answers.iter().rev().map(|a| a.as_ref().to_vec()).collect();
         let heard = Arc::new(Mutex::new(vec![]));
         let all = heard.clone();
         std::thread::spawn(move || {
@@ -971,12 +984,69 @@ mod tests {
                 }
                 let t = String::from_utf8(b).unwrap();
                 let method = Json::parse(t.split("\r\n\r\n").nth(1).unwrap()).unwrap().get("method").as_str().unwrap().to_string();
-                let list = if method != "torrent_get" { "" } else if answers.len() > 1 { &answers.pop().unwrap() } else { &answers[0] };
+                let list = if method != "torrent_get" { &b""[..] } else if answers.len() > 1 { &answers.pop().unwrap() } else { &answers[0] };
                 lock(&all).push(method);
-                s.write_all(format!("HTTP/1.1 200 OK\r\n\r\n{{\"result\":{{\"torrents\":[{list}]}}}}").as_bytes()).unwrap();
+                s.write_all(&[b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"torrents\":[", list, b"]}}"].concat()).unwrap();
             }
         });
         heard
+    }
+
+    /// One of them has a tracker that answers in letters of its own. All of them are on the page
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_tracker_with_other_letters() {
+        let root = std::env::temp_dir().join(format!("featherd-letters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        made_up(&root, &[b"{\"name\":\"One\"},{\"name\":\"Two\",\"error\":2,\"error_string\":\"nicht verf\xfcgbar\"}"]);
+        let all = NasLoads::new(&root).ask_all().unwrap();
+        assert_eq!((all.len(), all[1].get("error_string").as_str()), (2, Some("nicht verf\u{fffd}gbar")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// It has to be there in time, and is no longer than any real one
+    #[test]
+    fn an_answer_has_an_end() {
+        struct Slow(usize);
+        impl Read for Slow {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                self.0 = self.0.saturating_sub(1);
+                Ok(b.len().min(1).min(self.0))
+            }
+        }
+        let time = Duration::from_millis(500);
+        assert_eq!(whole_answer(Slow(5), time).unwrap().len(), 4);
+        assert!(whole_answer(Slow(100), time).is_err());
+        let long = |n: usize| whole_answer(io::repeat(b'x').take(n as u64), Duration::from_secs(60)).map(|b| b.len()).ok();
+        assert_eq!((long(1 << 20), long(2 << 20)), (Some(1 << 20), None));
+    }
+
+    /// As many as the list takes, each with the longest name and the longest words that Transmission gives on, and every letter written as six.
+    /// How long those are stands in the patch for it
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_longest_answer() {
+        let patch = "../../parts/torrents/patches/transmission-feather/0005-words-of-strangers-are-short-and-can-be-read.patch";
+        let patch = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(patch)).unwrap();
+        let most = |what: &str| {
+            let new = patch.lines().filter(|l| l.starts_with('+') && l.contains(what));
+            let n = new.flat_map(|l| l.split(|c: char| !c.is_ascii_digit())).filter_map(|n| n.parse().ok()).max().unwrap();
+            format!("\"{}\"", "\\u0001".repeat(n))
+        };
+        let one = FIELDS.map(|f| match f {
+            "name" => format!("\"{f}\":{}", most("name.substr")),
+            "error_string" => format!("\"{f}\":{}", most("errmsg")),
+            "hash_string" | "download_dir" => format!("\"{f}\":\"/files/{ONE}\""),
+            _ => format!("\"{f}\":{}", u64::MAX),
+        });
+        let all = vec![format!("{{{}}}", one.join(",")); torrents::MOST].join(",");
+        assert!(all.len() < MAX_ANSWER * 4 / 5, "{} bytes, and no more than {MAX_ANSWER} are read", all.len());
+        let root = std::env::temp_dir().join(format!("featherd-longest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        made_up(&root, &[all]);
+        assert_eq!(NasLoads::new(&root).ask_all().unwrap().len(), torrents::MOST);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// What arrives before the check would be loaded twice, so the start comes last

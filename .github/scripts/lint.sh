@@ -21,3 +21,6 @@ passed "Workflows" "actionlint, all actions pinned to a commit"
 # Licence lines, links, generated files, shellcheck, pyflakes
 sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pyflakes3 > /dev/null
 bash .github/scripts/checks.sh "Files, shell and Python" files shell python
+
+# What only happens once for each release, and has to work then
+sudo --preserve-env=GITHUB_STEP_SUMMARY bash .github/scripts/rehearse-release.sh
